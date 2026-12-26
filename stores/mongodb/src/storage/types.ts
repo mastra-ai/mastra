@@ -48,7 +48,8 @@ export type MongoDBBaseConfig = {
    * @example
    * ```typescript
    * const store = new MongoDBStore({
-   *   url: 'mongodb://localhost:27017',
+   *   id: 'mongodb-storage',
+   *   uri: 'mongodb://localhost:27017',
    *   dbName: 'mastra',
    *   indexes: [
    *     { collection: 'mastra_threads', keys: { 'metadata.type': 1 } },
@@ -67,7 +68,8 @@ export type MongoDBBaseConfig = {
    * @example
    * ```typescript
    * const store = new MongoDBStore({
-   *   url: 'mongodb://localhost:27017',
+   *   id: 'mongodb-storage',
+   *   uri: 'mongodb://localhost:27017',
    *   dbName: 'mastra',
    *   retention: {
    *     memory: { messages: { maxAge: '90d' } },
@@ -103,7 +105,7 @@ export type DatabaseConfig = MongoDBBaseConfig & {
  * Domains can receive either:
  * - An existing connector (internal: passed from main store)
  * - A connectorHandler (user: custom connection management)
- * - Database config (user: standard url/dbName config)
+ * - Database config (user: standard uri/dbName config)
  */
 export type MongoDBDomainConfig =
   | { connector: MongoDBConnector; skipDefaultIndexes?: boolean; indexes?: MongoDBIndexConfig[] }

@@ -32,9 +32,9 @@ export class MongoDBConnector {
   }
 
   static fromDatabaseConfig(config: DatabaseConfig): MongoDBConnector {
-    if (!config.url?.trim().length) {
+    if (!config.uri?.trim().length) {
       throw new Error(
-        'MongoDBStore: url must be provided and cannot be empty. Passing an empty string may cause fallback to local MongoDB defaults.',
+        'MongoDBStore: uri must be provided and cannot be empty. Passing an empty string may cause fallback to local MongoDB defaults.',
       );
     }
 
@@ -44,7 +44,7 @@ export class MongoDBConnector {
       );
     }
 
-    const client = new MongoClient(config.url, {
+    const client = new MongoClient(config.uri, {
       ...config.options,
       driverInfo: {
         name: 'mastra-storage',
