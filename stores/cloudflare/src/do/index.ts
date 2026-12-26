@@ -60,13 +60,12 @@ export type CloudflareDOStorageConfig = DOConnection & {
  *
  *   constructor(ctx: DurableObjectState, env: Env) {
  *     super(ctx, env);
- *     this.storage = new CloudflareDOStorage({
- *       storage: ctx.storage,
- *       tablePrefix: 'mastra_'
- *     });
+ *     this.storage = new CloudflareDOStorage({ storage: ctx.storage });
  *   }
  *
  *   async run() {
+ *     // `Mastra` calls `init()` for you when you pass it the store
+ *     await this.storage.init();
  *     const memory = await this.storage.getStore('memory');
  *     await memory?.saveThread({ thread: { id: 'thread-1', ... } });
  *   }

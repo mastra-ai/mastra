@@ -1,23 +1,18 @@
 ---
 title: "Cloudflare D1 | Database"
-description: "Persist Mastra data in Cloudflare D1 with serverless SQL storage, Worker bindings or REST access, schema initialization, and Cloudflare deployment."
+description: "Persist Mastra data in Cloudflare D1 from a Worker binding or the REST API, with automatic schema initialization and durable agents and workflows."
 packages:
   - "@mastra/cloudflare-d1"
-  - "@mastra/deployer-cloudflare"
 ---
 
 # Cloudflare D1
 
-The Cloudflare D1 storage implementation provides a serverless SQL database solution using Cloudflare D1, supporting relational operations and transactional consistency.
+`D1Store` keeps Mastra threads, messages, workflow runs, scores, and background tasks in a [Cloudflare D1](https://developers.cloudflare.com/d1/) database. To serve Mastra from a Worker, start with [Deploy to Cloudflare](/integrations/deploy/cloudflare), which sets up `D1Store` too.
 
-:::warning[Observability Not Supported]
+:::warning[Observability isn't supported]
 
-Cloudflare D1 storage **doesn't support the observability domain**. Traces from the `MastraStorageExporter` can't be persisted to D1, and [Studio's](/docs/studio/overview) observability features won't work with D1 as your only storage provider. To enable observability, use [composite storage](/reference/storage/composite#specialized-storage-for-observability) to route observability data to a supported provider like ClickHouse.
+D1 can't store traces, so [Studio](/docs/studio/overview) shows none with D1 as the only storage. Use [composite storage](/reference/storage/composite#specialized-storage-for-observability) to keep them in another database, such as ClickHouse.
 
-:::
-
-:::warning[Row Size Limit]
-Cloudflare D1 enforces a **2 MB maximum row size**. This limit can be exceeded when storing messages with base64-encoded attachments such as images. See [Handling large attachments](/docs/memory/memory-processors#handling-large-attachments) for workarounds including uploading attachments to external storage.
 :::
 
 ## Installation
@@ -28,102 +23,14 @@ npm install @mastra/cloudflare-d1@latest
 
 ## Usage
 
-The recommended route for serving Mastra from a Worker is the [Deploy to Cloudflare](/integrations/deploy/cloudflare) guide. It sets up `D1Store` in a Worker entry you write yourself.
+Bind the database to your Worker. Mastra needs the `nodejs_compat` flag:
 
-### Using with Mastra CloudflareDeployer
-
-If you use `CloudflareDeployer` instead, import `env` from `cloudflare:workers` and initialize `D1Store` inline inside `new Mastra({...})`.
-
-```typescript title="src/mastra/index.ts"
-import { env } from 'cloudflare:workers'
-import { D1Store } from '@mastra/cloudflare-d1'
-import { Mastra } from '@mastra/core'
-import { CloudflareDeployer } from '@mastra/deployer-cloudflare'
-
-export const mastra = new Mastra({
-  storage: new D1Store({ id: 'd1-storage', binding: env.DB }),
-  deployer: new CloudflareDeployer({
-    name: 'my-worker',
-    d1_databases: [
-      {
-        binding: 'DB',
-        database_name: 'your-database-name',
-        database_id: 'your-database-id',
-      },
-    ],
-  }),
-})
-```
-
-:::note
-When using `import { env } from 'cloudflare:workers'`, `D1Store` must be initialized inline inside `new Mastra({...})`: not extracted to a module-level variable. Alternatively, initialize `D1Store` inside the `fetch` handler after `env` is available. See [CloudflareDeployer reference](/reference/deployer/cloudflare#cloudflare-bindings) for details.
-:::
-
-### Using in a Cloudflare Worker without HTTP routes
-
-If you want to call Mastra directly in a Worker (for example, to run an agent or trigger a workflow) without serving HTTP routes, you don't need `CloudflareDeployer`. Access the D1 binding from the worker's `env` parameter and call Mastra programmatically.
-
-```typescript
-import { D1Store } from '@mastra/cloudflare-d1'
-import { Mastra } from '@mastra/core'
-
-type Env = {
-  DB: D1Database
-}
-
-export default {
-  async fetch(request: Request, env: Env, ctx: ExecutionContext) {
-    const mastra = new Mastra({
-      storage: new D1Store({ id: 'd1-storage', binding: env.DB }),
-    })
-
-    const agent = mastra.getAgent('my-agent')
-    const result = await agent.generate('Hello')
-
-    return Response.json({ text: result.text })
-  },
-}
-```
-
-### Using with REST API
-
-For scripts and other code outside Workers, such as creating the tables from CI, use the REST API. The [durable features](#durable-features) need the Workers binding and stay off with the REST API or a custom client. Workflow runs that a Worker stored with version 2 aren't visible over REST. Create an API token with D1 edit permission and add it to `.env` with your account and database IDs:
-
-```bash title=".env"
-CLOUDFLARE_ACCOUNT_ID=your-account-id
-CLOUDFLARE_D1_DATABASE_ID=your-database-id
-CLOUDFLARE_API_TOKEN=your-api-token
-```
-
-`D1Store` reads only the options you pass, so read the variables in the constructor:
-
-```typescript
-import { D1Store } from '@mastra/cloudflare-d1'
-
-const storage = new D1Store({
-  id: 'd1-storage',
-  accountId: process.env.CLOUDFLARE_ACCOUNT_ID!, // Cloudflare Account ID
-  databaseId: process.env.CLOUDFLARE_D1_DATABASE_ID!, // D1 Database ID
-  apiToken: process.env.CLOUDFLARE_API_TOKEN!, // Cloudflare API Token
-  tablePrefix: 'dev_', // Optional: isolate tables per environment
-})
-```
-
-### Wrangler configuration
-
-Add the D1 database binding to your `wrangler.toml`:
-
-```toml
-[[d1_databases]]
-binding = "DB"
-database_name = "your-database-name"
-database_id = "your-database-id"
-```
-
-Or in `wrangler.jsonc`:
-
-```jsonc
+```jsonc title="wrangler.jsonc"
 {
+  "name": "my-worker",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-27",
+  "compatibility_flags": ["nodejs_compat"],
   "d1_databases": [
     {
       "binding": "DB",
@@ -134,19 +41,59 @@ Or in `wrangler.jsonc`:
 }
 ```
 
-## Verify the setup
+Pass the binding to the store, and register the store as `storage` on the Mastra instance. Agents with [memory](/docs/memory/overview) and workflows use it by default:
 
-Workers bindings exist only inside the Worker runtime, so verify the database from Node.js through the REST API. Use the `.env` values from [Using with REST API](#using-with-rest-api) and run a short script that saves a thread, reads it back, and deletes it:
+```typescript title="src/index.ts"
+import { D1Store } from '@mastra/cloudflare-d1'
+import { Mastra } from '@mastra/core'
+import { assistant } from './agents/assistant'
 
-```typescript title="src/verify-storage.ts"
+export default {
+  async fetch(request, env) {
+    const mastra = new Mastra({
+      agents: { assistant },
+      storage: new D1Store({ id: 'd1-storage', binding: env.DB }),
+    })
+
+    const result = await mastra.getAgent('assistant').generate('Hello')
+    return Response.json({ text: result.text })
+  },
+} satisfies ExportedHandler<Env>
+```
+
+Pass the binding itself, not a session from `withSession()`. A session can read from a replica that's behind and miss what another Worker wrote.
+
+With `CloudflareDeployer`, create the store [inside `new Mastra()`](/reference/deployer/cloudflare#cloudflare-bindings).
+
+### Connect from Node.js
+
+Scripts and CI jobs outside Workers connect through the REST API. Create an API token with D1 edit permission and add it to `.env` with your account and database IDs:
+
+```bash title=".env"
+CLOUDFLARE_ACCOUNT_ID=your-account-id
+CLOUDFLARE_D1_DATABASE_ID=your-database-id
+CLOUDFLARE_API_TOKEN=your-api-token
+```
+
+```typescript title="src/storage.ts"
 import { D1Store } from '@mastra/cloudflare-d1'
 
-const storage = new D1Store({
+export const storage = new D1Store({
   id: 'd1-storage',
   accountId: process.env.CLOUDFLARE_ACCOUNT_ID!,
   databaseId: process.env.CLOUDFLARE_D1_DATABASE_ID!,
   apiToken: process.env.CLOUDFLARE_API_TOKEN!,
 })
+```
+
+`D1Store` reads only the options you pass.
+
+## Verify the setup
+
+Bindings exist only inside Workers, so check the database from Node.js. This script uses the store from [Connect from Node.js](#connect-from-nodejs) to save a thread, read it back, and delete it:
+
+```typescript title="src/verify-storage.ts"
+import { storage } from './storage'
 
 await storage.init()
 const memoryStore = await storage.getStore('memory')
@@ -171,164 +118,132 @@ await memoryStore.deleteThread({ threadId: 'verify-storage' })
 npx tsx --env-file=.env src/verify-storage.ts
 ```
 
-The script prints `Storage works`, and the database now has Mastra's tables. In the Workers runtime, `D1Store` uses the same tables through the binding when both use the same `tablePrefix`. If the script throws, check the three IDs and that the token can edit D1.
+The script prints `Storage works`, and the database has the tables your Worker uses. If it throws, check the IDs and that the token can edit D1.
+
+## Durable agents and workflows
+
+[Durable agents](/docs/harness/durable-agents) and [evented workflows](/docs/server/pubsub#evented-workflows-and-agents) can run on several Workers that share one database:
+
+- A thread has one active run at a time. After a crash, another Worker can take the thread over.
+- A [signal](/docs/signals/overview) sent to a running evented agent is stored in the database and reaches the run on any Worker.
+- An evented step that's delivered twice doesn't save its result twice.
+- Working memory and thread metadata updates from several Workers are merged.
+
+The Workers also need to share a PubSub backend and a server cache. See [running across processes](/docs/signals/running-across-processes#configuration) for the configuration.
+
+These features need the Workers binding. Through the REST API or a custom `client`, evented workflows throw in `createRun()`, signals stay in the memory of one process, and runs stored with version 2 aren't visible.
+
+### Storage version 2
+
+Evented agents save only what changed at each step. To store a workflow's runs the same way, set the experimental [`storageVersion`](/reference/workflows/workflow) option:
+
+```typescript title="src/workflows/report.ts"
+import { createWorkflow } from '@mastra/core/workflows'
+import { z } from 'zod'
+
+export const reportWorkflow = createWorkflow({
+  id: 'report',
+  inputSchema: z.object({ region: z.string() }),
+  outputSchema: z.object({ url: z.string() }),
+  options: { storageVersion: 2 },
+})
+```
+
+## Initialization
+
+`Mastra` calls `init()` before it first uses the store, which creates the tables and indexes. Without `Mastra`, call it yourself:
+
+```typescript
+import { D1Store } from '@mastra/cloudflare-d1'
+
+const storage = new D1Store({ id: 'd1-storage', binding: env.DB })
+
+await storage.init()
+const memoryStore = await storage.getStore('memory')
+```
+
+To create the tables from a deployment step instead, set `disableInit: true` on the store your Worker uses, and call `init()` in that step [from Node.js](#connect-from-nodejs). Run the step again when you upgrade `@mastra/cloudflare-d1`, before you deploy the Worker.
 
 ## Constructor parameters
+
+Pass `binding` in a Worker. Outside Workers, pass `accountId`, `databaseId`, and `apiToken`, or your own `client`.
 
 <PropertiesTable
   content={[
     {
+      name: 'id',
+      type: 'string',
+      description: 'Unique identifier for this storage instance.',
+      isOptional: false,
+    },
+    {
       name: 'binding',
       type: 'D1Database',
-      description: 'Cloudflare D1 Workers binding (for Workers runtime)',
+      description: 'D1 binding of the Worker.',
       isOptional: true,
     },
     {
       name: 'accountId',
       type: 'string',
-      description: 'Cloudflare Account ID (for REST API)',
+      description: 'Cloudflare account ID, for the REST API.',
       isOptional: true,
     },
     {
       name: 'databaseId',
       type: 'string',
-      description: 'Cloudflare D1 Database ID (for REST API)',
+      description: 'D1 database ID, for the REST API.',
       isOptional: true,
     },
     {
       name: 'apiToken',
       type: 'string',
-      description: 'Cloudflare API Token (for REST API)',
+      description: 'Cloudflare API token with D1 edit permission, for the REST API.',
+      isOptional: true,
+    },
+    {
+      name: 'client',
+      type: 'D1Client',
+      description: 'An object with a `query({ sql, params })` method that runs a statement on D1.',
       isOptional: true,
     },
     {
       name: 'tablePrefix',
       type: 'string',
-      description: 'Optional prefix for all table names (useful for environment isolation)',
+      description:
+        'Prefix for all table names, for example to separate environments. Letters, numbers, and underscores only.',
       isOptional: true,
+    },
+    {
+      name: 'disableInit',
+      type: 'boolean',
+      description: 'Turns off automatic [initialization](#initialization).',
+      isOptional: true,
+      defaultValue: 'false',
     },
   ]}
 />
 
-## Additional notes
+## Managed tables
 
-### Schema management
+`init()` creates these tables, with `tablePrefix` before each name:
 
-The storage implementation handles schema creation and updates automatically. It creates the following tables, with any configured `tablePrefix` added before each name:
+- `mastra_threads`, `mastra_messages`, and `mastra_resources`: Threads, messages, and working memory
+- `mastra_workflow_snapshot`: Workflow runs
+- `mastra_workflow_runs` and `mastra_workflow_run_entries`: Workflow runs with storage version 2
+- `mastra_workflow_run_owners` and `mastra_memory_run_fences`: The Worker that owns each run
+- `mastra_scorers`: Scores
+- `mastra_background_tasks`: Background tasks
 
-- `mastra_threads`: Stores conversation threads
-- `mastra_messages`: Stores individual messages
-- `mastra_resources`: Stores resource-scoped working memory
-- `mastra_background_tasks`: Stores background task state
-- `mastra_workflow_snapshot`: Stores workflow run state
-- `mastra_workflow_runs` and `mastra_workflow_run_entries`: Store workflow runs that use storage version 2
-- `mastra_workflow_run_owners`: Stores which process owns each workflow run
-- `mastra_scorers`: Stores scorer results
-- `mastra_memory_run_fences`: Stores memory run fences
+## Move a thread to another resource
 
-### Initialization
-
-When you pass storage to the Mastra class, `init()` is called automatically before any storage operation:
+`saveThread()` throws when the thread belongs to another resource. Move a thread and its messages with `updateThreadResourceId()`:
 
 ```typescript
-import { Mastra } from '@mastra/core'
-import { D1Store } from '@mastra/cloudflare-d1'
-
-type Env = {
-  DB: D1Database
-}
-
-// In a Cloudflare Worker
-export default {
-  async fetch(request: Request, env: Env, ctx: ExecutionContext) {
-    const storage = new D1Store({
-      id: 'd1-storage',
-      binding: env.DB,
-    })
-
-    const mastra = new Mastra({
-      storage, // init() is called automatically
-    })
-
-    // Your handler logic here
-    return new Response('Success')
-  },
-}
+await memoryStore.updateThreadResourceId({ threadId: 'thread-1', resourceId: 'user-2' })
 ```
 
-If you're using storage directly without Mastra, you must call `init()` explicitly to create the tables:
+## Limits
 
-```typescript
-import { D1Store } from '@mastra/cloudflare-d1'
-
-type Env = {
-  DB: D1Database
-}
-
-// In a Cloudflare Worker
-export default {
-  async fetch(request: Request, env: Env, ctx: ExecutionContext) {
-    const storage = new D1Store({
-      id: 'd1-storage',
-      binding: env.DB,
-    })
-
-    // Required when using storage directly
-    await storage.init()
-
-    // Access domain-specific stores via getStore()
-    const memoryStore = await storage.getStore('memory')
-    const thread = await memoryStore?.getThreadById({ threadId: '...' })
-
-    return new Response('Success')
-  },
-}
-```
-
-:::warning
-If `init()` isn't called, tables won't be created and storage operations will fail silently or throw errors.
-:::
-
-### Durable features
-
-With the Workers binding, `D1Store` writes related rows in one D1 batch, which D1 commits or rolls back as a whole. That lets several Workers share the same threads and runs:
-
-- Evented workflows can use D1 as their store. Each step delivery is checked against the stored run, so a repeated delivery doesn't run a finished step again.
-- Workflows can set `storageVersion: 2`, which stores each step result in its own row instead of rewriting the whole run.
-- [Signals](/docs/signals/overview) sent to a running agent are stored with the thread, and only one run at a time takes them.
-- Concurrent writes to working memory and thread metadata are merged.
-
-Upgrade every Worker that shares the database together, and stop the old version before the new one takes traffic. Deploy the new version to 100% of traffic at once with `wrangler deploy` instead of using a gradual deployment. The switch still isn't instant: Cloudflare takes [up to a few seconds](https://developers.cloudflare.com/workers/versions-and-deployments/deployment-management/) to update every location, and requests that are already running finish on the old version. To avoid any overlap, pause new requests and let running ones finish before you deploy.
-
-A Worker on an older version of `@mastra/cloudflare-d1` doesn't see pending signals or runs stored with version 2. After the upgrade, evented agents run on the evented engine instead of in the process that started them, and their new runs use storage version 2. Runs that were suspended before the upgrade can still be resumed.
-
-If you can't stop the old version first, for example because you need a gradual deployment, set [`durable.storageVersion`](/reference/agents/durable-agent) to `1` so that older Workers can read the new runs:
-
-```typescript
-export const mastra = new Mastra({
-  storage: new D1Store({ id: 'd1-storage', binding: env.DB }),
-  durable: { storageVersion: 1 },
-})
-```
-
-Remove the setting once every Worker is upgraded, and keep `storageVersion: 2` off in your workflows until then. This option only keeps runs readable by the older version. While old and new Workers run together, an older one doesn't see pending signals, so signals can be missed, and an old and a new Worker can both answer on the same thread.
-
-D1 has no transaction that stays open while your code decides what to write. When another write changes the same run or thread first, `D1Store` reads again and retries. The number of queries grows faster than the number of parallel writers: in a local test, 10 parallel results on one run took about 70 queries and 50 took about 740. A write that conflicts 50 times throws an error, and its result isn't saved.
-
-Cloudflare limits the [queries per Worker invocation](https://developers.cloudflare.com/d1/platform/limits/) to 1,000 on the Free plan and 10,000 by default on the Paid plan. Keep the `concurrency` of [`.foreach()`](/reference/workflows/workflow-methods/foreach) at 10 or lower, and avoid larger `.parallel()` blocks.
-
-Pass the database binding itself, not a session from `withSession()`. A session can read from a replica that's behind, so a Worker could miss what another one wrote.
-
-These features add a nullable `signalRunId` column to `mastra_threads` and two tables. If you set `disableInit: true`, run `init()` against the database before you deploy the upgrade.
-
-### Limits
-
-D1 stores at most 2 MB in one row. A message, the working memory of a resource, or a workflow run with storage version 1 fails to save above that. With storage version 2, the limit applies to each step result, the workflow state, and the request context separately.
-
-### Thread ownership
-
-Saving a thread with an ID that belongs to another resource throws an error. To move a thread and its messages to another resource, call `updateThreadResourceId()` on the memory store.
-
-### Table creation & migrations
-
-Tables are created automatically when storage is initialized (and can be isolated per environment using the `tablePrefix` option), but advanced schema changes require manual migration and careful planning. Examples include adding columns or changing data types and indexes to avoid data loss.
+- One message, step result, or workflow state can have up to 2 MB, D1's limit for a row. With storage version 1, the whole workflow run must fit. Images stored in messages can exceed it, see [handling large attachments](/docs/memory/memory-processors#handling-large-attachments).
+- Keep the `concurrency` of [`.foreach()`](/reference/workflows/workflow-methods/foreach) at 10 or lower, and avoid larger `.parallel()` blocks. Parallel writes to one run are retried when they conflict, which adds queries, and Cloudflare limits the [queries per Worker invocation](https://developers.cloudflare.com/d1/platform/limits/). A write that conflicts 50 times throws.
+- Thread IDs that start with `mastra-queue:` are reserved.
