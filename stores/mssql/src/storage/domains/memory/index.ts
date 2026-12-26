@@ -1080,15 +1080,16 @@ export class MemoryMSSQL extends MemoryStorage {
       ORDER BY [seq_id] ASC
     `;
 
-    const req = this.pool.request();
-    for (let i = 0; i < paramValues.length; ++i) {
-      req.input(paramNames[i] as string, paramValues[i]);
-    }
-    if (resourceId) {
-      req.input('presource', resourceId);
-    }
-
-    const result = await req.query(finalQuery);
+    const result = await retryWriteRace(() => {
+      const req = this.pool.request();
+      for (let i = 0; i < paramValues.length; ++i) {
+        req.input(paramNames[i] as string, paramValues[i]);
+      }
+      if (resourceId) {
+        req.input('presource', resourceId);
+      }
+      return req.query(finalQuery);
+    });
     const includedRows = result.recordset || [];
 
     const seen = new Set<string>();
@@ -1109,11 +1110,12 @@ export class MemoryMSSQL extends MemoryStorage {
     try {
       let rows: any[] = [];
       let query = `${selectStatement} FROM ${getTableName({ indexName: TABLE_MESSAGES, schemaName: getSchemaName(this.schema) })} WHERE [id] IN (${messageIds.map((_, i) => `@id${i}`).join(', ')})`;
-      const request = this.pool.request();
-      messageIds.forEach((id, i) => request.input(`id${i}`, id));
-
       query += ` ${orderByStatement}`;
-      const result = await request.query(query);
+      const result = await retryWriteRace(() => {
+        const request = this.pool.request();
+        messageIds.forEach((id, i) => request.input(`id${i}`, id));
+        return request.query(query);
+      });
       const remainingRows = result.recordset || [];
       rows.push(...remainingRows);
       rows.sort((a, b) => {
