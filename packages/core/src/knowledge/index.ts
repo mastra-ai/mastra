@@ -523,8 +523,19 @@ export class Knowledge extends MastraBase {
    *
    * @experimental
    */
-  upsertPage(input: KnowledgeUpsertPageInput): Promise<KnowledgeUpsertPageResult> {
-    return upsertKnowledgePage(this.#hostWriter(), input);
+  async upsertPage(input: KnowledgeUpsertPageInput): Promise<KnowledgeUpsertPageResult> {
+    const { function: fn, ...page } = input;
+    if (!fn) return upsertKnowledgePage(this.#hostWriter(), page);
+    const storage = await this.getStorage();
+    if (!storage.getCapabilities().pageRecordsV1) throw new KnowledgeUnsupportedCapabilityError('pageRecordsV1');
+    // Check the reference first, so a bad one never leaves an ordinary page behind.
+    const reference = this.#actions.reference(fn);
+    const result = await upsertKnowledgePage(this.#hostWriter(), page, existing =>
+      this.#actions.checkPage(storage, existing),
+    );
+    const bound = await this.#actions.bindPage(storage, this.#schemas, result.page, reference);
+    if (bound === result.page) return result;
+    return { page: bound, status: result.status === 'created' ? 'created' : 'updated' };
   }
 
   /**

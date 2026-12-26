@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import type { JSONSchema7 } from 'json-schema';
 import { standardSchemaToJSONSchema, toStandardSchema } from '../schema';
 import type { PublicSchema } from '../schema';
@@ -8,6 +9,7 @@ import type { KnowledgePage, KnowledgeActionBinding } from '../storage/domains/k
 import { knowledgeRoleAtLeast } from './declarations';
 import type { KnowledgeRole } from './declarations';
 import type { KnowledgeActionContext } from './dispatch';
+import type { KnowledgePageFunctionInput } from './host-writes';
 import type { KnowledgeImporterBase } from './importers/define';
 import { pageRecord } from './page-record';
 import type { KnowledgeRun } from './run';
@@ -36,6 +38,18 @@ export interface BindKnowledgeAction {
   delegate?: KnowledgeActionBinding['delegate'];
   minimumRole: KnowledgeRole;
   config?: Record<string, unknown>;
+}
+
+/** Set on a function page: the action it is an instance of. Its settings are never included. */
+export interface KnowledgePageFunction {
+  definition: string;
+}
+
+/** A page is a function when it has a default action, as a page is a sequence when it holds items. */
+export function pageFunction(page: KnowledgePage): KnowledgePageFunction | undefined {
+  const binding = page.actionBindings?.find(b => b.action === null);
+  // An owned binding is stored as `owned/<definition>`.
+  return binding && { definition: binding.owner ? binding.definition.slice(6) : binding.definition };
 }
 
 const localName = /^[a-z][a-z0-9_-]{0,63}$/;
@@ -195,6 +209,46 @@ export class KnowledgeActions {
         actionBindings: previous ? bindings.map(b => (b === previous ? binding : b)) : [...bindings, binding],
       },
       provenance: { author: 'host' },
+    });
+  }
+
+  /** The binding a function page needs, resolved against what this Knowledge declares now. */
+  reference({ importer, name, config = {}, minimumRole = 'editor' }: KnowledgePageFunctionInput) {
+    const instance = this.#instances.get(importer);
+    const action = instance?.actions && Object.hasOwn(instance.actions, name) ? instance.actions[name] : undefined;
+    if (!instance || !action) throw new Error(`Importer "${importer}" declares no action "${name}".`);
+    return {
+      instanceId: importer,
+      definition: `${instance.binding.importer}/${name}`,
+      revision: action.revision,
+      minimumRole,
+      config,
+    };
+  }
+
+  /** Refuses a page that is already something else, so it can't become a function page. */
+  async checkPage(storage: KnowledgeStorage, page: KnowledgePage) {
+    if (page.actionBindings?.some(b => b.action !== null))
+      throw new Error('This page has named actions, so it cannot be a function page.');
+    if (await storage.sequences?.getSequence({ pageId: page.id }))
+      throw new Error('This page is a sequence, so it cannot be a function page.');
+  }
+
+  /** Makes `page` an instance of `reference`; the same page back when it already is. */
+  async bindPage(
+    storage: KnowledgeStorage,
+    schemas: KnowledgeSchemaRuntime,
+    page: KnowledgePage,
+    reference: ReturnType<KnowledgeActions['reference']>,
+  ) {
+    await this.checkPage(storage, page);
+    const current = page.actionBindings?.[0];
+    if (current && !current.owner && isDeepStrictEqual({ ...current, ...reference }, current)) return page;
+    return this.bind(storage, schemas, {
+      ...reference,
+      pageId: page.id,
+      expectedVersion: page.version,
+      ...(current && { replaceBindingId: current.id }),
     });
   }
 

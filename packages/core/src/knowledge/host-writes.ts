@@ -22,6 +22,7 @@ import {
 } from '../storage/domains/knowledge/schemas';
 import type { KnowledgePropertySchema } from '../storage/domains/knowledge/schemas';
 import { checkKnowledgeSequencePagePosition } from '../storage/domains/knowledge/sequences';
+import type { KnowledgeRole } from './declarations';
 import { bindKnowledgePattern } from './declarations';
 import {
   knowledgeSubtree,
@@ -74,6 +75,24 @@ export interface KnowledgeUpsertPageInput extends PageFactsInput {
    * still lands on that same page.
    */
   expected?: { id: string; version: number };
+  /**
+   * Makes this a function page: an instance of an action one of this Knowledge's importers declares.
+   * Agents that can read the page and hold `minimumRole` call it with `knowledge_call`. Writing it again
+   * replaces the reference only when something in it changed. Left as it is when omitted.
+   */
+  function?: KnowledgePageFunctionInput;
+}
+
+/** @experimental */
+export interface KnowledgePageFunctionInput {
+  /** The id of the importer instance that declares the action. */
+  importer: string;
+  /** The action's name in that importer's `actions`. */
+  name: string;
+  /** Settings for this instance, given to the action as `config`. Never shown to page readers. */
+  config?: Record<string, unknown>;
+  /** The role a caller needs on the page. Default `editor`. */
+  minimumRole?: KnowledgeRole;
 }
 
 /** @experimental */
@@ -286,12 +305,18 @@ async function upsertAt(
   fields: { name: string; description?: string; body?: string },
   provenance: KnowledgeProvenance,
   overwrite: boolean,
-  write?: { host: KnowledgeHostWriter; input: KnowledgeUpsertPageInput; parent: KnowledgePage },
+  write?: {
+    host: KnowledgeHostWriter;
+    input: KnowledgeUpsertPageInput;
+    parent: KnowledgePage;
+    check?: (existing: KnowledgePage) => Promise<void>;
+  },
 ): Promise<KnowledgeUpsertPageResult & { renamed?: boolean }> {
   for (let attempt = 1; ; attempt++) {
     const existing = await storage.getPageByPath({ scopeId, path, read: 'all' });
     const problem = !existing && knowledgePageKeySeparatorProblem(path.at(-1)!);
     if (problem) throw new KnowledgeToolInputError('KNOWLEDGE_PAGE_KEY_INVALID', problem);
+    if (existing) await write?.check?.(existing);
     try {
       const record = write
         ? await pageRecord(storage, write.host.schemas, write.input, {
@@ -348,10 +373,16 @@ function hostPlacementPrincipals(runtime: KnowledgeScopeRuntime, address: string
   return [...principals];
 }
 
-/** @internal */
+/**
+ * `check` can refuse the page already at the path. It runs on each version about to be replaced,
+ * before anything on that page is written.
+ *
+ * @internal
+ */
 export async function upsertKnowledgePage(
   host: KnowledgeHostWriter,
   input: KnowledgeUpsertPageInput,
+  check?: (existing: KnowledgePage) => Promise<void>,
 ): Promise<KnowledgeUpsertPageResult> {
   await host.runtime.resolve();
   const keys = splitPath(input.path);
@@ -362,7 +393,7 @@ export async function upsertKnowledgePage(
       'Strictness belongs to the property schema.',
     );
   refuseUnstorableText(await host.getStorage(), input, ['scope', 'path', 'name', 'description', 'body', 'author']);
-  if (input.expected) return updateExpectedPage(host, input, keys, input.expected, provenance);
+  if (input.expected) return updateExpectedPage(host, input, keys, input.expected, provenance, check);
   if (hasPageFacts(input)) {
     const store = await host.getStorage();
     const [home] = await store.getScopesByAddress([input.scope]);
@@ -391,7 +422,7 @@ export async function upsertKnowledgePage(
     { name: input.name, description: input.description, body: input.body },
     provenance,
     true,
-    { host, input, parent: destination },
+    { host, input, parent: destination, check },
   );
   await afterPageWrite(host, storage, result, renamed);
   return result;
@@ -426,6 +457,7 @@ async function updateExpectedPage(
   keys: string[],
   expected: { id: string; version: number },
   provenance: KnowledgeProvenance,
+  check?: (existing: KnowledgePage) => Promise<void>,
 ): Promise<KnowledgeUpsertPageResult> {
   await host.runtime.checkDeclarations();
   const storage = await host.getStorage();
@@ -433,6 +465,7 @@ async function updateExpectedPage(
   if (scope) host.runtime.assertCurrentScope(scope);
   const page = scope ? await storage.getPageByPath({ scopeId: scope.id, path: keys, read: 'all' }) : null;
   if (page?.id !== expected.id || page.version !== expected.version) throw new KnowledgeConflictError(expected.id);
+  await check?.(page);
   const fields = { name: input.name, description: input.description, body: input.body };
   const record = await pageRecord(storage, host.schemas, input, {
     host: true,

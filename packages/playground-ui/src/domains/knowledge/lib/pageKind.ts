@@ -4,6 +4,7 @@ import type { KnowledgePagePayload } from '../pageTypes';
 export function pageKindLabel(page: KnowledgePagePayload): string {
   if (page.isScope) return page.displayLabel ?? 'Scope';
   if (page.sequence) return page.sequence.orderBy === 'timeline' ? 'Timeline' : 'Ordered';
+  if (page.function) return 'Function';
   return 'Page';
 }
 

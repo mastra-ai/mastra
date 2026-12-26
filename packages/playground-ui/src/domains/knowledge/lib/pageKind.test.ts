@@ -18,6 +18,10 @@ describe('pageKindLabel', () => {
     expect(pageKindLabel(page({ sequence: { orderBy: 'position' } }))).toBe('Ordered');
   });
 
+  it('names a function', () => {
+    expect(pageKindLabel(page({ function: { definition: 'shell/run' } }))).toBe('Function');
+  });
+
   it('keeps a scope a scope even when it reports sequence info', () => {
     expect(pageKindLabel(page({ isScope: true, sequence: { orderBy: 'timeline' } }))).toBe('Scope');
   });
