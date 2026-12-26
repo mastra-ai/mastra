@@ -1440,13 +1440,18 @@ export class MemoryMSSQL extends MemoryStorage {
           request.input('role', message.role);
           request.input('type', message.type || 'v2');
           request.input('resourceId', message.resourceId);
+          request.input('pending', pendingQueueThreadId(message.threadId!));
+          request.input('taken', takenQueueThreadId(message.threadId!));
+          request.input('queued', queuedQueueThreadId(message.threadId!));
+          // A queued signal saved under its own thread becomes a message that takes the saved
+          // createdAt; any other existing row keeps its createdAt.
           const mergeSql = `MERGE INTO ${this.#messagesTable} AS target
             USING (SELECT @id AS id) AS src
             ON target.id = src.id
             WHEN MATCHED THEN UPDATE SET
               thread_id = @thread_id,
               content = @content,
-              [createdAt] = @createdAt,
+              [createdAt] = CASE WHEN target.thread_id IN (@pending, @taken, @queued) THEN @createdAt ELSE target.[createdAt] END,
               role = @role,
               type = @type,
               resourceId = @resourceId

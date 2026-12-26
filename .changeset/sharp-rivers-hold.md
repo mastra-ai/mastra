@@ -26,6 +26,7 @@ const workflow = createWorkflow({
 - A workflow step delivered twice no longer runs again after it finished.
 - Working memory updates from several servers no longer overwrite each other.
 - A late step result no longer brings a deleted workflow run back.
+- Saving a message again keeps its `createdAt`, so it no longer moves in the conversation.
 
 **`saveThread` keeps a thread's owner**
 
