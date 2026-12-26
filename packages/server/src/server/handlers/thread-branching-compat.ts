@@ -64,6 +64,8 @@ export type GeneratedMessagePersistenceInput = {
   requireThreadCreation?: boolean;
   /** @internal Store the messages without writing semantic recall vectors; the SemanticRecall processor writes them. */
   skipVectors?: boolean;
+  /** @internal Message-list timestamps record run order; server defaults must append. */
+  generatedTimestampSource?: 'message-list' | 'server';
 };
 
 export type InternalThreadBranchState = {
@@ -176,6 +178,7 @@ export async function persistGeneratedMessages(
       thread: _thread,
       requireThreadCreation: _requireThreadCreation,
       skipVectors: _skipVectors,
+      generatedTimestampSource: _generatedTimestampSource,
       ...saveInput
     } = input;
     return memory.saveMessages(saveInput);
@@ -201,6 +204,7 @@ export async function persistMessagesWithThreadCreation(
       thread: _thread,
       requireThreadCreation: _requireThreadCreation,
       skipVectors: _skipVectors,
+      generatedTimestampSource: _generatedTimestampSource,
       ...saveInput
     } = input;
     return memory.saveMessages(saveInput);

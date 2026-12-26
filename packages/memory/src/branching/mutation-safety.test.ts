@@ -717,27 +717,48 @@ describe('branch mutation integrity', () => {
     expect(saveStorage).not.toHaveBeenCalled();
   });
 
-  it('accepts re-saving a mixed batch whose stored rows were already reordered by generated normalization', async () => {
+  it('places an unmarked generated timestamp after a later client timestamp in a mixed save', async () => {
     await memory.createThread({ threadId: 'ordinary', resourceId });
-    const at = (ms: number) => new Date(forkTime.getTime() + ms);
-    const lateSignal = message('late-signal', 'ordinary', at(11));
-    await memory.saveMessages({ messages: [lateSignal] });
-    const earlyUser = message('early-user', 'ordinary', at(1));
-    const reply = message('reply', 'ordinary', at(5));
-    // The reply is placed after the stored tail, so it now sorts after the signal.
-    await persistGeneratedMessages(memory, { messages: [earlyUser, reply] }, [reply.id]);
-    const storedReply = (await store.listMessagesById({ messageIds: [reply.id] })).messages[0]!;
-    expect(storedReply.createdAt.getTime()).toBeGreaterThan(lateSignal.createdAt.getTime());
-
-    await expect(
-      persistGeneratedMessages(memory, { messages: [earlyUser, reply, lateSignal] }, [reply.id]),
-    ).resolves.toBeDefined();
-
-    const backdated = message('zzz-backdated', 'ordinary', at(2));
-    await expect(
-      persistGeneratedMessages(memory, { messages: [earlyUser, reply, backdated] }, [reply.id]),
-    ).rejects.toMatchObject({ id: 'BRANCH_MUTATION_CONFLICT' });
+    const user = message('user', 'ordinary', new Date(5000));
+    const reply = message('reply', 'ordinary', new Date(0));
+    await persistGeneratedMessages(memory, { messages: [user, reply] }, [reply.id]);
+    const stored = await store.listMessages({
+      threadId: 'ordinary',
+      orderBy: { field: 'createdAt', direction: 'ASC' },
+    });
+    expect(stored.messages.map(row => [row.id, row.createdAt.getTime()])).toEqual([
+      ['user', 5000],
+      ['reply', 5001],
+    ]);
   });
+
+  it.each([
+    { generatedTimestampSource: 'message-list' as const, replyTime: 5 },
+    { generatedTimestampSource: undefined, replyTime: 12 },
+  ])(
+    'keeps the saved order on a mixed re-save (timestamp source: $generatedTimestampSource)',
+    async ({ generatedTimestampSource, replyTime }) => {
+      await memory.createThread({ threadId: 'ordinary', resourceId });
+      const at = (ms: number) => new Date(forkTime.getTime() + ms);
+      const lateSignal = message('late-signal', 'ordinary', at(11));
+      await memory.saveMessages({ messages: [lateSignal] });
+      const earlyUser = message('early-user', 'ordinary', at(1));
+      const reply = message('reply', 'ordinary', at(5));
+      // Only the message list knows the reply started before the signal arrived.
+      await persistGeneratedMessages(memory, { messages: [earlyUser, reply], generatedTimestampSource }, [reply.id]);
+      const storedReply = (await store.listMessagesById({ messageIds: [reply.id] })).messages[0]!;
+      expect(storedReply.createdAt).toEqual(at(replyTime));
+
+      await expect(
+        persistGeneratedMessages(memory, { messages: [earlyUser, reply, lateSignal] }, [reply.id]),
+      ).resolves.toBeDefined();
+
+      const backdated = message('zzz-backdated', 'ordinary', at(2));
+      await expect(
+        persistGeneratedMessages(memory, { messages: [earlyUser, reply, backdated] }, [reply.id]),
+      ).rejects.toMatchObject({ id: 'BRANCH_MUTATION_CONFLICT' });
+    },
+  );
 
   it('accepts a mixed batch whose input rows are out of order with each other', async () => {
     // A reminder anchored before another input row is stamped 1 ms earlier but added after it.
@@ -759,12 +780,12 @@ describe('branch mutation integrity', () => {
   it('keeps the stored timestamp when re-saving a once-generated row from a stale copy', async () => {
     await memory.createThread({ threadId: 'ordinary', resourceId });
     const at = (ms: number) => new Date(forkTime.getTime() + ms);
-    // The reply starts streaming, then the user sends a message before the reply is saved.
+    // The reply shares the user message's time, so the save moves it one step later.
+    const userMessage = message('user', 'ordinary', at(1));
     const reply = message('reply', 'ordinary', at(1));
-    const userMessage = message('user', 'ordinary', at(2));
     await persistGeneratedMessages(memory, { messages: [userMessage, reply] }, [reply.id]);
     const storedReply = (await store.listMessagesById({ messageIds: [reply.id] })).messages[0]!;
-    expect(storedReply.createdAt.getTime()).toBeGreaterThan(userMessage.createdAt.getTime());
+    expect(storedReply.createdAt).toEqual(at(2));
 
     // Observational memory moved the reply out of the run's output, so it is re-saved as input
     // with its in-memory timestamp, next to a newly generated continuation.
@@ -822,19 +843,48 @@ describe('branch mutation integrity', () => {
     ).toEqual([]);
   });
 
-  it('places a generated reply after the stored tail without reading the whole thread', async () => {
+  it('keeps a reply after the input it answers when both have the same time, and before a later signal', async () => {
     await memory.createThread({ threadId: 'ordinary', resourceId });
-    const tailTime = new Date(forkTime.getTime() + 19_000);
+    const at = (ms: number) => new Date(forkTime.getTime() + ms);
+    await memory.saveMessages({ messages: [message('late-signal', 'ordinary', at(50))] });
+    // The reply ids sort before the question's id, so a shared time would load them first.
+    const question = message('question', 'ordinary', at(1));
+    const first = message('a-first', 'ordinary', at(1));
+    const second = message('b-second', 'ordinary', at(1));
+
+    await persistGeneratedMessages(
+      memory,
+      { messages: [question, first, second], generatedTimestampSource: 'message-list' },
+      [first.id, second.id],
+    );
+
+    const stored = await store.listMessages({
+      threadId: 'ordinary',
+      orderBy: { field: 'createdAt', direction: 'ASC' },
+    });
+    expect(stored.messages.map(item => item.id)).toEqual(['question', 'a-first', 'b-second', 'late-signal']);
+    expect(new Set(stored.messages.map(item => item.createdAt.getTime())).size).toBe(4);
+  });
+
+  it('places a branch reply stamped at its branch point after the stored tail without reading the whole thread', async () => {
+    const branch = await memory.branchThread({ threadId: 'root', branchPointMessageId: 'fork' });
+    const tailTime = new Date(forkTime.getTime() + 20_000);
     await memory.saveMessages({
       messages: Array.from({ length: 20 }, (_, index) =>
-        message(`stored-${String(index).padStart(2, '0')}`, 'ordinary', new Date(forkTime.getTime() + index * 1000)),
+        message(
+          `stored-${String(index).padStart(2, '0')}`,
+          branch.thread.id,
+          new Date(forkTime.getTime() + (index + 1) * 1000),
+        ),
       ),
     });
     const listMessages = vi.spyOn(store, 'listMessages');
-    const user = message('new-user', 'ordinary', new Date(forkTime.getTime() + 1000));
-    const reply = message('new-reply', 'ordinary', new Date(forkTime.getTime() + 2000));
+    const user = message('new-user', branch.thread.id, new Date(forkTime.getTime() + 1500));
+    const reply = message('new-reply', branch.thread.id, forkTime);
 
-    await persistGeneratedMessages(memory, { messages: [user, reply] }, [reply.id]);
+    await persistGeneratedMessages(memory, { messages: [user, reply], generatedTimestampSource: 'message-list' }, [
+      reply.id,
+    ]);
 
     const storedReply = (await store.listMessagesById({ messageIds: [reply.id] })).messages[0]!;
     expect(storedReply.createdAt.getTime()).toBe(tailTime.getTime() + 1);

@@ -19,6 +19,7 @@ describe('@mastra/core/memory/internal generated-message persistence types', () 
       thread?: StorageThreadType;
       requireThreadCreation?: boolean;
       skipVectors?: boolean;
+      generatedTimestampSource?: 'message-list' | 'server';
     }>();
     expectTypeOf(persistGeneratedMessages).parameter(0).toEqualTypeOf<MastraMemory>();
     expectTypeOf(persistGeneratedMessages).parameter(2).toEqualTypeOf<readonly string[]>();

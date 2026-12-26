@@ -212,6 +212,11 @@ type NormalizedObservationalMemoryConfig = MemoryObservationalMemoryOptions & {
   retrieval?: boolean | { vector?: boolean; scope?: 'thread' | 'resource'; instructions?: string };
 };
 
+type GeneratedMessages = {
+  ids: readonly string[];
+  timestampSource?: GeneratedMessagePersistenceInput['generatedTimestampSource'];
+};
+
 type MessageMutationOperation<T> = (
   validatedMessages: MastraDBMessage[],
   existingMessagesById: Map<string, MastraDBMessage>,
@@ -1378,7 +1383,7 @@ export class Memory extends MastraMemory {
     memoryStore: MemoryStorage,
     messages: MastraDBMessage[],
     operation: MessageMutationOperation<T>,
-    generatedMessageIds: readonly string[] = [],
+    generated: GeneratedMessages = { ids: [] },
     threadToCreate?: StorageThreadType,
     requireThreadCreation = false,
   ): Promise<T> {
@@ -1386,7 +1391,7 @@ export class Memory extends MastraMemory {
     // in a branch tree, batches that do not fit that attempt, and thread creation, done under the locks.
     let foundBranchTree: { existingMessages: MastraDBMessage[] } | undefined;
     if (!threadToCreate) {
-      const attempt = await this.mutateThreadsOutsideBranchTree(memoryStore, messages, operation, generatedMessageIds);
+      const attempt = await this.mutateThreadsOutsideBranchTree(memoryStore, messages, operation, generated);
       if (attempt.kind === 'applied') return attempt.result;
       if (attempt.kind === 'found-branch-tree') foundBranchTree = attempt;
     }
@@ -1410,7 +1415,7 @@ export class Memory extends MastraMemory {
       const threadById = await this.loadThreadsById(memoryStore, lockScope.ownerThreadIds);
       if (
         !threadToCreate &&
-        generatedMessageIds.length === 0 &&
+        generated.ids.length === 0 &&
         !(await this.anyThreadInBranchTree(memoryStore, threadById))
       ) {
         return operation(messages, initialExistingById);
@@ -1443,7 +1448,7 @@ export class Memory extends MastraMemory {
       const validatedMessages = await this.validateMessageMutation({
         memoryStore,
         messages,
-        generatedMessageIds,
+        generated,
         threadById,
         readyChildBranchPoints,
         existingById,
@@ -1579,7 +1584,7 @@ export class Memory extends MastraMemory {
     memoryStore: MemoryStorage,
     messages: MastraDBMessage[],
     operation: MessageMutationOperation<T>,
-    generatedMessageIds: readonly string[],
+    generated: GeneratedMessages,
   ): Promise<OutsideBranchTreeAttempt<T>> {
     const owners = this.ownersClaimedByMessages(messages);
     if (!owners) return NOT_ELIGIBLE;
@@ -1596,14 +1601,14 @@ export class Memory extends MastraMemory {
       }
 
       const existingById = new Map(storedRows.map(message => [message.id, message]));
-      if (generatedMessageIds.length === 0) {
+      if (generated.ids.length === 0) {
         const result = await operation(messages, existingById);
         return { kind: 'applied', result };
       }
       const validatedMessages = await this.validateMessageMutation({
         memoryStore,
         messages,
-        generatedMessageIds,
+        generated,
         threadById,
         readyChildBranchPoints: new Map(), // no thread here has a branch
         existingById,
@@ -1684,14 +1689,14 @@ export class Memory extends MastraMemory {
   private async validateMessageMutation({
     memoryStore,
     messages,
-    generatedMessageIds,
+    generated: { ids: generatedMessageIds, timestampSource },
     threadById,
     readyChildBranchPoints,
     existingById,
   }: {
     memoryStore: MemoryStorage;
     messages: MastraDBMessage[];
-    generatedMessageIds: readonly string[];
+    generated: GeneratedMessages;
     threadById: Map<string, StorageThreadType>;
     /** The branch points of each thread's ready branches; rows at or before one are referenced. */
     readyChildBranchPoints: Map<string, InternalThreadBranchMetadata[]>;
@@ -1701,7 +1706,8 @@ export class Memory extends MastraMemory {
     const mixedTrustedBatch = generatedIds.size > 0 && generatedIds.size < messages.length;
     const latestTupleByThread = new Map<string, { createdAt: Date; id: string }>();
     const latestGeneratedTupleByThread = new Map<string, { createdAt: Date; id: string }>();
-    const generatedLowerBoundByThread = new Map<string, number>();
+    const storedTailByThread = new Map<string, number>();
+    const listedTimesByThread = new Map<string, Set<number>>();
     const validatedMessages: MastraDBMessage[] = [];
 
     for (const inputMessage of messages) {
@@ -1736,30 +1742,36 @@ export class Memory extends MastraMemory {
       if (generatedIds.has(message.id)) {
         if (existing) {
           message = { ...message, createdAt: existing.createdAt };
-        } else if (participatesInBranchTree || mixedTrustedBatch) {
-          if (!generatedLowerBoundByThread.has(message.threadId)) {
-            const tail = await memoryStore.listMessages({
-              threadId: message.threadId,
-              page: 0,
-              perPage: 1,
-              orderBy: { field: 'createdAt', direction: 'DESC' },
-            });
-            const latest = tail.messages[0];
-            let lowerBound = latest ? new Date(latest.createdAt).getTime() : -Infinity;
-            if (ownerBranch) lowerBound = Math.max(lowerBound, ownerBranch.branchPointCreatedAt.getTime());
-            for (const child of ownerReadyChildren) {
-              lowerBound = Math.max(lowerBound, child.branchPointCreatedAt.getTime());
+        } else if (participatesInBranchTree || mixedTrustedBatch || timestampSource === 'server') {
+          // Only a message list records when a reply started relative to later signals. Server defaults
+          // must append even when the entire request lacks timestamps and the stored clock is ahead.
+          let branchPointTime = ownerBranch ? ownerBranch.branchPointCreatedAt.getTime() : -Infinity;
+          for (const child of ownerReadyChildren) {
+            branchPointTime = Math.max(branchPointTime, child.branchPointCreatedAt.getTime());
+          }
+          let time = message.createdAt.getTime();
+          if (timestampSource !== 'message-list' || time <= branchPointTime) {
+            if (!storedTailByThread.has(message.threadId)) {
+              const tail = await memoryStore.listMessages({
+                threadId: message.threadId,
+                page: 0,
+                perPage: 1,
+                orderBy: { field: 'createdAt', direction: 'DESC' },
+              });
+              const latest = tail.messages[0];
+              storedTailByThread.set(message.threadId, latest ? new Date(latest.createdAt).getTime() : -Infinity);
             }
-            generatedLowerBoundByThread.set(message.threadId, lowerBound);
+            const listedBefore = latestTupleByThread.get(message.threadId)?.createdAt.getTime() ?? -Infinity;
+            time = Math.max(
+              time,
+              Math.max(branchPointTime, storedTailByThread.get(message.threadId)!, listedBefore) + 1,
+            );
           }
-          const previousAccepted = latestTupleByThread.get(message.threadId);
-          const minimumTimestamp = Math.max(
-            generatedLowerBoundByThread.get(message.threadId)! + 1,
-            (previousAccepted?.createdAt.getTime() ?? -Infinity) + 1,
-          );
-          if (message.createdAt.getTime() < minimumTimestamp) {
-            message = { ...message, createdAt: new Date(minimumTimestamp) };
-          }
+          const generatedBefore = latestGeneratedTupleByThread.get(message.threadId)?.createdAt.getTime() ?? -Infinity;
+          time = Math.max(time, generatedBefore + 1);
+          // On a shared time the ids decide the order, so step past the rows listed before this one.
+          while (listedTimesByThread.get(message.threadId)?.has(time)) time++;
+          if (time !== message.createdAt.getTime()) message = { ...message, createdAt: new Date(time) };
         }
       }
 
@@ -1807,6 +1819,9 @@ export class Memory extends MastraMemory {
           });
         }
       }
+
+      const listedTimes = listedTimesByThread.get(message.threadId!) ?? new Set<number>();
+      listedTimesByThread.set(message.threadId!, listedTimes.add(message.createdAt.getTime()));
 
       if (ownerBranch) {
         const lowerBound = {
@@ -3288,6 +3303,7 @@ ${workingMemory}`;
       thread,
       requireThreadCreation,
       skipVectors,
+      generatedTimestampSource,
     }: GeneratedMessagePersistenceInput,
     generatedMessageIds: readonly string[],
   ): Promise<{ messages: MastraDBMessage[]; usage?: { tokens: number } }> {
@@ -3322,7 +3338,7 @@ ${workingMemory}`;
       const result = await this.writeValidatedMessages(
         memoryStore,
         dbMessages,
-        generatedMessageIds,
+        { ids: generatedMessageIds, timestampSource: generatedTimestampSource },
         phasesMs,
         thread,
         requireThreadCreation,
@@ -3371,7 +3387,7 @@ ${workingMemory}`;
   private writeValidatedMessages(
     memoryStore: MemoryStorage,
     messages: MastraDBMessage[],
-    generatedMessageIds: readonly string[],
+    generated: GeneratedMessages,
     phasesMs: { mutationChecks: number; write: number; validate: number },
     thread?: StorageThreadType,
     requireThreadCreation?: boolean,
@@ -3403,7 +3419,7 @@ ${workingMemory}`;
           else phasesMs.validate = Date.now() - validateStartedAt;
         }
       },
-      generatedMessageIds,
+      generated,
       thread,
       requireThreadCreation,
     ).finally(() => {
@@ -3881,7 +3897,8 @@ ${workingMemory}`;
       await this.writeValidatedMessages(
         memoryStore,
         persistableMessages,
-        generatedMessageIds.filter(messageId => persistedIds.has(messageId)),
+        // Sealed responses come from the live message list, before the normal step save.
+        { ids: generatedMessageIds.filter(messageId => persistedIds.has(messageId)), timestampSource: 'message-list' },
         phasesMs,
       );
       endMemorySpan(span, { output: { success: true }, metadata: { phasesMs } });
