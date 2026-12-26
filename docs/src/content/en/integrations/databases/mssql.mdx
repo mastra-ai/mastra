@@ -199,7 +199,8 @@ import { Mastra } from '@mastra/core'
 import { MSSQLStore } from '@mastra/mssql'
 
 const storage = new MSSQLStore({
-  connectionString: process.env.DATABASE_URL,
+  id: 'mssql-storage',
+  connectionString: process.env.DATABASE_URL!,
 })
 
 const mastra = new Mastra({
@@ -214,7 +215,7 @@ import { MSSQLStore } from '@mastra/mssql'
 
 const storage = new MSSQLStore({
   id: 'mssql-storage',
-  connectionString: process.env.DATABASE_URL,
+  connectionString: process.env.DATABASE_URL!,
 })
 
 // Required when using storage directly
