@@ -392,6 +392,22 @@ A binding adds no sequence entry. Bind to a child page to give that entry an act
 
 Register the same instance ID and revision after a restart. Use page record storage and upgrade every writer before binding actions. Older writers may discard the metadata. Keep configuration free of secrets. Implementations run as trusted code and must return only information the caller can see. Dispatch runs locally unless the host pins an execution owner.
 
+### Stream progress
+
+An action can show output before it finishes. Send `data-*` chunks through `writer`, which is absent when the caller has no stream:
+
+```typescript
+execute: async ({ writer, caller }: KnowledgeActionContext) => {
+  await writer?.custom({
+    type: 'data-progress',
+    data: { message: 'Reading messages', toolCallId: caller.toolCallId },
+  })
+  return 'done'
+}
+```
+
+Dispatch rechecks access before each chunk. If the caller loses access, `signal` aborts and the call is refused. Pass `signal` to external work so it stops too.
+
 ### Pin an execution owner
 
 To run the preview on a specific worker, use this binding instead of the local one above. Register the same importer instance and revision at both ends. Pass `ownerTransport` to the `Knowledge` constructor alongside your existing storage, scopes, tools and importers.

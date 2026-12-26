@@ -4,6 +4,8 @@ import { toStandardSchema } from '../schema';
 import { KnowledgeConflictError } from '../storage/domains/knowledge';
 import { isJsonValue } from '../storage/domains/knowledge/json';
 import type { KnowledgePage } from '../storage/domains/knowledge/pages';
+import type { DataChunkType } from '../stream/types';
+import type { ToolStream } from '../tools/stream';
 import type { KnowledgeActions } from './bindings';
 import { knowledgeRoleAtLeast } from './declarations';
 import { boundedDelegation } from './delegation';
@@ -27,12 +29,25 @@ export interface KnowledgeActionContext {
   pageId: string;
   bindingId: string;
   invocationId: string;
-  caller: { principals: readonly string[]; agentId?: string; resourceId?: string; threadId?: string; runId?: string };
+  caller: {
+    principals: readonly string[];
+    agentId?: string;
+    resourceId?: string;
+    threadId?: string;
+    runId?: string;
+    toolCallId?: string;
+  };
   config: Record<string, unknown>;
   signal: AbortSignal;
   deadline: number;
   submission?: { stage(targetId: string, expectedVersion: number, body: string): void };
   knowledge: { read(ref: string): Promise<unknown> };
+  /**
+   * Streams transient progress to the caller while the action runs. Access is rechecked before each
+   * chunk; losing it stops the action. Never rejects. Absent when the caller has no stream, for
+   * delegated actions, and on remote owners.
+   */
+  writer?: { custom(chunk: DataChunkType): Promise<void> };
 }
 
 type Refusal = 'not_found' | 'unavailable' | 'invalid_input' | 'invalid_output' | 'conflict' | 'cancelled';
@@ -70,7 +85,11 @@ export async function dispatchKnowledgeAction(
   read: (ref: string) => Promise<unknown>,
   schemas: KnowledgeSchemaRuntime | undefined,
   indexSubmission: (page: KnowledgePage) => Promise<void>,
-  context?: KnowledgeRunContext & { abortSignal?: AbortSignal; agent?: { runId?: string } },
+  context?: KnowledgeRunContext & {
+    abortSignal?: AbortSignal;
+    agent?: { runId?: string; toolCallId?: string };
+    writer?: Pick<ToolStream, 'custom'>;
+  },
 ) {
   const invocationId = randomUUID();
   let committing = false;
@@ -114,6 +133,30 @@ export async function dispatchKnowledgeAction(
       if (signal.aborted) resolve(false);
       else signal.addEventListener('abort', () => resolve(false), { once: true });
     });
+    let revoked = false;
+    const stopped = () => refuse(revoked ? 'conflict' : 'cancelled');
+    let streaming = true;
+    let streamed: Promise<void> = Promise.resolve();
+    const stream = context?.writer;
+    // Chunks stay in order, and each is sent only while the caller still holds the action.
+    const writer = stream && {
+      custom: (chunk: DataChunkType) => {
+        if (!streaming) return Promise.resolve();
+        return (streamed = streamed.then(async () => {
+          try {
+            if (signal.aborted) return;
+            if (!(await current())) {
+              revoked = true;
+              controller.abort();
+              return;
+            }
+            if (!signal.aborted) await stream.custom({ ...chunk, transient: true });
+          } catch {
+            // Progress is best effort. The final result has its own access checks.
+          }
+        }));
+      },
+    };
     let routing = false;
     let projected = false;
     const project = async (updated: KnowledgePage) => {
@@ -127,7 +170,7 @@ export async function dispatchKnowledgeAction(
       if (parsed.issues) return refuse('invalid_input');
       if ((await current())?.page.version !== page.version) return refuse('conflict');
       signal.throwIfAborted();
-      const { agentId, resourceId, threadId, runId } = context?.agent ?? {};
+      const { agentId, resourceId, threadId, runId, toolCallId } = context?.agent ?? {};
       const inputs: { ref: string; value: unknown }[] = [];
       const scoped =
         binding.execution &&
@@ -141,7 +184,7 @@ export async function dispatchKnowledgeAction(
         deadline,
         signal,
         config: structuredClone(binding.config),
-        caller: { principals: [...principals], agentId, resourceId, threadId, runId },
+        caller: { principals: [...principals], agentId, resourceId, threadId, runId, toolCallId },
         knowledge: {
           read: async ref => {
             signal.throwIfAborted();
@@ -169,9 +212,12 @@ export async function dispatchKnowledgeAction(
             )
           : await action.execute({
               ...actionContext,
+              ...(writer ? { writer } : {}),
               ...(nested ? { delegate: nested.invoke } : scoped ? { submission: scoped.submission } : {}),
             });
       routing = false;
+      streaming = false;
+      await Promise.race([streamed, cancelled]);
       if (signal.aborted && binding.owner && registry.ownerTransport?.recovery) return pending();
       scoped?.seal();
       nested?.check();
@@ -224,14 +270,14 @@ export async function dispatchKnowledgeAction(
         invoke().catch(error => {
           if (committing || error instanceof OwnerOutcomePending) return pending();
           if (error instanceof KnowledgeConflictError) return refuse('conflict');
-          return refuse(signal.aborted ? 'cancelled' : 'unavailable');
+          return signal.aborted ? stopped() : refuse('unavailable');
         }),
         new Promise<ReturnType<typeof refuse>>(resolve =>
           signal.addEventListener(
             'abort',
             () => {
               // Once a write starts, settle its transaction before deciding what to report.
-              if (!committing && !routing) resolve(refuse('cancelled'));
+              if (!committing && !routing) resolve(stopped());
             },
             { once: true },
           ),
@@ -239,7 +285,7 @@ export async function dispatchKnowledgeAction(
       ]);
       if (projected && outcome.status === 'pending') return outcome;
       if (binding.execution && outcome.status !== 'success') {
-        const refusal = outcome.status === 'refused' ? outcome : refuse(signal.aborted ? 'cancelled' : 'unavailable');
+        const refusal = outcome.status === 'refused' ? outcome : signal.aborted ? stopped() : refuse('unavailable');
         try {
           const targetId = binding.execution.targetId;
           const resolution = await initial.run.storage.transaction(async tx => {

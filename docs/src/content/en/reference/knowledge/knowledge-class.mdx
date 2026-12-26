@@ -158,6 +158,8 @@ The host passes a `BindKnowledgeAction` and receives the updated page. Supply `p
 
 Each `KnowledgeAction` declares `description`, `revision`, `inputSchema`, `outputSchema`, `timeoutMs` and `execute`. Its `KnowledgeActionContext` provides normalized `args`, `reason`, `config`, `pageId`, `bindingId`, `invocationId`, `caller` principals and available agent IDs, `signal`, a `deadline` in epoch milliseconds and `knowledge.read(ref)` with caller access. The input schema must declare a top-level object. Dispatch rechecks scoped reads one at a time before returning the result. These checks give no atomic snapshot across pages. Honor cancellation in any external work. A timeout can withhold a response but can't undo an effect.
 
+When the caller has a stream, the context also provides `writer.custom(chunk)` for progress while the action runs. `caller.toolCallId` links a chunk to its call. Chunks arrive in order, are always transient and never reject. Dispatch checks access before each one and stops the action if access was lost. Streamed output can't be recalled, so the caller may have seen progress from a call whose final result is withheld. Delegated actions and pinned execution owners get no writer.
+
 #### Execution owners
 
 Import `KnowledgeOwnerTransport`, `KnowledgeOwnerRecovery`, `knowledgeOwnerEndpoint`, `KnowledgeOwnerTicket` and `KnowledgeOwnerCapability` from `@mastra/core/knowledge`. Set `Knowledge`'s `ownerTransport` and pass `owner` to `bindAction()` to require that worker. Use a lowercase letter followed by up to 63 lowercase letters, digits, `_` or `-`. The binding uses caller access only. It can't stage writes, delegate or accept delegation. Remote `knowledge.read()` rejects requests.
