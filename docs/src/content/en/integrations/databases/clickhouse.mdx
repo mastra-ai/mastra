@@ -142,6 +142,13 @@ const observability = new ObservabilityStorageClickhouseVNext({
 await observability.init()
 ```
 
+The script uses top-level `await`, so your `package.json` needs `"type": "module"`:
+
+```bash
+npm pkg set type=module
+npx tsx --env-file=.env scripts/init-storage.ts
+```
+
 The servers then need `SELECT` and `INSERT` on the Mastra tables. To delete traces, they also need `ALTER DELETE` on the observability tables, and `ALTER UPDATE` on ClickHouse 26.6 and earlier.
 
 ## Migrating from legacy to vNext

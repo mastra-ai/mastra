@@ -75,7 +75,10 @@ await scores.listScoresByScorerId({
 console.log('Storage works')
 ```
 
+The script uses top-level `await`, so your `package.json` needs `"type": "module"`:
+
 ```bash
+npm pkg set type=module
 npx tsx src/verify-storage.ts
 ```
 

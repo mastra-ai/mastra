@@ -52,7 +52,7 @@ const results = await vectorDB.query({
 // Update vectors
 await vectorDB.updateVector({
   indexName: 'my_vectors',
-  id: 'vector-id',
+  id: ids[0],
   update: {
     vector: [0.5, 0.6, 0.7],
     metadata: { text: 'updated' },
@@ -62,7 +62,7 @@ await vectorDB.updateVector({
 // Delete vectors
 await vectorDB.deleteVector({
   indexName: 'my_vectors',
-  id: 'vector-id',
+  id: ids[0],
 });
 
 // Bulk delete by filter
