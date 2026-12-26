@@ -1233,11 +1233,15 @@ export class WorkflowsMSSQL extends WorkflowsStorage {
           );
           if (!deleted || storageVersion === 2) return;
         }
+        // XLOCK makes the delete lock the index entry before the row, as a read does. Otherwise it
+        // locks the row first, and the two can deadlock.
         await transaction
           .request()
           .input('workflow_name', workflowName)
           .input('run_id', runId)
-          .query(`DELETE FROM ${this.#snapshotTable} WHERE workflow_name = @workflow_name AND run_id = @run_id`);
+          .query(
+            `DELETE FROM ${this.#snapshotTable} WITH (XLOCK, ROWLOCK) WHERE workflow_name = @workflow_name AND run_id = @run_id`,
+          );
       });
     } catch (error) {
       if (isRunFenceConflictError(error)) throw error;
