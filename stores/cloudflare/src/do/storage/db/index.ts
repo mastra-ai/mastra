@@ -17,11 +17,13 @@ import type { Row, Statement, TransactionBody } from '../transactions/plan';
 import { executeFenced, readRunFence, runFenceGuard, throwUnlessCurrent } from './run-fencing';
 import type { RunFenceCheck } from './run-fencing';
 
-/** Where a store keeps its data: `ctx.storage` of a Durable Object, or only its SQL API. */
+/** Where a store keeps its data. */
 export type DOConnection =
   | {
       /** `ctx.storage` of a Durable Object with SQLite storage */
       storage: DurableObjectStorage;
+      // Tagged here too: editors strike a property through only when every member of the union deprecates it.
+      /** @deprecated Pass `storage: ctx.storage`. */
       sql?: undefined;
     }
   | {

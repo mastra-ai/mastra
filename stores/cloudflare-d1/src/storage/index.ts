@@ -43,7 +43,8 @@ export interface D1BaseConfig {
 }
 
 /**
- * Configuration for D1 using the REST API
+ * Configuration for D1 using the REST API, for scripts and other code outside Workers. In a Worker, use
+ * {@link D1WorkersConfig}: pending signals, storage v2 and evented workflows need the binding.
  */
 export interface D1Config extends D1BaseConfig {
   /** Cloudflare account ID */
@@ -54,6 +55,9 @@ export interface D1Config extends D1BaseConfig {
   databaseId: string;
 }
 
+/**
+ * Configuration for D1 using your own client, with the same limits as {@link D1Config}
+ */
 export interface D1ClientConfig extends D1BaseConfig {
   /** D1 Client */
   client: D1Client;
@@ -84,7 +88,8 @@ export interface D1Client {
  *
  * @example
  * ```typescript
- * const storage = new D1Store({ id: 'my-store', accountId: '...', apiToken: '...', databaseId: '...' });
+ * // `env` comes from the Worker's `fetch` handler, or from `cloudflare:workers`
+ * const storage = new D1Store({ id: 'my-store', binding: env.DB });
  *
  * // Access memory domain
  * const memory = await storage.getStore('memory');
@@ -104,7 +109,7 @@ export class D1Store extends MastraCompositeStore {
 
   /**
    * Creates a new D1Store instance
-   * @param config Configuration for D1 access (either REST API or Workers Binding API)
+   * @param config In a Worker, the D1 binding. Outside Workers, REST credentials or a custom client
    */
   constructor(config: D1StoreConfig) {
     try {

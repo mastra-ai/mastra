@@ -16,6 +16,7 @@ npm install @mastra/cloudflare-d1
 import { D1Store } from '@mastra/cloudflare-d1';
 
 const store = new D1Store({
+  id: 'd1-storage',
   binding: env.DB, // D1Database binding from Worker environment
   tablePrefix: 'mastra_', // optional
 });

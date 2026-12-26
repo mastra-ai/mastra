@@ -126,7 +126,7 @@ export class MemoryStorageDO extends MemoryStorage {
   };
 
   override readonly supportsPartialThreadUpdate = true;
-  /** These need transactions, so a store given only `ctx.storage.sql` goes without. */
+  /** These need transactions, see `DODB.atomic`. */
   override readonly supportsAtomicWorkingMemoryMerge: boolean;
   /**
    * The signals of a thread are shared by everything that uses this Durable Object. Another object has its own
@@ -835,7 +835,7 @@ export class MemoryStorageDO extends MemoryStorage {
     );
   }
 
-  /** Messages first: without `ctx.storage`, a move that fails in between can then be repeated. */
+  /** Messages first: without a transaction, a move that fails in between can then be repeated. */
   override async updateThreadResourceId({
     threadId,
     resourceId,
@@ -1588,7 +1588,7 @@ export class MemoryStorageDO extends MemoryStorage {
     }
   }
 
-  // Pending agent signals. Only with `ctx.storage`, see `supportsPendingSignals`.
+  // Pending agent signals, see `supportsPendingSignals`.
 
   /** The fence of a claim or close, which must belong to the run it acts for. */
   #signalFenceCheck(fence: RunFence | undefined, runId: string, operation: string): RunFenceCheck | undefined {

@@ -222,14 +222,14 @@ class AgentDurableObject extends DurableObject<Env> {
     {
       name: 'storage',
       type: 'DurableObjectStorage',
-      description: 'The `ctx.storage` of a Durable Object with SQLite storage. Required unless you pass `sql`.',
-      isOptional: true,
+      description: 'The `ctx.storage` of a Durable Object with SQLite storage.',
+      isOptional: false,
     },
     {
       name: 'sql',
       type: 'SqlStorage',
       description:
-        'Deprecated: pass `storage` instead. With only `ctx.storage.sql`, the store has no transactions and leaves the [durable features](#durable-features) off.',
+        'Deprecated: pass `storage` instead. `sql` takes `ctx.storage.sql` in place of `storage`. The store then has no transactions and leaves the [durable features](#durable-features) off.',
       isOptional: true,
     },
     {
@@ -255,7 +255,7 @@ Unlike KV, Durable Objects provide strong consistency guarantees. All reads and 
 
 ### Durable features
 
-With `storage: ctx.storage`, the store writes related rows in one transaction. It then supports everything that needs several rows to change together:
+The store writes related rows in one transaction. It supports everything that needs several rows to change together:
 
 - Step guards for evented workflows, so a repeated step delivery doesn't run a finished step again.
 - Workflows with `storageVersion: 2`, which stores each step result in its own row instead of rewriting the whole run.
@@ -264,7 +264,7 @@ With `storage: ctx.storage`, the store writes related rows in one transaction. I
 
 Each Durable Object has its own private database, so an object can't see the threads or runs of another one. To always reach the same object for a thread, derive the object's name from the thread ID.
 
-After you switch to `storage: ctx.storage`, evented agents run on the evented engine instead of in the process that started them, and their new runs use storage version 2. You can roll the switch out with a gradual deployment, because Cloudflare runs [only one version of each object](https://developers.cloudflare.com/workers/versions-and-deployments/gradual-deployments/with-durable-objects/) at a time. After a rollback, the older version doesn't see pending signals or runs stored with version 2. To keep new agent runs readable after a rollback, set [`durable.storageVersion`](/reference/agents/durable-agent) to `1` until you no longer need to roll back.
+Evented agents run on the evented engine, and their new runs use storage version 2. You can upgrade `@mastra/cloudflare` with a gradual deployment, because Cloudflare runs [only one version of each object](https://developers.cloudflare.com/workers/versions-and-deployments/gradual-deployments/with-durable-objects/) at a time. After a rollback, the older version doesn't see pending signals or runs stored with version 2. To keep new agent runs readable after a rollback, set [`durable.storageVersion`](/reference/agents/durable-agent) to `1` until you no longer need to roll back.
 
 A Durable Object stores at most 8 MB in one row. A message, or a workflow run with storage version 1, fails to save above that. With storage version 2, the limit applies to each step result, the workflow state, and the request context separately.
 

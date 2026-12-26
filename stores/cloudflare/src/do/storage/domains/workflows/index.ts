@@ -158,7 +158,7 @@ export class WorkflowsStorageDO extends WorkflowsStorage {
     return true;
   }
 
-  // The rest needs `transact()`, so a store given only `ctx.storage.sql` keeps to whole snapshots.
+  // The rest needs `transact()`, see `DODB.atomic`.
 
   supportsConcurrentUpdates(): boolean {
     return this.#db.atomic;

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import type { SQLInputValue } from 'node:sqlite';
+import type { DurableObjectStorage } from '@cloudflare/workers-types';
 import { createSampleThread } from '@internal/storage-test-utils';
 import type { MastraDBMessage, StorageThreadType } from '@mastra/core/memory';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -77,29 +78,43 @@ describe('in a Durable Object', async () => {
   });
 });
 
-function sqliteStorage() {
+/** Stands in for `ctx.storage`, so that two stores can run in this process. */
+function sqliteStorage(): DurableObjectStorage {
   const db = new DatabaseSync(':memory:');
   return {
-    exec: (query: string, ...bindings: SQLInputValue[]) => {
-      const rows = db.prepare(query).all(...bindings);
-      return { toArray: () => rows };
+    sql: {
+      exec: (query: string, ...bindings: SQLInputValue[]) => {
+        const rows = db.prepare(query).all(...bindings);
+        return { toArray: () => rows };
+      },
+    },
+    transactionSync<T>(body: () => T): T {
+      db.exec('BEGIN');
+      try {
+        const result = body();
+        db.exec('COMMIT');
+        return result;
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
     },
   } as never;
 }
 
-describe('with only ctx.storage.sql', () => {
-  it('initializes two stores that start together in one object', async () => {
-    const sql = sqliteStorage();
-    const stores = [new CloudflareDOStorage({ sql }), new CloudflareDOStorage({ sql })];
-    await Promise.all(stores.map(store => store.init()));
+it('initializes two stores that start together in one object', async () => {
+  const storage = sqliteStorage();
+  const stores = [new CloudflareDOStorage({ storage }), new CloudflareDOStorage({ storage })];
+  await Promise.all(stores.map(store => store.init()));
 
-    const memory = (await stores[1]!.getStore('memory'))!;
-    const thread = await memory.saveThread({ thread: createSampleThread() as StorageThreadType });
-    expect(await memory.getThreadById({ threadId: thread.id })).toMatchObject({ id: thread.id });
-  });
+  const memory = (await stores[1]!.getStore('memory'))!;
+  const thread = await memory.saveThread({ thread: createSampleThread() as StorageThreadType });
+  expect(await memory.getThreadById({ threadId: thread.id })).toMatchObject({ id: thread.id });
+});
 
+describe('with the deprecated `sql` option', () => {
   it('leaves the durable features off and keeps saving threads', async () => {
-    const store = new CloudflareDOStorage({ sql: sqliteStorage() });
+    const store = new CloudflareDOStorage({ sql: sqliteStorage().sql });
     await store.init();
     const memory = (await store.getStore('memory'))!;
     const workflows = (await store.getStore('workflows'))!;

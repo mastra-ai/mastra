@@ -1,3 +1,4 @@
+import type { SqlStorage } from '@cloudflare/workers-types';
 import { MastraError, ErrorDomain, ErrorCategory } from '@mastra/core/error';
 import { createStorageErrorId, MastraCompositeStore } from '@mastra/core/storage';
 import type { StorageDomains } from '@mastra/core/storage';
@@ -14,7 +15,7 @@ export type { DODomainConfig } from './storage/db';
 export { DODB } from './storage/db';
 
 /**
- * Configuration for CloudflareDOStorage using Durable Objects SqlStorage
+ * Configuration for CloudflareDOStorage
  */
 export type CloudflareDOStorageConfig = DOConnection & {
   /** Optional prefix for table names */
@@ -76,9 +77,15 @@ export class CloudflareDOStorage extends MastraCompositeStore {
   stores: StorageDomains;
 
   /**
-   * Creates a new CloudflareDOStorage instance
-   * @param config Configuration for Durable Objects SqlStorage access
+   * @deprecated Pass `storage: ctx.storage` instead of `sql: ctx.storage.sql`. The SQL API alone has no transactions,
+   * so pending signals, storage v2 and evented workflows stay off.
    */
+  constructor(config: Extract<CloudflareDOStorageConfig, { sql: SqlStorage }>);
+  /**
+   * Creates a new CloudflareDOStorage instance
+   * @param config The `ctx.storage` of the Durable Object, and options
+   */
+  constructor(config: CloudflareDOStorageConfig);
   constructor(config: CloudflareDOStorageConfig) {
     try {
       super({ id: 'do-store', name: 'DO', disableInit: config.disableInit });
