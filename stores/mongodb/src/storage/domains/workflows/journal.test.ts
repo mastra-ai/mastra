@@ -109,6 +109,28 @@ describe.skipIf(!process.env.MONGODB_REPLICA_SET_URL)('MongoDB storage v2 runs',
     }
   });
 
+  // A write that meets another transaction on the same run fails in MongoDB and has to run again.
+  it('deletes a run while two servers read and write it', async () => {
+    const step = { status: 'success', output: 1, payload: {}, startedAt: 1, endedAt: 2 } as const;
+    for (let round = 0; round < 30; round++) {
+      const { runId } = await startRun({ state: { round } });
+      const run = { workflowName, runId };
+      const load = (server: WorkflowsStorageMongoDB) => server.loadWorkflowRun({ ...run, successfulSteps: 'full' });
+
+      const [, , , ...loaded] = await Promise.all([
+        workflows.deleteWorkflowRunById(run),
+        workflows.appendWorkflowRunEntries({ ...run, steps: { first: step } }),
+        peer.appendWorkflowRunEntries({ ...run, steps: { second: step } }),
+        load(workflows),
+        load(peer),
+      ]);
+
+      for (const stored of loaded) expect(stored === null ? { round } : stored.state).toEqual({ round });
+      expect(await load(peer)).toBeNull();
+      expect(await countEntries(runId)).toBe(0);
+    }
+  });
+
   it('prunes idle runs with their entries, and keeps the state of a run built on one', async () => {
     const idle = await startRun({ state: { from: 'idle' } });
     const child = await startRun({ stateBase: versionOf(idle) });
