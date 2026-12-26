@@ -120,8 +120,35 @@ describe('Prebuild test routing', () => {
         stores_changed: true,
         memory_changed: true,
         durable_streams_changed: true,
+        valkey_streams_changed: true,
       });
     }
+  });
+
+  test('routes the Redis and Valkey Streams suites separately', () => {
+    const streams = (file: string) => {
+      const { flags } = route({ changedFiles: [file] });
+      return { redis: flags.durable_streams_changed, valkey: flags.valkey_streams_changed };
+    };
+
+    expect(streams('pubsub/valkey-streams/src/index.ts')).toEqual({ redis: false, valkey: true });
+    expect(streams('packages/core/src/worker/index.ts')).toEqual({ redis: false, valkey: true });
+    for (const file of [
+      'pubsub/redis-streams/src/index.ts',
+      'packages/core/src/agent/agent.ts',
+      'stores/pg/src/storage/index.ts',
+      'pnpm-lock.yaml',
+    ]) {
+      expect(streams(file), file).toEqual({ redis: true, valkey: false });
+    }
+    for (const file of [
+      'packages/core/src/events/pubsub.ts',
+      'packages/core/src/workflows/evented/index.ts',
+      '.github/workflows/test-durable-streams.yml',
+    ]) {
+      expect(streams(file), file).toEqual({ redis: true, valkey: true });
+    }
+    expect(streams('stores/mysql/src/index.ts')).toEqual({ redis: false, valkey: false });
   });
 
   test('docs-only edits inside packages start no suites', () => {
