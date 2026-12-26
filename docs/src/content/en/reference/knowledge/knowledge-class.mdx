@@ -132,6 +132,26 @@ Knowledge needs `scopes`: declare the scopes its runs hold, e.g. `scopes: { ...k
 
 ## Methods
 
+### `installTemplate()`
+
+The trusted host calls `installTemplate(input, confirmedProvisioningId?)`. Import `KnowledgeTemplate`, `InstallKnowledgeTemplate` and `KnowledgeInstallation` from `@mastra/core/knowledge`. Use a transactional store with `coordinationV1` and `pageRecordsV1`. Local LibSQL supports this operation. Hosted compatibility remains unverified.
+
+- `InstallKnowledgeTemplate` selects `instanceId`, qualified `definition` (`importer/template`), `revision` and JSON `parameters`. Supply `parentId`, its `expectedVersion`, a child `key`, authenticated `principals` and a unique `requestId`. The installer needs owner access to the destination and the new page types. `minimumRole` defaults to `viewer` and sets a floor for all action bindings.
+- `KnowledgeTemplate` defines a `revision`, a `parameters` schema, an optional scope address `destination` and a deterministic `build` function. Return `name`, strict `schema`, `type`, `properties` and optional `body`, `orderBy` (`position` or `timeline`), `actions` and `children`. Keep external effects outside the transaction.
+- Each action or child selects `instanceId`, `definition` and `revision`. Local names resolve within the template's importer. Actions specify `minimumRole` and an optional `action` name. They run with caller rights. Children specify `key` and `parameters`. Set `deferred: true` for recursive references and install them separately. Immediate expansion rejects cycles and limits each installation to 256 pages.
+- The `KnowledgeInstallation` receipt contains `id`, `definition`, `revision`, `status`, installed `pages` with IDs and versions, and `deferred` references. Retry identical input to recover the original receipt. Changing input under the same key fails.
+- Set `provisioningId` to reserve a pending installation without publishing pages. Reconcile the external job first. After verifying success, pass the same ID as `confirmedProvisioningId` with the original input to publish. The host verifies the provider outcome. Knowledge only matches the ID. A reservation checks the root parameters and destination. Publication checks all children and bindings. If publication fails, reconcile the external job before retrying.
+
+Installation and upgrade transactions refresh incoming and outgoing links against the final page tree. After indexing, the host checks owner access to the destination and installed pages again before returning a receipt. If access changed, the committed work remains in place. Retry with the same input after restoring access. With semantic search configured, the host indexes current content after commit and on receipt replay. The host waits up to two seconds for indexing. An embedding already in progress can finish later. Use `reembed()` after an interruption or timeout. Keep compatible action implementations available. Calls to older bindings fail when the registered implementation has a different revision.
+
+### `upgradeTemplate()`
+
+Import `TemplateUpgrade` and `TemplateReview` from `@mastra/core/knowledge`. Call `upgradeTemplate({ installation, revision, previousReview })` with the original installation input and the new revision. Omit `previousReview` for the first upgrade. For subsequent upgrades use the last applied digest.
+
+The preview returns `changes`, proposed `deferred` references with their parameters and revisions, `digest` and `permissions`. Review every change before applying it. Supply a `TemplateReview` as the second argument with the approved `digest` and exact `permissions` array. Each entry identifies `pageId`, `action`, `from` and `to`. Both widening and narrowing require explicit approval. The original installation floor still applies. An empty array declares no changes to permissions.
+
+Apply recomputes the preview inside a transaction. Local edits, stale reviews, obsolete action bindings or changes to the page structure block the upgrade. A successful apply returns `receipt`, `digest`, `permissions` and a `request` hash. Retrying the same request and review returns that recorded result. See the [template example](/docs/knowledge/importers#install-a-template).
+
 ### `bindAction()`
 
 The host passes a `BindKnowledgeAction` and receives the updated page. Supply `pageId` and `expectedVersion` for a current ordinary page, the registered `instanceId`, qualified `definition` (`importer/action`), exact `revision` and `minimumRole`. Optional `config` holds JSON data. Omit `action` to bind a default or supply a local action name. To upgrade a binding, pass the current `replaceBindingId` (the existing binding's `id`) alongside the page version and complete replacement settings. The host can read this ID from the page's `actionBindings` even when the old implementation is unavailable. Replacement assigns a fresh ID and preserves other actions. Calls resolve the current binding by name at dispatch. If a binding changes during execution, the caller receives a conflict instead of the old result. Duplicate names without a replacement ID, mismatched IDs, stale versions and missing implementations fail without changing the page.
