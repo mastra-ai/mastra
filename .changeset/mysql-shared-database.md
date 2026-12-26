@@ -2,13 +2,13 @@
 '@mastra/mysql': minor
 ---
 
-Added durable agents and workflows across several servers on one MySQL database.
+Added durable agents and workflows across several servers that share one MySQL database:
 
-- **Messages to a running agent**: a message sent to a running evented agent is stored in the database, so it reaches the run on whichever server executes it.
-- **One run per thread**: servers agree through the database on which run holds a thread, also when a server stops in the middle of a run.
-- **Workflow storage v2**: workflows can set `storageVersion: 2`, which stores each step result in its own row. Evented agents use it by default.
-- **Redelivered steps**: an old or repeated workflow event no longer replaces a newer step result, brings back a deleted run, or deletes a run that has moved on.
-- **Working memory**: servers that update different fields at the same time keep all of them.
+- A thread has one active run at a time, and another server can take it over after a crash.
+- A signal sent to a running evented agent reaches it on any server.
+- Workflows can set `storageVersion: 2`, which saves only what changed at each step. Evented agents use it by default.
+- An evented step that's delivered twice no longer saves its result twice, and a late result no longer brings a deleted run back.
+- Working memory updates from several servers are merged.
 
 ```ts
 const report = createWorkflow({
@@ -19,17 +19,25 @@ const report = createWorkflow({
 });
 ```
 
-**Upgrading**
+**Changed `saveThread()`**
 
-- Upgrade all servers that share the database together: stop the old ones before the new ones take traffic. Evented agents now store new runs with version 2, which an older version can't read. An older server also doesn't see pending signals, and an old and a new server can both run a turn on the same thread. Setting `durable.storageVersion: 1` doesn't make a rolling upgrade safe, because it covers runs only.
-- Requires `@mastra/core` 1.90.0 or later and MySQL 8.0.17 or later.
-- `init()` adds a `signalRunId` column to `mastra_threads` and creates two tables for storage v2. Run it once if you set `disableInit`.
-- `saveThread()` now throws when the thread belongs to another resource, instead of moving it, and keeps the stored `createdAt`. Use `updateThreadResourceId()` to move a thread:
+It now throws when the thread belongs to another resource, and keeps the stored `createdAt`. Move a thread and its messages with `updateThreadResourceId()`:
 
 ```ts
-await memoryStore.updateThreadResourceId({ threadId: 'thread-1', resourceId: 'user-2' });
+// Before
+await memoryStore.saveThread({ thread: { ...thread, resourceId: 'user-2' } });
+
+// After
+await memoryStore.updateThreadResourceId({ threadId: thread.id, resourceId: 'user-2' });
 ```
 
-Fixed saving older messages moving a thread down in lists sorted by `updatedAt`. The thread's `updatedAt` is now the time of the save.
+**Upgrading**
 
-Fixed `updateSchedule()` ignoring a new `target`, so an edited schedule no longer keeps running with its old input.
+- Upgrade all servers that share the database together: stop the old servers before the new ones take traffic. An older version can't read the runs that evented agents now store, doesn't see stored signals, and can run a turn on the same thread as a new server. `durable.storageVersion: 1` only keeps new runs readable by old servers. It doesn't make it safe to run both versions together.
+- Requires `@mastra/core` 1.90.0 or later and MySQL 8.0.17 or later.
+- If you set `disableInit: true`, run `init()` before the new servers start. It adds one column and two tables.
+
+**Fixed**
+
+- Saving older messages no longer moves a thread down in lists sorted by `updatedAt`.
+- `updateSchedule()` now saves a new `target`.
