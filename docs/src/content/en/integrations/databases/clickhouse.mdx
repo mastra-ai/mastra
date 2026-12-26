@@ -187,7 +187,7 @@ Pass a pre-configured client when you need custom connection settings such as re
 
 ```typescript
 import { createClient } from '@clickhouse/client'
-import { ClickhouseStore } from '@mastra/clickhouse'
+import { ObservabilityStorageClickhouseVNext } from '@mastra/clickhouse'
 
 const client = createClient({
   url: process.env.CLICKHOUSE_URL!,
@@ -197,10 +197,10 @@ const client = createClient({
   compression: { request: true, response: true },
 })
 
-const storage = new ClickhouseStore({ id: 'clickhouse-storage', client })
+const observabilityStore = new ObservabilityStorageClickhouseVNext({ client })
 ```
 
-The same `client` form is accepted by `ObservabilityStorageClickhouse` and `ObservabilityStorageClickhouseVNext`.
+The same `client` form is accepted by `ObservabilityStorageClickhouse`, `ClickhouseStore`, and `ClickhouseStoreVNext`.
 
 ## Verify the setup
 

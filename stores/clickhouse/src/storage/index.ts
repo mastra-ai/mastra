@@ -193,17 +193,13 @@ const isClientConfig = (config: ClickhouseConfig): config is ClickhouseConfig & 
  * ```typescript
  * const storage = new ClickhouseStore({ id: 'my-store', url: '...', username: '...', password: '...' });
  *
- * // Access memory domain
- * const memory = await storage.getStore('memory');
- * await memory?.saveThread({ thread });
- *
- * // Access workflows domain
- * const workflows = await storage.getStore('workflows');
- * await workflows?.persistWorkflowSnapshot({ workflowName, runId, snapshot });
- *
  * // Access observability domain
  * const observability = await storage.getStore('observability');
  * await observability?.createSpan(span);
+ *
+ * // Access scores domain
+ * const scores = await storage.getStore('scores');
+ * await scores?.saveScore(score);
  * ```
  */
 export class ClickhouseStore extends MastraCompositeStore {

@@ -28,9 +28,9 @@ import type { ElasticSearchConfig } from './types';
  *   auth: { apiKey: '...' },
  * });
  *
- * // Access memory domain
- * const memory = await storage.getStore('memory');
- * await memory?.saveThread({ thread });
+ * // Access scores domain
+ * const scores = await storage.getStore('scores');
+ * await scores?.saveScore(score);
  * ```
  *
  * @example

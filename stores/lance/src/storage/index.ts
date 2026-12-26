@@ -66,13 +66,9 @@ export interface LanceStorageClientOptions extends LanceStorageOptions {
  * ```typescript
  * const storage = await LanceStorage.create('my-id', 'MyStorage', '/path/to/db');
  *
- * // Access memory domain
- * const memory = await storage.getStore('memory');
- * await memory?.saveThread({ thread });
- *
- * // Access workflows domain
- * const workflows = await storage.getStore('workflows');
- * await workflows?.persistWorkflowSnapshot({ workflowName, runId, snapshot });
+ * // Access scores domain
+ * const scores = await storage.getStore('scores');
+ * await scores?.saveScore(score);
  * ```
  */
 export class LanceStorage extends MastraCompositeStore {

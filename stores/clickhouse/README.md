@@ -12,46 +12,31 @@ npm install @mastra/clickhouse
 
 ## Usage
 
+Store observability data in ClickHouse and everything else in another database, such as PostgreSQL:
+
 ```typescript
-import { ClickhouseStore } from '@mastra/clickhouse';
+import { ObservabilityStorageClickhouseVNext } from '@mastra/clickhouse';
+import { Mastra } from '@mastra/core';
+import { MastraCompositeStore } from '@mastra/core/storage';
+import { MastraStorageExporter, Observability } from '@mastra/observability';
+import { PostgresStore } from '@mastra/pg';
 
-const store = new ClickhouseStore({
-  url: 'http://localhost:8123',
-  username: 'default',
-  password: 'password',
-});
-
-// Create a thread
-await store.saveThread({
-  thread: {
-    id: 'thread-123',
-    resourceId: 'resource-456',
-    title: 'My Thread',
-    metadata: { key: 'value' },
-    createdAt: new Date(),
-  },
-});
-
-// Add messages to thread
-await store.saveMessages({
-  messages: [
-    {
-      id: 'msg-789',
-      threadId: 'thread-123',
-      role: 'user',
-      content: { content: 'Hello' },
-      resourceId: 'resource-456',
-      createdAt: new Date(),
+export const mastra = new Mastra({
+  storage: new MastraCompositeStore({
+    id: 'composite-storage',
+    default: new PostgresStore({ id: 'pg', connectionString: process.env.DATABASE_URL! }),
+    domains: {
+      observability: new ObservabilityStorageClickhouseVNext({
+        url: 'http://localhost:8123',
+        username: 'default',
+        password: 'password',
+      }),
     },
-  ],
+  }),
+  observability: new Observability({
+    configs: { default: { serviceName: 'mastra', exporters: [new MastraStorageExporter()] } },
+  }),
 });
-
-// Query threads and messages
-const savedThread = await store.getThreadById({ threadId: 'thread-123' });
-const { messages } = await store.listMessages({ threadId: 'thread-123' });
-
-// Clean up
-await store.close();
 ```
 
 ## Documentation
