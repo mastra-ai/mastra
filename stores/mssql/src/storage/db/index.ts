@@ -3,6 +3,7 @@ import { ErrorCategory, ErrorDomain, MastraError } from '@mastra/core/error';
 import {
   createStorageErrorId,
   TABLE_OBSERVATIONAL_MEMORY,
+  TABLE_THREADS,
   TABLE_WORKFLOW_SNAPSHOT,
   TABLE_SPANS,
   TABLE_SCHEMAS,
@@ -108,14 +109,17 @@ export function resolveMssqlConfig(config: MssqlDomainConfig): {
   };
 }
 
+/** Compares ids by code point. The default collation of a database usually ignores case. */
+export const EXACT_COLLATION = 'Latin1_General_100_BIN2';
+
 const ERR_OBJECT_EXISTS = 2714;
 const ERR_COLUMN_EXISTS = 2705;
 
 /**
- * SQL Server reports a lost `CREATE SCHEMA` race as error 2759 ("failed due to previous errors");
- * the reason, 2714 ("There is already an object named"), is in `precedingErrors`.
+ * Whether a CREATE lost a race. For `CREATE SCHEMA` SQL Server reports error 2759 ("failed due to
+ * previous errors"); the reason, 2714 ("There is already an object named"), is in `precedingErrors`.
  */
-function isDuplicateSchemaError(error: unknown): boolean {
+export function isObjectExistsError(error: unknown): boolean {
   const { number, precedingErrors = [] } = error as { number?: number; precedingErrors?: { number?: number }[] };
   return number === ERR_OBJECT_EXISTS || precedingErrors.some(e => e.number === ERR_OBJECT_EXISTS);
 }
@@ -180,6 +184,8 @@ export class MssqlDB extends MastraBase {
       // 'resource:' or 'thread:' plus an id of up to 400 characters; 900 bytes, still indexable.
       if (columnName === 'lookupKey') return 'NVARCHAR(450)';
     }
+    // A run id, compared exactly whatever collation the database has.
+    if (tableName === TABLE_THREADS && columnName === 'signalRunId') return `NVARCHAR(255) COLLATE ${EXACT_COLLATION}`;
     return this.getSqlType(
       def.type,
       isIndexed,
@@ -327,7 +333,7 @@ export class MssqlDB extends MastraBase {
             } catch (error) {
               // Every domain runs this check on its own, so another one can create the schema
               // between the check and the CREATE.
-              if (isDuplicateSchemaError(error)) {
+              if (isObjectExistsError(error)) {
                 this.logger?.debug?.(`Schema "${this.schemaName}" was created by another connection`);
               } else {
                 this.logger?.error?.(`Failed to create schema "${this.schemaName}"`, { error });

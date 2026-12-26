@@ -1,13 +1,13 @@
 ---
 title: "MSSQL | Database"
-description: "Persist Mastra application data in Microsoft SQL Server with MSSQL connection options, schema initialization, and direct database or pool access."
+description: "Persist Mastra application data in Microsoft SQL Server with MSSQL connection options, schema initialization, and direct pool access."
 packages:
   - "@mastra/mssql"
 ---
 
 # MSSQL
 
-The MSSQL storage implementation provides a production-ready storage solution using Microsoft SQL Server databases.
+`MSSQLStore` keeps Mastra data, such as threads, messages, workflow runs, traces, and scores, in a Microsoft SQL Server database.
 
 ## Installation
 
@@ -17,13 +17,13 @@ npm install @mastra/mssql@latest
 
 ## Usage
 
-Add the SQL Server connection string to `.env`. The login needs permission to create tables in the target schema:
+Add the connection string to `.env`. The database must already exist, and the login needs permission to create tables in the schema:
 
 ```bash title=".env"
 DATABASE_URL=Server=localhost,1433;Database=mastra;User Id=sa;Password=your-password;Encrypt=true;TrustServerCertificate=true
 ```
 
-`MSSQLStore` reads only the options you pass. Register it as `storage` on the Mastra instance:
+Register the store as `storage` on the Mastra instance. Agents with [memory](/docs/memory/overview), workflows, and Studio use it by default:
 
 ```typescript title="src/mastra/index.ts"
 import { Mastra } from '@mastra/core'
@@ -36,6 +36,8 @@ export const mastra = new Mastra({
   }),
 })
 ```
+
+`MSSQLStore` reads only the options you pass. If you have separate fields instead of a connection string, pass `server`, `port`, `database`, `user`, and `password`.
 
 ## Verify the setup
 
@@ -64,142 +66,192 @@ await memoryStore.saveThread({
 const thread = await memoryStore.getThreadById({ threadId: 'verify-storage' })
 console.log(thread?.title === 'Storage check' ? 'Storage works' : 'Thread not found')
 await memoryStore.deleteThread({ threadId: 'verify-storage' })
+await storage.close()
 ```
 
 ```bash
 npx tsx --env-file=.env src/verify-storage.ts
 ```
 
-The script prints `Storage works`. If it throws, check `DATABASE_URL` and that the login can create tables.
+The script prints `Storage works`. If it throws, check `DATABASE_URL`, that the database exists, and that the login can create tables. SQL Server also reports a missing database as `Login failed for user`.
 
-## Constructor parameters
+## Durable agents and workflows
 
-<PropertiesTable
-  content={[
-    {
-      name: 'connectionString',
-      type: 'string',
-      description:
-        'MSSQL connection string (e.g., Server=localhost,1433;Database=mydb;User Id=sa;Password=password;Encrypt=true;TrustServerCertificate=true)',
-      isOptional: false,
-    },
-    {
-      name: 'schemaName',
-      type: 'string',
-      description: 'The name of the schema you want the storage to use. Will use the default schema if not provided.',
-      isOptional: true,
-    },
-  ]}
-/>
+[Durable agents](/docs/harness/durable-agents) and [evented workflows](/docs/server/pubsub#evented-workflows-and-agents) can run on several servers that share one database:
 
-## Constructor examples
+- A thread has one active run at a time. After a crash, another server can take the thread over.
+- A [signal](/docs/signals/overview) sent to a running evented agent is stored in the database and reaches the run on any server.
+- An evented step that's delivered twice doesn't save its result twice.
+- Working memory and thread metadata updates from several servers are merged.
 
-You can instantiate `MSSQLStore` in the following ways:
+The servers also need to share a PubSub backend and a server cache. See [running across processes](/docs/signals/running-across-processes#configuration) for the configuration.
 
-```ts
-import { MSSQLStore } from '@mastra/mssql'
+### Compatibility level
 
-// Using a connection string only
-const store1 = new MSSQLStore({
-  id: 'mssql-storage-1',
-  connectionString:
-    'Server=localhost,1433;Database=mydb;User Id=sa;Password=password;Encrypt=true;TrustServerCertificate=true',
-})
+Stored signals and storage version 2 need a database compatibility level of 130 or higher. A database restored from an older SQL Server can have a lower one. Check it with this query:
 
-// Using a connection string with a custom schema name
-const store2 = new MSSQLStore({
-  id: 'mssql-storage-2',
-  connectionString:
-    'Server=localhost,1433;Database=mydb;User Id=sa;Password=password;Encrypt=true;TrustServerCertificate=true',
-  schemaName: 'custom_schema', // optional
-})
+```sql
+SELECT compatibility_level FROM sys.databases WHERE name = DB_NAME();
+```
 
-// Using individual connection parameters
-const store4 = new MSSQLStore({
-  id: 'mssql-storage-3',
-  server: 'localhost',
-  port: 1433,
-  database: 'mydb',
-  user: 'user',
-  password: 'password',
-})
+### Storage version 2
 
-// Individual parameters with schemaName
-const store5 = new MSSQLStore({
-  id: 'mssql-storage-4',
-  server: 'localhost',
-  port: 1433,
-  database: 'mydb',
-  user: 'user',
-  password: 'password',
-  schemaName: 'custom_schema', // optional
+Evented agents save only what changed at each step. To store a workflow's runs the same way, set the experimental [`storageVersion`](/reference/workflows/workflow) option:
+
+```typescript title="src/mastra/workflows/report.ts"
+import { createWorkflow } from '@mastra/core/workflows'
+import { z } from 'zod'
+
+export const reportWorkflow = createWorkflow({
+  id: 'report',
+  inputSchema: z.object({ region: z.string() }),
+  outputSchema: z.object({ url: z.string() }),
+  options: { storageVersion: 2 },
 })
 ```
 
-## Additional notes
+Set it on evented workflows that use `foreach` with a `concurrency` above 1. In version 1, parallel items can overwrite each other's results.
 
-### Schema management
+## Initialization
 
-The storage implementation handles schema creation and updates automatically. It creates the following tables:
-
-- `mastra_workflow_snapshot`: Stores workflow state and execution data
-- `mastra_threads`: Stores conversation threads
-- `mastra_messages`: Stores individual messages
-- `mastra_ai_spans`: Stores observability spans (tracing data)
-- `mastra_scorers`: Stores scoring and evaluation data
-- `mastra_resources`: Stores resource working memory data
-
-### Initialization
-
-When you pass storage to the Mastra class, `init()` is called automatically before any storage operation:
-
-```typescript
-import { Mastra } from '@mastra/core'
-import { MSSQLStore } from '@mastra/mssql'
-
-const storage = new MSSQLStore({
-  connectionString: process.env.DATABASE_URL,
-})
-
-const mastra = new Mastra({
-  storage, // init() is called automatically
-})
-```
-
-If you're using storage directly without Mastra, you must call `init()` explicitly to create the tables:
+`Mastra` calls `init()` before it first uses the store, which creates the tables and indexes. Without `Mastra`, call it yourself:
 
 ```typescript
 import { MSSQLStore } from '@mastra/mssql'
 
 const storage = new MSSQLStore({
   id: 'mssql-storage',
-  connectionString: process.env.DATABASE_URL,
+  connectionString: process.env.DATABASE_URL!,
 })
 
-// Required when using storage directly
 await storage.init()
-
-// Access domain-specific stores via getStore()
 const memoryStore = await storage.getStore('memory')
-const thread = await memoryStore?.getThreadById({ threadId: '...' })
 ```
 
-:::warning
-If `init()` isn't called, tables won't be created and storage operations will fail silently or throw errors.
-:::
+To create the tables from a deployment step instead, set `disableInit: true` on the store your servers use, and call `init()` in that step. Run the step again when you upgrade `@mastra/mssql`, before the servers start.
 
-### Direct database and pool access
+## Constructor parameters
 
-`MSSQLStore` exposes the mssql connection pool as public fields:
+Pass `connectionString`, the separate connection fields, or `pool`.
+
+<PropertiesTable
+  content={[
+    {
+      name: 'id',
+      type: 'string',
+      description: 'Unique identifier for this storage instance.',
+      isOptional: false,
+    },
+    {
+      name: 'connectionString',
+      type: 'string',
+      description: 'SQL Server connection string.',
+      isOptional: true,
+    },
+    {
+      name: 'server',
+      type: 'string',
+      description: 'SQL Server hostname. Requires `port`, `database`, `user`, and `password`.',
+      isOptional: true,
+    },
+    {
+      name: 'port',
+      type: 'number',
+      description: 'SQL Server port, usually `1433`. Used with `server`.',
+      isOptional: true,
+    },
+    {
+      name: 'database',
+      type: 'string',
+      description: 'Database name. Used with `server`.',
+      isOptional: true,
+    },
+    {
+      name: 'user',
+      type: 'string',
+      description: 'Login name. Used with `server`.',
+      isOptional: true,
+    },
+    {
+      name: 'password',
+      type: 'string',
+      description: 'Password for the login. Used with `server`.',
+      isOptional: true,
+    },
+    {
+      name: 'options',
+      type: 'IOptions',
+      description: 'Connection options of the `mssql` package. Used with `server`.',
+      isOptional: true,
+      defaultValue: '{ encrypt: true, trustServerCertificate: true }',
+    },
+    {
+      name: 'pool',
+      type: 'ConnectionPool',
+      description:
+        'A connection pool from the `mssql` package that you configured yourself. `store.close()` closes it too.',
+      isOptional: true,
+    },
+    {
+      name: 'schemaName',
+      type: 'string',
+      description: 'Schema for the tables.',
+      isOptional: true,
+      defaultValue: 'dbo',
+    },
+    {
+      name: 'disableInit',
+      type: 'boolean',
+      description: 'Turns off automatic [initialization](#initialization).',
+      isOptional: true,
+      defaultValue: 'false',
+    },
+    {
+      name: 'skipDefaultIndexes',
+      type: 'boolean',
+      description:
+        "Doesn't create the default indexes. Create your own index on `mastra_messages` that starts with `thread_id`, or each read of a thread's messages or signals scans the table.",
+      isOptional: true,
+      defaultValue: 'false',
+    },
+    {
+      name: 'indexes',
+      type: 'CreateIndexOptions[]',
+      description: 'Custom indexes to create during initialization.',
+      isOptional: true,
+    },
+    {
+      name: 'retention',
+      type: 'RetentionConfig',
+      description: 'How long to keep rows before `prune()` deletes them. See [retention](/reference/storage/retention).',
+      isOptional: true,
+    },
+  ]}
+/>
+
+`store.pool` is the connection pool, for your own queries and transactions.
+
+## Managed tables
+
+`init()` creates these tables, and others for the remaining [storage domains](/reference/storage/overview):
+
+- `mastra_threads`, `mastra_messages`, and `mastra_resources`: Threads, messages, and working memory
+- `mastra_workflow_snapshot`: Workflow runs
+- `mastra_workflow_runs` and `mastra_workflow_run_entries`: Workflow runs with storage version 2
+- `mastra_workflow_run_owners` and `mastra_memory_run_fences`: The server that owns each run
+- `mastra_ai_spans`: Traces
+- `mastra_scorers`: Scores
+
+## Move a thread to another resource
+
+`saveThread()` throws when the thread belongs to another resource. Move a thread and its messages with `updateThreadResourceId()`:
 
 ```typescript
-store.pool // mssql connection pool instance
+await memoryStore.updateThreadResourceId({ threadId: 'thread-1', resourceId: 'user-2' })
 ```
 
-It supports direct queries and custom transaction management. When using these fields:
+## Limits
 
-- You are responsible for proper connection and transaction handling.
-- Closing the store (`store.close()`) will destroy the associated connection pool.
-- Direct access bypasses any additional logic or validation provided by MSSQLStore methods.
-
-This approach is intended for advanced scenarios where low-level access is required.
+- Run, workflow, thread, and message IDs can have up to 255 characters. With storage version 2, step IDs can have up to 512.
+- Thread and message IDs follow the collation of the database. Most collations ignore case, so `Thread-1` and `thread-1` are the same thread.
+- Thread IDs that start with `mastra-queue:` are reserved.

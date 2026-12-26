@@ -276,13 +276,24 @@ export function createRunFencingTests({ storage }: RunFencingTestOptions) {
         expectLength(claimedRecord, LEASE_MS);
         expectLength(await workflows.getRunOwnership({ runId }), LEASE_MS);
 
+        // A sleep is not enough: under load SQL Server's clock can stand still for 30 ms. Claims of
+        // other runs show when the store's clock has moved on.
+        const clockPasses = (time: Date) =>
+          vi.waitFor(
+            async () => {
+              const { record } = await claim(`run-${randomUUID()}`, 'owner-clock');
+              expect(record!.updatedAt!.getTime()).toBeGreaterThan(time.getTime());
+            },
+            { timeout: 10_000, interval: 5 },
+          );
+
         const fenceA: RunFence = { runId, ownerId: 'owner-a', generation: claimedRecord.generation };
-        await sleep(20);
+        await clockPasses(claimedRecord.updatedAt);
         const renewed = await workflows.renewRunOwnership({ ...fenceA, leaseMs: LEASE_MS * 2 });
         expectLength(renewed.record, LEASE_MS * 2);
         expect(renewed.record!.updatedAt!.getTime()).toBeGreaterThan(claimedRecord.updatedAt.getTime());
 
-        await sleep(20);
+        await clockPasses(renewed.record!.updatedAt!);
         expect(await workflows.releaseRunOwnership(fenceA)).toBe(true);
         const released = await workflows.getRunOwnership({ runId });
         expect(released).toMatchObject({ leaseExpiresAt: null });

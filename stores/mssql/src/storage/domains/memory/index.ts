@@ -5,14 +5,20 @@ import type { MastraMessageContentV2 } from '@mastra/core/agent';
 import { ErrorCategory, ErrorDomain, MastraError } from '@mastra/core/error';
 import type { MastraMessageV1, MastraDBMessage, StorageThreadType } from '@mastra/core/memory';
 import {
+  assertNotQueueThreadId,
   createStorageErrorId,
+  isQueueThreadId,
   isRunFenceConflictError,
+  pendingQueueThreadId,
+  queuedQueueThreadId,
+  takenQueueThreadId,
   MemoryStorage,
   OBSERVATIONAL_MEMORY_TABLE_SCHEMA,
   TABLE_OBSERVATIONAL_MEMORY,
   normalizePerPage,
   calculatePagination,
   resolveRunFence,
+  RunFenceConflictError,
   validateStorageMetadataFilter,
   RUN_FENCING_TABLE_SCHEMAS,
   TABLE_MEMORY_RUN_FENCES,
@@ -44,17 +50,31 @@ import type {
   StorageListThreadsOutput,
   StorageMetadataFilter,
   CreateIndexOptions,
+  PendingSignalEnqueueResult,
   RunFence,
+  StorageCloneThreadInput,
+  StorageColumn,
+  StorageCopyThreadOutput,
   TABLE_NAMES,
+  ThreadCloneMetadata,
+  TryAdmitSignalRunArgs,
+  TryAdmitSignalRunResult,
   PruneOptions,
   PruneResult,
   RetentionTablesDescriptor,
   TableRetentionPolicy,
 } from '@mastra/core/storage';
 import sql from 'mssql';
-import { MssqlDB, resolveMssqlConfig } from '../../db';
+import { EXACT_COLLATION, MssqlDB, resolveMssqlConfig } from '../../db';
 import type { MssqlDomainConfig } from '../../db';
-import { assertRunFence, claimTransaction, DB_NOW_MS, inTransaction, withRunFence } from '../../db/run-fencing';
+import {
+  assertRunFence,
+  DB_NOW_MS,
+  inTransaction,
+  isDuplicateKeyError,
+  retryWriteRace,
+  withRunFence,
+} from '../../db/run-fencing';
 import type { Queryable } from '../../db/run-fencing';
 import { getTableName, getSchemaName, buildDateRangeFilter, prepareWhereClause } from '../utils';
 import { MssqlObservationalMemory } from './observational-memory';
@@ -95,8 +115,42 @@ function buildMssqlMessageMetadataFilter(metadataFilter: StorageMetadataFilter |
   return { clauses, params };
 }
 
+/**
+ * Pending-signal columns of the threads table. They are not part of core's shared table schemas, so
+ * `init()` adds them to new and existing tables alike.
+ */
+const SIGNAL_THREAD_COLUMNS: Record<string, StorageColumn> = {
+  signalRunId: { type: 'text', nullable: true },
+};
+
+/**
+ * `items` in the byte order of their ids. Every transaction that locks several rows of one table by
+ * id locks them in this order, so two of them cannot wait on each other.
+ */
+function sortInLockOrder<T>(items: T[], idOf: (item: T) => string): T[] {
+  return items
+    .map(item => ({ item, key: Buffer.from(idOf(item)) }))
+    .sort((a, b) => Buffer.compare(a.key, b.key))
+    .map(({ item }) => item);
+}
+
+/** Rolls back the transaction of `tryAdmitSignalRun` and carries the answer to return. */
+class SignalRunAdmissionRollback extends Error {
+  constructor(readonly answer: TryAdmitSignalRunResult) {
+    super('signal run admission rolled back');
+  }
+}
+
+/** Message ids per statement in `deleteMessages`, under SQL Server's 2,100 parameters per request. */
+const MESSAGE_ID_BATCH_SIZE = 1_000;
+
+/** The ids in the JSON array parameter `name`, which a request's limit of 2,100 parameters does not cap. */
+const idsIn = (name: string) => `(SELECT [value] COLLATE DATABASE_DEFAULT FROM OPENJSON(@${name}))`;
+
 export class MemoryMSSQL extends MemoryStorage {
   override readonly supportsPartialThreadUpdate = true;
+  override readonly supportsAtomicWorkingMemoryMerge = true;
+  override readonly supportsPendingSignals = true;
   override readonly supportsObservationalMemory = true;
   override readonly supportsObservationalMemoryHistorySearch = true;
   private pool: sql.ConnectionPool;
@@ -163,7 +217,13 @@ export class MemoryMSSQL extends MemoryStorage {
       await this.pool.connect();
       this.needsConnect = false;
     }
-    await this.db.createTable({ tableName: TABLE_THREADS, schema: TABLE_SCHEMAS[TABLE_THREADS] });
+    const threadsSchema = { ...TABLE_SCHEMAS[TABLE_THREADS], ...SIGNAL_THREAD_COLUMNS };
+    await this.db.createTable({ tableName: TABLE_THREADS, schema: threadsSchema });
+    await this.db.alterTable({
+      tableName: TABLE_THREADS,
+      schema: threadsSchema,
+      ifNotExists: Object.keys(SIGNAL_THREAD_COLUMNS),
+    });
     await this.db.createTable({ tableName: TABLE_MESSAGES, schema: TABLE_SCHEMAS[TABLE_MESSAGES] });
     await this.db.createTable({ tableName: TABLE_RESOURCES, schema: TABLE_SCHEMAS[TABLE_RESOURCES] });
     await this.db.createTable({
@@ -203,38 +263,8 @@ export class MemoryMSSQL extends MemoryStorage {
   }
 
   override async raiseRunFence(fence: RunFence): Promise<boolean> {
-    const table = this.#runFencesTable;
     try {
-      return await claimTransaction(this.pool, async transaction => {
-        const result = await transaction
-          .request()
-          .input('runId', fence.runId)
-          .query(`SELECT [generation], [ownerId] FROM ${table} WITH (UPDLOCK, HOLDLOCK) WHERE [runId] = @runId`);
-        const row = result.recordset[0];
-        if (!row) {
-          await transaction
-            .request()
-            .input('runId', fence.runId)
-            .input('generation', sql.BigInt, fence.generation)
-            .input('ownerId', fence.ownerId)
-            .query(`INSERT INTO ${table} ([runId], [generation], [ownerId]) VALUES (@runId, @generation, @ownerId)`);
-          return true;
-        }
-        const generation = Number(row.generation);
-        const raises = generation < fence.generation;
-        const reaffirms = generation === fence.generation && String(row.ownerId) === fence.ownerId;
-        if (!raises && !reaffirms) return false;
-        // Every write un-retires the fence.
-        await transaction
-          .request()
-          .input('runId', fence.runId)
-          .input('generation', sql.BigInt, fence.generation)
-          .input('ownerId', fence.ownerId)
-          .query(
-            `UPDATE ${table} SET [generation] = @generation, [ownerId] = @ownerId, [retiredAt] = NULL WHERE [runId] = @runId`,
-          );
-        return true;
-      });
+      return await inTransaction(this.pool, transaction => this.#raiseFence(transaction, fence));
     } catch (error) {
       throw new MastraError(
         {
@@ -246,6 +276,38 @@ export class MemoryMSSQL extends MemoryStorage {
         error,
       );
     }
+  }
+
+  async #raiseFence(transaction: sql.Transaction, fence: RunFence): Promise<boolean> {
+    const table = this.#runFencesTable;
+    const result = await transaction
+      .request()
+      .input('runId', fence.runId)
+      .query(`SELECT [generation], [ownerId] FROM ${table} WITH (UPDLOCK, HOLDLOCK) WHERE [runId] = @runId`);
+    const row = result.recordset[0];
+    if (!row) {
+      await transaction
+        .request()
+        .input('runId', fence.runId)
+        .input('generation', sql.BigInt, fence.generation)
+        .input('ownerId', fence.ownerId)
+        .query(`INSERT INTO ${table} ([runId], [generation], [ownerId]) VALUES (@runId, @generation, @ownerId)`);
+      return true;
+    }
+    const generation = Number(row.generation);
+    const raises = generation < fence.generation;
+    const reaffirms = generation === fence.generation && String(row.ownerId) === fence.ownerId;
+    if (!raises && !reaffirms) return false;
+    // Every write un-retires the fence.
+    await transaction
+      .request()
+      .input('runId', fence.runId)
+      .input('generation', sql.BigInt, fence.generation)
+      .input('ownerId', fence.ownerId)
+      .query(
+        `UPDATE ${table} SET [generation] = @generation, [ownerId] = @ownerId, [retiredAt] = NULL WHERE [runId] = @runId`,
+      );
+    return true;
   }
 
   override async retireRunFence(fence: RunFence): Promise<boolean> {
@@ -282,6 +344,52 @@ export class MemoryMSSQL extends MemoryStorage {
   async #assertFence(transaction: sql.Transaction, fence: RunFence | undefined, operation: string): Promise<void> {
     const resolved = resolveRunFence(this, fence);
     if (resolved) await assertRunFence(transaction, this.#runFencesTable, resolved, operation);
+  }
+
+  get #threadsTable(): string {
+    return getTableName({ indexName: TABLE_THREADS, schemaName: getSchemaName(this.schema) });
+  }
+
+  get #messagesTable(): string {
+    return getTableName({ indexName: TABLE_MESSAGES, schemaName: getSchemaName(this.schema) });
+  }
+
+  /**
+   * Sets the threads' `updatedAt`, which also locks their rows until the transaction ends, and
+   * returns the ids that have no thread. Every write to a thread's messages locks the thread before
+   * any message row, so two writers of one thread cannot wait on each other's rows.
+   */
+  async #touchThreads(tx: sql.Transaction, threadIds: Set<string>): Promise<string[]> {
+    const missing: string[] = [];
+    for (const threadId of sortInLockOrder([...threadIds], id => id)) {
+      const updated = await tx
+        .request()
+        .input('id', threadId)
+        .input('updatedAt', sql.DateTime2, new Date())
+        .query(`UPDATE ${this.#threadsTable} SET [updatedAt] = @updatedAt WHERE id = @id`);
+      if (updated.rowsAffected[0] === 0) missing.push(threadId);
+    }
+    return missing;
+  }
+
+  /**
+   * Locks a thread row until the transaction ends. Shared locks let each other through and wait for
+   * an exclusive one. An update lock would not do for the exclusive mode: it lets shared locks
+   * through until the row is written.
+   */
+  async #lockThread(
+    tx: sql.Transaction,
+    threadId: string,
+    mode: 'shared' | 'exclusive',
+  ): Promise<{ resourceId: string; signalRunId: string | null } | undefined> {
+    const { recordset } = await tx
+      .request()
+      .input('id', threadId)
+      .query(
+        `SELECT [resourceId], [signalRunId] FROM ${this.#threadsTable}
+         WITH (${mode === 'shared' ? 'REPEATABLEREAD' : 'XLOCK'}, ROWLOCK) WHERE id = @id`,
+      );
+    return recordset[0];
   }
 
   /**
@@ -577,22 +685,27 @@ export class MemoryMSSQL extends MemoryStorage {
     thread: StorageThreadType;
     fence?: RunFence;
   }): Promise<StorageThreadType> {
+    assertNotQueueThreadId(thread.id, 'saveThread');
     try {
       const table = getTableName({ indexName: TABLE_THREADS, schemaName: getSchemaName(this.schema) });
+      // The owner is compared exactly: the column's collation can ignore case, and SQL Server
+      // ignores trailing spaces in any collation, hence the appended character.
       const mergeSql = `MERGE INTO ${table} WITH (HOLDLOCK) AS target
         USING (SELECT @id AS id) AS source
         ON (target.id = source.id)
-        WHEN MATCHED THEN
+        WHEN MATCHED AND target.[resourceId] + N'|' = (@resourceId + N'|') COLLATE ${EXACT_COLLATION} THEN
           UPDATE SET
-            [resourceId] = @resourceId,
             title = @title,
             metadata = @metadata,
             [updatedAt] = @updatedAt
         WHEN NOT MATCHED THEN
           INSERT (id, [resourceId], title, metadata, [createdAt], [updatedAt])
-          VALUES (@id, @resourceId, @title, @metadata, @createdAt, @updatedAt);`;
+          VALUES (@id, @resourceId, @title, @metadata, @createdAt, @updatedAt)
+        OUTPUT INSERTED.[createdAt];`;
       const metadata = thread.metadata ? JSON.stringify(thread.metadata) : null;
-      await this.#fenced(fence, 'saveThread', q => {
+      // A re-save keeps the stored owner and createdAt. No row comes back when the id belongs to
+      // another resource: refusing the save keeps the thread and its messages under one owner.
+      const result = await this.#fenced(fence, 'saveThread', q => {
         const req = q.request();
         req.input('id', thread.id);
         req.input('resourceId', thread.resourceId);
@@ -606,10 +719,19 @@ export class MemoryMSSQL extends MemoryStorage {
         req.input('updatedAt', sql.DateTime2, thread.updatedAt);
         return req.query(mergeSql);
       });
-      // Return the exact same thread object to preserve timestamp precision
-      return thread;
+      const saved = result.recordset[0];
+      if (!saved) {
+        throw new MastraError({
+          id: createStorageErrorId('MSSQL', 'SAVE_THREAD', 'RESOURCE_ID_MISMATCH'),
+          domain: ErrorDomain.STORAGE,
+          category: ErrorCategory.USER,
+          text: `Thread ${thread.id} already exists and belongs to a different resource. Use updateThreadResourceId to move a thread and its messages to another resource.`,
+          details: { threadId: thread.id, resourceId: thread.resourceId },
+        });
+      }
+      return { ...thread, createdAt: saved.createdAt };
     } catch (error) {
-      if (isRunFenceConflictError(error)) throw error;
+      if (error instanceof MastraError || isRunFenceConflictError(error)) throw error;
       throw new MastraError(
         {
           id: createStorageErrorId('MSSQL', 'SAVE_THREAD', 'FAILED'),
@@ -673,14 +795,10 @@ export class MemoryMSSQL extends MemoryStorage {
             SET title = @title,
                 metadata = @metadata,
                 [updatedAt] = @updatedAt
-            OUTPUT INSERTED.*
+            OUTPUT INSERTED.id, INSERTED.[resourceId], INSERTED.title, INSERTED.metadata, INSERTED.[createdAt], INSERTED.[updatedAt]
             WHERE id = @id`);
       });
-      let thread = result.recordset && result.recordset[0];
-      if (thread && 'seq_id' in thread) {
-        const { seq_id, ...rest } = thread;
-        thread = rest;
-      }
+      const thread = result.recordset && result.recordset[0];
       if (!thread) throw notFound(`Thread ${id} not found after update`);
       return {
         ...thread,
@@ -765,20 +883,22 @@ export class MemoryMSSQL extends MemoryStorage {
   }
 
   async deleteThread({ threadId }: { threadId: string }): Promise<void> {
-    const messagesTable = getTableName({ indexName: TABLE_MESSAGES, schemaName: getSchemaName(this.schema) });
-    const threadsTable = getTableName({ indexName: TABLE_THREADS, schemaName: getSchemaName(this.schema) });
-    const deleteMessagesSql = `DELETE FROM ${messagesTable} WHERE [thread_id] = @threadId`;
-    const deleteThreadSql = `DELETE FROM ${threadsTable} WHERE id = @threadId`;
-    const tx = this.pool.transaction();
+    // No thread has a reserved id; deleting by it would remove another thread's queued signals
+    // without that thread's lock.
+    if (isQueueThreadId(threadId)) return;
     try {
-      await tx.begin();
-      const req = tx.request();
-      req.input('threadId', threadId);
-      await req.query(deleteMessagesSql);
-      await req.query(deleteThreadSql);
-      await tx.commit();
+      await inTransaction(this.pool, async tx => {
+        await this.#lockThread(tx, threadId, 'exclusive');
+        await tx
+          .request()
+          .input('threadId', threadId)
+          .input('pending', pendingQueueThreadId(threadId))
+          .input('taken', takenQueueThreadId(threadId))
+          .input('queued', queuedQueueThreadId(threadId)).query(`
+            DELETE FROM ${this.#messagesTable} WHERE [thread_id] IN (@threadId, @pending, @taken, @queued);
+            DELETE FROM ${this.#threadsTable} WHERE id = @threadId;`);
+      });
     } catch (error) {
-      await tx.rollback().catch(() => {});
       throw new MastraError(
         {
           id: createStorageErrorId('MSSQL', 'DELETE_THREAD', 'FAILED'),
@@ -803,58 +923,53 @@ export class MemoryMSSQL extends MemoryStorage {
     const threadsTable = getTableName({ indexName: TABLE_THREADS, schemaName: getSchemaName(this.schema) });
     const messagesTable = getTableName({ indexName: TABLE_MESSAGES, schemaName: getSchemaName(this.schema) });
 
-    const tx = this.pool.transaction();
     try {
-      await tx.begin();
-      // Lock the thread row (UPDLOCK/HOLDLOCK) for the duration of the transaction so concurrent
-      // transfers of the same thread serialize here and cannot interleave the thread and message
-      // updates, which would otherwise leave split ownership.
-      const selectReq = tx.request();
-      selectReq.input('threadId', threadId);
-      const resultSet = await selectReq.query(
-        `SELECT id, [resourceId], title, metadata, [createdAt], [updatedAt]
-         FROM ${threadsTable} WITH (UPDLOCK, HOLDLOCK)
-         WHERE id = @threadId`,
-      );
-      const row = resultSet.recordset[0];
-      if (!row) {
-        throw new Error(`Thread "${threadId}" not found`);
-      }
+      return await inTransaction(this.pool, async tx => {
+        // Lock the thread row (UPDLOCK/HOLDLOCK) for the duration of the transaction so concurrent
+        // transfers of the same thread serialize here and cannot interleave the thread and message
+        // updates, which would otherwise leave split ownership.
+        const selectReq = tx.request();
+        selectReq.input('threadId', threadId);
+        const resultSet = await selectReq.query(
+          `SELECT id, [resourceId], title, metadata, [createdAt], [updatedAt]
+           FROM ${threadsTable} WITH (UPDLOCK, HOLDLOCK)
+           WHERE id = @threadId`,
+        );
+        const row = resultSet.recordset[0];
+        if (!row) {
+          throw new Error(`Thread "${threadId}" not found`);
+        }
 
-      const normalized: StorageThreadType = {
-        id: row.id,
-        resourceId: row.resourceId,
-        title: row.title,
-        metadata: typeof row.metadata === 'string' ? JSON.parse(row.metadata) : row.metadata,
-        createdAt: row.createdAt,
-        updatedAt: row.updatedAt,
-      };
+        const normalized: StorageThreadType = {
+          id: row.id,
+          resourceId: row.resourceId,
+          title: row.title,
+          metadata: typeof row.metadata === 'string' ? JSON.parse(row.metadata) : row.metadata,
+          createdAt: row.createdAt,
+          updatedAt: row.updatedAt,
+        };
 
-      if (row.resourceId === resourceId) {
-        await tx.commit();
-        return normalized;
-      }
+        if (row.resourceId === resourceId) return normalized;
 
-      const now = new Date();
-      const updateThreadReq = tx.request();
-      updateThreadReq.input('resourceId', resourceId);
-      updateThreadReq.input('updatedAt', now);
-      updateThreadReq.input('threadId', threadId);
-      await updateThreadReq.query(
-        `UPDATE ${threadsTable} SET [resourceId] = @resourceId, [updatedAt] = @updatedAt WHERE id = @threadId`,
-      );
+        const now = new Date();
+        const updateThreadReq = tx.request();
+        updateThreadReq.input('resourceId', resourceId);
+        updateThreadReq.input('updatedAt', now);
+        updateThreadReq.input('threadId', threadId);
+        await updateThreadReq.query(
+          `UPDATE ${threadsTable} SET [resourceId] = @resourceId, [updatedAt] = @updatedAt WHERE id = @threadId`,
+        );
 
-      const updateMessagesReq = tx.request();
-      updateMessagesReq.input('resourceId', resourceId);
-      updateMessagesReq.input('threadId', threadId);
-      await updateMessagesReq.query(
-        `UPDATE ${messagesTable} SET [resourceId] = @resourceId WHERE [thread_id] = @threadId`,
-      );
+        const updateMessagesReq = tx.request();
+        updateMessagesReq.input('resourceId', resourceId);
+        updateMessagesReq.input('threadId', threadId);
+        await updateMessagesReq.query(
+          `UPDATE ${messagesTable} SET [resourceId] = @resourceId WHERE [thread_id] = @threadId`,
+        );
 
-      await tx.commit();
-      return { ...normalized, resourceId, updatedAt: now };
+        return { ...normalized, resourceId, updatedAt: now };
+      });
     } catch (error) {
-      await tx.rollback().catch(() => {});
       throw new MastraError(
         {
           id: createStorageErrorId('MSSQL', 'UPDATE_THREAD_RESOURCE_ID', 'FAILED'),
@@ -965,15 +1080,16 @@ export class MemoryMSSQL extends MemoryStorage {
       ORDER BY [seq_id] ASC
     `;
 
-    const req = this.pool.request();
-    for (let i = 0; i < paramValues.length; ++i) {
-      req.input(paramNames[i] as string, paramValues[i]);
-    }
-    if (resourceId) {
-      req.input('presource', resourceId);
-    }
-
-    const result = await req.query(finalQuery);
+    const result = await retryWriteRace(() => {
+      const req = this.pool.request();
+      for (let i = 0; i < paramValues.length; ++i) {
+        req.input(paramNames[i] as string, paramValues[i]);
+      }
+      if (resourceId) {
+        req.input('presource', resourceId);
+      }
+      return req.query(finalQuery);
+    });
     const includedRows = result.recordset || [];
 
     const seen = new Set<string>();
@@ -994,11 +1110,12 @@ export class MemoryMSSQL extends MemoryStorage {
     try {
       let rows: any[] = [];
       let query = `${selectStatement} FROM ${getTableName({ indexName: TABLE_MESSAGES, schemaName: getSchemaName(this.schema) })} WHERE [id] IN (${messageIds.map((_, i) => `@id${i}`).join(', ')})`;
-      const request = this.pool.request();
-      messageIds.forEach((id, i) => request.input(`id${i}`, id));
-
       query += ` ${orderByStatement}`;
-      const result = await request.query(query);
+      const result = await retryWriteRace(() => {
+        const request = this.pool.request();
+        messageIds.forEach((id, i) => request.input(`id${i}`, id));
+        return request.query(query);
+      });
       const remainingRows = result.recordset || [];
       rows.push(...remainingRows);
       rows.sort((a, b) => {
@@ -1052,6 +1169,7 @@ export class MemoryMSSQL extends MemoryStorage {
         new Error('threadId must be a non-empty string or array of non-empty strings'),
       );
     }
+    for (const id of threadIds) assertNotQueueThreadId(id, 'listMessages');
     return this.#queryMessages(args, threadIds);
   }
 
@@ -1144,9 +1262,11 @@ export class MemoryMSSQL extends MemoryStorage {
       }
 
       // Get total count
-      const countRequest = this.pool.request();
-      bindWhereParams(countRequest);
-      const countResult = await countRequest.query(`SELECT COUNT(*) as total FROM ${tableName}${actualWhereClause}`);
+      const countResult = await retryWriteRace(() => {
+        const countRequest = this.pool.request();
+        bindWhereParams(countRequest);
+        return countRequest.query(`SELECT COUNT(*) as total FROM ${tableName}${actualWhereClause}`);
+      });
       const total = parseInt(countResult.recordset[0]?.total, 10) || 0;
 
       const fetchBaseMessages = async (): Promise<any[]> => {
@@ -1167,7 +1287,7 @@ export class MemoryMSSQL extends MemoryStorage {
       };
 
       // Get paginated messages from the thread first (without excluding included ones)
-      const baseRows = perPage === 0 ? [] : await fetchBaseMessages();
+      const baseRows = perPage === 0 ? [] : await retryWriteRace(fetchBaseMessages);
       const messages: any[] = [...baseRows];
       const primaryPageCount = messages.length;
       const seqById = new Map<string, number>();
@@ -1267,6 +1387,7 @@ export class MemoryMSSQL extends MemoryStorage {
     fence?: RunFence;
   }): Promise<{ messages: MastraDBMessage[] }> {
     if (messages.length === 0) return { messages: [] };
+    for (const message of messages) assertNotQueueThreadId(message.threadId, 'saveMessages');
     const threadId = messages[0]?.threadId;
     if (!threadId) {
       throw new MastraError({
@@ -1276,34 +1397,35 @@ export class MemoryMSSQL extends MemoryStorage {
         text: `Thread ID is required`,
       });
     }
-    const thread = await this.getThreadById({ threadId });
-    if (!thread) {
-      throw new MastraError({
-        id: createStorageErrorId('MSSQL', 'SAVE_MESSAGES', 'THREAD_NOT_FOUND'),
-        domain: ErrorDomain.STORAGE,
-        category: ErrorCategory.THIRD_PARTY,
-        text: `Thread ${threadId} not found`,
-        details: { threadId },
-      });
-    }
-    const tableMessages = getTableName({ indexName: TABLE_MESSAGES, schemaName: getSchemaName(this.schema) });
-    const tableThreads = getTableName({ indexName: TABLE_THREADS, schemaName: getSchemaName(this.schema) });
     try {
-      const transaction = this.pool.transaction();
-      await transaction.begin();
-      try {
+      const threadIds = new Set<string>();
+      for (const message of messages) {
+        if (!message.threadId) {
+          throw new Error(
+            `Expected to find a threadId for message, but couldn't find one. An unexpected error has occurred.`,
+          );
+        }
+        if (!message.resourceId) {
+          throw new Error(
+            `Expected to find a resourceId for message, but couldn't find one. An unexpected error has occurred.`,
+          );
+        }
+        threadIds.add(message.threadId);
+      }
+      await inTransaction(this.pool, async transaction => {
         await this.#assertFence(transaction, fence, 'saveMessages');
-        for (const message of messages) {
-          if (!message.threadId) {
-            throw new Error(
-              `Expected to find a threadId for message, but couldn't find one. An unexpected error has occurred.`,
-            );
-          }
-          if (!message.resourceId) {
-            throw new Error(
-              `Expected to find a resourceId for message, but couldn't find one. An unexpected error has occurred.`,
-            );
-          }
+        const missing = await this.#touchThreads(transaction, threadIds);
+        if (missing.length > 0) {
+          throw new MastraError({
+            id: createStorageErrorId('MSSQL', 'SAVE_MESSAGES', 'THREAD_NOT_FOUND'),
+            domain: ErrorDomain.STORAGE,
+            category: ErrorCategory.THIRD_PARTY,
+            text: `Thread ${missing[0]} not found`,
+            details: { threadId: missing[0]! },
+          });
+        }
+        // In lock order because a save can move rows out of a thread it does not lock.
+        for (const message of sortInLockOrder(messages, message => message.id)) {
           const request = transaction.request();
           request.input('id', message.id);
           request.input('thread_id', message.threadId);
@@ -1315,13 +1437,18 @@ export class MemoryMSSQL extends MemoryStorage {
           request.input('role', message.role);
           request.input('type', message.type || 'v2');
           request.input('resourceId', message.resourceId);
-          const mergeSql = `MERGE INTO ${tableMessages} AS target
+          request.input('pending', pendingQueueThreadId(message.threadId!));
+          request.input('taken', takenQueueThreadId(message.threadId!));
+          request.input('queued', queuedQueueThreadId(message.threadId!));
+          // A queued signal saved under its own thread becomes a message that takes the saved
+          // createdAt; any other existing row keeps its createdAt.
+          const mergeSql = `MERGE INTO ${this.#messagesTable} AS target
             USING (SELECT @id AS id) AS src
             ON target.id = src.id
             WHEN MATCHED THEN UPDATE SET
               thread_id = @thread_id,
               content = @content,
-              [createdAt] = @createdAt,
+              [createdAt] = CASE WHEN target.thread_id IN (@pending, @taken, @queued) THEN @createdAt ELSE target.[createdAt] END,
               role = @role,
               type = @type,
               resourceId = @resourceId
@@ -1329,15 +1456,7 @@ export class MemoryMSSQL extends MemoryStorage {
               VALUES (@id, @thread_id, @content, @createdAt, @role, @type, @resourceId);`;
           await request.query(mergeSql);
         }
-        const threadReq = transaction.request();
-        threadReq.input('updatedAt', sql.DateTime2, new Date());
-        threadReq.input('id', threadId);
-        await threadReq.query(`UPDATE ${tableThreads} SET [updatedAt] = @updatedAt WHERE id = @id`);
-        await transaction.commit();
-      } catch (error) {
-        await transaction.rollback();
-        throw error;
-      }
+      });
       const messagesWithParsedContent = messages.map(message => {
         if (typeof message.content === 'string') {
           try {
@@ -1351,7 +1470,7 @@ export class MemoryMSSQL extends MemoryStorage {
       const list = new MessageList().add(messagesWithParsedContent as (MastraMessageV1 | MastraDBMessage)[], 'memory');
       return { messages: list.get.all.db() };
     } catch (error) {
-      if (isRunFenceConflictError(error)) throw error;
+      if (error instanceof MastraError || isRunFenceConflictError(error)) throw error;
       throw new MastraError(
         {
           id: createStorageErrorId('MSSQL', 'SAVE_MESSAGES', 'FAILED'),
@@ -1380,6 +1499,7 @@ export class MemoryMSSQL extends MemoryStorage {
     if (!messages || messages.length === 0) {
       return [];
     }
+    for (const message of messages) assertNotQueueThreadId(message.threadId, 'updateMessages');
 
     const messageIds = messages.map(m => m.id);
     const idParams = messageIds.map((_, i) => `@id${i}`).join(', ');
@@ -1389,14 +1509,19 @@ export class MemoryMSSQL extends MemoryStorage {
     } else {
       return [];
     }
-    const selectReq = this.pool.request();
-    messageIds.forEach((id, i) => selectReq.input(`id${i}`, id));
-    const existingMessagesDb = (await selectReq.query(selectQuery)).recordset;
-    if (!existingMessagesDb || existingMessagesDb.length === 0) {
+    // A queued signal is not a message yet, so it counts as missing.
+    const readMessages = () =>
+      retryWriteRace(async () => {
+        const selectReq = this.pool.request();
+        messageIds.forEach((id, i) => selectReq.input(`id${i}`, id));
+        return (await selectReq.query(selectQuery)).recordset.filter(row => !isQueueThreadId(row.threadId));
+      });
+    const existingMessagesDb = await readMessages();
+    if (existingMessagesDb.length === 0) {
       return [];
     }
 
-    const existingMessages: MastraDBMessage[] = existingMessagesDb.map(msg => {
+    const existingMessages: MastraDBMessage[] = sortInLockOrder(existingMessagesDb, row => row.id).map(msg => {
       if (typeof msg.content === 'string') {
         try {
           msg.content = JSON.parse(msg.content);
@@ -1405,63 +1530,51 @@ export class MemoryMSSQL extends MemoryStorage {
       return msg as MastraDBMessage;
     });
 
-    const threadIdsToUpdate = new Set<string>();
-    const transaction = this.pool.transaction();
+    const updates = existingMessages.flatMap(existingMessage => {
+      const { id, ...fields } = messages.find(m => m.id === existingMessage.id) ?? { id: existingMessage.id };
+      return Object.keys(fields).length > 0 ? [{ id, fields, existingMessage }] : [];
+    });
+    const threadIdsToUpdate = new Set(
+      updates.flatMap(({ fields, existingMessage }) =>
+        fields.threadId ? [existingMessage.threadId!, fields.threadId] : [existingMessage.threadId!],
+      ),
+    );
 
     try {
-      await transaction.begin();
-      await this.#assertFence(transaction, fence, 'updateMessages');
-      for (const existingMessage of existingMessages) {
-        const updatePayload = messages.find(m => m.id === existingMessage.id);
-        if (!updatePayload) continue;
-        const { id, ...fieldsToUpdate } = updatePayload;
-        if (Object.keys(fieldsToUpdate).length === 0) continue;
-        threadIdsToUpdate.add(existingMessage.threadId!);
-        if (updatePayload.threadId && updatePayload.threadId !== existingMessage.threadId) {
-          threadIdsToUpdate.add(updatePayload.threadId);
-        }
-        const setClauses: string[] = [];
-        const req = transaction.request();
-        req.input('id', id);
-        const columnMapping: Record<string, string> = { threadId: 'thread_id' };
-        const updatableFields = { ...fieldsToUpdate };
-        if (updatableFields.content) {
-          const newContent = {
-            ...existingMessage.content,
-            ...updatableFields.content,
-            ...(existingMessage.content?.metadata && updatableFields.content.metadata
-              ? { metadata: { ...existingMessage.content.metadata, ...updatableFields.content.metadata } }
-              : {}),
-          };
-          setClauses.push(`content = @content`);
-          req.input('content', JSON.stringify(newContent));
-          delete updatableFields.content;
-        }
-        for (const key in updatableFields) {
-          if (Object.prototype.hasOwnProperty.call(updatableFields, key)) {
-            const dbColumn = columnMapping[key] || key;
-            setClauses.push(`[${dbColumn}] = @${dbColumn}`);
-            req.input(dbColumn, updatableFields[key as keyof typeof updatableFields]);
+      await inTransaction(this.pool, async transaction => {
+        await this.#assertFence(transaction, fence, 'updateMessages');
+        await this.#touchThreads(transaction, threadIdsToUpdate);
+        for (const { id, fields, existingMessage } of updates) {
+          const setClauses: string[] = [];
+          const req = transaction.request();
+          req.input('id', id);
+          const columnMapping: Record<string, string> = { threadId: 'thread_id' };
+          const updatableFields = { ...fields };
+          if (updatableFields.content) {
+            const newContent = {
+              ...existingMessage.content,
+              ...updatableFields.content,
+              ...(existingMessage.content?.metadata && updatableFields.content.metadata
+                ? { metadata: { ...existingMessage.content.metadata, ...updatableFields.content.metadata } }
+                : {}),
+            };
+            setClauses.push(`content = @content`);
+            req.input('content', JSON.stringify(newContent));
+            delete updatableFields.content;
+          }
+          for (const key in updatableFields) {
+            if (Object.prototype.hasOwnProperty.call(updatableFields, key)) {
+              const dbColumn = columnMapping[key] || key;
+              setClauses.push(`[${dbColumn}] = @${dbColumn}`);
+              req.input(dbColumn, updatableFields[key as keyof typeof updatableFields]);
+            }
+          }
+          if (setClauses.length > 0) {
+            await req.query(`UPDATE ${this.#messagesTable} SET ${setClauses.join(', ')} WHERE id = @id`);
           }
         }
-        if (setClauses.length > 0) {
-          const updateSql = `UPDATE ${getTableName({ indexName: TABLE_MESSAGES, schemaName: getSchemaName(this.schema) })} SET ${setClauses.join(', ')} WHERE id = @id`;
-          await req.query(updateSql);
-        }
-      }
-      if (threadIdsToUpdate.size > 0) {
-        const threadIdParams = Array.from(threadIdsToUpdate)
-          .map((_, i) => `@tid${i}`)
-          .join(', ');
-        const threadReq = transaction.request();
-        Array.from(threadIdsToUpdate).forEach((tid, i) => threadReq.input(`tid${i}`, tid));
-        threadReq.input('updatedAt', new Date().toISOString());
-        const threadSql = `UPDATE ${getTableName({ indexName: TABLE_THREADS, schemaName: getSchemaName(this.schema) })} SET updatedAt = @updatedAt WHERE id IN (${threadIdParams})`;
-        await threadReq.query(threadSql);
-      }
-      await transaction.commit();
+      });
     } catch (error) {
-      await transaction.rollback();
       if (isRunFenceConflictError(error)) throw error;
       throw new MastraError(
         {
@@ -1473,10 +1586,7 @@ export class MemoryMSSQL extends MemoryStorage {
       );
     }
 
-    const refetchReq = this.pool.request();
-    messageIds.forEach((id, i) => refetchReq.input(`id${i}`, id));
-    const updatedMessages = (await refetchReq.query(selectQuery)).recordset;
-    return (updatedMessages || []).map(message => {
+    return (await readMessages()).map(message => {
       if (typeof message.content === 'string') {
         try {
           message.content = JSON.parse(message.content);
@@ -1492,58 +1602,35 @@ export class MemoryMSSQL extends MemoryStorage {
     }
 
     try {
-      const messageTableName = getTableName({ indexName: TABLE_MESSAGES, schemaName: getSchemaName(this.schema) });
-      const threadTableName = getTableName({ indexName: TABLE_THREADS, schemaName: getSchemaName(this.schema) });
-
-      // Build placeholders for the IN clause
-      const placeholders = messageIds.map((_, idx) => `@p${idx + 1}`).join(',');
-
-      // Get thread IDs for all messages first
-      const request = this.pool.request();
-      messageIds.forEach((id, idx) => {
-        request.input(`p${idx + 1}`, id);
-      });
-
-      const messages = await request.query(
-        `SELECT DISTINCT [thread_id] FROM ${messageTableName} WHERE [id] IN (${placeholders})`,
-      );
-
-      const threadIds = messages.recordset?.map(msg => msg.thread_id).filter(Boolean) || [];
-
-      // Use transaction for the actual delete and update operations
-      const transaction = this.pool.transaction();
-      await transaction.begin();
-
-      try {
+      await inTransaction(this.pool, async transaction => {
         await this.#assertFence(transaction, options?.fence, 'deleteMessages');
-        // Delete all messages
-        const deleteRequest = transaction.request();
-        messageIds.forEach((id, idx) => {
-          deleteRequest.input(`p${idx + 1}`, id);
-        });
-
-        await deleteRequest.query(`DELETE FROM ${messageTableName} WHERE [id] IN (${placeholders})`);
-
-        // Update thread timestamps sequentially to avoid transaction conflicts
-        if (threadIds.length > 0) {
-          const updatedAt = new Date();
-          for (const threadId of threadIds) {
-            const updateRequest = transaction.request();
-            updateRequest.input('p1', threadId);
-            updateRequest.input('updatedAt', sql.DateTime2, updatedAt);
-            await updateRequest.query(`UPDATE ${threadTableName} SET [updatedAt] = @updatedAt WHERE [id] = @p1`);
+        // One parameter per id rather than OPENJSON, so deleting messages also works on a database
+        // with a compatibility level under 130.
+        const forIds = async (ids: string[], statement: (list: string) => string) => {
+          const rows: { id: string; thread_id: string }[] = [];
+          for (let start = 0; start < ids.length; start += MESSAGE_ID_BATCH_SIZE) {
+            const batch = ids.slice(start, start + MESSAGE_ID_BATCH_SIZE);
+            const request = transaction.request();
+            batch.forEach((id, i) => request.input(`id${i}`, id));
+            const { recordset } = await request.query(statement(batch.map((_, i) => `@id${i}`).join(', ')));
+            rows.push(...(recordset ?? []));
           }
-        }
+          return rows;
+        };
+        const stored = await forIds(
+          messageIds,
+          list => `SELECT [id], [thread_id] FROM ${this.#messagesTable} WHERE [id] IN (${list})`,
+        );
+        // A queued signal is not a message; `cancelPendingSignals` removes a pending one.
+        const messages = stored.filter(row => !isQueueThreadId(row.thread_id));
+        if (messages.length === 0) return;
 
-        await transaction.commit();
-      } catch (error) {
-        try {
-          await transaction.rollback();
-        } catch {
-          // Ignore rollback errors as they're usually not critical
-        }
-        throw error;
-      }
+        await this.#touchThreads(transaction, new Set(messages.map(row => row.thread_id)));
+        await forIds(
+          messages.map(row => row.id),
+          list => `DELETE FROM ${this.#messagesTable} WHERE [id] IN (${list})`,
+        );
+      });
 
       // TODO: Delete from vector store if semantic recall is enabled
     } catch (error) {
@@ -1554,6 +1641,476 @@ export class MemoryMSSQL extends MemoryStorage {
           domain: ErrorDomain.STORAGE,
           category: ErrorCategory.THIRD_PARTY,
           details: { messageIds: messageIds.join(', ') },
+        },
+        error,
+      );
+    }
+  }
+
+  // ============================================
+  // Pending Agent Signals
+  //
+  // Lock order: run fences, then the thread row, then message rows. Sends with a run and claims hold
+  // a shared lock on the thread row while they check its signal run and write; a close or a new
+  // signal run holds it exclusively from before it reads any message row.
+  // ============================================
+
+  #signalError(operation: string, error: unknown, details: Record<string, string>): MastraError {
+    return new MastraError(
+      {
+        id: createStorageErrorId('MSSQL', operation, 'FAILED'),
+        domain: ErrorDomain.STORAGE,
+        category: ErrorCategory.THIRD_PARTY,
+        details,
+      },
+      error,
+    );
+  }
+
+  /**
+   * Signal rows as messages of `threadId` carrying `resourceId`, the thread's current one, ordered
+   * by createdAt, then id in code unit order.
+   */
+  #toSignalMessages(threadId: string, resourceId: string | undefined, rows: any[]): MastraDBMessage[] {
+    return rows
+      .map(row => {
+        let content = row.content;
+        try {
+          content = JSON.parse(row.content);
+        } catch {}
+        return { ...row, content, threadId, ...(resourceId && { resourceId }) } as MastraDBMessage;
+      })
+      .sort((a, b) => {
+        const byCreatedAt = a.createdAt.getTime() - b.createdAt.getTime();
+        if (byCreatedAt !== 0) return byCreatedAt;
+        return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+      });
+  }
+
+  /** Moves the signal rows under one reserved thread id to another. The caller holds the thread row. */
+  async #moveSignals(tx: sql.Transaction, from: string, to: string): Promise<void> {
+    await tx
+      .request()
+      .input('from', from)
+      .input('to', to)
+      .query(`UPDATE ${this.#messagesTable} SET [thread_id] = @to WHERE [thread_id] = @from`);
+  }
+
+  async #writeSignalRun(tx: sql.Transaction, threadId: string, runId: string | null): Promise<void> {
+    await tx
+      .request()
+      .input('id', threadId)
+      .input('runId', sql.NVarChar, runId)
+      .query(`UPDATE ${this.#threadsTable} SET [signalRunId] = @runId WHERE id = @id`);
+  }
+
+  async setSignalRun({ threadId, runId }: { threadId: string; runId: string }): Promise<void> {
+    assertNotQueueThreadId(threadId, 'setSignalRun');
+    try {
+      await inTransaction(this.pool, async tx => {
+        const thread = await this.#lockThread(tx, threadId, 'exclusive');
+        if (!thread || thread.signalRunId === runId) return;
+        // The run the queued rows waited for is gone.
+        await this.#moveSignals(tx, queuedQueueThreadId(threadId), pendingQueueThreadId(threadId));
+        await this.#writeSignalRun(tx, threadId, runId);
+      });
+    } catch (error) {
+      throw this.#signalError('SET_SIGNAL_RUN', error, { threadId, runId });
+    }
+  }
+
+  async tryAdmitSignalRun(args: TryAdmitSignalRunArgs): Promise<TryAdmitSignalRunResult> {
+    const { threadId, fence, predecessor } = args;
+    assertNotQueueThreadId(threadId, 'tryAdmitSignalRun');
+    if (predecessor?.fence.runId === fence.runId) {
+      throw new MastraError({
+        id: createStorageErrorId('MSSQL', 'TRY_ADMIT_SIGNAL_RUN', 'INVALID_PREDECESSOR'),
+        domain: ErrorDomain.STORAGE,
+        category: ErrorCategory.USER,
+        text: 'A run cannot be its own predecessor',
+        details: { threadId, runId: fence.runId },
+      });
+    }
+    try {
+      return await inTransaction(this.pool, tx => this.#admitSignalRun(tx, args));
+    } catch (error) {
+      if (error instanceof SignalRunAdmissionRollback) return error.answer;
+      if (error instanceof MastraError || isRunFenceConflictError(error)) throw error;
+      throw this.#signalError('TRY_ADMIT_SIGNAL_RUN', error, { threadId, runId: fence.runId });
+    }
+  }
+
+  /** The steps of {@link tryAdmitSignalRun}. Once the predecessor's fence may be raised, a refusal must throw. */
+  async #admitSignalRun(tx: sql.Transaction, args: TryAdmitSignalRunArgs): Promise<TryAdmitSignalRunResult> {
+    const { threadId, resourceId, fence, predecessor, resume } = args;
+
+    // Fences come before the thread, as in every fenced write, and in run id order, so two runs
+    // replacing each other cannot deadlock.
+    let predecessorRaised = false;
+    for (const current of sortInLockOrder(predecessor ? [fence, predecessor.fence] : [fence], ({ runId }) => runId)) {
+      if (current === fence) await this.#assertUnretiredFence(tx, fence);
+      else predecessorRaised = await this.#raiseFence(tx, current);
+    }
+    const thread = await this.#lockThread(tx, threadId, 'exclusive');
+    const threadNotFound = () =>
+      new MastraError({
+        id: createStorageErrorId('MSSQL', 'TRY_ADMIT_SIGNAL_RUN', 'THREAD_NOT_FOUND'),
+        domain: ErrorDomain.STORAGE,
+        category: ErrorCategory.USER,
+        text: `Thread ${threadId} not found for resource ${resourceId}`,
+        details: { threadId, resourceId },
+      });
+    if (!thread) throw threadNotFound();
+
+    // Before the resource check: a run may resume after its thread moved to another resource.
+    const holder = thread.signalRunId;
+    if (holder === fence.runId) throw new SignalRunAdmissionRollback({ acquired: true });
+    if (thread.resourceId !== resourceId) throw threadNotFound();
+
+    const canAdmit = predecessor ? predecessorRaised && holder === predecessor.fence.runId : holder === null;
+    if (!canAdmit) throw new SignalRunAdmissionRollback({ acquired: false, holder });
+
+    const pending = pendingQueueThreadId(threadId);
+    const queued = queuedQueueThreadId(threadId);
+    if (predecessor) {
+      await this.#deleteTakenSignals(tx, threadId, predecessor.consumedIds);
+      await this.#releaseSignals(tx, threadId);
+    } else {
+      await this.#moveSignals(tx, queued, pending);
+    }
+    await this.#writeSignalRun(tx, threadId, fence.runId);
+    if (resume) await this.#moveSignals(tx, pending, queued);
+
+    const inputIds = [...new Set(args.inputIds)];
+    if (inputIds.length > 0) {
+      const taken = await tx
+        .request()
+        .input('taken', takenQueueThreadId(threadId))
+        .input('pending', pending)
+        .input('queued', queued)
+        .input('ids', JSON.stringify(inputIds))
+        .query(
+          `UPDATE ${this.#messagesTable} SET [thread_id] = @taken
+           WHERE [thread_id] IN (@pending, @queued) AND [id] IN ${idsIn('ids')}`,
+        );
+      if ((taken.rowsAffected[0] ?? 0) < inputIds.length) {
+        throw new SignalRunAdmissionRollback({ acquired: false, holder, inputGone: true });
+      }
+    }
+    return { acquired: true };
+  }
+
+  async #assertUnretiredFence(tx: sql.Transaction, fence: RunFence): Promise<void> {
+    await assertRunFence(tx, this.#runFencesTable, fence, 'tryAdmitSignalRun');
+    // The check above keeps the row locked, so what it says holds until the transaction ends.
+    const { recordset } = await tx
+      .request()
+      .input('runId', fence.runId)
+      .query(`SELECT [retiredAt] FROM ${this.#runFencesTable} WHERE [runId] = @runId`);
+    if (recordset[0]?.retiredAt !== null) throw new RunFenceConflictError(fence, 'tryAdmitSignalRun');
+  }
+
+  /** Checks the fence a run's claim or close carries: it must be the run's own, retired or not. */
+  async #assertSignalFence(tx: sql.Transaction, fence: RunFence | undefined, runId: string, operation: string) {
+    if (!fence) return;
+    if (fence.runId !== runId) throw new RunFenceConflictError(fence, operation);
+    await assertRunFence(tx, this.#runFencesTable, fence, operation);
+  }
+
+  async getSignalRun({ threadId }: { threadId: string }): Promise<string | null> {
+    assertNotQueueThreadId(threadId, 'getSignalRun');
+    try {
+      const { recordset } = await this.pool
+        .request()
+        .input('id', threadId)
+        .query(`SELECT [signalRunId] FROM ${this.#threadsTable} WHERE id = @id`);
+      return recordset[0]?.signalRunId ?? null;
+    } catch (error) {
+      throw this.#signalError('GET_SIGNAL_RUN', error, { threadId });
+    }
+  }
+
+  async enqueuePendingSignal({
+    message,
+    toRunId,
+    queued,
+  }: {
+    message: MastraDBMessage;
+    toRunId?: string;
+    queued?: boolean;
+  }): Promise<PendingSignalEnqueueResult> {
+    const { threadId, resourceId } = message;
+    if (!threadId) throw new Error('Thread ID is required');
+    if (!resourceId) throw new Error('Resource ID is required');
+    assertNotQueueThreadId(threadId, 'enqueuePendingSignal');
+
+    // The row has no resource until the save moves it to its thread.
+    const insert = async (q: Queryable, asQueued = false) => {
+      try {
+        await q
+          .request()
+          .input('id', message.id)
+          .input('threadId', asQueued ? queuedQueueThreadId(threadId) : pendingQueueThreadId(threadId))
+          .input('content', typeof message.content === 'string' ? message.content : JSON.stringify(message.content))
+          .input('createdAt', sql.DateTime2, message.createdAt || new Date())
+          .input('role', message.role)
+          .input('type', message.type || 'v2')
+          .query(
+            `INSERT INTO ${this.#messagesTable} (id, thread_id, content, [createdAt], role, type)
+             VALUES (@id, @threadId, @content, @createdAt, @role, @type)`,
+          );
+      } catch (error) {
+        // A row with the id exists. This ends only the statement, not the transaction.
+        if (!isDuplicateKeyError(error)) throw error;
+      }
+    };
+
+    try {
+      if (toRunId === undefined && !queued) {
+        await retryWriteRace(() => insert(this.pool));
+        return 'accepted';
+      }
+      return await inTransaction(this.pool, async tx => {
+        const thread = await this.#lockThread(tx, threadId, 'shared');
+        if (toRunId !== undefined) {
+          if (!thread || thread.resourceId !== resourceId) return 'thread-not-found';
+          if (thread.signalRunId !== toRunId) return 'run-closed';
+        }
+        await insert(tx, !!queued && !!thread?.signalRunId);
+        return 'accepted';
+      });
+    } catch (error) {
+      throw this.#signalError('ENQUEUE_PENDING_SIGNAL', error, { threadId, messageId: message.id });
+    }
+  }
+
+  async claimPendingSignals({
+    threadId,
+    runId,
+    consumedIds,
+    fence,
+  }: {
+    threadId: string;
+    runId: string;
+    consumedIds: string[];
+    fence?: RunFence;
+  }): Promise<MastraDBMessage[]> {
+    assertNotQueueThreadId(threadId, 'claimPendingSignals');
+    try {
+      const { resourceId, rows } = await inTransaction(this.pool, async tx => {
+        await this.#assertSignalFence(tx, fence, runId, 'claimPendingSignals');
+        const thread = await this.#lockThread(tx, threadId, 'shared');
+        if (thread?.signalRunId !== runId) return { resourceId: undefined, rows: [] };
+
+        const taken = takenQueueThreadId(threadId);
+        await this.#moveSignals(tx, pendingQueueThreadId(threadId), taken);
+        // Taken rows belong to the thread, so this includes those of a run that ended without its close.
+        const { recordset } = await tx
+          .request()
+          .input('taken', taken)
+          .query(`SELECT id, content, role, type, [createdAt] FROM ${this.#messagesTable} WHERE [thread_id] = @taken`);
+        return { resourceId: thread.resourceId, rows: recordset };
+      });
+      const consumed = new Set(consumedIds);
+      return this.#toSignalMessages(
+        threadId,
+        resourceId,
+        rows.filter(row => !consumed.has(row.id)),
+      );
+    } catch (error) {
+      if (isRunFenceConflictError(error)) throw error;
+      throw this.#signalError('CLAIM_PENDING_SIGNALS', error, { threadId, runId });
+    }
+  }
+
+  async closeSignalRun({
+    threadId,
+    runId,
+    consumedIds,
+    fence,
+  }: {
+    threadId: string;
+    runId: string;
+    consumedIds: string[];
+    fence?: RunFence;
+  }): Promise<void> {
+    assertNotQueueThreadId(threadId, 'closeSignalRun');
+    try {
+      await inTransaction(this.pool, async tx => {
+        await this.#assertSignalFence(tx, fence, runId, 'closeSignalRun');
+        const thread = await this.#lockThread(tx, threadId, 'exclusive');
+        const isSignalRun = thread?.signalRunId === runId;
+        // The run that replaced this one settled its rows, and a row still taken belongs to that run.
+        // Without a fence, a late close still deletes what its run consumed.
+        if (fence && !isSignalRun) return;
+        await this.#deleteTakenSignals(tx, threadId, consumedIds);
+        if (!isSignalRun) return;
+        await this.#releaseSignals(tx, threadId);
+        await this.#writeSignalRun(tx, threadId, null);
+      });
+    } catch (error) {
+      if (isRunFenceConflictError(error)) throw error;
+      throw this.#signalError('CLOSE_SIGNAL_RUN', error, { threadId, runId });
+    }
+  }
+
+  async #deleteTakenSignals(tx: sql.Transaction, threadId: string, ids: string[]): Promise<void> {
+    if (ids.length === 0) return;
+    await tx
+      .request()
+      .input('taken', takenQueueThreadId(threadId))
+      .input('ids', JSON.stringify(ids))
+      .query(`DELETE FROM ${this.#messagesTable} WHERE [thread_id] = @taken AND [id] IN ${idsIn('ids')}`);
+  }
+
+  /** Makes the thread's taken and queued rows pending, for its next signal run. */
+  async #releaseSignals(tx: sql.Transaction, threadId: string): Promise<void> {
+    const pending = pendingQueueThreadId(threadId);
+    await this.#moveSignals(tx, takenQueueThreadId(threadId), pending);
+    await this.#moveSignals(tx, queuedQueueThreadId(threadId), pending);
+  }
+
+  async cancelPendingSignals({
+    threadId,
+    ids,
+    forRunId,
+  }: {
+    threadId: string;
+    ids: string[];
+    forRunId?: string;
+  }): Promise<string[]> {
+    assertNotQueueThreadId(threadId, 'cancelPendingSignals');
+    if (ids.length === 0) return [];
+    try {
+      const deleted = await inTransaction(this.pool, async tx => {
+        const thread = await this.#lockThread(tx, threadId, 'shared');
+        if (forRunId !== undefined && thread?.signalRunId && thread.signalRunId !== forRunId) return [];
+        const { recordset } = await tx
+          .request()
+          .input('pending', pendingQueueThreadId(threadId))
+          .input('queued', queuedQueueThreadId(threadId))
+          .input('ids', JSON.stringify(ids))
+          .query(
+            `DELETE FROM ${this.#messagesTable} OUTPUT DELETED.[id]
+             WHERE [thread_id] IN (@pending, @queued) AND [id] IN ${idsIn('ids')}`,
+          );
+        return recordset;
+      });
+      const deletedIds = new Set(deleted.map(row => row.id));
+      // In the order given; an id named twice was deleted once.
+      return ids.filter(id => deletedIds.delete(id));
+    } catch (error) {
+      throw this.#signalError('CANCEL_PENDING_SIGNALS', error, { threadId });
+    }
+  }
+
+  async listPendingSignals({ threadId }: { threadId: string }): Promise<MastraDBMessage[]> {
+    assertNotQueueThreadId(threadId, 'listPendingSignals');
+    try {
+      return await inTransaction(this.pool, async tx => {
+        // Keeps a close from moving rows between the two reserved ids while they are read.
+        const thread = await this.#lockThread(tx, threadId, 'shared');
+        const { recordset } = await tx
+          .request()
+          .input('pending', pendingQueueThreadId(threadId))
+          .input('queued', queuedQueueThreadId(threadId))
+          .query(
+            `SELECT id, content, role, type, [createdAt] FROM ${this.#messagesTable}
+             WHERE [thread_id] IN (@pending, @queued)`,
+          );
+        return this.#toSignalMessages(threadId, thread?.resourceId, recordset);
+      });
+    } catch (error) {
+      throw this.#signalError('LIST_PENDING_SIGNALS', error, { threadId });
+    }
+  }
+
+  override async copyThread(args: StorageCloneThreadInput): Promise<StorageCopyThreadOutput> {
+    const { sourceThreadId, newThreadId = crypto.randomUUID(), resourceId, title, metadata, options } = args;
+    assertNotQueueThreadId(newThreadId, 'copyThread');
+
+    const userError = (reason: string, text: string) =>
+      new MastraError({
+        id: createStorageErrorId('MSSQL', 'CLONE_THREAD', reason),
+        domain: ErrorDomain.STORAGE,
+        category: ErrorCategory.USER,
+        text,
+        details: { sourceThreadId, newThreadId },
+      });
+    const sourceThread = await this.getThreadById({ threadId: sourceThreadId });
+    if (!sourceThread) throw userError('SOURCE_NOT_FOUND', `Source thread with id ${sourceThreadId} not found`);
+
+    try {
+      return await inTransaction(this.pool, async tx => {
+        if (await this.#lockThread(tx, newThreadId, 'shared')) {
+          throw userError('THREAD_EXISTS', `Thread with id ${newThreadId} already exists`);
+        }
+        // Holds off writers of the source's messages until the copy is done.
+        await this.#lockThread(tx, sourceThreadId, 'shared');
+
+        const { startDate, endDate, messageIds } = options?.messageFilter ?? {};
+        const select = tx.request().input('sourceThreadId', sourceThreadId);
+        const conditions = ['[thread_id] = @sourceThreadId'];
+        if (startDate) {
+          select.input('startDate', sql.DateTime2, startDate);
+          conditions.push('[createdAt] >= @startDate');
+        }
+        if (endDate) {
+          select.input('endDate', sql.DateTime2, endDate);
+          conditions.push('[createdAt] <= @endDate');
+        }
+        if (messageIds?.length) {
+          select.input('messageIds', JSON.stringify(messageIds));
+          conditions.push(`[id] IN ${idsIn('messageIds')}`);
+        }
+        const { recordset } = await select.query(
+          `SELECT [id] FROM ${this.#messagesTable} WHERE ${conditions.join(' AND ')} ORDER BY [createdAt], [seq_id]`,
+        );
+        const limit = options?.messageLimit;
+        const copies = recordset
+          .slice(limit && limit > 0 ? -limit : 0)
+          .map((row, position) => ({ sourceId: row.id as string, id: crypto.randomUUID() as string, position }));
+
+        const now = new Date();
+        const lastMessageId = copies.at(-1)?.sourceId;
+        const clone: ThreadCloneMetadata = { sourceThreadId, clonedAt: now, ...(lastMessageId && { lastMessageId }) };
+        const thread: StorageThreadType = {
+          id: newThreadId,
+          resourceId: resourceId || sourceThread.resourceId,
+          title: title || (sourceThread.title ? `Clone of ${sourceThread.title}` : ''),
+          metadata: { ...metadata, clone },
+          createdAt: now,
+          updatedAt: now,
+        };
+        await this.db.insert({ tableName: TABLE_THREADS, record: thread, transaction: tx });
+
+        // The messages are copied inside the database, in the source's order: `seq_id` breaks ties.
+        const copied = await tx
+          .request()
+          .input('copies', JSON.stringify(copies))
+          .input('threadId', thread.id)
+          .input('resourceId', thread.resourceId)
+          .input('sourceThreadId', sourceThreadId)
+          .query(
+            `INSERT INTO ${this.#messagesTable} (id, thread_id, content, [createdAt], role, type, [resourceId])
+             SELECT c.[id], @threadId, m.content, m.[createdAt], m.role, m.type, @resourceId
+             FROM OPENJSON(@copies) WITH ([sourceId] NVARCHAR(255), [id] NVARCHAR(255), [position] INT) c
+             JOIN ${this.#messagesTable} m ON m.id = c.[sourceId] COLLATE DATABASE_DEFAULT AND m.thread_id = @sourceThreadId
+             ORDER BY c.[position]`,
+          );
+        if (copied.rowsAffected[0] !== copies.length) {
+          throw new Error(`Failed to copy messages: expected ${copies.length} but got ${copied.rowsAffected[0]}`);
+        }
+        return { thread, messageIdMap: Object.fromEntries(copies.map(copy => [copy.sourceId, copy.id])) };
+      });
+    } catch (error) {
+      if (error instanceof MastraError && error.category === ErrorCategory.USER) throw error;
+      throw new MastraError(
+        {
+          id: createStorageErrorId('MSSQL', 'CLONE_THREAD', 'FAILED'),
+          domain: ErrorDomain.STORAGE,
+          category: ErrorCategory.THIRD_PARTY,
+          details: { sourceThreadId, newThreadId },
         },
         error,
       );
@@ -1604,6 +2161,70 @@ export class MemoryMSSQL extends MemoryStorage {
     });
 
     return resource;
+  }
+
+  override async mergeResourceWorkingMemory({
+    resourceId,
+    merge,
+  }: {
+    resourceId: string;
+    merge: (existing: string | undefined) => string;
+  }): Promise<StorageResourceType> {
+    const tableName = getTableName({ indexName: TABLE_RESOURCES, schemaName: getSchemaName(this.schema) });
+    const callbackError: { error?: unknown } = {};
+    try {
+      return await inTransaction(this.pool, async tx => {
+        await this.#assertFence(tx, undefined, 'mergeResourceWorkingMemory');
+        // HOLDLOCK also locks the place of a missing row, so racing first merges run one after the other.
+        const { recordset } = await tx
+          .request()
+          .input('id', resourceId)
+          .query(`SELECT * FROM ${tableName} WITH (UPDLOCK, HOLDLOCK) WHERE id = @id`);
+        const now = new Date();
+        const row = recordset[0];
+        const existing: StorageResourceType = row
+          ? {
+              id: row.id,
+              createdAt: row.createdAt,
+              updatedAt: row.updatedAt,
+              workingMemory: row.workingMemory,
+              metadata: typeof row.metadata === 'string' ? JSON.parse(row.metadata) : row.metadata,
+            }
+          : { id: resourceId, metadata: {}, createdAt: now, updatedAt: now };
+
+        let workingMemory: string;
+        try {
+          workingMemory = merge(existing.workingMemory ?? undefined);
+        } catch (error) {
+          callbackError.error = error;
+          throw error;
+        }
+
+        const merged = { ...existing, workingMemory, updatedAt: now };
+        if (!row) {
+          await this.db.insert({ tableName: TABLE_RESOURCES, record: merged, transaction: tx });
+          return merged;
+        }
+        await tx
+          .request()
+          .input('id', resourceId)
+          .input('workingMemory', workingMemory)
+          .input('updatedAt', sql.DateTime2, now)
+          .query(`UPDATE ${tableName} SET workingMemory = @workingMemory, [updatedAt] = @updatedAt WHERE id = @id`);
+        return merged;
+      });
+    } catch (error) {
+      if (error === callbackError.error || error instanceof MastraError || isRunFenceConflictError(error)) throw error;
+      throw new MastraError(
+        {
+          id: createStorageErrorId('MSSQL', 'MERGE_RESOURCE_WORKING_MEMORY', 'FAILED'),
+          domain: ErrorDomain.STORAGE,
+          category: ErrorCategory.THIRD_PARTY,
+          details: { resourceId },
+        },
+        error,
+      );
+    }
   }
 
   async updateResource({
