@@ -98,6 +98,27 @@ export class KnowledgeScopeRuntime {
     this.#resolved = { stored: '{}', compiled: this.#configCompiled, skipped: new Map() };
   }
 
+  #snapshotParents?: Map<string, ReturnType<KnowledgeStorage['getPage']>>;
+
+  schemaFingerprints() {
+    return this.schemas?.fingerprints();
+  }
+
+  async forPagePolicy(snapshot: KnowledgeStorage, fingerprints?: Record<string, string>) {
+    const schemas = this.schemas?.inPolicySnapshot(snapshot);
+    if (!schemas) throw new Error('Page policy requires a schema runtime.');
+    const { sensitive, unresolved } = await schemas.policySchemas(fingerprints);
+    const runtime = new KnowledgeScopeRuntime(
+      this.#config,
+      async () => snapshot,
+      this.warn,
+      async () => sensitive,
+      schemas,
+    );
+    runtime.#snapshotParents = new Map();
+    return { runtime, unresolved };
+  }
+
   /** The declarations as last resolved: the config's, plus the store's from the latest {@link resolve}. */
   get compiled(): CompiledKnowledgeScopes {
     return this.#resolved.compiled;
@@ -316,7 +337,12 @@ export class KnowledgeScopeRuntime {
    * type `sensitive`. Reads then refuse instead.
    */
   async enforcesPageVisibility(storage: KnowledgeStorage): Promise<boolean> {
-    if (storage.getCapabilities().pageProjectionsV1 || this.hasRoutes()) return true;
+    const { pageProjectionsV1, remotePagePolicy } = storage.getCapabilities();
+    return !!(pageProjectionsV1 || remotePagePolicy) || this.hasPageRestrictions();
+  }
+
+  async hasPageRestrictions() {
+    if (this.hasRoutes()) return true;
     const { declarations, concrete } = this.compiled;
     if ([...declarations.values(), ...concrete.values()].some(entry => entry.declaration.pageTypeAccess)) return true;
     return (await this.sensitiveTypes()).length > 0;
@@ -380,13 +406,17 @@ export class KnowledgeScopeRuntime {
     principals: readonly string[],
     scope: KnowledgePage,
     page: KnowledgePageFacts,
+    unresolved?: Set<string>,
   ): Promise<KnowledgeRole | null> {
     const ceiling = await this.roleOn(principals, scope);
     if (!ceiling || !scope.address || !page.type) return ceiling;
     const storage = await this.getStorage();
     if (!(await this.enforcesPageVisibility(storage))) return ceiling;
     const rules = await knowledgePageRules(this.compiled, scope.address, page, this.schemas);
-    if (rules === null) return null;
+    if (rules === null) {
+      if (page.schema) unresolved?.add(page.schema);
+      return null;
+    }
     if (!rules) return ceiling;
     return knowledgeRoleOn(
       this.compiled,
@@ -408,17 +438,25 @@ export class KnowledgeScopeRuntime {
     });
   }
 
+  #parent(storage: KnowledgeStorage, id: string) {
+    const cached = this.#snapshotParents?.get(id);
+    if (cached) return cached;
+    const row = storage.getPage({ id, read: 'all' });
+    this.#snapshotParents?.set(id, row);
+    return row;
+  }
+
   // A stale parent row (its address now matches another declaration) must not bind belongsTo rules.
   async #currentParentAddress(storage: KnowledgeStorage, scope: KnowledgePage): Promise<string | null | undefined> {
     if (scope.address && this.compiled.match(scope.address)?.compiled.child) {
       if (!scope.parentId) return undefined;
-      const owner = await storage.getPage({ id: scope.parentId, read: 'all' });
+      const owner = await this.#parent(storage, scope.parentId);
       if (!owner || !this.#isCurrent(owner) || owner.address !== scope.address.slice(0, scope.address.lastIndexOf('/')))
         return undefined;
       scope = owner;
     }
     if (!scope.parentId) return null;
-    const parent = await storage.getPage({ id: scope.parentId, read: 'all' });
+    const parent = await this.#parent(storage, scope.parentId);
     return parent && this.#isCurrent(parent) ? (parent.address ?? undefined) : undefined;
   }
 

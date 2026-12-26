@@ -6,17 +6,32 @@ import {
   MAX_KNOWLEDGE_PAGE_DEPTH,
   MAX_KNOWLEDGE_PAGE_LIST_LIMIT,
 } from '../storage/domains/knowledge';
-import type { KnowledgePage, KnowledgePageRoute, KnowledgeStorage } from '../storage/domains/knowledge';
+import type {
+  KnowledgePagePolicyInput,
+  KnowledgePage,
+  KnowledgePageRoute,
+  KnowledgeStorage,
+} from '../storage/domains/knowledge';
 import { stillPublished } from '../storage/domains/knowledge/publication';
+import { KNOWLEDGE_ROLES } from './declarations';
 import { knowledgeSubtree } from './links';
 import type { KnowledgeRun } from './run';
 import type { KnowledgeScopeRuntime } from './scope-runtime';
+
+interface SnapshotPolicy {
+  limit: KnowledgePagePolicyInput['read'];
+  /** A missing saved revision denies that record, not every other revision of its schema. */
+  invalidRegistrations: ReadonlySet<string>;
+  unresolved: Set<string>;
+  ids?: Set<string>;
+}
 
 /** A scope is an independent entry point, even when it has a tree parent. */
 export async function canReadKnowledgePage(
   run: KnowledgeRun,
   page: KnowledgePage,
   ancestry?: KnowledgePage[],
+  policy?: SnapshotPolicy,
 ): Promise<boolean> {
   if (page.deletedAt) return false;
   if (page.isScope) return knowledgeScopeReadable(page, run.read);
@@ -24,6 +39,7 @@ export async function canReadKnowledgePage(
   const parents = ancestry ?? (await run.storage.getPageParents({ parentId: page.parentId, read: run.directRead }));
   const home = parents.at(-1);
   if (!home?.isScope || home.id !== page.scopeId || !knowledgeScopeReadable(home, run.read)) return false;
+  if (policy && !knowledgeScopeReadable(home, policy.limit)) return false;
   if (parents.length > knowledgeLimits(run.storage).pageDepth) return false;
   const seen = new Set<string>();
   let child = page;
@@ -37,7 +53,16 @@ export async function canReadKnowledgePage(
     )
       return false;
     seen.add(child.id);
-    if (child.type && !(await run.runtime.pageRoleOn(run.principals, home, child))) return false;
+    if (policy?.ids && !policy.ids.has(child.id)) return false;
+    const edge = policy?.limit.projectionEdges?.[child.id];
+    if (edge && (edge.scopeId !== child.scopeId || edge.parentId !== child.parentId)) return false;
+    if (child.type) {
+      if (policy && (policy.limit.plainPagesOnly || (child.schema && policy.invalidRegistrations.has(child.schema))))
+        return false;
+      const role = await run.pageRole(home, child, policy?.unresolved);
+      if (!role) return false;
+      if (policy) run.typedPageRoles.set(child.id, role);
+    }
     child = parent;
   }
   run.authorizedParents.set(page, parents);
@@ -149,11 +174,62 @@ async function batchParents(run: KnowledgeRun, pages: KnowledgePage[]) {
   };
 }
 
+async function resolveRemotePolicy(run: KnowledgeRun) {
+  const { storage, runtime, read } = run;
+  if (!storage.resolvePagePolicy) throw new KnowledgeUnsupportedCapabilityError('remote page policy');
+  const { visiblePageIds, projectionEdges, typedPageRoles, policyVersion, restricted } =
+    await storage.resolvePagePolicy({
+      principals: run.principals,
+      read,
+      schemaFingerprints: runtime.schemaFingerprints(),
+    });
+  const invalid = () => new KnowledgeUnsupportedCapabilityError('invalid remote page policy');
+  if (
+    typeof policyVersion !== 'string' ||
+    !policyVersion ||
+    !Array.isArray(visiblePageIds) ||
+    !projectionEdges ||
+    typeof projectionEdges !== 'object' ||
+    Array.isArray(projectionEdges) ||
+    !typedPageRoles ||
+    typeof typedPageRoles !== 'object' ||
+    Array.isArray(typedPageRoles)
+  )
+    throw invalid();
+  // Even a scope-only answer must become stale if the service adds a restriction.
+  if (restricted === false) {
+    read.policyVersion = policyVersion;
+    return;
+  }
+  const visible = new Set(visiblePageIds);
+  if (Object.keys(projectionEdges).length !== visible.size) throw invalid();
+  for (const id of visible) {
+    const edge = projectionEdges[id];
+    if (
+      typeof id !== 'string' ||
+      !edge ||
+      typeof edge.scopeId !== 'string' ||
+      typeof edge.parentId !== 'string' ||
+      (edge.parentId !== edge.scopeId && !visible.has(edge.parentId))
+    )
+      throw invalid();
+  }
+  for (const [id, role] of Object.entries(typedPageRoles)) {
+    if (!visible.has(id) || !KNOWLEDGE_ROLES.includes(role)) throw invalid();
+    run.typedPageRoles.set(id, role);
+  }
+  Object.assign(read, { visiblePageIds, projectionEdges, policyVersion });
+}
+
 /** Resolve candidates before installing the ceiling: resolving a parent must not depend on output order. */
-export async function projectKnowledgePages(run: KnowledgeRun) {
+export async function projectKnowledgePages(run: KnowledgeRun, policy?: SnapshotPolicy) {
   const { storage, read, runtime } = run;
-  if (!(await runtime.enforcesPageVisibility(storage))) return;
-  if (!runtime.hasRoutes() && (await storage.usePlainPageFilter?.(read))) return;
+  const remote = storage.getCapabilities().remotePagePolicy;
+  if (remote && runtime.hasRoutes()) throw new KnowledgeUnsupportedCapabilityError('discovery routes');
+  if (!policy && !(await runtime.enforcesPageVisibility(storage))) return;
+  if (!policy && !runtime.hasRoutes() && (await storage.usePlainPageFilter?.(read))) return;
+  if (remote) return resolveRemotePolicy(run);
+  if (policy?.limit.visiblePageIds) policy.ids = new Set(policy.limit.visiblePageIds);
   if (!storage.getCapabilities().pageProjectionsV1) throw new KnowledgeUnsupportedCapabilityError('page projections');
   const entries = await publishedEntries(run);
   const ids = new Set<string>();
@@ -167,7 +243,7 @@ export async function projectKnowledgePages(run: KnowledgeRun) {
     const parentsFor = await batchParents(run, batch.pages);
     for (const page of batch.pages) {
       const parents = parentsFor(page);
-      if (!(await canReadKnowledgePage(run, page, parents))) continue;
+      if (!(await canReadKnowledgePage(run, page, parents, policy))) continue;
       for (const row of [page, ...(run.authorizedParents.get(page) ?? [])]) {
         if (row.isScope || !row.parentId) continue;
         const prior = edges[row.id];

@@ -8,6 +8,7 @@ import {
   MAX_KNOWLEDGE_PAGE_LIST_LIMIT,
 } from '../storage/domains/knowledge';
 import type {
+  KnowledgePagePolicyInput,
   KnowledgeImporterPage,
   KnowledgeImporterRefusalRecord,
   KnowledgePropertySchema,
@@ -263,6 +264,12 @@ export class Knowledge extends MastraBase {
     const run = await KnowledgeRun.start(this.#runtime, store, undefined, { principals: input.principals });
     await authorizeRoute(run, edge.sourceId, edge.targetId);
     await store.routes.remove(edge.id);
+  }
+
+  /** @experimental Host only. Supply a prepared repeatable-read view, not the root connection. */
+  async resolvePagePolicy({ snapshot, ...input }: KnowledgePagePolicyInput & { snapshot: KnowledgeStorage }) {
+    const { runtime, unresolved } = await this.#runtime.forPagePolicy(snapshot, input.schemaFingerprints);
+    return KnowledgeRun.resolvePagePolicy(runtime, snapshot, input, unresolved);
   }
 
   async readScopeFor(principals: readonly string[]): Promise<KnowledgeReadScope> {

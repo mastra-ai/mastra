@@ -4,7 +4,7 @@ import type {
   KnowledgeIndexRead,
   KnowledgeIndexRecord,
 } from '@internal/core/knowledge-compat';
-import type { KnowledgeScopeDeclarations } from '../../../knowledge/declarations';
+import type { KnowledgeRole, KnowledgeScopeDeclarations } from '../../../knowledge/declarations';
 import { StorageDomain } from '../base';
 import type { KnowledgeImportersStorage } from './importers';
 import { knowledgePageRefs } from './page-refs';
@@ -48,6 +48,20 @@ export const KNOWLEDGE_STORAGE_CONTRACT_VERSION = 5 as const;
 /** @experimental Knowledge APIs are experimental and may change without notice. */
 export const KNOWLEDGE_STORAGE_SCHEMA_VERSION = 4 as const;
 
+/** @experimental Scoped limits can narrow, never extend, the service's own grants. */
+export interface KnowledgePagePolicyInput {
+  principals: readonly string[];
+  read: Exclude<KnowledgeReadScope, 'all'>;
+  schemaFingerprints?: Record<string, string>;
+}
+
+/** @experimental Only visible typed pages have roles. */
+export interface KnowledgePagePolicy {
+  visiblePageIds: string[];
+  projectionEdges: NonNullable<KnowledgePagePolicyInput['read']['projectionEdges']>;
+  typedPageRoles: Record<string, KnowledgeRole>;
+}
+
 /** @experimental Knowledge APIs are experimental and may change without notice. */
 export interface KnowledgeStorageCapabilities {
   /** Persists validated page records and enforces collection requirements at placement. */
@@ -58,6 +72,8 @@ export interface KnowledgeStorageCapabilities {
    */
   supportsBatchedPageRecords?: boolean;
   pageProjectionsV1?: boolean;
+  /** Resolve page policy on the service instead of enumerating pages locally. */
+  remotePagePolicy?: boolean;
   /** Checks structural write preconditions at placement. */
   pagePlacementGuard?: boolean;
   contractVersion: typeof KNOWLEDGE_STORAGE_CONTRACT_VERSION;
@@ -441,6 +457,11 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
     }
     return value;
   }
+
+  /** @experimental Recheck policyVersion on every read and placement on projected reads. Only explicit restricted: false permits scope-only access. */
+  resolvePagePolicy?(
+    input: KnowledgePagePolicyInput,
+  ): Promise<KnowledgePagePolicy & { policyVersion: string; restricted?: boolean }>;
 
   /** @internal Install the live plain-tree fast path when no typed page exists. */
   usePlainPageFilter?(read: Exclude<KnowledgeReadScope, 'all'>): boolean | Promise<boolean>;
