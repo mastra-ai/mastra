@@ -70,6 +70,7 @@ await memoryStore.saveThread({
 const thread = await memoryStore.getThreadById({ threadId: 'verify-storage' })
 console.log(thread?.title === 'Storage check' ? 'Storage works' : 'Thread not found')
 await memoryStore.deleteThread({ threadId: 'verify-storage' })
+await storage.close()
 ```
 
 ```bash
@@ -102,6 +103,9 @@ Some features need MongoDB transactions, which need a replica set or a sharded c
 | Signals stored in the database | Yes | No |
 | Storage version 2 | Yes | No |
 | Knowledge scopes with a [parent-bound `none` rule](/reference/knowledge/scope-declarations#deny-a-principal-with-none) | Yes | No |
+| Knowledge [search by meaning](/docs/knowledge/search#add-search-by-meaning) | Yes | No |
+
+Knowledge doesn't work with `connectorHandler`.
 
 In a [`MastraCompositeStore`](/reference/storage/composite) with `disableInit: true`, name the replica set in the connection string, for example `mongodb://host/?replicaSet=rs0`. Otherwise workflows that set `storageVersion: 2` fail. A `mongodb+srv` string needs no change.
 
@@ -110,15 +114,27 @@ In a [`MastraCompositeStore`](/reference/storage/composite) with `disableInit: t
 Evented agents save only what changed at each step. To store a workflow's runs the same way, set the experimental [`storageVersion`](/reference/workflows/workflow) option:
 
 ```typescript title="src/mastra/workflows/report.ts"
-import { createWorkflow } from '@mastra/core/workflows'
+import { createStep, createWorkflow } from '@mastra/core/workflows'
 import { z } from 'zod'
+
+const inputSchema = z.object({ region: z.string() })
+const outputSchema = z.object({ url: z.string() })
+
+const writeReport = createStep({
+  id: 'write-report',
+  inputSchema,
+  outputSchema,
+  execute: async ({ inputData }) => ({ url: `https://example.com/reports/${inputData.region}` }),
+})
 
 export const reportWorkflow = createWorkflow({
   id: 'report',
-  inputSchema: z.object({ region: z.string() }),
-  outputSchema: z.object({ url: z.string() }),
+  inputSchema,
+  outputSchema,
   options: { storageVersion: 2 },
 })
+  .then(writeReport)
+  .commit()
 ```
 
 Set it on evented workflows that use `foreach`. In version 1, the stored run can miss the results of finished items, and a run with parallel items may never finish.
@@ -140,7 +156,7 @@ await storage.init()
 const memoryStore = await storage.getStore('memory')
 ```
 
-To create the collections from a deployment step instead, set `disableInit: true` on the store your servers use, and call `init()` in that step. Run the step again when you upgrade `@mastra/mongodb`, before the servers start.
+To create the collections from a deployment step instead, set `disableInit: true` on the store your servers use, and call `init()` and then `close()` in that step. Run the step again when you upgrade `@mastra/mongodb`, before the servers start.
 
 Call `storage.close()` to close the connection when your application shuts down.
 
@@ -237,7 +253,8 @@ Pass either `uri` and `dbName`, or `connectorHandler`.
 `saveThread()` throws when the thread belongs to another resource. Move a thread and its messages with `updateThreadResourceId()`:
 
 ```typescript
-await memoryStore.updateThreadResourceId({ threadId: 'thread-1', resourceId: 'user-2' })
+const memoryStore = await storage.getStore('memory')
+await memoryStore?.updateThreadResourceId({ threadId: 'thread-1', resourceId: 'user-2' })
 ```
 
 ## Limits
