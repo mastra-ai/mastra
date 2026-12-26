@@ -75,6 +75,42 @@ describe('MSSQL saveThread on an existing thread id', async () => {
     expect(await memory.getThreadById({ threadId: id })).toEqual(before);
   });
 
+  // A write that locks a message before its thread, as an older version of this package does. The
+  // server ends one side of the deadlock, here always the move, since the other has a higher priority.
+  it('moves a thread although its first attempt loses a deadlock', async () => {
+    await seedThread('deadlock');
+    const other = store.pool.transaction();
+    await other.begin();
+    try {
+      // `batch`, because a SET sent with `query` ends with its statement.
+      await other
+        .request()
+        .batch(`SET DEADLOCK_PRIORITY HIGH; UPDATE mastra_messages SET [role] = [role] WHERE thread_id = 'deadlock'`);
+      const { recordset } = await other.request().query('SELECT @@SPID AS id');
+      const move = memory.updateThreadResourceId({ threadId: 'deadlock', resourceId: 'user-2' });
+      move.catch(() => {});
+      await vi.waitFor(
+        async () => {
+          const blocked = await store.pool
+            .request()
+            .input('id', recordset[0].id)
+            .query('SELECT 1 AS found FROM sys.dm_exec_requests WHERE blocking_session_id = @id');
+          expect(blocked.recordset).toHaveLength(1);
+        },
+        { timeout: 10_000 },
+      );
+      await other.request().query(`UPDATE mastra_threads SET title = title WHERE id = 'deadlock'`);
+      await other.request().batch('SET DEADLOCK_PRIORITY NORMAL');
+      await other.commit();
+      expect(await move).toMatchObject({ resourceId: 'user-2' });
+    } catch (error) {
+      await other.rollback().catch(() => {});
+      throw error;
+    }
+    const { messages } = await memory.listMessages({ threadId: 'deadlock' });
+    expect(messages.map(message => message.resourceId)).toEqual(['user-2']);
+  });
+
   it('still moves the thread and its messages through updateThreadResourceId', async () => {
     await seedThread('transfer');
 
