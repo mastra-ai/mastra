@@ -15,13 +15,19 @@ import type { MastraMessageContentV2 } from '@mastra/core/agent';
 import { ErrorCategory, ErrorDomain, MastraError } from '@mastra/core/error';
 import type { MastraMessageV1, MastraDBMessage, StorageThreadType } from '@mastra/core/memory';
 import {
+  assertNotQueueThreadId,
   createStorageErrorId,
+  isQueueThreadId,
   isRunFenceConflictError,
   MemoryStorage,
   normalizePerPage,
   calculatePagination,
+  pendingQueueThreadId,
+  queuedQueueThreadId,
   resolveRunFence,
+  RunFenceConflictError,
   safelyParseJSON,
+  takenQueueThreadId,
   storageMessageMatchesMetadataFilter,
   validateStorageMetadataFilter,
   TABLE_MEMORY_RUN_FENCES,
@@ -38,6 +44,7 @@ import {
 const OM_TABLE = 'mastra_observational_memory' as const;
 const MAX_METADATA_CAS_ATTEMPTS = 100;
 import type {
+  PendingSignalEnqueueResult,
   PruneOptions,
   PruneResult,
   RetentionTablesDescriptor,
@@ -64,6 +71,8 @@ import type {
   CreateReflectionGenerationInput,
   UpdateObservationalMemoryConfigInput,
   RunFence,
+  TryAdmitSignalRunArgs,
+  TryAdmitSignalRunResult,
 } from '@mastra/core/storage';
 import { BSON } from 'mongodb';
 import type { ClientSession, Collection } from 'mongodb';
@@ -194,10 +203,42 @@ function omNoLiveHead(id: string): MastraError {
   });
 }
 
+/** Undoes the writes of an admission that ends with `answer`. */
+class SignalRunAdmissionRollback extends Error {
+  constructor(readonly answer: TryAdmitSignalRunResult) {
+    super('Signal run admission rolled back');
+  }
+}
+
+/** A thread document as callers see it, without the fields only this store uses. */
+function toThread(doc: any): StorageThreadType {
+  return {
+    id: doc.id,
+    resourceId: doc.resourceId,
+    title: doc.title,
+    metadata: typeof doc.metadata === 'string' ? safelyParseJSON(doc.metadata) : doc.metadata,
+    createdAt: doc.createdAt,
+    updatedAt: doc.updatedAt,
+  };
+}
+
+function toResource(doc: any): StorageResourceType {
+  return {
+    id: doc.id,
+    workingMemory: doc.workingMemory || '',
+    metadata: typeof doc.metadata === 'string' ? safelyParseJSON(doc.metadata) : doc.metadata,
+    createdAt: formatDateForMongoDB(doc.createdAt),
+    updatedAt: formatDateForMongoDB(doc.updatedAt),
+  };
+}
+
 export class MemoryStorageMongoDB extends MemoryStorage {
   override readonly supportsPartialThreadUpdate = true;
+  override readonly supportsAtomicWorkingMemoryMerge = true;
   readonly supportsObservationalMemory = true;
   readonly supportsObservationalMemoryHistorySearch = true;
+  /** Whether the deployment has transactions. Defined in the constructor: the base class declares a field. */
+  declare readonly supportsPendingSignals: boolean;
 
   #connector: MongoDBConnector;
   #skipDefaultIndexes?: boolean;
@@ -228,6 +269,7 @@ export class MemoryStorageMongoDB extends MemoryStorage {
   constructor(config: MongoDBDomainConfig) {
     super();
     this.#connector = resolveMongoDBConfig(config);
+    Object.defineProperty(this, 'supportsPendingSignals', { get: () => this.#connector.hasTransactions });
     this.#skipDefaultIndexes = config.skipDefaultIndexes;
     // Filter indexes to only those for collections managed by this domain
     this.#indexes = config.indexes?.filter(idx =>
@@ -240,6 +282,7 @@ export class MemoryStorageMongoDB extends MemoryStorage {
   }
 
   async init(): Promise<void> {
+    await this.#connector.createTransactionCollections(MemoryStorageMongoDB.MANAGED_COLLECTIONS);
     await this.createDefaultIndexes();
     await this.createCustomIndexes();
     await this.#warnIfOMIdIndexMissing();
@@ -278,7 +321,7 @@ export class MemoryStorageMongoDB extends MemoryStorage {
         } catch (error) {
           if (!isDuplicateKeyError(error)) throw error;
         }
-        const current = await fences.findOne({ _id: fence.runId });
+        const current = await fences.findOne({ _id: fence.runId }, { readPreference: 'primary' });
         if (current && current.generation >= fence.generation) {
           return current.generation === fence.generation && current.ownerId === fence.ownerId;
         }
@@ -603,6 +646,7 @@ export class MemoryStorageMongoDB extends MemoryStorage {
 
     // Normalize threadId to array
     const threadIds = Array.isArray(threadId) ? threadId : [threadId];
+    for (const id of threadIds) assertNotQueueThreadId(id, 'listMessages');
 
     if (threadIds.length === 0 || threadIds.some(id => !id.trim())) {
       throw new MastraError(
@@ -953,6 +997,7 @@ export class MemoryStorageMongoDB extends MemoryStorage {
     fence?: RunFence;
   }): Promise<{ messages: MastraDBMessage[] }> {
     if (messages.length === 0) return { messages: [] };
+    for (const message of messages) assertNotQueueThreadId(message.threadId, 'saveMessages');
 
     try {
       const threadId = messages[0]?.threadId;
@@ -977,22 +1022,34 @@ export class MemoryStorageMongoDB extends MemoryStorage {
           );
         }
 
+        const row = {
+          thread_id: message.threadId,
+          content: typeof message.content === 'object' ? JSON.stringify(message.content) : message.content,
+          role: message.role,
+          type: message.type || 'v2',
+          resourceId: message.resourceId,
+        };
+        const createdAt = formatDateForMongoDB(time);
+        const queueIds = [pendingQueueThreadId, takenQueueThreadId, queuedQueueThreadId].map(id =>
+          id(message.threadId!),
+        );
+        // A stored message keeps its createdAt. A signal of this thread becomes a message now, so it
+        // takes the saved one.
+        const keepsCreatedAt = { $not: { $in: ['$thread_id', { $literal: queueIds }] } };
         return {
           updateOne: {
             filter: { id: message.id },
-            update: {
-              $set: {
-                id: message.id,
-                thread_id: message.threadId!,
-                content: typeof message.content === 'object' ? JSON.stringify(message.content) : message.content,
-                role: message.role,
-                type: message.type || 'v2',
-                resourceId: message.resourceId,
+            update: [
+              {
+                $replaceWith: {
+                  $mergeObjects: [
+                    '$$ROOT',
+                    { $literal: row },
+                    { createdAt: { $cond: [keepsCreatedAt, { $ifNull: ['$createdAt', createdAt] }, createdAt] } },
+                  ],
+                },
               },
-              $setOnInsert: {
-                createdAt: formatDateForMongoDB(time),
-              },
-            },
+            ],
             upsert: true,
           },
         };
@@ -1045,14 +1102,19 @@ export class MemoryStorageMongoDB extends MemoryStorage {
       return [];
     }
 
+    for (const message of messages) assertNotQueueThreadId(message.threadId, 'updateMessages');
+
     const messageIds = messages.map(m => m.id);
     const collection = await this.getCollection(TABLE_MESSAGES);
 
     // Fenced, the read of the messages being merged runs inside the fence's transaction.
     return withRunFence(this.#connector, this.#runFenceCheck(fence, 'updateMessages'), async session => {
-      const existingMessages = await collection.find({ id: { $in: messageIds } }, { session }).toArray();
-
-      const existingMessagesParsed: MastraDBMessage[] = existingMessages.map((msg: any) => this.parseRow(msg));
+      // A signal that waits for a run is not a message yet.
+      const readMessages = async () =>
+        (await collection.find({ id: { $in: messageIds } }, { session }).toArray())
+          .filter(row => !isQueueThreadId(row.thread_id))
+          .map(row => this.parseRow(row));
+      const existingMessagesParsed = await readMessages();
 
       if (existingMessagesParsed.length === 0) {
         return [];
@@ -1133,9 +1195,7 @@ export class MemoryStorageMongoDB extends MemoryStorage {
       }
 
       // Re-fetch updated messages
-      const updatedMessages = await collection.find({ id: { $in: messageIds } }, { session }).toArray();
-
-      return updatedMessages.map((row: any) => this.parseRow(row));
+      return readMessages();
     });
   }
 
@@ -1148,13 +1208,7 @@ export class MemoryStorageMongoDB extends MemoryStorage {
         return null;
       }
 
-      return {
-        id: result.id,
-        workingMemory: result.workingMemory || '',
-        metadata: typeof result.metadata === 'string' ? safelyParseJSON(result.metadata) : result.metadata,
-        createdAt: formatDateForMongoDB(result.createdAt),
-        updatedAt: formatDateForMongoDB(result.updatedAt),
-      };
+      return toResource(result);
     } catch (error) {
       throw new MastraError(
         {
@@ -1187,6 +1241,64 @@ export class MemoryStorageMongoDB extends MemoryStorage {
           domain: ErrorDomain.STORAGE,
           category: ErrorCategory.THIRD_PARTY,
           details: { resourceId: resource.id },
+        },
+        error,
+      );
+    }
+  }
+
+  /** Compare-and-swap, as in {@link updateThreadMetadata}, so `merge` can run more than once. */
+  override async mergeResourceWorkingMemory({
+    resourceId,
+    merge,
+  }: {
+    resourceId: string;
+    merge: (existing: string | undefined) => string;
+  }): Promise<StorageResourceType> {
+    const check = this.#runFenceCheck(undefined, 'mergeResourceWorkingMemory');
+    const callbackError: { error?: unknown } = {};
+    try {
+      const collection = await this.getCollection(TABLE_RESOURCES);
+      for (let attempt = 0; attempt < MAX_METADATA_CAS_ATTEMPTS; attempt++) {
+        const mergeOnce = async (session?: ClientSession): Promise<StorageResourceType | undefined> => {
+          const row = await collection.findOne<any>({ id: resourceId }, { readPreference: 'primary', session });
+          let workingMemory: string;
+          try {
+            workingMemory = merge(row?.workingMemory || undefined);
+          } catch (error) {
+            callbackError.error = error;
+            throw error;
+          }
+          const updatedAt = new Date();
+          if (!row) {
+            const created = { id: resourceId, workingMemory, metadata: {}, createdAt: updatedAt, updatedAt };
+            await collection.insertOne({ ...created }, { session });
+            return created;
+          }
+          const { matchedCount } = await collection.updateOne(
+            { _id: row._id, workingMemory: row.workingMemory ?? null },
+            { $set: { workingMemory, updatedAt } },
+            { session },
+          );
+          return matchedCount ? { ...toResource(row), workingMemory, updatedAt } : undefined;
+        };
+        const merged = await withRunFence(this.#connector, check, mergeOnce).catch(error => {
+          // Another first merge created the resource.
+          if (isDuplicateKeyError(error)) return undefined;
+          throw error;
+        });
+        if (merged) return merged;
+        await new Promise(resolve => setTimeout(resolve, Math.random() * Math.min(2 ** attempt, 50)));
+      }
+      throw new Error(`Working memory of ${resourceId} kept changing after ${MAX_METADATA_CAS_ATTEMPTS} attempts`);
+    } catch (error) {
+      if (('error' in callbackError && error === callbackError.error) || isRunFenceConflictError(error)) throw error;
+      throw new MastraError(
+        {
+          id: createStorageErrorId('MONGODB', 'MERGE_RESOURCE_WORKING_MEMORY', 'FAILED'),
+          domain: ErrorDomain.STORAGE,
+          category: ErrorCategory.THIRD_PARTY,
+          details: { resourceId },
         },
         error,
       );
@@ -1274,10 +1386,7 @@ export class MemoryStorageMongoDB extends MemoryStorage {
         return null;
       }
 
-      return {
-        ...result,
-        metadata: typeof result.metadata === 'string' ? safelyParseJSON(result.metadata) : result.metadata,
-      };
+      return toThread(result);
     } catch (error) {
       throw new MastraError(
         {
@@ -1410,29 +1519,101 @@ export class MemoryStorageMongoDB extends MemoryStorage {
   }
 
   async saveThread({ thread, fence }: { thread: StorageThreadType; fence?: RunFence }): Promise<StorageThreadType> {
+    assertNotQueueThreadId(thread.id, 'saveThread');
     try {
       const collection = await this.getCollection(TABLE_THREADS);
-      await withRunFence(this.#connector, this.#runFenceCheck(fence, 'saveThread'), session =>
-        collection.updateOne(
+      const { createdAt, ...fields } = thread;
+      // A re-save keeps the stored owner and createdAt. A thread of another resource stays as it is,
+      // and we refuse the save instead of splitting ownership between the thread and its messages.
+      // A filter on the owner would insert a second thread when the unique index is missing.
+      const saved = await withRunFence(this.#connector, this.#runFenceCheck(fence, 'saveThread'), session =>
+        collection.findOneAndUpdate(
           { id: thread.id },
-          {
-            $set: {
-              ...thread,
-              metadata: thread.metadata,
+          [
+            {
+              $replaceWith: {
+                $cond: [
+                  {
+                    $eq: [
+                      { $ifNull: ['$resourceId', { $literal: thread.resourceId }] },
+                      { $literal: thread.resourceId },
+                    ],
+                  },
+                  {
+                    $mergeObjects: [
+                      '$$ROOT',
+                      { $literal: fields },
+                      { createdAt: { $ifNull: ['$createdAt', { $literal: createdAt }] } },
+                    ],
+                  },
+                  '$$ROOT',
+                ],
+              },
             },
-          },
-          { upsert: true, session },
+          ],
+          { upsert: true, returnDocument: 'after', session },
         ),
       );
-      return thread;
+      if (saved!.resourceId !== thread.resourceId) {
+        throw new MastraError({
+          id: createStorageErrorId('MONGODB', 'SAVE_THREAD', 'RESOURCE_ID_MISMATCH'),
+          domain: ErrorDomain.STORAGE,
+          category: ErrorCategory.USER,
+          text: `Thread ${thread.id} already exists and belongs to a different resource. Use updateThreadResourceId to move a thread and its messages to another resource.`,
+          details: { threadId: thread.id, resourceId: thread.resourceId },
+        });
+      }
+      return toThread(saved);
     } catch (error) {
-      if (isRunFenceConflictError(error)) throw error;
+      if (error instanceof MastraError || isRunFenceConflictError(error)) throw error;
       throw new MastraError(
         {
           id: createStorageErrorId('MONGODB', 'SAVE_THREAD', 'FAILED'),
           domain: ErrorDomain.STORAGE,
           category: ErrorCategory.THIRD_PARTY,
           details: { threadId: thread.id },
+        },
+        error,
+      );
+    }
+  }
+
+  /**
+   * Moves the thread and its messages in one transaction where the deployment has them. A standalone
+   * server moves the thread first, and calling this again finishes a move that was cut short.
+   */
+  override async updateThreadResourceId({
+    threadId,
+    resourceId,
+  }: {
+    threadId: string;
+    resourceId: string;
+  }): Promise<StorageThreadType> {
+    try {
+      const threads = await this.getCollection(TABLE_THREADS);
+      const messages = await this.getCollection(TABLE_MESSAGES);
+      return await this.#connector.withTransaction(async session => {
+        const owner = { $literal: resourceId };
+        const updatedAt = { $cond: [{ $eq: ['$resourceId', owner] }, '$updatedAt', new Date()] };
+        const thread = await threads.findOneAndUpdate({ id: threadId }, [{ $set: { resourceId: owner, updatedAt } }], {
+          returnDocument: 'after',
+          session,
+        });
+        if (!thread) throw new Error(`Thread "${threadId}" not found`);
+        await messages.updateMany(
+          { thread_id: threadId, resourceId: { $ne: resourceId } },
+          { $set: { resourceId } },
+          { session },
+        );
+        return toThread(thread);
+      });
+    } catch (error) {
+      throw new MastraError(
+        {
+          id: createStorageErrorId('MONGODB', 'UPDATE_THREAD_RESOURCE_ID', 'FAILED'),
+          domain: ErrorDomain.STORAGE,
+          category: ErrorCategory.THIRD_PARTY,
+          details: { threadId, resourceId },
         },
         error,
       );
@@ -1487,10 +1668,7 @@ export class MemoryStorageMongoDB extends MemoryStorage {
         );
       }
       if (!updated) throw notFound();
-      return {
-        ...updated,
-        metadata: typeof updated.metadata === 'string' ? safelyParseJSON(updated.metadata) : updated.metadata,
-      };
+      return toThread(updated);
     }
 
     // Merge on the server in one update, so concurrent metadata merges from
@@ -1512,7 +1690,7 @@ export class MemoryStorageMongoDB extends MemoryStorage {
           { returnDocument: 'after', session },
         ),
       );
-      if (merged) return merged as unknown as StorageThreadType;
+      if (merged) return toThread(merged);
     } catch (error) {
       if (isRunFenceConflictError(error)) throw error;
       throw new MastraError(
@@ -1596,7 +1774,7 @@ export class MemoryStorageMongoDB extends MemoryStorage {
         const row = await collection.findOne<any>({ id }, { readPreference: 'primary' });
         if (!row || (resourceId !== undefined && row.resourceId !== resourceId)) return null;
         const thread: StorageThreadType = {
-          ...row,
+          ...toThread(row),
           // Copied so an `update` that edits metadata in place can't change the filter below.
           // Goes through BSON because structuredClone turns values like ObjectId into plain objects.
           metadata:
@@ -1635,6 +1813,7 @@ export class MemoryStorageMongoDB extends MemoryStorage {
   }
 
   async deleteThread({ threadId }: { threadId: string }): Promise<void> {
+    if (isQueueThreadId(threadId)) return;
     try {
       // Best-effort cascade, deliberately NOT wrapped in a transaction: a thread
       // can accumulate an unbounded number of messages, and a transactional
@@ -1648,7 +1827,12 @@ export class MemoryStorageMongoDB extends MemoryStorage {
       const collectionMessages = await this.getCollection(TABLE_MESSAGES);
       await collectionMessages.deleteMany({ thread_id: threadId });
       const collectionThreads = await this.getCollection(TABLE_THREADS);
-      await collectionThreads.deleteOne({ id: threadId });
+      // The waiting signals are few, and go with the thread so that no send lands in between.
+      const queueIds = [pendingQueueThreadId, takenQueueThreadId, queuedQueueThreadId].map(id => id(threadId));
+      await this.#connector.withTransaction(async session => {
+        await collectionMessages.deleteMany({ thread_id: { $in: queueIds } }, { session });
+        await collectionThreads.deleteOne({ id: threadId }, { session });
+      });
     } catch (error) {
       throw new MastraError(
         {
@@ -1671,11 +1855,16 @@ export class MemoryStorageMongoDB extends MemoryStorage {
 
       await withRunFence(this.#connector, this.#runFenceCheck(options?.fence, 'deleteMessages'), async session => {
         // Get unique thread IDs from messages before deleting
-        const messagesToDelete = await messagesCollection.find({ id: { $in: messageIds } }, { session }).toArray();
+        // A waiting signal is not a message yet: only `cancelPendingSignals` removes it.
+        const messagesToDelete = (
+          await messagesCollection
+            .find({ id: { $in: messageIds } }, { projection: { id: 1, thread_id: 1 }, session })
+            .toArray()
+        ).filter(row => !isQueueThreadId(row.thread_id));
         const threadIds = [...new Set(messagesToDelete.map((m: any) => m.thread_id))];
 
         // Delete the messages
-        await messagesCollection.deleteMany({ id: { $in: messageIds } }, { session });
+        await messagesCollection.deleteMany({ id: { $in: messagesToDelete.map(m => m.id) } }, { session });
 
         // Update thread timestamps for affected threads
         if (threadIds.length > 0) {
@@ -1715,6 +1904,7 @@ export class MemoryStorageMongoDB extends MemoryStorage {
     }
 
     const newThreadId = providedThreadId || globalThis.crypto.randomUUID();
+    assertNotQueueThreadId(newThreadId, 'cloneThread');
 
     const existingThread = await this.getThreadById({ threadId: newThreadId });
     if (existingThread) {
@@ -1871,6 +2061,376 @@ export class MemoryStorageMongoDB extends MemoryStorage {
         error,
       );
     }
+  }
+
+  // ============================================
+  // Pending Agent Signals
+  // The thread document holds the signal run and the rows live in the messages collection, so a
+  // method that needs both runs in a transaction. Each one writes the thread (`signalRev`), which
+  // makes any two of them conflict: reading it would let both commit. None of these methods
+  // touches the thread's updatedAt.
+  // ============================================
+
+  /** Runs `write` in a transaction, fenced when `fence` is set, which must then be `runId`'s. */
+  async #signalTransaction<T>(
+    operation: string,
+    write: (session: ClientSession) => Promise<T>,
+    { fence, runId }: { fence?: RunFence; runId?: string } = {},
+  ): Promise<T> {
+    if (fence && fence.runId !== runId) throw new RunFenceConflictError(fence, operation);
+    const check = fence && { claims: TABLE_MEMORY_RUN_FENCES, fence, operation };
+    return check
+      ? withRunFence(this.#connector, check, session => write(session!))
+      : this.#connector.runTransaction(write);
+  }
+
+  /** The thread, or null, held until the transaction ends. */
+  async #lockThread(session: ClientSession, threadId: string): Promise<any> {
+    const threads = await this.getCollection(TABLE_THREADS);
+    return threads.findOneAndUpdate({ id: threadId }, { $inc: { signalRev: 1 } }, { returnDocument: 'after', session });
+  }
+
+  async #moveSignalRows(session: ClientSession, from: string[], to: string): Promise<void> {
+    const messages = await this.getCollection(TABLE_MESSAGES);
+    await messages.updateMany({ thread_id: { $in: from } }, { $set: { thread_id: to } }, { session });
+  }
+
+  override async setSignalRun({ threadId, runId }: { threadId: string; runId: string }): Promise<void> {
+    assertNotQueueThreadId(threadId, 'setSignalRun');
+    try {
+      const threads = await this.getCollection(TABLE_THREADS);
+      await this.#signalTransaction('setSignalRun', async session => {
+        const previous = await threads.findOneAndUpdate(
+          { id: threadId },
+          { $set: { signalRunId: runId }, $inc: { signalRev: 1 } },
+          { returnDocument: 'before', session },
+        );
+        if (!previous || previous.signalRunId === runId) return;
+        await this.#moveSignalRows(session, [queuedQueueThreadId(threadId)], pendingQueueThreadId(threadId));
+      });
+    } catch (error) {
+      throw this.#pendingSignalError('SET_SIGNAL_RUN', error, { threadId, runId });
+    }
+  }
+
+  override async tryAdmitSignalRun(args: TryAdmitSignalRunArgs): Promise<TryAdmitSignalRunResult> {
+    const { threadId, fence, predecessor } = args;
+    assertNotQueueThreadId(threadId, 'tryAdmitSignalRun');
+
+    if (predecessor?.fence.runId === fence.runId) {
+      throw new MastraError({
+        id: createStorageErrorId('MONGODB', 'TRY_ADMIT_SIGNAL_RUN', 'INVALID_PREDECESSOR'),
+        domain: ErrorDomain.STORAGE,
+        category: ErrorCategory.USER,
+        text: 'A run cannot be its own predecessor',
+        details: { threadId, runId: fence.runId },
+      });
+    }
+
+    const admit = () => this.#connector.runTransaction(session => this.#admitSignalRun(session, args));
+    try {
+      return await admit().catch(error => {
+        // Another server raised the predecessor's first fence in between.
+        if (isDuplicateKeyError(error)) return admit();
+        throw error;
+      });
+    } catch (error) {
+      if (error instanceof SignalRunAdmissionRollback) return error.answer;
+      if (error instanceof MastraError || isRunFenceConflictError(error)) throw error;
+      throw this.#pendingSignalError('TRY_ADMIT_SIGNAL_RUN', error, { threadId, runId: fence.runId });
+    }
+  }
+
+  /** The steps of {@link tryAdmitSignalRun}. It has written by the first check, so every refusal must throw. */
+  async #admitSignalRun(session: ClientSession, args: TryAdmitSignalRunArgs): Promise<TryAdmitSignalRunResult> {
+    const { threadId, resourceId, fence, predecessor, resume } = args;
+    const fences = await getRunClaims(this.#connector, TABLE_MEMORY_RUN_FENCES);
+    const threads = await this.getCollection(TABLE_THREADS);
+    const messages = await this.getCollection(TABLE_MESSAGES);
+
+    const touched = await fences.updateOne(
+      { _id: fence.runId, generation: fence.generation, ownerId: fence.ownerId, retiredAt: null },
+      { $inc: { fencedWrites: 1 } },
+      { session },
+    );
+    if (touched.matchedCount === 0) throw new RunFenceConflictError(fence, 'tryAdmitSignalRun');
+    const predecessorRaised = predecessor ? await this.#raiseFenceIn(session, predecessor.fence) : false;
+
+    const threadNotFound = () =>
+      new MastraError({
+        id: createStorageErrorId('MONGODB', 'TRY_ADMIT_SIGNAL_RUN', 'THREAD_NOT_FOUND'),
+        domain: ErrorDomain.STORAGE,
+        category: ErrorCategory.USER,
+        text: `Thread ${threadId} not found for resource ${resourceId}`,
+        details: { threadId, resourceId },
+      });
+    const thread = await this.#lockThread(session, threadId);
+    if (!thread) throw threadNotFound();
+
+    // Before the resource check: a run may resume after its thread moved to another resource.
+    const holder: string | null = thread.signalRunId ?? null;
+    if (holder === fence.runId) throw new SignalRunAdmissionRollback({ acquired: true });
+    if (thread.resourceId !== resourceId) throw threadNotFound();
+
+    const isFree = predecessor ? predecessorRaised && holder === predecessor.fence.runId : holder === null;
+    if (!isFree) throw new SignalRunAdmissionRollback({ acquired: false, holder });
+
+    const pendingId = pendingQueueThreadId(threadId);
+    const takenId = takenQueueThreadId(threadId);
+    const queuedId = queuedQueueThreadId(threadId);
+
+    if (predecessor) {
+      await messages.deleteMany({ thread_id: takenId, id: { $in: predecessor.consumedIds } }, { session });
+      await this.#moveSignalRows(session, [takenId], pendingId);
+    }
+    await this.#moveSignalRows(session, [queuedId], pendingId);
+    await threads.updateOne({ id: threadId }, { $set: { signalRunId: fence.runId } }, { session });
+    if (resume) await this.#moveSignalRows(session, [pendingId], queuedId);
+
+    const inputIds = [...new Set(args.inputIds)];
+    if (inputIds.length > 0) {
+      const taken = await messages.updateMany(
+        { thread_id: { $in: [pendingId, queuedId] }, id: { $in: inputIds } },
+        { $set: { thread_id: takenId } },
+        { session },
+      );
+      if (taken.matchedCount < inputIds.length) {
+        throw new SignalRunAdmissionRollback({ acquired: false, holder, inputGone: true });
+      }
+    }
+    return { acquired: true };
+  }
+
+  /** {@link raiseRunFence} inside a transaction, which a duplicate key would end. */
+  async #raiseFenceIn(session: ClientSession, fence: RunFence): Promise<boolean> {
+    const fences = await getRunClaims(this.#connector, TABLE_MEMORY_RUN_FENCES);
+    const { runId, generation, ownerId } = fence;
+    const current = await fences.findOne({ _id: runId }, { session });
+    if (!current) {
+      await fences.insertOne({ _id: runId, generation, ownerId, retiredAt: null }, { session });
+      return true;
+    }
+    const isOurs = current.generation === generation && current.ownerId === ownerId;
+    if (current.generation >= generation && !isOurs) return false;
+    await fences.updateOne({ _id: runId }, { $set: { generation, ownerId, retiredAt: null } }, { session });
+    return true;
+  }
+
+  override async getSignalRun({ threadId }: { threadId: string }): Promise<string | null> {
+    assertNotQueueThreadId(threadId, 'getSignalRun');
+    try {
+      const threads = await this.getCollection(TABLE_THREADS);
+      const thread = await threads.findOne(
+        { id: threadId },
+        { projection: { signalRunId: 1 }, readPreference: 'primary' },
+      );
+      return thread?.signalRunId ?? null;
+    } catch (error) {
+      throw this.#pendingSignalError('GET_SIGNAL_RUN', error, { threadId });
+    }
+  }
+
+  override async enqueuePendingSignal({
+    message,
+    toRunId,
+    queued,
+  }: {
+    message: MastraDBMessage;
+    toRunId?: string;
+    queued?: boolean;
+  }): Promise<PendingSignalEnqueueResult> {
+    const { id, threadId, resourceId } = message;
+    if (!threadId) throw new Error('Thread ID is required');
+    if (!resourceId) throw new Error('Resource ID is required');
+    assertNotQueueThreadId(threadId, 'enqueuePendingSignal');
+
+    const pendingId = pendingQueueThreadId(threadId);
+    const queuedId = queuedQueueThreadId(threadId);
+    try {
+      const messages = await this.getCollection(TABLE_MESSAGES);
+      // The row has no resource until the save moves it to its thread. An existing id, in any
+      // thread or state, writes nothing.
+      const insert = (rowThreadId: string, session?: ClientSession) =>
+        messages.updateOne(
+          { id },
+          {
+            $setOnInsert: {
+              thread_id: rowThreadId,
+              content: typeof message.content === 'object' ? JSON.stringify(message.content) : message.content,
+              role: message.role,
+              type: message.type || 'v2',
+              createdAt: formatDateForMongoDB(message.createdAt || new Date()),
+            },
+          },
+          { upsert: true, session },
+        );
+      const send = async (): Promise<PendingSignalEnqueueResult> => {
+        if (toRunId === undefined && !queued) {
+          await insert(pendingId);
+          return 'accepted';
+        }
+        return this.#signalTransaction('enqueuePendingSignal', async session => {
+          const thread = await this.#lockThread(session, threadId);
+          if (toRunId !== undefined) {
+            if (!thread || thread.resourceId !== resourceId) return 'thread-not-found';
+            if (thread.signalRunId !== toRunId) return 'run-closed';
+          }
+          await insert(queued && thread?.signalRunId ? queuedId : pendingId, session);
+          return 'accepted';
+        });
+      };
+      return await send().catch(error => {
+        // Another send of the id won the insert, so this one finds its row.
+        if (isDuplicateKeyError(error)) return send();
+        throw error;
+      });
+    } catch (error) {
+      throw this.#pendingSignalError('ENQUEUE_PENDING_SIGNAL', error, { threadId, id });
+    }
+  }
+
+  override async claimPendingSignals({
+    threadId,
+    runId,
+    consumedIds,
+    fence,
+  }: {
+    threadId: string;
+    runId: string;
+    consumedIds: string[];
+    fence?: RunFence;
+  }): Promise<MastraDBMessage[]> {
+    assertNotQueueThreadId(threadId, 'claimPendingSignals');
+    const takenId = takenQueueThreadId(threadId);
+    try {
+      const messages = await this.getCollection(TABLE_MESSAGES);
+      return await this.#signalTransaction(
+        'claimPendingSignals',
+        async session => {
+          const thread = await this.#lockThread(session, threadId);
+          if (thread?.signalRunId !== runId) return [];
+          await this.#moveSignalRows(session, [pendingQueueThreadId(threadId)], takenId);
+          // Includes rows of a run that ended without its close: taken rows belong to the thread.
+          const rows = await messages.find({ thread_id: takenId, id: { $nin: consumedIds } }, { session }).toArray();
+          return this.#parseSignalRows(rows, thread);
+        },
+        { fence, runId },
+      );
+    } catch (error) {
+      if (isRunFenceConflictError(error)) throw error;
+      throw this.#pendingSignalError('CLAIM_PENDING_SIGNALS', error, { threadId, runId });
+    }
+  }
+
+  override async closeSignalRun({
+    threadId,
+    runId,
+    consumedIds,
+    fence,
+  }: {
+    threadId: string;
+    runId: string;
+    consumedIds: string[];
+    fence?: RunFence;
+  }): Promise<void> {
+    assertNotQueueThreadId(threadId, 'closeSignalRun');
+    const takenId = takenQueueThreadId(threadId);
+    try {
+      const threads = await this.getCollection(TABLE_THREADS);
+      const messages = await this.getCollection(TABLE_MESSAGES);
+      await this.#signalTransaction(
+        'closeSignalRun',
+        async session => {
+          const isSignalRun = (await this.#lockThread(session, threadId))?.signalRunId === runId;
+          // With a fence, a run that was replaced deletes nothing: a row still taken belongs to the
+          // run that replaced it.
+          if (isSignalRun || !fence) {
+            await messages.deleteMany({ thread_id: takenId, id: { $in: consumedIds } }, { session });
+          }
+          if (!isSignalRun) return;
+          await this.#moveSignalRows(session, [takenId, queuedQueueThreadId(threadId)], pendingQueueThreadId(threadId));
+          await threads.updateOne({ id: threadId }, { $unset: { signalRunId: '' } }, { session });
+        },
+        { fence, runId },
+      );
+    } catch (error) {
+      if (isRunFenceConflictError(error)) throw error;
+      throw this.#pendingSignalError('CLOSE_SIGNAL_RUN', error, { threadId, runId });
+    }
+  }
+
+  override async cancelPendingSignals({
+    threadId,
+    ids,
+    forRunId,
+  }: {
+    threadId: string;
+    ids: string[];
+    forRunId?: string;
+  }): Promise<string[]> {
+    assertNotQueueThreadId(threadId, 'cancelPendingSignals');
+    if (ids.length === 0) return [];
+    const named = {
+      thread_id: { $in: [pendingQueueThreadId(threadId), queuedQueueThreadId(threadId)] },
+      id: { $in: ids },
+    };
+    try {
+      const messages = await this.getCollection(TABLE_MESSAGES);
+      return await this.#signalTransaction('cancelPendingSignals', async session => {
+        const signalRunId = (await this.#lockThread(session, threadId))?.signalRunId;
+        if (forRunId !== undefined && signalRunId && signalRunId !== forRunId) return [];
+        const rows = await messages.find(named, { projection: { id: 1 }, session }).toArray();
+        await messages.deleteMany(named, { session });
+        const deleted = new Set(rows.map(row => row.id));
+        return ids.filter(id => deleted.delete(id));
+      });
+    } catch (error) {
+      throw this.#pendingSignalError('CANCEL_PENDING_SIGNALS', error, { threadId });
+    }
+  }
+
+  override async listPendingSignals({ threadId }: { threadId: string }): Promise<MastraDBMessage[]> {
+    assertNotQueueThreadId(threadId, 'listPendingSignals');
+    try {
+      const threads = await this.getCollection(TABLE_THREADS);
+      const messages = await this.getCollection(TABLE_MESSAGES);
+      // A plain query can miss a row that moves while it runs.
+      return await this.#connector.readSnapshot(async session => {
+        const thread = await threads.findOne({ id: threadId }, { session });
+        const waiting = [pendingQueueThreadId(threadId), queuedQueueThreadId(threadId)];
+        const rows = await messages.find({ thread_id: { $in: waiting } }, { session }).toArray();
+        return this.#parseSignalRows(rows, thread ?? { id: threadId });
+      });
+    } catch (error) {
+      throw this.#pendingSignalError('LIST_PENDING_SIGNALS', error, { threadId });
+    }
+  }
+
+  /** Rows as messages of `thread` with its current resource, ordered by createdAt, then id in code unit order. */
+  #parseSignalRows(rows: any[], thread: any): MastraDBMessage[] {
+    return rows
+      .map(row => {
+        const { resourceId: _stored, ...message } = this.parseRow(row);
+        const { id: threadId, resourceId } = thread;
+        return { ...message, threadId, ...(typeof resourceId === 'string' && { resourceId }) } as MastraDBMessage;
+      })
+      .sort((a, b) => {
+        const byCreatedAt = a.createdAt.getTime() - b.createdAt.getTime();
+        if (byCreatedAt !== 0) return byCreatedAt;
+        return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+      });
+  }
+
+  #pendingSignalError(operation: string, error: unknown, details: Record<string, string>): MastraError {
+    return new MastraError(
+      {
+        id: createStorageErrorId('MONGODB', operation, 'FAILED'),
+        domain: ErrorDomain.STORAGE,
+        category: ErrorCategory.THIRD_PARTY,
+        details,
+      },
+      error,
+    );
   }
 
   // ============================================

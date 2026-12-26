@@ -14,7 +14,7 @@ const DB = 'mastra-transactions-test';
 describe('MongoDB storage — topology-aware transactions', () => {
   test('supportsTransactions() returns false on a standalone server', async () => {
     const client = new MongoClient(STANDALONE_URI);
-    const connector = MongoDBConnector.fromDatabaseConfig({ id: 'tx-standalone', url: STANDALONE_URI, dbName: DB });
+    const connector = MongoDBConnector.fromDatabaseConfig({ id: 'tx-standalone', uri: STANDALONE_URI, dbName: DB });
     try {
       await client.connect();
       const hello = await client.db(DB).admin().command({ hello: 1 });
@@ -98,7 +98,7 @@ describe('MongoDB storage — topology-aware transactions', () => {
   });
 
   test('supportsTransactions() returns true on a replica set', async () => {
-    const connector = MongoDBConnector.fromDatabaseConfig({ id: 'tx-rs', url: REPLICA_SET_URI, dbName: DB });
+    const connector = MongoDBConnector.fromDatabaseConfig({ id: 'tx-rs', uri: REPLICA_SET_URI, dbName: DB });
     try {
       expect(await connector.supportsTransactions()).toBe(true);
     } finally {
@@ -162,7 +162,7 @@ describe('MongoDB storage — topology-aware transactions', () => {
   });
 
   test('withTransaction rolls back all writes when the callback throws (replica set)', async () => {
-    const connector = MongoDBConnector.fromDatabaseConfig({ id: 'tx-rollback', url: REPLICA_SET_URI, dbName: DB });
+    const connector = MongoDBConnector.fromDatabaseConfig({ id: 'tx-rollback', uri: REPLICA_SET_URI, dbName: DB });
     try {
       const col = await connector.getCollection('tx_probe');
       await col.deleteMany({});
@@ -179,7 +179,7 @@ describe('MongoDB storage — topology-aware transactions', () => {
   });
 
   test('withTransaction degrades gracefully on standalone: writes persist and errors still propagate', async () => {
-    const connector = MongoDBConnector.fromDatabaseConfig({ id: 'tx-degrade', url: STANDALONE_URI, dbName: DB });
+    const connector = MongoDBConnector.fromDatabaseConfig({ id: 'tx-degrade', uri: STANDALONE_URI, dbName: DB });
     try {
       const col = await connector.getCollection('tx_probe');
       await col.deleteMany({});

@@ -42,7 +42,7 @@ export function resolveMongoDBConfig(config: MongoDBConfig | MongoDBDomainConfig
       domain: ErrorDomain.STORAGE,
       category: ErrorCategory.USER,
       details: { dbName: config?.dbName },
-      text: 'MongoDBStore requires a connection string. Provide "uri" (recommended) or "url" in the constructor options.',
+      text: 'MongoDBStore requires a connection string. Provide "uri" in the constructor options.',
     });
   }
 
@@ -50,7 +50,7 @@ export function resolveMongoDBConfig(config: MongoDBConfig | MongoDBDomainConfig
     return MongoDBConnector.fromDatabaseConfig({
       id: 'id' in config ? config.id : 'domain',
       options: config.options,
-      url: connectionString,
+      uri: connectionString,
       dbName: config.dbName,
     });
   } catch (error) {
