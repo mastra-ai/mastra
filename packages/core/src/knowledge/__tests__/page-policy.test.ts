@@ -226,6 +226,17 @@ it('keeps scope-only writes with unprotected records but never on a missing rest
   await expect(write()).rejects.toBeInstanceOf(KnowledgeUnsupportedCapabilityError);
   snapshot.resolvePagePolicy = async () => ({ ...projection, restricted, policyVersion: 'v2' });
   await expect(write()).resolves.toBeDefined();
+  const direct = snapshot.getPage.bind(snapshot);
+  const get = vi.spyOn(snapshot, 'getPage').mockImplementation(async args => {
+    const row = await direct(args);
+    if (row?.type) delete row.schemaBinding;
+    return row;
+  });
+  const lookup = kb.createTools({ principals: [team] }).knowledge_read!;
+  await expect(lookup.execute!({ page: projection.visiblePageIds[0] } as never, {} as never)).resolves.toMatchObject({
+    page: { body: 'saved pay' },
+  });
+  expect(get).toHaveBeenCalledWith(expect.objectContaining({ read: expect.objectContaining({ policyVersion: 'v2' }) }));
 });
 it.each([1, 30])('reads registrations and saved definitions once per snapshot for %i pages', async count => {
   const { kb, snapshot, input } = await teamPolicy(false, count);
@@ -269,4 +280,47 @@ it('refreshes child grants after the first remote write materializes a parent', 
 });
 it('refuses a restriction added during scope materialization', async () => {
   await expect(firstWrite(true, true)).rejects.toBeInstanceOf(KnowledgeUnsupportedCapabilityError);
+});
+
+it('loads the parent of a shared scope only once per snapshot', async () => {
+  const kb = new Knowledge({
+    storage: new InMemoryStore(),
+    scopes: {
+      ...teamScopes,
+      'project:$p': { belongsTo: 'team:$t', access: [{ principal: 'team:$t', role: 'viewer' }] },
+    },
+    propertySchemas: { records },
+  });
+  const snapshot = await kb.getStorage();
+  const provenance = { author: 'host' };
+  const { scope: parent } = await snapshot.materializeScope({
+    address: team,
+    declaration: 'team:$t',
+    name: team,
+    parentId: null,
+    provenance,
+  });
+  await snapshot.materializeScope({
+    address: 'project:one',
+    declaration: 'project:$p',
+    name: 'Project',
+    parentId: parent.id,
+    provenance,
+  });
+  for (let i = 0; i < 5; i++)
+    await kb.upsertPage({
+      scope: 'project:one',
+      path: `ticket-${i}`,
+      name: `Ticket ${i}`,
+      schema: 'records',
+      type: 'entry',
+    });
+  const pages = vi.spyOn(snapshot, 'getPage');
+  const result = await kb.resolvePagePolicy({
+    snapshot,
+    principals: [team],
+    read: { ...read, addresses: ['project:one'] },
+  });
+  expect(result.visiblePageIds).toHaveLength(5);
+  expect(pages.mock.calls.filter(([arg]) => arg.id === parent.id)).toHaveLength(1);
 });
