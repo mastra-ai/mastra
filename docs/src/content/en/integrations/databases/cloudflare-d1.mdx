@@ -23,7 +23,7 @@ npm install @mastra/cloudflare-d1@latest
 
 ## Usage
 
-Bind the database to your Worker. Mastra needs the `nodejs_compat` flag:
+Create a database with `npx wrangler d1 create your-database-name`, which prints its ID, and bind it to your Worker. Mastra needs the `nodejs_compat` flag:
 
 ```jsonc title="wrangler.jsonc"
 {
@@ -41,7 +41,7 @@ Bind the database to your Worker. Mastra needs the `nodejs_compat` flag:
 }
 ```
 
-Pass the binding to the store, and register the store as `storage` on the Mastra instance. Agents with [memory](/docs/memory/overview) and workflows use it by default:
+Run `npx wrangler types` to generate the `Env` type. Pass the binding to the store, and register the store as `storage` on the Mastra instance. Agents with [memory](/docs/memory/overview) and workflows use it by default:
 
 ```typescript title="src/index.ts"
 import { D1Store } from '@mastra/cloudflare-d1'
@@ -114,7 +114,10 @@ console.log(thread?.title === 'Storage check' ? 'Storage works' : 'Thread not fo
 await memoryStore.deleteThread({ threadId: 'verify-storage' })
 ```
 
+The script uses top-level `await`, so your `package.json` needs `"type": "module"`:
+
 ```bash
+npm pkg set type=module
 npx tsx --env-file=.env src/verify-storage.ts
 ```
 
@@ -129,7 +132,7 @@ The script prints `Storage works`, and the database has the tables your Worker u
 - An evented step that's delivered twice doesn't save its result twice.
 - Working memory and thread metadata updates from several Workers are merged.
 
-The Workers also need to share a PubSub backend and a server cache. See [running across processes](/docs/signals/running-across-processes#configuration) for the configuration.
+The Workers also need to share a PubSub backend and a server cache. See [running across processes](/docs/signals/running-across-processes#configuration) for the configuration. In a Worker you write yourself, call `await mastra.startWorkers()` before you start an evented workflow. Without it, the run never finishes.
 
 These features need the Workers binding. Through the REST API or a custom `client`, evented workflows throw in `createRun()`, signals stay in the memory of one process, and runs stored with version 2 aren't visible.
 
@@ -245,5 +248,5 @@ await memoryStore.updateThreadResourceId({ threadId: 'thread-1', resourceId: 'us
 ## Limits
 
 - One message, step result, or workflow state can have up to 2 MB, D1's limit for a row. With storage version 1, the whole workflow run must fit. Images stored in messages can exceed it, see [handling large attachments](/docs/memory/memory-processors#handling-large-attachments).
-- Keep the `concurrency` of [`.foreach()`](/reference/workflows/workflow-methods/foreach) at 10 or lower, and avoid larger `.parallel()` blocks. Parallel writes to one run are retried when they conflict, which adds queries, and Cloudflare limits the [queries per Worker invocation](https://developers.cloudflare.com/d1/platform/limits/). A write that conflicts 50 times throws.
+- Keep the `concurrency` of [`.foreach()`](/reference/workflows/workflow-methods/foreach) at 10 or lower, and avoid larger `.parallel()` blocks. Parallel writes to one run are retried when they conflict, which adds queries, and Cloudflare limits the [queries per Worker invocation](https://developers.cloudflare.com/d1/platform/limits/). A write that conflicts 50 times throws, which can take a few minutes.
 - Thread IDs that start with `mastra-queue:` are reserved.

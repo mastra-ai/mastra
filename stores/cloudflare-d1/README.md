@@ -20,6 +20,7 @@ export default {
       storage: new D1Store({ id: 'd1-storage', binding: env.DB }),
     });
     // Run your agents and workflows
+    return new Response('Done');
   },
 } satisfies ExportedHandler<Env>;
 ```

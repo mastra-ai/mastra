@@ -201,17 +201,35 @@ Bind a Durable Object class with SQLite storage to your Worker. Mastra needs the
 }
 ```
 
-Create Mastra in the object and pass `ctx.storage` to the store. The Worker names the object after the thread. The agent needs [memory](/docs/memory/overview) to remember the thread:
+Run `npx wrangler types` to generate the `Env` type.
+
+Objects of one class can share an isolate, and an agent uses the storage of the last Mastra instance it was registered on. Give each object its own agent by exporting a function that creates it. The agent needs [memory](/docs/memory/overview) to remember the thread:
+
+```typescript title="src/agents/assistant.ts"
+import { Agent } from '@mastra/core/agent'
+import { Memory } from '@mastra/memory'
+
+export const createAssistant = () =>
+  new Agent({
+    id: 'assistant',
+    name: 'Assistant',
+    instructions: 'You are a helpful assistant.',
+    model: '__ROUTER_OPENAI_MODEL__',
+    memory: new Memory(),
+  })
+```
+
+Create Mastra in the object and pass `ctx.storage` to the store. The Worker names the object after the thread:
 
 ```typescript title="src/index.ts"
 import { DurableObject } from 'cloudflare:workers'
 import { CloudflareDOStorage } from '@mastra/cloudflare/do'
 import { Mastra } from '@mastra/core'
-import { assistant } from './agents/assistant'
+import { createAssistant } from './agents/assistant'
 
 function createMastra(storage: DurableObjectStorage) {
   return new Mastra({
-    agents: { assistant },
+    agents: { assistant: createAssistant() },
     storage: new CloudflareDOStorage({ storage }),
   })
 }
@@ -255,6 +273,8 @@ The second reply contains `Ada`, which the agent read from the object's database
 - A [signal](/docs/signals/overview) sent to a running evented agent is stored in the database until the run takes it.
 - An evented step that's delivered twice doesn't save its result twice.
 - Concurrent updates to working memory and thread metadata are merged.
+
+Call `await mastra.startWorkers()` in the object before you start an evented workflow. Without it, the run never finishes. Evented agents don't need the call.
 
 #### Storage version 2
 

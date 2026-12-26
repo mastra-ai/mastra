@@ -27,7 +27,7 @@ export class MastraObject extends DurableObject<Env> {
 }
 ```
 
-The Durable Object needs SQLite storage, so list its class under `new_sqlite_classes` in your Wrangler configuration.
+The Durable Object needs SQLite storage, so list its class under `new_sqlite_classes` in your Wrangler configuration. Create your agents in the constructor too: objects can share an isolate, and an agent shared by two objects uses the storage of only one of them.
 
 ## Documentation
 
