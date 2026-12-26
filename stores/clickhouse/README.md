@@ -7,7 +7,13 @@ ClickHouse storage for Mastra traces, logs, metrics, scores, and feedback.
 ## Installation
 
 ```bash
-npm install @mastra/clickhouse @mastra/observability @mastra/pg
+npm install @mastra/clickhouse
+```
+
+The example also needs these packages:
+
+```bash
+npm install @mastra/observability @mastra/pg
 ```
 
 ## Usage
