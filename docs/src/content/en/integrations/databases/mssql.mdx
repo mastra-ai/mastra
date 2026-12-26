@@ -17,7 +17,7 @@ npm install @mastra/mssql@latest
 
 ## Usage
 
-Add the connection string to `.env`. The login needs permission to create tables in the schema:
+Add the connection string to `.env`. The database must already exist, and the login needs permission to create tables in the schema:
 
 ```bash title=".env"
 DATABASE_URL=Server=localhost,1433;Database=mastra;User Id=sa;Password=your-password;Encrypt=true;TrustServerCertificate=true
@@ -66,13 +66,14 @@ await memoryStore.saveThread({
 const thread = await memoryStore.getThreadById({ threadId: 'verify-storage' })
 console.log(thread?.title === 'Storage check' ? 'Storage works' : 'Thread not found')
 await memoryStore.deleteThread({ threadId: 'verify-storage' })
+await storage.close()
 ```
 
 ```bash
 npx tsx --env-file=.env src/verify-storage.ts
 ```
 
-The script prints `Storage works`. If it throws, check `DATABASE_URL` and that the login can create tables.
+The script prints `Storage works`. If it throws, check `DATABASE_URL`, that the database exists, and that the login can create tables. SQL Server also reports a missing database as `Login failed for user`.
 
 ## Durable agents and workflows
 
