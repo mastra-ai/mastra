@@ -1,8 +1,8 @@
 # @mastra/lance
 
-`@mastra/lance` provides Mastra storage and vector search backed by the embedded LanceDB database. Use it when you want local, file-based persistence and semantic search without operating a separate database service.
+Vector search and storage for scores and background tasks in LanceDB, an embedded database that needs no server.
 
-> **Deprecated:** Storing memory and workflows in `LanceStorage` is deprecated. It still works, but evented workflows throw in `createRun()`, and durable agents on several servers can't hold a thread in storage or reject writes from a server that lost a run. Use `@mastra/pg` or `@mastra/libsql` for these domains. `LanceVectorStore` is not deprecated.
+> **Deprecated:** Storing memory and workflows in LanceDB. Use `@mastra/pg` or `@mastra/libsql` for them. The [integration guide](https://mastra.ai/integrations/databases/lancedb) lists the limits.
 
 ## Installation
 

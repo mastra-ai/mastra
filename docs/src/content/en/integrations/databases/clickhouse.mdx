@@ -1,231 +1,35 @@
 ---
 title: "ClickHouse | Database"
-description: "Use ClickHouse as a Mastra analytical storage backend for observability, scores, and metrics with vNext or legacy storage domain configuration."
+description: "Store Mastra traces, logs, metrics, scores, and feedback in ClickHouse next to a database for memory and workflows, on one server or a replicated cluster."
 packages:
   - "@mastra/clickhouse"
 ---
 
 # ClickHouse
 
-[ClickHouse](https://clickhouse.com/) is a columnar database designed for analytical workloads. The `@mastra/clickhouse` package provides storage adapters for several Mastra storage domains and is the recommended backend for production observability.
+[ClickHouse](https://clickhouse.com/) is the recommended storage for production observability: traces, logs, metrics, scores, and feedback. Use it in [composite storage](/reference/storage/composite), with another database for memory, workflows, and other application data.
 
-ClickHouse is most commonly used as the dedicated observability backend in a [composite storage](/reference/storage/composite) setup, with another database serving the remaining domains.
+For local development, use [DuckDB](/docs/observability/overview) for observability instead, which needs no server.
 
-## When to use ClickHouse
+:::warning[Deprecated: memory and workflows]
 
-Production observability for traces, logs, metrics, scores, and feedback.
+Storing `memory` and `workflows` in ClickHouse is deprecated. Use [PostgreSQL](/integrations/databases/postgresql) or [libSQL](/integrations/databases/libsql) for them.
 
-For local development, use a composite store that combines [LibSQL](/integrations/databases/libsql) (for memory and workflows) and `@mastra/duckdb` (for observability). LibSQL stores traces, but metrics need an analytics-capable store such as DuckDB, and DuckDB doesn't implement the other domains. See the [observability overview](/docs/observability/overview) for an example.
+ClickHouse can't update a run atomically or hold it for one server. Evented workflows throw in `createRun()`, evented agents fall back to the in-process engine, and canceling a suspended workflow run doesn't store the canceled status. When [durable agents](/docs/harness/durable-agents#run-ownership) run on several servers, writes from a server that lost a run aren't rejected.
+
+:::
 
 ## Installation
 
-```bash npm2yarn
-npm install @mastra/clickhouse@latest @mastra/observability@latest
-```
-
-The composite examples below use PostgreSQL for the other domains, so they also need `@mastra/pg`:
+The example keeps application data in PostgreSQL, so install `@mastra/pg` too:
 
 ```bash npm2yarn
-npm install @mastra/pg@latest
+npm install @mastra/clickhouse@latest @mastra/observability@latest @mastra/pg@latest
 ```
 
-You will also need a running ClickHouse server. See [Hosting options](#hosting-options) for managed and self-hosted choices. Add its connection details, and the PostgreSQL connection string for the default store, to `.env`:
+## Start a ClickHouse server
 
-```bash title=".env"
-CLICKHOUSE_URL=https://your-instance.clickhouse.cloud:8443
-CLICKHOUSE_USERNAME=default
-CLICKHOUSE_PASSWORD=your-password
-DATABASE_URL=postgresql://user:password@localhost:5432/mastra
-```
-
-The ClickHouse classes read only the options you pass, so read these variables in the constructor.
-
-## Usage
-
-### Observability with vNext (recommended)
-
-`ObservabilityStorageClickhouseVNext` is the current observability domain implementation. It uses an insert-only schema backed by `ReplacingMergeTree` and is optimized for the volume produced by traces, logs, metrics, scores, and feedback.
-
-Compose it with another storage adapter so observability writes don't contend with your application data:
-
-```typescript title="src/mastra/index.ts"
-import { Mastra } from '@mastra/core'
-import { MastraCompositeStore } from '@mastra/core/storage'
-import { PostgresStore } from '@mastra/pg'
-import { ObservabilityStorageClickhouseVNext } from '@mastra/clickhouse'
-import { Observability, MastraStorageExporter } from '@mastra/observability'
-
-const observabilityStore = new ObservabilityStorageClickhouseVNext({
-  url: process.env.CLICKHOUSE_URL!,
-  username: process.env.CLICKHOUSE_USERNAME!,
-  password: process.env.CLICKHOUSE_PASSWORD!,
-})
-
-export const mastra = new Mastra({
-  storage: new MastraCompositeStore({
-    id: 'composite-storage',
-    default: new PostgresStore({
-      id: 'pg',
-      connectionString: process.env.DATABASE_URL!,
-    }),
-    domains: {
-      observability: observabilityStore,
-    },
-  }),
-  observability: new Observability({
-    configs: {
-      default: {
-        serviceName: 'mastra',
-        exporters: [new MastraStorageExporter()],
-      },
-    },
-  }),
-})
-```
-
-`MastraStorageExporter` automatically selects the `insert-only` strategy when ClickHouse is the observability backend, which gives the highest write throughput. See [tracing strategies](/docs/observability/integrations/exporters/mastra-storage#tracing-strategies) for details.
-
-Trace deletion cascades to spans, trace roots and branches, metrics, logs, scores, and feedback linked by trace ID. Signals without a trace ID are preserved. Mastra records the deletion predicate, then waits for ClickHouse lightweight delete masks to be applied. Normal reads no longer return the rows matched by that operation when the call resolves.
-
-Lightweight deletion is a hide-only operation that marks rows with ClickHouse's `_row_exists` mask. Physical removal depends on merges and deployment-configured retention TTLs. `ObservabilityStorageClickhouseVNext` applies retention only when you pass the `retention` option. Mastra doesn't configure a default retention TTL.
-
-When all five observability signals have finite retention, Mastra also applies a TTL to deletion requests so they outlive the signal rows they protect. If any signal is unbounded, deletion requests remain unbounded. See [storage retention](/reference/storage/retention#clickhouse-native-ttl) for how the deletion-request TTL is calculated.
-
-Feedback review-status updates read the current row and insert a replacement, so they need `SELECT` and `INSERT` rather than `ALTER UPDATE`, and the insert materialized view publishes each update to delta polling. An update that re-runs a delete also needs the delete permissions listed in [initialization](#initialization). A review update that lands while a delete of the same feedback is in progress re-runs that delete and returns not found, so it can't recreate deleted feedback. A failed delete doesn't block review updates, but the next update retries it: if the retry succeeds, the update returns not found; if it fails again, the new status is saved but the update returns the delete's error. If a network error or a lagging replica lets a review row outlive a successful delete, the next review update of that feedback deletes it again and returns not found.
-
-### Observability with the legacy domain
-
-`ObservabilityStorageClickhouse` is the original observability adapter and remains supported for projects that haven't migrated to the vNext schema. The configuration shape is the same as the vNext class.
-
-```typescript
-import { ObservabilityStorageClickhouse } from '@mastra/clickhouse'
-
-const observabilityStore = new ObservabilityStorageClickhouse({
-  url: process.env.CLICKHOUSE_URL!,
-  username: process.env.CLICKHOUSE_USERNAME!,
-  password: process.env.CLICKHOUSE_PASSWORD!,
-})
-```
-
-New projects should use `ObservabilityStorageClickhouseVNext` instead.
-
-### Migrating from legacy to vNext
-
-To migrate historical spans from the legacy `mastra_ai_spans` table to the vNext schema, run:
-
-```bash npm2yarn
-npx mastra migrate
-```
-
-The migration copies span data from `mastra_ai_spans` into `mastra_span_events` in day-sized batches. It handles column mapping and deduplicates legacy rows. The original table remains as a backup. After migration, traces appear in Studio through the vNext adapter.
-
-:::note
-The legacy table isn't deleted. Drop it manually after verifying the migration.
-:::
-
-### ClickHouse for every domain
-
-`ClickhouseStoreVNext` backs the `memory`, `workflows`, `scores`, and `observability` domains with ClickHouse and uses the vNext observability adapter automatically.
-
-:::warning[Deprecated]
-
-Storing `memory` and `workflows` in ClickHouse is deprecated. Both domains still work, with these limits:
-
-- Evented workflows throw in `createRun()`, and evented agents fall back to the in-process engine.
-- Durable agents on several servers can't hold a thread in storage, and writes from a server that lost a run aren't rejected. See [run ownership](/docs/harness/durable-agents#run-ownership).
-- Canceling a suspended workflow run doesn't store the canceled status.
-
-Use [PostgreSQL](/integrations/databases/postgresql) or [libSQL](/integrations/databases/libsql) for these domains, as in [observability with vNext](#observability-with-vnext-recommended). The `observability` and `scores` domains aren't deprecated.
-
-:::
-
-```typescript title="src/mastra/index.ts"
-import { Mastra } from '@mastra/core'
-import { ClickhouseStoreVNext } from '@mastra/clickhouse'
-
-export const mastra = new Mastra({
-  storage: new ClickhouseStoreVNext({
-    id: 'clickhouse-storage',
-    url: process.env.CLICKHOUSE_URL!,
-    username: process.env.CLICKHOUSE_USERNAME!,
-    password: process.env.CLICKHOUSE_PASSWORD!,
-  }),
-})
-```
-
-`ClickhouseStoreVNext` accepts the same configuration as `ClickhouseStore` and reuses the same ClickHouse client across every domain.
-
-#### Manual composition
-
-`ClickhouseStore` is the long-standing class that backs the same domains with the legacy observability adapter. New projects should prefer `ClickhouseStoreVNext`. If you need to customize the composite (for example, to override one domain with a different backend), build it manually:
-
-```typescript title="src/mastra/index.ts"
-import { Mastra } from '@mastra/core'
-import { MastraCompositeStore } from '@mastra/core/storage'
-import { ClickhouseStore, ObservabilityStorageClickhouseVNext } from '@mastra/clickhouse'
-
-const credentials = {
-  url: process.env.CLICKHOUSE_URL!,
-  username: process.env.CLICKHOUSE_USERNAME!,
-  password: process.env.CLICKHOUSE_PASSWORD!,
-}
-
-export const mastra = new Mastra({
-  storage: new MastraCompositeStore({
-    id: 'composite-storage',
-    default: new ClickhouseStore({ id: 'clickhouse-storage', ...credentials }),
-    domains: {
-      observability: new ObservabilityStorageClickhouseVNext(credentials),
-    },
-  }),
-})
-```
-
-### Bring your own ClickHouse client
-
-Pass a pre-configured client when you need custom connection settings such as request timeouts, compression, or interceptors:
-
-```typescript
-import { createClient } from '@clickhouse/client'
-import { ObservabilityStorageClickhouseVNext } from '@mastra/clickhouse'
-
-const client = createClient({
-  url: process.env.CLICKHOUSE_URL!,
-  username: process.env.CLICKHOUSE_USERNAME!,
-  password: process.env.CLICKHOUSE_PASSWORD!,
-  request_timeout: 60_000,
-  compression: { request: true, response: true },
-})
-
-const observabilityStore = new ObservabilityStorageClickhouseVNext({ client })
-```
-
-The same `client` form is accepted by `ObservabilityStorageClickhouse`, `ClickhouseStore`, and `ClickhouseStoreVNext`.
-
-## Verify the setup
-
-Start the development server and send a message to any agent in Studio:
-
-```bash
-npx mastra dev
-```
-
-Open **Traces** in Studio and select the run. It's listed once the run finishes, because the insert-only strategy writes each span when it ends. To confirm ClickHouse stored the spans, query the vNext span table:
-
-```sql
-SELECT count() FROM mastra_span_events;
-```
-
-A count above zero means ClickHouse is storing traces. If the run is missing, check `CLICKHOUSE_URL`, the credentials, and that `observability` on the Mastra instance includes `MastraStorageExporter`.
-
-## Hosting options
-
-ClickHouse runs anywhere you can reach it over HTTP. Common choices include:
-
-- **[ClickHouse Cloud](https://clickhouse.com/cloud)**: Managed service with a free trial tier. Provides connection details directly compatible with `url`, `username`, and `password`.
-- **Self-hosted**: Run the official [`clickhouse/clickhouse-server`](https://hub.docker.com/r/clickhouse/clickhouse-server) container or install from the [official packages](https://clickhouse.com/docs/en/install). Suitable for VPS, dedicated hardware, or Kubernetes.
-
-For local development:
+Use [ClickHouse Cloud](https://clickhouse.com/cloud), or [install ClickHouse](https://clickhouse.com/docs/en/install) on your own server. For local use, run it in Docker:
 
 ```bash
 docker run -d --name mastra-clickhouse \
@@ -235,32 +39,33 @@ docker run -d --name mastra-clickhouse \
   clickhouse/clickhouse-server
 ```
 
-```typescript
-new ObservabilityStorageClickhouseVNext({
-  url: 'http://localhost:8123',
-  username: 'default',
-  password: 'password',
-})
+Add the connection details of both databases to `.env`. The local server's URL is `http://localhost:8123`:
+
+```bash title=".env"
+CLICKHOUSE_URL=https://your-instance.clickhouse.cloud:8443
+CLICKHOUSE_USERNAME=default
+CLICKHOUSE_PASSWORD=your-password
+DATABASE_URL=postgresql://user:password@localhost:5432/mastra
 ```
 
-## Deploying with Railway and similar platforms
+## Usage
 
-Platforms like [Railway](https://railway.com), [Fly.io](https://fly.io), [Render](https://render.com), and Heroku run application containers on ephemeral filesystems. Embedded observability backends such as DuckDB require a writable, persistent local file, so they either lose data on restart or fail to deploy entirely on these platforms.
+### Observability with vNext (recommended)
 
-Use ClickHouse instead. Because ClickHouse is reached over HTTP, the same connection works from any host:
+Pass `ObservabilityStorageClickhouseVNext` as the `observability` domain, and add `MastraStorageExporter` so Mastra writes to it:
 
 ```typescript title="src/mastra/index.ts"
+import { ObservabilityStorageClickhouseVNext } from '@mastra/clickhouse'
 import { Mastra } from '@mastra/core'
 import { MastraCompositeStore } from '@mastra/core/storage'
+import { MastraStorageExporter, Observability } from '@mastra/observability'
 import { PostgresStore } from '@mastra/pg'
-import { ObservabilityStorageClickhouseVNext } from '@mastra/clickhouse'
-import { Observability, MastraStorageExporter } from '@mastra/observability'
 
 export const mastra = new Mastra({
   storage: new MastraCompositeStore({
     id: 'composite-storage',
     default: new PostgresStore({
-      id: 'pg',
+      id: 'pg-storage',
       connectionString: process.env.DATABASE_URL!,
     }),
     domains: {
@@ -282,20 +87,132 @@ export const mastra = new Mastra({
 })
 ```
 
-Provision the database with either option:
+The ClickHouse classes read only the options you pass. The exporter uses the `insert-only` [tracing strategy](/docs/observability/integrations/exporters/mastra-storage#tracing-strategies) with ClickHouse, which writes each span once, when it ends.
 
-- **Managed**: Use ClickHouse Cloud. Set `CLICKHOUSE_URL`, `CLICKHOUSE_USERNAME`, and `CLICKHOUSE_PASSWORD` as environment variables in your hosting platform.
-- **Self-hosted on Railway**: Add a ClickHouse service to your Railway project from the official Docker image, then reference it in the application service through Railway's private networking.
+The same setup works on hosts with an ephemeral filesystem, such as [Railway](https://railway.com), [Fly.io](https://fly.io), and [Render](https://render.com), where a database file is lost on restart.
 
-The same approach applies to other hosts with ephemeral filesystems. For application data that should also live off-host, pair this setup with a managed PostgreSQL or LibSQL/Turso instance for the `default` storage.
+### Custom client
 
-:::warning
-Don't point an embedded backend like DuckDB at a path inside an ephemeral container filesystem. Data written there is lost when the container restarts, and on some platforms the path is read-only.
-:::
+To set timeouts, compression, or other connection settings, create the client yourself with `@clickhouse/client`:
 
-## Configuration
+```typescript
+import { createClient } from '@clickhouse/client'
+import { ObservabilityStorageClickhouseVNext } from '@mastra/clickhouse'
 
-### `ClickhouseStore` options
+const client = createClient({
+  url: process.env.CLICKHOUSE_URL!,
+  username: process.env.CLICKHOUSE_USERNAME!,
+  password: process.env.CLICKHOUSE_PASSWORD!,
+  request_timeout: 60_000,
+  compression: { request: true, response: true },
+})
+
+const observability = new ObservabilityStorageClickhouseVNext({ client })
+```
+
+## Verify the setup
+
+Start the development server and send a message to any agent in Studio:
+
+```bash
+npx mastra dev
+```
+
+Open **Traces** in Studio and select the run, which is listed once it finishes. To confirm that ClickHouse stored the spans, count them:
+
+```sql
+SELECT count() FROM mastra_span_events;
+```
+
+The count is above zero. If the run is missing, check `CLICKHOUSE_URL`, the credentials, and that `observability` on the Mastra instance includes `MastraStorageExporter`.
+
+## Initialization and permissions
+
+`Mastra` calls `init()` before it first uses the store, which creates the tables. To create them from a deployment step with another user instead, set `disableInit: true` on the `MastraCompositeStore` your servers use. In that step, call `init()` on the default store and on the observability store, created with the same options:
+
+```typescript title="scripts/init-storage.ts"
+import { ObservabilityStorageClickhouseVNext } from '@mastra/clickhouse'
+
+const observability = new ObservabilityStorageClickhouseVNext({
+  url: process.env.CLICKHOUSE_URL!,
+  username: process.env.CLICKHOUSE_ADMIN_USERNAME!,
+  password: process.env.CLICKHOUSE_ADMIN_PASSWORD!,
+})
+
+await observability.init()
+```
+
+The servers then need `SELECT` and `INSERT` on the Mastra tables. To delete traces, they also need `ALTER DELETE` on the observability tables, and `ALTER UPDATE` on ClickHouse 26.6 and earlier.
+
+## Migrating from legacy to vNext
+
+`ObservabilityStorageClickhouse` stores spans in `mastra_ai_spans`. Copy them to the vNext tables with this command:
+
+```bash npm2yarn
+npx mastra migrate
+```
+
+The command copies spans in batches of one day and removes duplicates. It leaves `mastra_ai_spans` in place. Drop that table once you see the traces in Studio.
+
+## Configuration options
+
+### `ObservabilityStorageClickhouseVNext`
+
+<PropertiesTable
+  content={[
+    {
+      name: 'url',
+      type: 'string',
+      description: 'ClickHouse server URL, for example `http://localhost:8123`. Required without `client`.',
+      isOptional: true,
+    },
+    {
+      name: 'username',
+      type: 'string',
+      description: 'ClickHouse user name. Required without `client`.',
+      isOptional: true,
+    },
+    {
+      name: 'password',
+      type: 'string',
+      description: 'ClickHouse password. Required without `client`. Can be an empty string.',
+      isOptional: true,
+    },
+    {
+      name: 'client',
+      type: 'ClickHouseClient',
+      description: 'A client from `@clickhouse/client`, instead of the credentials.',
+      isOptional: true,
+    },
+    {
+      name: 'retention',
+      type: 'RetentionConfig',
+      description:
+        'Days to keep each signal. Without it, rows are kept forever. See [ClickHouse native TTL](/reference/storage/retention#clickhouse-native-ttl).',
+      isOptional: true,
+    },
+    {
+      name: 'traceQuery',
+      type: 'object',
+      description: 'Execution limits for [trace queries](/reference/observability/tracing/advanced-queries).',
+      isOptional: true,
+    },
+    {
+      name: 'replication',
+      type: '{ cluster?: string; zookeeperPath?: string; replicaName?: string }',
+      description: 'Creates replicated tables. See [replicated clusters](#replicated-clusters).',
+      isOptional: true,
+    },
+  ]}
+/>
+
+With credentials, the class also accepts `clickhouse_settings`, which apply to every query. On services that keep data in object storage, such as ClickHouse Cloud, `clickhouse_settings: { filesystem_prefetches_limit: 8 }` lowers the memory of each query, but queries that miss the local cache can run slower. For other connection settings, pass a [custom client](#custom-client).
+
+`ObservabilityStorageClickhouse` is the class for the legacy tables and takes the same connection options.
+
+### `ClickhouseStore` and `ClickhouseStoreVNext`
+
+These classes put `observability`, `scores`, and the deprecated `memory` and `workflows` domains in one store. `ClickhouseStoreVNext` uses the vNext observability tables, and `ClickhouseStore` the legacy ones. Both take the connection options and `replication` from the previous table, the other options of `@clickhouse/client`, such as `database` and `request_timeout`, and these:
 
 <PropertiesTable
   content={[
@@ -306,150 +223,54 @@ Don't point an embedded backend like DuckDB at a path inside an ephemeral contai
       isOptional: false,
     },
     {
-      name: 'url',
-      type: 'string',
-      description:
-        'ClickHouse server URL (for example, `https://your-instance.clickhouse.cloud:8443` or `http://localhost:8123`). Required when not passing a pre-configured `client`.',
-      isOptional: true,
-    },
-    {
-      name: 'username',
-      type: 'string',
-      description: 'ClickHouse username. Required when not passing a pre-configured `client`.',
-      isOptional: true,
-    },
-    {
-      name: 'password',
-      type: 'string',
-      description:
-        'ClickHouse password. Required when not passing a pre-configured `client`. It can be an empty string for the default user on a local instance.',
-      isOptional: true,
-    },
-    {
-      name: 'client',
-      type: 'ClickHouseClient',
-      description:
-        'Pre-configured ClickHouse client from `@clickhouse/client`. Use this when you need custom request settings. Mutually exclusive with the credential fields above.',
-      isOptional: true,
-    },
-    {
       name: 'ttl',
       type: 'object',
       description:
-        'Per-table TTL configuration applied at table creation time. Accepts row-level and column-level TTLs in interval units from `NANOSECOND` through `YEAR`.',
-      isOptional: true,
-    },
-    {
-      name: 'replication',
-      type: '{ cluster?: string; zookeeperPath?: string; replicaName?: string }',
-      description:
-        'Opt-in replicated table configuration for multi-replica ClickHouse clusters. When set, Mastra creates replicated MergeTree tables. When `cluster` is set, Mastra also adds `ON CLUSTER` to Mastra-owned data definition language (DDL).',
+        'Time to live per table, for rows or columns, applied when a table is created. Units go from `NANOSECOND` to `YEAR`.',
       isOptional: true,
     },
     {
       name: 'disableInit',
       type: 'boolean',
-      description:
-        'When `true`, the store does not run table creation or migrations on first use. Call `storage.init()` explicitly from your deployment scripts.',
+      description: 'Turns off automatic initialization. Call `storage.init()` from a deployment step.',
       isOptional: true,
       defaultValue: 'false',
     },
   ]}
 />
 
-`ClickhouseStore` also accepts every option from `ClickHouseClientConfigOptions` (such as `database`, `request_timeout`, `compression`, `keep_alive`, and `max_open_connections`).
+## Replicated clusters
 
-`ClickhouseStore` and `ObservabilityStorageClickhouseVNext` apply `clickhouse_settings` to every query they run. On ClickHouse services that keep data in object storage, such as ClickHouse Cloud, limiting read-ahead lowers the memory each observability query uses, but queries that miss the local cache can run slower:
-
-```typescript title="src/mastra/index.ts"
-const observabilityStore = new ObservabilityStorageClickhouseVNext({
-  url: process.env.CLICKHOUSE_URL!,
-  username: process.env.CLICKHOUSE_USERNAME!,
-  password: process.env.CLICKHOUSE_PASSWORD!,
-  clickhouse_settings: {
-    filesystem_prefetches_limit: 8,
-  },
-})
-```
-
-### Replicated clusters
-
-Use `replication` when Mastra writes to a multi-replica ClickHouse cluster through a load balancer.
+Set `replication` when Mastra writes to a self-managed cluster with several replicas. Don't set it on ClickHouse Cloud, which replicates tables itself:
 
 ```typescript
-const storage = new ClickhouseStoreVNext({
-  id: 'clickhouse-storage',
-  url: process.env.CLICKHOUSE_URL!,
-  username: process.env.CLICKHOUSE_USERNAME!,
-  password: process.env.CLICKHOUSE_PASSWORD!,
-  replication: {
-    cluster: 'company_cluster',
-  },
-})
-```
-
-When `replication` is set, Mastra rewrites its `MergeTree` and `ReplacingMergeTree` table engines to `ReplicatedMergeTree` and `ReplicatedReplacingMergeTree`. The default engine arguments are:
-
-- `zookeeperPath`: `'/clickhouse/tables/{shard}/{database}/{table}'`
-- `replicaName`: `'{replica}'`
-
-The defaults match the most common self-managed convention. If your cluster's existing tables use a different layout (for example `/clickhouse/tables/{shard}/{table}` without the `{database}` segment), set `zookeeperPath` explicitly to match, because Mastra doesn't read your cluster's convention from Keeper: a mismatched default writes Mastra's metadata to a separate branch from the rest of the cluster.
-
-```typescript
-new ClickhouseStoreVNext({
-  url: process.env.CLICKHOUSE_URL!,
-  username: process.env.CLICKHOUSE_USERNAME!,
-  password: process.env.CLICKHOUSE_PASSWORD!,
-  replication: {
-    cluster: 'company_cluster',
-    zookeeperPath: '/clickhouse/tables/{shard}/{table}',
-  },
-})
-```
-
-Set `cluster` to add `ON CLUSTER` to Mastra-owned DDL such as table creation, materialized view creation, column migrations, TTL changes, and table drops.
-
-Manual maintenance such as `optimizeTable()` and `materializeTtl()` runs on every replica when `cluster` is set. These operations can be expensive on a large cluster. Prefer running them outside peak hours, and let routine merges happen on the background merge queue rather than triggering them on every restart.
-
-If existing Mastra tables use local `MergeTree` or `ReplacingMergeTree` engines, initialization fails while `replication` is enabled. Mastra refuses to silently convert local tables because copy-and-swap is unsafe across replicas. To migrate, recreate the affected tables as `Replicated*` before enabling replication. To migrate safely, rename the local table, run `CREATE TABLE ... ENGINE = ReplicatedMergeTree(...) ON CLUSTER ...`, run `INSERT INTO ... SELECT * FROM <renamed_local>`, then drop `<renamed_local>`.
-
-Don't set `replication` on ClickHouse Cloud. Cloud rewrites `MergeTree` to `SharedMergeTree` server-side, and explicit `ReplicatedMergeTree` engines produce incorrect DDL. `replication` is only for self-managed multi-replica clusters.
-
-### Observability domain options
-
-`ObservabilityStorageClickhouse` and `ObservabilityStorageClickhouseVNext` accept the same connection options as `ClickhouseStore` (`url`, `username`, `password`, or a pre-configured `client`). `ObservabilityStorageClickhouseVNext` also accepts `retention`, the per-signal TTL in days described in [ClickHouse native TTL](/reference/storage/retention#clickhouse-native-ttl), and `traceQuery`, the execution limits for [trace queries](/reference/observability/tracing/advanced-queries).
-
-## Initialization
-
-When `ClickhouseStore` is passed to the `Mastra` class, Mastra calls `init()` before it uses the store. `init()` creates the schema and runs any pending migrations. The same applies to `ObservabilityStorageClickhouseVNext` when used through `MastraCompositeStore`.
-
-If you manage storage outside of `Mastra`, call `init()` explicitly:
-
-```typescript
-import { ObservabilityStorageClickhouseVNext } from '@mastra/clickhouse'
-
 const observability = new ObservabilityStorageClickhouseVNext({
   url: process.env.CLICKHOUSE_URL!,
   username: process.env.CLICKHOUSE_USERNAME!,
   password: process.env.CLICKHOUSE_PASSWORD!,
+  replication: {
+    cluster: 'company_cluster',
+    zookeeperPath: '/clickhouse/tables/{shard}/{database}/{table}',
+    replicaName: '{replica}',
+  },
 })
-
-await observability.init()
 ```
 
-In CI/CD pipelines, set `disableInit: true` on `ClickhouseStore` and run `init()` from a deployment step that uses elevated credentials. Runtime application credentials need:
+Mastra then creates `ReplicatedMergeTree` and `ReplicatedReplacingMergeTree` tables. With `cluster`, it adds `ON CLUSTER` to the statements that create or change its tables.
 
-- `SELECT` and `INSERT` on the Mastra tables.
-- `ALTER DELETE` on the observability tables you delete from. On ClickHouse 26.6 and earlier, lightweight deletes also require `ALTER UPDATE` on those tables. ClickHouse 26.7 removed that requirement.
+The example shows the defaults of `zookeeperPath` and `replicaName`. If your cluster uses another path, set `zookeeperPath` to match, because Mastra can't detect it.
 
-## Observability
+Initialization fails when Mastra tables with a local engine already exist. Convert each one before you set `replication`: rename it, create the replicated table with `ON CLUSTER`, copy the rows with `INSERT INTO ... SELECT`, and drop the renamed table.
 
-ClickHouse is the recommended backend for production observability:
+`optimizeTable()` and `materializeTtl()` of `ClickhouseStore` run on every replica, so call them outside peak hours.
 
-- **Insert-only strategy**: `MastraStorageExporter` writes completed spans in batches without per-span updates, which is the highest-throughput strategy available.
-- **Columnar compression**: Span attributes and log payloads compress well compared to the same data in row-oriented databases.
+## Trace deletion
 
-For the full strategy matrix and production guidance, see the [`MastraStorageExporter` reference](/docs/observability/integrations/exporters/mastra-storage#storage-provider-support).
+Deleting a trace also deletes its spans, metrics, logs, scores, and feedback. Rows without a trace ID stay. Once the call resolves, reads no longer return the rows.
+
+ClickHouse hides deleted rows first and removes them from disk when it merges the table or when `retention` expires. If a delete fails, call it again. Deletion requests are kept forever unless all five signals have a `retention`.
+
+Changing the review status of feedback inserts a new row. If the feedback was deleted, the update repeats the delete and returns not found. When that delete fails, the status is saved and the update returns the delete's error.
 
 ## Related
 

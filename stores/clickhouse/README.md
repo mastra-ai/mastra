@@ -1,18 +1,18 @@
 # @mastra/clickhouse
 
-Clickhouse implementation for Mastra, providing efficient storage capabilities with support for threads, messages, and workflow snapshots.
+ClickHouse storage for Mastra traces, logs, metrics, scores, and feedback.
 
-> **Deprecated:** Storing memory and workflows in ClickHouse is deprecated. It still works, but evented workflows throw in `createRun()`, and durable agents on several servers can't hold a thread in storage or reject writes from a server that lost a run. Use `@mastra/pg` or `@mastra/libsql` for these domains. Observability in ClickHouse is not deprecated.
+> **Deprecated:** Storing memory and workflows in ClickHouse. Use `@mastra/pg` or `@mastra/libsql` for them. The [integration guide](https://mastra.ai/integrations/databases/clickhouse) lists the limits.
 
 ## Installation
 
 ```bash
-npm install @mastra/clickhouse
+npm install @mastra/clickhouse @mastra/observability @mastra/pg
 ```
 
 ## Usage
 
-Store observability data in ClickHouse and everything else in another database, such as PostgreSQL:
+Store observability data in ClickHouse and everything else in PostgreSQL:
 
 ```typescript
 import { ObservabilityStorageClickhouseVNext } from '@mastra/clickhouse';
