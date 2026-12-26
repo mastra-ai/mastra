@@ -13,7 +13,7 @@ const TERMINAL_STATUSES = new Set(['success', 'failed', 'canceled', 'tripwire'])
  * the entry when all branches succeeded or were skipped, and suspends the run (not continues past
  * the entry) when any branch is suspended.
  */
-const BRANCH_SETTLED_STATUSES = new Set(['success', 'skipped', 'suspended']);
+export const BRANCH_SETTLED_STATUSES = new Set(['success', 'skipped', 'suspended']);
 
 /**
  * What a worker does with a delivery of a step occurrence: run the step, drop
