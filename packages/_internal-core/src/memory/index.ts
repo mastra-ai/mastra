@@ -40,8 +40,9 @@ export interface UpdateActiveObservationsResult {
  * The append targets the head generation: when `input.id` was superseded, the chunk is
  * appended to the current head instead. The append is skipped (`persisted: false`) when the
  * head already holds a chunk with the same `cycleId`, or when the chunk is wholly covered by
- * the head's cursor. Chunks carry `lastObservedAt = max message time + 1ms`, so a chunk is
- * wholly covered iff `head.lastObservedAt >= chunk.lastObservedAt - 1ms`.
+ * the head's cursor: iff `head.lastObservedAt >= chunk.lastObservedAt - 1ms`. Chunks carry
+ * `lastObservedAt = max message time` (`+ 1ms` for chunks buffered by older `@mastra/memory`
+ * versions); the rule holds for both stamps.
  */
 export interface UpdateBufferedObservationsResult {
   /** Whether the chunk was stored. */
@@ -73,9 +74,9 @@ export function compareObservationalMemoryHeadOrder(
 }
 
 /**
- * A buffered chunk stores `lastObservedAt = max message time + 1ms`. It is wholly covered
- * (every message it observed is already at or before the cursor) iff
- * `cursor >= chunk.lastObservedAt - 1ms`.
+ * A buffered chunk stores `lastObservedAt = max message time` (older `@mastra/memory` versions
+ * stored `+ 1ms`). It is treated as wholly covered iff `cursor >= chunk.lastObservedAt - 1ms`;
+ * `@mastra/memory` skips buffering a chunk this rule would refuse.
  */
 export function isBufferedChunkCoveredByCursor(
   chunkLastObservedAt: Date | string,
