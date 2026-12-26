@@ -41,3 +41,4 @@ await memoryStore.updateThreadResourceId({ threadId: thread.id, resourceId: 'use
 
 - Saving older messages no longer moves a thread down in lists sorted by `updatedAt`.
 - `updateSchedule()` now saves a new `target`.
+- Saving a workflow run while `prune()` deletes old runs no longer fails with a deadlock error.
