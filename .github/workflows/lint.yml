@@ -120,6 +120,11 @@ jobs:
         if: ${{ !cancelled() && steps.setup.outcome == 'success' && needs.changes.outputs.has_agents_inputs == 'true' && github.repository == 'mastra-ai/mastra' }}
         run: node .github/scripts/validate-agents-md.mjs
 
+      # Reads the source, so core-only PRs run it too, although they don't run every store's tests.
+      - name: Check that tier 1 storages have every capability
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && needs.changes.outputs.has_code == 'true' && github.repository == 'mastra-ai/mastra' }}
+        run: pnpm check:adapter-tiers
+
       # Test tiers (scripts/test-tiers/select.mjs): the validator's own tests are tiered as
       # job:qa/changeset-check. The checks of this PR's changesets below always run.
       - name: Check test tier

@@ -10,5 +10,5 @@
     "noEmit": true,
     "skipLibCheck": true
   },
-  "files": ["check-core-imports.ts"]
+  "files": ["check-core-imports.ts", "check-adapter-tiers.ts"]
 }
