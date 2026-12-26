@@ -99,6 +99,8 @@ export type KnowledgeReadScope =
       hiddenItemTypes?: KnowledgeHiddenItemTypes[];
       /** @internal Request-local page ceiling. An empty set admits no ordinary pages. */
       visiblePageIds?: string[];
+      /** @internal Opaque service policy revision for every subsequent projected read. */
+      policyVersion?: string;
       /** @internal Placement edges used to authorize this projection. */
       projectionEdges?: Record<string, { parentId: string; scopeId: string }>;
       /** @internal Only affects discovery of the scope itself, never the grant on its pages. */

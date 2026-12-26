@@ -65,6 +65,34 @@ export class KnowledgeSchemaRuntime {
     return new KnowledgeSchemaRuntime(this.#config, async () => storage, this.warn, this.#warned);
   }
 
+  fingerprints() {
+    return Object.fromEntries(
+      Object.entries(this.#config).map(([name, schema]) => [name, knowledgeSchemaFingerprint(schema)]),
+    );
+  }
+
+  /** Keep both sources' sensitivity even if their definitions disagree. */
+  async policySchemas(fingerprints: Record<string, string> = {}) {
+    const stored = await (await this.getStorage()).getSchemas();
+    const unresolved = new Set<string>();
+    const sensitive = new Set<string>();
+    for (const name of new Set([...Object.keys(this.#config), ...Object.keys(stored), ...Object.keys(fingerprints)])) {
+      for (const schema of [this.#config[name], stored[name]]) {
+        if (!schema || typeof schema !== 'object' || !('types' in schema) || !schema.types) continue;
+        for (const [type, info] of Object.entries(schema.types)) if (info?.sensitive) sensitive.add(type);
+      }
+      try {
+        const schema = this.#current(name, stored);
+        if (Object.hasOwn(fingerprints, name) && fingerprints[name] !== knowledgeSchemaFingerprint(schema))
+          unresolved.add(name);
+      } catch (error) {
+        if (!(error instanceof KnowledgeSequenceSchemaInvalidError)) throw error;
+        unresolved.add(name);
+      }
+    }
+    return { unresolved, sensitive: [...sensitive] };
+  }
+
   /** The schema `name` resolves to, or null when neither config nor the store declares it. */
   async schema(name: string): Promise<KnowledgePropertySchema | null> {
     if (Object.hasOwn(this.#config, name)) return this.#config[name]!;

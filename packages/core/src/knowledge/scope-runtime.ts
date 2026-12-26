@@ -98,6 +98,24 @@ export class KnowledgeScopeRuntime {
     this.#resolved = { stored: '{}', compiled: this.#configCompiled, skipped: new Map() };
   }
 
+  schemaFingerprints() {
+    return this.schemas?.fingerprints();
+  }
+
+  async forPagePolicy(snapshot: KnowledgeStorage, fingerprints?: Record<string, string>) {
+    const schemas = this.schemas?.inTransaction(snapshot);
+    if (!schemas) throw new Error('Page policy requires a schema runtime.');
+    const { sensitive, unresolved } = await schemas.policySchemas(fingerprints);
+    const runtime = new KnowledgeScopeRuntime(
+      this.#config,
+      async () => snapshot,
+      this.warn,
+      async () => sensitive,
+      schemas,
+    );
+    return { runtime, unresolved };
+  }
+
   /** The declarations as last resolved: the config's, plus the store's from the latest {@link resolve}. */
   get compiled(): CompiledKnowledgeScopes {
     return this.#resolved.compiled;
@@ -380,13 +398,17 @@ export class KnowledgeScopeRuntime {
     principals: readonly string[],
     scope: KnowledgePage,
     page: KnowledgePageFacts,
+    unresolved?: Set<string>,
   ): Promise<KnowledgeRole | null> {
     const ceiling = await this.roleOn(principals, scope);
     if (!ceiling || !scope.address || !page.type) return ceiling;
     const storage = await this.getStorage();
     if (!(await this.enforcesPageVisibility(storage))) return ceiling;
     const rules = await knowledgePageRules(this.compiled, scope.address, page, this.schemas);
-    if (rules === null) return null;
+    if (rules === null) {
+      if (page.schema) unresolved?.add(page.schema);
+      return null;
+    }
     if (!rules) return ceiling;
     return knowledgeRoleOn(
       this.compiled,

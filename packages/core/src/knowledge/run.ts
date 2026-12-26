@@ -1,12 +1,14 @@
 import { getRunAgentScopes, withoutIdentityAgentScopes } from '../agent/scopes';
 import type {
   KnowledgePage,
+  KnowledgePagePolicyInput,
   KnowledgePageRoute,
   KnowledgeProvenance,
   KnowledgeReadScope,
   KnowledgeStorage,
 } from '../storage/domains/knowledge';
 import {
+  KnowledgeUnsupportedCapabilityError,
   canonicalKnowledgeName,
   knowledgeItemTypeHidden,
   knowledgeScopeReadable,
@@ -94,6 +96,36 @@ export class KnowledgeRun {
     private readonly writes: boolean,
   ) {}
 
+  readonly typedPageRoles = new Map<string, KnowledgeRole>();
+
+  static async resolvePagePolicy(
+    runtime: KnowledgeScopeRuntime,
+    storage: KnowledgeStorage,
+    input: KnowledgePagePolicyInput,
+    unresolved: Set<string>,
+  ) {
+    await runtime.resolve();
+    if (runtime.hasRoutes() || input.read.scopeDiscovery || storage.getCapabilities().remotePagePolicy)
+      throw new KnowledgeUnsupportedCapabilityError('local page policy');
+    const principals = [...input.principals];
+    const read = await runtime.readScopeFor(principals);
+    const run = new KnowledgeRun(runtime, storage, principals, read, { author: 'host' }, false);
+    await projectKnowledgePages(run, { limit: input.read, invalidRegistrations: new Set(unresolved), unresolved });
+    const visiblePageIds = read.visiblePageIds!;
+    const typedPageRoles = Object.fromEntries(
+      visiblePageIds.flatMap(id => {
+        const role = run.typedPageRoles.get(id);
+        return role ? [[id, role] as const] : [];
+      }),
+    );
+    return {
+      visiblePageIds,
+      projectionEdges: read.projectionEdges!,
+      typedPageRoles,
+      unresolvedSchemaNames: [...unresolved],
+    };
+  }
+
   static async start(
     runtime: KnowledgeScopeRuntime,
     storage: KnowledgeStorage,
@@ -117,10 +149,17 @@ export class KnowledgeRun {
     // Held scopes are host-vouched, so a writing run materializes (and late-links) them. Reads create
     // nothing: a scope with no pages yet reads the same as one that doesn't exist. A held scope that
     // `defersOnWrite` and doesn't exist yet is left to `targetScope`/`page(ref, createAt)` when a write lands there.
-    if (options.write) await runtime.materializeScopes(principals, principals, provenance, { deferOnWrite: true });
+    const remote = storage.getCapabilities().remotePagePolicy;
+    if (options.write && !remote)
+      await runtime.materializeScopes(principals, principals, provenance, { deferOnWrite: true });
     const read = (await runtime.readScopeFor(principals)) as Exclude<KnowledgeReadScope, 'all'>;
     const run = new KnowledgeRun(runtime, storage, principals, { ...read }, provenance, !!options.write);
     await projectKnowledgePages(run);
+    if (remote && options.write) {
+      // A projected subtree cannot prove that a merge or delete has no hidden typed children.
+      if (run.read.policyVersion) throw new KnowledgeUnsupportedCapabilityError('remote page policy writes');
+      await runtime.materializeScopes(principals, principals, provenance, { deferOnWrite: true });
+    }
     return run;
   }
 
@@ -137,8 +176,15 @@ export class KnowledgeRun {
     return scope;
   }
 
+  async pageRole(scope: KnowledgePage, page: KnowledgePageFacts, unresolved?: Set<string>) {
+    if (!this.read.policyVersion) return this.runtime.pageRoleOn(this.principals, scope, page, unresolved);
+    if (!('id' in page) || typeof page.id !== 'string' || this.read.projectionEdges?.[page.id]?.scopeId !== scope.id)
+      return null;
+    return this.typedPageRoles.get(page.id) ?? null;
+  }
+
   async requirePageRole(scope: KnowledgePage, page: KnowledgePageFacts, min: KnowledgeRole) {
-    if (page.type && !knowledgeRoleAtLeast(await this.runtime.pageRoleOn(this.principals, scope, page), min))
+    if (page.type && !knowledgeRoleAtLeast(await this.pageRole(scope, page), min))
       throw new Error('Insufficient access to this page type.');
   }
   async canReadPage(page: KnowledgePage) {
@@ -150,6 +196,7 @@ export class KnowledgeRun {
   readonly routeDependencies = new Map<string, KnowledgePage>();
   readonly authorizedParents = new WeakMap<KnowledgePage, KnowledgePage[]>();
   get directRead() {
+    if (this.read.policyVersion) return this.read;
     const { visiblePageIds, projectionEdges, plainPagesOnly, scopeDiscovery, ...scope } = this.read;
     return scope;
   }

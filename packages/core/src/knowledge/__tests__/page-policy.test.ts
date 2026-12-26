@@ -38,12 +38,14 @@ async function fixture() {
   const child = await put('entry/child');
   const secret = await put('private', 'private');
   const folder = await put('folder');
+  const target = await put('target');
   const hidden = await put('folder/hidden', 'hidden');
   const input = { snapshot, principals: [scope], read };
   const tools = kb.createTools({ principals: [scope] });
   const call = (name: string, input: unknown) => tools[name]!.execute!(input as never, {} as never);
-  return { kb, storage, snapshot, entry, child, secret, folder, hidden, input, call };
+  return { kb, storage, snapshot, entry, child, secret, folder, target, hidden, input, call };
 }
+
 it('uses only the supplied snapshot and intersects the caller ceiling', async () => {
   const { kb, input, entry, secret, hidden, child, call } = await fixture();
   const root = vi.spyOn(kb, 'getStorage').mockRejectedValue(new Error('root storage'));
@@ -56,6 +58,7 @@ it('uses only the supplied snapshot and intersects the caller ceiling', async ()
   root.mockRestore();
   await call('knowledge_page', { op: 'write', page: entry.id, body: 'changed' });
 });
+
 it('resolves saved revisions and hides only unresolved branches', async () => {
   const { storage, input, entry, child, folder } = await fixture();
   const next = new Knowledge({ storage, scopes, propertySchemas: { records: { ...records, revision: 'v2' } } });
@@ -66,6 +69,7 @@ it('resolves saved revisions and hides only unresolved branches', async () => {
   expect(result.visiblePageIds).toContain(folder.id);
   for (const id of [entry.id, child.id]) expect(result.visiblePageIds).not.toContain(id);
 });
+
 async function remote() {
   const f = await fixture();
   const { kb, input, snapshot } = f;
@@ -79,13 +83,14 @@ async function remote() {
   const hook = vi.fn(async () => ({ ...projection, policyVersion: 'v1' }));
   snapshot.resolvePagePolicy = hook;
   const get = snapshot.getPage.bind(snapshot);
-  vi.spyOn(snapshot, 'getPage').mockImplementation(async args => {
+  const pageRead = vi.spyOn(snapshot, 'getPage').mockImplementation(async args => {
     const row = await get(args);
     if (row?.type) delete row.schemaBinding;
     return row;
   });
-  return { ...f, hook, projection };
+  return { ...f, hook, projection, pageRead };
 }
+
 it('reads allowed typed pages and descendants remotely by ID and path without bindings', async () => {
   const { entry, child, call, hook, snapshot } = await remote();
   const list = vi.spyOn(snapshot, 'listPages');
@@ -99,10 +104,11 @@ it('reads allowed typed pages and descendants remotely by ID and path without bi
   expect(hook).toHaveBeenCalledWith(expect.objectContaining({ principals: [scope] }));
   expect(list).not.toHaveBeenCalled();
 });
+
 it('propagates stale direct reads without retrying or reporting not found', async () => {
-  const { snapshot, entry, call, projection } = await remote();
+  const { pageRead, entry, call, projection } = await remote();
   const stale = Object.assign(new Error('stale policy'), { status: 409 });
-  const get = vi.mocked(snapshot.getPage).mockRejectedValue(stale);
+  const get = pageRead.mockRejectedValue(stale);
   await expect(call('knowledge_read', { page: entry.id })).rejects.toBe(stale);
   expect(get).toHaveBeenCalledTimes(1);
   expect(get).toHaveBeenCalledWith(
@@ -116,6 +122,7 @@ it('propagates stale direct reads without retrying or reporting not found', asyn
     }),
   );
 });
+
 it('never falls back to enumeration when a remote lacks a hook or a role', async () => {
   const { hook, snapshot, entry, call, projection } = await remote();
   hook.mockResolvedValue({ ...projection, typedPageRoles: {}, policyVersion: 'v1' });
@@ -123,13 +130,28 @@ it('never falls back to enumeration when a remote lacks a hook or a role', async
   delete snapshot.resolvePagePolicy;
   await expect(call('knowledge_read', { page: entry.id })).rejects.toBeInstanceOf(KnowledgeUnsupportedCapabilityError);
 });
+
 it.each(['merge', 'delete', 'write'])('refuses remote %s even when a typed child is invisible', async op => {
-  const { call, folder, entry } = await remote();
+  const { call, folder, entry, target } = await remote();
   const input =
     op === 'merge'
-      ? { op, page: folder.id, into: entry.id }
+      ? { op, page: folder.id, into: target.id }
       : op === 'delete'
         ? { op, page: folder.id }
         : { op, page: entry.id, body: 'changed' };
   await expect(call('knowledge_page', input)).rejects.toBeInstanceOf(KnowledgeUnsupportedCapabilityError);
+});
+
+it('hides a mismatched client schema without hiding plain pages', async () => {
+  const { kb, input, folder, entry, child } = await fixture();
+  const result = await kb.resolvePagePolicy({ ...input, schemaFingerprints: { records: 'different' } });
+  expect(result.unresolvedSchemaNames).toEqual(['records']);
+  expect(result.visiblePageIds).toContain(folder.id);
+  expect(result.visiblePageIds).not.toContain(entry.id);
+  expect(result.visiblePageIds).not.toContain(child.id);
+});
+it('refuses a remote answer without a policy version', async () => {
+  const { hook, call, entry, projection } = await remote();
+  hook.mockResolvedValue({ ...projection, policyVersion: '' });
+  await expect(call('knowledge_read', { page: entry.id })).rejects.toBeInstanceOf(KnowledgeUnsupportedCapabilityError);
 });
