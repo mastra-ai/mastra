@@ -279,8 +279,6 @@ export class WorkflowsStorageMongoDB extends WorkflowsStorage {
   #connector: MongoDBConnector;
   #skipDefaultIndexes?: boolean;
   #indexes?: MongoDBIndexConfig[];
-  /** What the connection string says, until {@link detectTransactions} has asked the deployment. */
-  #supportsJournal: boolean;
 
   /** Collections managed by this domain */
   static readonly MANAGED_COLLECTIONS = [
@@ -304,7 +302,6 @@ export class WorkflowsStorageMongoDB extends WorkflowsStorage {
   constructor(config: MongoDBDomainConfig) {
     super();
     this.#connector = resolveMongoDBConfig(config);
-    this.#supportsJournal = this.#connector.expectsTransactions;
     this.#skipDefaultIndexes = config.skipDefaultIndexes;
     // Filter indexes to only those for collections managed by this domain
     this.#indexes = config.indexes?.filter(idx =>
@@ -367,7 +364,7 @@ export class WorkflowsStorageMongoDB extends WorkflowsStorage {
 
   /** @experimental */
   override supportsRunJournal(): boolean {
-    return this.#supportsJournal;
+    return this.#connector.hasTransactions;
   }
 
   override supportsVersionedRunStatus(): boolean {
@@ -375,19 +372,10 @@ export class WorkflowsStorageMongoDB extends WorkflowsStorage {
   }
 
   override supportsAppendHeaderPatch(): boolean {
-    return this.#supportsJournal;
-  }
-
-  /**
-   * Turns on the features that need transactions when the deployment has them. Core reads their flags
-   * synchronously, so this runs in `init()` and before `MongoDBStore.getStore()` returns the domain.
-   */
-  async detectTransactions(): Promise<void> {
-    this.#supportsJournal = await this.#connector.probeTransactions();
+    return this.#connector.hasTransactions;
   }
 
   async init(): Promise<void> {
-    await this.detectTransactions();
     await this.#connector.createTransactionCollections(WorkflowsStorageMongoDB.MANAGED_COLLECTIONS);
     await this.createDefaultIndexes();
     await this.createCustomIndexes();
@@ -559,7 +547,7 @@ export class WorkflowsStorageMongoDB extends WorkflowsStorage {
       { collection: TABLE_WORKFLOW_SNAPSHOT, keys: { resourceId: 1 } },
       { collection: TABLE_WORKFLOW_SNAPSHOT, keys: { createdAt: -1 } },
       { collection: TABLE_WORKFLOW_SNAPSHOT, keys: { 'snapshot.status': 1 } },
-      ...(this.#supportsJournal ? JOURNAL_INDEXES : []),
+      ...(this.#connector.hasTransactions ? JOURNAL_INDEXES : []),
     ];
   }
 

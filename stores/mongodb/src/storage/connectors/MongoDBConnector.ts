@@ -97,10 +97,12 @@ export class MongoDBConnector {
   }
 
   /**
-   * What the connection string says about transactions before the deployment is asked: true when it
-   * names a replica set, an SRV record or several hosts, where the driver never uses a standalone server.
+   * The answer of {@link probeTransactions} for the flags core reads synchronously. Until a probe
+   * completes, what the connection string says: true when it names a replica set, an SRV record or
+   * several hosts, where the driver never uses a standalone server.
    */
-  get expectsTransactions(): boolean {
+  get hasTransactions(): boolean {
+    if (this.#supportsTransactions !== undefined) return this.#supportsTransactions;
     if (!this.#client) return false;
     const { replicaSet, srvHost, hosts } = this.#client.options;
     return Boolean(replicaSet || srvHost) || hosts.length > 1;

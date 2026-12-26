@@ -150,7 +150,7 @@ export class MongoDBStore extends MastraCompositeStore {
   override async getStore<K extends keyof StorageDomains>(storeName: K): Promise<StorageDomains[K] | undefined> {
     const store = this.stores[storeName];
     if (store instanceof MemoryStorageMongoDB || store instanceof WorkflowsStorageMongoDB) {
-      await store.detectTransactions();
+      await this.#connector.probeTransactions();
     }
     return super.getStore(storeName);
   }

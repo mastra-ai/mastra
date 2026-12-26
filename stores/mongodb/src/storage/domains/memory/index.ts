@@ -237,8 +237,8 @@ export class MemoryStorageMongoDB extends MemoryStorage {
   override readonly supportsAtomicWorkingMemoryMerge = true;
   readonly supportsObservationalMemory = true;
   readonly supportsObservationalMemoryHistorySearch = true;
-  /** What the connection string says, until {@link detectTransactions} has asked the deployment. */
-  override supportsPendingSignals: boolean;
+  /** Whether the deployment has transactions. Defined in the constructor: the base class declares a field. */
+  declare readonly supportsPendingSignals: boolean;
 
   #connector: MongoDBConnector;
   #skipDefaultIndexes?: boolean;
@@ -269,7 +269,7 @@ export class MemoryStorageMongoDB extends MemoryStorage {
   constructor(config: MongoDBDomainConfig) {
     super();
     this.#connector = resolveMongoDBConfig(config);
-    this.supportsPendingSignals = this.#connector.expectsTransactions;
+    Object.defineProperty(this, 'supportsPendingSignals', { get: () => this.#connector.hasTransactions });
     this.#skipDefaultIndexes = config.skipDefaultIndexes;
     // Filter indexes to only those for collections managed by this domain
     this.#indexes = config.indexes?.filter(idx =>
@@ -281,16 +281,7 @@ export class MemoryStorageMongoDB extends MemoryStorage {
     return this.#connector.getCollection(name);
   }
 
-  /**
-   * Turns on the features that need transactions when the deployment has them. Core reads their flags
-   * synchronously, so this runs in `init()` and before `MongoDBStore.getStore()` returns the domain.
-   */
-  async detectTransactions(): Promise<void> {
-    this.supportsPendingSignals = await this.#connector.probeTransactions();
-  }
-
   async init(): Promise<void> {
-    await this.detectTransactions();
     await this.#connector.createTransactionCollections(MemoryStorageMongoDB.MANAGED_COLLECTIONS);
     await this.createDefaultIndexes();
     await this.createCustomIndexes();
