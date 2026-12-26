@@ -243,6 +243,37 @@ describe('PgKnowledgePages (schema 4)', () => {
     }
   });
 
+  it('tests the body and note text once for one literal without changing special matches', async () => {
+    const { scope } = await store.materializeScope({
+      address: 'team:literal',
+      declaration: 'team:$t',
+      name: 'Literal',
+      provenance,
+    });
+    const page = await store.createPage({
+      parentId: scope.id,
+      name: 'Hit',
+      body: 'Zebra Kite İ a.b a_b a%b a\\b',
+      provenance,
+    });
+    await store.createPage({ parentId: scope.id, name: 'axb', body: '', provenance });
+    const search = (query: string) => store.searchPages({ query, read: readOf('team:literal') });
+    const queries = vi.spyOn(client, 'query');
+    try {
+      expect((await search('ZEBRA zebra')).map(hit => hit.page.id)).toEqual([page.id]);
+      const sql = queries.mock.calls.map(([text]) => text).join('\n');
+      for (const field of ['p."body"', 'n."text"']) {
+        expect(sql.split(field)).toHaveLength(2);
+        expect(sql).toContain(`lower(COALESCE(${field}, '') COLLATE "C") LIKE`);
+      }
+    } finally {
+      queries.mockRestore();
+    }
+    for (const query of ['kite', 'i', 'a.b', 'a_b', 'a%b', 'a\\b']) {
+      expect((await search(query)).map(hit => hit.page.id)).toEqual([page.id]);
+    }
+  });
+
   it('orders title-only, tied body and note-only hits for a single word', async () => {
     const { scope } = await store.materializeScope({
       address: 'team:order',
