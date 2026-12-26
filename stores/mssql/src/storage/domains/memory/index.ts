@@ -65,7 +65,7 @@ import type {
   TableRetentionPolicy,
 } from '@mastra/core/storage';
 import sql from 'mssql';
-import { MssqlDB, resolveMssqlConfig } from '../../db';
+import { EXACT_COLLATION, MssqlDB, resolveMssqlConfig } from '../../db';
 import type { MssqlDomainConfig } from '../../db';
 import {
   assertRunFence,
@@ -688,10 +688,12 @@ export class MemoryMSSQL extends MemoryStorage {
     assertNotQueueThreadId(thread.id, 'saveThread');
     try {
       const table = getTableName({ indexName: TABLE_THREADS, schemaName: getSchemaName(this.schema) });
+      // The owner is compared exactly: the column's collation can ignore case, and SQL Server
+      // ignores trailing spaces in any collation, hence the appended character.
       const mergeSql = `MERGE INTO ${table} WITH (HOLDLOCK) AS target
         USING (SELECT @id AS id) AS source
         ON (target.id = source.id)
-        WHEN MATCHED AND target.[resourceId] = @resourceId THEN
+        WHEN MATCHED AND target.[resourceId] + N'|' = (@resourceId + N'|') COLLATE ${EXACT_COLLATION} THEN
           UPDATE SET
             title = @title,
             metadata = @metadata,

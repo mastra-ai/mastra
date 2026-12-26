@@ -10,10 +10,10 @@ const CREATED_AT = new Date('2026-01-01T00:00:00.000Z');
 
 describe('MSSQL saveThread on an existing thread id', async () => {
   const db = await createTestDatabase('save_thread');
+  const store = db.openStore();
   let memory: MemoryStorage;
 
   beforeAll(async () => {
-    const store = db.openStore();
     await store.init();
     memory = (await store.getStore('memory'))!;
   });
@@ -61,6 +61,18 @@ describe('MSSQL saveThread on an existing thread id', async () => {
     expect(await memory.getThreadById({ threadId: 'other-owner' })).toEqual(before);
     const { messages } = await memory.listMessages({ threadId: 'other-owner' });
     expect(messages.map(message => message.resourceId)).toEqual(['user-1']);
+  });
+
+  // SQL Server's default collation compares 'USER-1' and 'user-1 ' as equal to 'user-1'.
+  it.each(['USER-1', 'user-1 '])('refuses the owner %j for a thread of user-1', async resourceId => {
+    const id = `similar-owner-${resourceId}`;
+    await seedThread(id);
+    const before = await memory.getThreadById({ threadId: id });
+
+    const error = await memory.saveThread({ thread: threadOf(id, { resourceId, title: 'Taken over' }) }).catch(e => e);
+
+    expect(error.id).toBe('MASTRA_STORAGE_MSSQL_SAVE_THREAD_RESOURCE_ID_MISMATCH');
+    expect(await memory.getThreadById({ threadId: id })).toEqual(before);
   });
 
   it('still moves the thread and its messages through updateThreadResourceId', async () => {
