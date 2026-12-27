@@ -117,6 +117,63 @@ export function getBranchingTests(name: string, createContext: () => Promise<Bra
       },
     );
 
+    it.each([
+      'suspendedTools',
+      'pendingToolApprovals',
+      'data-tool-call-suspended',
+      'data-tool-call-approval',
+      'running',
+    ] as const)('splits only for background tasks waiting for input: %s', async shape => {
+      const { memory } = context;
+      await memory.createThread({ threadId: 'root', resourceId: 'r' });
+      const row = message('b', 'root', 'r', 1);
+      row.role = 'assistant';
+      const task = (toolCallId: string, status: 'running' | 'completed') => ({
+        type: 'tool-invocation' as const,
+        toolInvocation: {
+          state: 'result' as const,
+          toolName: 'ask',
+          toolCallId,
+          args: {},
+          result: status === 'running' ? 'working' : 'finished',
+        },
+        providerMetadata: { mastra: { backgroundTask: { taskId: toolCallId, status } } },
+      });
+      const done = task('done', 'completed');
+      row.content.parts = [task('x', 'running'), done];
+      const finished = { taskId: 'done', completedAt: 10 };
+      row.content.metadata = { backgroundTasks: { x: { taskId: 'x' }, done: finished } };
+      const request = { toolName: 'ask', toolCallId: 'x', runId: 'parent-run' };
+      if (shape === 'suspendedTools' || shape === 'pendingToolApprovals')
+        row.content.metadata[shape] = { ask: request };
+      else if (shape !== 'running') row.content.parts.push({ type: shape, data: request });
+      await memory.saveMessages({ messages: [message('a', 'root', 'r'), row, message('c', 'root', 'r', 2)] });
+      const read = async (threadId: string) =>
+        (await memory.recall({ threadId, resourceId: 'r', perPage: false })).messages;
+      const before = structuredClone(await read('root'));
+      const child = await memory.branchThread({ threadId: 'root', branchPointMessageId: 'c' });
+      const parent = await read('root');
+      expect(parent).toEqual(before);
+      const messages = await read(child.thread.id);
+      expect(extractSuspendedToolsFromMessages(messages)).toEqual([]);
+      if (shape === 'running') {
+        expect(child.branch.branchPointMessageId).toBe('c');
+        expect(messages.map(m => m.id)).toEqual(['a', 'b', 'c']);
+        return;
+      }
+      expect(child.branch.branchPointMessageId).toBe('a');
+      expect(extractSuspendedToolsFromMessages(parent)).toMatchObject([{ toolCallId: 'x' }]);
+      const copied = messages.find(m => m.role === 'assistant')!;
+      expect(copied.content.parts).toEqual([done]);
+      expect(copied.content.metadata?.backgroundTasks).toEqual({ done: finished });
+      const settled = structuredClone(row);
+      settled.content.parts = [task('x', 'completed'), done];
+      settled.content.metadata = { backgroundTasks: { x: { taskId: 'x', completedAt: 20 }, done: finished } };
+      await memory.saveMessages({ messages: [settled] });
+      expect((await read('root')).find(m => m.id === 'b')?.content.parts).toEqual(settled.content.parts);
+      expect(await read(child.thread.id)).toEqual(messages);
+    });
+
     it.each(['result', 'output-denied'] as const)(
       'allows parent %s after branching at a waiting approval',
       async state => {
