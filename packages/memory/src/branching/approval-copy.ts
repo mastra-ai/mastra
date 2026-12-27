@@ -32,9 +32,13 @@ export function copyApprovalSuffix(suffix: MastraDBMessage[], point: MastraDBMes
     const waiting = waitingCalls(source);
     const content = structuredClone(source.content);
     if (waiting.size) {
-      content.parts = content.parts.filter(
-        part => part.type !== 'tool-invocation' || !waiting.has(part.toolInvocation.toolCallId),
-      );
+      content.parts = content.parts.filter(part => {
+        if (part.type === 'tool-invocation') return !waiting.has(part.toolInvocation.toolCallId);
+        if (part.type !== 'data-tool-call-suspended' && part.type !== 'data-tool-call-approval') return true;
+        // Core can resume an unresolved prompt even when the prompt has no call ID.
+        const data = part.data as { toolCallId?: string; resumed?: boolean } | undefined;
+        return data?.resumed === true && !waiting.has(data.toolCallId ?? '');
+      });
       // A provider reasoning item needs a following item in the same step.
       let hasFollowingItem = false;
       content.parts = content.parts
@@ -50,11 +54,14 @@ export function copyApprovalSuffix(suffix: MastraDBMessage[], point: MastraDBMes
       if (!content.parts.some(part => part.type !== 'step-start' && (part.type !== 'text' || part.text.length > 0)))
         continue;
       if (content.metadata) {
-        delete content.metadata.pendingToolApprovals;
-        for (const key of ['suspendedTools', 'backgroundTasks']) {
+        for (const key of ['pendingToolApprovals', 'suspendedTools', 'backgroundTasks']) {
           const entries = content.metadata[key];
           if (!entries || typeof entries !== 'object') continue;
-          const kept = Object.entries(entries).filter(([id]) => !waiting.has(id));
+          const kept = Object.entries(entries).filter(([entryKey, entry]) => {
+            // Older rows use the tool name as the key, not the call ID.
+            const id = (entry as { toolCallId?: unknown } | null)?.toolCallId;
+            return !waiting.has(typeof id === 'string' ? id : entryKey);
+          });
           if (kept.length) content.metadata[key] = Object.fromEntries(kept);
           else delete content.metadata[key];
         }
