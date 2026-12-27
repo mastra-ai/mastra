@@ -12,7 +12,7 @@ import { PostgresStore } from '../../index';
 import { connectionString as defaultConnectionString } from '../../test-utils';
 
 import { PgKnowledgeImporters } from './importers';
-import { KnowledgePG } from './index';
+import { KnowledgePG, pgKnowledgeTransactionClient } from './index';
 vi.setConfig({ testTimeout: 120_000, hookTimeout: 60_000 });
 
 const connectionString = process.env.KNOWLEDGE_PG_URL ?? defaultConnectionString;
@@ -42,7 +42,7 @@ function knowledge(revision: string, property: 'number' | 'string') {
         },
       },
     },
-    importers: ['a', 'b'].map(id => new Notes({ id, target: `${scope}#${id}` })),
+    importers: ['a', 'b', 'c', 'd'].map(id => new Notes({ id, target: `${scope}#${id}` })),
   });
 }
 async function start(kb: Knowledge, id: string) {
@@ -113,5 +113,72 @@ it('keeps failed definitions out of historical validation and reuses committed d
     expect(save).not.toHaveBeenCalled();
   } finally {
     save.mockRestore();
+  }
+});
+
+it('restarts late discovery once, locking before pages, and records a single receipt', async () => {
+  const kb = knowledge('v3', 'number');
+  const flush = await start(kb, 'c');
+  // Simulate a definition that was present at preflight but not at the actual write.
+  const hint = vi
+    .spyOn(KnowledgePG.prototype, 'getSchemaDefinition')
+    .mockResolvedValueOnce({ types: { entry: { label: 'Entry' } } });
+  const receipt = vi.spyOn(PgKnowledgeImporters.prototype, 'recordFlush');
+  const structure = vi.spyOn(KnowledgePG.prototype, 'lockStructure');
+  const lock = vi.spyOn(KnowledgePG.prototype, 'lockImportDefinitions');
+  try {
+    const saved = await flush(1, 3);
+    expect(saved).toMatchObject({ created: 1, refused: [] });
+    expect(await flush(1, 3)).toEqual(saved);
+    expect(receipt).toHaveBeenCalledTimes(1);
+    expect(lock).toHaveBeenCalledTimes(1);
+    const [at] = lock.mock.invocationCallOrder;
+    expect(structure.mock.invocationCallOrder[0]).toBeLessThan(at);
+    expect(structure.mock.invocationCallOrder.at(-1)).toBeGreaterThan(at);
+  } finally {
+    hint.mockRestore();
+    receipt.mockRestore();
+    structure.mockRestore();
+    lock.mockRestore();
+  }
+});
+
+it('lets an unrelated guarded edit finish during a known-definition flush and serializes first use with scope deletion', async () => {
+  const kb = knowledge('v4', 'number');
+  const { page } = await kb.upsertPage({ scope, path: 'edit', name: 'Edit' });
+  await kb.upsertPage({ scope: 'docs:old', path: 'old', name: 'Old' });
+  const store = await kb.getStorage();
+  const flush = await start(kb, 'd');
+  const edit = (expectedVersion: number) =>
+    store.transaction(async tx => {
+      const client = pgKnowledgeTransactionClient(tx);
+      await client.none(`SET LOCAL lock_timeout='3s'`);
+      await client.none(`LOCK TABLE "${schemaName}".mastra_knowledge_schema_definitions IN SHARE MODE`);
+      await tx.lockStructure();
+      return tx.updatePage({
+        id: page.id,
+        expectedVersion,
+        body: `Version ${expectedVersion}`,
+        provenance: { author: 'host:test' },
+      });
+    });
+  const [first, updated] = await Promise.all([
+    flush(1, 1),
+    edit(page.version),
+    kb.deleteScope({ scope: 'docs:old', expectedPages: 2 }),
+  ]);
+  expect(first).toMatchObject({ created: 1, refused: [] });
+  const record = PgKnowledgeImporters.prototype.recordFlush;
+  const paused = vi
+    .spyOn(PgKnowledgeImporters.prototype, 'recordFlush')
+    .mockImplementationOnce(async function (this: PgKnowledgeImporters, input) {
+      await edit(updated.version);
+      return record.call(this, input);
+    });
+  try {
+    expect(await flush(2, 2)).toMatchObject({ updated: 1, refused: [] });
+    expect(paused).toHaveBeenCalledTimes(1);
+  } finally {
+    paused.mockRestore();
   }
 });
