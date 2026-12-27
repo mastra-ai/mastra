@@ -1,3 +1,4 @@
+import { inToolExecution } from '../../../agent/tool-execution-context';
 import type { IMastraLogger } from '../../../logger';
 import { ensureSerializable } from '../../../utils/safe-stringify';
 import { TOOL_ABORT_GRACE_MS } from '../tool-abort-grace';
@@ -53,6 +54,7 @@ export async function executeToolCall(deps: {
   };
   args: unknown;
   toolOptions: unknown;
+  stepOwner?: object;
   toolCallId: string;
   toolName: string;
   abortSignal?: AbortSignal;
@@ -78,6 +80,8 @@ export async function executeToolCall(deps: {
   logger?: IMastraLogger;
 }): Promise<ExecuteToolOutcome> {
   const { tool, toolCallId, toolName, abortSignal, logger } = deps;
+  const execute = () => tool.execute(deps.args, deps.toolOptions);
+  const invoke = () => (deps.stepOwner ? inToolExecution(deps.stepOwner, execute) : Promise.resolve(execute()));
   const aborted = Symbol('tool execution aborted');
   let executionError: unknown;
   let execution: Promise<unknown> | undefined;
@@ -110,13 +114,13 @@ export async function executeToolCall(deps: {
                 onAbort();
               }
               // Consume abandoned rejections even after the grace window expires.
-              execution = Promise.resolve(tool.execute(deps.args, deps.toolOptions));
+              execution = invoke();
               execution.then(resolve, error => {
                 executionError = error;
                 reject(error);
               });
             })
-          : await (execution = Promise.resolve(tool.execute(deps.args, deps.toolOptions)));
+          : await (execution = invoke());
       } finally {
         if (onAbort) settleSignal?.removeEventListener('abort', onAbort);
         if (timer) clearTimeout(timer);

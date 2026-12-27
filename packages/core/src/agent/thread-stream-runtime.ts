@@ -94,6 +94,7 @@ import { LeaseThreadHold } from './thread-hold/lease-thread-hold';
 import type { HeldThread, HolderAnswer, PickedThreadHold, ThreadHold, ThreadMessage } from './thread-hold/thread-hold';
 import { onThreadMessagesSaved } from './thread-saves';
 import { AGENT_THREAD_KEY_SEPARATOR, agentThreadStreamKey, agentThreadStreamTopicForKey } from './thread-stream-topic';
+import { belongsToRunningTool } from './tool-execution-context';
 import type {
   AgentAbortThreadOptions,
   AgentClaimThreadPeerOptions,
@@ -8010,7 +8011,9 @@ export class AgentThreadStreamRuntime {
 
     const activeRecord = activeRunId === output.runId ? undefined : state.threadRunsById.get(activeRunId ?? '');
     const besideRunningRun = !!activeRecord && this.#isActivelyRunning(state, activeRecord);
-    record.leavesThread = besideRunningRun && isReadOnlyCall(streamOptions.memory);
+    const nestedTool =
+      activeRunId && belongsToRunningTool(state.preparedRunsById.get(activeRunId)?.abortController.signal);
+    record.leavesThread = besideRunningRun && (isReadOnlyCall(streamOptions.memory) || !!nestedTool);
     if (!record.leavesThread) {
       state.activeThreadRunIds.set(key, output.runId);
       state.activeThreadStreamIds.set(key, streamId);
@@ -9882,9 +9885,10 @@ export class AgentThreadStreamRuntime {
             return;
           }
 
-          // An output processor of the active run made this call. Waiting for that run could wait forever.
+          // A processor or tool that awaits a nested call cannot wait for its own run to finish.
           const activeRun = state.preparedRunsById.get(activeRunId);
           if (activeRun && savingRuns.getStore()?.includes(activeRun)) return;
+          if (belongsToRunningTool(activeRun?.abortController.signal)) return;
 
           // Without leases, a parked run of any agent gives up the thread.
           let canTakeOverParked = false;
@@ -9899,7 +9903,9 @@ export class AgentThreadStreamRuntime {
             // `untilSuspended`, any agent's parked run ends the wait.
             return 'suspended';
           }
-          const finished = activeRecord.output._waitUntilFinished().catch(() => {});
+          const finished = (activeRecord.currentSegmentOutput ?? activeRecord.output)
+            ._waitUntilFinished()
+            .catch(() => {});
           const doneWaiting = new AbortController();
           const waits = [finished, this.#untilStoppedWhileSaving(activeRun, doneWaiting.signal)];
           if (canTakeOverParked) waits.push(this.#untilParked(activeRecord));

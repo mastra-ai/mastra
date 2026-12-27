@@ -2488,6 +2488,8 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
 
     if (initialState) {
       this.deserializeState(initialState);
+      // The suspension belongs to the previous segment. Only a new suspension parks this one.
+      if (this.#status === 'suspended') this.#status = 'running';
     } else {
       if (initialToolCalls) this.#toolCalls = initialToolCalls;
       if (resumedText) {
@@ -3383,8 +3385,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
    */
   serializeState(pendingSuspension?: { usage?: LanguageModelUsage }) {
     const { steps, requests } = dedupeStepRequests(packStepMessageMirrors(this.#bufferedSteps));
-    // A restored run keeps status 'suspended' until it finishes, and its resumed step-finish clears
-    // the suspended step usage, so either one missing means the pending suspension is new.
+    // A pending suspension may be serialized before its chunk reaches this output.
     const recordSuspension =
       pendingSuspension !== undefined && (this.#status !== 'suspended' || this.#suspendedStepUsage === undefined);
     const suspendedStepUsage = recordSuspension

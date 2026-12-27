@@ -12778,45 +12778,73 @@ export class Agent<
     const existingSnapshot = await this.#loadAgenticLoopSnapshotOrThrow({ runId, method });
     const snapshotMemoryInfo = getSnapshotMemoryInfo(existingSnapshot);
 
-    // Delegate to the idle-loop wrapper when `untilIdle` is set (from
-    // per-call options OR defaultOptions). Strip `untilIdle` before passing
-    // to the wrapper so its internal agent.stream() call doesn't recurse.
+    // Validate the caller's scopes before replacing any conflicting memory options.
+    const { options: scopedStreamOptions, resolved: resolvedScopes } = await this.#resolveRunScopes(
+      mergedStreamOptions,
+      { callScopes: streamOptions?.scopes, defaultScopes: defaultOptions?.scopes, existingSnapshot },
+    );
+    const runThreadId = snapshotMemoryInfo?.threadId;
+    if (runThreadId) {
+      const context = scopedStreamOptions.requestContext;
+      const resource = context?.get(MASTRA_RESOURCE_ID_KEY);
+      if (resource && snapshotMemoryInfo.resourceId && resource !== snapshotMemoryInfo.resourceId) {
+        throw new MastraError({
+          id: 'AGENT_SCOPES_CONFLICT',
+          domain: ErrorDomain.AGENT,
+          category: ErrorCategory.USER,
+          text: 'The request resource does not match the suspended run.',
+        });
+      }
+      // The run owns its original thread reservation, even when approval comes from a branch.
+      resolvedScopes.threadId = runThreadId;
+      resolvedScopes.resourceId = snapshotMemoryInfo.resourceId ?? resolvedScopes.resourceId;
+      const thread = scopedStreamOptions.memory?.thread;
+      scopedStreamOptions.memory = {
+        ...scopedStreamOptions.memory,
+        thread: typeof thread === 'object' && thread.id === runThreadId ? thread : runThreadId,
+        resource: resolvedScopes.resourceId,
+      };
+      if (context?.has(MASTRA_THREAD_ID_KEY) && context.get(MASTRA_THREAD_ID_KEY) !== runThreadId) {
+        const copy = new RequestContext((getRequestContextInputSource(context) ?? context).entries());
+        copy.set(MASTRA_THREAD_ID_KEY, runThreadId);
+        scopedStreamOptions.requestContext = copy;
+      }
+    }
+    mergedStreamOptions.memory = loopStreamOptions.memory = scopedStreamOptions.memory;
+    mergedStreamOptions.requestContext = loopStreamOptions.requestContext = scopedStreamOptions.requestContext;
+
     if (mergedStreamOptions.untilIdle) {
       const { untilIdle, ...rest } = mergedStreamOptions;
       const maxIdleMs = typeof untilIdle === 'object' ? untilIdle.maxIdleMs : undefined;
-      const runThreadId = snapshotMemoryInfo?.threadId;
-      // The resume runs on the caller's thread and resource, or else the run's own.
       const memory = runThreadId
         ? {
             ...streamOptions?.memory,
-            thread: streamOptions?.memory?.thread ?? runThreadId,
-            resource: streamOptions?.memory?.resource ?? snapshotMemoryInfo?.resourceId,
+            thread: scopedStreamOptions.memory?.thread ?? runThreadId,
+            resource: resolvedScopes.resourceId,
           }
         : streamOptions?.memory;
-      // Resolved as the resume will resolve them, before the wrapper takes another wrapper's place: a resume that
-      // would be rejected throws here, and the wrapper watches the thread the resume runs on.
-      const { options: runOptions, resolved: runScopes } = await this.#resolveRunScopes(
-        memory ? { ...mergedStreamOptions, memory: { ...mergedStreamOptions.memory, ...memory } } : mergedStreamOptions,
-        { callScopes: streamOptions?.scopes, defaultScopes: defaultOptions?.scopes, existingSnapshot },
-      );
       return runResumeStreamUntilIdle<OUTPUT>(
         this,
         resumeData,
         // Each turn gets only the caller's options: defaults merged in above would read as the call's own and
         // replace the run's scopes, `returnScorerData` and `autoResumeSuspendedTools` (#30190).
-        { ...streamOptions, runId, memory, maxIdleMs },
+        { ...streamOptions, runId, memory, maxIdleMs, requestContext: scopedStreamOptions.requestContext },
         {
           activeStreams: this.activeStreamUntilIdle,
           bgManager: this.#mastra?.backgroundTaskManager,
           resolvedOptions: rest,
           scope: runThreadId
             ? {
-                threadId: runScopes.threadId,
-                resourceId: runScopes.resourceId,
-                scopeKey: `${runScopes.threadId}|${runScopes.resourceId ?? ''}`,
+                threadId: resolvedScopes.threadId,
+                resourceId: resolvedScopes.resourceId,
+                scopeKey: `${resolvedScopes.threadId}|${resolvedScopes.resourceId ?? ''}`,
               }
             : undefined,
-          continuationOptions: idleContinuationOptions(streamOptions?.memory, runOptions.memory, runScopes),
+          continuationOptions: idleContinuationOptions(
+            streamOptions?.memory,
+            scopedStreamOptions.memory,
+            resolvedScopes,
+          ),
         },
         recover ? opts => this.#resumeStream<OUTPUT>(undefined, opts, true) : undefined,
       );
@@ -12836,22 +12864,6 @@ export class Agent<
     if (runAutoResume !== undefined) {
       mergedStreamOptions.autoResumeSuspendedTools = loopStreamOptions.autoResumeSuspendedTools = runAutoResume;
     }
-
-    if (snapshotMemoryInfo?.threadId) {
-      mergedStreamOptions.memory = {
-        ...(mergedStreamOptions.memory ?? {}),
-        thread: mergedStreamOptions.memory?.thread ?? snapshotMemoryInfo.threadId,
-        resource: mergedStreamOptions.memory?.resource ?? snapshotMemoryInfo.resourceId,
-      };
-      loopStreamOptions.memory = mergedStreamOptions.memory;
-    }
-
-    const { options: scopedStreamOptions, resolved: resolvedScopes } = await this.#resolveRunScopes(
-      mergedStreamOptions,
-      { callScopes: streamOptions?.scopes, defaultScopes: defaultOptions?.scopes, existingSnapshot },
-    );
-    mergedStreamOptions.memory = loopStreamOptions.memory = scopedStreamOptions.memory;
-    mergedStreamOptions.requestContext = loopStreamOptions.requestContext = scopedStreamOptions.requestContext;
 
     await this.requireAgentExecutionFGA({
       requestContext: mergedStreamOptions.requestContext,
