@@ -28,32 +28,7 @@ it.each(['during', 'after', 'before the final answer'])(
   'buffers another run’s message %s without overwriting it',
   async timing => {
     const growing = timing === 'before the final answer';
-    const thread = randomUUID();
-    const storage = new LibSQLStore({ id: 'store', url: ':memory:' });
-    const observer = new MockLanguageModelV2({
-      doGenerate: async () => ({
-        content: [{ type: 'text', text: observations }],
-        finishReason: 'stop',
-        usage,
-        warnings: [],
-      }),
-      doStream: async () => ({
-        stream: convertArrayToReadableStream([
-          ...textParts(observations),
-          { type: 'finish', finishReason: 'stop', usage },
-        ]),
-      }),
-    });
-    const memory = new Memory({
-      storage,
-      options: {
-        lastMessages: 50,
-        observationalMemory: {
-          model: observer,
-          observation: { messageTokens: 20000, bufferTokens: 500, bufferActivation: 0.8 },
-        },
-      },
-    });
+    const { thread, storage, observer, memory } = setup();
     const running = deferred(),
       finish = deferred(),
       loaded = deferred(),
@@ -213,3 +188,76 @@ it.each(['during', 'after', 'before the final answer'])(
     }
   },
 );
+
+function setup() {
+  const thread = randomUUID();
+  const storage = new LibSQLStore({ id: 'store', url: ':memory:' });
+  const observer = new MockLanguageModelV2({
+    doGenerate: async () => ({
+      content: [{ type: 'text', text: observations }],
+      finishReason: 'stop',
+      usage,
+      warnings: [],
+    }),
+    doStream: async () => ({
+      stream: convertArrayToReadableStream([
+        ...textParts(observations),
+        { type: 'finish', finishReason: 'stop', usage },
+      ]),
+    }),
+  });
+  const memory = new Memory({
+    storage,
+    options: {
+      lastMessages: 50,
+      observationalMemory: {
+        model: observer,
+        observation: { messageTokens: 20000, bufferTokens: 500, bufferActivation: 0.8 },
+      },
+    },
+  });
+  return { thread, storage, observer, memory };
+}
+it('shows the first tool call only once when both runs wait for approval', async () => {
+  const { thread, storage, memory } = setup();
+  const guarded = createTool({
+    id: 'guarded',
+    description: 'Needs approval',
+    requireApproval: true,
+    inputSchema: z.object({}),
+    execute: async () => ({ ok: true }),
+  });
+  const replies = [{ text: 'A1', call: 'a1' }, { text: 'B1', call: 'b1' }, { text: 'A2' }, { text: 'B2' }];
+  const model = new MockLanguageModelV2({
+    doStream: async () => {
+      const { text, call } = replies.shift()!;
+      return {
+        stream: convertArrayToReadableStream([
+          { type: 'stream-start', warnings: [] },
+          ...textParts(text),
+          ...(call ? [{ type: 'tool-call' as const, toolName: 'guarded', toolCallId: call, input: '{}' }] : []),
+          { type: 'finish', finishReason: call ? 'tool-calls' : 'stop', usage },
+        ]),
+      };
+    },
+  });
+  const agent = new Agent({ id: 'agent', name: 'agent', instructions: 'Help.', model, memory, tools: { guarded } });
+  new Mastra({ agents: { agent }, storage, logger: false });
+  const ask = (text: string) => agent.stream(text, { memory: { thread, resource: 'user' } });
+  async function finish(stream: Awaited<ReturnType<typeof ask>>) {
+    await stream.consumeStream();
+    await memory.settled();
+    return stream.runId;
+  }
+  try {
+    const a = await finish(await ask('Question A'));
+    const b = await finish(await ask(long('Question B')));
+    await finish(await agent.approveToolCall({ runId: a, toolCallId: 'a1' }));
+    await finish(await agent.approveToolCall({ runId: b, toolCallId: 'b1' }));
+    expect(model.doStreamCalls).toHaveLength(4);
+    const calls = model.doStreamCalls[3]!.prompt.flatMap(m => (m.role === 'assistant' ? m.content : []));
+    expect(calls.filter(p => p.type === 'tool-call' && p.toolCallId === 'a1')).toHaveLength(1);
+  } finally {
+    await storage.close();
+  }
+});
