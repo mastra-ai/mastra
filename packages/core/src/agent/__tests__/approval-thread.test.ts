@@ -508,3 +508,35 @@ for (const engine of ['durable', 'evented'] as const) {
     });
   }
 }
+
+it('waits for a plain child still answering after its parent finishes', async () => {
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const calls: string[] = [];
+  let child: Promise<unknown> | undefined;
+  const { agent } = setup(
+    async () => {
+      child = agent.stream('child', { memory }).then(out => out.consumeStream());
+      await started.promise;
+    },
+    false,
+    async msg => {
+      if (msg.includes('child')) {
+        started.resolve();
+        await finish.promise;
+      }
+      if (msg.includes('outside')) calls.push('outside');
+    },
+  );
+  const parent = await agent.stream('parent', { memory });
+  await withTimeout(parent.consumeStream(), 'parent blocked', 2000);
+  const outside = agent.stream('outside', { memory }).then(out => out.consumeStream());
+  try {
+    await new Promise(resolve => setTimeout(resolve, 100));
+    expect(calls).toEqual([]);
+  } finally {
+    finish.resolve();
+    await withTimeout(Promise.all([child, outside]), 'thread stayed busy', 2000);
+  }
+  expect(calls).toEqual(['outside']);
+});
