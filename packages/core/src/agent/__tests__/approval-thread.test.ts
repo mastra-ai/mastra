@@ -21,6 +21,7 @@ function setup(
   execute: () => Promise<void>,
   requireApproval = true,
   beforeAnswer?: (message: string) => Promise<void>,
+  parkOutside = false,
 ) {
   const storage = new InMemoryStore();
   const history = new MockMemory({ storage });
@@ -30,17 +31,18 @@ function setup(
       const call = first;
       first = false;
       if (!call) await beforeAnswer?.(JSON.stringify(prompt.filter(m => m.role === 'user').at(-1)));
-      const parts = call
-        ? [
-            { type: 'tool-call' as const, toolName: 'check', toolCallId: 'c1', input: '{}' },
-            { type: 'finish' as const, finishReason: 'tool-calls' as const, usage },
-          ]
-        : [
-            { type: 'text-start' as const, id: 't' },
-            { type: 'text-delta' as const, id: 't', delta: 'answer' },
-            { type: 'text-end' as const, id: 't' },
-            { type: 'finish' as const, finishReason: 'stop' as const, usage },
-          ];
+      const parts =
+        call || (parkOutside && JSON.stringify(prompt.at(-1)).includes('outside'))
+          ? [
+              { type: 'tool-call' as const, toolName: 'check', toolCallId: 'c1', input: '{}' },
+              { type: 'finish' as const, finishReason: 'tool-calls' as const, usage },
+            ]
+          : [
+              { type: 'text-start' as const, id: 't' },
+              { type: 'text-delta' as const, id: 't', delta: 'answer' },
+              { type: 'text-end' as const, id: 't' },
+              { type: 'finish' as const, finishReason: 'stop' as const, usage },
+            ];
       return { stream: convertArrayToReadableStream([{ type: 'stream-start' as const, warnings: [] }, ...parts]) };
     },
   });
@@ -403,5 +405,114 @@ async function lateChild(engine: 'plain' | 'durable' | 'evented', state: 'busy' 
     finish.resolve();
     nestedFinish.resolve();
     await Promise.all([outside, nested]);
+  }
+}
+
+for (const engine of ['durable', 'evented'] as const) {
+  for (const mode of ['busy', 'parked', 'retry', 'released', 'deleted'] as const) {
+    it(`${engine} delayed child and outside reservation finish without overlap (${mode})`, async () => {
+      const prepared = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const calls: string[] = [];
+      let nested: Promise<void> | undefined;
+      let inModel = false;
+      let overlap = false;
+      const { agent, storage, history, model } = setup(
+        async () => {
+          nested = (async () => {
+            const output = await child.stream('child', { memory, runId: 'late' });
+            await output.output.consumeStream();
+          })();
+          await prepared.promise;
+        },
+        false,
+        async msg => {
+          if (inModel) overlap = true;
+          inModel = true;
+          calls.push(['child', 'outside', 'third'].find(key => msg.includes(key)) ?? 'parent');
+          await new Promise(resolve => setTimeout(resolve, 25));
+          inModel = false;
+        },
+        mode === 'parked',
+      );
+      const base = new Agent({
+        id: 'child',
+        name: 'child',
+        instructions: 'Test',
+        model,
+        memory: history,
+        tools: {
+          check: createTool({
+            id: 'check',
+            description: 'Check',
+            inputSchema: z.object({}),
+            requireApproval: true,
+            execute: async () => 'checked',
+          }),
+        },
+        inputProcessors: [
+          {
+            id: 'delay',
+            processInput: async ({ messages }) => {
+              if (JSON.stringify(messages.at(-1)).includes('child')) {
+                prepared.resolve();
+                await release.promise;
+              }
+              return messages;
+            },
+          },
+        ],
+      });
+      const child = engine === 'durable' ? createDurableAgent({ agent: base }) : createEventedAgent({ agent: base });
+      new Mastra({ agents: { agent, child }, storage, logger: false });
+      const store = (await storage.getStore('memory'))!;
+      const parent = await agent.stream('parent', { memory });
+      await withTimeout(parent.consumeStream(), 'parent did not finish', 2000);
+      await vi.waitFor(() => expect(agent.getActiveThreadRunId(target)).toBeUndefined());
+      expect(await store.getSignalRun(target)).toBe('late');
+      const startedWaiting = Promise.withResolvers<void>();
+      const original = agentThreadStreamRuntime.whileAwaiting;
+      agentThreadStreamRuntime.whileAwaiting = function (thread, waiting, id, promise) {
+        const result = original.bind(agentThreadStreamRuntime)(thread, waiting, id, promise);
+        if (id === 'late') startedWaiting.resolve();
+        return result;
+      };
+      const turn = async (text: string) => {
+        const out = await child.stream(text, { memory, closeOnSuspend: true });
+        await out.output.consumeStream();
+        if (text === 'outside' && mode === 'parked') expect(out.output.status).toBe('suspended');
+      };
+      try {
+        const outside = turn('outside').catch(error => {
+          if (mode !== 'deleted') throw error;
+          expect(String(error).includes('not found')).toBe(true);
+        });
+        await withTimeout(startedWaiting.promise, 'no stored wait', 2000);
+        const read = store.getSignalRun.bind(store);
+        let failed = false;
+        if (mode === 'retry')
+          store.getSignalRun = async args => {
+            if (!failed) {
+              failed = true;
+              throw new Error('transient read');
+            }
+            return read(args);
+          };
+        if (mode === 'released')
+          await store.closeSignalRun({ threadId: target.threadId, runId: 'late', consumedIds: [] });
+        if (mode === 'deleted') await store.deleteThread(target);
+        const third = mode === 'deleted' || mode === 'released' ? undefined : turn('third');
+        release.resolve();
+        await withTimeout(Promise.all([outside, nested, third]), 'thread stayed busy', 3000);
+        expect(overlap).toBe(false);
+        if (mode === 'retry') expect(failed).toBe(true);
+        if (mode === 'deleted') expect(calls.includes('child')).toBe(true);
+        else if (mode === 'released') expect(calls).toEqual(['parent', 'outside', 'child']);
+        else expect(calls).toEqual(['parent', 'child', 'outside', 'third']);
+      } finally {
+        release.resolve();
+        agentThreadStreamRuntime.whileAwaiting = original;
+      }
+    });
   }
 }
