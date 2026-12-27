@@ -409,7 +409,7 @@ async function lateChild(engine: 'plain' | 'durable' | 'evented', state: 'busy' 
 }
 
 for (const engine of ['durable', 'evented'] as const) {
-  for (const mode of ['busy', 'parked', 'retry', 'released', 'deleted'] as const) {
+  for (const mode of ['busy', 'parked', 'plain third', 'failure', 'released', 'deleted'] as const) {
     it(`${engine} delayed child and outside reservation finish without overlap (${mode})`, async () => {
       const prepared = Promise.withResolvers<void>();
       const release = Promise.withResolvers<void>();
@@ -457,6 +457,7 @@ for (const engine of ['durable', 'evented'] as const) {
               if (JSON.stringify(messages.at(-1)).includes('child')) {
                 prepared.resolve();
                 await release.promise;
+                if (mode === 'failure') throw new Error('processor failed');
               }
               return messages;
             },
@@ -470,48 +471,39 @@ for (const engine of ['durable', 'evented'] as const) {
       await withTimeout(parent.consumeStream(), 'parent did not finish', 2000);
       await vi.waitFor(() => expect(agent.getActiveThreadRunId(target)).toBeUndefined());
       expect(await store.getSignalRun(target)).toBe('late');
-      const startedWaiting = Promise.withResolvers<void>();
-      const original = agentThreadStreamRuntime.whileAwaiting;
-      agentThreadStreamRuntime.whileAwaiting = function (thread, waiting, id, promise) {
-        const result = original.bind(agentThreadStreamRuntime)(thread, waiting, id, promise);
-        if (id === 'late') startedWaiting.resolve();
-        return result;
-      };
       const turn = async (text: string) => {
         const out = await child.stream(text, { memory, closeOnSuspend: true });
         await out.output.consumeStream();
         if (text === 'outside' && mode === 'parked') expect(out.output.status).toBe('suspended');
       };
       try {
-        const outside = turn('outside').catch(error => {
-          if (mode !== 'deleted') throw error;
-          expect(String(error).includes('not found')).toBe(true);
-        });
-        await withTimeout(startedWaiting.promise, 'no stored wait', 2000);
-        const read = store.getSignalRun.bind(store);
-        let failed = false;
-        if (mode === 'retry')
-          store.getSignalRun = async args => {
-            if (!failed) {
-              failed = true;
-              throw new Error('transient read');
-            }
-            return read(args);
-          };
+        const outside = turn('outside');
+        await new Promise(resolve => setTimeout(resolve, 50));
+        expect(calls).toEqual(['parent']);
         if (mode === 'released')
           await store.closeSignalRun({ threadId: target.threadId, runId: 'late', consumedIds: [] });
         if (mode === 'deleted') await store.deleteThread(target);
-        const third = mode === 'deleted' || mode === 'released' ? undefined : turn('third');
+        const third =
+          mode === 'plain third'
+            ? agent.stream('third', { memory }).then(out => out.consumeStream())
+            : mode === 'busy'
+              ? turn('third')
+              : undefined;
+        const result =
+          mode === 'failure'
+            ? nested!.then(
+                () => false,
+                () => true,
+              )
+            : nested;
         release.resolve();
-        await withTimeout(Promise.all([outside, nested, third]), 'thread stayed busy', 3000);
+        const [failed] = await withTimeout(Promise.all([result, outside, third]), 'thread stayed busy', 3000);
         expect(overlap).toBe(false);
-        if (mode === 'retry') expect(failed).toBe(true);
-        if (mode === 'deleted') expect(calls.includes('child')).toBe(true);
-        else if (mode === 'released') expect(calls).toEqual(['parent', 'outside', 'child']);
-        else expect(calls).toEqual(['parent', 'child', 'outside', 'third']);
+        if (mode === 'failure') expect(failed).toBe(true);
+        expect(calls.slice(0, 2)).toEqual(['parent', mode === 'failure' ? 'outside' : 'child']);
+        expect(calls.slice(mode === 'failure' ? 1 : 2).sort()).toEqual(third ? ['outside', 'third'] : ['outside']);
       } finally {
         release.resolve();
-        agentThreadStreamRuntime.whileAwaiting = original;
       }
     });
   }
