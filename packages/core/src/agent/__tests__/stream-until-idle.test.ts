@@ -665,29 +665,27 @@ describe('Agent.streamUntilIdle', () => {
         expect(JSON.stringify(thread.messages)).toContain('continuation response');
       });
 
-      it('watches the thread the caller resumes the run onto', async () => {
+      it('watches the original thread even when the caller names another', async () => {
         const id = call === 'resumeStreamUntilIdle()' ? 'resume-moved-wrapper' : 'resume-moved-option';
-        const movedThread = `${id}-moved-thread`;
+        const threadId = `${id}-thread`;
         const { agent, getCallCount } = suspendingAgent(id, () => ({}));
-        const initial = await agent.stream('start', { memory: { thread: `${id}-thread`, resource: 'user-1' } });
+        const initial = await agent.stream('start', { memory: { thread: threadId, resource: 'user-1' } });
         const initialChunks = await drain(initial.fullStream as ReadableStream<any>);
         expect(initialChunks.some(chunk => chunk.type === 'tool-call-suspended')).toBe(true);
 
         const resumed = await resume(agent, {
           runId: initial.runId,
           toolCallId: 'approval',
-          memory: { thread: movedThread, resource: 'user-1' },
+          memory: { thread: `${id}-other`, resource: 'other-user' },
         });
-        await publishTaskEvent(mastra, id, movedThread, 'task.running');
+        await publishTaskEvent(mastra, id, threadId, 'task.running');
         await new Promise(r => setTimeout(r, 50));
-        await publishTaskEvent(mastra, id, movedThread, 'task.completed');
+        await publishTaskEvent(mastra, id, threadId, 'task.completed');
         const chunks = await drain(resumed.fullStream as ReadableStream<any>);
 
         expect(textDeltas(chunks)).toEqual(['resumed', 'continuation response']);
         expect(getCallCount()).toBe(3);
-        const thread = await agent
-          .getMemory()
-          .then(memory => memory!.recall({ threadId: movedThread, resourceId: 'user-1' }));
+        const thread = await agent.getMemory().then(memory => memory!.recall({ threadId, resourceId: 'user-1' }));
         expect(JSON.stringify(thread.messages)).toContain('continuation response');
       });
 
