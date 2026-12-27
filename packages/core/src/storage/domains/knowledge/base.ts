@@ -705,6 +705,13 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
   }
 
   /**
+   * Take the definition writer lock on a fresh import transaction, before structure and page locks.
+   * Return false if the caller already owns the outer transaction and must restart it instead.
+   * @experimental
+   */
+  lockImportDefinitions?(tx: KnowledgeStorage): Promise<boolean>;
+
+  /**
    * Keeps a property schema's definition under its name and fingerprint, so a page's `schemaBinding`
    * still leads to the definition it was first saved with after the schema changes. Later edits under
    * the same revision are checked against the current definition. A definition already saved under the

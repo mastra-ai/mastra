@@ -473,6 +473,15 @@ export class KnowledgePG extends KnowledgeStorage {
     await this.#pages.clearAll([...(this.#sequences?.clearTables ?? []), this.#definitions.clearTable]);
   }
 
+  async lockImportDefinitions(tx: KnowledgeStorage): Promise<boolean> {
+    if (transactionClients.has(this)) return false;
+    const view = (tx as { [UNWRAP]?: KnowledgeStorage })[UNWRAP] ?? tx;
+    if (!(view instanceof KnowledgePG) || !transactionClients.has(view))
+      throw new Error('Expected a KnowledgePG transaction');
+    await view.#definitions.lockForImport();
+    return true;
+  }
+
   override saveSchemaDefinition(input: Parameters<NonNullable<KnowledgeStorage['saveSchemaDefinition']>>[0]) {
     return this.#definitions.save(input);
   }
