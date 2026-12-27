@@ -333,9 +333,9 @@ describe('multi-thread observer failure state', () => {
       ['thread-2', [createMessage('message-2', 'thread-2')]],
     ]);
 
-    await expect(
-      (observer as any).callMultiThreadObserver(undefined, messagesByThread, ['thread-1', 'thread-2']),
-    ).rejects.toMatchObject({ name: 'OmModelExecutionError', failureKind: 'observer-model' });
+    await expect(observer.callMultiThread(undefined, messagesByThread, ['thread-1', 'thread-2'])).rejects.toMatchObject(
+      { name: 'OmModelExecutionError', failureKind: 'observer-model' },
+    );
     expect([...observedMessageIds]).toEqual(['previously-observed']);
   });
 
@@ -367,9 +367,7 @@ describe('multi-thread observer failure state', () => {
       ['thread-2', [createMessage('message-2', 'thread-2')]],
     ]);
 
-    await expect(
-      (observer as any).callMultiThreadObserver(undefined, messagesByThread, ['thread-1', 'thread-2']),
-    ).rejects.toThrow();
+    await expect(observer.callMultiThread(undefined, messagesByThread, ['thread-1', 'thread-2'])).rejects.toThrow();
     expect([...observedMessageIds]).toEqual(['previously-observed']);
   });
 });
@@ -403,7 +401,7 @@ describe('multi-thread structured-extractor branch', () => {
       ['thread-2', [createMessage('message-2', 'thread-2')]],
     ]);
 
-    await (observer as any).callMultiThreadObserver(undefined, messagesByThread, ['thread-1', 'thread-2']);
+    await observer.callMultiThread(undefined, messagesByThread, ['thread-1', 'thread-2']);
 
     expect(callObserver).toHaveBeenCalledTimes(2);
     expect([...observedMessageIds].sort()).toEqual(['message-1', 'message-2']);
@@ -439,9 +437,7 @@ describe('multi-thread structured-extractor branch', () => {
       ['thread-2', [createMessage('message-2', 'thread-2')]],
     ]);
 
-    await expect(
-      (observer as any).callMultiThreadObserver(undefined, messagesByThread, ['thread-1', 'thread-2']),
-    ).rejects.toThrow();
+    await expect(observer.callMultiThread(undefined, messagesByThread, ['thread-1', 'thread-2'])).rejects.toThrow();
     expect([...observedMessageIds]).toEqual([]);
   });
 });
