@@ -1,10 +1,14 @@
 import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-sdk-v5/test';
 import { Agent } from '@mastra/core/agent';
 import type { MastraDBMessage } from '@mastra/core/agent';
+import { Mastra } from '@mastra/core/mastra';
 import { MASTRA_THREAD_BRANCH_METADATA_KEY, MASTRA_THREAD_BRANCH_STATE_METADATA_KEY } from '@mastra/core/memory';
 import type { MemoryStorage } from '@mastra/core/storage';
+import { createTool } from '@mastra/core/tools';
 import type { Memory } from '@mastra/memory';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { z } from 'zod';
 
 interface BranchingTestContext {
   memory: Memory;
@@ -80,6 +84,60 @@ export function getBranchingTests(name: string, createContext: () => Promise<Bra
         expect(JSON.stringify(rows.messages)).not.toContain('parent-run');
       },
     );
+
+    it('saves the parent result after branching at a suspended tool', async () => {
+      const { memory } = context;
+      const ask = createTool({
+        id: 'ask',
+        description: 'Wait for an answer',
+        inputSchema: z.object({}),
+        suspendSchema: z.object({}),
+        resumeSchema: z.object({ ok: z.boolean() }),
+        execute: async (_, ctx) => {
+          if (!ctx?.agent?.resumeData) return ctx?.agent?.suspend({});
+          return { answered: true };
+        },
+      });
+      let calls = 0;
+      const usage = { inputTokens: 1, outputTokens: 1, totalTokens: 2 };
+      const model = new MockLanguageModelV2({
+        doStream: async () => ({
+          stream: convertArrayToReadableStream(
+            calls++ === 0
+              ? [
+                  { type: 'stream-start', warnings: [] },
+                  { type: 'tool-call', toolCallId: 'wait', toolName: 'ask', input: '{}' },
+                  { type: 'finish', finishReason: 'tool-calls', usage },
+                ]
+              : [
+                  { type: 'stream-start', warnings: [] },
+                  { type: 'text-start', id: 't' },
+                  { type: 'text-delta', id: 't', delta: 'Done' },
+                  { type: 'text-end', id: 't' },
+                  { type: 'finish', finishReason: 'stop', usage },
+                ],
+          ),
+        }),
+      });
+      const parent = new Agent({ id: 'parent', name: 'Parent', instructions: 'Ask.', memory, model, tools: { ask } });
+      const mastra = new Mastra({ storage: memory.storage, agents: { parent }, logger: false });
+      const agent = mastra.getAgent('parent');
+      const options = { thread: 'root', resource: 'r', options: { lastMessages: 10 } };
+      const first = await agent.stream('Ask', { memory: options });
+      await first.consumeStream();
+      const read = async (threadId: string) =>
+        (await memory.recall({ threadId, resourceId: 'r', threadConfig: { lastMessages: 10 } })).messages;
+      const last = (await read('root')).at(-1)!;
+      expect(last.content.metadata?.suspendedTools).toHaveProperty('wait');
+      const child = await memory.branchThread({ threadId: 'root', branchPointMessageId: last.id });
+      const resumed = await agent.resumeStream(
+        { ok: true },
+        { runId: first.runId, toolCallId: 'wait', memory: options },
+      );
+      await resumed.consumeStream();
+      expect(JSON.stringify(await read('root'))).toContain('"answered":true');
+      expect(JSON.stringify(await read(child.thread.id))).not.toMatch(/suspendedTools|"wait"|"answered"/);
+    });
 
     it('continues on the child without the parent approval or tool', async () => {
       const { memory } = context;

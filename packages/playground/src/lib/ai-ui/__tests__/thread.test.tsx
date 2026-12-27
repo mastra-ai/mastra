@@ -12,7 +12,7 @@ import { MemoryRouter } from 'react-router';
 
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ChatProvider } from '../chat/chat-provider';
-import { Thread } from '../thread';
+import { Thread, isPersistedMessageId } from '../thread';
 import { emptyChannelPlatforms, emptyMcpServers, memoryDisabled, memoryEnabled, v2Agent } from './fixtures/agent';
 import { attachmentMessages } from './fixtures/attachment-messages';
 import { abortedSignalRun, acceptedSignalMessage, signalRunStart } from './fixtures/signal-run';
@@ -1841,4 +1841,12 @@ describe('Thread signal-path user-message reconciliation', () => {
       await new Promise(resolve => setTimeout(resolve, 10));
     });
   });
+});
+
+it('offers branching for persisted copies but not transient message IDs', () => {
+  const uuid = '8bd60874-a152-4f4e-ab58-d32b43fbac96';
+  const copy = `${uuid}:0000000001`;
+  for (const id of [uuid, copy, `${uuid}:${copy}`, `${copy}:${copy}`]) expect(isPersistedMessageId(id)).toBe(true);
+  for (const id of [`text-${uuid}-0`, `${uuid}:abc`, `${uuid}:1`, `${uuid}:${uuid}`, `${uuid}:0000000001:bad`])
+    expect(isPersistedMessageId(id)).toBe(false);
 });
