@@ -10,6 +10,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { z } from 'zod';
 
+import { extractSuspendedToolsFromMessages } from '../../../../core/src/loop/shared/auto-resume-system-message';
+
 interface BranchingTestContext {
   memory: Memory;
   cleanup?: () => Promise<void>;
@@ -56,6 +58,64 @@ export function getBranchingTests(name: string, createContext: () => Promise<Bra
         });
       return row;
     }
+
+    it.each(['suspended', 'approval', 'no-id', 'prompt-only', 'legacy', 'mixed'])(
+      'does not expose the parent resume request in a %s copy',
+      async shape => {
+        const { memory } = context;
+        await memory.createThread({ threadId: 'root', resourceId: 'r' });
+        const row = waiting('b', shape === 'mixed' ? ['x', 'y'] : ['x']);
+        delete row.content.metadata;
+        const request = { toolName: 'ask', runId: 'parent-run', type: 'suspension' };
+        const x = { ...request, toolCallId: 'x' };
+        const done = { ...request, toolCallId: 'done', resumed: true };
+        const task = { toolCallId: 'done', status: 'completed' };
+        if (shape === 'legacy') {
+          row.content.metadata = { suspendedTools: { ask: x } };
+        } else if (shape === 'mixed') {
+          row.content.metadata = {
+            suspendedTools: { ask: x },
+            pendingToolApprovals: { ask: { ...request, type: 'approval', toolCallId: 'y' } },
+            backgroundTasks: { ask: x, y: task, x2: { toolCallId: 'y' } },
+          };
+          row.content.parts.push(
+            {
+              type: 'tool-invocation',
+              toolInvocation: { state: 'result', toolName: 'ask', toolCallId: 'done', args: {}, result: 'OK' },
+            },
+            { type: 'data-tool-call-suspended', data: done },
+            { type: 'data-tool-call-approval', data: { ...x, resumed: true } },
+          );
+        } else {
+          if (shape === 'prompt-only') row.content.parts.shift();
+          row.content.parts.push(
+            shape === 'approval'
+              ? { type: 'data-tool-call-approval', data: { ...x, type: 'approval' } }
+              : { type: 'data-tool-call-suspended', data: shape === 'no-id' ? request : x },
+          );
+        }
+        await memory.saveMessages({ messages: [message('a', 'root', 'r'), row] });
+        const read = async (threadId: string) =>
+          (await memory.recall({ threadId, resourceId: 'r', perPage: false })).messages;
+        const before = structuredClone(await read('root'));
+        const child = await memory.branchThread({ threadId: 'root', branchPointMessageId: 'b' });
+        const parent = await read('root');
+        expect(parent).toEqual(before);
+        expect(extractSuspendedToolsFromMessages(parent).length).toBeGreaterThan(0);
+        const messages = await read(child.thread.id);
+        expect(extractSuspendedToolsFromMessages(messages)).toEqual([]);
+        const copy = messages.find(m => m.role === 'assistant');
+        if (shape === 'prompt-only') {
+          expect(copy).toBeUndefined();
+          expect(child.copiedMessageIds).toBeUndefined();
+        } else if (shape === 'mixed') {
+          expect(copy?.content.parts).toEqual([row.content.parts[0], ...row.content.parts.slice(3, 5)]);
+          expect(copy?.content.metadata?.backgroundTasks).toEqual({ y: task });
+        } else {
+          expect(copy?.content.parts).toEqual([{ type: 'text', text: 'b' }]);
+        }
+      },
+    );
 
     it.each(['result', 'output-denied'] as const)(
       'allows parent %s after branching at a waiting approval',
@@ -142,7 +202,11 @@ export function getBranchingTests(name: string, createContext: () => Promise<Bra
       let child;
       if (mode === 'suspended') {
         expect(last.content.metadata?.suspendedTools).toHaveProperty('wait');
+        const before = structuredClone(await read('root'));
         child = await fork();
+        expect(await read('root')).toEqual(before);
+        expect(extractSuspendedToolsFromMessages(before)).toMatchObject([{ toolCallId: 'wait' }]);
+        expect(extractSuspendedToolsFromMessages(await read(child.thread.id))).toEqual([]);
         const resumed = await agent.resumeStream({ ok: true }, resume);
         await resumed.consumeStream();
       } else {
