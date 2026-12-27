@@ -494,18 +494,13 @@ describe('stored copies at the seal boundary', () => {
         stored.content.content = 'beforenew';
         list.add(held, source);
         list.add(stored, 'memory');
-        expect(list.get.all.db()).toMatchObject([
-          {
-            id: 'a',
-            content: {
-              parts: [
-                { text: 'before' },
-                { toolInvocation: { toolCallId: 'a1', state: 'result', result: 1 } },
-                { toolInvocation: settled },
-                { text: 'new' },
-              ],
-            },
-          },
+        const messages = list.get.all.db();
+        expect(messages.map(m => m.id)).toEqual(['a']);
+        expect(messages[0]?.content.parts.filter(p => p.type !== 'step-start')).toMatchObject([
+          { text: 'before' },
+          { toolInvocation: { toolCallId: 'a1', state: 'result', result: 1 } },
+          { toolInvocation: settled },
+          { text: 'new' },
         ]);
       },
     );

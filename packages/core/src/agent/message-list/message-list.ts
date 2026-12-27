@@ -3048,7 +3048,12 @@ export class MessageList {
         (replacementTargetSource ||
           this.newResponseMessagesPersisted.has(replacementTarget) ||
           this.newUserMessagesPersisted.has(replacementTarget));
-      if (replacementTarget && hasOlderToolState(messageV2, replacementTarget)) return this;
+      if (replacementTarget && hasOlderToolState(messageV2, replacementTarget)) {
+        // Storage can lag on one call but already have another result or new text. Keep the current seal.
+        const { metadata: _metadata, ...content } = messageV2.content;
+        MessageMerger.merge(replacementTarget, withoutStaleToolStates(replacementTarget, { ...messageV2, content }));
+        return this;
+      }
       if (shouldReplace && replacementTarget && !ownMessage) {
         const index = this.messages.indexOf(replacementTarget);
         this.stateManager.removeMessage(replacementTarget);
@@ -3146,6 +3151,8 @@ export class MessageList {
             // Replace the parts with only the new ones
             messageV2.content.parts = newParts;
             // Legacy projections must describe only the suffix, not replay the sealed prefix.
+            delete messageV2.content.reasoning;
+            delete messageV2.content.experimental_attachments;
             if (messageV2.content.toolInvocations) {
               const callIds = new Set(
                 newParts.flatMap(part => (part.type === 'tool-invocation' ? [part.toolInvocation.toolCallId] : [])),
