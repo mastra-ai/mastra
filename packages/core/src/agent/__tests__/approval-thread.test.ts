@@ -187,3 +187,71 @@ it.each([true, false])('only the live tool can reenter its parent thread (approv
   expect(outside).toHaveLength(3);
   await vi.waitFor(() => expect(agent.getActiveThreadRunId(target)).toBeUndefined());
 });
+
+it('allows a child tool to call back into its live grandparent run', async () => {
+  const completed = Promise.withResolvers<void>();
+  const child = setup(async () => {
+    const nested = await agent.stream('callback', { memory });
+    await nested.consumeStream();
+    completed.resolve();
+  }, false);
+  const { agent, park } = setup(async () => {
+    const inner = await child.agent.stream('child', { memory: { ...memory, thread: 'child' } });
+    await inner.consumeStream();
+  });
+  const run = await park();
+  const resumed = await agent.approveToolCall(run);
+  await withTimeout(Promise.all([resumed.consumeStream(), completed.promise]), 'child waited on grandparent', 2000);
+  expect(resumed.status).toBe('success');
+});
+
+it('leaves the parent in charge when a nested stream registers after its tool returns', async () => {
+  const preparing = Promise.withResolvers<void>();
+  const prepared = Promise.withResolvers<void>();
+  const answering = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  let nested: Promise<void> | undefined;
+  const { agent, park } = setup(
+    async () => {
+      nested = agent
+        .stream('nested', {
+          memory,
+          inputProcessors: [
+            {
+              id: 'slow-preparation',
+              async processInput({ messages }) {
+                preparing.resolve();
+                await prepared.promise;
+                return messages;
+              },
+            },
+          ],
+        })
+        .then(async output => {
+          await output.consumeStream();
+        });
+      await preparing.promise;
+    },
+    true,
+    async message => {
+      if (message.includes('start')) {
+        answering.resolve();
+        await finish.promise;
+      }
+    },
+  );
+  const run = await park();
+  const resumed = await agent.approveToolCall(run);
+  const done = resumed.consumeStream();
+  try {
+    await withTimeout(answering.promise, 'parent did not start its reply', 2000);
+    prepared.resolve();
+    await withTimeout(nested!, 'nested stream did not finish', 2000);
+    expect(agent.getActiveThreadRunId(target)).toBe(run.runId);
+  } finally {
+    prepared.resolve();
+    finish.resolve();
+    await done;
+  }
+  await vi.waitFor(() => expect(agent.getActiveThreadRunId(target)).toBeUndefined());
+});
