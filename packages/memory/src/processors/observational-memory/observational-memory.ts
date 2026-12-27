@@ -4,7 +4,7 @@ import { coreFeatures } from '@mastra/core/features';
 import type { MastraModelConfig, WidenModelId } from '@mastra/core/llm';
 import { modelSupportsTemperature, resolveModelConfig } from '@mastra/core/llm';
 import type { Mastra } from '@mastra/core/mastra';
-import { getThreadOMMetadata, setThreadOMMetadata } from '@mastra/core/memory';
+import { getThreadOMMetadata } from '@mastra/core/memory';
 import type { StorageThreadType } from '@mastra/core/memory';
 import type { ObservabilityContext } from '@mastra/core/observability';
 import type { ProcessorContext, ProcessorStreamWriter } from '@mastra/core/processors';
@@ -343,7 +343,7 @@ import { ModelByInputTokens } from './model-by-input-tokens';
 import { didProviderChange as hasProviderChanged } from './model-context';
 import { renderObservationGroupsForReflection, wrapInObservationGroup } from './observation-groups';
 import { ObservationStrategy } from './observation-strategies/index';
-import { resolveThreadTitleUpdate } from './observation-strategies/thread-title';
+import { saveObservationMetadata } from './observation-strategies/thread-metadata';
 import type { ObservationRunResult } from './observation-strategies/types';
 import { ObservationTurn } from './observation-turn/index';
 import type { ObservationTurnHooks } from './observation-turn/types';
@@ -4476,27 +4476,20 @@ ${formattedMessages}
     }
 
     // Update thread metadata with continuation hints from activated chunks
-    const thread = await this.storage.getThreadById({ threadId });
-    opts.abortSignal?.throwIfAborted();
-    if (thread) {
-      // Get hints from the most recent activated chunk
-      const activatedChunks = freshChunks.filter(c => activationResult.activatedCycleIds.includes(c.cycleId));
-      const lastActivated = activatedChunks[activatedChunks.length - 1];
-      if (lastActivated) {
-        const chunkThreadTitle = lastActivated.threadTitle;
-        const newMetadata = setThreadOMMetadata(thread.metadata, {
+    const activatedChunks = freshChunks.filter(c => activationResult.activatedCycleIds.includes(c.cycleId));
+    const lastActivated = activatedChunks[activatedChunks.length - 1];
+    if (lastActivated) {
+      await saveObservationMetadata(
+        this.storage,
+        threadId,
+        {
           suggestedResponse: lastActivated.suggestedContinuation,
           currentTask: lastActivated.currentTask,
-          threadTitle: chunkThreadTitle,
-        });
-        const newTitle = resolveThreadTitleUpdate(thread, chunkThreadTitle);
-        const shouldUpdateThreadTitle = newTitle !== undefined;
-        await this.storage.patchThread({
-          id: threadId,
-          ...(shouldUpdateThreadTitle ? { title: newTitle } : {}),
-          metadata: newMetadata,
-        });
-      }
+          threadTitle: lastActivated.threadTitle,
+        },
+        lastActivated.threadTitle,
+        opts.abortSignal,
+      );
     }
 
     const updatedRecord = await this.getOrCreateRecord(threadId, resourceId);
