@@ -8022,10 +8022,17 @@ export class AgentThreadStreamRuntime {
     // the parked run and is forwarded to a run nothing resumes. The parked run
     // keeps its record and stays resumable.
     const activeRunId = state.activeThreadRunIds.get(key);
+    const sharesParkedTurn =
+      registrationOptions?.nestedTool === 'entered' &&
+      state.nestedTurns.get(key)?.has(output.runId) &&
+      activeRunId !== undefined &&
+      activeRunId !== output.runId &&
+      this.#isParkedRun(state, activeRunId);
     const takesLeaseFrom =
       activeRunId !== undefined &&
       activeRunId !== output.runId &&
       state.threadKeysByRunId.get(activeRunId) === key &&
+      !sharesParkedTurn &&
       this.#isParkedRun(state, activeRunId)
         ? activeRunId
         : undefined;
@@ -8042,7 +8049,8 @@ export class AgentThreadStreamRuntime {
     const besideRunningRun = !!activeRecord && this.#isActivelyRunning(state, activeRecord);
     // Preparation can outlast the calling tool, but only its original run can share the thread.
     record.leavesThread =
-      besideRunningRun && (isReadOnlyCall(streamOptions.memory) || (!!registrationOptions?.nestedTool && !wait));
+      (besideRunningRun && (isReadOnlyCall(streamOptions.memory) || (!!registrationOptions?.nestedTool && !wait))) ||
+      !!sharesParkedTurn;
     if (!record.leavesThread) {
       state.activeThreadRunIds.set(key, output.runId);
       state.activeThreadStreamIds.set(key, streamId);
@@ -8509,8 +8517,7 @@ export class AgentThreadStreamRuntime {
         state.activeThreadRunIds.get(key) === record.runId &&
         state.activeThreadStreamIds.get(key) === record.streamId
       ) {
-        state.activeThreadRunIds.delete(key);
-        state.activeThreadStreamIds.delete(key);
+        this.#releaseOrPassThread(state, key, record.runId);
       }
 
       // If queued follow-up work exists, keep the cross-process lease held by
@@ -8613,6 +8620,9 @@ export class AgentThreadStreamRuntime {
           this.#releaseUnusedThreadControlSubscription(state, key);
         } else if (this.#isReadOnlyWithoutLease(record)) {
           void this.#startWaitingInput(state, pubsub, key, record);
+        } else if (record.hold.usesLease && state.nestedTurns.get(key)?.has(state.activeThreadRunIds.get(key) ?? '')) {
+          // The child will drain the queue. Do not leave the parent's lease blocking that drain.
+          if (!record.leaseNotAcquired) this.#releaseThreadLease(pubsub, key, record.runId, record.leaseOwner);
         } else if (record.hold.usesLease && this.#hasPendingThreadWork(state, key)) {
           // Without a lease to hand on, the check of storage below also starts the queued work.
           // A produced run's workers still finish it under the thread lease after this process read its end, and a
@@ -10050,6 +10060,24 @@ export class AgentThreadStreamRuntime {
     return entering ? { runId, ...entering } : undefined;
   }
 
+  // Pass the slot before draining input, including when a durable child is still preparing.
+  #releaseOrPassThread(state: AgentThreadRuntimeState, key: string, ending: string) {
+    state.activeThreadStreamIds.delete(key);
+    for (const id of state.nestedTurns.get(key)?.keys() ?? []) {
+      if (id === ending) continue;
+      const child = state.threadRunsById.get(id);
+      if (child && !this.#isThreadBlockingRun(state, child)) continue;
+      state.activeThreadRunIds.set(key, id);
+      state.threadKeysByRunId.set(id, key);
+      if (child) {
+        child.leavesThread = false;
+        state.activeThreadStreamIds.set(key, child.streamId);
+      }
+      return;
+    }
+    state.activeThreadRunIds.delete(key);
+  }
+
   /**
    * Releases a thread reservation made by `waitForCrossAgentThreadRun` when the
    * run fails before reaching `registerRun`. No-op once the run has registered
@@ -10092,7 +10120,7 @@ export class AgentThreadStreamRuntime {
       const wasAborted =
         state.abortedRunIds.has(runId) || state.preparedRunsById.get(runId)?.abortController.signal.aborted;
       if (activeRunId !== runId && (activeRunId || !wasAborted)) return;
-      state.activeThreadRunIds.delete(key);
+      this.#releaseOrPassThread(state, key, runId);
       const target = failedRun ? this.#getThreadTarget(failedRun.streamOptions) : undefined;
       if (wasAborted && failedRun && target?.threadId) {
         // Failed preparation never registers a completion watcher. Recover pending input before idle work.

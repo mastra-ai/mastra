@@ -604,7 +604,7 @@ it.each(['finish', 'error', 'abort'] as const)('reports the unfinished nested st
 });
 
 it.each(['send', 'queue', 'before end'] as const)(
-  'holds outside messages through both nested streams: %s',
+  'routes messages through the active child instead of starting a competing run: %s',
   async mode => {
     const gates = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
     const calls: string[] = [];
@@ -628,13 +628,18 @@ it.each(['send', 'queue', 'before end'] as const)(
     try {
       const parent = await agent.stream('parent', { memory });
       await withTimeout(parent.consumeStream(), 'parent blocked', 3000);
-      if (mode === 'send') await agent.sendMessage('outside', target).accepted;
+      if (mode === 'send') {
+        const receipt = await agent.sendMessage('outside', target).accepted;
+        expect(receipt.action).toBe('deliver');
+        if (receipt.action === 'deliver') expect(receipt.runId).toBe('one');
+      }
       if (mode === 'queue') await agent.queueMessage('outside', target).accepted;
       await new Promise(resolve => setTimeout(resolve, 100));
-      expect(calls).toEqual(['one', 'two']);
+      if (mode !== 'send') expect(calls).toEqual(['one', 'two']);
       gates[0]!.resolve();
       await vi.waitFor(() => expect(agent.getActiveThreadRunId(target)).toBe('two'));
-      expect(calls).toEqual(['one', 'two']);
+      // A sent message joins the first child's run. Only queued messages wait for both.
+      if (mode !== 'send') expect(calls).toEqual(['one', 'two']);
     } finally {
       for (const gate of gates) gate.resolve();
       await Promise.all(children);
@@ -650,6 +655,8 @@ for (const engine of ['plain', 'durable', 'evented'] as const) {
       const preparing = Promise.withResolvers<void>();
       const proceed = Promise.withResolvers<void>();
       const outside = Promise.withResolvers<void>();
+      let outsideActive = false;
+      let overlap = false;
       const calls: string[] = [];
       let nested: Promise<unknown> | undefined;
       const { agent, storage, model } = setup(
@@ -664,9 +671,14 @@ for (const engine of ['plain', 'durable', 'evented'] as const) {
         async msg => {
           if (msg.includes('outside')) {
             calls.push('outside');
+            outsideActive = true;
             if (!failure) await outside.promise;
+            outsideActive = false;
           }
-          if (msg.includes('child')) calls.push('child');
+          if (msg.includes('child')) {
+            overlap ||= outsideActive;
+            calls.push('child');
+          }
         },
         false,
         !failure,
@@ -724,6 +736,7 @@ for (const engine of ['plain', 'durable', 'evented'] as const) {
         outside.resolve();
         await withTimeout(Promise.all([other, nested]), 'outside blocked', 3000);
       }
+      expect(overlap).toBe(false);
       expect(calls.sort()).toEqual(['child', 'outside']);
     });
   }

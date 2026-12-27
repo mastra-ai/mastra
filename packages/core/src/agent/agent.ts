@@ -15658,7 +15658,7 @@ export class Agent<
       release?.();
       // A thread already held under this run id belongs to whoever started the run: a signal wake,
       // a queued message, or an earlier call with the same run id. It stays theirs to release.
-      if (reserved) {
+      if (reserved || release) {
         agentThreadStreamRuntime.releaseThreadRunReservation(runId, pubsub, {
           unstartedRun: {
             agent: this as unknown as Agent<any, any, any, any>,
