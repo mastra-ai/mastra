@@ -35,6 +35,91 @@ export function getBranchingTests(name: string, createContext: () => Promise<Bra
       await context.cleanup?.();
     });
 
+    function waiting(id: string, calls: string[]) {
+      const row = message(id, 'root', 'r');
+      row.role = 'assistant';
+      row.content.metadata = {
+        pendingToolApprovals: Object.fromEntries(
+          calls.map(toolCallId => [toolCallId, { toolCallId, runId: 'parent-run' }]),
+        ),
+      };
+      for (const toolCallId of calls)
+        row.content.parts.push({
+          type: 'tool-invocation',
+          toolInvocation: { state: 'call', toolName: 'ask', toolCallId, args: {} },
+        });
+      return row;
+    }
+
+    it.each(['result', 'output-denied'] as const)(
+      'allows parent %s after branching at a waiting approval',
+      async state => {
+        const { memory } = context;
+        await memory.createThread({ threadId: 'root', resourceId: 'r' });
+        const row = waiting('b', ['x']);
+        await memory.saveMessages({ messages: [message('a', 'root', 'r'), row] });
+        const child = await memory.branchThread({ threadId: 'root', branchPointMessageId: 'b' });
+        const settled = structuredClone(row);
+        delete settled.content.metadata;
+        const call = { toolCallId: 'x', toolName: 'ask', args: {} };
+        settled.content.parts[1] = {
+          type: 'tool-invocation',
+          toolInvocation:
+            state === 'result'
+              ? { ...call, state, result: 'parent-only' }
+              : { ...call, state, approval: { id: 'x', approved: false } },
+        };
+        await memory.saveMessages({ messages: [settled] });
+        const rows = await memory.recall({ threadId: child.thread.id, resourceId: 'r', perPage: false });
+        expect(rows.messages.map(m => m.content.parts)).toEqual([
+          [{ type: 'text', text: 'a' }],
+          [{ type: 'text', text: 'b' }],
+        ]);
+        expect(JSON.stringify(rows.messages)).not.toContain('parent-run');
+      },
+    );
+
+    it('copies the ordered tail through a later fork, retaining finished calls but no waits', async () => {
+      const { memory } = context;
+      await memory.createThread({ threadId: 'root', resourceId: 'r' });
+      const mixed = waiting('b', ['x', 'y']);
+      mixed.content.parts.push({
+        type: 'tool-invocation',
+        toolInvocation: { state: 'result', toolCallId: 'done', toolName: 'lookup', args: {}, result: 'kept' },
+      });
+      const empty = waiting('c', ['z']);
+      empty.content.parts.shift();
+      await memory.saveMessages({
+        messages: [message('a', 'root', 'r'), mixed, empty, ...['d', 'e', 'f'].map(id => message(id, 'root', 'r'))],
+      });
+      const before = await memory.branchThread({ threadId: 'root', branchPointMessageId: 'a' });
+      expect(before).not.toHaveProperty('copiedMessageIds');
+      const child = await memory.branchThread({ threadId: 'root', branchPointMessageId: 'e' });
+      expect(child.branch.branchPointMessageId).toBe('a');
+      const ids = child.copiedMessageIds!;
+      expect(Object.keys(ids).sort()).toEqual(['b', 'd', 'e']);
+      const nested = await memory.branchThread({ threadId: child.thread.id, branchPointMessageId: ids.e! });
+      for (const threadId of [child.thread.id, nested.thread.id]) {
+        const { messages } = await memory.recall({
+          threadId,
+          resourceId: 'r',
+          perPage: false,
+          orderBy: { field: 'createdAt', direction: 'ASC' },
+        });
+        expect(messages.map(m => m.id)).toEqual(['a', ids.b, ids.d, ids.e]);
+        expect(messages[1]!.content.parts).toMatchObject([{ text: 'b' }, { toolInvocation: { result: 'kept' } }]);
+        expect(JSON.stringify(messages)).not.toContain('parent-run');
+      }
+    });
+
+    it('refuses a waiting first message without a shareable predecessor', async () => {
+      await context.memory.createThread({ threadId: 'root', resourceId: 'r' });
+      await context.memory.saveMessages({ messages: [waiting('a', ['x'])] });
+      await expect(context.memory.branchThread({ threadId: 'root', branchPointMessageId: 'a' })).rejects.toThrow(
+        /before the first waiting approval/,
+      );
+    });
+
     it('resolves an oversized equal-timestamp cohort without parent or sibling leakage', async () => {
       const resourceId = `branch-contract-${name}`;
       const tied = Array.from({ length: 150 }, (_, index) =>
