@@ -96,6 +96,26 @@ it('reuses saved counts only for the same id, including an id named tokenx', () 
   expect(countString).not.toHaveBeenCalledWith('');
 });
 
+it('keeps default retention independent of the observation model when no estimator is set', async () => {
+  const memory = new Memory({
+    storage: new InMemoryStore(),
+    options: { observationalMemory: { model: 'anthropic/claude-sonnet-4-5' } },
+  });
+  const engine = (await memory.omEngine)!;
+  // PNG header for a 1024 x 1024 image.
+  const png = Buffer.from('89504e470d0a1a0a0000000d494844520000040000000400080200000000000000', 'hex');
+  const image = message('', 1);
+  image.content.parts = [{ type: 'image', image: `data:image/png;base64,${png.toString('base64')}` }];
+  expect(
+    await engine.getObservedMessageIdsForCleanup({
+      ...scope,
+      messages: [message('old'), image],
+      observedMessageIds: ['m0'],
+      retentionFloor: 1428,
+    }),
+  ).toEqual([]);
+});
+
 it('keeps custom counts through retention and the next threshold check', async () => {
   const countString = vi.fn((s: string) => (s === input ? 1000 : 1));
   const engine = (await setup({ id: 'floor', countString }).memory.omEngine)!;
