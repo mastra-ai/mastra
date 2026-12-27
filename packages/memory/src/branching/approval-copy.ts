@@ -26,7 +26,7 @@ function hasWaitingPrompt(content: MastraDBMessage['content'], toolCallId: strin
 
 const REQUEST_KEYS = ['suspendedTools', 'pendingToolApprovals', 'requireApprovalMetadata'];
 
-function waitingCalls({ content }: MastraDBMessage, latest = false) {
+function waitingCalls({ content }: MastraDBMessage) {
   const ids = new Set<string>();
   const finished = new Set<string>();
   // Approval metadata disappears as soon as execution starts, before the result is saved.
@@ -41,24 +41,22 @@ function waitingCalls({ content }: MastraDBMessage, latest = false) {
     } else if (state !== 'output-denied' && state !== 'output-error') ids.add(toolCallId);
     else finished.add(toolCallId);
   }
-  // Agent networks save a waiting call only as metadata on a text message. Resume reads the
-  // latest assistant message alone, so older requests on earlier rows were already answered.
-  if (latest)
-    for (const key of REQUEST_KEYS) {
-      const entries = content.metadata?.[key];
-      if (!entries || typeof entries !== 'object') continue;
-      for (const [name, entry] of Object.entries(entries)) {
-        const id = entryCallId(name, entry);
-        if (!finished.has(id)) ids.add(id);
-      }
+  // Networks leave requests on text rows even after a reply. Resume readers can still
+  // find the parent run there, so check every row through the branch point.
+  for (const key of REQUEST_KEYS) {
+    const entries = content.metadata?.[key];
+    if (!entries || typeof entries !== 'object') continue;
+    for (const [name, entry] of Object.entries(entries)) {
+      const id = entryCallId(name, entry);
+      if (!finished.has(id)) ids.add(id);
     }
+  }
   return ids;
 }
 
 export function branchPrefix(messages: MastraDBMessage[], fork: MastraDBMessage) {
   const history = messages.slice(0, messages.indexOf(fork) + 1);
-  const latest = [...history].reverse().find(row => row.role === 'assistant');
-  const split = history.findIndex(row => waitingCalls(row, row === latest).size > 0);
+  const split = history.findIndex(row => waitingCalls(row).size > 0);
   if (split === 0)
     throw createThreadBranchError(
       'BRANCH_INVALID_REQUEST',
@@ -72,9 +70,8 @@ export function copyApprovalSuffix(suffix: MastraDBMessage[], point: MastraDBMes
   const messages: MastraDBMessage[] = [];
   const mapping = new Map<string, string>();
   const nonce = crypto.randomUUID();
-  const latest = [...suffix].reverse().find(row => row.role === 'assistant');
   for (const source of suffix) {
-    const waiting = waitingCalls(source, source === latest);
+    const waiting = waitingCalls(source);
     const content = structuredClone(source.content);
     if (waiting.size) {
       content.parts = content.parts.filter(part => {
