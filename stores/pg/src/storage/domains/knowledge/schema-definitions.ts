@@ -24,6 +24,10 @@ export class PgKnowledgeSchemaDefinitions {
 
   #importLocked = false;
 
+  get importLocked() {
+    return this.#importLocked;
+  }
+
   async lockForImport(): Promise<void> {
     await this.client.query(`LOCK TABLE ${table(this.schemaName)} IN SHARE ROW EXCLUSIVE MODE`);
     this.#importLocked = true;

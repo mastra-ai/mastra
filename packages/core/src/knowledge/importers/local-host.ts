@@ -455,6 +455,8 @@ export function createLocalKnowledgeImporterHost(
 
   // Runs already told their store can't place items by path; cleared when the run ends.
   const pathWarned = new Set<string>();
+  // Older pages may use a saved revision instead. A hint can only cause a late restart, never skip validation.
+  const unusedDefinitions = new Map<string, string>();
 
   const storageAndImporters = async (): Promise<{
     storage: KnowledgeStorage;
@@ -877,11 +879,12 @@ export function createLocalKnowledgeImporterHost(
       let fallbackWarning: string | undefined;
       let pathsUnsupported = false;
       try {
-        // A hint only: the locked binding and the definitions actually used are checked again below.
-        const needsDefinitionLock = async (tx: KnowledgeStorage) => {
-          if (!storage.lockImportDefinitions || !tx.getSchemaDefinition || 'error' in resolvedAuthor) return false;
+        const missing = new Map<string, string>();
+        const preflight = async (tx: KnowledgeStorage) => {
+          missing.clear();
+          if (!storage.lockImportDefinitions || !tx.getSchemaDefinition || 'error' in resolvedAuthor) return;
           const names = new Set(pageOps.flatMap(op => (op.op !== 'remove' && op.item.schema ? [op.item.schema] : [])));
-          if (!names.size) return false;
+          if (!names.size) return;
           const { importer } = resolvedAuthor;
           const declared = options.propertySchemas?.(importer);
           const schemas = writer.schemas?.inTransaction(tx);
@@ -889,13 +892,11 @@ export function createLocalKnowledgeImporterHost(
             const local = declared && Object.hasOwn(declared, key);
             const name = local ? `${importer}/${key}` : key;
             const definition = local ? declared[key] : await schemas?.schema(name);
-            if (
-              definition &&
-              !(await tx.getSchemaDefinition({ name, fingerprint: knowledgeSchemaFingerprint(definition) }))
-            )
-              return true;
+            if (!definition) continue;
+            const fingerprint = knowledgeSchemaFingerprint(definition);
+            if (unusedDefinitions.get(name) === fingerprint) continue;
+            if (!(await tx.getSchemaDefinition({ name, fingerprint }))) missing.set(name, fingerprint);
           }
-          return false;
         };
         let needDefinitions = false;
         const write = (deadlineAt: number) =>
@@ -905,10 +906,11 @@ export function createLocalKnowledgeImporterHost(
               currentWrite = { tx: unwrapKnowledgeStorage(tx), work };
               enter('locks');
               settling = false;
-              const locked = needDefinitions || (await needsDefinitionLock(tx));
+              await preflight(tx);
+              const locked = needDefinitions || missing.size > 0;
               if (locked && !(await storage.lockImportDefinitions?.(tx))) {
                 throw new KnowledgeImporterHostError(
-                  'Restart the outer transaction before importing a new definition.',
+                  'Restart the outer transaction and call lockImportDefinitions(tx) on the root store before any page write.',
                   503,
                 );
               }
@@ -957,12 +959,10 @@ export function createLocalKnowledgeImporterHost(
               const applied = await applyKnowledgeImportFlush({
                 work,
                 schemas: writer.schemas,
-                beforeDefinitionInsert:
-                  storage.lockImportDefinitions && !locked
-                    ? () => {
-                        throw new MissingImportDefinitions();
-                      }
-                    : undefined,
+                beforeDefinitionInsert: () => {
+                  if (storage.lockImportDefinitions && !locked) throw new MissingImportDefinitions();
+                  missing.clear();
+                },
                 storage: tx,
                 importers,
                 binding,
@@ -1132,6 +1132,7 @@ export function createLocalKnowledgeImporterHost(
             deadlineAt = Math.min(budgetAt, error.cutoff - LEASE_CUTOFF_MARGIN_MS);
           }
         }
+        for (const [name, fingerprint] of missing) unusedDefinitions.set(name, fingerprint);
         if (fallbackWarning) writer.warn(fallbackWarning);
         if (pathsUnsupported && !pathWarned.has(flush.runId)) {
           pathWarned.add(flush.runId);

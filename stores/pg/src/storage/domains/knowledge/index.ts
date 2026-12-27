@@ -474,10 +474,10 @@ export class KnowledgePG extends KnowledgeStorage {
   }
 
   async lockImportDefinitions(tx: KnowledgeStorage): Promise<boolean> {
-    if (transactionClients.has(this)) return false;
     const view = (tx as { [UNWRAP]?: KnowledgeStorage })[UNWRAP] ?? tx;
     if (!(view instanceof KnowledgePG) || !transactionClients.has(view))
       throw new Error('Expected a KnowledgePG transaction');
+    if (transactionClients.has(this)) return this === view && this.#definitions.importLocked;
     await view.#definitions.lockForImport();
     return true;
   }

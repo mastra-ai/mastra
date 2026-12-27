@@ -706,7 +706,8 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
 
   /**
    * Take the definition writer lock on a fresh import transaction, before structure and page locks.
-   * Return false if the caller already owns the outer transaction and must restart it instead.
+   * An outer transaction owner must call this on the root store before any page write.
+   * A nested transaction returns false unless the owner already took the lock.
    * @experimental
    */
   lockImportDefinitions?(tx: KnowledgeStorage): Promise<boolean>;
