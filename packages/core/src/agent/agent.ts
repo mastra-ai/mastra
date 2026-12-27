@@ -10544,7 +10544,7 @@ export class Agent<
         entityId: this.id,
       }),
     );
-    await agentThreadStreamRuntime.waitForCrossAgentThreadRun(
+    const admission = await agentThreadStreamRuntime.waitForCrossAgentThreadRun(
       this as Agent<any, any, any, any>,
       { ...loopOptions, runId: mergedOptions.runId } as AgentExecutionOptions<OUTPUT>,
       threadStreamPubSub,
@@ -10612,6 +10612,7 @@ export class Agent<
         result.result,
         preparedOptions as AgentExecutionOptions<OUTPUT>,
         threadStreamPubSub,
+        admission === 'nested-tool' ? { nestedTool: true } : undefined,
       );
 
       if (methodType === 'generate') {
@@ -12927,7 +12928,7 @@ export class Agent<
       // A parked run whose thread lease lapsed must hold it again before it runs: a successor that now holds the
       // thread refuses this resume instead of running beside it, and the run stays parked.
       await agentThreadStreamRuntime.reacquireParkedRunLease(runId, threadStreamPubSub);
-      await agentThreadStreamRuntime.waitForCrossAgentThreadRun(
+      const admission = await agentThreadStreamRuntime.waitForCrossAgentThreadRun(
         this as Agent<any, any, any, any>,
         loopStreamOptions as unknown as AgentExecutionOptions<OUTPUT>,
         threadStreamPubSub,
@@ -12991,6 +12992,7 @@ export class Agent<
           autoResumeSuspendedTools: runAutoResume,
         } as AgentExecutionOptions<OUTPUT>,
         threadStreamPubSub,
+        admission === 'nested-tool' ? { nestedTool: true } : undefined,
       );
 
       return result.result as unknown as MastraModelOutput<OUTPUT>;
@@ -15624,7 +15626,9 @@ export class Agent<
     );
     const reserved = waited === 'reserved';
     try {
-      return await agentThreadStreamRuntime.whileEntering(pubsub, runId, () => start(waited !== undefined));
+      return await agentThreadStreamRuntime.whileEntering(pubsub, runId, () =>
+        start(waited !== undefined && waited !== 'nested-tool'),
+      );
     } catch (error) {
       // A thread already held under this run id belongs to whoever started the run: a signal wake,
       // a queued message, or an earlier call with the same run id. It stays theirs to release.

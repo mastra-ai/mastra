@@ -1164,6 +1164,7 @@ export type AgentThreadStrictRegistrationOptions = AgentThreadRunClaim & {
 };
 
 type AgentThreadStreamRegistrationOptions = AgentThreadRunClaim & {
+  nestedTool?: boolean;
   strict?: false;
   continuation?: AgentThreadRunContinuationMode;
   /**
@@ -8011,9 +8012,9 @@ export class AgentThreadStreamRuntime {
 
     const activeRecord = activeRunId === output.runId ? undefined : state.threadRunsById.get(activeRunId ?? '');
     const besideRunningRun = !!activeRecord && this.#isActivelyRunning(state, activeRecord);
-    const nestedTool =
-      activeRunId && belongsToRunningTool(state.preparedRunsById.get(activeRunId)?.abortController.signal);
-    record.leavesThread = besideRunningRun && (isReadOnlyCall(streamOptions.memory) || !!nestedTool);
+    // Preparation can outlast the calling tool. Keep the decision made at admission.
+    record.leavesThread =
+      besideRunningRun && (isReadOnlyCall(streamOptions.memory) || !!registrationOptions?.nestedTool);
     if (!record.leavesThread) {
       state.activeThreadRunIds.set(key, output.runId);
       state.activeThreadStreamIds.set(key, streamId);
@@ -9829,7 +9830,7 @@ export class AgentThreadStreamRuntime {
       untilSuspended?: boolean;
     },
     pubsub?: PubSub,
-  ): Promise<'suspended' | 'reserved' | 'held' | undefined> {
+  ): Promise<'suspended' | 'reserved' | 'held' | 'nested-tool' | undefined> {
     const { threadId, resourceId } = this.#getThreadTarget(options);
     if (!threadId) return;
 
@@ -9888,7 +9889,7 @@ export class AgentThreadStreamRuntime {
           // A processor or tool that awaits a nested call cannot wait for its own run to finish.
           const activeRun = state.preparedRunsById.get(activeRunId);
           if (activeRun && savingRuns.getStore()?.includes(activeRun)) return;
-          if (belongsToRunningTool(activeRun?.abortController.signal)) return;
+          if (belongsToRunningTool(activeRun?.abortController.signal)) return 'nested-tool';
 
           // Without leases, a parked run of any agent gives up the thread.
           let canTakeOverParked = false;
