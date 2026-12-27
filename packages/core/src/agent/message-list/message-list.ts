@@ -172,6 +172,20 @@ function mergeBackgroundTasks(
   return merged;
 }
 
+/** Whether `incoming` holds an earlier state of a tool call that `current` has already moved past. */
+function hasOlderToolState(incoming: MastraDBMessage, current: MastraDBMessage): boolean {
+  const states = new Map(
+    current.content.parts.flatMap(part =>
+      part.type === 'tool-invocation' ? [[part.toolInvocation.toolCallId, part.toolInvocation.state] as const] : [],
+    ),
+  );
+  return incoming.content.parts.some(part => {
+    if (part.type !== 'tool-invocation') return false;
+    const state = states.get(part.toolInvocation.toolCallId);
+    return state !== undefined && advancesToolInvocationState(part.toolInvocation.state, state);
+  });
+}
+
 /**
  * Returns `live` with every tool part that would not move its stored counterpart forward turned
  * into a bare call. The merger then uses it only to anchor surrounding parts: a stored outcome
@@ -3026,6 +3040,24 @@ export class MessageList {
           return;
         }
       }
+
+      // This run did not write the message in the list, so this is the same message at two points in time, never new
+      // output. Keep the newer one under its own id, even at or before a sealed message.
+      const ownMessage =
+        replacementTarget &&
+        (replacementTargetSource ||
+          this.newResponseMessagesPersisted.has(replacementTarget) ||
+          this.newUserMessagesPersisted.has(replacementTarget));
+      if (replacementTarget && hasOlderToolState(messageV2, replacementTarget)) return this;
+      if (shouldReplace && replacementTarget && !ownMessage) {
+        const index = this.messages.indexOf(replacementTarget);
+        this.stateManager.removeMessage(replacementTarget);
+        this.replaceMessageAt(index, messageV2);
+        this.pushMessageToSource(messageV2, 'memory');
+        this.updateLastCreatedAt(messageV2);
+        this.sortMessages();
+        return this;
+      }
     }
 
     const hasSealedReplacementTarget = !!replacementTarget && MessageMerger.isSealed(replacementTarget);
@@ -3113,6 +3145,18 @@ export class MessageList {
             messageV2.id = this.generateMessageId?.({ idType: 'message', source: 'memory' }) ?? randomUUID();
             // Replace the parts with only the new ones
             messageV2.content.parts = newParts;
+            // Legacy projections must describe only the suffix, not replay the sealed prefix.
+            if (messageV2.content.toolInvocations) {
+              const callIds = new Set(
+                newParts.flatMap(part => (part.type === 'tool-invocation' ? [part.toolInvocation.toolCallId] : [])),
+              );
+              messageV2.content.toolInvocations = messageV2.content.toolInvocations.filter(call =>
+                callIds.has(call.toolCallId),
+              );
+            }
+            if (messageV2.content.content !== undefined) {
+              messageV2.content.content = newParts.map(part => (part.type === 'text' ? part.text : '')).join('');
+            }
             // Ensure the new message has a timestamp after the sealed message
             if (messageV2.createdAt <= existingMessage.createdAt) {
               messageV2.createdAt = new Date(existingMessage.createdAt.getTime() + 1);
