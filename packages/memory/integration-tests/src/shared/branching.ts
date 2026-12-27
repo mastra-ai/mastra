@@ -117,6 +117,58 @@ export function getBranchingTests(name: string, createContext: () => Promise<Bra
       },
     );
 
+    function networkRow(id: string, key: 'requireApprovalMetadata' | 'suspendedTools' | undefined, offset: number) {
+      const row = message(id, 'root', 'r', offset);
+      row.role = 'assistant';
+      row.content.parts = [{ type: 'text', text: JSON.stringify({ isNetwork: true, primitiveId: 'ask' }) }];
+      row.content.metadata = {
+        mode: 'network',
+        ...(key ? { [key]: { ask: { toolName: 'ask', runId: 'parent-run', resumeSchema: '{}' } } } : {}),
+      };
+      return row;
+    }
+
+    it.each(['requireApprovalMetadata', 'suspendedTools'] as const)(
+      'does not expose a network run waiting through %s',
+      async key => {
+        const { memory } = context;
+        await memory.createThread({ threadId: 'root', resourceId: 'r' });
+        const row = networkRow('b', key, 1);
+        await memory.saveMessages({ messages: [message('a', 'root', 'r'), row, message('c', 'root', 'r', 2)] });
+        const read = async (threadId: string) =>
+          (await memory.recall({ threadId, resourceId: 'r', perPage: false })).messages;
+        const before = structuredClone(await read('root'));
+        const child = await memory.branchThread({ threadId: 'root', branchPointMessageId: 'c' });
+        expect(await read('root')).toEqual(before);
+        const messages = await read(child.thread.id);
+        expect(messages.map(m => m.content.parts)).toEqual([
+          [{ type: 'text', text: 'a' }],
+          row.content.parts,
+          [{ type: 'text', text: 'c' }],
+        ]);
+        for (const m of messages) {
+          expect(m.content.metadata?.requireApprovalMetadata).toBeUndefined();
+          expect(m.content.metadata?.suspendedTools).toBeUndefined();
+        }
+        expect(Object.keys(child.copiedMessageIds ?? {})).toEqual(['b', 'c']);
+      },
+    );
+
+    it('shares a network row whose run a later reply already resumed', async () => {
+      const { memory } = context;
+      await memory.createThread({ threadId: 'root', resourceId: 'r' });
+      await memory.saveMessages({
+        messages: [
+          message('a', 'root', 'r'),
+          networkRow('b', 'requireApprovalMetadata', 1),
+          networkRow('c', undefined, 2),
+          message('d', 'root', 'r', 3),
+        ],
+      });
+      const child = await memory.branchThread({ threadId: 'root', branchPointMessageId: 'd' });
+      expect(child.copiedMessageIds).toBeUndefined();
+    });
+
     it.each([
       'suspendedTools',
       'pendingToolApprovals',
