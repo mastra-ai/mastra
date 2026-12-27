@@ -7,6 +7,7 @@ import { MASTRA_RESOURCE_ID_KEY, MASTRA_THREAD_ID_KEY, RequestContext } from '..
 import { InMemoryStore } from '../../storage';
 import { createTool } from '../../tools';
 import { Agent } from '../agent';
+import { createDurableAgent, createEventedAgent } from '../durable';
 import { agentThreadStreamRuntime } from '../thread-stream-runtime';
 import { withTimeout } from './signals-test-utils';
 
@@ -72,7 +73,7 @@ function setup(
     expect(first.status).toBe('suspended');
     return { runId: first.runId, toolCallId: 'c1' };
   }
-  return { agent, boot, history, park };
+  return { agent, boot, history, park, storage, model };
 }
 
 it.each(['approveToolCall', 'declineToolCall'] as const)(
@@ -254,4 +255,47 @@ it('leaves the parent in charge when a nested stream registers after its tool re
     await done;
   }
   await vi.waitFor(() => expect(agent.getActiveThreadRunId(target)).toBeUndefined());
+});
+
+it.each(['durable', 'evented'] as const)('%s child leaves the plain parent in charge of the thread', async engine => {
+  const answering = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  let childFinished = false;
+  let outsideStarted = false;
+  const { agent, park, storage, model } = setup(
+    async () => {
+      const result = await child.stream('nested', { memory });
+      await result.output.consumeStream();
+      childFinished = result.output.status === 'success';
+    },
+    true,
+    async message => {
+      if (message.includes('outside')) outsideStarted = true;
+      if (message.includes('start')) {
+        answering.resolve();
+        await finish.promise;
+      }
+    },
+  );
+  const wrap = engine === 'durable' ? createDurableAgent : createEventedAgent;
+  const child = wrap({
+    agent: new Agent({ id: 'child', name: 'child', instructions: 'Test', model, memory: new MockMemory({ storage }) }),
+  });
+  new Mastra({ agents: { agent, child }, storage, logger: false });
+  const run = await park();
+  const resumed = await agent.approveToolCall(run);
+  const done = resumed.consumeStream();
+  let outside: Promise<unknown> | undefined;
+  try {
+    await withTimeout(answering.promise, 'parent did not start its reply', 3000);
+    expect(childFinished).toBe(true);
+    outside = agent.stream('outside', { memory }).then(output => output.consumeStream());
+    await new Promise(resolve => setTimeout(resolve, 30));
+    expect(agent.getActiveThreadRunId(target)).toBe(run.runId);
+    expect(outsideStarted).toBe(false);
+  } finally {
+    finish.resolve();
+    await Promise.all([done, outside]);
+  }
+  expect(outsideStarted).toBe(true);
 });
