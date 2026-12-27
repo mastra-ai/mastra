@@ -244,10 +244,17 @@ export class ObservationStep {
         this.turn.abortSignal?.throwIfAborted();
         if (this.turn.memory) {
           const memory = this.turn.memory;
+          // Loaded messages belong to other runs. Even a completed tool result may have grown a final answer.
+          const turnIds = new Set([
+            ...messageList.get.input.db().map(message => message.id),
+            ...generatedResponseIds,
+            ...this.turn.drainedPartKeys.keys(),
+          ]);
+          const owned = writable.filter(message => turnIds.has(message.id));
           await this.timed('save', () =>
             memory.persistMessages(
-              writable,
-              writable.filter(message => generatedResponseIds.has(message.id)).map(message => message.id),
+              owned,
+              owned.filter(message => generatedResponseIds.has(message.id)).map(message => message.id),
               this.turn.observabilityContext,
             ),
           );
