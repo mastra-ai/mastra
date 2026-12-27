@@ -508,6 +508,33 @@ describe('stored copies at the seal boundary', () => {
       );
     }
   }
+  it.each([false, true])('keeps the held suspension time on a background status tie (sealed: %s)', sealed => {
+    const list = new MessageList();
+    list.add(background('running', 'completed', sealed), 'response');
+    const suspendedAt = '2026-12-27T01:00:00Z';
+    list.updateMessageMetadataByToolCallId('a1', {
+      backgroundTasks: { a1: { suspendedAt } },
+      suspendedTools: { a1: { suspendedAt } },
+    });
+    const stored = background('running', 'running', sealed, true);
+    if (sealed)
+      stored.content.metadata = {
+        ...stored.content.metadata,
+        backgroundTasks: { a1: { status: 'running', suspendedAt: '2026-12-27T00:00:00Z' }, a2: { status: 'running' } },
+      };
+    list.add(stored, 'memory');
+    expect(list.get.all.db()).toMatchObject([
+      {
+        content: {
+          metadata: {
+            backgroundTasks: { a1: { status: 'running', suspendedAt }, a2: { status: 'completed' } },
+            suspendedTools: { a1: { suspendedAt } },
+          },
+        },
+      },
+    ]);
+  });
+
   it('keeps the second background outcome when storage advances the first', () => {
     const list = new MessageList();
     list.add(background('running', 'completed', true), 'memory');
