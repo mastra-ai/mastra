@@ -104,6 +104,88 @@ it('uses a settled part on a later message instead of replaying the old call', a
   expect(await f.entry()).toEqual([]);
 });
 
+// The actor still shows the settled call, but the cursor already passed its message.
+function settledHistory(f: Awaited<ReturnType<typeof fixture>>, ...next: MastraDBMessage[]) {
+  const list = new MessageList(f.ids);
+  list.add([f.message(1, 'x', true), f.message(2)], 'memory');
+  list.add(next, 'input');
+  return list;
+}
+const lateCount = (input: unknown) => JSON.stringify(input).match(/LATE-42/g)?.length ?? 0;
+
+it('gives the Observer a result once when only the actor history shows it', async () => {
+  const f = await fixture();
+  await f.park();
+  await f.settle();
+  const next = f.message(3);
+  await f.storage.saveMessages({ messages: [next] });
+  await f.om.observe({ ...f.ids, messages: [next], messageList: settledHistory(f, next), force: true });
+  expect(f.calls.mock.calls.map(c => lateCount(c[1]))).toEqual([1]);
+  expect(await f.entry()).toEqual([]);
+});
+
+it('buffers a result once when only the actor history shows it', async () => {
+  const f = await fixture();
+  await f.park();
+  await f.settle();
+  const next = [f.message(3), f.message(4)];
+  const record = await f.om.getOrCreateRecord(f.ids.threadId, f.ids.resourceId);
+  await f.om.buffer({
+    ...f.ids,
+    record,
+    skipMinimumTokenCheck: true,
+    messages: next,
+    lateResultList: settledHistory(f, ...next),
+  });
+  await f.om.settled();
+  expect(f.calls.mock.calls.map(c => lateCount(c[1]))).toEqual([1]);
+  const head = await f.om.getOrCreateRecord(f.ids.threadId, f.ids.resourceId);
+  expect(await f.entry()).toMatchObject([{ cycleId: head.bufferedObservationChunks?.[0]?.cycleId }]);
+});
+
+it('gives the resource Observer a result once when only the actor history shows it', async () => {
+  const f = await fixture();
+  const om = new ObservationalMemory({
+    scope: 'resource',
+    storage: f.storage,
+    observation: { model: 'openai/gpt-4o-mini', messageTokens: 1000, bufferTokens: false },
+    reflection: { model: 'openai/gpt-4o-mini', observationTokens: 10000 },
+  });
+  const multi = vi.spyOn(om.observer, 'callMultiThread').mockImplementation(async (_, map) => ({
+    results: new Map([...map.keys()].map(id => [id, { observations: '- note' }])),
+  }));
+  const first = [f.message(1, 'x'), f.message(2)];
+  await f.storage.saveMessages({ messages: first });
+  await f.observe(first, om);
+  await f.settle();
+  const next = f.message(3);
+  await f.storage.saveMessages({ messages: [next] });
+  await om.observe({ ...f.ids, messages: [next], messageList: settledHistory(f, next), force: true });
+  expect(lateCount(multi.mock.calls.at(-1)![1].get(f.ids.threadId))).toBe(1);
+  expect(await f.entry()).toEqual([]);
+});
+
+it('keeps the entry when an observation that saw the result in actor history fails', async () => {
+  const f = await fixture();
+  await f.park();
+  await f.settle();
+  f.calls.mockRejectedValueOnce(new Error('observer down'));
+  const next = f.message(3);
+  await f.storage.saveMessages({ messages: [next] });
+  await f.om.observe({ ...f.ids, messages: [next], messageList: settledHistory(f, next), force: true }).catch(() => {});
+  expect(await f.entry()).toMatchObject([{ toolCallId: 'x' }]);
+});
+
+it('does not repeat a result in the prompt when the actor history already shows it', async () => {
+  const f = await fixture();
+  await f.park();
+  await f.settle();
+  const list = settledHistory(f, f.message(3));
+  await addLateResults(f.storage, f.ids.threadId, { pendingCalls: [{ messageId: 'm1', toolCallId: 'x' }] }, list);
+  expect(list.get.all.db().some(m => m.id.startsWith('om-late-result:'))).toBe(false);
+  expect(lateCount(list.get.all.db())).toBe(1);
+});
+
 it('keeps only 50 calls and clears them with the observation state', async () => {
   const f = await fixture();
   using warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
