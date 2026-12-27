@@ -42,19 +42,19 @@ function knowledge(revision: string, property: 'number' | 'string') {
         },
       },
     },
-    importers: ['a', 'b', 'c', 'd'].map(id => new Notes({ id, target: `${scope}#${id}` })),
+    importers: ['a', 'b', 'c', 'd', 'e', 'f'].map(id => new Notes({ id, target: `${scope}#${id}` })),
   });
 }
 async function start(kb: Knowledge, id: string) {
   const host = kb.importers!.host;
   const run = await host.startRun(id);
   if (run.status !== 'started') throw new Error('Expected a running import');
-  return async (seq: number, count: number | string) => {
+  return async (seq: number, count: number | string, sourceId = 'ticket', finish = false) => {
     const ops: KnowledgeImporterOp[] = [
       {
         op: 'upsert',
         item: {
-          sourceId: 'ticket',
+          sourceId,
           title: 'Ticket',
           body: String(count),
           schema: 'records',
@@ -63,13 +63,22 @@ async function start(kb: Knowledge, id: string) {
         },
       },
     ];
-    return host.flush({
+    const receipt = await host.flush({
       runId: run.runId,
       generation: run.generation,
       seq,
       ops,
       digest: await knowledgeImporterFlushDigest({ ops }),
     });
+    if (finish)
+      await host.finishRun({
+        runId: run.runId,
+        generation: run.generation,
+        outcome: 'succeeded',
+        backlog: false,
+        lastSeq: seq,
+      });
+    return receipt;
   };
 }
 it('keeps failed definitions out of historical validation and reuses committed definitions', async () => {
@@ -181,4 +190,47 @@ it('lets an unrelated guarded edit finish during a known-definition flush and se
   } finally {
     paused.mockRestore();
   }
+});
+
+it('skips an unused new revision on repeated edits but locks once for its first new page', async () => {
+  const old = await start(knowledge('old', 'number'), 'e');
+  await old(1, 1, 'ticket', true);
+  const kb = knowledge('new', 'number');
+  const flush = await start(kb, 'e');
+  const lock = vi.spyOn(KnowledgePG.prototype, 'lockImportDefinitions');
+  const save = vi.spyOn(KnowledgePG.prototype, 'saveSchemaDefinition');
+  const receipt = vi.spyOn(PgKnowledgeImporters.prototype, 'recordFlush');
+  try {
+    expect(await flush(1, 2)).toMatchObject({ updated: 1 });
+    lock.mockClear();
+    expect(await flush(2, 3)).toMatchObject({ updated: 1 });
+    expect(lock).not.toHaveBeenCalled();
+    expect(save).not.toHaveBeenCalled();
+    receipt.mockClear();
+    expect(await flush(3, 4, 'new')).toMatchObject({ created: 1 });
+    expect(lock).toHaveBeenCalledTimes(1);
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(receipt).toHaveBeenCalledTimes(1);
+  } finally {
+    lock.mockRestore();
+    save.mockRestore();
+    receipt.mockRestore();
+  }
+});
+it('requires the outer transaction owner to lock before writing pages', async () => {
+  const kb = knowledge('nested', 'number');
+  const root = await kb.getStorage();
+  const flush = await start(kb, 'f');
+  const write = (lock: boolean) =>
+    root.transaction(async tx => {
+      if (lock) expect(await root.lockImportDefinitions!(tx)).toBe(true);
+      const view = vi.spyOn(kb, 'getStorage').mockResolvedValue(tx);
+      try {
+        return await flush(1, 1);
+      } finally {
+        view.mockRestore();
+      }
+    });
+  await expect(write(false)).rejects.toMatchObject({ status: 503 });
+  await expect(write(true)).resolves.toMatchObject({ created: 1, refused: [] });
 });
