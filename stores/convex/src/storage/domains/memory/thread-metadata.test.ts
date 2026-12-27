@@ -1,3 +1,4 @@
+import { MastraError } from '@mastra/core/error';
 import type { StorageThreadType } from '@mastra/core/memory';
 import { describe, expect, it, vi } from 'vitest';
 import { handleTypedOperation } from '../../../server/storage';
@@ -61,7 +62,8 @@ describe('Convex thread metadata', () => {
         return { status: 'changed' };
       });
       const result = expect(memory.updateThreadMetadata({ id, update: mock })).rejects.toThrow('100 attempts');
-      await Promise.all([result, vi.runAllTimersAsync()]);      await result;
+      await Promise.all([result, vi.runAllTimersAsync()]);
+      await result;
       expect(mock).toHaveBeenCalledTimes(100);
     } finally {
       vi.useRealTimers();
@@ -98,7 +100,9 @@ describe('Convex thread metadata', () => {
       writes.push(req.op === 'fenced' ? String(req.request?.op) : req.op);
       throw new Error(message);
     });
-    await expect(memory.updateThreadMetadata({ id, update, fence })).rejects.toThrow(
+    const result = memory.updateThreadMetadata({ id, update, fence });
+    await expect(result).rejects.toBeInstanceOf(MastraError);
+    await expect(result).rejects.toThrow(
       message === 'Unsupported operation fenced' ? 'does not support run fencing' : message,
     );
     expect(writes).toEqual(['compareAndSetThreadMetadata']);
