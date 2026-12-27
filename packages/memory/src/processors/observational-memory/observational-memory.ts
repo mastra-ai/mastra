@@ -859,6 +859,7 @@ export class ObservationalMemory {
     };
 
     this.tokenCounter = new TokenCounter({
+      tokenEstimator: config.tokenEstimator,
       model: typeof observationModel === 'string' ? observationModel : undefined,
       apiKeys: config.observation?.tokenCounting?.apiKeys,
     });
@@ -3091,7 +3092,7 @@ ${formattedMessages}
     const removalOrder: string[] = [];
     let skipped = 0;
     let backoffTriggered = false;
-    const retentionCounter = typeof retentionFloor === 'number' ? new TokenCounter() : null;
+    const retentionCounter = typeof retentionFloor === 'number' ? this.tokenCounter : null;
 
     // A transcript's token count is the sum of its per-message counts plus a fixed
     // overhead (zero when empty), so the retention check tracks the remaining

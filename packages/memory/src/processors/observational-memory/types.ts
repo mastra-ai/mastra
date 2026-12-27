@@ -1,7 +1,7 @@
 import type { AgentConfig, MastraDBMessage } from '@mastra/core/agent';
 import type { MastraModelConfig, WidenModelId } from '@mastra/core/llm';
 import type { Mastra } from '@mastra/core/mastra';
-import type { ObservationalMemoryModelSettings } from '@mastra/core/memory';
+import type { ObservationalMemoryModelSettings, TokenEstimator } from '@mastra/core/memory';
 import type { ObservabilityContext } from '@mastra/core/observability';
 import type { InputProcessorOrWorkflow, ProcessorContext, ProcessorStreamWriter } from '@mastra/core/processors';
 import type { RequestContext } from '@mastra/core/request-context';
@@ -1059,6 +1059,9 @@ export interface ObservationDebugEvent {
  * Configuration for ObservationalMemory
  */
 export interface ObservationalMemoryConfig {
+  /** Synchronous text token estimator. Defaults to tokenx. Not serialized. */
+  tokenEstimator?: TokenEstimator;
+
   /**
    * Storage adapter for persisting observations.
    * Must be a MemoryStorage instance (from MastraStorage.stores.memory).

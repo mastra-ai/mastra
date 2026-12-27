@@ -667,8 +667,12 @@ function failMemorySpan(span: MemorySpan, error: unknown, metadata?: Record<stri
 }
 
 export class Memory extends MastraMemory {
+  private get tokenEstimator() {
+    return normalizeObservationalMemoryConfig(this.threadConfig.observationalMemory)?.tokenEstimator;
+  }
+
   protected override createMemoryTokenCounter() {
-    return new TokenCounter();
+    return new TokenCounter({ tokenEstimator: this.tokenEstimator });
   }
 
   override get supportsThreadBranching(): boolean {
@@ -1183,7 +1187,7 @@ export class Memory extends MastraMemory {
           maxMessages: history.maxMessages,
           maxTokens: history.maxTokens,
           atMaxRemoveTokens: history.atMaxRemoveTokens,
-          tokenCounter: new TokenCounter(),
+          tokenCounter: this.createMemoryTokenCounter(),
           initialTokens: 24,
         });
         rawMessages = loaded.messages;
@@ -3949,6 +3953,7 @@ ${workingMemory}`;
       activateAfterIdle: omConfig.activateAfterIdle,
       activateOnProviderChange: omConfig.activateOnProviderChange,
       shareTokenBudget: omConfig.shareTokenBudget,
+      tokenEstimator: omConfig.tokenEstimator,
       model: omConfig.model,
       autoModels: omConfig.autoModels,
       canUseProvider: omConfig.canUseProvider,
@@ -4508,7 +4513,10 @@ Notes:
        * included. Defaults to 1,000,000 tokens.
        */
       maxInputTokens?: number;
-    } & Omit<SummarizeConversationOptions, 'messages' | 'memory' | 'mastra' | 'threadId' | 'resourceId'>,
+    } & Omit<
+      SummarizeConversationOptions,
+      'tokenEstimator' | 'messages' | 'memory' | 'mastra' | 'threadId' | 'resourceId'
+    >,
   ): Promise<SummarizeConversationResult> {
     const { lastMessages, maxInputTokens, ...summarizeOptions } = opts;
     // TODO: when Observational Memory is enabled on this instance, build the summary from the
@@ -4523,6 +4531,7 @@ Notes:
     });
     return summarizeConversation({
       ...summarizeOptions,
+      tokenEstimator: this.tokenEstimator,
       messages,
       memory: this,
       mastra: this._mastraInstance,
@@ -4550,7 +4559,7 @@ Notes:
   }): Promise<MastraDBMessage[]> {
     if (lastMessages !== undefined && lastMessages <= 0) return [];
 
-    const tokenCounter = new TokenCounter();
+    const tokenCounter = this.createMemoryTokenCounter();
     const collected: MastraDBMessage[] = [];
     let tokens = 0;
     let page = 0;

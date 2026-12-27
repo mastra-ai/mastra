@@ -1,5 +1,6 @@
 import type { MastraDBMessage } from '@mastra/core/agent';
 import type { Mastra } from '@mastra/core/mastra';
+import type { TokenEstimator } from '@mastra/core/memory';
 import type { ObservabilityContext } from '@mastra/core/observability';
 import type { RequestContext } from '@mastra/core/request-context';
 
@@ -25,6 +26,9 @@ export const SUMMARIZE_THREAD_DEFAULTS = {
 } as const;
 
 export interface SummarizeConversationOptions {
+  /** Synchronous text token estimator. Defaults to tokenx. Not serialized. */
+  tokenEstimator?: TokenEstimator;
+
   /** Model that runs the summarization (e.g. a router string like `'openai/gpt-4.1-mini'`). */
   model: SummarizeModel;
   /** The conversation to summarize. */
@@ -123,7 +127,10 @@ export async function summarizeConversation(opts: SummarizeConversationOptions):
     observationConfig,
     observedMessageIds: new Set(),
     resolveModel: async () => ({ model: opts.model }),
-    tokenCounter: new TokenCounter({ model: typeof opts.model === 'string' ? opts.model : undefined }),
+    tokenCounter: new TokenCounter({
+      tokenEstimator: opts.tokenEstimator,
+      model: typeof opts.model === 'string' ? opts.model : undefined,
+    }),
     mastra: opts.mastra,
     memory: opts.memory,
   });

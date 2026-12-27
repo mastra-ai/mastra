@@ -106,6 +106,8 @@ new MastraEditor({
 
 ## `SerializedObservationalMemoryConfig`
 
+The serialized config omits `tokenEstimator` because it contains a function. Supply it again when constructing `Memory` to keep using your [custom text estimates](/reference/memory/observational-memory#custom-text-estimates).
+
 <PropertiesTable
   content={[
     {

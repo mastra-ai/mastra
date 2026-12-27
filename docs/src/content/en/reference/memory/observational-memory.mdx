@@ -112,6 +112,13 @@ By default, live date hints follow the observation block rather than changing it
       defaultValue: 'false',
     },
     {
+      name: 'tokenEstimator',
+      type: '{ id: string; countString(text: string): number }',
+      description:
+        'Estimate text tokens synchronously instead of using tokenx. Use a stable, nonblank id and change it whenever the algorithm changes. See [token estimates](#token-estimates).',
+      isOptional: true,
+    },
+    {
       name: 'shareTokenBudget',
       type: 'boolean',
       description:
@@ -912,13 +919,21 @@ It returns `undefined` when less than 10 minutes passed between the two messages
 
 ## Token estimates
 
-OM decides when to observe from local token estimates, not from the provider's usage report. Text is estimated with `tokenx`; images use provider-aware heuristics, which also apply to image-like `file` parts. Provider counts can run higher than the estimate, which is why [context-overflow recovery](/docs/memory/observational-memory#context-overflow-recovery) exists.
+OM decides when to observe from local token estimates, not from the provider's usage report. By default, OM estimates text with `tokenx`; images use provider-aware heuristics, which also apply to image-like `file` parts. Provider counts can run higher than the estimate, which is why [context-overflow recovery](/docs/memory/observational-memory#context-overflow-recovery) exists.
+
+### Custom text estimates
+
+Set `observationalMemory.tokenEstimator` on `Memory`, or pass `tokenEstimator` directly to `ObservationalMemory` or `TokenCounter`. The `TokenEstimator` type is available from `@mastra/core/memory`. Return a finite, non-negative number from `countString`. OM rounds up and counts empty strings as zero without calling the estimator. If the method throws or returns an invalid count, OM warns once per estimator ID and uses `tokenx` for that text without caching the fallback as a custom estimate.
+
+The estimator also applies to token-limited history reads and `summarizeThread`. It doesn't replace image or PDF counting, provider count endpoints, the `tokenx` limits on individual tool arguments and results, or recall tool page sizes. It doesn't configure Core's `TokenLimiterProcessor` or Mastra Code's estimator.
+
+Change `id` when the algorithm changes so OM recounts saved parts. Existing totals (`pendingMessageTokens`, `observationTokenCount`, and buffered chunk counts) keep their previous units until observation, activation, or reflection refreshes them. The next trigger can therefore come earlier or later than expected.
 
 ### Token-count cache
 
 OM caches estimates in message metadata so threshold checks don't recount the same content:
 
-- Per-part estimates are stored on `part.providerMetadata.mastra.tokenEstimate` and saved with the message. A later request reuses one only when its content hash matches the part, so a count that no longer matches the part's content is ignored and the part is counted again. The hash shows a count is current, not who wrote it: a caller-supplied count whose hash matches the content is used. Counts for history that has none are saved once, for the current thread only.
+- Per-part estimates are stored on `part.providerMetadata.mastra.tokenEstimate` and saved with the message. A later request reuses one only when its estimator source and content hash match the part, so a count that no longer matches the part's content is ignored and the part is counted again. The hash shows a count is current, not who wrote it: a caller-supplied count whose hash matches the content is used. Counts for history that has none are saved once, for the current thread only.
 - Messages with string-only content (no parts) use a message-level cache.
 - Message and conversation overhead is recalculated every pass. Only payload estimates are cached.
 - `data-*`, `reasoning` and `step-start` parts are skipped and not cached.

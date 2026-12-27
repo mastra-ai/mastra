@@ -10,6 +10,7 @@ import { TokenCounter } from '../token-counter';
 const input = 'Paris,France,42\n'.repeat(200);
 const scope = { threadId: 'thread', resourceId: 'r' };
 const summary = '<observations>\n* City: Paris\n</observations>';
+
 function message(text = input, i = 0): MastraDBMessage {
   return {
     ...scope,
@@ -19,6 +20,7 @@ function message(text = input, i = 0): MastraDBMessage {
     content: { format: 2, parts: [{ type: 'text', text }] },
   };
 }
+
 function model(text: string, seen: string[] = []) {
   const usage = { inputTokens: 20, outputTokens: 10, totalTokens: 30 };
   return new MockLanguageModelV2({
@@ -37,6 +39,7 @@ function model(text: string, seen: string[] = []) {
     },
   });
 }
+
 class DoubleCounter {
   id = 'double';
   factor = 2;
@@ -44,6 +47,7 @@ class DoubleCounter {
     return this.factor * estimateTokenCount(text);
   }
 }
+
 function setup(tokenEstimator?: { id: string; countString(text: string): number }) {
   const seen: string[] = [];
   const memory = new Memory({
@@ -63,9 +67,11 @@ function setup(tokenEstimator?: { id: string; countString(text: string): number 
     answer: () => agent.generate(input, { memory: { thread: scope.threadId, resource: scope.resourceId } }),
   };
 }
+
 afterEach(() => {
   vi.restoreAllMocks();
 });
+
 it('observes earlier through Memory with a class estimator that uses this', async () => {
   const stock = setup();
   const custom = setup(new DoubleCounter());
@@ -74,6 +80,7 @@ it('observes earlier through Memory with a class estimator that uses this', asyn
   expect((await custom.answer()).text).toBe('Noted.');
   expect(custom.seen.join('')).toContain('Paris,France');
 });
+
 it('reuses saved counts only for the same id, including an id named tokenx', () => {
   const m = message();
   const stock = new TokenCounter().countMessage(m);
@@ -88,6 +95,7 @@ it('reuses saved counts only for the same id, including an id named tokenx', () 
   expect(custom.countString('')).toBe(0);
   expect(countString).not.toHaveBeenCalledWith('');
 });
+
 it('keeps custom counts through retention and the next threshold check', async () => {
   const countString = vi.fn((s: string) => (s === input ? 1000 : 1));
   const engine = (await setup({ id: 'floor', countString }).memory.omEngine)!;
@@ -98,15 +106,15 @@ it('keeps custom counts through retention and the next threshold check', async (
   counter.countMessages(structuredClone(messages));
   expect(countString.mock.calls.filter(([text]) => text === input)).toHaveLength(1);
 });
+
 it.each(['throw', NaN, Infinity, -1, 'invalid'])('falls back without caching or logging text for %s', async value => {
   const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-  let broken = true;
+  const invalid = vi.fn().mockReturnValue(value);
   const tokenEstimator = {
     id: `bad-${value}`,
     countString(text: string) {
-      if (!broken) return 123;
       if (value === 'throw') throw new Error(text);
-      return typeof value === 'string' ? JSON.parse(JSON.stringify(value)) : value;
+      return invalid();
     },
   };
   const counter = new TokenCounter({ tokenEstimator });
@@ -115,13 +123,15 @@ it.each(['throw', NaN, Infinity, -1, 'invalid'])('falls back without caching or 
   expect((await setup(tokenEstimator).answer()).text).toBe('Noted.');
   expect(warn).toHaveBeenCalledTimes(1);
   expect(JSON.stringify(warn.mock.calls)).not.toContain('Paris,France');
-  broken = false;
+  tokenEstimator.countString = () => 123;
   expect(counter.countMessage(m)).toBe(counter.countMessage(message()));
   expect(JSON.stringify(m)).toContain(`v9:custom:${tokenEstimator.id}`);
 });
+
 it.each(['', '   '])('requires a nonblank estimator id (%s)', id => {
   expect(() => new TokenCounter({ tokenEstimator: { id, countString: () => 0 } })).toThrow(/id/i);
 });
+
 async function history() {
   const { memory } = setup({ id: 'budget', countString: text => (text.startsWith('row') ? 300 : 1) });
   await memory.saveThread({
@@ -130,6 +140,7 @@ async function history() {
   await memory.saveMessages({ messages: [message('row-old'), message('row-new', 1)] });
   return memory;
 }
+
 it('uses the configured estimator for token-limited recall', async () => {
   const memory = await history();
   const result = await memory.recall({
@@ -138,6 +149,7 @@ it('uses the configured estimator for token-limited recall', async () => {
   });
   expect(result.messages.map(m => m.id)).toEqual(['m1']);
 });
+
 it('uses the configured estimator to bound summarizeThread input', async () => {
   const memory = await history();
   const seen: string[] = [];
@@ -145,6 +157,7 @@ it('uses the configured estimator to bound summarizeThread input', async () => {
   expect(seen[0]).toContain('row-new');
   expect(seen[0]).not.toContain('row-old');
 });
+
 it('guard: keeps stock and subclass sources and image estimates', () => {
   class Custom extends TokenCounter {
     override countString(text: string) {
