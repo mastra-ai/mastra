@@ -148,7 +148,7 @@ If a tool call is unfinished (waiting for approval, suspended, or still running)
 
 `branch.branchPointMessageId` identifies the last shared message. Use `copiedMessageIds?.[sourceId]` to find a copy in the child. A message removed entirely has no entry. The map is absent if nothing was copied. Branch lists never include the map.
 
-Shared rows and embeddings are not copied. See [`Memory.branchThread()`](/reference/memory/branchThread) for fork and derived-memory behavior.
+Shared rows and embeddings aren't copied. See [`Memory.branchThread()`](/reference/memory/branchThread) for fork and derived-memory behavior.
 
 ### Get the parent
 
