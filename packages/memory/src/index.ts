@@ -2765,18 +2765,14 @@ export class Memory extends MastraMemory {
             workingMemory,
           });
         } else {
-          const thread = await memoryStore.getThreadById({ threadId });
+          const thread = await memoryStore.updateThreadMetadata({
+            id: threadId,
+            update: current =>
+              parseThreadBranchMetadata(current)?.state === 'pending' ? undefined : { workingMemory },
+          });
           if (!thread || parseThreadBranchMetadata(thread)?.state === 'pending') {
             throw new Error(`Thread ${threadId} not found`);
           }
-
-          await memoryStore.patchThread({
-            id: threadId,
-            metadata: {
-              ...thread.metadata,
-              workingMemory,
-            },
-          });
         }
       } finally {
         release();
@@ -3000,18 +2996,13 @@ ${workingMemory}`;
         }
       } else {
         // Update working memory in thread metadata (existing behavior)
-        const thread = await memoryStore.getThreadById({ threadId });
+        const thread = await memoryStore.updateThreadMetadata({
+          id: threadId,
+          update: current => (parseThreadBranchMetadata(current)?.state === 'pending' ? undefined : { workingMemory }),
+        });
         if (!thread || parseThreadBranchMetadata(thread)?.state === 'pending') {
           throw new Error(`Thread ${threadId} not found`);
         }
-
-        await memoryStore.patchThread({
-          id: threadId,
-          metadata: {
-            ...thread.metadata,
-            workingMemory,
-          },
-        });
       }
 
       return { success: true, reason };
