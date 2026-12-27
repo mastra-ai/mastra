@@ -122,7 +122,11 @@ const source = mastraClient.getMemoryThread({
   agentId: 'agent-1',
 })
 
-const { thread: child, branch, copiedMessageIds } = await source.branch({
+const {
+  thread: child,
+  branch,
+  copiedMessageIds,
+} = await source.branch({
   branchPointMessageId: 'message-3',
   title: 'Alternative answer',
   metadata: { reason: 'regenerate' },
