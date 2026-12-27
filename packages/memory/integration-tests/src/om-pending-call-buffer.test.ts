@@ -24,9 +24,10 @@ const textParts = (text: string) => [
 ];
 const observations = '<observations>\n* The user asked a question.\n</observations>';
 
-it.each(['during', 'after'])(
-  'buffers a pending call %s execution without writing back the pending copy',
+it.each(['during', 'after', 'before the final answer'])(
+  'buffers another run’s message %s without overwriting it',
   async timing => {
+    const growing = timing === 'before the final answer';
     const thread = randomUUID();
     const storage = new LibSQLStore({ id: 'store', url: ':memory:' });
     const observer = new MockLanguageModelV2({
@@ -63,10 +64,17 @@ it.each(['during', 'after'])(
       inputSchema: z.object({}),
       requireApproval: true,
       execute: async () => {
+        if (growing) return { ok: true };
         running.resolve();
         await finish.promise;
         return { ok: true };
       },
+    });
+    const quick = createTool({
+      id: 'quick',
+      description: 'Quick',
+      inputSchema: z.object({}),
+      execute: async () => ({ ok: true }),
     });
     const lookup = createTool({
       id: 'lookup',
@@ -80,18 +88,33 @@ it.each(['during', 'after'])(
     });
     const replies: { text?: string; call?: string }[] = [
       { text: 'pending-marker', call: 'c1' },
-      ...(timing === 'during'
-        ? [{ text: 'Answer B' }, { text: 'Answer A' }]
-        : [{ call: 'f1' }, { text: 'Answer A' }, { text: long('Part'), call: 'f2' }, { text: 'Answer B' }]),
+      ...(growing
+        ? [
+            { call: 'c2' },
+            { text: 'Answer A' },
+            { call: 'f1' },
+            { text: long('Part'), call: 'f2' },
+            { text: 'Answer B' },
+          ]
+        : timing === 'during'
+          ? [{ text: 'Answer B' }, { text: 'Answer A' }]
+          : [{ call: 'f1' }, { text: 'Answer A' }, { text: long('Part'), call: 'f2' }, { text: 'Answer B' }]),
       { text: 'Answer C' },
     ];
+    let latestPrompt = '';
     const hasResult: boolean[] = [];
     const model = new MockLanguageModelV2({
       doStream: async ({ prompt }) => {
+        latestPrompt = JSON.stringify(prompt);
         hasResult.push(
           prompt.some(m => m.role === 'tool' && m.content.some(p => p.type === 'tool-result' && p.toolCallId === 'c1')),
         );
         const reply = replies.shift();
+        if (growing && reply?.text === 'Answer A') {
+          // Let B load the completed second tool call before A appends its answer to that message.
+          running.resolve();
+          await finish.promise;
+        }
         if (!reply) throw new Error('Unexpected model request');
         return {
           stream: convertArrayToReadableStream([
@@ -101,7 +124,8 @@ it.each(['during', 'after'])(
               ? [
                   {
                     type: 'tool-call' as const,
-                    toolName: reply.call === 'c1' ? 'guarded' : 'lookup',
+                    toolName:
+                      reply.call === 'c1' ? 'guarded' : reply.call === 'c2' || reply.call === 'f2' ? 'quick' : 'lookup',
                     toolCallId: reply.call,
                     input: '{}',
                   },
@@ -118,10 +142,18 @@ it.each(['during', 'after'])(
       instructions: 'Help.',
       model,
       memory,
-      tools: { guarded, lookup },
+      tools: { guarded, lookup, quick },
     });
     new Mastra({ agents: { agent }, storage, logger: false });
     const ask = (text: string) => agent.stream(text, { memory: { thread, resource: 'user' } });
+    async function secondCallParts() {
+      const store = await storage.getStore('memory');
+      const { messages } = await store!.listMessages({ threadId: thread, perPage: false });
+      return messages
+        .find(m => m.content.parts.some(p => p.type === 'tool-invocation' && p.toolInvocation.toolCallId === 'c2'))
+        ?.content.parts.filter(p => p.type !== 'step-start')
+        .map(p => (p.type === 'text' ? p.text : p.type === 'tool-invocation' ? p.toolInvocation.state : p.type));
+    }
     async function state() {
       const store = await storage.getStore('memory');
       const { messages } = await store!.listMessages({ threadId: thread, perPage: false });
@@ -152,8 +184,10 @@ it.each(['during', 'after'])(
         await memory.settled();
         expect.soft(await copies()).toEqual([call!.id]);
       } else await loaded.promise;
+      if (growing) expect(await secondCallParts()).toEqual(['result']);
       finish.resolve();
       await done;
+      if (growing) expect(await secondCallParts()).toEqual(['result', 'Answer A']);
       const expected = [{ id: call!.id, state: 'result' }];
       expect.soft(await state()).toEqual(expected);
       expect.soft(hasResult[2]).toBe(true);
@@ -161,9 +195,11 @@ it.each(['during', 'after'])(
       await bDone;
       await memory.settled();
       expect.soft(await state()).toEqual(expected);
+      if (growing) expect.soft(await secondCallParts()).toEqual(['result', 'Answer A']);
       // Cross another buffer interval after settlement. The original ID must occur in exactly one chunk.
       await (await ask(long('Question C'))).consumeStream();
       await memory.settled();
+      if (growing) expect.soft(latestPrompt).toContain('Answer A');
       expect.soft(hasResult.at(-1)).toBe(true);
       expect(await copies()).toEqual([call!.id]);
       const observerCalls = [...observer.doStreamCalls, ...observer.doGenerateCalls];
