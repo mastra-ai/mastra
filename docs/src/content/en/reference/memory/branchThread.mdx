@@ -81,7 +81,7 @@ The `thread` object doesn't expose Mastra's reserved lineage metadata or interna
 
 ## Fork boundary and message identity
 
-If a tool call is suspended or waiting for approval, the shared history ends immediately before the first such message. The child gets copies through the requested point without the waiting calls. Branching fails if the first message is waiting.
+If a tool call is unfinished (waiting for approval, suspended, or still running), the shared history ends immediately before the first such message. The child gets copies through the requested point without the waiting calls. Branching fails if the first message is waiting.
 
 `branch.branchPointMessageId` identifies the last shared message. Use `copiedMessageIds?.[sourceId]` to find a copy in the child. A message removed entirely has no entry. The map is absent if nothing was copied. Branch lists never include the map.
 
@@ -96,9 +96,9 @@ Messages created after the fork are visible only on their own path:
 
 ## Derived memory
 
-If an observation summary or buffer crosses the shared boundary before a waiting call, the child starts Observational Memory afresh. This can require another observation of earlier messages. Existing branches keep their original boundaries.
+The child keeps the parent's active summary, which may mention the pending request. The observation cursor stops at the shared boundary. Mastra drops buffered observations that cross that boundary when it splits history before a waiting call. Existing branches keep their original boundaries.
 
-Otherwise, branch creation snapshots the current active derived state rather than reconstructing state as it existed at the fork:
+Branch creation snapshots the current active derived state rather than reconstructing state as it existed at the fork:
 
 - **Thread-scoped Observational Memory**: The active record is copied into child-owned storage. Reachable message references keep their IDs. Unreachable references are removed.
 - **Resource-scoped Observational Memory**: The active record is copied into child-owned storage keyed by the child thread while retaining the real resource identity. Later source and child updates are isolated.

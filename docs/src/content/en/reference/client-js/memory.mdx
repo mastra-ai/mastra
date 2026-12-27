@@ -140,7 +140,7 @@ The request doesn't accept a destination ID or resource ID, so Mastra generates 
 }
 ```
 
-If a tool call is suspended or waiting for approval, the shared history ends immediately before the first such message. The child gets copies through the requested point without the waiting calls. Branching fails if the first message is waiting.
+If a tool call is unfinished (waiting for approval, suspended, or still running), the shared history ends immediately before the first such message. The child gets copies through the requested point without the waiting calls. Branching fails if the first message is waiting.
 
 `branch.branchPointMessageId` identifies the last shared message. Use `copiedMessageIds?.[sourceId]` to find a copy in the child. A message removed entirely has no entry. The map is absent if nothing was copied. Branch lists never include the map.
 

@@ -3,15 +3,11 @@ import { createThreadBranchError } from './core-compat';
 
 function waitingCalls({ content }: MastraDBMessage) {
   const ids = new Set<string>();
-  for (const key of ['pendingToolApprovals', 'suspendedTools']) {
-    const waiting = content.metadata?.[key];
-    if (waiting && typeof waiting === 'object') for (const id of Object.keys(waiting)) ids.add(id);
-  }
+  // Approval metadata disappears as soon as execution starts, before the result is saved.
   for (const part of content.parts) {
     if (part.type !== 'tool-invocation') continue;
     const { state, toolCallId } = part.toolInvocation;
-    if (state === 'approval-requested') ids.add(toolCallId);
-    if (state === 'result' || state === 'output-denied' || state === 'output-error') ids.delete(toolCallId);
+    if (state !== 'result' && state !== 'output-denied' && state !== 'output-error') ids.add(toolCallId);
   }
   return ids;
 }
@@ -39,6 +35,16 @@ export function copyApprovalSuffix(suffix: MastraDBMessage[], point: MastraDBMes
       content.parts = content.parts.filter(
         part => part.type !== 'tool-invocation' || !waiting.has(part.toolInvocation.toolCallId),
       );
+      // A provider reasoning item needs a following item in the same step.
+      let hasFollowingItem = false;
+      content.parts = content.parts
+        .reverse()
+        .filter(part => {
+          if (part.type === 'reasoning') return hasFollowingItem;
+          hasFollowingItem = part.type !== 'step-start';
+          return true;
+        })
+        .reverse();
       if (content.toolInvocations)
         content.toolInvocations = content.toolInvocations.filter(call => !waiting.has(call.toolCallId));
       if (!content.parts.some(part => part.type !== 'step-start' && (part.type !== 'text' || part.text.length > 0)))

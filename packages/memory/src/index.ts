@@ -111,10 +111,7 @@ import {
 import type { ThreadBranchSegment } from './branching/query';
 import { queryDistinctMessages, queryReachableVectorResults } from './branching/semantic-recall';
 import type { ObservationalMemory, ObservationalMemoryConfig } from './processors/observational-memory';
-import {
-  getDurableObservedMessageIds,
-  withDurableObservationCursor,
-} from './processors/observational-memory/message-utils';
+import { withDurableObservationCursor } from './processors/observational-memory/message-utils';
 import { remapObservationalMemoryRecord } from './processors/observational-memory/remap-record';
 import { summarizeConversation, SUMMARIZE_THREAD_DEFAULTS } from './processors/observational-memory/summarize';
 import type {
@@ -2433,7 +2430,7 @@ export class Memory extends MastraMemory {
               memoryStore,
               sourceLineage: currentLineage,
               branchPoint: point,
-              firstCopied: suffix[0],
+              splitAtWaitingCall: suffix.length > 0,
               childThreadId,
               resourceId: currentSource.thread.resourceId,
               scope: observationalMemoryConfig.scope ?? 'thread',
@@ -2510,7 +2507,7 @@ export class Memory extends MastraMemory {
     memoryStore,
     sourceLineage,
     branchPoint,
-    firstCopied,
+    splitAtWaitingCall,
     childThreadId,
     resourceId,
     scope,
@@ -2518,7 +2515,7 @@ export class Memory extends MastraMemory {
     memoryStore: MemoryStorage;
     sourceLineage: Awaited<ReturnType<typeof resolveThreadLineage>>;
     branchPoint: MastraDBMessage;
-    firstCopied?: MastraDBMessage;
+    splitAtWaitingCall: boolean;
     childThreadId: string;
     resourceId: string;
     scope: 'thread' | 'resource';
@@ -2529,27 +2526,24 @@ export class Memory extends MastraMemory {
     const sourceRecord = await memoryStore.getObservationalMemory(sourceStorageThreadId, resourceId);
     if (!sourceRecord) return;
 
-    if (firstCopied) {
-      // A summary cannot be edited to remove just the parent's pending call.
-      const excluded = new Set(
-        sourceLineage.messages.filter(m => compareMessageTuples(m, branchPoint) > 0).map(m => m.id),
-      );
-      if (
-        (sourceRecord.lastObservedAt && new Date(sourceRecord.lastObservedAt) > firstCopied.createdAt) ||
-        sourceRecord.observedMessageIds?.some(id => excluded.has(id)) ||
-        getDurableObservedMessageIds(sourceRecord).some(id => excluded.has(id)) ||
-        sourceRecord.bufferedMessageIds?.some(id => excluded.has(id)) ||
-        sourceRecord.bufferedObservationChunks?.some(chunk => chunk.messageIds.some(id => excluded.has(id)))
-      )
-        return;
-    }
     const reachableMessageIds = Object.fromEntries(
       sourceLineage.messages
         .filter(message => compareMessageTuples(message, branchPoint) <= 0)
         .map(message => [message.id, message.id]),
     );
     const hasher = scope === 'resource' ? await this.hasher : undefined;
-    let cloned = remapObservationalMemoryRecord(sourceRecord, {
+    // End markers prevent rebuilding the active summary. Only discard unactivated
+    // chunks whose text covers messages outside the shared prefix.
+    const record =
+      splitAtWaitingCall && sourceRecord.bufferedObservationChunks
+        ? {
+            ...sourceRecord,
+            bufferedObservationChunks: sourceRecord.bufferedObservationChunks.filter(chunk =>
+              chunk.messageIds.every(id => Object.hasOwn(reachableMessageIds, id)),
+            ),
+          }
+        : sourceRecord;
+    let cloned = remapObservationalMemoryRecord(record, {
       newThreadId: childThreadId,
       newResourceId: resourceId,
       messageIdMap: reachableMessageIds,
