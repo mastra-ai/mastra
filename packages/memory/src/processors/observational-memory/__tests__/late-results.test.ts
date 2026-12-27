@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import type { MastraDBMessage } from '@mastra/core/agent';
+import { MessageList, type MastraDBMessage } from '@mastra/core/agent';
 import { getThreadOMMetadata } from '@mastra/core/memory';
 import { InMemoryStore } from '@mastra/core/storage';
 import { expect, it, vi } from 'vitest';
 import { Memory } from '../../../index';
+import { addLateResults, observationInput } from '../late-results';
 import { ObservationalMemory } from '../observational-memory';
 import { removeThreadObservationState } from '../thread-state';
 
@@ -191,11 +192,9 @@ it('delivers a late result only to the thread that owns the call in resource sco
     observation: { model: 'openai/gpt-4o-mini', messageTokens: 1000, bufferTokens: false },
     reflection: { model: 'openai/gpt-4o-mini', observationTokens: 10000 },
   });
-  const multi = vi
-    .spyOn(om.observer, 'callMultiThread')
-    .mockImplementation(async (_, map) => ({
-      results: new Map([...map.keys()].map(id => [id, { observations: '- note' }])),
-    }));
+  const multi = vi.spyOn(om.observer, 'callMultiThread').mockImplementation(async (_, map) => ({
+    results: new Map([...map.keys()].map(id => [id, { observations: '- note' }])),
+  }));
   const first = [f.message(1, 'x'), f.message(2)];
   await f.storage.saveMessages({ messages: first });
   await f.observe(first, om);
@@ -214,4 +213,55 @@ it('delivers a late result only to the thread that owns the call in resource sco
   expect(batch.has(sibling)).toBe(true);
   expect(JSON.stringify(batch.get(sibling))).not.toContain('LATE-42');
   expect(await f.entry()).toEqual([]);
+});
+
+it('shares the Observer lookup without hiding buffered results from the prompt', async () => {
+  const f = await fixture();
+  await f.park();
+  await f.settle();
+  const record = await f.om.getOrCreateRecord(f.ids.threadId, f.ids.resourceId);
+  await f.om.buffer({ ...f.ids, record, skipMinimumTokenCheck: true, messages: [f.message(3), f.message(4)] });
+  await f.om.settled();
+  const head = await f.om.getOrCreateRecord(f.ids.threadId, f.ids.resourceId);
+  const cycleId = head.bufferedObservationChunks?.[0]?.cycleId;
+  expect(cycleId).toBeTruthy();
+  await f.storage.saveMessages({ messages: [f.message(5, 'y', true)] });
+  const meta = {
+    pendingCalls: [
+      { messageId: 'm1', toolCallId: 'x', cycleId },
+      { messageId: 'm5', toolCallId: 'y' },
+    ],
+  };
+  const list = new MessageList(f.ids);
+  const next = f.message(6);
+  list.add(next, 'input');
+  const read = vi.spyOn(f.storage, 'listMessagesById');
+  const batch = await observationInput(f.storage, f.ids.threadId, meta, head, [next], list);
+  expect(batch.messages.map(m => m.id)).toEqual(['om-late-result:y', next.id]);
+  await addLateResults(f.storage, f.ids.threadId, meta, list);
+  expect(list.get.all.db().map(m => m.id)).toEqual(expect.arrayContaining(['om-late-result:x', 'om-late-result:y']));
+  expect(read).toHaveBeenCalledTimes(1);
+});
+
+it('observes a result settled before branching without consuming the parent entry', async () => {
+  const f = await fixture();
+  await f.park();
+  await f.settle();
+  const memory = new Memory({ storage: f.store, options: { observationalMemory: { model: 'openai/gpt-4o-mini' } } });
+  const { thread } = await memory.branchThread({ threadId: f.ids.threadId, branchPointMessageId: 'm2' });
+  const next = { ...f.message(3), threadId: thread.id };
+  await f.storage.saveMessages({ messages: [next] });
+  await f.om.observe({ ...f.ids, threadId: thread.id, messages: [next], force: true });
+  expect(JSON.stringify(f.calls.mock.calls[0]![1])).toContain('LATE-42');
+  expect(await f.entry()).toMatchObject([{ toolCallId: 'x' }]);
+});
+
+it.each(['approval-requested', 'approval-responded'] as const)('tracks calls stored as %s', async state => {
+  const f = await fixture();
+  const call = f.message(1, 'x');
+  const part = call.content.parts[1];
+  if (part?.type !== 'tool-invocation') throw new Error('missing call');
+  part.toolInvocation.state = state;
+  await f.observe([call, f.message(2)]);
+  expect(await f.entry()).toMatchObject([{ toolCallId: 'x' }]);
 });
