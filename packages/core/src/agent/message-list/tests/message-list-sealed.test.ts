@@ -421,3 +421,74 @@ describe('MessageList sealed message handling', () => {
     expect((newAssistant?.content.parts[0] as { text?: string })?.text).toBe('new content after boundary');
   });
 });
+
+describe('stored copies at the seal boundary', () => {
+  function message(state: 'result' | 'call', sealed = false, extra: MastraMessagePart[] = []): MastraDBMessage {
+    const tool = { toolCallId: 'a1', toolName: 'lookup', args: {} };
+    const invocation = state === 'call' ? { ...tool, state } : { ...tool, state, result: 1 };
+    return {
+      id: 'a',
+      role: 'assistant',
+      createdAt: new Date(1000),
+      content: {
+        format: 2,
+        content: 'before',
+        parts: [{ type: 'text', text: 'before' }, { type: 'tool-invocation', toolInvocation: invocation }, ...extra],
+        toolInvocations: [invocation],
+        metadata: { mastra: { sealed } },
+      },
+    };
+  }
+  const step = { type: 'step-start' as const };
+  it('reloads an extra step without assigning another ID', () => {
+    const list = new MessageList();
+    list.add(message('result', true), 'memory');
+    list.add(message('result', false, [step]), 'memory');
+    expect(list.get.all.db().map(m => [m.id, m.content.parts.length])).toEqual([['a', 3]]);
+  });
+  it('reloads the result of a sealed call', () => {
+    const list = new MessageList();
+    list.add(message('call', true), 'memory');
+    list.add(message('result'), 'memory');
+    expect(list.get.all.db()).toMatchObject([{ id: 'a', content: { toolInvocations: [{ state: 'result' }] } }]);
+  });
+  it('updates history before a later sealed message', () => {
+    const list = new MessageList();
+    list.add(message('call'), 'memory');
+    list.add(
+      {
+        id: 'b',
+        role: 'user',
+        createdAt: new Date(2000),
+        content: { format: 2, parts: [{ type: 'text', text: 'later' }], metadata: { mastra: { sealed: true } } },
+      },
+      'memory',
+    );
+    list.add(message('result', false, [step]), 'memory');
+    expect(list.get.all.db().map(m => m.id)).toEqual(['a', 'b']);
+    expect(list.get.all.db()[0]?.content.toolInvocations?.[0]?.state).toBe('result');
+  });
+  it.each(['memory', 'response'] as const)('keeps a %s result when storage still has a pending call', source => {
+    const list = new MessageList();
+    list.add(message('result', true), source);
+    const original = list.get.all.db()[0];
+    list.add(message('call', source === 'response'), 'memory');
+    expect(list.get.all.db()).toHaveLength(1);
+    expect(list.get.all.db()[0]).toBe(original);
+    expect(original?.content.toolInvocations?.[0]?.state).toBe('result');
+  });
+  it('keeps a tool call only on its original side of a response split', async () => {
+    const list = new MessageList();
+    list.add(message('result', true), 'response');
+    const next = message('result', false, [{ type: 'text', text: 'more' }]);
+    next.content.content = 'beforemore';
+    list.add(next, 'response');
+    const prompt = await list.get.all.aiV5.llmPrompt();
+    expect(
+      prompt.flatMap(m =>
+        m.role === 'assistant' && typeof m.content !== 'string' ? m.content.filter(p => p.type === 'tool-call') : [],
+      ),
+    ).toHaveLength(1);
+    expect(list.get.all.db()[1]?.content).toMatchObject({ content: 'more', toolInvocations: [] });
+  });
+});
