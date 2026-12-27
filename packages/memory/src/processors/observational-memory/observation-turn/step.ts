@@ -1,14 +1,15 @@
 import type { MastraDBMessage, MessageList } from '@mastra/core/agent';
 import { getThreadOMMetadata } from '@mastra/core/memory';
-
 import { omDebug } from '../debug';
+
 import { isOmModelExecutionError } from '../error';
+import { addLateResults, beginLateResultTurn } from '../late-results';
 import { filterObservedMessages, getObservableMessages } from '../message-utils';
 import { getLastActivityFromMessages, getLatestStepParts } from '../observational-memory';
 import { resolveRetentionFloor } from '../thresholds';
 import { timePhase } from '../tracing';
 
-import { selectSafeBufferPrefix } from './safe-buffer-prefix';
+import { hasPendingToolCall, selectSafeBufferPrefix } from './safe-buffer-prefix';
 import type { ObservationTurn } from './turn';
 import type { StepContext } from './types';
 
@@ -88,6 +89,7 @@ export class ObservationStep {
     // new head (storage resolves the head and carries chunks across the rollover).
     const step0Messages = this.stepNumber === 0 ? getObservableMessages(messageList) : [];
     if (this.stepNumber === 0) {
+      beginLateResultTurn(messageList);
       const activation = await this.timed('activate', () =>
         om.activate({
           abortSignal: this.turn.abortSignal,
@@ -224,9 +226,14 @@ export class ObservationStep {
       // When there simply are no candidates, still call buffer() (as before) so it
       // records the boundary and this interval doesn't re-trigger every step.
       const deferred = candidates.length > 0 && safeCandidates.length === 0;
-      if (safeCandidates.length > 0) {
+      // A pending call loaded from memory can settle in another run after this read.
+      // Keep it in the observer input, but don't overwrite the result with our stale copy.
+      const writable = safeCandidates.filter(
+        message => generatedResponseIds.has(message.id) || !hasPendingToolCall(message),
+      );
+      if (writable.length > 0) {
         this.turn.abortSignal?.throwIfAborted();
-        om.sealMessagesForBuffering(safeCandidates);
+        om.sealMessagesForBuffering(writable);
 
         try {
           await this.turn.hooks?.onBufferChunkSealed?.();
@@ -239,24 +246,29 @@ export class ObservationStep {
         this.turn.abortSignal?.throwIfAborted();
         if (this.turn.memory) {
           const memory = this.turn.memory;
+          // Loaded messages belong to other runs. Even a completed tool result may have grown a final answer.
+          const turnIds = new Set([
+            ...messageList.get.input.db().map(message => message.id),
+            ...generatedResponseIds,
+            ...this.turn.drainedPartKeys.keys(),
+          ]);
+          const owned = writable.filter(message => turnIds.has(message.id));
           await this.timed('save', () =>
             memory.persistMessages(
-              safeCandidates,
-              safeCandidates.filter(message => generatedResponseIds.has(message.id)).map(message => message.id),
+              owned,
+              owned.filter(message => generatedResponseIds.has(message.id)).map(message => message.id),
               this.turn.observabilityContext,
             ),
           );
         }
 
-        // Once a buffered chunk has been sealed and persisted, it should no longer
-        // remain in the live response bucket. Move the exact same messages into
-        // memory so later step-save drains don't pull them back out and grow them
-        // again under the old response id. Input messages stay put: they don't grow,
-        // and semantic recall embeds the turn's new user messages from the input bucket.
+        // Rotating the response ID can mark another run's pending call as our response.
+        // Return all buffered output to memory, including messages we could not seal or save.
+        // Keep inputs in their bucket for semantic recall.
         const inputIds = new Set(messageList.get.input.db().map(msg => msg.id));
-        const sealedOutput = safeCandidates.filter(msg => !inputIds.has(msg.id));
-        messageList.removeByIds(sealedOutput.map(msg => msg.id));
-        if (sealedOutput.length) messageList.add(sealedOutput, 'memory');
+        const bufferedOutput = safeCandidates.filter(msg => !inputIds.has(msg.id));
+        messageList.removeByIds(bufferedOutput.map(msg => msg.id));
+        if (bufferedOutput.length) messageList.add(bufferedOutput, 'memory');
       }
 
       if (!deferred) {
@@ -266,6 +278,7 @@ export class ObservationStep {
               threadId,
               resourceId,
               messages: safeCandidates,
+              lateResultList: messageList,
               pendingTokens: statusSnapshot.pendingTokens,
               record: statusSnapshot.record,
               writer: this.turn.writer,
@@ -486,7 +499,10 @@ export class ObservationStep {
 
     // The continuation hints and the fallback cursor come from the same thread row, so it is read once.
     const cursorThreadId = didThresholdCleanup ? undefined : this.turn.record.threadId;
-    const thread = cursorThreadId === threadId ? await this.readThread(threadId) : undefined;
+    const thread =
+      cursorThreadId === threadId || (this.stepNumber === 0 && this.turn.record.activeObservations)
+        ? await this.readThread(threadId)
+        : undefined;
 
     // ── Build system messages (one per cache-stable chunk) ────
     const buildStartedAt = Date.now();
@@ -523,6 +539,8 @@ export class ObservationStep {
       });
     }
 
+    if (this.stepNumber === 0)
+      await addLateResults(om.getStorage(), threadId, getThreadOMMetadata(thread?.metadata), messageList);
     this._context = {
       systemMessage,
       observerExchange,

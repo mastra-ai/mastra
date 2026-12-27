@@ -33,6 +33,7 @@ export interface ObservationRunOpts {
    * message before it reaches storage (see `streamMarker`).
    */
   messageList?: MessageList;
+  lateResultList?: MessageList;
 
   /** Pre-generated cycle ID (async buffer only — sync/resource auto-generate). */
   cycleId?: string;

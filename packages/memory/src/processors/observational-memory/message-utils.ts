@@ -308,11 +308,15 @@ const REPLAYABLE_REASONING_KEYS = [
   'thoughtSignature',
 ];
 
+export function isSyntheticMessage(id: string) {
+  return id === 'om-continuation' || id?.startsWith('om-late-result:');
+}
+
 /**
  * Get the messages Observational Memory is allowed to work with.
  *
- * Messages supplied through the `context` option and the synthetic `om-continuation`
- * message are prompt-only input. Core's persistence contract already treats context as
+ * Messages supplied through the `context` option and synthetic continuation or late-result
+ * messages are prompt-only input. Core's persistence contract already treats context as
  * never-persist, while the continuation remains memory-sourced so it can stay in the live
  * actor prompt.
  *
@@ -323,7 +327,7 @@ const REPLAYABLE_REASONING_KEYS = [
 export function getObservableMessages(messageList: MessageList): MastraDBMessage[] {
   const contextMessageIds = messageList.makeMessageSourceChecker().context;
   return messageList.get.all.db().filter(message => {
-    return message.id !== 'om-continuation' && !contextMessageIds.has(message.id);
+    return !isSyntheticMessage(message.id) && !contextMessageIds.has(message.id);
   });
 }
 
@@ -374,7 +378,7 @@ export function filterObservedMessages(opts: {
       const msg = allMessages[i];
       if (
         msg?.id &&
-        msg.id !== 'om-continuation' &&
+        !isSyntheticMessage(msg.id) &&
         !preserveMessageIds.has(msg.id) &&
         !hasPendingToolResultPair(msg, pendingToolResultIds)
       ) {
@@ -401,7 +405,7 @@ export function filterObservedMessages(opts: {
     const messagesToRemove: string[] = [];
 
     for (const msg of allMessages) {
-      if (!msg?.id || msg.id === 'om-continuation' || preserveMessageIds.has(msg.id)) continue;
+      if (!msg?.id || isSyntheticMessage(msg.id) || preserveMessageIds.has(msg.id)) continue;
       const hasPendingPair = hasPendingToolResultPair(msg, pendingToolResultIds);
 
       if (observedIds.has(msg.id)) {
