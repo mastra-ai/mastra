@@ -1,0 +1,65 @@
+import { execFileSync } from 'node:child_process';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, expect, it } from 'vitest';
+import { setup } from './shared-thread-agent';
+
+let dir: string;
+let url: string;
+beforeEach(async () => {
+  dir = await mkdtemp(join(tmpdir(), 'shared-thread-'));
+  url = `file:${join(dir, 'test.db')}`;
+});
+let active: ReturnType<typeof setup>;
+afterEach(async () => {
+  await active?.storage.close();
+  await rm(dir, { recursive: true, force: true });
+});
+function start(...args: Parameters<typeof setup>) {
+  active = setup(...args);
+  return active;
+}
+it.each([true, false])('keeps the intervening reply out of the resumed stream (approve: %s)', async approve => {
+  const t = start(url, [{ call: 'c1' }, { text: 'Answer B' }, { text: 'Answer A' }]);
+  const a = await t.ask('Question A');
+  await t.ask('Question B');
+  const reply = await t.answer(a, 'c1', approve);
+  expect.soft(reply).toEqual({ text: 'Answer A', deltas: 'Answer A' });
+  expect(await t.stored()).toEqual(['Answer A', 'Answer B', approve ? 'c1:result' : 'c1:output-denied']);
+});
+it.each([false, true])('preserves both parked calls and replies (overlap: %s)', async overlap => {
+  const started = Promise.withResolvers<void>();
+  const gate = Promise.withResolvers<void>();
+  const t = start(url, [
+    { call: 'c1' },
+    { call: 'c2' },
+    { text: 'Answer A', started: started.resolve, wait: overlap ? gate.promise : undefined },
+    { text: 'Answer B' },
+  ]);
+  const a = await t.ask('Question A');
+  const b = await t.ask('Question B');
+  const resumed = t.answer(a, 'c1');
+  if (overlap) await started.promise;
+  else await resumed;
+  try {
+    expect.soft((await t.answer(b, 'c2')).text).toBe('Answer B');
+  } finally {
+    gate.resolve();
+  }
+  expect.soft((await resumed).text).toBe('Answer A');
+  expect(await t.stored()).toEqual(['Answer A', 'Answer B', 'c1:result', 'c2:result']);
+});
+it.each([false, true])('resumes in a different process (durable: %s)', async durable => {
+  // Park and finish the intervening turn in a separate process. Only the database survives.
+  const runId = execFileSync(process.execPath, ['--import', 'tsx', 'src/park-shared-thread.mts', url, String(durable)], {
+    encoding: 'utf8',
+    timeout: 30000,
+  }).trim();
+  const t = start(url, [{ text: 'Answer A' }], durable);
+  expect.soft((await t.answer(runId, 'c1')).text).toBe('Answer A');
+  // The checkpointed engine continues in A's original tool message. B stays separate in both engines.
+  expect(await t.stored()).toEqual(
+    durable ? ['Answer B', 'c1:result + Answer A'] : ['Answer A', 'Answer B', 'c1:result'],
+  );
+});
