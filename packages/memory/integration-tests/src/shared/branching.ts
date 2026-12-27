@@ -1,3 +1,5 @@
+import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-sdk-v5/test';
+import { Agent } from '@mastra/core/agent';
 import type { MastraDBMessage } from '@mastra/core/agent';
 import { MASTRA_THREAD_BRANCH_METADATA_KEY, MASTRA_THREAD_BRANCH_STATE_METADATA_KEY } from '@mastra/core/memory';
 import type { MemoryStorage } from '@mastra/core/storage';
@@ -78,6 +80,37 @@ export function getBranchingTests(name: string, createContext: () => Promise<Bra
         expect(JSON.stringify(rows.messages)).not.toContain('parent-run');
       },
     );
+
+    it('continues on the child without the parent approval or tool', async () => {
+      const { memory } = context;
+      await memory.createThread({ threadId: 'root', resourceId: 'r' });
+      await memory.saveMessages({ messages: [message('a', 'root', 'r'), waiting('b', ['parent-call'])] });
+      const child = await memory.branchThread({ threadId: 'root', branchPointMessageId: 'b' });
+      const prompts: string[] = [];
+      const model = new MockLanguageModelV2({
+        doStream: async ({ prompt }) => {
+          prompts.push(JSON.stringify(prompt));
+          return {
+            stream: convertArrayToReadableStream([
+              { type: 'stream-start', warnings: [] },
+              { type: 'text-start', id: 't' },
+              { type: 'text-delta', id: 't', delta: 'Ready' },
+              { type: 'text-end', id: 't' },
+              { type: 'finish', finishReason: 'stop', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } },
+            ]),
+          };
+        },
+      });
+      const agent = new Agent({ id: 'child', name: 'Child', instructions: 'Continue.', memory, model });
+      const stream = await agent.stream('Next', {
+        memory: { thread: child.thread.id, resource: 'r', options: { lastMessages: 10 } },
+      });
+      await stream.consumeStream();
+      expect(await stream.text).toBe('Ready');
+      expect(prompts.join('')).not.toContain('parent-call');
+      const { messages } = await memory.recall({ threadId: child.thread.id, resourceId: 'r', perPage: false });
+      expect(JSON.stringify(messages)).not.toContain('parent-call');
+    });
 
     it('copies the ordered tail through a later fork, retaining finished calls but no waits', async () => {
       const { memory } = context;

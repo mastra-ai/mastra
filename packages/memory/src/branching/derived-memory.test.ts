@@ -60,6 +60,33 @@ async function seedRecord(store: MemoryStorage, scope: 'thread' | 'resource'): P
 }
 
 describe('branch-owned Observational Memory', () => {
+  it.each(['summary', 'buffer', 'neither'])(
+    'restarts child observations only when the %s crosses a waiting call',
+    async crossing => {
+      const memory = new Memory({
+        storage: new InMemoryStore(),
+        options: { observationalMemory: { enabled: true, scope: 'thread' } },
+      });
+      const store = (await memory.storage.getStore('memory'))!;
+      await memory.createThread({ threadId: 'root', resourceId });
+      const row = message('post-fork', secondTime);
+      row.role = 'assistant';
+      row.content.metadata = { pendingToolApprovals: { x: { toolCallId: 'x' } } };
+      row.content.parts.push({
+        type: 'tool-invocation',
+        toolInvocation: { state: 'call', toolName: 'ask', toolCallId: 'x', args: {} },
+      });
+      await memory.saveMessages({ messages: [message('reachable', firstTime), row] });
+      const record = await seedRecord(store, 'thread');
+      record.observedMessageIds = crossing === 'summary' ? ['post-fork'] : ['reachable'];
+      record.bufferedMessageIds = crossing === 'buffer' ? ['post-fork'] : [];
+      const child = await memory.branchThread({ threadId: 'root', branchPointMessageId: 'post-fork' });
+      const copy = await store.getObservationalMemory(child.thread.id, resourceId);
+      if (crossing === 'neither') expect(copy?.activeObservations).toBe('current aggregate state');
+      else expect(copy).toBeFalsy();
+    },
+  );
+
   it.each(['thread', 'resource'] as const)(
     'clones the active %s-scoped baseline into child-owned state with reachable references',
     async scope => {
