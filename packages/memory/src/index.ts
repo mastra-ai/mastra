@@ -1686,22 +1686,21 @@ export class Memory extends MastraMemory {
     );
   }
 
-  // An earlier save may have shifted a reply past the branch point without changing its live
-  // timestamp. Only stored replies constrain the next one; a later signal must not move it.
-  private async latestBranchReplyTime(memoryStore: MemoryStorage, threadId: string, start: Date): Promise<number> {
-    for (let page = 0; ; page++) {
-      const { messages, hasMore } = await memoryStore.listMessages({
-        threadId,
-        page,
-        perPage: 40,
-        includeTotal: false,
-        filter: { dateRange: { start } },
-        orderBy: { field: 'createdAt', direction: 'DESC' },
-      });
-      const reply = messages.find(row => row.role === 'assistant');
-      if (reply) return new Date(reply.createdAt).getTime();
-      if (!hasMore || !messages.length) return -Infinity;
-    }
+  // An earlier save may have shifted a reply past the branch point without changing its live timestamp.
+  private async branchReplyFloor(memoryStore: MemoryStorage, threadId: string, start: Date): Promise<number> {
+    const limit = 64;
+    const { messages, hasMore } = await memoryStore.listMessages({
+      threadId,
+      page: 0,
+      perPage: limit,
+      includeTotal: false,
+      filter: { dateRange: { start } },
+      orderBy: { field: 'createdAt', direction: 'DESC' },
+    });
+    // A full page can hide a shifted reply. Append after the newest row instead of paging
+    // through signals. On a complete, shorter page only replies constrain the next reply.
+    const floor = hasMore || messages.length >= limit ? messages[0] : messages.find(row => row.role === 'assistant');
+    return floor ? new Date(floor.createdAt).getTime() : -Infinity;
   }
 
   private async validateMessageMutation({
@@ -1786,8 +1785,8 @@ export class Memory extends MastraMemory {
               Math.max(branchPointTime, storedTailByThread.get(message.threadId)!, listedBefore) + 1,
             );
           } else if (participatesInBranchTree && Number.isFinite(time) && !checkedBranchReplies.has(message.threadId)) {
-            const storedReply = await this.latestBranchReplyTime(memoryStore, message.threadId, message.createdAt);
-            time = Math.max(time, storedReply + 1);
+            const floor = await this.branchReplyFloor(memoryStore, message.threadId, message.createdAt);
+            time = Math.max(time, floor + 1);
             checkedBranchReplies.add(message.threadId);
           }
           const generatedBefore = latestGeneratedTupleByThread.get(message.threadId)?.createdAt.getTime() ?? -Infinity;

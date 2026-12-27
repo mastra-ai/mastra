@@ -993,6 +993,67 @@ describe('branch mutation integrity', () => {
     expect(stored.messages[1]!.createdAt).toEqual(at(2));
   });
 
+  it.each([
+    {
+      name: 'keeps A → tail → B with 64 earlier rows and 300 later signals',
+      earlier: 64,
+      hasReply: true,
+      later: 300,
+      expectedTime: 400,
+    },
+    { name: 'keeps upstream order after 300 signals', earlier: 0, hasReply: true, later: 300, expectedTime: 400 },
+    { name: 'appends on an exactly full page', earlier: 0, hasReply: true, later: 63, expectedTime: 163 },
+    {
+      name: 'appends after 300 signals without a stored reply',
+      earlier: 0,
+      hasReply: false,
+      later: 300,
+      expectedTime: 400,
+    },
+    { name: 'keeps live time without a stored reply', earlier: 0, hasReply: false, later: 1, expectedTime: 1 },
+    { name: 'follows the newest row when it is a reply', earlier: 0, hasReply: true, later: 0, expectedTime: 2 },
+  ])('one branch page: $name', async ({ earlier, hasReply, later, expectedTime }) => {
+    const { thread } = await memory.branchThread({ threadId: 'root', branchPointMessageId: 'fork' });
+    const at = (ms: number) => new Date(forkTime.getTime() + ms);
+    await memory.saveMessages({ messages: [{ ...message('unrelated', 'root', at(1000)), role: 'assistant' }] });
+    const rows = Array.from({ length: earlier }, (_, i) => message(`earlier-${i}`, thread.id, at(i + 2)));
+    if (rows.length) await memory.saveMessages({ messages: rows });
+    const first = { ...message('A', thread.id, forkTime), role: 'assistant' as const };
+    if (hasReply) await memory.persistMessages([first], [first.id]);
+    const signals = Array.from({ length: later }, (_, i) => ({
+      ...message(`signal-${i}`, thread.id, at(i + 100)),
+      role: 'signal' as const,
+    }));
+    if (signals.length) await memory.saveMessages({ messages: signals });
+
+    const second = { ...message('B', thread.id, at(1)), role: 'assistant' as const };
+    const pages = vi.spyOn(store, 'listMessages');
+    await memory.persistMessages([second], [second.id]);
+    expect(pages).toHaveBeenCalledTimes(1);
+    expect(pages).toHaveBeenCalledWith(
+      expect.objectContaining({
+        threadId: thread.id,
+        page: 0,
+        perPage: 64,
+        includeTotal: false,
+        orderBy: { field: 'createdAt', direction: 'DESC' },
+      }),
+    );
+
+    const stored = await store.listMessages({
+      threadId: thread.id,
+      perPage: false,
+      orderBy: { field: 'createdAt', direction: 'ASC' },
+    });
+    const signalIds = signals.map(row => row.id);
+    expect(stored.messages.map(row => row.id)).toEqual([
+      ...rows.map(row => row.id),
+      ...(hasReply ? ['A'] : []),
+      ...(expectedTime === 1 ? ['B', ...signalIds] : [...signalIds, 'B']),
+    ]);
+    expect(stored.messages.find(row => row.id === 'B')!.createdAt).toEqual(at(expectedTime));
+  });
+
   it('does not let message properties activate generated timestamp normalization', async () => {
     const branch = await memory.branchThread({ threadId: 'root', branchPointMessageId: 'fork' });
     const spoofed = Object.assign(message('aaa-spoofed', branch.thread.id, forkTime), {
