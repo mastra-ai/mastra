@@ -223,13 +223,25 @@ export async function updateThreadMetadata(
     fence?: RunFence;
   },
 ): Promise<StorageThreadType | null> {
-  return ctx.db.tx(async client => {
-    await assertMemoryFence(ctx, client, fence, 'updateThreadMetadata');
-    const thread = await lockThread(ctx, client, id);
-    if (!thread || (resourceId !== undefined && thread.resourceId !== resourceId)) return null;
-    const metadata = update({ ...thread });
-    return metadata ? writeThread(ctx, client, thread, metadata) : thread;
-  });
+  let callbackFailed = false;
+  try {
+    return await ctx.db.tx(async client => {
+      await assertMemoryFence(ctx, client, fence, 'updateThreadMetadata');
+      const thread = await lockThread(ctx, client, id);
+      if (!thread || (resourceId !== undefined && thread.resourceId !== resourceId)) return null;
+      let metadata: Record<string, unknown> | undefined;
+      try {
+        metadata = update({ ...thread });
+      } catch (error) {
+        callbackFailed = true;
+        throw error;
+      }
+      return metadata ? writeThread(ctx, client, thread, metadata) : thread;
+    });
+  } catch (error) {
+    if (callbackFailed || error instanceof MastraError) throw error;
+    throw storageError('UPDATE_THREAD_METADATA', 'FAILED', { threadId: id }, error);
+  }
 }
 
 async function lockThread(ctx: MemoryContext, client: OracleTxClient, id: string) {
