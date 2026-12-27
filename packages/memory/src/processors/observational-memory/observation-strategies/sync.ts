@@ -1,13 +1,14 @@
 import type { MastraDBMessage } from '@mastra/core/agent';
 import { getThreadOMMetadata } from '@mastra/core/memory';
 import type { ObservationalMemoryRecord } from '@mastra/core/storage';
-
 import { omDebug } from '../debug';
+
 import {
   applyExtractorHooks,
   buildThreadMetadataFromExtractedValues,
   getPriorExtractedValues,
 } from '../extracted-values';
+import { observationInput } from '../late-results';
 import {
   createObservationEndMarker,
   createObservationFailedMarker,
@@ -25,6 +26,7 @@ import { saveObservationMetadata } from './thread-metadata';
 import type { ObservationPersistOutcome, ObservationRunOpts, ObserverOutput, ProcessedObservation } from './types';
 
 export class SyncObservationStrategy extends ObservationStrategy {
+  private delivery?: Awaited<ReturnType<typeof observationInput>>;
   private readonly startedAt = new Date().toISOString();
   private readonly lastMessage: MastraDBMessage | undefined;
   private cycleId?: string;
@@ -116,7 +118,15 @@ export class SyncObservationStrategy extends ObservationStrategy {
     const omMeta = thread ? getThreadOMMetadata(thread.metadata) : undefined;
     this.priorExtractedValues = getPriorExtractedValues(omMeta, this.observationConfig.extractors);
 
-    const result = await this.deps.observer.call(observerContext, messages, this.opts.abortSignal, {
+    this.delivery = await observationInput(
+      this.storage,
+      this.opts.threadId,
+      omMeta,
+      this.opts.record,
+      messages,
+      this.opts.messageList,
+    );
+    const result = await this.deps.observer.call(observerContext, this.delivery.messages, this.opts.abortSignal, {
       wasTruncated,
       requestContext: this.opts.requestContext,
       observabilityContext: this.opts.observabilityContext,
@@ -247,6 +257,7 @@ export class SyncObservationStrategy extends ObservationStrategy {
     // Commit first. The thread cursor and the completion marker below are what remove the
     // observed messages from the live context, so they may only follow a commit that landed
     // on the head generation.
+    await this.delivery?.record();
     const committed = await this.commitActiveObservationsToHead({
       processed,
       composedFrom: this.composedFrom,
@@ -257,6 +268,7 @@ export class SyncObservationStrategy extends ObservationStrategy {
     if (!committed) {
       return { status: 'not-committed', reason: 'the observational memory head kept changing during the commit' };
     }
+    if (!committed.alreadyCovered) await this.delivery?.commit();
     processed = committed.processed;
     // Index only the group this commit added, before anything below can fail the cycle. Earlier
     // groups were indexed by the cycle that added them, and reflected groups are not observation
@@ -304,7 +316,9 @@ export class SyncObservationStrategy extends ObservationStrategy {
   }
 
   async emitEndMarkers(cycleId: string, processed: ProcessedObservation) {
-    const actualTokensObserved = await this.tokenCounter.countMessagesAsync(this.opts.messages);
+    const actualTokensObserved = await this.tokenCounter.countMessagesAsync(
+      this.delivery?.messages ?? this.opts.messages,
+    );
     if (this.lastMessage?.id) {
       const endMarker = createObservationEndMarker({
         cycleId,

@@ -2,10 +2,10 @@ import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { getThreadOMMetadata } from '@mastra/core/memory';
 import type { MastraDBMessage } from '@mastra/core/agent';
 import { Agent } from '@mastra/core/agent';
 import { Mastra } from '@mastra/core/mastra';
+import { getThreadOMMetadata } from '@mastra/core/memory';
 import { createTool } from '@mastra/core/tools';
 import { LibSQLStore } from '@mastra/libsql';
 import { Memory } from '@mastra/memory';
@@ -200,7 +200,7 @@ it.each(['approved', 'buffered', 'during execution', 'declined', 'threw', 'large
       description: 'Check a ticket',
       inputSchema: z.object({}),
       requireApproval: true,
-      toModelOutput: () => ({ type: 'text', value: 'short output' }),
+      ...(mode === 'large' ? { toModelOutput: () => ({ type: 'text' as const, value: 'short output' }) } : {}),
       execute: async () => {
         running.resolve();
         await finish.promise;
@@ -270,7 +270,13 @@ it.each(['approved', 'buffered', 'during execution', 'declined', 'threw', 'large
       expect(
         later.filter(call =>
           JSON.stringify(call.prompt).includes(
-            mode === 'declined' ? 'guarded' : mode === 'threw' ? 'ticket failed' : 'LATE-42',
+            mode === 'declined'
+              ? 'guarded'
+              : mode === 'threw'
+                ? 'ticket failed'
+                : mode === 'large'
+                  ? 'short output'
+                  : 'LATE-42',
           ),
         ),
       ).toHaveLength(1);

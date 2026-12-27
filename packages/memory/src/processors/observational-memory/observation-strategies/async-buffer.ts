@@ -1,12 +1,13 @@
 import type { MastraDBMessage } from '@mastra/core/agent';
 import { getThreadOMMetadata } from '@mastra/core/memory';
-
 import { omDebug, omError } from '../debug';
+
 import {
   applyExtractorHooks,
   buildThreadMetadataFromExtractedValues,
   getPriorExtractedValues,
 } from '../extracted-values';
+import { observationInput } from '../late-results';
 import { createBufferingEndMarker, createBufferingFailedMarker, createThreadUpdateMarker } from '../markers';
 import { getBufferedChunks, combineObservationsForBuffering } from '../message-utils';
 
@@ -21,6 +22,7 @@ import { saveObservationMetadata } from './thread-metadata';
 import type { ObservationPersistOutcome, ObservationRunOpts, ObserverOutput, ProcessedObservation } from './types';
 
 export class AsyncBufferObservationStrategy extends ObservationStrategy {
+  private delivery?: Awaited<ReturnType<typeof observationInput>>;
   private readonly startedAt: string;
   private readonly cycleId: string;
   private priorExtractedValues?: Record<string, unknown>;
@@ -64,7 +66,15 @@ export class AsyncBufferObservationStrategy extends ObservationStrategy {
     const omMeta = thread ? getThreadOMMetadata(thread.metadata) : undefined;
     this.priorExtractedValues = getPriorExtractedValues(omMeta, this.observationConfig.extractors);
 
-    const result = await this.deps.observer.call(observerContext, messages, undefined, {
+    this.delivery = await observationInput(
+      this.storage,
+      this.opts.threadId,
+      omMeta,
+      this.opts.record,
+      messages,
+      this.opts.lateResultList,
+    );
+    const result = await this.deps.observer.call(observerContext, this.delivery.messages, undefined, {
       skipContinuationHints: true,
       wasTruncated,
       requestContext: this.opts.requestContext,
@@ -166,7 +176,8 @@ export class AsyncBufferObservationStrategy extends ObservationStrategy {
       return { status: 'not-committed', reason: 'the observational memory record was cleared' };
     }
 
-    const messageTokens = await this.tokenCounter.countMessagesAsync(messages);
+    await this.delivery?.record();
+    const messageTokens = await this.tokenCounter.countMessagesAsync(this.delivery?.messages ?? messages);
     let appendAttempts = 0;
     let targetId = record.id;
     const appendResult = await withRetry(
@@ -227,6 +238,7 @@ export class AsyncBufferObservationStrategy extends ObservationStrategy {
       committedRecord = head;
     } else {
       this.persistedRecordId = appendResult.recordId;
+      await this.delivery?.commit(this.cycleId);
     }
     // The chunk is buffered and can be activated from here on, so mark the cycle done now
     // rather than after the post-persist work below. That keeps the buffering-end marker
@@ -296,7 +308,7 @@ export class AsyncBufferObservationStrategy extends ObservationStrategy {
 
   private async emitBufferingEndMarker(processed: ProcessedObservation) {
     const { record, threadId, messages } = this.opts;
-    const tokensBuffered = await this.tokenCounter.countMessagesAsync(messages);
+    const tokensBuffered = await this.tokenCounter.countMessagesAsync(this.delivery?.messages ?? messages);
     const updatedRecord = await this.storage.getObservationalMemory(record.threadId, record.resourceId);
     const updatedChunks = getBufferedChunks(updatedRecord);
     const totalBufferedTokens =

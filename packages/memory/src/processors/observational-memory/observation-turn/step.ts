@@ -1,8 +1,9 @@
 import type { MastraDBMessage, MessageList } from '@mastra/core/agent';
 import { getThreadOMMetadata } from '@mastra/core/memory';
-
 import { omDebug } from '../debug';
+
 import { isOmModelExecutionError } from '../error';
+import { addLateResults, beginLateResultTurn } from '../late-results';
 import { filterObservedMessages, getObservableMessages } from '../message-utils';
 import { getLastActivityFromMessages, getLatestStepParts } from '../observational-memory';
 import { resolveRetentionFloor } from '../thresholds';
@@ -88,6 +89,7 @@ export class ObservationStep {
     // new head (storage resolves the head and carries chunks across the rollover).
     const step0Messages = this.stepNumber === 0 ? getObservableMessages(messageList) : [];
     if (this.stepNumber === 0) {
+      beginLateResultTurn(messageList);
       const activation = await this.timed('activate', () =>
         om.activate({
           abortSignal: this.turn.abortSignal,
@@ -278,6 +280,7 @@ export class ObservationStep {
               threadId,
               resourceId,
               messages: safeCandidates,
+              lateResultList: messageList,
               pendingTokens: statusSnapshot.pendingTokens,
               record: statusSnapshot.record,
               writer: this.turn.writer,
@@ -498,7 +501,10 @@ export class ObservationStep {
 
     // The continuation hints and the fallback cursor come from the same thread row, so it is read once.
     const cursorThreadId = didThresholdCleanup ? undefined : this.turn.record.threadId;
-    const thread = cursorThreadId === threadId ? await this.readThread(threadId) : undefined;
+    const thread =
+      cursorThreadId === threadId || (this.stepNumber === 0 && this.turn.record.activeObservations)
+        ? await this.readThread(threadId)
+        : undefined;
 
     // ── Build system messages (one per cache-stable chunk) ────
     const buildStartedAt = Date.now();
@@ -535,6 +541,8 @@ export class ObservationStep {
       });
     }
 
+    if (this.stepNumber === 0)
+      await addLateResults(om.getStorage(), threadId, getThreadOMMetadata(thread?.metadata), messageList);
     this._context = {
       systemMessage,
       observerExchange,

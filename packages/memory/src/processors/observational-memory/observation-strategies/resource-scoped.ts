@@ -3,8 +3,8 @@ import { getThreadOMMetadata } from '@mastra/core/memory';
 import type { StorageThreadType, ThreadOMMetadata } from '@mastra/core/memory';
 import type { ObservationalMemoryRecord } from '@mastra/core/storage';
 import type { ProviderMetadata } from '@mastra/core/stream';
-
 import { createThreadBranchError } from '../../../branching/core-compat';
+
 import { compareMessageTuples, parseThreadBranchMetadata } from '../../../branching/lineage';
 import { OBSERVATIONAL_MEMORY_DEFAULTS } from '../constants';
 import {
@@ -14,6 +14,7 @@ import {
 } from '../extracted-values';
 import type { Extractor } from '../extractor';
 import { readThreadWindow, trimToNewestWindow } from '../history-window';
+import { observationInput } from '../late-results';
 import {
   createObservationEndMarker,
   createObservationFailedMarker,
@@ -48,6 +49,7 @@ export class ResourceScopedObservationStrategy extends ObservationStrategy {
   private threadTokensToObserve = new Map<string, number>();
   private threadTokenCounts = new Map<string, number>();
   private threadOrder: string[] = [];
+  private deliveries = new Map<string, Awaited<ReturnType<typeof observationInput>>>();
   private messagesByThread = new Map<string, MastraDBMessage[]>();
   private multiThreadResults = new Map<
     string,
@@ -246,7 +248,16 @@ export class ResourceScopedObservationStrategy extends ObservationStrategy {
     const threshold = getMaxThreshold(this.observationConfig.messageTokens);
 
     for (const [threadId, msgs] of this.messagesByThread) {
-      const tokens = await this.tokenCounter.countMessagesAsync(msgs);
+      const delivery = await observationInput(
+        this.storage,
+        threadId,
+        this.priorMetadataByThread.get(threadId),
+        record,
+        msgs,
+        threadId === currentThreadId ? this.opts.messageList : undefined,
+      );
+      this.deliveries.set(threadId, delivery);
+      const tokens = await this.tokenCounter.countMessagesAsync(delivery.messages);
       this.threadTokenCounts.set(threadId, tokens);
     }
 
@@ -347,7 +358,7 @@ export class ResourceScopedObservationStrategy extends ObservationStrategy {
       }
 
       currentBatch.threadIds.push(threadId);
-      currentBatch.threadMap.set(threadId, msgs);
+      currentBatch.threadMap.set(threadId, this.deliveries.get(threadId)?.messages ?? msgs);
       currentBatchTokens += threadTokens;
     }
 
@@ -552,6 +563,7 @@ export class ResourceScopedObservationStrategy extends ObservationStrategy {
     if (!head) {
       return { status: 'not-committed', reason: 'the observational memory record was cleared' };
     }
+    for (const { threadId } of this.observationResults) await this.deliveries.get(threadId)?.record();
     const committed = await this.commitActiveObservationsToHead({
       processed,
       composedFrom: this.composedFrom,
@@ -566,6 +578,7 @@ export class ResourceScopedObservationStrategy extends ObservationStrategy {
     // Index only the groups this commit added, before anything below can fail the cycle. A covered
     // cycle added nothing.
     if (!committed.alreadyCovered) {
+      for (const { threadId } of this.observationResults) await this.deliveries.get(threadId)?.commit();
       const added = this.observationResults.flatMap(({ threadId, threadMessages }) => {
         const group = this.newGroups.get(threadId);
         return group ? [{ group, threadId, observedAt: this.getMaxMessageTimestamp(threadMessages) }] : [];

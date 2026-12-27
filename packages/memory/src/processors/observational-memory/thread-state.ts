@@ -29,7 +29,12 @@ export async function removeThreadObservationState(
       const { om, ...rest } = (thread.metadata?.mastra ?? {}) as Record<string, unknown>;
       if (!om) return undefined;
       if (extractedValues) return { ...thread.metadata, mastra: rest };
-      const { lastObservedAt: _at, lastObservedMessageCursor: _cursor, ...values } = om as ThreadOMMetadata;
+      const {
+        lastObservedAt: _at,
+        lastObservedMessageCursor: _cursor,
+        pendingCalls: _calls,
+        ...values
+      } = om as ThreadOMMetadata & { pendingCalls?: unknown };
       return { ...thread.metadata, mastra: { ...rest, om: values } };
     },
   });

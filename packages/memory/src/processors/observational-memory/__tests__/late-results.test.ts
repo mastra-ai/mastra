@@ -104,7 +104,9 @@ it('uses a settled part on a later message instead of replaying the old call', a
 
 it('keeps only 50 calls and clears them with the observation state', async () => {
   const f = await fixture();
+  using warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
   await f.observe([...Array.from({ length: 51 }, (_, i) => f.message(i + 1, `call-${i}`)), f.message(52)]);
+  expect(warn.mock.calls).toEqual([['Dropped pending observation call', f.ids.threadId, 'm1', 'call-0']]);
   expect(await f.entry()).toHaveLength(50);
   expect(await f.entry()).not.toContainEqual(expect.objectContaining({ toolCallId: 'call-0' }));
   await removeThreadObservationState(f.storage, f.ids.threadId);
@@ -115,7 +117,8 @@ it('does not look up messages on ordinary turns; a failure preserves an entry bu
   const f = await fixture();
   const read = vi.spyOn(f.storage, 'listMessagesById');
   await f.park();
-  expect(read).not.toHaveBeenCalled();
+  expect(read).toHaveBeenCalledTimes(2); // Existing end-marker reads, one per stored message.
+  read.mockClear();
   read.mockRejectedValueOnce(new Error('offline'));
   await f.observe([f.message(3)]);
   expect(await f.entry()).toHaveLength(1);
@@ -178,4 +181,37 @@ it('keeps entries added by simultaneous observations', async () => {
       expect.objectContaining({ toolCallId: 'y' }),
     ]),
   );
+});
+
+it('delivers a late result only to the thread that owns the call in resource scope', async () => {
+  const f = await fixture();
+  const om = new ObservationalMemory({
+    scope: 'resource',
+    storage: f.storage,
+    observation: { model: 'openai/gpt-4o-mini', messageTokens: 1000, bufferTokens: false },
+    reflection: { model: 'openai/gpt-4o-mini', observationTokens: 10000 },
+  });
+  const multi = vi
+    .spyOn(om.observer, 'callMultiThread')
+    .mockImplementation(async (_, map) => ({
+      results: new Map([...map.keys()].map(id => [id, { observations: '- note' }])),
+    }));
+  const first = [f.message(1, 'x'), f.message(2)];
+  await f.storage.saveMessages({ messages: first });
+  await f.observe(first, om);
+  expect(await f.entry()).toHaveLength(1);
+  await f.settle();
+  const sibling = randomUUID();
+  const now = new Date();
+  await f.storage.saveThread({
+    thread: { id: sibling, resourceId: f.ids.resourceId, title: 'other', createdAt: now, updatedAt: now },
+  });
+  const next = f.message(3);
+  await f.storage.saveMessages({ messages: [next, { ...f.message(4), threadId: sibling }] });
+  await f.observe([next], om);
+  const batch = multi.mock.calls.at(-1)![1];
+  expect(JSON.stringify(batch.get(f.ids.threadId))).toContain('LATE-42');
+  expect(batch.has(sibling)).toBe(true);
+  expect(JSON.stringify(batch.get(sibling))).not.toContain('LATE-42');
+  expect(await f.entry()).toEqual([]);
 });

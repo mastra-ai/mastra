@@ -110,6 +110,7 @@ import {
 import type { ThreadBranchSegment } from './branching/query';
 import { queryDistinctMessages, queryReachableVectorResults } from './branching/semantic-recall';
 import type { ObservationalMemory, ObservationalMemoryConfig } from './processors/observational-memory';
+import { copyPendingCalls } from './processors/observational-memory/late-results';
 import { withDurableObservationCursor } from './processors/observational-memory/message-utils';
 import { remapObservationalMemoryRecord } from './processors/observational-memory/remap-record';
 import { summarizeConversation, SUMMARIZE_THREAD_DEFAULTS } from './processors/observational-memory/summarize';
@@ -5103,6 +5104,8 @@ Notes:
           contextOM,
           partialCopy,
         );
+        if (!partialCopy)
+          await copyPendingCalls(memoryStore, result.thread.id, sourceThreadRaw?.metadata, result.messageIdMap ?? {});
       } catch (error) {
         await this.rollbackCopiedThread(memoryStore, result.thread, 'OM clone', false, priorDestinationResourceWm);
         throw error;

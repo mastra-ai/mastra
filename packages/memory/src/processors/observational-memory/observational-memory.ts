@@ -329,6 +329,7 @@ import {
 import { readNewestWindow, readThreadWindow, trimToNewestWindow } from './history-window';
 import { createBufferingStartMarker, createActivationMarker } from './markers';
 import {
+  isSyntheticMessage,
   findLastCompletedObservationBoundary,
   getUnobservedParts,
   getBufferedChunks,
@@ -3101,7 +3102,7 @@ ${formattedMessages}
     let remainingTokens = 0;
     let remainingIds = 0;
     if (retentionCounter) {
-      const countable = messages.filter(m => m?.id && m.id !== 'om-continuation');
+      const countable = messages.filter(m => m?.id && !isSyntheticMessage(m.id));
       remainingTokens = retentionCounter.countMessages(countable);
       for (const m of countable) {
         tokensById.set(m.id, (tokensById.get(m.id) ?? 0) + retentionCounter.countMessage(m));
@@ -3111,7 +3112,7 @@ ${formattedMessages}
     const remainingCount = (tokens: number, ids: number) => (ids === 0 ? 0 : tokens);
 
     for (const msg of messages) {
-      if (!msg?.id || msg.id === 'om-continuation' || !observedSet.has(msg.id)) continue;
+      if (!msg?.id || isSyntheticMessage(msg.id) || !observedSet.has(msg.id)) continue;
       if (preserveSet?.has(msg.id)) {
         skipped += 1;
         continue;
@@ -3244,7 +3245,7 @@ ${formattedMessages}
       const preserveSet = preserveMessageIds?.length ? new Set(preserveMessageIds) : null;
       for (let i = 0; i < markerIdx; i++) {
         const msg = allMsgs[i];
-        if (msg?.id && msg.id !== 'om-continuation' && !preserveSet?.has(msg.id)) {
+        if (msg?.id && !isSyntheticMessage(msg.id) && !preserveSet?.has(msg.id)) {
           idsToRemove.push(msg.id);
           messagesToSave.push(msg);
         }
@@ -3907,6 +3908,8 @@ ${formattedMessages}
    */
   /** @internal Used by ObservationStep. */
   async buffer(opts: {
+    /** @internal Share the turn’s late-result lookup without attaching buffer markers to the live response. */
+    lateResultList?: MessageList;
     threadId: string;
     resourceId?: string;
     messages?: MastraDBMessage[];
@@ -4137,6 +4140,7 @@ ${formattedMessages}
             threadId,
             resourceId: record.resourceId ?? undefined,
             messages: candidateMessages,
+            lateResultList: opts.lateResultList,
             cycleId,
             startedAt,
             writer,
@@ -4492,6 +4496,7 @@ ${formattedMessages}
         },
         lastActivated.threadTitle,
         opts.abortSignal,
+        activationResult.activatedCycleIds,
       );
     }
 
