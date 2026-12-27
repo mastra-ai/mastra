@@ -1041,6 +1041,8 @@ type AgentThreadRuntimeState = {
   preparedRunsById: Map<string, PreparedThreadRun>;
   resumeTailsByRunId: Map<string, Promise<void>>;
   abortedRunIds: Set<string>;
+  // A nested stream can outlive its parent. Hold the turn until the last child finishes.
+  nestedTurns: Map<string, Map<string, Promise<void>>>;
   /**
    * Durable runs that start in this process and may not have the thread yet. `hold` is set once they ask for it, and
    * `waitsFor` while they wait for a run. A thread abort is not for them while another run is the thread's reply.
@@ -1164,11 +1166,12 @@ export type AgentThreadStrictRegistrationOptions = AgentThreadRunClaim & {
 };
 
 export type NestedToolAdmission = {
+  inherit: (runId: string) => (() => void) | undefined;
   waitIfDisplaced: () => Promise<unknown> | undefined;
 };
 
 type AgentThreadStreamRegistrationOptions = AgentThreadRunClaim & {
-  nestedTool?: NestedToolAdmission;
+  nestedTool?: NestedToolAdmission | 'entered';
   strict?: false;
   continuation?: AgentThreadRunContinuationMode;
   /**
@@ -1466,6 +1469,7 @@ function createRuntimeState(): AgentThreadRuntimeState {
     preparedRunsById: new Map(),
     resumeTailsByRunId: new Map(),
     abortedRunIds: new Set(),
+    nestedTurns: new Map(),
     enteringRuns: new Map(),
     resumeFencedRunIds: new Set(),
     startingQueuedRunIds: new Set(),
@@ -7985,8 +7989,13 @@ export class AgentThreadStreamRuntime {
     resourceId: string | undefined,
     registrationOptions?: AgentThreadStreamRegistrationOptions,
   ): Promise<AgentThreadRunRegistered> {
-    const wait = registrationOptions?.nestedTool?.waitIfDisplaced();
+    const nested = registrationOptions?.nestedTool === 'entered' ? undefined : registrationOptions?.nestedTool;
+    const wait = nested?.waitIfDisplaced();
     if (wait) await wait;
+    else if (nested) {
+      const release = nested.inherit(output.runId);
+      if (release) void output._waitUntilFinished().then(release, release);
+    }
 
     // A run without a lease sets no check of its own, so one a shutdown left would refuse its tools. On a pubsub
     // without leases, the old check stays.
@@ -9869,8 +9878,17 @@ export class AgentThreadStreamRuntime {
     try {
       await control.ready;
       while (true) {
-        const activeRunId = state.activeThreadRunIds.get(key);
+        const children = state.nestedTurns.get(key);
+        // A plain child can itself call another tool after its parent has returned.
+        const caller =
+          children &&
+          [...children.keys()].find(id => belongsToRunningTool(state.preparedRunsById.get(id)?.abortController.signal));
+        const activeRunId = caller ?? state.activeThreadRunIds.get(key);
         if (!activeRunId) {
+          if (children) {
+            await Promise.race(children.values());
+            continue;
+          }
           if (options.untilSuspended) {
             // A parked run the sweep dropped keeps its lease until it expires, and the
             // thread stays blocked until then. Nothing announces the expiry.
@@ -9909,15 +9927,37 @@ export class AgentThreadStreamRuntime {
           const activeRun = state.preparedRunsById.get(activeRunId);
           if (activeRun && savingRuns.getStore()?.includes(activeRun)) return;
           if (activeRun && belongsToRunningTool(activeRun.abortController.signal)) {
+            const holdsTurn = () =>
+              state.preparedRunsById.get(activeRunId) === activeRun &&
+              (state.activeThreadRunIds.get(key) === activeRunId || state.nestedTurns.get(key)?.has(activeRunId));
             return {
+              inherit: runId => {
+                if (!holdsTurn() || !this.#isActivelyRunning(state, activeRecord)) return;
+                const turns = state.nestedTurns.get(key) ?? new Map<string, Promise<void>>();
+                let finish!: () => void;
+                const done = new Promise<void>(resolve => {
+                  finish = resolve;
+                });
+                turns.set(runId, done);
+                state.nestedTurns.set(key, turns);
+                return () => {
+                  finish();
+                  if (turns.get(runId) !== done) return;
+                  turns.delete(runId);
+                  if (!turns.size) state.nestedTurns.delete(key);
+                };
+              },
               waitIfDisplaced: () => {
-                const holder = state.activeThreadRunIds.get(key);
-                if (holder === activeRunId && state.preparedRunsById.get(holder) === activeRun) return;
+                if (holdsTurn()) return;
                 return this.waitForCrossAgentThreadRun(agent, options, pubsub);
               },
             };
           }
 
+          if (children && !this.#isActivelyRunning(state, activeRecord)) {
+            await Promise.race(children.values());
+            continue;
+          }
           // Without leases, a parked run of any agent gives up the thread.
           let canTakeOverParked = false;
           if (!activeRecord.hold.usesLease) {

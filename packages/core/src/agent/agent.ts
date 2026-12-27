@@ -1203,6 +1203,11 @@ function countParentAssistantSteps(messages: ModelMessage[]): number {
   ).length;
 }
 
+type DurableNestedTool = NestedToolAdmission & {
+  beforeEnter: () => Promise<void>;
+  registered: (done: Promise<unknown>) => void;
+};
+
 /**
  * Creates an AI agent that generates and streams responses, with optional tools,
  * memory, and voice capabilities.
@@ -15620,7 +15625,7 @@ export class Agent<
   async #onReservedThread<T>(
     runId: string,
     options: DurableAgentStreamOptions<TOutput> | undefined,
-    start: (holdsThread: boolean, nestedTool?: NestedToolAdmission) => Promise<T>,
+    start: (holdsThread: boolean, nestedTool?: DurableNestedTool) => Promise<T>,
   ): Promise<T> {
     const pubsub = this.getPubSub();
     // The same options registerRun reads, so both name the same thread.
@@ -15629,12 +15634,28 @@ export class Agent<
       { memory: options?.memory, requestContext: options?.requestContext ?? new RequestContext(), runId },
       pubsub,
     );
-    const reserved = waited === 'reserved';
+    let reserved = waited === 'reserved';
+    let release: (() => void) | undefined;
     try {
       return await agentThreadStreamRuntime.whileEntering(pubsub, runId, () =>
-        start(typeof waited === 'string', typeof waited === 'object' ? waited : undefined),
+        start(
+          typeof waited === 'string',
+          typeof waited === 'object'
+            ? {
+                ...waited,
+                beforeEnter: async () => {
+                  release = waited.inherit(runId);
+                  if (!release) reserved = (await waited.waitIfDisplaced()) === 'reserved';
+                },
+                registered: done => {
+                  if (release) void done.then(release, release);
+                },
+              }
+            : undefined,
+        ),
       );
     } catch (error) {
+      release?.();
       // A thread already held under this run id belongs to whoever started the run: a signal wake,
       // a queued message, or an earlier call with the same run id. It stays theirs to release.
       if (reserved) {
@@ -15688,7 +15709,7 @@ export class Agent<
     runId: string,
     requestContext: RequestContext,
     holdsThread: boolean,
-    nestedTool?: NestedToolAdmission,
+    nestedTool?: DurableNestedTool,
   ): Promise<DurableAgentStreamResult<TOutput>> {
     // 1. Claim the run before preparing it, so a run that is already executing
     // fails before any span or memory write is made for this call.
@@ -15728,6 +15749,7 @@ export class Agent<
             wakeSignal: isCreatedAgentSignal(messages) ? messages : undefined,
           });
           threadEntry = await hold.entryFor(run, 'start');
+          if (threadEntry && nestedTool) await nestedTool.beforeEnter();
           return threadEntry;
         },
       });
@@ -15873,7 +15895,8 @@ export class Agent<
         options as AgentExecutionOptions<TOutput>,
         this.getPubSub(),
         {
-          nestedTool,
+          // Never wait for a local reservation after taking storage: its owner may be waiting for us.
+          nestedTool: threadEntry && nestedTool ? 'entered' : nestedTool,
           continuation: methodType === 'stream' && !closeOnSuspend ? 'across-suspension' : undefined,
           generation: executionFence.generation,
           // An owned deadline is lost but still owns the run. Only a takeover does not.
@@ -15964,6 +15987,8 @@ export class Agent<
       }
 
       await threadRegistration;
+      if (nestedTool && threadEntry)
+        nestedTool.registered(Promise.race([output._waitUntilFinished(), executionFence.whenSettled]));
 
       // 5. Cleanup function — routes through the shared performCleanup() so the
       // explicit call and the auto-cleanup timer release the same resources.
