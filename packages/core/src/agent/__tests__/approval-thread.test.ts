@@ -22,15 +22,26 @@ function setup(
   requireApproval = true,
   beforeAnswer?: (message: string) => Promise<void>,
   parkOutside = false,
+  parkParent = false,
 ) {
   const storage = new InMemoryStore();
   const history = new MockMemory({ storage });
   let first = true;
+  let asked = false;
   const model = new MockLanguageModelV2({
     doStream: async ({ prompt }) => {
       const call = first;
       first = false;
       if (!call) await beforeAnswer?.(JSON.stringify(prompt.filter(m => m.role === 'user').at(-1)));
+      if (!call && parkParent && !asked && JSON.stringify(prompt.at(-1)).includes('checked')) {
+        asked = true;
+        return {
+          stream: convertArrayToReadableStream([
+            { type: 'tool-call' as const, toolName: 'confirm', toolCallId: 'c2', input: '{}' },
+            { type: 'finish' as const, finishReason: 'tool-calls' as const, usage },
+          ]),
+        };
+      }
       const parts =
         call || (parkOutside && JSON.stringify(prompt.at(-1)).includes('outside'))
           ? [
@@ -63,7 +74,20 @@ function setup(
       instructions: 'Test',
       model,
       memory: history,
-      tools: { check },
+      tools: {
+        check,
+        ...(parkParent
+          ? {
+              confirm: createTool({
+                id: 'confirm',
+                description: 'Confirm',
+                inputSchema: z.object({}),
+                requireApproval: true,
+                execute: async () => 'confirmed',
+              }),
+            }
+          : {}),
+      },
     });
     new Mastra({ agents: { agent }, storage, logger: false });
     return agent;
@@ -469,7 +493,7 @@ for (const engine of ['durable', 'evented'] as const) {
       const store = (await storage.getStore('memory'))!;
       const parent = await agent.stream('parent', { memory });
       await withTimeout(parent.consumeStream(), 'parent did not finish', 2000);
-      await vi.waitFor(() => expect(agent.getActiveThreadRunId(target)).toBeUndefined());
+      await vi.waitFor(() => expect(agent.getActiveThreadRunId(target)).toBe('late'));
       expect(await store.getSignalRun(target)).toBe('late');
       const turn = async (text: string) => {
         const out = await child.stream(text, { memory, closeOnSuspend: true });
@@ -578,3 +602,129 @@ it.each(['finish', 'error', 'abort'] as const)('reports the unfinished nested st
   }
   await vi.waitFor(() => expect(agent.getActiveThreadRunId(target)).toBeUndefined());
 });
+
+it.each(['send', 'queue', 'before end'] as const)(
+  'holds outside messages through both nested streams: %s',
+  async mode => {
+    const gates = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+    const calls: string[] = [];
+    const children: Promise<unknown>[] = [];
+    const { agent } = setup(
+      async () => {
+        for (const id of ['one', 'two']) {
+          children.push(agent.stream(id, { memory, runId: id }).then(output => output.consumeStream()));
+          await vi.waitFor(() => expect(calls).toContain(id));
+        }
+        if (mode === 'before end') await agent.queueMessage('outside', target).accepted;
+      },
+      false,
+      async message => {
+        const id = ['one', 'two', 'outside'].find(k => message.includes(k));
+        if (!id) return;
+        calls.push(id);
+        if (id !== 'outside') await gates[id === 'one' ? 0 : 1]!.promise;
+      },
+    );
+    try {
+      const parent = await agent.stream('parent', { memory });
+      await withTimeout(parent.consumeStream(), 'parent blocked', 3000);
+      if (mode === 'send') await agent.sendMessage('outside', target).accepted;
+      if (mode === 'queue') await agent.queueMessage('outside', target).accepted;
+      await new Promise(resolve => setTimeout(resolve, 100));
+      expect(calls).toEqual(['one', 'two']);
+      gates[0]!.resolve();
+      await vi.waitFor(() => expect(agent.getActiveThreadRunId(target)).toBe('two'));
+      expect(calls).toEqual(['one', 'two']);
+    } finally {
+      for (const gate of gates) gate.resolve();
+      await Promise.all(children);
+    }
+    await vi.waitFor(() => expect(calls).toEqual(['one', 'two', 'outside']), { timeout: 3000 });
+  },
+);
+
+for (const engine of ['plain', 'durable', 'evented'] as const) {
+  for (const failure of [true, false]) {
+    if (failure && engine === 'plain') continue;
+    it(`${engine} child ${failure ? 'wakes queued input on failed preparation' : 'does not delay approval behind another agent'}`, async () => {
+      const preparing = Promise.withResolvers<void>();
+      const proceed = Promise.withResolvers<void>();
+      const outside = Promise.withResolvers<void>();
+      const calls: string[] = [];
+      let nested: Promise<unknown> | undefined;
+      const { agent, storage, model } = setup(
+        async () => {
+          nested = child
+            .stream('child', { memory })
+            .then(out => ('output' in out ? out.output : out).consumeStream())
+            .catch(() => 'failed');
+          await preparing.promise;
+        },
+        false,
+        async msg => {
+          if (msg.includes('outside')) {
+            calls.push('outside');
+            if (!failure) await outside.promise;
+          }
+          if (msg.includes('child')) calls.push('child');
+        },
+        false,
+        !failure,
+      );
+      const base = new Agent({
+        id: 'child',
+        name: 'child',
+        instructions: 'Test',
+        model,
+        memory: new MockMemory({ storage }),
+        inputProcessors: [
+          {
+            id: 'pause',
+            processInput: async ({ messages }) => {
+              if (JSON.stringify(messages.at(-1)).includes('child')) {
+                preparing.resolve();
+                await proceed.promise;
+                if (failure) throw new Error('prep failed');
+              }
+              return messages;
+            },
+          },
+        ],
+      });
+      const child =
+        engine === 'plain'
+          ? base
+          : engine === 'durable'
+            ? createDurableAgent({ agent: base })
+            : createEventedAgent({ agent: base });
+      new Mastra({ agents: { agent, child }, storage, logger: false });
+      const parent = await agent.stream('parent', { memory });
+      await withTimeout(parent.consumeStream(), 'parent blocked', 3000);
+      if (failure) {
+        await child.queueMessage('outside', target).accepted;
+        proceed.resolve();
+        expect(await nested).toBe('failed');
+        await vi.waitFor(() => expect(calls).toEqual(['outside']), { timeout: 3000 });
+        return;
+      }
+      expect(parent.status).toBe('suspended');
+      const other = child
+        .stream('outside', { memory })
+        .then(out => ('output' in out ? out.output : out).consumeStream());
+      try {
+        proceed.resolve();
+        if (engine !== 'plain') await withTimeout(nested!, 'child blocked', 3000);
+        const approved = await withTimeout(
+          agent.approveToolCall({ runId: parent.runId, toolCallId: 'c2' }),
+          'approval blocked',
+          3000,
+        );
+        await withTimeout(approved.consumeStream(), 'approved reply blocked', 3000);
+      } finally {
+        outside.resolve();
+        await withTimeout(Promise.all([other, nested]), 'outside blocked', 3000);
+      }
+      expect(calls.sort()).toEqual(['child', 'outside']);
+    });
+  }
+}
