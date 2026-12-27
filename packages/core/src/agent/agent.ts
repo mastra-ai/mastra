@@ -15596,8 +15596,8 @@ export class Agent<
     if (options?.requestContext && requestContext !== options.requestContext) {
       options = { ...options, requestContext: requestContext as typeof options.requestContext };
     }
-    return this.#onReservedThread(runId, options, holdsThread =>
-      this.#prepareAndStartDurableRun(messages, options, methodType, runId, requestContext, holdsThread),
+    return this.#onReservedThread(runId, options, (holdsThread, nestedTool) =>
+      this.#prepareAndStartDurableRun(messages, options, methodType, runId, requestContext, holdsThread, nestedTool),
     );
   }
 
@@ -15615,7 +15615,7 @@ export class Agent<
   async #onReservedThread<T>(
     runId: string,
     options: DurableAgentStreamOptions<TOutput> | undefined,
-    start: (holdsThread: boolean) => Promise<T>,
+    start: (holdsThread: boolean, nestedTool: boolean) => Promise<T>,
   ): Promise<T> {
     const pubsub = this.getPubSub();
     // The same options registerRun reads, so both name the same thread.
@@ -15627,7 +15627,7 @@ export class Agent<
     const reserved = waited === 'reserved';
     try {
       return await agentThreadStreamRuntime.whileEntering(pubsub, runId, () =>
-        start(waited !== undefined && waited !== 'nested-tool'),
+        start(waited !== undefined && waited !== 'nested-tool', waited === 'nested-tool'),
       );
     } catch (error) {
       // A thread already held under this run id belongs to whoever started the run: a signal wake,
@@ -15683,6 +15683,7 @@ export class Agent<
     runId: string,
     requestContext: RequestContext,
     holdsThread: boolean,
+    nestedTool: boolean,
   ): Promise<DurableAgentStreamResult<TOutput>> {
     // 1. Claim the run before preparing it, so a run that is already executing
     // fails before any span or memory write is made for this call.
@@ -15867,6 +15868,7 @@ export class Agent<
         options as AgentExecutionOptions<TOutput>,
         this.getPubSub(),
         {
+          nestedTool,
           continuation: methodType === 'stream' && !closeOnSuspend ? 'across-suspension' : undefined,
           generation: executionFence.generation,
           // An owned deadline is lost but still owns the run. Only a takeover does not.
