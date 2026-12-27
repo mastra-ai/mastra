@@ -16,8 +16,17 @@ export interface HistoryWindowOptions {
   tokenCounter: TokenCounter;
   /** Stop once the kept messages reach this many tokens. */
   windowTokens: number;
+  /**
+   * When Observational Memory started on the thread. Messages saved from then on belong to the
+   * live conversation: they are kept and not counted, so only older history is bounded.
+   */
+  liveSince?: Date;
   /** Messages OM never observes; they are dropped and not counted. */
   skip: (message: MastraDBMessage) => boolean;
+}
+
+function countsTowardWindow(message: MastraDBMessage, options: HistoryWindowOptions): boolean {
+  return !options.liveSince || new Date(message.createdAt) < new Date(options.liveSince);
 }
 
 export interface HistoryWindowPage {
@@ -46,6 +55,7 @@ export async function readNewestWindow(
       seen.add(row.id);
       if (options.skip(row) || isMarkerOnly(row)) continue;
       window.push(row);
+      if (!countsTowardWindow(row, options)) continue;
       tokens += await options.tokenCounter.countMessageAsync(row);
       if (tokens >= options.windowTokens) return window.reverse();
     }
@@ -82,6 +92,7 @@ export async function trimToNewestWindow(
   const kept = messages.filter(message => !options.skip(message) && !isMarkerOnly(message));
   let tokens = 0;
   for (let index = kept.length - 1; index >= 0; index--) {
+    if (!countsTowardWindow(kept[index]!, options)) continue;
     tokens += await options.tokenCounter.countMessageAsync(kept[index]!);
     if (tokens >= options.windowTokens) return kept.slice(index);
   }
