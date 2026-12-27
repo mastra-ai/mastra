@@ -188,53 +188,75 @@ export async function updateThread(
     fence?: RunFence;
   },
 ): Promise<StorageThreadType> {
-  const existingThread = await ctx.getThreadById({ threadId: id });
-  if (!existingThread) {
-    throw storageError(
-      'UPDATE_THREAD',
-      'FAILED',
-      { threadId: id, title },
-      new Error(`Thread ${id} not found`),
-      ErrorCategory.USER,
-    );
-  }
-
-  const mergedMetadata = { ...(existingThread.metadata ?? {}), ...metadata };
-  const updatedAt = new Date();
-
   try {
-    await ctx.db.tx(async client => {
+    return await ctx.db.tx(async client => {
       await assertMemoryFence(ctx, client, fence, 'updateThread');
-      await client.none(
-        `
-            UPDATE ${table(ctx, TABLE_THREADS)}
-            SET title = COALESCE(:title, title),
-                metadata = :metadata,
-                ${THREAD_UPDATED_AT} = :updatedAt
-            WHERE id = :id`,
-        {
-          id,
-          title: optionalStringBind(title),
-          metadata: jsonBind(mergedMetadata),
-          updatedAt,
-        },
-      );
+      const thread = await lockThread(ctx, client, id);
+      if (!thread) {
+        throw storageError(
+          'UPDATE_THREAD',
+          'FAILED',
+          { threadId: id, title },
+          new Error(`Thread ${id} not found`),
+          ErrorCategory.USER,
+        );
+      }
+      return writeThread(ctx, client, thread, metadata, title);
     });
-
-    const updatedThread = await ctx.getThreadById({ threadId: id });
-    if (!updatedThread) {
-      throw storageError(
-        'UPDATE_THREAD',
-        'FAILED',
-        { threadId: id, title },
-        new Error(`Thread ${id} not found after update`),
-      );
-    }
-    return updatedThread;
   } catch (error) {
     if (error instanceof MastraError) throw error;
     throw storageError('UPDATE_THREAD', 'FAILED', { threadId: id, title }, error);
   }
+}
+
+export async function updateThreadMetadata(
+  ctx: MemoryContext,
+  {
+    id,
+    resourceId,
+    update,
+    fence,
+  }: {
+    id: string;
+    resourceId?: string;
+    update: (thread: StorageThreadType) => Record<string, unknown> | undefined;
+    fence?: RunFence;
+  },
+): Promise<StorageThreadType | null> {
+  return ctx.db.tx(async client => {
+    await assertMemoryFence(ctx, client, fence, 'updateThreadMetadata');
+    const thread = await lockThread(ctx, client, id);
+    if (!thread || (resourceId !== undefined && thread.resourceId !== resourceId)) return null;
+    const metadata = update({ ...thread });
+    return metadata ? writeThread(ctx, client, thread, metadata) : thread;
+  });
+}
+
+async function lockThread(ctx: MemoryContext, client: OracleTxClient, id: string) {
+  const row = (await client.oneOrNone(`${threadSelect()} FROM ${table(ctx, TABLE_THREADS)} WHERE id = :id FOR UPDATE`, {
+    id,
+  })) as ThreadRow | null;
+  return row ? parseThread(row) : null;
+}
+
+async function writeThread(
+  ctx: MemoryContext,
+  client: OracleTxClient,
+  thread: StorageThreadType,
+  metadata?: Record<string, unknown>,
+  title?: string,
+) {
+  const merged = metadata && { ...thread.metadata, ...metadata };
+  const updatedAt = new Date();
+  await client.none(
+    `UPDATE ${table(ctx, TABLE_THREADS)}
+     SET title = COALESCE(:title, title),
+         ${merged ? 'metadata = :metadata,' : ''}
+         ${THREAD_UPDATED_AT} = :updatedAt
+     WHERE id = :id`,
+    { id: thread.id, title: optionalStringBind(title), ...(merged ? { metadata: jsonBind(merged) } : {}), updatedAt },
+  );
+  return { ...thread, title: title ?? thread.title, metadata: merged ?? thread.metadata, updatedAt };
 }
 
 export async function deleteThread(ctx: MemoryContext, { threadId }: { threadId: string }): Promise<void> {
