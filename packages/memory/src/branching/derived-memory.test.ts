@@ -61,7 +61,7 @@ async function seedRecord(store: MemoryStorage, scope: 'thread' | 'resource'): P
 
 describe('branch-owned Observational Memory', () => {
   it.each(['summary', 'buffer', 'neither'])(
-    'restarts child observations only when the %s crosses a waiting call',
+    'keeps active observations and excludes crossing buffers at a waiting call (%s)',
     async crossing => {
       const memory = new Memory({
         storage: new InMemoryStore(),
@@ -76,14 +76,45 @@ describe('branch-owned Observational Memory', () => {
         type: 'tool-invocation',
         toolInvocation: { state: 'call', toolName: 'ask', toolCallId: 'x', args: {} },
       });
-      await memory.saveMessages({ messages: [message('reachable', firstTime), row] });
+      const earlier = message('reachable', firstTime);
+      earlier.content.parts.push({
+        type: 'data-om-observation-end',
+        data: { cycleId: 'old', operationType: 'observation' },
+      });
+      await memory.saveMessages({ messages: [earlier, row] });
       const record = await seedRecord(store, 'thread');
       record.observedMessageIds = crossing === 'summary' ? ['post-fork'] : ['reachable'];
+      record.lastObservedAt = crossing === 'summary' ? secondTime : firstTime;
       record.bufferedMessageIds = crossing === 'buffer' ? ['post-fork'] : [];
+      const chunk = {
+        id: 'safe',
+        cycleId: 'before',
+        observations: 'safe',
+        tokenCount: 1,
+        messageIds: ['reachable'],
+        messageTokens: 1,
+        lastObservedAt: firstTime,
+        createdAt: firstTime,
+      };
+      record.bufferedObservationChunks =
+        crossing === 'buffer'
+          ? [
+              chunk,
+              {
+                ...chunk,
+                id: 'unsafe',
+                cycleId: 'after',
+                messageIds: ['reachable', 'post-fork'],
+                lastObservedAt: secondTime,
+              },
+            ]
+          : [chunk];
       const child = await memory.branchThread({ threadId: 'root', branchPointMessageId: 'post-fork' });
       const copy = await store.getObservationalMemory(child.thread.id, resourceId);
-      if (crossing === 'neither') expect(copy?.activeObservations).toBe('current aggregate state');
-      else expect(copy).toBeFalsy();
+      expect(copy?.activeObservations).toBe('current aggregate state');
+      expect(copy?.lastObservedAt).toEqual(firstTime);
+      expect(copy?.bufferedObservationChunks?.map(c => c.id)).toEqual(['safe']);
+      expect(record.bufferedObservationChunks).toHaveLength(crossing === 'buffer' ? 2 : 1);
     },
   );
 

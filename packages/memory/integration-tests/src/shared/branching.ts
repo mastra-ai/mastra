@@ -85,16 +85,25 @@ export function getBranchingTests(name: string, createContext: () => Promise<Bra
       },
     );
 
-    it('saves the parent result after branching at a suspended tool', async () => {
+    it.each(['suspended', 'running'])('saves the parent result after branching at a %s tool', async mode => {
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => {
+        release = resolve;
+      });
+      let executing = false;
       const { memory } = context;
       const ask = createTool({
         id: 'ask',
         description: 'Wait for an answer',
+        requireApproval: mode === 'running',
         inputSchema: z.object({}),
         suspendSchema: z.object({}),
         resumeSchema: z.object({ ok: z.boolean() }),
         execute: async (_, ctx) => {
-          if (!ctx?.agent?.resumeData) return ctx?.agent?.suspend({});
+          if (mode === 'running') {
+            executing = true;
+            await gate;
+          } else if (!ctx?.agent?.resumeData) return ctx?.agent?.suspend({});
           return { answered: true };
         },
       });
@@ -128,15 +137,54 @@ export function getBranchingTests(name: string, createContext: () => Promise<Bra
       const read = async (threadId: string) =>
         (await memory.recall({ threadId, resourceId: 'r', threadConfig: { lastMessages: 10 } })).messages;
       const last = (await read('root')).at(-1)!;
-      expect(last.content.metadata?.suspendedTools).toHaveProperty('wait');
-      const child = await memory.branchThread({ threadId: 'root', branchPointMessageId: last.id });
-      const resumed = await agent.resumeStream(
-        { ok: true },
-        { runId: first.runId, toolCallId: 'wait', memory: options },
-      );
-      await resumed.consumeStream();
+      const fork = () => memory.branchThread({ threadId: 'root', branchPointMessageId: last.id });
+      const resume = { runId: first.runId, toolCallId: 'wait', memory: options };
+      let child;
+      if (mode === 'suspended') {
+        expect(last.content.metadata?.suspendedTools).toHaveProperty('wait');
+        child = await fork();
+        const resumed = await agent.resumeStream({ ok: true }, resume);
+        await resumed.consumeStream();
+      } else {
+        const approved = agent.approveToolCall(resume).then(stream => stream.consumeStream());
+        try {
+          await vi.waitFor(async () => {
+            expect(executing).toBe(true);
+            const current = (await read('root')).find(m => m.id === last.id)!;
+            expect(current.content.metadata?.pendingToolApprovals).toBeUndefined();
+            expect(current.content.metadata?.suspendedTools).toBeUndefined();
+          });
+          child = await fork();
+        } finally {
+          release();
+          await approved;
+        }
+      }
       expect(JSON.stringify(await read('root'))).toContain('"answered":true');
       expect(JSON.stringify(await read(child.thread.id))).not.toMatch(/suspendedTools|"wait"|"answered"/);
+    });
+
+    it('removes orphan reasoning but keeps reasoning paired with a finished tool', async () => {
+      const { memory } = context;
+      await memory.createThread({ threadId: 'root', resourceId: 'r' });
+      const row = waiting('b', ['x']);
+      row.content.parts.splice(
+        0,
+        1,
+        { type: 'reasoning', reasoning: 'keep', details: [] },
+        {
+          type: 'tool-invocation',
+          toolInvocation: { state: 'result', toolCallId: 'done', toolName: 'ask', args: {}, result: 'ok' },
+        },
+        { type: 'reasoning', reasoning: 'orphan', details: [] },
+      );
+      await memory.saveMessages({ messages: [message('a', 'root', 'r'), row] });
+      const child = await memory.branchThread({ threadId: 'root', branchPointMessageId: 'b' });
+      const rows = await memory.recall({ threadId: child.thread.id, resourceId: 'r', perPage: false });
+      expect(rows.messages.at(-1)?.content.parts).toMatchObject([
+        { type: 'reasoning', reasoning: 'keep' },
+        { type: 'tool-invocation', toolInvocation: { toolCallId: 'done' } },
+      ]);
     });
 
     it('continues on the child without the parent approval or tool', async () => {
