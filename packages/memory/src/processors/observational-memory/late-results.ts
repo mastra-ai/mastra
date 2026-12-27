@@ -196,8 +196,9 @@ export async function observationInput(
   const known = calls(messages);
   const active = getBufferedChunks(record);
   const eligible = entries.filter(e => !e.cycleId || !active.some(c => c.cycleId === e.cycleId));
-  const live = eligible.length ? (list?.get.all.db().filter(m => !m.id.startsWith('om-late-result:')) ?? []) : [];
-  const partials = await load(storage, id, eligible, [...messages, ...live], list, undefined, entries);
+  // Check only the messages this observation sends. The actor's history can hold a settled
+  // call whose message the cursor already passed, and the Observer would then never see it.
+  const partials = await load(storage, id, eligible, messages, list, undefined, entries);
   const delivered = new Set([...known, ...calls(partials)].filter(c => settled(c.state)).map(c => c.toolCallId));
   const additions = known.filter(c => !settled(c.state) && !delivered.has(c.toolCallId));
   return {
