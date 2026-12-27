@@ -5,7 +5,7 @@ import { Mastra } from '@mastra/core/mastra';
 import { MASTRA_THREAD_BRANCH_METADATA_KEY, MASTRA_THREAD_BRANCH_STATE_METADATA_KEY } from '@mastra/core/memory';
 import type { MemoryStorage } from '@mastra/core/storage';
 import { createTool } from '@mastra/core/tools';
-import type { Memory } from '@mastra/memory';
+import { Memory } from '@mastra/memory';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { z } from 'zod';
@@ -185,6 +185,54 @@ export function getBranchingTests(name: string, createContext: () => Promise<Bra
         { type: 'reasoning', reasoning: 'keep' },
         { type: 'tool-invocation', toolInvocation: { toolCallId: 'done' } },
       ]);
+    });
+
+    it('keeps older facts from the active summary when a waiting call follows observation markers', async () => {
+      const memory = new Memory({
+        storage: context.memory.storage,
+        options: { observationalMemory: { enabled: true, scope: 'thread' }, generateTitle: false },
+      });
+      await memory.createThread({ threadId: 'root', resourceId: 'r' });
+      const earlier = message('a', 'root', 'r');
+      earlier.content.parts.push({
+        type: 'data-om-observation-end',
+        data: { cycleId: 'old', operationType: 'observation' },
+      });
+      const row = waiting('b', ['x']);
+      row.createdAt = new Date(earlier.createdAt.getTime() + 1000);
+      await memory.saveMessages({ messages: [earlier, row] });
+      const store = (await memory.storage.getStore('memory'))!;
+      const record = await store.initializeObservationalMemory({
+        threadId: 'root',
+        resourceId: 'r',
+        scope: 'thread',
+        config: {},
+      });
+      await store.updateActiveObservations({
+        id: record.id,
+        observations: '* Project Atlas ships to Paris',
+        tokenCount: 8,
+        lastObservedAt: row.createdAt,
+        observedMessageIds: ['b'],
+      });
+      const child = await memory.branchThread({ threadId: 'root', branchPointMessageId: 'b' });
+      const ctx = await memory.getContext({ threadId: child.thread.id, resourceId: 'r' });
+      expect(ctx.systemMessage).toContain('Project Atlas ships to Paris');
+      expect(ctx.omRecord?.lastObservedAt).toEqual(earlier.createdAt);
+    });
+
+    it('shares a completed call even when its old approval metadata remains', async () => {
+      const { memory } = context;
+      await memory.createThread({ threadId: 'root', resourceId: 'r' });
+      const row = waiting('b', ['x']);
+      row.content.parts[1] = {
+        type: 'tool-invocation',
+        toolInvocation: { state: 'result', toolCallId: 'x', toolName: 'ask', args: {}, result: 'done' },
+      };
+      await memory.saveMessages({ messages: [message('a', 'root', 'r'), row] });
+      const child = await memory.branchThread({ threadId: 'root', branchPointMessageId: 'b' });
+      expect(child.branch.branchPointMessageId).toBe('b');
+      expect(child.copiedMessageIds).toBeUndefined();
     });
 
     it('continues on the child without the parent approval or tool', async () => {
