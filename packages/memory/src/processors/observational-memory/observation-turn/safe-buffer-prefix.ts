@@ -1,6 +1,6 @@
 import type { MastraDBMessage } from '@mastra/core/agent';
 
-function hasPendingToolCall(message: MastraDBMessage): boolean {
+export function hasPendingToolCall(message: MastraDBMessage): boolean {
   return (
     message.content.parts?.some(part => part.type === 'tool-invocation' && part.toolInvocation.state === 'call') ??
     false
@@ -11,12 +11,9 @@ function hasPendingToolCall(message: MastraDBMessage): boolean {
  * Selects the unobserved messages that are safe to buffer while a tool call
  * may still be in flight.
  *
- * Only the chronologically last candidate can hold a live pending call: a
- * `tool-invocation` still in state `call` (client- or provider-executed) on the
- * newest message means the request ended waiting for its result. Any earlier
- * `call` is an orphan — the conversation already continued past it, and core's
- * output converter drops or placeholder-pairs it before the prompt reaches a
- * provider — so it is buffered like any other message.
+ * Treat an older pending call as abandoned for selecting the prefix so it can't
+ * block buffering indefinitely. Another run may still be executing that call:
+ * inclusion in the prefix does not make it safe to seal or save its message.
  *
  * When the last candidate is pending, the prefix before it is buffered, but only
  * when the cut is clean. The cut is unsafe — and the whole attempt is deferred —
