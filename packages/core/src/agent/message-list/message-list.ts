@@ -172,17 +172,25 @@ function mergeBackgroundTasks(
   return merged;
 }
 
+function advancesToolPart(current: MastraToolInvocationPart, incoming: MastraToolInvocationPart): boolean {
+  if (advancesToolInvocationState(current.toolInvocation.state, incoming.toolInvocation.state)) return true;
+  const currentTask = current.providerMetadata?.mastra?.backgroundTask as { status?: string } | undefined;
+  const incomingTask = incoming.providerMetadata?.mastra?.backgroundTask as { status?: string } | undefined;
+  return (
+    currentTask?.status === 'running' && (incomingTask?.status === 'completed' || incomingTask?.status === 'failed')
+  );
+}
+
 /** Whether `incoming` holds an earlier state of a tool call that `current` has already moved past. */
 function hasOlderToolState(incoming: MastraDBMessage, current: MastraDBMessage): boolean {
-  const states = new Map(
-    current.content.parts.flatMap(part =>
-      part.type === 'tool-invocation' ? [[part.toolInvocation.toolCallId, part.toolInvocation.state] as const] : [],
-    ),
-  );
+  const held = new Map<string, MastraToolInvocationPart>();
+  for (const part of current.content.parts) {
+    if (part.type === 'tool-invocation') held.set(part.toolInvocation.toolCallId, part);
+  }
   return incoming.content.parts.some(part => {
     if (part.type !== 'tool-invocation') return false;
-    const state = states.get(part.toolInvocation.toolCallId);
-    return state !== undefined && advancesToolInvocationState(part.toolInvocation.state, state);
+    const currentPart = held.get(part.toolInvocation.toolCallId);
+    return currentPart !== undefined && advancesToolPart(part, currentPart);
   });
 }
 
@@ -199,21 +207,24 @@ function withoutStaleToolStates(stored: MastraDBMessage, live: MastraDBMessage):
   }
   if (storedParts.size === 0) return live;
 
+  // The merger copies metadata wholesale. Only overlay task records for parts that advance.
+  const tasks = live.content.metadata?.backgroundTasks;
+  const acceptedTasks = isPlainRecord(tasks) ? { ...tasks } : undefined;
   let changed = false;
   const parts = live.content.parts.map(part => {
     if (part.type !== 'tool-invocation') return part;
     const storedPart = storedParts.get(part.toolInvocation.toolCallId);
-    if (!storedPart || advancesToolInvocationState(storedPart.toolInvocation.state, part.toolInvocation.state))
-      return part;
-    const storedTask = storedPart.providerMetadata?.mastra?.backgroundTask as { status?: string } | undefined;
-    const liveTask = part.providerMetadata?.mastra?.backgroundTask as { status?: string } | undefined;
-    if (storedTask?.status === 'running' && (liveTask?.status === 'completed' || liveTask?.status === 'failed')) {
-      return part;
-    }
+    if (!storedPart || advancesToolPart(storedPart, part)) return part;
+    if (acceptedTasks) delete acceptedTasks[part.toolInvocation.toolCallId];
     changed = true;
     const { toolCallId, toolName, args } = part.toolInvocation;
     return { type: 'tool-invocation' as const, toolInvocation: { state: 'call' as const, toolCallId, toolName, args } };
   });
+  if (acceptedTasks) {
+    const previous = stored.content.metadata?.backgroundTasks;
+    const backgroundTasks = mergeBackgroundTasks(isPlainRecord(previous) ? previous : undefined, acceptedTasks);
+    return { ...live, content: { ...live.content, parts, metadata: { ...live.content.metadata, backgroundTasks } } };
+  }
   return changed ? { ...live, content: { ...live.content, parts } } : live;
 }
 
@@ -3050,8 +3061,13 @@ export class MessageList {
           this.newUserMessagesPersisted.has(replacementTarget));
       if (replacementTarget && hasOlderToolState(messageV2, replacementTarget)) {
         // Storage can lag on one call but already have another result or new text. Keep the current seal.
-        const { metadata: _metadata, ...content } = messageV2.content;
-        MessageMerger.merge(replacementTarget, withoutStaleToolStates(replacementTarget, { ...messageV2, content }));
+        const { metadata, ...content } = messageV2.content;
+        const backgroundTasks = metadata?.backgroundTasks;
+        const incoming = backgroundTasks ? { ...content, metadata: { backgroundTasks } } : content;
+        MessageMerger.merge(
+          replacementTarget,
+          withoutStaleToolStates(replacementTarget, { ...messageV2, content: incoming }),
+        );
         return this;
       }
       if (shouldReplace && replacementTarget && !ownMessage) {

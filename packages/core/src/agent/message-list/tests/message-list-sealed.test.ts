@@ -476,12 +476,10 @@ describe('stored copies at the seal boundary', () => {
           list.add(background(status, 'running', sealed), source);
           list.add(background('running', 'completed', sealed, true), 'memory');
           expect(
-            list.get.all
-              .db()
-              .map(({ id, content }) => ({
-                id,
-                content: { ...content, parts: content.parts.filter(p => p.type !== 'step-start') },
-              })),
+            list.get.all.db().map(({ id, content }) => ({
+              id,
+              content: { ...content, parts: content.parts.filter(p => p.type !== 'step-start') },
+            })),
           ).toMatchObject([
             {
               id: 'a',
