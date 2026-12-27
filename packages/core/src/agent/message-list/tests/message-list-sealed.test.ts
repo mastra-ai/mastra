@@ -440,6 +440,108 @@ describe('stored copies at the seal boundary', () => {
     };
   }
   const step = { type: 'step-start' as const };
+  function background(first: string, second: string, sealed: boolean, extra = false): MastraDBMessage {
+    const task = (status: string) =>
+      status === 'running' ? { status } : { status, completedAt: '2026-12-27T00:00:00Z' };
+    const calls = [first, second].map((status, i) => ({
+      type: 'tool-invocation' as const,
+      toolInvocation: {
+        toolCallId: `a${i + 1}`,
+        toolName: 'lookup',
+        args: {},
+        state: 'result' as const,
+        result: `${i + 1}:${status}`,
+      },
+      providerMetadata: { mastra: { backgroundTask: { status } } },
+    }));
+    return {
+      id: 'a',
+      role: 'assistant',
+      createdAt: new Date(1000),
+      content: {
+        format: 2,
+        parts: extra ? [...calls, { type: 'text', text: 'new' }] : calls,
+        toolInvocations: calls.map(c => c.toolInvocation),
+        metadata: { mastra: { sealed }, backgroundTasks: { a1: task(first), a2: task(second) } },
+      },
+    };
+  }
+
+  for (const source of ['memory', 'response'] as const) {
+    for (const sealed of [true, false]) {
+      it.each(['completed', 'failed'])(
+        `keeps both background outcomes on ${source} reload (sealed: ${sealed}, held: %s)`,
+        status => {
+          const list = new MessageList();
+          list.add(background(status, 'running', sealed), source);
+          list.add(background('running', 'completed', sealed, true), 'memory');
+          expect(
+            list.get.all
+              .db()
+              .map(({ id, content }) => ({
+                id,
+                content: { ...content, parts: content.parts.filter(p => p.type !== 'step-start') },
+              })),
+          ).toMatchObject([
+            {
+              id: 'a',
+              content: {
+                metadata: {
+                  backgroundTasks: {
+                    a1: { status, completedAt: expect.any(String) },
+                    a2: { status: 'completed', completedAt: expect.any(String) },
+                  },
+                },
+                parts: [
+                  {
+                    toolInvocation: { result: `1:${status}` },
+                    providerMetadata: { mastra: { backgroundTask: { status } } },
+                  },
+                  {
+                    toolInvocation: { result: '2:completed' },
+                    providerMetadata: { mastra: { backgroundTask: { status: 'completed' } } },
+                  },
+                  { text: 'new' },
+                ],
+              },
+            },
+          ]);
+        },
+      );
+    }
+  }
+  it('keeps the second background outcome when storage advances the first', () => {
+    const list = new MessageList();
+    list.add(background('running', 'completed', true), 'memory');
+    list.add(background('completed', 'running', true, true), 'memory');
+    expect(list.get.all.db()).toMatchObject([
+      {
+        id: 'a',
+        content: {
+          metadata: { backgroundTasks: { a1: { status: 'completed' }, a2: { status: 'completed' } } },
+          toolInvocations: [{ result: '1:completed' }, { result: '2:completed' }],
+        },
+      },
+    ]);
+  });
+  it('replaces the task record and its part together when storage advances both calls', () => {
+    const list = new MessageList();
+    list.add(background('running', 'running', true), 'memory');
+    list.add(background('completed', 'failed', true, true), 'memory');
+    expect(list.get.all.db()).toMatchObject([
+      {
+        id: 'a',
+        content: {
+          metadata: { backgroundTasks: { a1: { status: 'completed' }, a2: { status: 'failed' } } },
+          parts: [
+            { providerMetadata: { mastra: { backgroundTask: { status: 'completed' } } } },
+            { providerMetadata: { mastra: { backgroundTask: { status: 'failed' } } } },
+            { text: 'new' },
+          ],
+        },
+      },
+    ]);
+  });
   it('reloads an extra step without assigning another ID', () => {
     const list = new MessageList();
     list.add(message('result', true), 'memory');
