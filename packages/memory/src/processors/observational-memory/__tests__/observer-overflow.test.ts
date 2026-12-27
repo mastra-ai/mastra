@@ -8,6 +8,7 @@ import { z } from 'zod';
 import { Memory } from '../../../index';
 import { Extractor } from '../extractor';
 import { ObservationalMemory } from '../observational-memory';
+import { TokenCounter } from '../token-counter';
 
 const overflow = (statusCode = 400) =>
   Object.assign(new Error('prompt is too long: 8000 tokens > 5000 maximum'), { statusCode, isRetryable: false });
@@ -223,6 +224,19 @@ describe('Observer context overflow', () => {
     expect(prompts).toHaveLength(mode === 'between' ? 2 : 1);
   });
 
+  it('does not cache fragment estimates on the original text or split a surrogate pair', async () => {
+    const { runner, prompts } = setup((_, call) => {
+      if (call === 1) throw overflow();
+      return observation('read fragment');
+    });
+    const msg = message('x'.repeat(1499) + '\u{1f600}' + 'y'.repeat(1499));
+    new TokenCounter().countMessages([msg]);
+    const before = structuredClone(msg);
+    await runner.call(undefined, [msg]);
+    expect(prompts[2]).toContain('\u{1f600}');
+    expect(msg).toEqual(before);
+  });
+
   it('keeps the tool name, arguments and result across a part split without editing the source', async () => {
     const { runner, prompts } = setup((_, call) => {
       if (call === 1) throw overflow();
@@ -235,6 +249,8 @@ describe('Observer context overflow', () => {
       { type: 'tool-invocation', toolInvocation: { ...tool, state: 'call' } },
       { type: 'tool-invocation', toolInvocation: { ...tool, state: 'result', result: 'rain' } },
     ];
+    // Normal token counting caches estimates on the parts, even without a split.
+    new TokenCounter().countMessages([msg]);
     const before = structuredClone(msg);
     await runner.call(undefined, [msg]);
     expect(prompts[1]).toContain('Oslo');
