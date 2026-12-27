@@ -200,14 +200,18 @@ function hasOlderToolState(incoming: MastraDBMessage, current: MastraDBMessage):
  * stays canonical, and a stale or edited echo can't overwrite it. Live state may fill in a
  * pending call or advance a background result from running to completed or failed.
  */
-function withoutStaleToolStates(stored: MastraDBMessage, live: MastraDBMessage): MastraDBMessage {
+function withoutStaleToolStates(
+  stored: MastraDBMessage,
+  live: MastraDBMessage,
+  held: 'stored' | 'live',
+): MastraDBMessage {
   const storedParts = new Map<string, MastraToolInvocationPart>();
   for (const part of stored.content.parts) {
     if (part.type === 'tool-invocation') storedParts.set(part.toolInvocation.toolCallId, part);
   }
   if (storedParts.size === 0) return live;
 
-  // The merger copies metadata wholesale. Only overlay task records for parts that advance.
+  // The merger copies metadata wholesale. On ties the held record may have an unsaved suspension time.
   const tasks = live.content.metadata?.backgroundTasks;
   const acceptedTasks = isPlainRecord(tasks) ? { ...tasks } : undefined;
   let changed = false;
@@ -215,7 +219,8 @@ function withoutStaleToolStates(stored: MastraDBMessage, live: MastraDBMessage):
     if (part.type !== 'tool-invocation') return part;
     const storedPart = storedParts.get(part.toolInvocation.toolCallId);
     if (!storedPart || advancesToolPart(storedPart, part)) return part;
-    if (acceptedTasks) delete acceptedTasks[part.toolInvocation.toolCallId];
+    if (acceptedTasks && (held === 'stored' || advancesToolPart(part, storedPart)))
+      delete acceptedTasks[part.toolInvocation.toolCallId];
     changed = true;
     const { toolCallId, toolName, args } = part.toolInvocation;
     return { type: 'tool-invocation' as const, toolInvocation: { state: 'call' as const, toolCallId, toolName, args } };
@@ -3029,7 +3034,7 @@ export class MessageList {
           );
           if (storedPart?.type === 'text') storedPart.text = incomingPart.text;
         }
-        MessageMerger.merge(messageV2, withoutStaleToolStates(messageV2, replacementTarget));
+        MessageMerger.merge(messageV2, withoutStaleToolStates(messageV2, replacementTarget, 'live'));
       }
       this.stateManager.removeMessage(replacementTarget);
       this.replaceMessageAt(replacementIndex, messageV2);
@@ -3066,7 +3071,7 @@ export class MessageList {
         const incoming = backgroundTasks ? { ...content, metadata: { backgroundTasks } } : content;
         MessageMerger.merge(
           replacementTarget,
-          withoutStaleToolStates(replacementTarget, { ...messageV2, content: incoming }),
+          withoutStaleToolStates(replacementTarget, { ...messageV2, content: incoming }, 'stored'),
         );
         return this;
       }
