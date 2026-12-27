@@ -317,6 +317,16 @@ function keepFinishedBackgroundResults(message: MastraDBMessage, stored?: Mastra
         backgroundTasks: { ...(isRecord(current) && current), [toolCallId]: tasks[toolCallId] },
       };
     }
+    for (const key of ['suspendedTools', 'pendingToolApprovals']) {
+      const open = content.metadata?.[key];
+      const storedOpen = stored.content.metadata?.[key];
+      if (!isRecord(open) || !Object.hasOwn(open, toolCallId)) continue;
+      if (isRecord(storedOpen) && Object.hasOwn(storedOpen, toolCallId)) continue;
+      const remaining = { ...open };
+      delete remaining[toolCallId];
+      content.metadata = { ...content.metadata, [key]: remaining };
+      if (!Object.keys(remaining).length) delete content.metadata[key];
+    }
     if (content.toolInvocations) {
       const result = done.toolInvocation;
       // The legacy projection has no output-error state.
