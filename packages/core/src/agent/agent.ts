@@ -395,7 +395,7 @@ import {
 import { CallMemory } from './thread-hold/call-memory';
 import { LeaseThreadHold } from './thread-hold/lease-thread-hold';
 import type { PickedThreadHold, ThreadEntry, ThreadHold, ThreadHoldOptions } from './thread-hold/thread-hold';
-import type { ActiveThreadRun, AgentThreadRunRegistration } from './thread-stream-runtime';
+import type { ActiveThreadRun, AgentThreadRunRegistration, NestedToolAdmission } from './thread-stream-runtime';
 import { agentThreadStreamRuntime, AgentThreadLeaseConflictError } from './thread-stream-runtime';
 import { formatToolName, recordRawToolNames } from './tool-name';
 import { TripWire } from './trip-wire';
@@ -9478,8 +9478,9 @@ export class Agent<
     methodType,
     resumeContext,
     _threadStreamPubSub,
+    _nestedTool,
     ...options
-  }: InnerAgentExecutionOptions<OUTPUT> & { _threadStreamPubSub?: PubSub }) {
+  }: InnerAgentExecutionOptions<OUTPUT> & { _threadStreamPubSub?: PubSub; _nestedTool?: NestedToolAdmission }) {
     const threadStreamPubSub = _threadStreamPubSub ?? this.getPubSub();
     const existingSnapshot = resumeContext?.snapshot;
     const snapshotMemoryInfo = getSnapshotMemoryInfo(existingSnapshot);
@@ -9535,6 +9536,7 @@ export class Agent<
           methodType,
           resumeContext,
           _threadStreamPubSub,
+          _nestedTool,
           ...options,
           requestContext,
         } as unknown as InnerAgentExecutionOptions<OUTPUT> & { _threadStreamPubSub?: PubSub });
@@ -9730,6 +9732,7 @@ export class Agent<
 
     // Create a capabilities object with bound methods
     const capabilities = {
+      waitForThread: _nestedTool?.waitIfDisplaced,
       agent: this,
       agentName: this.name,
       logger: this.logger,
@@ -10573,6 +10576,7 @@ export class Agent<
       // Use agent's maxProcessorRetries as default, allow options to override
       maxProcessorRetries: mergedOptions.maxProcessorRetries ?? this.#maxProcessorRetries,
       _threadStreamPubSub: threadStreamPubSub,
+      _nestedTool: typeof admission === 'object' ? admission : undefined,
     } as unknown as InnerAgentExecutionOptions<OUTPUT> & { _threadStreamPubSub?: PubSub };
 
     try {
@@ -10612,7 +10616,7 @@ export class Agent<
         result.result,
         preparedOptions as AgentExecutionOptions<OUTPUT>,
         threadStreamPubSub,
-        admission === 'nested-tool' ? { nestedTool: true } : undefined,
+        typeof admission === 'object' ? { nestedTool: admission } : undefined,
       );
 
       if (methodType === 'generate') {
@@ -12960,6 +12964,7 @@ export class Agent<
         // Use agent's maxProcessorRetries as default, allow options to override
         maxProcessorRetries: mergedStreamOptions.maxProcessorRetries ?? this.#maxProcessorRetries,
         _threadStreamPubSub: threadStreamPubSub,
+        _nestedTool: typeof admission === 'object' ? admission : undefined,
       } as unknown as InnerAgentExecutionOptions<OUTPUT> & { _threadStreamPubSub?: PubSub });
 
       if (result.status !== 'success') {
@@ -12992,7 +12997,7 @@ export class Agent<
           autoResumeSuspendedTools: runAutoResume,
         } as AgentExecutionOptions<OUTPUT>,
         threadStreamPubSub,
-        admission === 'nested-tool' ? { nestedTool: true } : undefined,
+        typeof admission === 'object' ? { nestedTool: admission } : undefined,
       );
 
       return result.result as unknown as MastraModelOutput<OUTPUT>;
@@ -15615,7 +15620,7 @@ export class Agent<
   async #onReservedThread<T>(
     runId: string,
     options: DurableAgentStreamOptions<TOutput> | undefined,
-    start: (holdsThread: boolean, nestedTool: boolean) => Promise<T>,
+    start: (holdsThread: boolean, nestedTool?: NestedToolAdmission) => Promise<T>,
   ): Promise<T> {
     const pubsub = this.getPubSub();
     // The same options registerRun reads, so both name the same thread.
@@ -15627,7 +15632,7 @@ export class Agent<
     const reserved = waited === 'reserved';
     try {
       return await agentThreadStreamRuntime.whileEntering(pubsub, runId, () =>
-        start(waited !== undefined && waited !== 'nested-tool', waited === 'nested-tool'),
+        start(typeof waited === 'string', typeof waited === 'object' ? waited : undefined),
       );
     } catch (error) {
       // A thread already held under this run id belongs to whoever started the run: a signal wake,
@@ -15683,7 +15688,7 @@ export class Agent<
     runId: string,
     requestContext: RequestContext,
     holdsThread: boolean,
-    nestedTool: boolean,
+    nestedTool?: NestedToolAdmission,
   ): Promise<DurableAgentStreamResult<TOutput>> {
     // 1. Claim the run before preparing it, so a run that is already executing
     // fails before any span or memory write is made for this call.

@@ -1163,8 +1163,12 @@ export type AgentThreadStrictRegistrationOptions = AgentThreadRunClaim & {
   generation?: number;
 };
 
+export type NestedToolAdmission = {
+  waitIfDisplaced: () => Promise<unknown> | undefined;
+};
+
 type AgentThreadStreamRegistrationOptions = AgentThreadRunClaim & {
-  nestedTool?: boolean;
+  nestedTool?: NestedToolAdmission;
   strict?: false;
   continuation?: AgentThreadRunContinuationMode;
   /**
@@ -7969,6 +7973,21 @@ export class AgentThreadStreamRuntime {
       return this.#registerRunStrict(agent, output, streamOptions, pubsub, threadId, resourceId, registrationOptions);
     }
 
+    return this.#registerThreadRun(agent, output, streamOptions, pubsub, threadId, resourceId, registrationOptions);
+  }
+
+  async #registerThreadRun<OUTPUT>(
+    agent: Agent<any, any, any, any>,
+    output: MastraModelOutput<OUTPUT>,
+    streamOptions: AgentExecutionOptions<OUTPUT>,
+    pubsub: PubSub | undefined,
+    threadId: string,
+    resourceId: string | undefined,
+    registrationOptions?: AgentThreadStreamRegistrationOptions,
+  ): Promise<AgentThreadRunRegistered> {
+    const wait = registrationOptions?.nestedTool?.waitIfDisplaced();
+    if (wait) await wait;
+
     // A run without a lease sets no check of its own, so one a shutdown left would refuse its tools. On a pubsub
     // without leases, the old check stays.
     const oldFence = getRunLeaseFence(output.runId);
@@ -8012,9 +8031,9 @@ export class AgentThreadStreamRuntime {
 
     const activeRecord = activeRunId === output.runId ? undefined : state.threadRunsById.get(activeRunId ?? '');
     const besideRunningRun = !!activeRecord && this.#isActivelyRunning(state, activeRecord);
-    // Preparation can outlast the calling tool. Keep the decision made at admission.
+    // Preparation can outlast the calling tool, but only its original run can share the thread.
     record.leavesThread =
-      besideRunningRun && (isReadOnlyCall(streamOptions.memory) || !!registrationOptions?.nestedTool);
+      besideRunningRun && (isReadOnlyCall(streamOptions.memory) || (!!registrationOptions?.nestedTool && !wait));
     if (!record.leavesThread) {
       state.activeThreadRunIds.set(key, output.runId);
       state.activeThreadStreamIds.set(key, streamId);
@@ -9830,7 +9849,7 @@ export class AgentThreadStreamRuntime {
       untilSuspended?: boolean;
     },
     pubsub?: PubSub,
-  ): Promise<'suspended' | 'reserved' | 'held' | 'nested-tool' | undefined> {
+  ): Promise<'suspended' | 'reserved' | 'held' | NestedToolAdmission | undefined> {
     const { threadId, resourceId } = this.#getThreadTarget(options);
     if (!threadId) return;
 
@@ -9889,7 +9908,15 @@ export class AgentThreadStreamRuntime {
           // A processor or tool that awaits a nested call cannot wait for its own run to finish.
           const activeRun = state.preparedRunsById.get(activeRunId);
           if (activeRun && savingRuns.getStore()?.includes(activeRun)) return;
-          if (belongsToRunningTool(activeRun?.abortController.signal)) return 'nested-tool';
+          if (activeRun && belongsToRunningTool(activeRun.abortController.signal)) {
+            return {
+              waitIfDisplaced: () => {
+                const holder = state.activeThreadRunIds.get(key);
+                if (holder === activeRunId && state.preparedRunsById.get(holder) === activeRun) return;
+                return this.waitForCrossAgentThreadRun(agent, options, pubsub);
+              },
+            };
+          }
 
           // Without leases, a parked run of any agent gives up the thread.
           let canTakeOverParked = false;
