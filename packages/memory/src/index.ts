@@ -1770,7 +1770,8 @@ export class Memory extends MastraMemory {
           const generatedBefore = latestGeneratedTupleByThread.get(message.threadId)?.createdAt.getTime() ?? -Infinity;
           time = Math.max(time, generatedBefore + 1);
           // On a shared time the ids decide the order, so step past the rows listed before this one.
-          while (listedTimesByThread.get(message.threadId)?.has(time)) time++;
+          // Only safe integers advance by exactly one millisecond. Reject invalid dates below.
+          while (Number.isSafeInteger(time) && listedTimesByThread.get(message.threadId)?.has(time)) time++;
           if (time !== message.createdAt.getTime()) message = { ...message, createdAt: new Date(time) };
         }
       }
@@ -1779,6 +1780,10 @@ export class Memory extends MastraMemory {
       // old timestamp. Keep the stored one, since some adapters overwrite it and others ignore it.
       if (existing && mixedTrustedBatch && !generatedIds.has(message.id)) {
         message = { ...message, createdAt: existing.createdAt };
+      }
+
+      if (!Number.isFinite(message.createdAt.getTime())) {
+        throw createThreadBranchError('BRANCH_INVALID_REQUEST', 'Message createdAt must be a valid date.');
       }
 
       const previousAccepted = latestTupleByThread.get(message.threadId!);

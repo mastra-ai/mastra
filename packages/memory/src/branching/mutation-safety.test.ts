@@ -717,6 +717,67 @@ describe('branch mutation integrity', () => {
     expect(saveStorage).not.toHaveBeenCalled();
   });
 
+  it.each(['server', 'message-list'] as const)(
+    'rejects a generated timestamp beyond the Date limit before writing (%s)',
+    async generatedTimestampSource => {
+      const last = new Date(8_640_000_000_000_000);
+      const user = message('user', 'root', last);
+      const first = message('first', 'root', generatedTimestampSource === 'server' ? forkTime : last);
+      const second = message('second', 'root', forkTime);
+      const saveStorage = vi.spyOn(store, 'saveMessages');
+
+      // Check the prefix first: letting the overflow reach the second reply used to hang the save.
+      for (const replies of [[first], [first, second]]) {
+        await expect(
+          persistGeneratedMessages(
+            memory,
+            { messages: [user, ...replies], generatedTimestampSource },
+            replies.map(reply => reply.id),
+          ),
+        ).rejects.toMatchObject({ id: 'BRANCH_INVALID_REQUEST' });
+      }
+      expect(saveStorage).not.toHaveBeenCalled();
+    },
+  );
+
+  it('rejects a non-finite generated timestamp before checking collisions', async () => {
+    const user = message('user', 'root', forkTime);
+    const reply = message('reply', 'root', new Date(NaN));
+    const saveStorage = vi.spyOn(store, 'saveMessages');
+
+    await expect(
+      persistGeneratedMessages(memory, { messages: [user, reply], generatedTimestampSource: 'message-list' }, [
+        reply.id,
+      ]),
+    ).rejects.toMatchObject({ id: 'BRANCH_INVALID_REQUEST' });
+    expect(saveStorage).not.toHaveBeenCalled();
+  });
+
+  it('rejects an invalid stored timestamp before reusing it for a generated row', async () => {
+    const reply = message('reply', 'root', forkTime);
+    await store.saveMessages({ messages: [{ ...reply, createdAt: new Date(NaN) }] });
+    const saveStorage = vi.spyOn(store, 'saveMessages');
+
+    await expect(persistGeneratedMessages(memory, { messages: [reply] }, [reply.id])).rejects.toMatchObject({
+      id: 'BRANCH_INVALID_REQUEST',
+    });
+    expect(saveStorage).not.toHaveBeenCalled();
+  });
+
+  it('uses the last valid millisecond after consecutive timestamp collisions', async () => {
+    const last = 8_640_000_000_000_000;
+    const user = message('user', 'root', new Date(last - 2));
+    const signal = message('signal', 'root', new Date(last - 1));
+    const reply = message('reply', 'root', new Date(last - 2));
+    await persistGeneratedMessages(
+      memory,
+      { messages: [user, signal, reply], generatedTimestampSource: 'message-list' },
+      [reply.id],
+    );
+    const stored = await store.listMessagesById({ messageIds: [reply.id] });
+    expect(stored.messages[0]!.createdAt.getTime()).toBe(last);
+  });
+
   it('places an unmarked generated timestamp after a later client timestamp in a mixed save', async () => {
     await memory.createThread({ threadId: 'ordinary', resourceId });
     const user = message('user', 'ordinary', new Date(5000));
