@@ -477,6 +477,55 @@ describe('stored copies at the seal boundary', () => {
     expect(list.get.all.db()[0]).toBe(original);
     expect(original?.content.toolInvocations?.[0]?.state).toBe('result');
   });
+  for (const source of ['memory', 'response'] as const) {
+    it.each([true, false])(
+      `keeps both results and new text when a stored copy advances only one ${source} call (sealed: %s)`,
+      sealed => {
+        const list = new MessageList();
+        const held = message('result', sealed);
+        const stored = message('call', sealed);
+        const call = { toolCallId: 'a2', toolName: 'lookup', args: {} };
+        const pending = { ...call, state: 'call' as const };
+        const settled = { ...call, state: 'result' as const, result: 2 };
+        held.content.parts.push({ type: 'tool-invocation', toolInvocation: pending });
+        held.content.toolInvocations?.push(pending);
+        stored.content.parts.push({ type: 'tool-invocation', toolInvocation: settled }, { type: 'text', text: 'new' });
+        stored.content.toolInvocations?.push(settled);
+        stored.content.content = 'beforenew';
+        list.add(held, source);
+        list.add(stored, 'memory');
+        expect(list.get.all.db()).toMatchObject([
+          {
+            id: 'a',
+            content: {
+              parts: [
+                { text: 'before' },
+                { toolInvocation: { toolCallId: 'a1', state: 'result', result: 1 } },
+                { toolInvocation: settled },
+                { text: 'new' },
+              ],
+            },
+          },
+        ]);
+      },
+    );
+  }
+  it('does not replay reasoning or an attachment from the sealed prefix on a text suffix', () => {
+    const list = new MessageList();
+    const prefix = message('result', true);
+    prefix.content.reasoning = 'old reasoning';
+    prefix.content.experimental_attachments = [{ url: 'data:image/png;base64,YQ==', contentType: 'image/png' }];
+    const next = structuredClone(prefix);
+    next.content.metadata = {};
+    next.content.parts.push({ type: 'text', text: 'more' });
+    next.content.content = 'beforemore';
+    list.add(prefix, 'response');
+    list.add(next, 'response');
+    const suffix = list.get.all.db()[1]?.content;
+    expect(suffix?.parts).toMatchObject([{ type: 'text', text: 'more' }]);
+    expect(suffix?.reasoning).toBeUndefined();
+    expect(suffix?.experimental_attachments).toBeUndefined();
+  });
   it('keeps a tool call only on its original side of a response split', async () => {
     const list = new MessageList();
     list.add(message('result', true), 'response');
