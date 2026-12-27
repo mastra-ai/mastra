@@ -10,7 +10,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { z } from 'zod';
 
+import { extractRunIdFromMessages } from '../../../../../client-sdks/react/src/agent/extractRunIdFromMessages';
 import { extractSuspendedToolsFromMessages } from '../../../../core/src/loop/shared/auto-resume-system-message';
+import { resolveFrameworkSuspendedToolRunId } from '../../../../core/src/loop/shared/suspended-tool-run-id';
 
 interface BranchingTestContext {
   memory: Memory;
@@ -154,20 +156,44 @@ export function getBranchingTests(name: string, createContext: () => Promise<Bra
       },
     );
 
-    it('shares a network row whose run a later reply already resumed', async () => {
-      const { memory } = context;
-      await memory.createThread({ threadId: 'root', resourceId: 'r' });
-      await memory.saveMessages({
-        messages: [
-          message('a', 'root', 'r'),
-          networkRow('b', 'requireApprovalMetadata', 1),
-          networkRow('c', undefined, 2),
-          message('d', 'root', 'r', 3),
-        ],
+    for (const key of ['requireApprovalMetadata', 'suspendedTools'] as const) {
+      it.each(['network', 'ordinary'])(`isolates ${key} even after a later %s reply`, async kind => {
+        const { memory } = context;
+        await memory.createThread({ threadId: 'root', resourceId: 'r' });
+        const reply = kind === 'network' ? networkRow('c', undefined, 2) : message('c', 'root', 'r', 2);
+        reply.role = 'assistant';
+        await memory.saveMessages({
+          messages: [message('a', 'root', 'r'), networkRow('b', key, 1), reply, message('d', 'root', 'r', 3)],
+        });
+        const read = async (threadId: string) =>
+          (await memory.recall({ threadId, resourceId: 'r', perPage: false })).messages;
+        const runId = (messages: MastraDBMessage[]) =>
+          resolveFrameworkSuspendedToolRunId({
+            messages,
+            toolName: 'ask',
+            toolCallId: 'ask',
+            resumeSource: 'framework',
+          });
+        const before = structuredClone(await read('root'));
+        expect(extractRunIdFromMessages(before)).toBe('parent-run');
+        if (key === 'suspendedTools') {
+          expect(extractSuspendedToolsFromMessages(before)[0]?.runId).toBe('parent-run');
+          expect(runId(before)).toBe('parent-run');
+        }
+        const child = await memory.branchThread({ threadId: 'root', branchPointMessageId: 'd' });
+        expect(await read('root')).toEqual(before);
+        const messages = await read(child.thread.id);
+        expect(extractSuspendedToolsFromMessages(messages)).toEqual([]);
+        expect(runId(messages)).toBeUndefined();
+        expect(extractRunIdFromMessages(messages)).toBeUndefined();
+        expect(Object.keys(child.copiedMessageIds ?? {})).toEqual(['b', 'c', 'd']);
+        expect(messages.map(m => m.content.parts)).toEqual(before.map(m => m.content.parts));
+        for (const m of messages) {
+          expect(m.content.metadata?.requireApprovalMetadata).toBeUndefined();
+          expect(m.content.metadata?.suspendedTools).toBeUndefined();
+        }
       });
-      const child = await memory.branchThread({ threadId: 'root', branchPointMessageId: 'd' });
-      expect(child.copiedMessageIds).toBeUndefined();
-    });
+    }
 
     it.each([
       'suspendedTools',
