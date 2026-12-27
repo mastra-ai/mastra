@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { MessageList, type MastraDBMessage } from '@mastra/core/agent';
+import { MessageList } from '@mastra/core/agent';
+import type { MastraDBMessage } from '@mastra/core/agent';
 import { getThreadOMMetadata } from '@mastra/core/memory';
 import { InMemoryStore } from '@mastra/core/storage';
 import { expect, it, vi } from 'vitest';

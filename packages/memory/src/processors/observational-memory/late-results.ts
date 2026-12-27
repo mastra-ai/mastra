@@ -4,7 +4,13 @@ import { getThreadOMMetadata, setThreadOMMetadata } from '@mastra/core/memory';
 import type { MemoryStorage, ObservationalMemoryRecord } from '@mastra/core/storage';
 import { getBufferedChunks } from './message-utils';
 
-type PendingCall = { messageId: string; toolCallId: string; shownAt?: number; cycleId?: string };
+type PendingCall = {
+  inheritedFrom?: string;
+  messageId: string;
+  toolCallId: string;
+  shownAt?: number;
+  cycleId?: string;
+};
 type Metadata = ThreadOMMetadata & { pendingCalls?: PendingCall[] };
 // The actor, sync observation and background buffer can race in one turn. Share only the
 // ID lookup, never metadata or the decision to deliver: those must reflect each fresh head.
@@ -43,9 +49,26 @@ export async function copyPendingCalls(
     await change(storage, id, () =>
       entries.flatMap(entry => {
         const messageId = map[entry.messageId];
-        return messageId ? [{ ...entry, messageId }] : [];
+        return messageId ? [{ ...entry, inheritedFrom: undefined, messageId }] : [];
       }),
     );
+}
+
+export function inheritPendingCalls(
+  childMetadata: Record<string, unknown> | undefined,
+  parentMetadata: Record<string, unknown> | undefined,
+  messages: MastraDBMessage[],
+) {
+  const entries = pending(getThreadOMMetadata(parentMetadata));
+  if (!entries.length) return {};
+  // Branches reference the original message rather than copying it like clones do.
+  const owners = new Map(messages.map(m => [m.id, m.threadId]));
+  const pendingCalls = entries.flatMap(entry => {
+    const inheritedFrom = owners.get(entry.messageId);
+    return inheritedFrom ? [{ ...entry, inheritedFrom }] : [];
+  });
+  const values: Metadata = { pendingCalls };
+  return pendingCalls.length ? { mastra: setThreadOMMetadata(childMetadata, values).mastra } : {};
 }
 
 export function afterActivation(meta: Metadata | undefined, cycles?: string[]) {
@@ -76,6 +99,7 @@ async function load(
   present: MastraDBMessage[],
   list?: MessageList,
   first?: Date,
+  tracked: PendingCall[] = entries,
 ) {
   if (!entries.length) return [];
   const seen = new Set(
@@ -87,7 +111,8 @@ async function load(
   if (!needed.length) return [];
   let read = list && turnReads.get(list);
   if (!read) {
-    const ids = new Set(needed.map(e => e.messageId));
+    // The prompt still needs results held by chunks that the Observer skips.
+    const ids = new Set(tracked.map(e => e.messageId));
     read = { ids, messages: storage.listMessagesById({ messageIds: [...ids] }) };
     if (list) turnReads.set(list, read);
   }
@@ -102,7 +127,7 @@ async function load(
   for (const entry of needed) {
     // Entries added after this turn's lookup must wait for a fresh read, not be deleted.
     if (!read.ids.has(entry.messageId)) continue;
-    const source = stored.find(m => m.id === entry.messageId && m.threadId === id);
+    const source = stored.find(m => m.id === entry.messageId && m.threadId === (entry.inheritedFrom ?? id));
     const part = source?.content.parts.find(
       p => p.type === 'tool-invocation' && p.toolInvocation.toolCallId === entry.toolCallId,
     );
@@ -172,9 +197,9 @@ export async function observationInput(
   const active = getBufferedChunks(record);
   const eligible = entries.filter(e => !e.cycleId || !active.some(c => c.cycleId === e.cycleId));
   const live = eligible.length ? (list?.get.all.db().filter(m => !m.id.startsWith('om-late-result:')) ?? []) : [];
-  const partials = await load(storage, id, eligible, [...messages, ...live], list);
+  const partials = await load(storage, id, eligible, [...messages, ...live], list, undefined, entries);
   const delivered = new Set([...known, ...calls(partials)].filter(c => settled(c.state)).map(c => c.toolCallId));
-  const additions = known.filter(c => c.state === 'call' && !delivered.has(c.toolCallId));
+  const additions = known.filter(c => !settled(c.state) && !delivered.has(c.toolCallId));
   return {
     messages: partials.length ? [...partials, ...messages] : messages,
     async record() {
