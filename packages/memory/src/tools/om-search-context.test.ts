@@ -211,6 +211,20 @@ describe('execution-time recall search context', () => {
     expect(text.reduce((sum, value) => sum + estimateTokenCount(value), 0)).toBeLessThanOrEqual(2000);
   });
 
+  it('points to visible matches without suggesting another search below the candidate limit', async () => {
+    const { memory, search } = setup([hit('known', 'known evidence')]);
+    const result = await searchMessagesForResource({
+      memory,
+      resourceId,
+      query: 'topic',
+      currentMessages: [resultMessage(await search())],
+    });
+    expect(result.results).toContain(
+      'All matches found are already in context. Use them instead of repeating the search.',
+    );
+    expect(result.results).not.toContain('history is exhausted');
+  });
+
   it.each([10, 20])('bounds backfill at five times limit=%s even when every candidate is covered', async topK => {
     const hits = Array.from({ length: 120 }, (_, i) => hit(`known-${i}`, `known evidence ${i}`));
     const current = await Promise.all(hits.map(async value => resultMessage(await setup([value]).search())));
