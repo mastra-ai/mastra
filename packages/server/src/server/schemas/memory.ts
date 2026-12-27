@@ -742,7 +742,9 @@ export const branchThreadBodySchema = z
   })
   .strict();
 
-export const branchThreadResponseSchema = branchThreadOutputSchema;
+export const branchThreadResponseSchema = branchThreadOutputSchema.extend({
+  copiedMessageIds: z.record(z.string(), z.string()).optional(),
+});
 export const getParentThreadResponseSchema = threadSchema.nullable();
 export const listThreadBranchesResponseSchema = paginationInfoSchema.extend({
   branches: z.array(branchThreadOutputSchema),
