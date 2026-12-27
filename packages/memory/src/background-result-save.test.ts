@@ -58,6 +58,22 @@ it.each(['completed', 'failed'] as const)('keeps a stored %s task when approval 
   expect(JSON.stringify(saved.content.toolInvocations ?? [])).not.toContain('still running');
 });
 
+it.each(['suspendedTools', 'pendingToolApprovals'])('does not reopen a finished task in %s', async key => {
+  const { memory, read } = await setup();
+  await memory.saveMessages({ messages: [message('completed')] });
+  const stale = message('running');
+  const other = { toolCallId: 'y' };
+  stale.content.metadata = {
+    ...stale.content.metadata,
+    [key]: {
+      x: { toolCallId: 'x', taskId: 'job', type: 'suspension', runId: 'run' },
+      y: other,
+    },
+  };
+  await memory.saveMessages({ messages: [stale] });
+  expect((await read()).content.metadata?.[key]).toEqual({ y: other });
+});
+
 it('does not replace another dispatch with the same tool call ID', async () => {
   const { memory, read } = await setup();
   await memory.saveMessages({ messages: [message('completed')] });
