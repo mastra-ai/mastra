@@ -1686,6 +1686,24 @@ export class Memory extends MastraMemory {
     );
   }
 
+  // An earlier save may have shifted a reply past the branch point without changing its live
+  // timestamp. Only stored replies constrain the next one; a later signal must not move it.
+  private async latestBranchReplyTime(memoryStore: MemoryStorage, threadId: string, start: Date): Promise<number> {
+    for (let page = 0; ; page++) {
+      const { messages, hasMore } = await memoryStore.listMessages({
+        threadId,
+        page,
+        perPage: 40,
+        includeTotal: false,
+        filter: { dateRange: { start } },
+        orderBy: { field: 'createdAt', direction: 'DESC' },
+      });
+      const reply = messages.find(row => row.role === 'assistant');
+      if (reply) return new Date(reply.createdAt).getTime();
+      if (!hasMore || !messages.length) return -Infinity;
+    }
+  }
+
   private async validateMessageMutation({
     memoryStore,
     messages,
@@ -1707,6 +1725,7 @@ export class Memory extends MastraMemory {
     const latestTupleByThread = new Map<string, { createdAt: Date; id: string }>();
     const latestGeneratedTupleByThread = new Map<string, { createdAt: Date; id: string }>();
     const storedTailByThread = new Map<string, number>();
+    const checkedBranchReplies = new Set<string>();
     const listedTimesByThread = new Map<string, Set<number>>();
     const validatedMessages: MastraDBMessage[] = [];
 
@@ -1766,6 +1785,10 @@ export class Memory extends MastraMemory {
               time,
               Math.max(branchPointTime, storedTailByThread.get(message.threadId)!, listedBefore) + 1,
             );
+          } else if (participatesInBranchTree && Number.isFinite(time) && !checkedBranchReplies.has(message.threadId)) {
+            const storedReply = await this.latestBranchReplyTime(memoryStore, message.threadId, message.createdAt);
+            time = Math.max(time, storedReply + 1);
+            checkedBranchReplies.add(message.threadId);
           }
           const generatedBefore = latestGeneratedTupleByThread.get(message.threadId)?.createdAt.getTime() ?? -Infinity;
           time = Math.max(time, generatedBefore + 1);

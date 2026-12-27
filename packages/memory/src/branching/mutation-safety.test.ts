@@ -970,6 +970,29 @@ describe('branch mutation integrity', () => {
     ]);
   });
 
+  it('keeps a branch continuation after the stored reply but before later signals', async () => {
+    const { thread } = await memory.branchThread({ threadId: 'root', branchPointMessageId: 'fork' });
+    const at = (ms: number) => new Date(forkTime.getTime() + ms);
+    const first = { ...message('z-first', thread.id, forkTime), role: 'assistant' as const };
+    await memory.persistMessages([first], [first.id]);
+    const signals = Array.from({ length: 50 }, (_, index) => ({
+      ...message(`signal-${index}`, thread.id, at(100 + index)),
+      role: 'signal' as const,
+    }));
+    await memory.saveMessages({ messages: signals });
+
+    const next = { ...message('a-next', thread.id, at(1)), role: 'assistant' as const };
+    await memory.persistMessages([next], [next.id]);
+
+    const stored = await store.listMessages({
+      threadId: thread.id,
+      perPage: false,
+      orderBy: { field: 'createdAt', direction: 'ASC' },
+    });
+    expect(stored.messages.map(row => row.id)).toEqual([first.id, next.id, ...signals.map(signal => signal.id)]);
+    expect(stored.messages[1]!.createdAt).toEqual(at(2));
+  });
+
   it('does not let message properties activate generated timestamp normalization', async () => {
     const branch = await memory.branchThread({ threadId: 'root', branchPointMessageId: 'fork' });
     const spoofed = Object.assign(message('aaa-spoofed', branch.thread.id, forkTime), {
