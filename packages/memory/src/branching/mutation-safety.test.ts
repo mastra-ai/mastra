@@ -952,6 +952,24 @@ describe('branch mutation integrity', () => {
     expect(listMessages.mock.calls.filter(([input]) => input.perPage === false)).toEqual([]);
   });
 
+  it('keeps generated replies in order across separate branch saves', async () => {
+    const { thread } = await memory.branchThread({ threadId: 'root', branchPointMessageId: 'fork' });
+    const at = (ms: number) => new Date(forkTime.getTime() + ms);
+    await memory.saveMessages({ messages: [message('tail', thread.id, at(20_000))] });
+    const first = { ...message('A', thread.id, forkTime), role: 'assistant' as const };
+    const second = { ...message('B', thread.id, at(1)), role: 'assistant' as const };
+
+    await memory.persistMessages([first], [first.id]);
+    await memory.persistMessages([second], [second.id]);
+
+    const stored = await store.listMessages({ threadId: thread.id, orderBy: { field: 'createdAt', direction: 'ASC' } });
+    expect(stored.messages.map(row => [row.id, row.createdAt.getTime() - forkTime.getTime()])).toEqual([
+      ['tail', 20_000],
+      ['A', 20_001],
+      ['B', 20_002],
+    ]);
+  });
+
   it('does not let message properties activate generated timestamp normalization', async () => {
     const branch = await memory.branchThread({ threadId: 'root', branchPointMessageId: 'fork' });
     const spoofed = Object.assign(message('aaa-spoofed', branch.thread.id, forkTime), {
