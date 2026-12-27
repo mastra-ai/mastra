@@ -531,7 +531,7 @@ export async function searchMessagesForResource({
     sections.push(
       `Showing ${freshCount} excerpts and ${compactCount} already-in-context references.` +
         (freshCount === 0
-          ? ' Every match this search found is already in context, so repeating it will return nothing new. Use those references, or read their source messages for more detail.'
+          ? ' Every match this search found is already in context. Use those references or read their source messages before searching again.'
           : freshCount < clampedTopK
             ? ' Backfill is bounded; fewer excerpts do not mean history is exhausted.'
             : ''),

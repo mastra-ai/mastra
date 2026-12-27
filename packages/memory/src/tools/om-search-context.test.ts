@@ -212,7 +212,7 @@ describe('execution-time recall search context', () => {
   });
 
   const visibleAdvice =
-    'Every match this search found is already in context, so repeating it will return nothing new. Use those references, or read their source messages for more detail.';
+    'Every match this search found is already in context. Use those references or read their source messages before searching again.';
 
   it('points to visible matches without suggesting another search below the candidate limit', async () => {
     const { memory, search } = setup([hit('known', 'known evidence')]);
