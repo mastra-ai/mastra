@@ -1,13 +1,40 @@
 import type { MastraDBMessage } from '@mastra/core/agent';
 import { createThreadBranchError } from './core-compat';
 
+function entryCallId(key: string, entry: unknown) {
+  // Older rows use the tool name as the key, not the call ID.
+  const id = (entry as { toolCallId?: unknown } | null)?.toolCallId;
+  return typeof id === 'string' ? id : key;
+}
+
+function hasWaitingPrompt(content: MastraDBMessage['content'], toolCallId: string) {
+  for (const key of ['suspendedTools', 'pendingToolApprovals']) {
+    const entries = content.metadata?.[key];
+    if (
+      entries &&
+      typeof entries === 'object' &&
+      Object.entries(entries).some(([key, entry]) => entryCallId(key, entry) === toolCallId)
+    )
+      return true;
+  }
+  return content.parts.some(part => {
+    if (part.type !== 'data-tool-call-suspended' && part.type !== 'data-tool-call-approval') return false;
+    const data = part.data as { toolCallId?: string; resumed?: boolean } | undefined;
+    return data?.toolCallId === toolCallId && !data.resumed;
+  });
+}
+
 function waitingCalls({ content }: MastraDBMessage) {
   const ids = new Set<string>();
   // Approval metadata disappears as soon as execution starts, before the result is saved.
   for (const part of content.parts) {
     if (part.type !== 'tool-invocation') continue;
     const { state, toolCallId } = part.toolInvocation;
-    if (state !== 'result' && state !== 'output-denied' && state !== 'output-error') ids.add(toolCallId);
+    if (state === 'result') {
+      // A background task returns a placeholder while it runs. Only split if it also asks for input.
+      const task = part.providerMetadata?.mastra?.backgroundTask as { status?: string } | undefined;
+      if (task?.status === 'running' && hasWaitingPrompt(content, toolCallId)) ids.add(toolCallId);
+    } else if (state !== 'output-denied' && state !== 'output-error') ids.add(toolCallId);
   }
   return ids;
 }
@@ -57,11 +84,7 @@ export function copyApprovalSuffix(suffix: MastraDBMessage[], point: MastraDBMes
         for (const key of ['pendingToolApprovals', 'suspendedTools', 'backgroundTasks']) {
           const entries = content.metadata[key];
           if (!entries || typeof entries !== 'object') continue;
-          const kept = Object.entries(entries).filter(([entryKey, entry]) => {
-            // Older rows use the tool name as the key, not the call ID.
-            const id = (entry as { toolCallId?: unknown } | null)?.toolCallId;
-            return !waiting.has(typeof id === 'string' ? id : entryKey);
-          });
+          const kept = Object.entries(entries).filter(([key, entry]) => !waiting.has(entryCallId(key, entry)));
           if (kept.length) content.metadata[key] = Object.fromEntries(kept);
           else delete content.metadata[key];
         }
