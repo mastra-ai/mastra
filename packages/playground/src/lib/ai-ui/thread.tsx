@@ -18,6 +18,7 @@ import { useMcpAppTools } from '@mastra/react/hooks/mcps';
 import { useBranchThread, useThreadBranches } from '@mastra/react/hooks/memory';
 import { useReadAloud } from '@mastra/react/hooks/voice';
 import { toast } from 'sonner';
+import { isPersistedMessageId } from './persisted-message-id';
 import { BrowserThumbnail, useBrowserSession } from '@/domains/agents';
 import { AgentChannelsCard } from '@/domains/agents/components/agent-channels/agent-channels-card';
 import { ComposerModelSettings } from '@/domains/agents/components/composer-model-settings';
@@ -48,11 +49,6 @@ export function StudioComposerFeatures(props: ThreadProps & { children: React.Re
     </StudioThreadFeatures>
   );
 }
-
-// Only persisted messages have UUID ids; the chat accumulator renders streamed
-// messages under synthetic ids (e.g. `text-<runId>-<ts>`) that the server cannot
-// fork at.
-const PERSISTED_MESSAGE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function StudioThreadFeatures({
   children,
@@ -88,7 +84,7 @@ function StudioThreadFeatures({
   // Only persisted messages have UUID ids; the chat accumulator renders streamed
   // messages under synthetic ids (e.g. `text-<runId>-<ts>`) the server cannot
   // fork at, so the action is hidden while streaming and on those ids.
-  const canBranchMessage = (messageId: string) => canBranch && !isRunning && PERSISTED_MESSAGE_ID.test(messageId);
+  const canBranchMessage = (messageId: string) => canBranch && !isRunning && isPersistedMessageId(messageId);
 
   const handleBranchFromMessage = async (messageId: string) => {
     if (!props.agentId || !props.threadId) return;

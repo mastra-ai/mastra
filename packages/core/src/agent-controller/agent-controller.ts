@@ -1847,6 +1847,7 @@ export class AgentController<TState = {}> {
         metadata: result.thread.metadata,
       },
       branch: result.branch,
+      ...(result.copiedMessageIds ? { copiedMessageIds: result.copiedMessageIds } : {}),
     };
   }
 

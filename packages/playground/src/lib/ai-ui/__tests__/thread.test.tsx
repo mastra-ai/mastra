@@ -12,7 +12,8 @@ import { MemoryRouter } from 'react-router';
 
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ChatProvider } from '../chat/chat-provider';
-import { Thread, isPersistedMessageId } from '../thread';
+import { isPersistedMessageId } from '../persisted-message-id';
+import { Thread } from '../thread';
 import { emptyChannelPlatforms, emptyMcpServers, memoryDisabled, memoryEnabled, v2Agent } from './fixtures/agent';
 import { attachmentMessages } from './fixtures/attachment-messages';
 import { abortedSignalRun, acceptedSignalMessage, signalRunStart } from './fixtures/signal-run';

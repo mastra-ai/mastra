@@ -550,16 +550,20 @@ Returns: `Promise<AgentControllerThread>`
 
 ### `session.thread.branch({ sourceThreadId?, branchPointMessageId, title?, metadata? })`
 
-Branch an owned thread at a message into a shared-history child thread, then bind the session to the branch. The branch shares the source conversation up to and including `branchPointMessageId`, and only its divergent tail is stored. `sourceThreadId` defaults to the active thread.
+Branch an owned thread at a message into a shared-history child thread, then bind the session to the branch. The requested history includes `branchPointMessageId`. `sourceThreadId` defaults to the active thread.
 
 ```typescript
-const branch = await session.thread.branch({
+const result = await session.thread.branch({
   branchPointMessageId: 'msg-42',
   title: 'Try a different approach',
 })
 ```
 
-Returns: `Promise<AgentControllerBranch>`, an object with `thread` and `branch`. The `branch` field holds the fork metadata `{ parentThreadId, branchPointMessageId, branchPointCreatedAt, branchCreatedAt }`.
+Returns: `Promise<AgentControllerBranch>`, an object with `thread`, `branch`, and optional `copiedMessageIds` (`Record<string, string>`). The `branch` field holds the fork metadata `{ parentThreadId, branchPointMessageId, branchPointCreatedAt, branchCreatedAt }`.
+
+If a tool call is suspended or waiting for approval, the shared history ends immediately before the first such message. The child gets copies through the requested point without the waiting calls. Branching fails if the first message is waiting.
+
+`result.branch.branchPointMessageId` identifies the last shared message. Use `result.copiedMessageIds?.[sourceId]` to find a copy in the child. A message removed entirely has no entry. The map is absent if nothing was copied. Branch lists never include the map.
 
 Branching requires a memory implementation with `supportsThreadBranching`. Creating a branch throws
 `BRANCHING_UNSUPPORTED` otherwise; the lineage accessors below return `null` or an empty list instead.

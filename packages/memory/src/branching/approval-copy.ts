@@ -2,8 +2,11 @@ import type { MastraDBMessage } from '@mastra/core/agent';
 import { createThreadBranchError } from './core-compat';
 
 function waitingCalls({ content }: MastraDBMessage) {
-  const pending = content.metadata?.pendingToolApprovals;
-  const ids = new Set(pending && typeof pending === 'object' ? Object.keys(pending) : []);
+  const ids = new Set<string>();
+  for (const key of ['pendingToolApprovals', 'suspendedTools']) {
+    const waiting = content.metadata?.[key];
+    if (waiting && typeof waiting === 'object') for (const id of Object.keys(waiting)) ids.add(id);
+  }
   for (const part of content.parts) {
     if (part.type !== 'tool-invocation') continue;
     const { state, toolCallId } = part.toolInvocation;
@@ -19,12 +22,12 @@ export function branchPrefix(messages: MastraDBMessage[], fork: MastraDBMessage)
   if (split === 0)
     throw createThreadBranchError(
       'BRANCH_INVALID_REQUEST',
-      'Cannot branch without a message before the first waiting approval.',
+      'Cannot branch without a message before the first waiting tool call.',
     );
   return { history, point: split < 0 ? fork : history[split - 1]!, suffix: split < 0 ? [] : history.slice(split) };
 }
 
-// A suspended run belongs to the parent. Never expose its approval as a child action.
+// A suspended run belongs to the parent. Never expose its waiting call as a child action.
 export function copyApprovalSuffix(suffix: MastraDBMessage[], point: MastraDBMessage, threadId: string) {
   const messages: MastraDBMessage[] = [];
   const mapping = new Map<string, string>();

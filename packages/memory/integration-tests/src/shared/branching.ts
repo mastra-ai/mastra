@@ -207,7 +207,7 @@ export function getBranchingTests(name: string, createContext: () => Promise<Bra
       await context.memory.createThread({ threadId: 'root', resourceId: 'r' });
       await context.memory.saveMessages({ messages: [waiting('a', ['x'])] });
       await expect(context.memory.branchThread({ threadId: 'root', branchPointMessageId: 'a' })).rejects.toThrow(
-        /before the first waiting approval/,
+        /before the first waiting tool call/,
       );
     });
 
