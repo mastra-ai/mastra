@@ -90,6 +90,17 @@ describe('first observation of a thread', () => {
     expect(sent).not.toContain('EARLIER-FACT');
   });
 
+  it('still bounds older history when a new turn follows the record', async () => {
+    const sent = await firstObservation([
+      { id: 'm0', text: 'EARLIER-FACT', offsetMs: -60_000 },
+      { id: 'm1', text: words(2_000), offsetMs: -59_999 },
+      { id: 'm2', text: 'NEW-QUESTION', offsetMs: 1 },
+      { id: 'm3', text: 'ok', offsetMs: 2 },
+    ]);
+    expect(sent).toContain('NEW-QUESTION');
+    expect(sent).not.toContain('EARLIER-FACT');
+  });
+
   it.each([5, 3_600_000])(
     'keeps an opening message stamped %d ms before the record when a large answer follows',
     async earlyMs => {
