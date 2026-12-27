@@ -299,3 +299,109 @@ it.each(['durable', 'evented'] as const)('%s child leaves the plain parent in ch
   }
   expect(outsideStarted).toBe(true);
 });
+
+it.each(['plain', 'durable', 'evented'] as const)('%s late child waits for the new thread owner', async engine => {
+  await lateChild(engine, 'busy');
+});
+it.each(['plain', 'durable', 'evented'] as const)('%s late child takes an unclaimed thread', async engine => {
+  await lateChild(engine, 'free');
+});
+
+it.each(['plain', 'durable', 'evented'] as const)(
+  '%s late child aborted while waiting saves no reply',
+  async engine => {
+    await lateChild(engine, 'aborted');
+  },
+);
+
+async function lateChild(engine: 'plain' | 'durable' | 'evented', state: 'busy' | 'free' | 'aborted') {
+  const preparing = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const outsideReady = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const nestedStarted = Promise.withResolvers<void>();
+  const nestedFinish = Promise.withResolvers<void>();
+  const controller = new AbortController();
+  let nested: Promise<void> | undefined;
+  let started = false;
+  let returned = false;
+  const { agent, park, storage, model, history } = setup(
+    async () => {
+      const options = {
+        memory,
+        abortSignal: controller.signal,
+        runId: 'nested-run',
+      };
+      nested = (async () => {
+        const result = await child.stream('nested', options);
+        returned = true;
+        await ('output' in result ? result.output : result).consumeStream();
+      })();
+      await preparing.promise;
+    },
+    true,
+    async msg => {
+      if (msg.includes('outside')) {
+        outsideReady.resolve();
+        await finish.promise;
+      }
+      if (msg.includes('nested')) {
+        started = true;
+        nestedStarted.resolve();
+        await nestedFinish.promise;
+      }
+    },
+  );
+  const base = new Agent({
+    id: 'child',
+    name: 'child',
+    instructions: async () => {
+      preparing.resolve();
+      await release.promise;
+      return 'Test';
+    },
+    model,
+    memory: history,
+  });
+  const child =
+    engine === 'plain'
+      ? base
+      : engine === 'durable'
+        ? createDurableAgent({ agent: base })
+        : createEventedAgent({ agent: base });
+  new Mastra({ agents: { agent, child }, storage, logger: false });
+  let outside: Promise<void> | undefined;
+  try {
+    const run = await park();
+    await (await agent.approveToolCall(run)).consumeStream();
+    await vi.waitFor(() => expect(agent.getActiveThreadRunId(target)).toBeUndefined());
+    if (state !== 'free') {
+      const output = await agent.stream('outside', { memory });
+      outside = output.consumeStream();
+      await withTimeout(outsideReady.promise, 'outside not ready', 2000);
+      release.resolve();
+      await new Promise(resolve => setTimeout(resolve, 100));
+      expect(started).toBe(false);
+      expect(returned).toBe(false);
+      if (state === 'aborted') controller.abort();
+      finish.resolve();
+      await outside;
+    } else release.resolve();
+    if (state === 'aborted') {
+      await withTimeout(nested!, 'aborted stream did not settle', 2000);
+      expect(started).toBe(false);
+      const { messages } = await history.recall({ ...target, perPage: false });
+      expect(messages.filter(m => m.role === 'assistant' && m.content.parts.some(p => p.type === 'text'))).toHaveLength(
+        2,
+      );
+    } else {
+      await withTimeout(nestedStarted.promise, 'nested did not start', 2000);
+      await vi.waitFor(() => expect(agent.getActiveThreadRunId(target)).toBe('nested-run'));
+    }
+  } finally {
+    release.resolve();
+    finish.resolve();
+    nestedFinish.resolve();
+    await Promise.all([outside, nested]);
+  }
+}
