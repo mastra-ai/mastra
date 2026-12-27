@@ -8,7 +8,7 @@ import { getLastActivityFromMessages, getLatestStepParts } from '../observationa
 import { resolveRetentionFloor } from '../thresholds';
 import { timePhase } from '../tracing';
 
-import { selectSafeBufferPrefix } from './safe-buffer-prefix';
+import { hasPendingToolCall, selectSafeBufferPrefix } from './safe-buffer-prefix';
 import type { ObservationTurn } from './turn';
 import type { StepContext } from './types';
 
@@ -224,9 +224,14 @@ export class ObservationStep {
       // When there simply are no candidates, still call buffer() (as before) so it
       // records the boundary and this interval doesn't re-trigger every step.
       const deferred = candidates.length > 0 && safeCandidates.length === 0;
-      if (safeCandidates.length > 0) {
+      // A pending call loaded from memory can settle in another run after this read.
+      // Keep it in the observer input, but don't overwrite the result with our stale copy.
+      const writable = safeCandidates.filter(
+        message => generatedResponseIds.has(message.id) || !hasPendingToolCall(message),
+      );
+      if (writable.length > 0) {
         this.turn.abortSignal?.throwIfAborted();
-        om.sealMessagesForBuffering(safeCandidates);
+        om.sealMessagesForBuffering(writable);
 
         try {
           await this.turn.hooks?.onBufferChunkSealed?.();
@@ -239,10 +244,17 @@ export class ObservationStep {
         this.turn.abortSignal?.throwIfAborted();
         if (this.turn.memory) {
           const memory = this.turn.memory;
+          // Loaded messages belong to other runs. Even a completed tool result may have grown a final answer.
+          const turnIds = new Set([
+            ...messageList.get.input.db().map(message => message.id),
+            ...generatedResponseIds,
+            ...this.turn.drainedPartKeys.keys(),
+          ]);
+          const owned = writable.filter(message => turnIds.has(message.id));
           await this.timed('save', () =>
             memory.persistMessages(
-              safeCandidates,
-              safeCandidates.filter(message => generatedResponseIds.has(message.id)).map(message => message.id),
+              owned,
+              owned.filter(message => generatedResponseIds.has(message.id)).map(message => message.id),
               this.turn.observabilityContext,
             ),
           );
@@ -254,7 +266,7 @@ export class ObservationStep {
         // again under the old response id. Input messages stay put: they don't grow,
         // and semantic recall embeds the turn's new user messages from the input bucket.
         const inputIds = new Set(messageList.get.input.db().map(msg => msg.id));
-        const sealedOutput = safeCandidates.filter(msg => !inputIds.has(msg.id));
+        const sealedOutput = writable.filter(msg => !inputIds.has(msg.id));
         messageList.removeByIds(sealedOutput.map(msg => msg.id));
         if (sealedOutput.length) messageList.add(sealedOutput, 'memory');
       }
