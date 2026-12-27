@@ -540,3 +540,41 @@ it('waits for a plain child still answering after its parent finishes', async ()
   }
   expect(calls).toEqual(['outside']);
 });
+
+it.each(['finish', 'error', 'abort'] as const)('reports the unfinished nested stream until %s', async end => {
+  const started = Promise.withResolvers<void>();
+  const releaseParent = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const controller = new AbortController();
+  let child: Promise<unknown> | undefined;
+  const { agent } = setup(
+    async () => {
+      child = agent
+        .stream('child', { memory, runId: 'child-run', abortSignal: controller.signal, maxRetries: 0 })
+        .then(out => out.consumeStream());
+      await releaseParent.promise;
+    },
+    false,
+    async msg => {
+      if (!msg.includes('child')) return;
+      started.resolve();
+      await finish.promise;
+      if (end === 'error') throw new Error('child failed');
+    },
+  );
+  const parent = await agent.stream('parent', { memory });
+  const done = parent.consumeStream();
+  try {
+    await withTimeout(started.promise, 'child blocked', 2000);
+    expect(agent.getActiveThreadRunId(target)).toBe(parent.runId);
+    releaseParent.resolve();
+    await withTimeout(done, 'parent blocked', 2000);
+    await vi.waitFor(() => expect(agent.getActiveThreadRunId(target)).toBe('child-run'));
+  } finally {
+    releaseParent.resolve();
+    if (end === 'abort') controller.abort();
+    finish.resolve();
+    await withTimeout(Promise.allSettled([child, done]), 'child blocked', 2000);
+  }
+  await vi.waitFor(() => expect(agent.getActiveThreadRunId(target)).toBeUndefined());
+});
