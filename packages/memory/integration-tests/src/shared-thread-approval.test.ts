@@ -5,6 +5,14 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { setup } from './shared-thread-agent';
 
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>(done => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
 let dir: string;
 let url: string;
 beforeEach(async () => {
@@ -20,6 +28,7 @@ function start(...args: Parameters<typeof setup>) {
   active = setup(...args);
   return active;
 }
+
 it.each([true, false])('keeps the intervening reply out of the resumed stream (approve: %s)', async approve => {
   const t = start(url, [{ call: 'c1' }, { text: 'Answer B' }, { text: 'Answer A' }]);
   const a = await t.ask('Question A');
@@ -28,9 +37,10 @@ it.each([true, false])('keeps the intervening reply out of the resumed stream (a
   expect.soft(reply).toEqual({ text: 'Answer A', deltas: 'Answer A' });
   expect(await t.stored()).toEqual(['Answer A', 'Answer B', approve ? 'c1:result' : 'c1:output-denied']);
 });
+
 it.each([false, true])('preserves both parked calls and replies (overlap: %s)', async overlap => {
-  const started = Promise.withResolvers<void>();
-  const gate = Promise.withResolvers<void>();
+  const started = deferred();
+  const gate = deferred();
   const t = start(url, [
     { call: 'c1' },
     { call: 'c2' },
@@ -50,12 +60,17 @@ it.each([false, true])('preserves both parked calls and replies (overlap: %s)', 
   expect.soft((await resumed).text).toBe('Answer A');
   expect(await t.stored()).toEqual(['Answer A', 'Answer B', 'c1:result', 'c2:result']);
 });
+
 it.each([false, true])('resumes in a different process (durable: %s)', async durable => {
   // Park and finish the intervening turn in a separate process. Only the database survives.
-  const runId = execFileSync(process.execPath, ['--import', 'tsx', 'src/park-shared-thread.mts', url, String(durable)], {
-    encoding: 'utf8',
-    timeout: 30000,
-  }).trim();
+  const runId = execFileSync(
+    process.execPath,
+    ['--import', 'tsx', 'src/park-shared-thread.mts', url, String(durable)],
+    {
+      encoding: 'utf8',
+      timeout: 30000,
+    },
+  ).trim();
   const t = start(url, [{ text: 'Answer A' }], durable);
   expect.soft((await t.answer(runId, 'c1')).text).toBe('Answer A');
   // The checkpointed engine continues in A's original tool message. B stays separate in both engines.
