@@ -260,15 +260,13 @@ export class ObservationStep {
           );
         }
 
-        // Once a buffered chunk has been sealed and persisted, it should no longer
-        // remain in the live response bucket. Move the exact same messages into
-        // memory so later step-save drains don't pull them back out and grow them
-        // again under the old response id. Input messages stay put: they don't grow,
-        // and semantic recall embeds the turn's new user messages from the input bucket.
+        // Rotating the response ID can mark another run's pending call as our response.
+        // Return all buffered output to memory, including messages we could not seal or save.
+        // Keep inputs in their bucket for semantic recall.
         const inputIds = new Set(messageList.get.input.db().map(msg => msg.id));
-        const sealedOutput = writable.filter(msg => !inputIds.has(msg.id));
-        messageList.removeByIds(sealedOutput.map(msg => msg.id));
-        if (sealedOutput.length) messageList.add(sealedOutput, 'memory');
+        const bufferedOutput = safeCandidates.filter(msg => !inputIds.has(msg.id));
+        messageList.removeByIds(bufferedOutput.map(msg => msg.id));
+        if (bufferedOutput.length) messageList.add(bufferedOutput, 'memory');
       }
 
       if (!deferred) {
