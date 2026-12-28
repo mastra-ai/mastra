@@ -70,7 +70,7 @@ async function runScenario({ failOn }: { failOn?: string } = {}) {
       }
       const listed = toolId.match(/^incident_io_list_(.+)$/)?.[1];
       if (listed) return { [listed]: [{ id: `real-${listed}` }] };
-      return { action: { id: 'created' }, follow_up: { id: 'created' } };
+      return { action: { id: 'created-action' }, follow_up: { id: 'created-follow-up' } };
     },
   } as unknown as ScenarioContext);
   return { steps, calls, errors, attachments };
@@ -111,7 +111,7 @@ describe('incident.io smoke scenario', () => {
       'incident_io_get_follow_up',
       'incident_io_delete_follow_up',
     ]) {
-      expect(calls.find(call => call.toolId === toolId)?.input).toMatchObject({ id: 'created' });
+      expect(calls.find(call => call.toolId === toolId)?.input).toMatchObject({ id: 'created-follow-up' });
     }
   });
 
