@@ -298,13 +298,18 @@ function statusLines(view: ReviewStatusView): string[] {
     case 'reviewing': {
       const since = state.startedAt ? ` since ${state.startedAt.replace(/\.\d+Z$/, 'Z')}` : '';
       const head = state.head ? ` on \`${shortSha(state.head)}\`` : '';
+      // GitHub centers what is inside the div, and the blank lines keep the markdown in it working.
       return [
-        ...animation(view),
+        '<div align="center">',
         '',
         '### Reviewing…',
         '',
+        ...animation(view),
+        '',
         `${reviewerName} is reviewing this pull request${head}${since}. This comment updates when the review finishes.`,
         ...footer(view),
+        '',
+        '</div>',
       ];
     }
     case 'completed':
