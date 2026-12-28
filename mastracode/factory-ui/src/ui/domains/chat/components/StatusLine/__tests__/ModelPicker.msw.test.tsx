@@ -109,6 +109,7 @@ function renderPicker({
   sessionPolicy,
   catalog = models,
   withChangeModelAction = false,
+  sessionEnabled = true,
 }: {
   catalog?: AvailableModelOption[];
   packs?: SessionPacks;
@@ -132,6 +133,8 @@ function renderPicker({
   /** The session catalog request fails. */
   catalogFails?: boolean;
   withChangeModelAction?: boolean;
+  /** `false` while the session itself is still loading. */
+  sessionEnabled?: boolean;
 } = {}) {
   const modelSwitches: ModelSelectionRequest[] = [];
   const stateUpdates: unknown[] = [];
@@ -232,7 +235,7 @@ function renderPicker({
   }
 
   const picker = (
-    <ChatSessionContext.Provider value={{ ...baseSession, kind }}>
+    <ChatSessionContext.Provider value={{ ...baseSession, kind, sessionEnabled }}>
       <ChatConnectionContext.Provider
         value={{
           status: 'ready',
@@ -436,11 +439,26 @@ describe('ModelPicker', () => {
     expect(screen.queryByRole('button', { name: /^Session model/ })).not.toBeInTheDocument();
   });
 
-  it('keeps the plain not-configured label for a personal-scoped Factory with no usable models', async () => {
+  it('keeps the trigger, disabled, for a personal-scoped Factory with no usable models', async () => {
     renderPicker({ modelScope: 'user', emptyCatalog: true });
 
-    expect(await screen.findByLabelText(/gpt-5 is not configured/i)).toHaveTextContent('not configured');
+    const trigger = await screen.findByRole('button', {
+      name: /^Session model, GPT-5 is not configured\..* Connect a provider in settings\.$/,
+    });
+    expect(trigger).toHaveAttribute('aria-disabled', 'true');
+    expect(trigger).toHaveTextContent('not configured');
     expect(screen.queryByRole('link', { name: 'needs an organization credential' })).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['configured', 'openai/gpt-5', /^Session model: GPT-5\./],
+    ['not configured', 'openai/gpt-4o-mini', /^Session model, GPT-4o Mini is not configured\./],
+  ])('keeps the trigger, disabled, for a %s model until the session is ready', async (_state, modelId, name) => {
+    renderPicker({ modelId, sessionEnabled: false });
+
+    const trigger = await screen.findByRole('button', { name });
+    expect(trigger).toHaveAttribute('aria-disabled', 'true');
+    expect(trigger).toHaveAccessibleName(/You can change the model once the session is ready\.$/);
   });
 
   it('offers to connect a personal provider when the Factory uses personal credentials', async () => {
