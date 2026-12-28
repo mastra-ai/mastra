@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated": "2026-12-27",
+  "updated": "2026-12-28",
   "scope": "all",
   "files": {
     ".github/scripts/ci-routing.test.ts": {
@@ -1481,10 +1481,6 @@
       "last_failure": null,
       "reason": "scrub-job-wide",
       "pr_failures": {
-        "150864963255": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
         "151443985247": {
           "date": "2026-12-14",
           "verdict": "job-wide"
@@ -1495,18 +1491,6 @@
         },
         "151309664147": {
           "date": "2026-12-14",
-          "verdict": "job-wide"
-        },
-        "151182544439": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151181838412": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151063638564": {
-          "date": "2026-12-13",
           "verdict": "job-wide"
         },
         "151727309764": {
@@ -1675,10 +1659,6 @@
       "last_failure": "2026-12-14",
       "reason": "pr-catch",
       "pr_failures": {
-        "150864963255": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
         "151443985247": {
           "date": "2026-12-14",
           "verdict": "job-wide"
@@ -1701,26 +1681,6 @@
         },
         "151309664147": {
           "date": "2026-12-14",
-          "verdict": "job-wide"
-        },
-        "151293023367": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151292971346": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151182544439": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151181838412": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151063638564": {
-          "date": "2026-12-13",
           "verdict": "job-wide"
         },
         "152317743237": {
@@ -3869,10 +3829,6 @@
       "last_failure": "2026-12-17",
       "reason": "pr-catch",
       "pr_failures": {
-        "140407724763": {
-          "date": "2026-11-27",
-          "verdict": "catch"
-        },
         "154433419038": {
           "date": "2026-12-17",
           "verdict": "catch"
@@ -4701,10 +4657,6 @@
       "last_failure": "2026-12-18",
       "reason": "pr-catch",
       "pr_failures": {
-        "140407724763": {
-          "date": "2026-11-27",
-          "verdict": "catch"
-        },
         "155120846702": {
           "date": "2026-12-18",
           "verdict": "catch"
@@ -5484,10 +5436,6 @@
         "150864963473": {
           "date": "2026-12-13",
           "verdict": "catch"
-        },
-        "151181838546": {
-          "date": "2026-12-13",
-          "verdict": "other"
         }
       },
       "admitted_by": "pr-catch"
@@ -7750,10 +7698,6 @@
       "last_failure": null,
       "reason": "scrub-job-wide",
       "pr_failures": {
-        "150864963255": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
         "151443985247": {
           "date": "2026-12-14",
           "verdict": "job-wide"
@@ -7768,26 +7712,6 @@
         },
         "151309664147": {
           "date": "2026-12-14",
-          "verdict": "job-wide"
-        },
-        "151293023367": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151292971346": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151182544439": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151181838412": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151063638564": {
-          "date": "2026-12-13",
           "verdict": "job-wide"
         },
         "152241507264": {
@@ -8034,10 +7958,6 @@
           "date": "2026-12-05",
           "verdict": "catch"
         },
-        "150864963255": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
         "151443985247": {
           "date": "2026-12-14",
           "verdict": "job-wide"
@@ -8048,18 +7968,6 @@
         },
         "151309664147": {
           "date": "2026-12-14",
-          "verdict": "job-wide"
-        },
-        "151182544439": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151181838412": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151063638564": {
-          "date": "2026-12-13",
           "verdict": "job-wide"
         },
         "151727309764": {
@@ -8540,10 +8448,6 @@
         "150864963470": {
           "date": "2026-12-13",
           "verdict": "catch"
-        },
-        "151181838549": {
-          "date": "2026-12-13",
-          "verdict": "other"
         }
       },
       "admitted_by": "pr-catch"
@@ -9062,13 +8966,7 @@
       "tier": "in",
       "since": "2026-10-30",
       "last_failure": "2026-11-27",
-      "reason": "pr-catch",
-      "pr_failures": {
-        "140530782792": {
-          "date": "2026-11-27",
-          "verdict": "catch"
-        }
-      }
+      "reason": "pr-catch"
     },
     "packages/cli/src/commands/api/headers.test.ts": {
       "tier": "out",
@@ -14405,138 +14303,6 @@
       "last_failure": "2026-11-27",
       "reason": "pr-catch",
       "pr_failures": {
-        "140296304087": {
-          "date": "2026-11-27",
-          "verdict": "catch"
-        },
-        "140290575920": {
-          "date": "2026-11-27",
-          "verdict": "catch"
-        },
-        "140283312583": {
-          "date": "2026-11-27",
-          "verdict": "catch"
-        },
-        "140295200290": {
-          "date": "2026-11-27",
-          "verdict": "catch"
-        },
-        "140272146134": {
-          "date": "2026-11-27",
-          "verdict": "catch"
-        },
-        "140262877225": {
-          "date": "2026-11-27",
-          "verdict": "catch"
-        },
-        "140260412807": {
-          "date": "2026-11-27",
-          "verdict": "catch"
-        },
-        "140248017045": {
-          "date": "2026-11-27",
-          "verdict": "catch"
-        },
-        "140235935108": {
-          "date": "2026-11-27",
-          "verdict": "catch"
-        },
-        "140229411884": {
-          "date": "2026-11-27",
-          "verdict": "catch"
-        },
-        "140628695560": {
-          "date": "2026-11-27",
-          "verdict": "catch"
-        },
-        "140634055516": {
-          "date": "2026-11-27",
-          "verdict": "catch"
-        },
-        "140618816673": {
-          "date": "2026-11-27",
-          "verdict": "catch"
-        },
-        "140594604616": {
-          "date": "2026-11-27",
-          "verdict": "catch"
-        },
-        "140593677421": {
-          "date": "2026-11-27",
-          "verdict": "catch"
-        },
-        "140572636944": {
-          "date": "2026-11-27",
-          "verdict": "catch"
-        },
-        "140571955460": {
-          "date": "2026-11-27",
-          "verdict": "catch"
-        },
-        "140422654971": {
-          "date": "2026-11-27",
-          "verdict": "catch"
-        },
-        "140414105118": {
-          "date": "2026-11-27",
-          "verdict": "catch"
-        },
-        "140395800972": {
-          "date": "2026-11-27",
-          "verdict": "catch"
-        },
-        "140392964860": {
-          "date": "2026-11-27",
-          "verdict": "catch"
-        },
-        "140361758197": {
-          "date": "2026-11-27",
-          "verdict": "catch"
-        },
-        "140360410314": {
-          "date": "2026-11-27",
-          "verdict": "catch"
-        },
-        "140351698870": {
-          "date": "2026-11-27",
-          "verdict": "catch"
-        },
-        "140350505074": {
-          "date": "2026-11-27",
-          "verdict": "catch"
-        },
-        "140332528328": {
-          "date": "2026-11-27",
-          "verdict": "catch"
-        },
-        "140330165294": {
-          "date": "2026-11-27",
-          "verdict": "catch"
-        },
-        "140322844907": {
-          "date": "2026-11-27",
-          "verdict": "catch"
-        },
-        "140317777875": {
-          "date": "2026-11-27",
-          "verdict": "catch"
-        },
-        "140317209191": {
-          "date": "2026-11-27",
-          "verdict": "catch"
-        },
-        "140296064272": {
-          "date": "2026-11-27",
-          "verdict": "catch"
-        },
-        "140277730079": {
-          "date": "2026-11-27",
-          "verdict": "catch"
-        },
-        "140247418057": {
-          "date": "2026-11-27",
-          "verdict": "catch"
-        },
         "159014442750": {
           "date": "2026-12-23",
           "verdict": "job-wide"
@@ -15626,10 +15392,6 @@
       "pr_failures": {
         "140807311651": {
           "date": "2026-11-28",
-          "verdict": "catch"
-        },
-        "140447259654": {
-          "date": "2026-11-27",
           "verdict": "catch"
         },
         "141065881648": {
@@ -17823,14 +17585,6 @@
       "pr_failures": {
         "140807311718": {
           "date": "2026-11-28",
-          "verdict": "catch"
-        },
-        "140683646393": {
-          "date": "2026-11-27",
-          "verdict": "catch"
-        },
-        "140470881484": {
-          "date": "2026-11-27",
           "verdict": "catch"
         },
         "144064938346": {
@@ -21081,10 +20835,6 @@
       "last_failure": "2026-12-14",
       "reason": "pr-catch",
       "pr_failures": {
-        "150864963255": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
         "151443985247": {
           "date": "2026-12-14",
           "verdict": "job-wide"
@@ -21107,26 +20857,6 @@
         },
         "151309664147": {
           "date": "2026-12-14",
-          "verdict": "job-wide"
-        },
-        "151293023367": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151292971346": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151182544439": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151181838412": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151063638564": {
-          "date": "2026-12-13",
           "verdict": "job-wide"
         },
         "152317743237": {
@@ -21865,10 +21595,6 @@
       "last_failure": "2026-12-14",
       "reason": "pr-catch",
       "pr_failures": {
-        "150864963255": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
         "151443985247": {
           "date": "2026-12-14",
           "verdict": "job-wide"
@@ -21887,26 +21613,6 @@
         },
         "151309664147": {
           "date": "2026-12-14",
-          "verdict": "job-wide"
-        },
-        "151293023367": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151292971346": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151182544439": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151181838412": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151063638564": {
-          "date": "2026-12-13",
           "verdict": "job-wide"
         },
         "152317743237": {
@@ -22142,10 +21848,6 @@
       "last_failure": "2026-12-14",
       "reason": "pr-catch",
       "pr_failures": {
-        "150864963255": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
         "151443985247": {
           "date": "2026-12-14",
           "verdict": "job-wide"
@@ -22164,26 +21866,6 @@
         },
         "151309664147": {
           "date": "2026-12-14",
-          "verdict": "job-wide"
-        },
-        "151293023367": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151292971346": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151182544439": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151181838412": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151063638564": {
-          "date": "2026-12-13",
           "verdict": "job-wide"
         },
         "152317743237": {
@@ -22417,13 +22099,7 @@
       "tier": "in",
       "since": "2026-11-27",
       "last_failure": "2026-11-27",
-      "reason": "pr-catch",
-      "pr_failures": {
-        "140549413346": {
-          "date": "2026-11-27",
-          "verdict": "catch"
-        }
-      }
+      "reason": "pr-catch"
     },
     "packages/mcp-docs-server/src/tools/__tests__/docs.test.ts": {
       "tier": "in",
@@ -22431,10 +22107,6 @@
       "last_failure": "2026-12-22",
       "reason": "pr-catch",
       "pr_failures": {
-        "150864963255": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
         "151443985247": {
           "date": "2026-12-14",
           "verdict": "job-wide"
@@ -22453,26 +22125,6 @@
         },
         "151309664147": {
           "date": "2026-12-14",
-          "verdict": "job-wide"
-        },
-        "151293023367": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151292971346": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151182544439": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151181838412": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151063638564": {
-          "date": "2026-12-13",
           "verdict": "job-wide"
         },
         "152317743237": {
@@ -22722,10 +22374,6 @@
           "date": "2026-11-30",
           "verdict": "catch"
         },
-        "150864963255": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
         "151443985247": {
           "date": "2026-12-14",
           "verdict": "job-wide"
@@ -22744,26 +22392,6 @@
         },
         "151309664147": {
           "date": "2026-12-14",
-          "verdict": "job-wide"
-        },
-        "151293023367": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151292971346": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151182544439": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151181838412": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151063638564": {
-          "date": "2026-12-13",
           "verdict": "job-wide"
         },
         "152317743237": {
@@ -23074,10 +22702,6 @@
       "last_failure": null,
       "reason": "scrub-job-wide",
       "pr_failures": {
-        "150864963255": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
         "151443985247": {
           "date": "2026-12-14",
           "verdict": "job-wide"
@@ -23092,26 +22716,6 @@
         },
         "151309664147": {
           "date": "2026-12-14",
-          "verdict": "job-wide"
-        },
-        "151293023367": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151292971346": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151182544439": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151181838412": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151063638564": {
-          "date": "2026-12-13",
           "verdict": "job-wide"
         },
         "152317743237": {
@@ -23300,10 +22904,6 @@
       "last_failure": "2026-12-23",
       "reason": "pr-catch",
       "pr_failures": {
-        "140549413077": {
-          "date": "2026-11-27",
-          "verdict": "catch"
-        },
         "156514595365": {
           "date": "2026-12-21",
           "verdict": "catch"
@@ -23698,10 +23298,6 @@
       "last_failure": "2026-11-27",
       "reason": "pr-catch",
       "pr_failures": {
-        "140229411949": {
-          "date": "2026-11-27",
-          "verdict": "catch"
-        },
         "159014442750": {
           "date": "2026-12-23",
           "verdict": "job-wide"
@@ -24240,10 +23836,17 @@
       "reason": "scrub-job-wide"
     },
     "packages/memory/src/processors/observational-memory/__tests__/empty-observer-output.test.ts": {
-      "tier": "out",
-      "since": "2026-12-08",
-      "last_failure": null,
-      "reason": "clean-30-days"
+      "tier": "in",
+      "since": "2026-12-28",
+      "last_failure": "2026-12-28",
+      "reason": "pr-catch",
+      "admitted_by": "pr-catch",
+      "pr_failures": {
+        "161518651221": {
+          "date": "2026-12-28",
+          "verdict": "catch"
+        }
+      }
     },
     "packages/memory/src/processors/observational-memory/__tests__/ended-turn-reuse.test.ts": {
       "tier": "out",
@@ -24300,10 +23903,17 @@
       "reason": "scrub-job-wide"
     },
     "packages/memory/src/processors/observational-memory/__tests__/internal-request-context.test.ts": {
-      "tier": "out",
-      "since": "2026-12-08",
-      "last_failure": null,
-      "reason": "scrub-job-wide"
+      "tier": "in",
+      "since": "2026-12-28",
+      "last_failure": "2026-12-28",
+      "reason": "pr-catch",
+      "admitted_by": "pr-catch",
+      "pr_failures": {
+        "161490712318": {
+          "date": "2026-12-28",
+          "verdict": "catch"
+        }
+      }
     },
     "packages/memory/src/processors/observational-memory/__tests__/legacy-storage-writes.test.ts": {
       "tier": "out",
@@ -29823,10 +29433,6 @@
       "last_failure": "2026-11-30",
       "reason": "pr-catch",
       "pr_failures": {
-        "140786240302": {
-          "date": "2026-11-27",
-          "verdict": "catch"
-        },
         "141771429980": {
           "date": "2026-11-30",
           "verdict": "catch"
@@ -36872,10 +36478,6 @@
           "date": "2026-12-09",
           "verdict": "catch"
         },
-        "150864963255": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
         "151443985247": {
           "date": "2026-12-14",
           "verdict": "job-wide"
@@ -36898,26 +36500,6 @@
         },
         "151309664147": {
           "date": "2026-12-14",
-          "verdict": "job-wide"
-        },
-        "151293023367": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151292971346": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151182544439": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151181838412": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151063638564": {
-          "date": "2026-12-13",
           "verdict": "job-wide"
         },
         "152317743237": {
@@ -37650,22 +37232,6 @@
       "last_failure": "2026-12-16",
       "reason": "pr-job-fail",
       "pr_failures": {
-        "140705022746": {
-          "date": "2026-11-27",
-          "verdict": "fail"
-        },
-        "140704872468": {
-          "date": "2026-11-27",
-          "verdict": "fail"
-        },
-        "140592838170": {
-          "date": "2026-11-27",
-          "verdict": "fail"
-        },
-        "140589885308": {
-          "date": "2026-11-27",
-          "verdict": "fail"
-        },
         "143284250035": {
           "date": "2026-12-02",
           "verdict": "fail"
@@ -37842,14 +37408,6 @@
       "last_failure": "2026-12-22",
       "reason": "pr-job-fail",
       "pr_failures": {
-        "140592838170": {
-          "date": "2026-11-27",
-          "verdict": "fail"
-        },
-        "140589885308": {
-          "date": "2026-11-27",
-          "verdict": "fail"
-        },
         "143918563598": {
           "date": "2026-12-03",
           "verdict": "fail"
@@ -38126,22 +37684,6 @@
       "last_failure": "2026-12-16",
       "reason": "pr-job-fail",
       "pr_failures": {
-        "140705022746": {
-          "date": "2026-11-27",
-          "verdict": "fail"
-        },
-        "140704872468": {
-          "date": "2026-11-27",
-          "verdict": "fail"
-        },
-        "140592838170": {
-          "date": "2026-11-27",
-          "verdict": "fail"
-        },
-        "140589885308": {
-          "date": "2026-11-27",
-          "verdict": "fail"
-        },
         "142189427462": {
           "date": "2026-11-30",
           "verdict": "fail"
@@ -38338,14 +37880,6 @@
       "last_failure": "2026-12-14",
       "reason": "pr-job-fail",
       "pr_failures": {
-        "140592837918": {
-          "date": "2026-11-27",
-          "verdict": "fail"
-        },
-        "140589885225": {
-          "date": "2026-11-27",
-          "verdict": "fail"
-        },
         "149086291603": {
           "date": "2026-12-10",
           "verdict": "fail"
@@ -38534,46 +38068,6 @@
       "last_failure": "2026-12-24",
       "reason": "pr-job-fail",
       "pr_failures": {
-        "140264070113": {
-          "date": "2026-11-27",
-          "verdict": "fail"
-        },
-        "140230519080": {
-          "date": "2026-11-27",
-          "verdict": "fail"
-        },
-        "140791326397": {
-          "date": "2026-11-27",
-          "verdict": "fail"
-        },
-        "140704872446": {
-          "date": "2026-11-27",
-          "verdict": "fail"
-        },
-        "140619324803": {
-          "date": "2026-11-27",
-          "verdict": "fail"
-        },
-        "140615336402": {
-          "date": "2026-11-27",
-          "verdict": "fail"
-        },
-        "140592838007": {
-          "date": "2026-11-27",
-          "verdict": "fail"
-        },
-        "140589885244": {
-          "date": "2026-11-27",
-          "verdict": "fail"
-        },
-        "140467261517": {
-          "date": "2026-11-27",
-          "verdict": "fail"
-        },
-        "140423145420": {
-          "date": "2026-11-27",
-          "verdict": "fail"
-        },
         "141216285547": {
           "date": "2026-11-29",
           "verdict": "fail"
@@ -39174,22 +38668,6 @@
       "last_failure": "2026-12-22",
       "reason": "pr-job-fail",
       "pr_failures": {
-        "140705022746": {
-          "date": "2026-11-27",
-          "verdict": "fail"
-        },
-        "140704872468": {
-          "date": "2026-11-27",
-          "verdict": "fail"
-        },
-        "140592838170": {
-          "date": "2026-11-27",
-          "verdict": "fail"
-        },
-        "140589885308": {
-          "date": "2026-11-27",
-          "verdict": "fail"
-        },
         "141797174335": {
           "date": "2026-11-30",
           "verdict": "fail"
@@ -39915,7 +39393,7 @@
     "job:memory": {
       "tier": "in",
       "since": "2026-11-17",
-      "last_failure": "2026-12-27",
+      "last_failure": "2026-12-28",
       "reason": "pr-job-fail",
       "pr_failures": {
         "140823247000": {
@@ -40081,6 +39559,10 @@
         "160954216543": {
           "date": "2026-12-27",
           "verdict": "fail"
+        },
+        "161418630212": {
+          "date": "2026-12-28",
+          "verdict": "fail"
         }
       }
     },
@@ -40102,10 +39584,6 @@
       "last_failure": "2026-12-25",
       "reason": "pr-job-fail",
       "pr_failures": {
-        "140412647587": {
-          "date": "2026-11-27",
-          "verdict": "fail"
-        },
         "141493152024": {
           "date": "2026-11-29",
           "verdict": "fail"
@@ -40304,10 +39782,6 @@
       "last_failure": "2026-12-21",
       "reason": "pr-job-fail",
       "pr_failures": {
-        "140544921598": {
-          "date": "2026-11-27",
-          "verdict": "fail"
-        },
         "142153598662": {
           "date": "2026-11-30",
           "verdict": "fail"
@@ -40325,17 +39799,9 @@
     "job:store/libsql": {
       "tier": "in",
       "since": "2026-11-23",
-      "last_failure": "2026-12-24",
+      "last_failure": "2026-12-28",
       "reason": "pr-job-fail",
       "pr_failures": {
-        "140296120732": {
-          "date": "2026-11-27",
-          "verdict": "fail"
-        },
-        "140610413852": {
-          "date": "2026-11-27",
-          "verdict": "fail"
-        },
         "141147336697": {
           "date": "2026-11-28",
           "verdict": "fail"
@@ -40571,6 +40037,10 @@
         "159498976368": {
           "date": "2026-12-24",
           "verdict": "fail"
+        },
+        "161449579928": {
+          "date": "2026-12-28",
+          "verdict": "fail"
         }
       }
     },
@@ -40580,88 +40050,8 @@
       "last_failure": "2026-12-25",
       "reason": "pr-job-fail",
       "pr_failures": {
-        "140350575067": {
-          "date": "2026-11-27",
-          "verdict": "fail"
-        },
-        "140296405526": {
-          "date": "2026-11-27",
-          "verdict": "fail"
-        },
-        "140273051469": {
-          "date": "2026-11-27",
-          "verdict": "fail"
-        },
-        "140253835226": {
-          "date": "2026-11-27",
-          "verdict": "fail"
-        },
-        "140247518937": {
-          "date": "2026-11-27",
-          "verdict": "fail"
-        },
-        "140238983546": {
-          "date": "2026-11-27",
-          "verdict": "fail"
-        },
         "140793659772": {
           "date": "2026-11-28",
-          "verdict": "fail"
-        },
-        "140699666112": {
-          "date": "2026-11-27",
-          "verdict": "fail"
-        },
-        "140683767803": {
-          "date": "2026-11-27",
-          "verdict": "fail"
-        },
-        "140674880488": {
-          "date": "2026-11-27",
-          "verdict": "fail"
-        },
-        "140665085372": {
-          "date": "2026-11-27",
-          "verdict": "fail"
-        },
-        "140604956293": {
-          "date": "2026-11-27",
-          "verdict": "fail"
-        },
-        "140544921873": {
-          "date": "2026-11-27",
-          "verdict": "fail"
-        },
-        "140530569840": {
-          "date": "2026-11-27",
-          "verdict": "fail"
-        },
-        "140492752437": {
-          "date": "2026-11-27",
-          "verdict": "fail"
-        },
-        "140481207092": {
-          "date": "2026-11-27",
-          "verdict": "fail"
-        },
-        "140470993926": {
-          "date": "2026-11-27",
-          "verdict": "fail"
-        },
-        "140460973380": {
-          "date": "2026-11-27",
-          "verdict": "fail"
-        },
-        "140414315880": {
-          "date": "2026-11-27",
-          "verdict": "fail"
-        },
-        "140412647742": {
-          "date": "2026-11-27",
-          "verdict": "fail"
-        },
-        "140373105048": {
-          "date": "2026-11-27",
           "verdict": "fail"
         },
         "141256422225": {
@@ -41286,38 +40676,6 @@
       "last_failure": "2026-12-25",
       "reason": "pr-job-fail",
       "pr_failures": {
-        "140351782007": {
-          "date": "2026-11-27",
-          "verdict": "fail"
-        },
-        "140296120692": {
-          "date": "2026-11-27",
-          "verdict": "fail"
-        },
-        "140783634273": {
-          "date": "2026-11-27",
-          "verdict": "fail"
-        },
-        "140776467053": {
-          "date": "2026-11-27",
-          "verdict": "fail"
-        },
-        "140757611711": {
-          "date": "2026-11-27",
-          "verdict": "fail"
-        },
-        "140550702795": {
-          "date": "2026-11-27",
-          "verdict": "fail"
-        },
-        "140414315900": {
-          "date": "2026-11-27",
-          "verdict": "fail"
-        },
-        "140404242891": {
-          "date": "2026-11-27",
-          "verdict": "fail"
-        },
         "141172226007": {
           "date": "2026-11-29",
           "verdict": "fail"
@@ -42055,10 +41413,6 @@
       "last_failure": "2026-12-17",
       "reason": "pr-job-fail",
       "pr_failures": {
-        "140776491885": {
-          "date": "2026-11-27",
-          "verdict": "fail"
-        },
         "141060288685": {
           "date": "2026-11-28",
           "verdict": "fail"
@@ -42310,10 +41664,6 @@
           "date": "2026-12-10",
           "verdict": "catch"
         },
-        "150864963255": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
         "151443985247": {
           "date": "2026-12-14",
           "verdict": "job-wide"
@@ -42336,26 +41686,6 @@
         },
         "151309664147": {
           "date": "2026-12-14",
-          "verdict": "job-wide"
-        },
-        "151293023367": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151292971346": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151182544439": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151181838412": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151063638564": {
-          "date": "2026-12-13",
           "verdict": "job-wide"
         },
         "152317743237": {
@@ -42712,10 +42042,6 @@
           "date": "2026-12-10",
           "verdict": "catch"
         },
-        "150864963255": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
         "151443985247": {
           "date": "2026-12-14",
           "verdict": "job-wide"
@@ -42738,26 +42064,6 @@
         },
         "151309664147": {
           "date": "2026-12-14",
-          "verdict": "job-wide"
-        },
-        "151293023367": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151292971346": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151182544439": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151181838412": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151063638564": {
-          "date": "2026-12-13",
           "verdict": "job-wide"
         },
         "152317743237": {
@@ -48925,14 +48231,6 @@
           "date": "2026-11-28",
           "verdict": "catch"
         },
-        "140674662787": {
-          "date": "2026-11-27",
-          "verdict": "catch"
-        },
-        "140644913830": {
-          "date": "2026-11-27",
-          "verdict": "catch"
-        },
         "141065881717": {
           "date": "2026-11-28",
           "verdict": "catch"
@@ -49748,22 +49046,6 @@
       "last_failure": "2026-12-17",
       "reason": "pr-catch",
       "pr_failures": {
-        "140628695639": {
-          "date": "2026-11-27",
-          "verdict": "catch"
-        },
-        "140634055495": {
-          "date": "2026-11-27",
-          "verdict": "catch"
-        },
-        "140618816641": {
-          "date": "2026-11-27",
-          "verdict": "catch"
-        },
-        "140596763776": {
-          "date": "2026-11-27",
-          "verdict": "catch"
-        },
         "154691635333": {
           "date": "2026-12-17",
           "verdict": "catch"
@@ -50274,10 +49556,6 @@
           "date": "2026-12-10",
           "verdict": "catch"
         },
-        "150864963255": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
         "151443985247": {
           "date": "2026-12-14",
           "verdict": "job-wide"
@@ -50300,26 +49578,6 @@
         },
         "151309664147": {
           "date": "2026-12-14",
-          "verdict": "job-wide"
-        },
-        "151293023367": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151292971346": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151182544439": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151181838412": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151063638564": {
-          "date": "2026-12-13",
           "verdict": "job-wide"
         },
         "152317743237": {
@@ -52915,10 +52173,6 @@
           "date": "2026-12-10",
           "verdict": "catch"
         },
-        "150864963255": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
         "151443985247": {
           "date": "2026-12-14",
           "verdict": "job-wide"
@@ -52941,26 +52195,6 @@
         },
         "151309664147": {
           "date": "2026-12-14",
-          "verdict": "job-wide"
-        },
-        "151293023367": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151292971346": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151182544439": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151181838412": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151063638564": {
-          "date": "2026-12-13",
           "verdict": "job-wide"
         },
         "152317743237": {
@@ -53264,10 +52498,6 @@
           "date": "2026-12-10",
           "verdict": "catch"
         },
-        "150864963255": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
         "151443985247": {
           "date": "2026-12-14",
           "verdict": "job-wide"
@@ -53290,26 +52520,6 @@
         },
         "151309664147": {
           "date": "2026-12-14",
-          "verdict": "job-wide"
-        },
-        "151293023367": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151292971346": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151182544439": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151181838412": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151063638564": {
-          "date": "2026-12-13",
           "verdict": "job-wide"
         },
         "152317743237": {
@@ -54132,10 +53342,6 @@
           "date": "2026-12-10",
           "verdict": "catch"
         },
-        "150864963255": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
         "151443985247": {
           "date": "2026-12-14",
           "verdict": "job-wide"
@@ -54158,26 +53364,6 @@
         },
         "151309664147": {
           "date": "2026-12-14",
-          "verdict": "job-wide"
-        },
-        "151293023367": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151292971346": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151182544439": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151181838412": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151063638564": {
-          "date": "2026-12-13",
           "verdict": "job-wide"
         },
         "152317743237": {
@@ -55005,10 +54191,6 @@
       "last_failure": "2026-12-14",
       "reason": "pr-catch",
       "pr_failures": {
-        "150864963255": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
         "151443985247": {
           "date": "2026-12-14",
           "verdict": "job-wide"
@@ -55031,26 +54213,6 @@
         },
         "151309664147": {
           "date": "2026-12-14",
-          "verdict": "job-wide"
-        },
-        "151293023367": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151292971346": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151182544439": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151181838412": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151063638564": {
-          "date": "2026-12-13",
           "verdict": "job-wide"
         },
         "152317743237": {
@@ -56671,10 +55833,6 @@
           "date": "2026-12-09",
           "verdict": "catch"
         },
-        "150864963255": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
         "151443985247": {
           "date": "2026-12-14",
           "verdict": "job-wide"
@@ -56697,26 +55855,6 @@
         },
         "151309664147": {
           "date": "2026-12-14",
-          "verdict": "job-wide"
-        },
-        "151293023367": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151292971346": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151182544439": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151181838412": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151063638564": {
-          "date": "2026-12-13",
           "verdict": "job-wide"
         },
         "152317743237": {
@@ -56968,10 +56106,6 @@
           "date": "2026-12-09",
           "verdict": "catch"
         },
-        "150864963255": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
         "151443985247": {
           "date": "2026-12-14",
           "verdict": "job-wide"
@@ -56994,26 +56128,6 @@
         },
         "151309664147": {
           "date": "2026-12-14",
-          "verdict": "job-wide"
-        },
-        "151293023367": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151292971346": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151182544439": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151181838412": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151063638564": {
-          "date": "2026-12-13",
           "verdict": "job-wide"
         },
         "152317743237": {
@@ -57269,10 +56383,6 @@
           "date": "2026-12-09",
           "verdict": "catch"
         },
-        "150864963255": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
         "151443985247": {
           "date": "2026-12-14",
           "verdict": "job-wide"
@@ -57295,26 +56405,6 @@
         },
         "151309664147": {
           "date": "2026-12-14",
-          "verdict": "job-wide"
-        },
-        "151293023367": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151292971346": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151182544439": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151181838412": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151063638564": {
-          "date": "2026-12-13",
           "verdict": "job-wide"
         },
         "152317743237": {
@@ -57578,10 +56668,6 @@
           "date": "2026-12-09",
           "verdict": "catch"
         },
-        "150864963255": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
         "151443985247": {
           "date": "2026-12-14",
           "verdict": "job-wide"
@@ -57604,26 +56690,6 @@
         },
         "151309664147": {
           "date": "2026-12-14",
-          "verdict": "job-wide"
-        },
-        "151293023367": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151292971346": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151182544439": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151181838412": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151063638564": {
-          "date": "2026-12-13",
           "verdict": "job-wide"
         },
         "152317743237": {
@@ -57875,10 +56941,6 @@
           "date": "2026-12-09",
           "verdict": "catch"
         },
-        "150864963255": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
         "151443985247": {
           "date": "2026-12-14",
           "verdict": "job-wide"
@@ -57901,26 +56963,6 @@
         },
         "151309664147": {
           "date": "2026-12-14",
-          "verdict": "job-wide"
-        },
-        "151293023367": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151292971346": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151182544439": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151181838412": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151063638564": {
-          "date": "2026-12-13",
           "verdict": "job-wide"
         },
         "152317743237": {
@@ -59032,10 +58074,6 @@
       "last_failure": null,
       "reason": "new",
       "pr_failures": {
-        "150864963255": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
         "151443985247": {
           "date": "2026-12-14",
           "verdict": "job-wide"
@@ -59046,18 +58084,6 @@
         },
         "151309664147": {
           "date": "2026-12-14",
-          "verdict": "job-wide"
-        },
-        "151182544439": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151181838412": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
-        "151063638564": {
-          "date": "2026-12-13",
           "verdict": "job-wide"
         },
         "151727309764": {
@@ -60141,10 +59167,6 @@
       "last_failure": "2026-12-13",
       "reason": "pr-catch",
       "pr_failures": {
-        "151254771836": {
-          "date": "2026-12-13",
-          "verdict": "test-fix"
-        },
         "151246341554": {
           "date": "2026-12-13",
           "verdict": "catch"
@@ -60407,10 +59429,6 @@
           "date": "2026-12-14",
           "verdict": "job-wide"
         },
-        "151182544439": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
         "154421255673": {
           "date": "2026-12-17",
           "verdict": "other"
@@ -60421,10 +59439,6 @@
         },
         "154384617062": {
           "date": "2026-12-17",
-          "verdict": "job-wide"
-        },
-        "151181838412": {
-          "date": "2026-12-13",
           "verdict": "job-wide"
         },
         "155580867525": {
@@ -60640,10 +59654,6 @@
           "date": "2026-12-14",
           "verdict": "job-wide"
         },
-        "151182544439": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
         "154421255673": {
           "date": "2026-12-17",
           "verdict": "other"
@@ -60654,10 +59664,6 @@
         },
         "154384617062": {
           "date": "2026-12-17",
-          "verdict": "job-wide"
-        },
-        "151181838412": {
-          "date": "2026-12-13",
           "verdict": "job-wide"
         },
         "155580867525": {
@@ -60873,10 +59879,6 @@
           "date": "2026-12-14",
           "verdict": "job-wide"
         },
-        "151182544439": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
         "154421255673": {
           "date": "2026-12-17",
           "verdict": "other"
@@ -60887,10 +59889,6 @@
         },
         "154384617062": {
           "date": "2026-12-17",
-          "verdict": "job-wide"
-        },
-        "151181838412": {
-          "date": "2026-12-13",
           "verdict": "job-wide"
         },
         "155580867525": {
@@ -61106,20 +60104,12 @@
           "date": "2026-12-14",
           "verdict": "job-wide"
         },
-        "151182544439": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
         "154384591135": {
           "date": "2026-12-17",
           "verdict": "job-wide"
         },
         "154384617062": {
           "date": "2026-12-17",
-          "verdict": "job-wide"
-        },
-        "151181838412": {
-          "date": "2026-12-13",
           "verdict": "job-wide"
         },
         "155580867525": {
@@ -61286,10 +60276,6 @@
           "date": "2026-12-14",
           "verdict": "job-wide"
         },
-        "151182544439": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
         "154421255673": {
           "date": "2026-12-17",
           "verdict": "other"
@@ -61300,10 +60286,6 @@
         },
         "154384617062": {
           "date": "2026-12-17",
-          "verdict": "job-wide"
-        },
-        "151181838412": {
-          "date": "2026-12-13",
           "verdict": "job-wide"
         },
         "155580867525": {
@@ -61519,20 +60501,12 @@
           "date": "2026-12-14",
           "verdict": "job-wide"
         },
-        "151182544439": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
         "154384591135": {
           "date": "2026-12-17",
           "verdict": "job-wide"
         },
         "154384617062": {
           "date": "2026-12-17",
-          "verdict": "job-wide"
-        },
-        "151181838412": {
-          "date": "2026-12-13",
           "verdict": "job-wide"
         },
         "155580867525": {
@@ -61699,20 +60673,12 @@
           "date": "2026-12-14",
           "verdict": "job-wide"
         },
-        "151182544439": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
         "154384591135": {
           "date": "2026-12-17",
           "verdict": "job-wide"
         },
         "154384617062": {
           "date": "2026-12-17",
-          "verdict": "job-wide"
-        },
-        "151181838412": {
-          "date": "2026-12-13",
           "verdict": "job-wide"
         },
         "155580867525": {
@@ -61879,20 +60845,12 @@
           "date": "2026-12-14",
           "verdict": "job-wide"
         },
-        "151182544439": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
         "154384591135": {
           "date": "2026-12-17",
           "verdict": "job-wide"
         },
         "154384617062": {
           "date": "2026-12-17",
-          "verdict": "job-wide"
-        },
-        "151181838412": {
-          "date": "2026-12-13",
           "verdict": "job-wide"
         },
         "155580867525": {
@@ -62059,20 +61017,12 @@
           "date": "2026-12-14",
           "verdict": "job-wide"
         },
-        "151182544439": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
         "154384591135": {
           "date": "2026-12-17",
           "verdict": "job-wide"
         },
         "154384617062": {
           "date": "2026-12-17",
-          "verdict": "job-wide"
-        },
-        "151181838412": {
-          "date": "2026-12-13",
           "verdict": "job-wide"
         },
         "155580867525": {
@@ -62239,20 +61189,12 @@
           "date": "2026-12-14",
           "verdict": "job-wide"
         },
-        "151182544439": {
-          "date": "2026-12-13",
-          "verdict": "job-wide"
-        },
         "154384591135": {
           "date": "2026-12-17",
           "verdict": "job-wide"
         },
         "154384617062": {
           "date": "2026-12-17",
-          "verdict": "job-wide"
-        },
-        "151181838412": {
-          "date": "2026-12-13",
           "verdict": "job-wide"
         },
         "155580867525": {
@@ -65399,39 +64341,27 @@
       "since": "2026-12-26",
       "last_failure": null,
       "reason": "new"
+    },
+    "packages/memory/src/run-start-message-order.test.ts": {
+      "tier": "in",
+      "since": "2026-12-28",
+      "last_failure": null,
+      "reason": "new"
+    },
+    "stores/convex/src/storage/domains/memory/thread-metadata.test.ts": {
+      "tier": "in",
+      "since": "2026-12-28",
+      "last_failure": null,
+      "reason": "new"
+    },
+    "stores/oracledb/src/storage/domains/memory/threads.test.ts": {
+      "tier": "in",
+      "since": "2026-12-28",
+      "last_failure": null,
+      "reason": "new"
     }
   },
   "inspected_runs": {
-    "49046383597": {
-      "day": "2026-12-13",
-      "attempt": 1
-    },
-    "49044143655": {
-      "day": "2026-12-13",
-      "attempt": 1
-    },
-    "49044143434": {
-      "day": "2026-12-13",
-      "attempt": 1
-    },
-    "49046383699": {
-      "day": "2026-12-13",
-      "attempt": 1
-    },
-    "49045500666": {
-      "day": "2026-12-13",
-      "attempt": 1
-    },
-    "49045368882": {
-      "day": "2026-12-13",
-      "attempt": 1,
-      "waiting": true
-    },
-    "49044361299": {
-      "day": "2026-12-13",
-      "attempt": 1,
-      "waiting": true
-    },
     "49229706758": {
       "day": "2026-12-14",
       "attempt": 1
@@ -65718,82 +64648,6 @@
     },
     "49185881134": {
       "day": "2026-12-14",
-      "attempt": 1
-    },
-    "49180673398": {
-      "day": "2026-12-13",
-      "attempt": 1
-    },
-    "49180673346": {
-      "day": "2026-12-13",
-      "attempt": 1
-    },
-    "49180664201": {
-      "day": "2026-12-13",
-      "attempt": 1
-    },
-    "49180663969": {
-      "day": "2026-12-13",
-      "attempt": 1
-    },
-    "49170632618": {
-      "day": "2026-12-13",
-      "attempt": 1
-    },
-    "49169103910": {
-      "day": "2026-12-13",
-      "attempt": 1
-    },
-    "49169103877": {
-      "day": "2026-12-13",
-      "attempt": 1
-    },
-    "49168851898": {
-      "day": "2026-12-13",
-      "attempt": 1
-    },
-    "49168851905": {
-      "day": "2026-12-13",
-      "attempt": 1
-    },
-    "49168790742": {
-      "day": "2026-12-13",
-      "attempt": 1
-    },
-    "49168492303": {
-      "day": "2026-12-13",
-      "attempt": 1
-    },
-    "49168492200": {
-      "day": "2026-12-13",
-      "attempt": 1
-    },
-    "49167949218": {
-      "day": "2026-12-13",
-      "attempt": 1
-    },
-    "49167949187": {
-      "day": "2026-12-13",
-      "attempt": 1
-    },
-    "49166170248": {
-      "day": "2026-12-13",
-      "attempt": 1
-    },
-    "49146471318": {
-      "day": "2026-12-13",
-      "attempt": 1
-    },
-    "49146172786": {
-      "day": "2026-12-13",
-      "attempt": 1
-    },
-    "49145957942": {
-      "day": "2026-12-13",
-      "attempt": 1
-    },
-    "49108738180": {
-      "day": "2026-12-13",
       "attempt": 1
     },
     "49228516936": {
@@ -66090,26 +64944,6 @@
     },
     "49185881286": {
       "day": "2026-12-14",
-      "attempt": 1
-    },
-    "49146172842": {
-      "day": "2026-12-13",
-      "attempt": 1
-    },
-    "49145958042": {
-      "day": "2026-12-13",
-      "attempt": 1
-    },
-    "49145755046": {
-      "day": "2026-12-13",
-      "attempt": 1
-    },
-    "49108738365": {
-      "day": "2026-12-13",
-      "attempt": 1
-    },
-    "49108513459": {
-      "day": "2026-12-13",
       "attempt": 1
     },
     "49478942048": {
@@ -76760,6 +75594,86 @@
     "51921100050": {
       "day": "2026-12-26",
       "attempt": 1
+    },
+    "52237097460": {
+      "day": "2026-12-28",
+      "attempt": 1
+    },
+    "52237097371": {
+      "day": "2026-12-28",
+      "attempt": 1
+    },
+    "52234599862": {
+      "day": "2026-12-28",
+      "attempt": 2
+    },
+    "52230851572": {
+      "day": "2026-12-28",
+      "attempt": 1
+    },
+    "52222005005": {
+      "day": "2026-12-28",
+      "attempt": 1
+    },
+    "52222004858": {
+      "day": "2026-12-28",
+      "attempt": 1
+    },
+    "52220554902": {
+      "day": "2026-12-28",
+      "attempt": 1
+    },
+    "52209070710": {
+      "day": "2026-12-28",
+      "attempt": 1
+    },
+    "52199283783": {
+      "day": "2026-12-28",
+      "attempt": 1
+    },
+    "52194867859": {
+      "day": "2026-12-28",
+      "attempt": 2
+    },
+    "52180044047": {
+      "day": "2026-12-27",
+      "attempt": 1
+    },
+    "52177567925": {
+      "day": "2026-12-27",
+      "attempt": 2
+    },
+    "52165825844": {
+      "day": "2026-12-27",
+      "attempt": 1
+    },
+    "52164657790": {
+      "day": "2026-12-27",
+      "attempt": 1
+    },
+    "52155417414": {
+      "day": "2026-12-27",
+      "attempt": 1
+    },
+    "52153214163": {
+      "day": "2026-12-27",
+      "attempt": 1
+    },
+    "52111927487": {
+      "day": "2026-12-27",
+      "attempt": 1
+    },
+    "52111927449": {
+      "day": "2026-12-27",
+      "attempt": 1
+    },
+    "52099148987": {
+      "day": "2026-12-27",
+      "attempt": 1
+    },
+    "52098629258": {
+      "day": "2026-12-27",
+      "attempt": 2
     }
   }
 }
