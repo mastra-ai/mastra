@@ -166,11 +166,35 @@ function checkPrivateKeys(file, workflow) {
 
 // Only expressions are checked: `secrets` in plain text, such as a step name, is
 // harmless.
+// Yields the code of each `${{ }}` expression in `value`, with the contents of
+// its string literals replaced by `s`, so `'Secrets'` is not read as the
+// context and a `}}` inside a string does not end the expression. Strings are
+// single-quoted, with `''` as an escaped quote.
+function* expressionCode(value) {
+  let start = value.indexOf('${{');
+  while (start !== -1) {
+    let code = '';
+    let i = start + 3;
+    for (; i < value.length && !value.startsWith('}}', i); i++) {
+      if (value[i] !== "'") {
+        code += value[i];
+        continue;
+      }
+      for (i++; i < value.length; i++) {
+        if (value[i] === "'" && value[i + 1] === "'") i++;
+        else if (value[i] === "'") break;
+      }
+      code += "'s'";
+    }
+    yield code;
+    start = value.indexOf('${{', i + 2);
+  }
+}
+
 function checkWholeSecrets(file, workflow) {
   const problems = [];
   for (const [value, keys] of strings(workflow)) {
-    const expressions = value.match(/\$\{\{[\s\S]*?\}\}/g) ?? [];
-    if (expressions.some(expression => WHOLE_SECRETS.test(expression))) {
+    if ([...expressionCode(value)].some(code => WHOLE_SECRETS.test(code))) {
       problems.push(
         `${file}: \`${keys.join('.')}\` passes the whole \`secrets\` context, which includes the app private key. ` +
           'Name only the secrets it needs.',

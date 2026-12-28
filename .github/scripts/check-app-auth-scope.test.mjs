@@ -324,14 +324,18 @@ jobs:
           DOUBLE_QUOTED: \${{ secrets[ "NPM_TOKEN" ] }}
           LONGER_NAME: \${{ inputs.my-secrets }}
           PROPERTY: \${{ inputs.secrets }}
+          IN_STRING: \${{ contains(github.event.pull_request.title, 'Secrets') }}
+          ESCAPED_QUOTE: \${{ format('it''s secrets {0}', github.ref) }}
+          BRACES_IN_STRING: \${{ format('}}', secrets) }}
 `;
   const { problems } = checkWorkflow('whole.yml', text, new Map());
-  assert.equal(problems.length, 5, JSON.stringify(problems));
+  assert.equal(problems.length, 6, JSON.stringify(problems));
   assert.match(problems[0], /whole\.yml: `jobs\.dump\.steps\.0\.env\.ALL` passes the whole `secrets` context/);
   assert.match(problems[1], /`jobs\.dump\.steps\.0\.env\.SPACED` passes the whole/);
   assert.match(problems[2], /`jobs\.dump\.steps\.0\.env\.DYNAMIC` passes the whole/);
   assert.match(problems[3], /`jobs\.dump\.steps\.0\.env\.CASED_DYNAMIC` passes the whole/);
   assert.match(problems[4], /`jobs\.dump\.steps\.0\.env\.CASED_ALL` passes the whole/);
+  assert.match(problems[5], /`jobs\.dump\.steps\.0\.env\.BRACES_IN_STRING` passes the whole/);
 });
 
 test('rejects token actions and app-auth inside other composite actions', () => {
