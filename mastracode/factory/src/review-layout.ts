@@ -30,12 +30,18 @@ function textAfterHeader(line: string): string {
     .replace(/^[\s>]*\*\s/, '')
     .replace(/request_+changes|changes_+requested/i, '');
   const open: string[] = [];
-  for (const mark of cut.match(/([*_])\1{0,2}/g) ?? []) {
-    const last = open.at(-1);
-    if (last === mark) open.pop();
-    // `***Verdict:** approve, safe*` closes its bold first and leaves the italic open.
-    else if (last?.length === 3 && last.startsWith(mark)) open[open.length - 1] = last.slice(mark.length);
-    else open.push(mark);
+  for (const { 0: marks, index } of cut.matchAll(/[*_]+/g)) {
+    const closes = /\S/.test(cut[index - 1] ?? '');
+    const opens = !closes || /[^\s.,:;]/.test(cut[index + marks.length] ?? '');
+    for (let [run] of marks.matchAll(/\*+|_+/g)) {
+      // One run can close several, or part of one: `*Verdict: **approve***`, `***Verdict:** approve, safe*`.
+      while (closes && run && open.at(-1)?.[0] === run[0]) {
+        const last = open.pop()!;
+        if (last.length > run.length) open.push(last.slice(run.length));
+        run = run.slice(last.length);
+      }
+      if (run && opens) open.push(run);
+    }
   }
   // The mark that opened first closes last.
   return open.reduce((kept, mark) => (kept.endsWith(mark) ? kept.slice(0, -mark.length).trimEnd() : kept), text);

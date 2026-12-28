@@ -96,7 +96,14 @@ describe('layOutReview on GitHub', () => {
   });
 
   it('keeps emphasis that opens after a verdict with emphasis inside', () => {
-    expect(visible(github('***Verdict: approve*** in **foo**'))).toContain('\n\nin **foo**');
+    for (const verdict of [
+      '***Verdict: approve***',
+      '*Verdict: **approve***',
+      '**Verdict: *approve***',
+      '_**Verdict: approve**_',
+    ]) {
+      expect(visible(github(`${verdict} in **foo**`))).toContain('\n\nin **foo**');
+    }
     expect(visible(github('Verdict: request _changes_ in _foo_', 'request-changes'))).toContain('\n\nin _foo_');
   });
 
