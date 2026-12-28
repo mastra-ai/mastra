@@ -1,6 +1,7 @@
 import type { ComponentPropsWithoutRef } from 'react';
 import type { SidebarState } from '../root/sidebar-context';
 import { useMaybeSidebarState } from '../root/sidebar-context';
+import { foldChevronMotion } from './sidebar-nav-fold';
 import { DisclosureChevron } from '@/ds/components/DisclosureChevron';
 import { focusRing } from '@/ds/primitives/transitions';
 import { VisuallyHidden } from '@/ds/primitives/visually-hidden';
@@ -17,7 +18,7 @@ export type SidebarNavHeaderProps = Omit<ComponentPropsWithoutRef<'header'>, 'ch
   LinkComponent?: LinkComponent;
   /**
    * Makes the title a toggle that opens and closes the section's rows, with a chevron after it. Pair with `open` and
-   * `controls`, and put the rows in a `Sidebar.NavFold`. A closed section hides its `action`, keeping its room.
+   * `controls`, and put the rows in a `Sidebar.NavFold`; the chevron turns with it. A closed section hides its `action`, keeping its room.
    */
   onOpenChange?: (open: boolean) => void;
   open?: boolean;
@@ -88,7 +89,7 @@ export function SidebarNavHeader({
                 )}
               >
                 <span className="truncate">{children}</span>
-                <DisclosureChevron direction="right" className="size-3.5 text-hint-icon" />
+                <DisclosureChevron direction="right" className={cn('size-3.5 text-hint-icon', foldChevronMotion)} />
               </button>
             ) : href ? (
               <Link

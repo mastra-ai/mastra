@@ -2,10 +2,11 @@ import { useId } from 'react';
 import type { ReactNode } from 'react';
 import type { SidebarState } from '../root/sidebar-context';
 import { useMaybeSidebarState } from '../root/sidebar-context';
-import { SidebarNavFold } from './sidebar-nav-fold';
+import { SidebarNavFold, foldChevronMotion } from './sidebar-nav-fold';
 import { SidebarNavLabel } from './sidebar-nav-label';
 import { SidebarNavLink } from './sidebar-nav-link';
 import { DisclosureChevron } from '@/ds/components/DisclosureChevron';
+import { cn } from '@/lib/utils';
 
 export type SidebarNavGroupProps = {
   title: string;
@@ -72,10 +73,7 @@ export function SidebarNavGroup({
           <SidebarNavLabel state={state}>{title}</SidebarNavLabel>
           {isCollapsed ? null : (
             // Turns with the same timing as the pages folding under it.
-            <DisclosureChevron
-              direction="right"
-              className="!size-icon-sm !text-hint-icon duration-200 ease-[cubic-bezier(0.23,1,0.32,1)]"
-            />
+            <DisclosureChevron direction="right" className={cn('!size-icon-sm !text-hint-icon', foldChevronMotion)} />
           )}
         </button>
       }
