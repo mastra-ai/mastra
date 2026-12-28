@@ -145,7 +145,7 @@ An [agent controller](/docs/harness/agent-controller) session emits each suggest
 
 ## Show a suggestion
 
-Show a suggestion only while no run is going and its `afterMessageId` is still the thread's last message. A composer also hides it while the user has a draft.
+Show a suggestion only while no run is going and no newer message from the user or the agent follows its `afterMessageId`. Ignore [signals](/docs/signals/overview) stored after it, such as a goal's reminder. A composer also hides the suggestion while the user has a draft.
 
 `useChat()` from `@mastra/react/chat` applies that rule and returns the suggestion to show as `promptSuggestion`. It never asks a run for one. Suggestions arrive on the thread subscription, so they need `enableThreadSignals`. Pass the suggestion saved on the thread as `initialPromptSuggestion` to offer it when the conversation opens:
 

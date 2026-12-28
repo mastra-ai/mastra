@@ -2124,7 +2124,7 @@ The stored history of a thread, emitted at the start of a thread subscription.
               type: '{ text: string; afterMessageId: string }',
               isOptional: true,
               description:
-                "**Experimental.** The saved prediction of the user's next message. Show it only while `afterMessageId` is the thread's last message.",
+                "**Experimental.** The saved prediction of the user's next message. Show it only while no newer message from the user or the agent follows `afterMessageId`.",
             },
           ],
         },
