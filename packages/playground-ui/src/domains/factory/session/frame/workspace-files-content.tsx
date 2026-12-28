@@ -23,8 +23,8 @@ export function WorkspaceFilesContent({
   }
   if (!page) return null;
   return (
-    <PanelFrame subject={page.subject(undefined)}>
-      <div className={overviewClass}>{page.overview(undefined)}</div>
+    <PanelFrame subject={page.subject(undefined)} panels={page.panels?.(undefined)}>
+      <div className={overviewClass}>{page.overview()}</div>
     </PanelFrame>
   );
 }

@@ -22,7 +22,7 @@ describe('OpenAIVoice Integration Tests', () => {
         name: 'tts-1',
       },
       listeningModel: {
-        name: 'whisper-1',
+        name: 'gpt-transcribe',
       },
     });
   });

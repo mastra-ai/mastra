@@ -6,6 +6,7 @@ import type { StorageVaultGrant } from '../../storage/domains/vault/base';
 import { getRequestUser } from '../../utils/dynamic-argument';
 import { bind } from './binding';
 import type { VaultEncryption } from './encryption';
+import { assertPrincipal } from './principal';
 import { createRedactor } from './redact';
 import { findReferences } from './references';
 import { createVaultRequests } from './requests';
@@ -160,6 +161,7 @@ function usableBy(
   principal: VaultPrincipal,
 ) {
   if (grant.ownerKind === 'agent') return grant.ownerId === principal.agentId;
+  if (grant.ownerKind === 'workload') return grant.ownerId === principal.workloadId;
   // Scope equality is checked by the caller; the environment ID is the scope's.
   if (grant.ownerKind === 'environment') return principal.agentId !== undefined;
   if (grant.ownerKind !== 'user' || grant.ownerId !== principal.userId) return false;
@@ -168,6 +170,7 @@ function usableBy(
 }
 /** Owners whose grants `principal` may reach, in precedence order: own grants before environment defaults. */
 function ownersFor(scope: VaultScope, principal: VaultPrincipal): VaultSubject[] {
+  if (principal.workloadId) return [{ kind: 'workload', id: principal.workloadId }];
   const owners: VaultSubject[] = [];
   if (principal.agentId) owners.push({ kind: 'agent', id: principal.agentId });
   if (principal.userId) owners.push({ kind: 'user', id: principal.userId });
@@ -182,13 +185,11 @@ function scopesAbove({ orgId, projectId, environmentId }: VaultScope): VaultScop
 function ownerOf(input: {
   userId?: string;
   agentId?: string;
+  workloadId?: string;
   environmentId?: string;
   environmentOwned?: boolean;
 }): VaultSubject {
-  if (
-    [input.userId !== undefined, input.agentId !== undefined, input.environmentOwned !== undefined].filter(Boolean)
-      .length > 1
-  )
+  if ([input.userId, input.agentId, input.workloadId, input.environmentOwned].filter(v => v !== undefined).length > 1)
     throw new TypeError('A Vault grant has one owner');
   if (input.environmentOwned !== undefined) {
     if (input.environmentOwned !== true || !input.environmentId)
@@ -197,7 +198,8 @@ function ownerOf(input: {
   }
   if (input.userId) return { kind: 'user', id: input.userId };
   if (input.agentId) return { kind: 'agent', id: input.agentId };
-  throw new TypeError('A Vault grant needs a userId or agentId owner');
+  if (input.workloadId) return { kind: 'workload', id: input.workloadId };
+  throw new TypeError('A Vault grant needs a userId, agentId or workloadId owner');
 }
 const FIELD_NAME = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
 const MAX_FIELDS = 10;
@@ -324,6 +326,7 @@ export class Vault implements VaultBroker {
       environmentId?: string;
       userId?: string;
       agentId?: string;
+      workloadId?: string;
       environmentOwned?: boolean;
     },
     bound?: VaultSubject,
@@ -717,6 +720,7 @@ export class Vault implements VaultBroker {
   async startSession(input: Parameters<VaultBroker['startSession']>[0]) {
     requireLicense();
     const { sessionId = crypto.randomUUID(), ttlMs = 300000, ...fields } = structuredClone(input);
+    assertPrincipal(fields.principal);
     const expiresAt = new Date(Date.now() + ttlMs);
     if (!sessionId || !Number.isSafeInteger(ttlMs) || ttlMs <= 0 || !Number.isFinite(expiresAt.getTime()))
       throw new Error('Invalid Vault session');

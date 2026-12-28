@@ -20,6 +20,8 @@ import { useFactory } from './context';
 import { useAttentionReasons, useInterruptedPhases } from './use-attention-reasons';
 import { useBoardActivity, useCardSessions } from './use-board-activity';
 import { useBoardAgents, useBoardCatalog, useIntakeRoutesQuery } from './use-boards';
+import { useCanEditBoard, useEditBoardMutation } from './use-edit-board';
+import type { BoardLabelEdit } from './use-edit-board';
 import { useFactoryDecisionAction, useItemDecisions, useRunQueue } from './use-factory-decisions';
 import {
   useBoardPhasesQuery,
@@ -86,6 +88,8 @@ export interface BoardContentWrites {
   dismissDecision: (decisionId: string) => Promise<unknown>;
   retryDecision: (decisionId: string) => Promise<unknown>;
   loadMore: (stage: string, listed: number) => Promise<unknown>;
+  /** Renames a phase or gives it another icon; absent for someone who can't edit the board. */
+  editPhase?: (phaseId: string, edit: BoardLabelEdit) => Promise<unknown>;
 }
 
 export interface BoardContentReads {
@@ -154,6 +158,8 @@ export function useBoardContent(
   const approve = useFactoryDecisionAction(factoryProjectId, 'approve');
   const dismiss = useFactoryDecisionAction(factoryProjectId, 'dismiss');
   const retry = useFactoryDecisionAction(factoryProjectId, 'retry');
+  const canEdit = useCanEditBoard(factoryProjectId, board);
+  const editBoard = useEditBoardMutation(factoryProjectId, board);
   const evaluatingStages = useMemo(
     () => new Map(transition.pendingTransitions.map(({ itemId, stage }) => [itemId, stage])),
     [transition.pendingTransitions],
@@ -203,6 +209,7 @@ export function useBoardContent(
         if (viewAnswering) return nextAnswer();
         return request.deepen(stage, listed) ? nextAnswer() : Promise.resolve();
       },
+      editPhase: canEdit ? (phaseId, edit) => editBoard.mutateAsync({ phase: { id: phaseId, ...edit } }) : undefined,
     },
   };
 }

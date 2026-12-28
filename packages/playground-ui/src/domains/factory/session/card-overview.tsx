@@ -12,15 +12,12 @@ export function SectionLoadError({ children }: { children: string }) {
   );
 }
 
-/** The overview while it loads; `workspace` is the host's placeholder for its workspace section. */
-export function OverviewSkeleton({ workspace }: { workspace?: ReactNode }) {
+/** The overview while it loads. */
+export function OverviewSkeleton() {
   return (
-    <>
-      <section role="status" aria-label="Loading overview" className={overviewSectionClass}>
-        <SourceDescriptionLines />
-      </section>
-      {workspace}
-    </>
+    <section role="status" aria-label="Loading overview" className={overviewSectionClass}>
+      <SourceDescriptionLines />
+    </section>
   );
 }
 
@@ -33,14 +30,12 @@ export interface CardOverviewProps {
   description?: ReactNode;
   /** What the card's board run says it is doing, right after the card. */
   automation?: ReactNode;
-  /** A section of the host's own between the card and its activity. */
-  workspace?: ReactNode;
-  /** Change requests, related cards, load errors and the moves graph; the section hides when empty. */
+  /** Change requests, related cards and load errors; the section hides when empty. */
   activity?: ReactNode;
 }
 
-/** A card's overview in the session panel: the card, an optional workspace section, then its activity. */
-export function CardOverview({ reference, source, description, automation, workspace, activity }: CardOverviewProps) {
+/** A card's overview in the session panel's first card: the card itself, then its activity. */
+export function CardOverview({ reference, source, description, automation, activity }: CardOverviewProps) {
   return (
     <>
       <section aria-label="Card" className={`${overviewSectionClass} empty:hidden`}>
@@ -49,7 +44,6 @@ export function CardOverview({ reference, source, description, automation, works
         {description}
       </section>
       {automation}
-      {workspace}
       {activity ? (
         <section aria-label="Card activity" className={overviewSectionClass}>
           {activity}

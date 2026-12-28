@@ -785,13 +785,9 @@ describe('a channel run that answers in plain text', () => {
     },
   );
 
-  // Approval runs in the tool step, after the reply streamed, as it does for every tool.
-  // Known limit, accepted: with two workers the tool step that holds the call runs on a worker that
-  // did not run the model step. The approval chunk reaches the output processors there with neither
-  // the run's memory thread nor its message list, so the saved preview can't be found and stays shown
-  // while the call is held. Once approved, the tool adopts it; once declined, the run's end deletes it.
-  const takenBackWhileHeld = (workers: readonly string[]) => workers.length < 2;
-
+  // Approval runs in the tool step, after the reply streamed, as it does for every tool. With two
+  // workers that step may run on a worker that did not run the model step; it finds the run's thread
+  // all the same, so the preview is taken back there too (COR-1795).
   it.each(topologies)(
     'takes back a streamed reply held for approval, and posts it once approved, on %s',
     async (_name, engine, workers, reads) => {
@@ -807,13 +803,8 @@ describe('a channel run that answers in plain text', () => {
 
       expect(report.heldForApproval).toEqual([REPLY_TOOL_NAME]);
       expect(report.replies).toEqual([{ posted: true }]);
-      if (takenBackWhileHeld(workers)) {
-        expect(report.atHold).toEqual([streamed(NOTE, { deleted: true })]);
-        expect(thread).toEqual([streamed(NOTE, { deleted: true }), whole(NOTE)]);
-      } else {
-        expect(report.atHold).toEqual([streamed(NOTE)]);
-        expect(thread).toEqual([streamed(NOTE)]);
-      }
+      expect(report.atHold).toEqual([streamed(NOTE, { deleted: true })]);
+      expect(thread).toEqual([streamed(NOTE, { deleted: true }), whole(NOTE)]);
     },
   );
 
@@ -830,7 +821,7 @@ describe('a channel run that answers in plain text', () => {
         heldCall: 'decline',
       });
 
-      expect(report.atHold).toEqual([streamed(NOTE, { deleted: takenBackWhileHeld(workers) })]);
+      expect(report.atHold).toEqual([streamed(NOTE, { deleted: true })]);
       expect(report.denied).toEqual([REPLY_TOOL_NAME]);
       expect(thread).toEqual([streamed(NOTE, { deleted: true })]);
     },

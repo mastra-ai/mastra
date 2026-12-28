@@ -9,14 +9,22 @@ const longUrl = `https://example.com/${'a'.repeat(300)}`;
 const openProfile = fn();
 
 const meta = {
-  title: 'Domains/Managed Agents/Details Card/Fact',
+  title: 'Managed Agents/Details Card/Fact',
   component: DetailsCard.Fact,
-  parameters: { layout: 'fullscreen' },
+  parameters: {
+    layout: 'fullscreen',
+    docs: {
+      description: {
+        component: 'One line of a details card: a label, and its value on the right.',
+      },
+    },
+  },
 } satisfies Meta<typeof DetailsCard.Fact>;
 
 export default meta;
 type Story = StoryObj<typeof meta>;
 
+/** Long values are cut short, so the card keeps its width. */
 export const LongValues: Story = {
   args: {
     label: 'Started by',

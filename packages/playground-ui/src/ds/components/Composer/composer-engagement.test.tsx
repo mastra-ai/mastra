@@ -1,12 +1,19 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { StrictMode, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { Composer, ComposerActions, ComposerActionsDetail, ComposerBox, ComposerInput } from './composer';
+import {
+  Composer,
+  ComposerActions,
+  ComposerActionsDetail,
+  ComposerActionsEnd,
+  ComposerBox,
+  ComposerInput,
+} from './composer';
 
 afterEach(() => {
   cleanup();
@@ -252,6 +259,32 @@ describe('Composer fit', () => {
     );
 
     expect(composer().dataset.open).toBe('true');
+  });
+
+  it('opens when a model label that loads late leaves the placeholder too little room, and closes when it goes', async () => {
+    // The end group takes 8px a character from the input's line.
+    Object.defineProperty(HTMLTextAreaElement.prototype, 'clientWidth', {
+      configurable: true,
+      get: () => 200 - (document.querySelector('[data-slot="composer-actions-end"]')?.textContent?.length ?? 0) * 8,
+    });
+    const screenWith = (model: string) => (
+      <Composer aria-label="Message composer">
+        <ComposerBox>
+          <ComposerInput aria-label="Message" placeholder="Ask Mastra Code" />
+          <ComposerActions>
+            <ComposerActionsEnd>{model && <span>{model}</span>}</ComposerActionsEnd>
+          </ComposerActions>
+        </ComposerBox>
+      </Composer>
+    );
+    const { rerender } = render(screenWith(''));
+    expect(composer().dataset.open).toBeUndefined();
+
+    rerender(screenWith('GPT-4o Mini not configured'));
+    await waitFor(() => expect(composer().dataset.open).toBe('true'));
+
+    rerender(screenWith(''));
+    await waitFor(() => expect(composer().dataset.open).toBeUndefined());
   });
 
   it('closes when a controlled draft is reset without typing', async () => {

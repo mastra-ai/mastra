@@ -10,6 +10,7 @@ import {
   INDEX_MANIFEST,
   createKnowledgePagesCoreLoader,
   KNOWLEDGE_PAGES_SCHEMA_VERSION,
+  TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS,
 } from '@internal/core/knowledge-compat';
 import { coreFeatures } from '@mastra/core/features';
 import { KnowledgeStorage, KnowledgeUnsupportedCapabilityError } from '@mastra/core/storage';
@@ -24,7 +25,11 @@ const loadKnowledgePagesCore = createKnowledgePagesCoreLoader(coreFeatures, () =
 
 /** @experimental Knowledge APIs are experimental and may change without notice. */
 export class KnowledgeMongoDB extends KnowledgeStorage {
-  static readonly MANAGED_COLLECTIONS = [...Object.values(MONGO_KNOWLEDGE_PAGES_COLLECTIONS), INDEX_MANIFEST];
+  static readonly MANAGED_COLLECTIONS = [
+    ...Object.values(MONGO_KNOWLEDGE_PAGES_COLLECTIONS),
+    INDEX_MANIFEST,
+    TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS,
+  ];
 
   readonly #connector: MongoDBConnector;
   readonly #pages: MongoKnowledgePages;
@@ -92,16 +97,18 @@ export class KnowledgeMongoDB extends KnowledgeStorage {
         .find({ _id: { $in: input.changes.map(c => prefix + c.key) } }, { session })
         .toArray();
       if (!matchesIndexVersions(input, rows)) return false;
-      for (const { key, value } of input.changes) {
-        const _id = prefix + key;
-        if (value === null) await collection.deleteOne({ _id }, { session });
-        else
-          await collection.updateOne(
-            { _id },
-            { $set: { key, value, version: crypto.randomUUID() } },
-            { upsert: true, session },
-          );
-      }
+      if (!input.changes.length) return true;
+      await collection.bulkWrite(
+        input.changes.map(({ key, value }) => {
+          const filter = { _id: prefix + key };
+          return value === null
+            ? { deleteOne: { filter } }
+            : {
+                updateOne: { filter, update: { $set: { key, value, version: crypto.randomUUID() } }, upsert: true },
+              };
+        }),
+        { session },
+      );
       return true;
     });
   }
@@ -135,6 +142,18 @@ export class KnowledgeMongoDB extends KnowledgeStorage {
   async dangerouslyClearAll(): Promise<void> {
     await this.#pages.clearAll();
     if (this.#supportsExpectedParent) await (await this.#manifest()).deleteMany({});
+  }
+
+  override saveSchemaDefinition(input: Parameters<NonNullable<KnowledgeStorage['saveSchemaDefinition']>>[0]) {
+    return this.#pages.saveSchemaDefinition(input);
+  }
+
+  override getSchemaDefinition(input: { name: string; fingerprint: string }) {
+    return this.#pages.getSchemaDefinition(input);
+  }
+
+  override listSchemaDefinitions(input: { name: string }) {
+    return this.#pages.listSchemaDefinitions(input);
   }
 
   override materializeScope(

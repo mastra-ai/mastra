@@ -16,7 +16,7 @@ const as = (id: string) => {
   return rc;
 };
 
-async function setup() {
+async function setup({ withVault = true } = {}) {
   const storage = new InMemoryStore();
   await storage.init();
   const vault = new Vault({
@@ -69,17 +69,19 @@ async function setup() {
     memory: new MockMemory({ storage }),
     tools: { request_credential: requestCredentialTool },
   });
-  new Mastra({ agents: { agent }, vault, storage, logger: false });
+  new Mastra({ agents: { agent }, ...(withVault && { vault }), storage, logger: false });
 
   const start = async (requestContext: RequestContext) => {
     const stream = await agent.stream('log in', { requestContext, memory: { thread: 't1', resource: 'r1' } });
     let suspended: any;
     const results: any[] = [];
+    const errors: any[] = [];
     for await (const chunk of stream.fullStream) {
       if (chunk.type === 'tool-call-suspended') suspended = chunk.payload;
       if (chunk.type === 'tool-result') results.push(chunk.payload.result);
+      if (chunk.type === 'tool-error') errors.push(chunk.payload.error);
     }
-    return { runId: stream.runId, suspended, results };
+    return { runId: stream.runId, suspended, results, errors };
   };
   const resume = async (runId: string, data: unknown, requestContext: RequestContext) => {
     const stream = await agent.resumeStream(data as any, { runId, toolCallId: 'call-1', requestContext });
@@ -189,5 +191,14 @@ describe('request_credential', () => {
     const { suspended, results } = await t.start(new RequestContext());
     expect(suspended).toBeUndefined();
     expect(results[0]).toMatchObject({ status: 'unavailable' });
+  });
+
+  it('fails the tool call when Mastra has no Vault', async () => {
+    const t = await setup({ withVault: false });
+    const { suspended, results, errors } = await t.start(as('u1'));
+    expect(suspended).toBeUndefined();
+    expect(results).toEqual([]);
+    expect(errors).toHaveLength(1);
+    expect(String(errors[0]?.message ?? errors[0])).toContain('request_credential needs a Vault');
   });
 });

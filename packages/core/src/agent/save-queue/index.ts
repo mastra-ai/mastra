@@ -170,6 +170,7 @@ export class SaveQueueManager {
           this.memory,
           {
             messages: newMessages,
+            generatedTimestampSource: 'message-list',
             memoryConfig,
             // The SemanticRecall output processor may have embedded these already in this run.
             embeddedMessages: messageList.getEmbeddedMessages(),

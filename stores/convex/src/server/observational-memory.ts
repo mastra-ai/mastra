@@ -281,13 +281,21 @@ async function resolveWriteTarget(ctx: MutationCtx<any>, convexTable: string, id
 /**
  * Create the next generation from the stored (live) record and retire it in the same mutation.
  * Buffered chunks move to the new generation; the cursor, buffering markers, flags, and
- * counters carry over; buffered reflection state does not.
+ * counters carry over; buffered reflection state does not. `snapshotMetadata` is merged over
+ * the stored metadata.
  */
 async function rollOver(
   ctx: MutationCtx<any>,
   convexTable: string,
   stored: OMDoc,
-  args: { newId: string; observations: string; tokenCount: number; now: string; clearBufferedReflection: boolean },
+  args: {
+    newId: string;
+    observations: string;
+    tokenCount: number;
+    now: string;
+    clearBufferedReflection: boolean;
+    snapshotMetadata?: string | null;
+  },
 ): Promise<Record<string, unknown>> {
   const newRecord = {
     id: args.newId,
@@ -315,7 +323,9 @@ async function rollOver(
     lastBufferedAtTokens: Number(stored.lastBufferedAtTokens || 0),
     lastBufferedAtTime: stored.lastBufferedAtTime ?? null,
     observedTimezone: stored.observedTimezone ?? null,
-    metadata: stored.metadata ?? null,
+    metadata: args.snapshotMetadata
+      ? JSON.stringify({ ...parseJsonObject(stored.metadata), ...parseJsonObject(args.snapshotMetadata) })
+      : (stored.metadata ?? null),
     supersededBy: null,
     createdAt: args.now,
     updatedAt: args.now,
@@ -437,6 +447,7 @@ export async function handleObservationalMemoryOperation(
         tokenCount: plan.tokenCount,
         now,
         clearBufferedReflection: false,
+        snapshotMetadata: currentRecord.metadata,
       });
       return { ok: true, result: newRecord };
     }

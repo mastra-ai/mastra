@@ -54,6 +54,149 @@ describe('Knowledge semantic search', () => {
     KnowledgeSemanticIndex.retryDelaysMs = RETRY_DELAYS;
   });
 
+  it('retries the first chunk after briefly losing ownership of a targeted page', async () => {
+    const scopes = knowledgeMemoryScopes();
+    const model = conceptEmbedder(embedder);
+    const index = new Knowledge({ storage: composite, scopes, vector, embedder: model });
+    const host = new Knowledge({ storage: composite, scopes });
+    await index.upsertPage({ scope: 'org:acme', path: 'seed', name: 'Seed', body: 'seed' });
+    const send = vi.spyOn(model, 'doEmbed');
+    const { page } = await host.upsertPage({
+      scope: 'org:acme',
+      path: 'long',
+      name: 'Long',
+      body: 'STARTMARKER ' + 'refund '.repeat(12000),
+    });
+    let checks = 0;
+    const refresh = () =>
+      index.reconcileSearchPages({ pageIds: [page.id], isCurrent: async ids => (++checks === 2 ? [] : ids) });
+    expect((await refresh()).indexed).toEqual([]);
+    expect(send).not.toHaveBeenCalled();
+    expect((await refresh()).indexed).toEqual([page.id]);
+    expect(send.mock.calls[0]![0].values[0]).toContain('STARTMARKER');
+    expect(send.mock.calls.length).toBeGreaterThan(1);
+  });
+
+  it('excludes scope pages from targeted refresh', async () => {
+    const { page } = await knowledge.upsertPage({ scope: 'org:acme', path: 'seed', name: 'Seed', body: 'seed' });
+    const before = embedder.calls;
+    expect(await knowledge.reconcileSearchPages({ pageIds: [page.scopeId], isCurrent: async ids => ids })).toEqual({
+      indexed: [],
+      unchanged: [],
+    });
+    expect(embedder.calls).toBe(before);
+  });
+  it.each(['changed', 'generation', 'ownership', 'long'])(
+    'rechecks a partial targeted batch after vector I/O: %s',
+    async mode => {
+      const scopes = knowledgeMemoryScopes();
+      const model = Object.assign(conceptEmbedder(embedder), { maxEmbeddingsPerCall: 2 });
+      const index = new Knowledge({ storage: composite, scopes, vector, embedder: model });
+      const host = new Knowledge({ storage: composite, scopes });
+      const input = { scope: 'org:acme', path: 'first', name: 'First', body: 'refund' };
+      await index.upsertPage({ ...input, path: 'seed', name: 'Seed' });
+      const ids: string[] = [];
+      for (let n = 0; n < 3; n++)
+        ids.push(
+          (
+            await host.upsertPage({
+              ...input,
+              path: `p${n}`,
+              name: `P${n}`,
+              body: n === 2 && mode === 'long' ? 'refund '.repeat(12000) : 'refund',
+            })
+          ).page.id,
+        );
+      const before = embedder.calls;
+      const original = vector.upsert.bind(vector);
+      vi.spyOn(vector, 'upsert').mockImplementationOnce(async opts => {
+        const written = await original(opts);
+        if (mode === 'changed') await host.upsertPage({ ...input, path: 'p0', name: 'P0', body: 'different' });
+        if (mode === 'generation') {
+          const manifest = await new KnowledgeSemanticIndex(vector, model, async () => store).manifest();
+          const state = (await manifest.state())!;
+          await manifest.commit([
+            {
+              key: state.row.key,
+              expected: state.row.version,
+              value: JSON.stringify({ ...state.state, generation: 'new', indexName: 'replacement' }),
+            },
+          ]);
+        }
+        return written;
+      });
+      const refresh = () =>
+        index.reconcileSearchPages({
+          pageIds: ids,
+          isCurrent: async ids => (mode === 'ownership' && embedder.calls > before ? [] : ids),
+        });
+      const result = await refresh();
+      if (mode === 'generation' || mode === 'ownership') {
+        expect(embedder.calls - before).toBe(1);
+        expect(result.indexed).toEqual([]);
+        return;
+      }
+      expect(result.indexed).toEqual(mode === 'changed' ? ids.slice(1) : ids);
+      if (mode === 'long') {
+        expect(vector.ids().length).toBeGreaterThan(4);
+        const calls = embedder.calls;
+        expect((await refresh()).unchanged).toEqual(ids);
+        expect(embedder.calls).toBe(calls);
+      }
+    },
+  );
+  it('stops targeted refresh on a disabled generation or a pause before sending the next batch', async () => {
+    const scopes = knowledgeMemoryScopes();
+    const index = new Knowledge({ storage: composite, scopes, vector, embedder: conceptEmbedder(embedder) });
+    const host = new Knowledge({ storage: composite, scopes });
+    const page = { scope: 'org:acme', name: 'seed', path: 'seed', body: 'seed' };
+    await index.upsertPage(page);
+    const pageIds = [];
+    for (const path of ['p0', 'p1']) pageIds.push((await host.upsertPage({ ...page, path, name: path })).page.id);
+    const before = embedder.calls;
+    expect((await index.reconcileSearchPages({ pageIds, isCurrent: async () => [] })).indexed).toEqual([]);
+    expect(embedder.calls).toBe(before);
+    embedder.fail = true;
+    const result = await index.reconcileSearchPages({ pageIds, isCurrent: async ids => ids, pauseOnError: () => true });
+    expect(result.paused).toBe(true);
+    expect(embedder.calls - before).toBe(1);
+    embedder.fail = false;
+    expect((await index.reconcileSearchPages({ pageIds, isCurrent: async ids => ids })).indexed).toEqual(pageIds);
+  });
+
+  it.each(['same', 'lease', 'edit', 'rejected'])('refreshes pending pages together: %s', async mode => {
+    const model = Object.assign(conceptEmbedder(embedder), { maxEmbeddingsPerCall: 20 });
+    const scopes = knowledgeMemoryScopes();
+    const index = new Knowledge({ storage: composite, scopes, vector, embedder: model });
+    const host = new Knowledge({ storage: composite, scopes });
+    await index.upsertPage({ scope: 'org:acme', path: 'seed', name: 'seed', body: 'seed' });
+    const pageIds: string[] = [];
+    for (let i = 0; i < 5; i++) {
+      const { page } = await host.upsertPage({
+        scope: 'org:acme',
+        path: `p${i}`,
+        name: `p${i}`,
+        body: i === 0 ? 'refund '.repeat(100) : 'holiday',
+      });
+      pageIds.push(page.id);
+    }
+    if (mode === 'rejected') embedder.maxTokens = 30;
+    const calls = embedder.calls,
+      writes = vector.upserts;
+    const isCurrent = async (ids: string[]) =>
+      ids.filter(id => embedder.calls === calls || (mode !== 'lease' && (mode !== 'edit' || id !== pageIds[0])));
+    const refresh = () => index.reconcileSearchPages({ pageIds, isCurrent });
+    const result = await refresh();
+    expect(result.indexed).toEqual(mode === 'lease' ? [] : mode === 'same' ? pageIds : pageIds.slice(1));
+    expect(vector.ids()).toHaveLength(1 + result.indexed.length);
+    if (mode === 'same') {
+      expect(embedder.calls - calls).toBe(1);
+      expect(vector.upserts - writes).toBe(1);
+      expect((await refresh()).unchanged).toEqual(pageIds);
+      expect(embedder.calls - calls).toBe(1);
+    }
+  });
+
   it('reconciles only the changed source and retires deleted pages without billing retries', async () => {
     const host = new Knowledge({ storage: composite, scopes: knowledgeMemoryScopes() });
     const input = { scope: 'org:acme', path: 'policy', name: 'Policy', body: 'refund' };

@@ -14,7 +14,15 @@ const meta: Meta<typeof TaskList> = {
       </div>
     ),
   ],
-  parameters: { layout: 'fullscreen' },
+  parameters: {
+    layout: 'fullscreen',
+    docs: {
+      description: {
+        component:
+          'What the agent plans to do and where it is, above the composer. Finished tasks are struck through, and the current one is worded as it happens.',
+      },
+    },
+  },
 };
 
 export default meta;
@@ -35,6 +43,7 @@ export const MixedProgress: Story = {
   },
 };
 
+/** Folded, it keeps only the current task. */
 export const Collapsed: Story = {
   args: MixedProgress.args,
   play: async ({ canvasElement }) => {
@@ -57,6 +66,7 @@ export const OneActiveTask: Story = {
   },
 };
 
+/** A long list scrolls to the current task instead of growing. */
 export const LongList: Story = {
   args: {
     tasks: [
@@ -96,6 +106,7 @@ const statusAtStep = (index: number, step: number): TaskListItem['status'] => {
   return 'pending';
 };
 
+/** The current task moves on by itself every couple of seconds. */
 export const Live: Story = {
   render: function LiveStory() {
     const tasks = LongList.args?.tasks ?? [];
