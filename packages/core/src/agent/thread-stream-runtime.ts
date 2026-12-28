@@ -709,6 +709,8 @@ type AgentThreadRunRecord<OUTPUT = unknown> = {
   leaseOwner?: string;
   /** Registration did not get the thread lease, so ending must not release whichever owner holds it. */
   leaseNotAcquired?: boolean;
+  /** Kept with this child record because the parent's registration can arrive after the transfer settles. */
+  leaseParentStreamId?: string;
   /** A read-only run started while another run was working. The thread and its queued messages stay with that run. */
   leavesThread?: boolean;
   /** Signals of the run's own processors, for a run that `leavesThread`. */
@@ -3127,8 +3129,10 @@ export class AgentThreadStreamRuntime {
         // A delayed local registration can arrive after the parent handed its slot to its child.
         // Its completion must not release the child as if another process had taken over.
         if (
-          data.sourceId !== this.#id &&
           localRunId !== undefined &&
+          !(
+            data.sourceId === this.#id && state.threadRunsById.get(localRunId)?.leaseParentStreamId === data.streamId
+          ) &&
           localRunId !== data.runId &&
           !state.threadRunsByStreamId.has(data.streamId)
         ) {
@@ -10133,6 +10137,7 @@ export class AgentThreadStreamRuntime {
           this.#releaseThreadLease(pubsub, key, previous.runId, previous.leaseOwner);
           return;
         }
+        child.leaseParentStreamId = parent.streamId;
         const taken = await this.acquireOrTransferThreadLease(
           pubsub,
           key,
