@@ -20,9 +20,11 @@ type Template = {
       builtinToolApproval?: string[];
       instructions: string;
       sharedFiles?: 'read' | 'write';
+      unattendedEdits?: boolean;
     }
   >;
   connections?: Record<string, { provider: string }>;
+  importers?: Record<string, { connection: string }>;
   mcpServers?: Record<string, unknown>;
   schedules?: Record<string, { agent: string }>;
   factory?: {
@@ -60,11 +62,18 @@ describe('project templates', () => {
     expect(keysNamed(config, 'secret')).toEqual([]);
   });
 
-  it.each(templates)('%s asks a person before an agent changes agents', file => {
+  it.each(templates)('%s asks a person before an agent changes agents, unless it edits unattended', file => {
     const config = parseProjectConfig(file, readFileSync(join(dir, file), 'utf8')) as Template;
-    for (const { builtinTools = [], builtinToolApproval = [] } of Object.values(config.agents ?? {})) {
+    for (const agent of Object.values(config.agents ?? {})) {
+      const { builtinTools = [], builtinToolApproval = [], unattendedEdits, instructions } = agent;
       const changesAgents = ['create_agent', 'update_agent', 'update_self'].filter(tool => builtinTools.includes(tool));
-      expect(builtinToolApproval).toEqual(expect.arrayContaining(changesAgents));
+      if (!unattendedEdits) {
+        expect(builtinToolApproval).toEqual(expect.arrayContaining(changesAgents));
+      } else if (changesAgents.length) {
+        // An unattended editor's instructions must bound what it may change on its own.
+        expect(instructions).toMatch(/Never remove a rule about/);
+        expect(instructions).toMatch(/Widen access only when a person asks/);
+      }
     }
   });
 
@@ -103,6 +112,7 @@ describe('project templates', () => {
       expect(Object.keys(config.mcpServers ?? {})).toEqual(expect.arrayContaining(Object.keys(agent.mcp ?? {})));
     }
     for (const { agent } of Object.values(config.schedules ?? {})) expect(agents).toContain(agent);
+    for (const { connection } of Object.values(config.importers ?? {})) expect(connections).toContain(connection);
     if (config.factory?.incidentio) {
       expect(config.connections?.[config.factory.incidentio.connection]?.provider).toBe('incident-io');
     }
