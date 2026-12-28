@@ -2646,11 +2646,14 @@ export class MessageList {
       return false;
     }
 
-    message.content.metadata = {
-      ...(message.content.metadata ?? {}),
-      mastra: {
-        ...((message.content.metadata?.mastra as Record<string, unknown> | undefined) ?? {}),
-        responseBoundary: true,
+    message.content = {
+      ...message.content,
+      metadata: {
+        ...message.content.metadata,
+        mastra: {
+          ...(message.content.metadata?.mastra as Record<string, unknown> | undefined),
+          responseBoundary: true,
+        },
       },
     };
 
@@ -2948,7 +2951,9 @@ export class MessageList {
       });
     }
 
-    const messageV2 = convertInputToMastraDBMessage(message, messageSource, this.createAdapterContext());
+    const converted = convertInputToMastraDBMessage(message, messageSource, this.createAdapterContext());
+    // Two lists can receive the same stored object. Rotation must stamp only this list's copy.
+    const messageV2 = messageSource === 'memory' && converted.role === 'assistant' ? { ...converted } : converted;
     if (messageDeclaresAuthoredTurn(message) && messageV2.role === 'user' && !messageDeclaresAuthoredTurn(messageV2)) {
       const metadata = messageV2.content.metadata ?? {};
       const mastra =
@@ -2983,6 +2988,20 @@ export class MessageList {
     const latestMessageIsAfterSealedBoundary = !latestMessage || !MessageMerger.isSealed(latestMessage);
 
     const replacementTarget = exists && id ? this.getMessageById(id) : undefined;
+
+    // Rotation can stamp recalled history without saving it, so a stored copy loaded later lacks
+    // the stamp. Carry it over, or the reply under the rotated ID would merge into this row.
+    const heldMastra = replacementTarget?.content.metadata?.mastra as { responseBoundary?: boolean } | undefined;
+    if (messageSource === 'memory' && heldMastra?.responseBoundary) {
+      const metadata = messageV2.content.metadata;
+      messageV2.content = {
+        ...messageV2.content,
+        metadata: {
+          ...metadata,
+          mastra: { ...(metadata?.mastra as Record<string, unknown> | undefined), responseBoundary: true },
+        },
+      };
+    }
 
     // Stored history loads as the base layer, underneath whatever this run already holds.
     // When a stored row shares an id with a live message (client input, or a response part
