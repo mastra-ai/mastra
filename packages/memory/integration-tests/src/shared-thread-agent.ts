@@ -1,5 +1,6 @@
 import { Agent } from '@mastra/core/agent';
 import { Mastra } from '@mastra/core/mastra';
+import { InMemoryStore } from '@mastra/core/storage';
 import { createTool } from '@mastra/core/tools';
 import { LibSQLStore } from '@mastra/libsql';
 import { Memory } from '@mastra/memory';
@@ -7,8 +8,8 @@ import { MockLanguageModelV2, convertArrayToReadableStream } from 'ai-v5/test';
 import { z } from 'zod';
 
 type Reply = { call: string } | { text: string; started?: () => void; wait?: Promise<void> };
-export function setup(url: string, replies: Reply[], durable = false) {
-  const storage = new LibSQLStore({ id: 'store', url });
+export function setup(url: string | undefined, replies: Reply[], durable = false) {
+  const storage = url ? new LibSQLStore({ id: 'store', url }) : new InMemoryStore();
   const model = new MockLanguageModelV2({
     doStream: async () => {
       const reply = replies.shift();

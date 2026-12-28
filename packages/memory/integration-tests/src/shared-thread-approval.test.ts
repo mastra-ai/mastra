@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { setup } from './shared-thread-agent';
 
 function deferred() {
@@ -78,3 +78,38 @@ it.each([false, true])('resumes in a different process (durable: %s)', async dur
     durable ? ['Answer B', 'c1:result + Answer A'] : ['Answer A', 'Answer B', 'c1:result'],
   );
 });
+
+for (const store of ['memory', 'libsql']) {
+  it.each(['A', 'B'])(
+    `preserves the parked result and both replies after clock skew on ${store} (last save: %s)`,
+    async last => {
+      const t = start(store === 'memory' ? undefined : url, [
+        { call: 'c1' },
+        { text: 'Answer B' },
+        { text: 'Answer A' },
+      ]);
+      const a = await t.ask('Question A');
+      const rows = (await t.storage.getStore('memory'))!;
+      const writes = vi.spyOn(rows, 'saveMessages');
+      // B reads A's parked call, but B's clock puts its question before that call.
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        vi.setSystemTime(Date.now() - 60_000);
+        await t.ask('Question B');
+      } finally {
+        vi.useRealTimers();
+      }
+      const reply = structuredClone(
+        writes.mock.calls
+          .flatMap(([batch]) => batch.messages)
+          .find(m => m.content.parts.some(part => part.type === 'text' && part.text === 'Answer B')),
+      );
+      writes.mockRestore();
+      expect(reply).toBeDefined();
+      await t.answer(a, 'c1');
+      // Retry the actual write from B after A saves, without depending on scheduler timing.
+      if (last === 'B') await rows.saveMessages({ messages: [reply!] });
+      expect(await t.stored()).toEqual(['Answer A', 'Answer B', 'c1:result']);
+    },
+  );
+}
