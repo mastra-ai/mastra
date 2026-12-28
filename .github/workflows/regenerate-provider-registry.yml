@@ -102,7 +102,25 @@ jobs:
         env:
           REGISTRY: ${{ steps.registry.outcome }}
           PRICING: ${{ steps.pricing.outcome }}
-        run: echo "::warning::Generation did not finish (registry ${REGISTRY}, pricing ${PRICING}). Unfinished output keeps main's files, and the open regeneration PR is left alone."
+        run: echo "::warning::Generation did not finish (registry ${REGISTRY}, pricing ${PRICING}). Unfinished output is discarded, and the open regeneration PR is left alone."
+
+      # The registry generator, docs generator and formatter run in sequence. If a later one fails,
+      # the earlier ones' output is partial, so put every registry and docs path back to the
+      # commit it started from. Pricing is a separate step and keeps its result.
+      - name: Discard partial registry output
+        if: steps.registry.outcome != 'success'
+        env:
+          PRICING_FILE: observability/mastra/src/metrics/pricing-data.json
+        run: |
+          for f in ${GENERATED_FILES}; do
+            if [ "$f" != "${PRICING_FILE}" ]; then
+              git checkout HEAD -- "$f"
+            fi
+          done
+          for d in ${GENERATED_DIRS}; do
+            git checkout HEAD -- "$d"
+            git clean -fdq -- "$d"
+          done
 
       - name: Collect the generated files
         run: |
