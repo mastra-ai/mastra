@@ -48,7 +48,11 @@ const internal = [
   'refusal',
 ] as const;
 type Failure =
-  (typeof internal)[number] | (typeof failures)[number] | 'user abort' | 'abort extraction' | 'abort retry';
+  | (typeof internal)[number]
+  | (typeof failures)[number]
+  | 'user abort'
+  | 'abort extraction'
+  | 'abort retry';
 
 async function run(
   storage: InMemoryStore | LibSQLStore,
@@ -221,6 +225,53 @@ async function run(
     expect(record?.activeObservations).toContain('distinct note 59');
   }
 }
+
+// Core warns once per agent ID, so exercise the healthy turn before any failing calls.
+it('does not warn about processor retries on a healthy turn', async () => {
+  const storage = new InMemoryStore({ id: randomUUID() });
+  const notes = Array.from({ length: 60 }, (_, i) => `* User shared distinct note ${i} about topic ${i * 7}.`);
+  const observe = vi.fn(async () => reply(`<observations>\n${notes.join('\n')}\n</observations>`));
+  const reflect = vi.fn(async () => reply('<observations>\n* User shared notes.\n</observations>'));
+  const memory = new Memory({
+    storage,
+    options: {
+      observationalMemory: {
+        observation: { model: new MockLanguageModelV2({ doStream: observe }), messageTokens: 400, bufferTokens: false },
+        reflection: { model: new MockLanguageModelV2({ doStream: reflect }), observationTokens: 200 },
+      },
+    },
+  });
+  const agent = new Agent({
+    id: 'healthy',
+    name: 'healthy',
+    instructions: 'help',
+    model: new MockLanguageModelV2({ doStream: async () => reply('answered') }),
+    memory,
+  });
+  const warn = vi.fn();
+  const logger = {
+    debug: vi.fn(),
+    info: vi.fn(),
+    warn,
+    error: vi.fn(),
+    trackException: vi.fn(),
+    getTransports: vi.fn().mockReturnValue(new Map()),
+    listLogs: vi.fn(),
+    listLogsByRunId: vi.fn(),
+  };
+  new Mastra({ agents: { agent }, storage, logger });
+  const stream = await agent.stream('item costs thirteen euro; '.repeat(90), {
+    memory: { thread: randomUUID(), resource: 'user' },
+  });
+  await stream.consumeStream();
+  await memory.settled();
+  expect(await stream.text).toBe('answered');
+  expect(observe).toHaveBeenCalled();
+  expect(reflect).toHaveBeenCalled();
+  expect(warn.mock.calls.map(([message]) => message)).not.toContainEqual(
+    expect.stringContaining('maxProcessorRetries'),
+  );
+});
 
 describe.each(['memory', 'libsql'])('%s', store => {
   describe.each(['observer', 'reflector'] as const)('%s', stage => {
