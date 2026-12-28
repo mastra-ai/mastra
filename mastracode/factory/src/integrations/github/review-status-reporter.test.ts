@@ -113,7 +113,7 @@ describe('createGithubReviewStatusReporter', () => {
     const body = comments[0]!.body;
     expect(body).toContain('Review complete: changes requested');
     expect(body).toContain(
-      `<sub>Reviewed [\`bbbbbbb\`](https://github.com/acme/app/commit/${REVIEWED}) · took 4m 5s</sub>`,
+      `<sub>Reviewed [\`bbbbbbb\`](https://github.com/acme/app/commit/${REVIEWED}), took 4m 5s</sub>`,
     );
   });
 
@@ -127,7 +127,7 @@ describe('createGithubReviewStatusReporter', () => {
     expect(comments[0]!.body).not.toContain('approved');
     expect(comments[0]!.body).not.toContain('bbbbbbb');
     expect(comments[0]!.body).toContain(
-      '<sub>Started on [`aaaaaaa`](https://github.com/acme/app/commit/' + 'a'.repeat(40) + ') · took 1m 0s</sub>',
+      '<sub>Started on [`aaaaaaa`](https://github.com/acme/app/commit/' + 'a'.repeat(40) + '), took 1m 0s</sub>',
     );
     expect(comments[0]!.body).not.toContain('Reviewed');
   });
@@ -144,7 +144,7 @@ describe('createGithubReviewStatusReporter', () => {
     expect(comments).toHaveLength(1);
     expect(comments[0]!.body).toContain('Review complete: changes requested');
     expect(comments[0]!.body).toContain(
-      `<sub>Reviewed [\`bbbbbbb\`](https://github.com/acme/app/commit/${REVIEWED}) · took 4m 0s</sub>`,
+      `<sub>Reviewed [\`bbbbbbb\`](https://github.com/acme/app/commit/${REVIEWED}), took 4m 0s</sub>`,
     );
   });
 

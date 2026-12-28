@@ -228,7 +228,7 @@ function footer(view: ReviewStatusView): string[] {
   }
   if (state.session) parts.push(`[Factory session](${state.session})`);
   if (parts.length === 0) return [];
-  const line = parts.join(' · ');
+  const line = parts.join(', ');
   return ['', `<sub>${line.charAt(0).toUpperCase()}${line.slice(1)}</sub>`];
 }
 
