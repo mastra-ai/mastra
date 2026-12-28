@@ -97,6 +97,7 @@ ${extractorInstructions}${priorLines.length > 0 ? `\n\n## Prior Extracted Values
     try {
       const output = await opts.agent.stream(prompt, {
         errorProcessors: attempt.errorProcessors,
+        maxProcessorRetries: 0,
         structuredOutput: { schema, ...(jsonPromptInjection ? { jsonPromptInjection } : {}) },
         ...(opts.memory ? { memory: opts.memory } : {}),
         abortSignal,

@@ -533,6 +533,7 @@ export class ReflectorRunner {
                 try {
                   const streamResult = await agent.stream(prompt, {
                     errorProcessors: attempt.errorProcessors,
+                    maxProcessorRetries: 0,
                     // One prompt, one reply. Without this cap, a reply cut off with finishReason
                     // "other" or "unknown" makes the loop continue from the partial text, and
                     // assertCompleteModelResponse would only see the final step's "stop".

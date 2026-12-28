@@ -6,6 +6,7 @@
  * agent still produces output normally.
  */
 
+import { MockLanguageModelV2 } from '@internal/ai-sdk-v5/test';
 import type { MastraDBMessage } from '@mastra/core/agent';
 import { Agent } from '@mastra/core/agent';
 import { InMemoryStore } from '@mastra/core/storage';
@@ -308,10 +309,10 @@ function createRecoveringObserverModel(error: () => Error) {
   return model;
 }
 
-function createObserverRunner(maxRetries?: number) {
+function createObserverRunner(maxRetries?: number, model = new MockLanguageModelV2()) {
   return new ObserverRunner({
     observationConfig: {
-      model: 'mock/model',
+      model,
       messageTokens: 1000,
       bufferTokens: false,
       previousObserverTokens: 1000,
@@ -319,7 +320,7 @@ function createObserverRunner(maxRetries?: number) {
       ...(maxRetries === undefined ? {} : { maxRetries }),
     } as any,
     observedMessageIds: new Set(),
-    resolveModel: () => ({ model: 'mock/model' as any }),
+    resolveModel: async () => ({ model }),
     tokenCounter: { countMessages: () => 1 } as any,
   });
 }
@@ -354,16 +355,12 @@ describe('OM transient-error retry', { timeout: 30_000 }, () => {
     { maxRetries: 1, expectedCalls: 2 },
     { maxRetries: undefined, expectedCalls: 9 },
   ])('uses $maxRetries retries as $expectedCalls total observer calls', async ({ maxRetries, expectedCalls }) => {
-    const observer = createObserverRunner(maxRetries);
-    const stream = vi.fn().mockRejectedValue(new TypeError('terminated'));
-    vi.spyOn(observer as any, 'createAgent').mockReturnValue({
-      id: 'observational-memory-observer',
-      stream,
-    });
+    const doStream = vi.fn().mockRejectedValue(new TypeError('terminated'));
+    const observer = createObserverRunner(maxRetries, new MockLanguageModelV2({ doStream }));
 
     await expect(observer.call(undefined, [createMessage()])).rejects.toBeInstanceOf(OmModelExecutionError);
 
-    expect(stream).toHaveBeenCalledTimes(expectedCalls);
+    expect(doStream).toHaveBeenCalledTimes(expectedCalls);
   });
 
   it('succeeds on the configured observer retry', async () => {
