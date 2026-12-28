@@ -1436,6 +1436,7 @@ export const FACTORY_API_ROUTE_METADATA = {
     "queryParams": [],
     "bodyParams": [
       "decision",
+      "proposalId",
       "reason",
       "toolCallId"
     ],
@@ -6608,6 +6609,9 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                     "waitingSessionId": {
                       "$ref": "#/$defs/__schema15"
                     },
+                    "waitingRewrite": {
+                      "$ref": "#/$defs/__schema16"
+                    },
                     "childRows": {
                       "type": "array",
                       "items": {
@@ -6657,6 +6661,9 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                           },
                           "waitingSessionId": {
                             "$ref": "#/$defs/__schema15"
+                          },
+                          "waitingRewrite": {
+                            "$ref": "#/$defs/__schema16"
                           }
                         },
                         "required": [
@@ -6935,6 +6942,27 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
         },
         "__schema15": {
           "type": "string"
+        },
+        "__schema16": {
+          "type": "object",
+          "properties": {
+            "toolCallId": {
+              "type": "string"
+            },
+            "proposalId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "toolCallId",
+            "proposalId",
+            "reason"
+          ]
         }
       }
     }
@@ -16039,6 +16067,11 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
           "type": "string",
           "minLength": 1,
           "maxLength": 200
+        },
+        "proposalId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
         }
       },
       "required": [

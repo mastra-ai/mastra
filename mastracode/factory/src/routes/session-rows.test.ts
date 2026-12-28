@@ -23,13 +23,14 @@ let projectRepositoryId = '';
 interface LiveState {
   running?: readonly { threadId: string; resourceId?: string }[];
   parked?: ReadonlySet<string>;
+  rewrite?: { toolCallId: string; proposalId: string; reason: string };
   authEnabled?: boolean;
   sessionOnThread?: ReadonlyMap<string, string>;
 }
 
 function buildApp(
   viewer: string,
-  { running = [], parked = new Set(), authEnabled = true, sessionOnThread = new Map() }: LiveState = {},
+  { running = [], parked = new Set(), rewrite, authEnabled = true, sessionOnThread = new Map() }: LiveState = {},
 ) {
   const app = new Hono();
   app.use('*', async (c, next) => {
@@ -47,7 +48,7 @@ function buildApp(
       workItems: seed.workItems,
       queueHealth: seed.queueHealth,
       liveSessions: {
-        parked: sessionId => (parked.has(sessionId) ? PARKED_RUN : undefined),
+        parked: sessionId => (parked.has(sessionId) ? { ...PARKED_RUN, rewrite } : undefined),
         parkedIn: () => [...parked].map(sessionId => ({ sessionId, run: PARKED_RUN })),
         sessionOnThread: threadId => sessionOnThread.get(threadId),
       },
@@ -388,6 +389,17 @@ describe('GET /web/factory/projects/:id/session-rows', () => {
     const quiet = await readRows(buildApp('u1'));
     expect(rowOf(quiet, 'follower')?.status).toBe('idle');
     expect(rowOf(quiet, 'follower')?.waitingSessionId).toBeUndefined();
+  });
+
+  it('identifies the displayed rewrite on both the following row and the revealed child', async () => {
+    await createSession('follower');
+    await follow(await createCardSession('card-run', 'Followed'), 'follower');
+    const rewrite = { toolCallId: 'call-1', proposalId: crypto.randomUUID(), reason: 'Replace feature from a to b?' };
+    const rows = await readRows(buildApp('u1', { parked: new Set(['card-run']), rewrite }), '?children=true');
+    const follower = rowOf(rows, 'follower');
+    expect(follower).toMatchObject({ waitingSessionId: 'card-run', waitingRewrite: rewrite });
+    expect(follower?.childRows?.[0]).toMatchObject({ waitingSessionId: 'card-run', waitingRewrite: rewrite });
+    expect(rowOf(await readRows(buildApp('u1')), 'follower')?.waitingRewrite).toBeUndefined();
   });
 
   it("lists a followed card's sessions under the follower only when the reader reveals them", async () => {

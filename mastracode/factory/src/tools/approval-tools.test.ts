@@ -13,6 +13,11 @@ const RESUME_SCHEMAS: Record<string, string> = {
     properties: { action: { type: 'string', enum: ['approved', 'rejected'] }, feedback: { type: 'string' } },
     required: ['action'],
   }),
+  source_control_rewrite_branch: JSON.stringify({
+    type: 'object',
+    properties: { action: { type: 'string', enum: ['approved', 'rejected'] } },
+    required: ['action'],
+  }),
   sign_off: JSON.stringify({
     type: 'object',
     properties: { action: { type: 'string', enum: ['approved', 'rejected'] } },
@@ -120,6 +125,16 @@ function setup({
 }
 
 describe('factory_answer_approval', () => {
+  it('leaves a history rewrite parked when a following agent tries to approve it', async () => {
+    const { answer, respondToToolSuspension, record } = setup({
+      armed: false,
+      parkedTool: 'source_control_rewrite_branch',
+    });
+    await expect(answer({ decision: 'approve' })).rejects.toThrow(/direct approval/);
+    expect(respondToToolSuspension).not.toHaveBeenCalled();
+    expect(record).not.toHaveBeenCalled();
+  });
+
   it("approves a plan the session is parked on with submit_plan, resuming as the session's owner", async () => {
     const { answer, respondToToolApproval, respondToToolSuspension, record } = setup({
       armed: false,

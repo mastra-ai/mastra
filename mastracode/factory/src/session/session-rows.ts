@@ -44,6 +44,7 @@ export interface SessionStatusViewer {
 export interface SessionRowViewer extends SessionStatusViewer {
   pinnedSessionIds: ReadonlySet<string>;
   revealChildSessions: boolean;
+  waitingRewrite?: (sessionId: string) => SessionRow['waitingRewrite'];
 }
 
 export interface RunReach {
@@ -349,6 +350,11 @@ function linkFollowedCards(
   const viewerFollows = new Set(
     rows.flatMap(({ entry }) => (entry.session.userId === viewer.viewerUserId ? entry.followedWorkItemIds : [])),
   );
+  const waitingFields = ({ row }: BuiltRow) => {
+    const waitingSessionId = row.session.sessionId;
+    const waitingRewrite = viewer.waitingRewrite?.(waitingSessionId);
+    return { waitingSessionId, ...(waitingRewrite && { waitingRewrite }) };
+  };
   const waitsOnViewer = ({ row }: BuiltRow) =>
     viewer.parkedSessionIds.has(row.session.sessionId) && row.itemId !== undefined && viewerFollows.has(row.itemId);
   return rows.map(({ entry, row }) => {
@@ -359,12 +365,12 @@ function linkFollowedCards(
     const waiting = linked.find(waitsOnViewer);
     return {
       ...row,
-      ...(waiting ? { status: 'waiting' as const, waitingSessionId: waiting.row.session.sessionId } : {}),
+      ...(waiting ? { status: 'waiting' as const, ...waitingFields(waiting) } : {}),
       ...(viewer.revealChildSessions
         ? {
             childRows: linked.map(cardRow => ({
               ...cardRow.row,
-              ...(waitsOnViewer(cardRow) ? { waitingSessionId: cardRow.row.session.sessionId } : {}),
+              ...(waitsOnViewer(cardRow) ? waitingFields(cardRow) : {}),
               ...(isFactoryPrincipalId(cardRow.entry.session.userId) ? { runByFactory: true as const } : {}),
             })),
           }

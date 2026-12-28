@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { server } from '../../../../../../e2e/ui/msw-server';
 import { TEST_BASE_URL, waitForMutationsIdle } from '../../../../../../e2e/ui/render';
+import { answerParkedApproval } from '../../../workspaces/services/user-sessions';
 import { SESSION_ID, releaseSession, renderThread, stubPreparingSession } from './composer-session-test-fixture';
 
 const agentControllerBaseUrl = `${TEST_BASE_URL}/api/agent-controller/code`;
@@ -42,6 +43,82 @@ const codeModeSuspension = {
 // schema. Factory must ask through that schema and resume the call with the object it describes,
 // not with a string the tool would reject and suspend on again.
 describe('a suspended tool with a resume schema', () => {
+  it('sends the reviewed proposal alongside the tool call when answering through the parked endpoint', async () => {
+    const capture = vi.fn();
+    server.use(
+      http.post(`${TEST_BASE_URL}/web/user-sessions/:sessionId/parked-approval`, async ({ request }) => {
+        capture(await request.json());
+        return HttpResponse.json({ answered: 'approve' });
+      }),
+    );
+    const proposalId = 'abc1101a-da93-4c1c-9a54-2502810bf429';
+    await answerParkedApproval(TEST_BASE_URL, SESSION_ID, 'approve', 'call-rewrite', proposalId);
+    expect(capture).toHaveBeenCalledExactlyOnceWith({ toolCallId: 'call-rewrite', decision: 'approve', proposalId });
+  });
+
+  it('submits the exact proposal shown on a branch rewrite prompt', async () => {
+    const capture = vi.fn();
+    server.use(
+      http.get(`${TEST_BASE_URL}/web/voice/settings`, () => HttpResponse.json({ enabled: false })),
+      http.get(`${TEST_BASE_URL}/web/config/providers/mastra/credits`, () => HttpResponse.json({ enabled: false })),
+      http.post(`${agentControllerBaseUrl}/sessions/:resourceId/tool-suspension`, async ({ request }) => {
+        capture(await request.json());
+        return HttpResponse.json({ ok: true });
+      }),
+    );
+    const session = stubPreparingSession({ materialized: true, autoAgentEnd: false });
+    const user = userEvent.setup();
+    const { client } = renderThread();
+    await releaseSession(session.finishWorkspace, client);
+
+    const id = 'abc1101a-da93-4c1c-9a54-2502810bf429';
+    const toolName = 'source_control_rewrite_branch';
+    const toolCallId = 'call-rewrite';
+    const args = { expectedHead: 'a'.repeat(40), commit: 'b'.repeat(40) };
+    const resumeSchema = {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['approved', 'rejected'] },
+        proposalId: { type: 'string', const: id },
+        feedback: { type: 'string' },
+      },
+      required: ['action', 'proposalId'],
+      additionalProperties: false,
+    };
+    await act(async () => {
+      await session.emit({
+        type: 'tool_suspended',
+        toolName,
+        toolCallId,
+        args,
+        suspendPayload: {
+          toolId: toolName,
+          id,
+          ...args,
+          branch: 'factory/app',
+          repository: 'acme/app',
+          changeRequestId: '17',
+          reason: 'Replace the published branch?',
+          resumeSchema,
+        },
+        resumeSchema: JSON.stringify({
+          ...resumeSchema,
+          properties: { ...resumeSchema.properties, proposalId: { type: 'string', format: 'uuid' } },
+        }),
+      });
+    });
+    const form = within(await screen.findByRole('region', { name: `Answer ${toolName}` }));
+    expect(form.getByTestId('tool-resume-payload').textContent).toContain(id);
+    await user.click(form.getByRole('combobox'));
+    await user.click(await screen.findByRole('option', { name: /^approved$/i }));
+    await user.click(form.getByRole('button', { name: 'Resume' }));
+    await waitForMutationsIdle(client);
+    expect(capture).toHaveBeenCalledExactlyOnceWith({
+      toolCallId,
+      resumeData: expect.objectContaining({ action: 'approved', proposalId: id }),
+    });
+  });
+
   it.each([
     ['a plain tool', plainSuspension, 'pick_size', false],
     ['a plain tool whose row is on screen', plainSuspension, 'pick_size', true],

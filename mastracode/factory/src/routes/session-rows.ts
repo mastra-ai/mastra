@@ -107,6 +107,7 @@ export function sessionRowOperations(deps: SessionRowRouteDependencies): Factory
         const rows = facts.index.rows({
           ...facts.viewer,
           pinnedSessionIds: pin,
+          waitingRewrite: sessionId => deps.liveSessions.parked(sessionId)?.rewrite,
           revealChildSessions: children === 'true',
         });
         return revalidated(hashedBody(sessionRowsView(rows, view, resolved.userId, Date.now())));

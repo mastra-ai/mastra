@@ -39,6 +39,7 @@ import { LibSQLFactoryStorage } from '@mastra/libsql';
 import { MCPClient, MCPServer } from '@mastra/mcp';
 import { PgVector } from '@mastra/pg';
 import { Hono } from 'hono';
+import type { MiddlewareHandler } from 'hono';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { z } from 'zod';
@@ -68,6 +69,7 @@ import { createFactorySecretEncryption } from './secret-encryption.js';
 import { FactoryEnvironmentStateProcessor } from './session/environment-state-processor.js';
 import { FactoryReplyCredentialProcessor } from './session/reply-credential-processor.js';
 import type * as resourceMigrationModule from './session/resource-migration.js';
+import { rewriteApprover } from './session/rewrite-approval.js';
 import { FactoryWorkItemStateProcessor } from './session/work-item-state-processor.js';
 import type { CustomProvidersStorage } from './storage/domains/custom-providers/base.js';
 import type { MemorySettingsRecord, MemorySettingsStorage } from './storage/domains/memory-settings/base.js';
@@ -3213,10 +3215,10 @@ describe('MastraFactory.prepare', () => {
     expect(json).toHaveBeenCalledWith({ authEnabled: false, authenticated: false }, 404);
   });
 
-  it('installs the auth gate, profile recorder, session access guard and tenant credential primer when auth is configured', async () => {
-    // Both modes mount the custom-providers primer and the SPA static
+  it('installs the auth gate, profile recorder, session guard and credential primer with auth', async () => {
+    // Both modes mount the rewrite context and custom-providers primer and the SPA static
     // middleware is environment-dependent (present when ui/dist exists), so
-    // assert the delta: the gate, the profile recorder, the session access guard
+    // assert the delta: the gate, profile recorder, session access guard
     // and the credential primer replace the open mode's interactive marker (the gate marks
     // signed-in requests itself).
     const openConfig = await prepareFactory({ storage: fakeStorage(), auth: null });
@@ -3227,6 +3229,93 @@ describe('MastraFactory.prepare', () => {
     const gatedConfig = await prepareFactory({ storage: fakeStorage(), auth: fakeProvider() });
     const gatedMiddleware = (gatedConfig.buildServerConfig as () => { middleware?: unknown[] })().middleware ?? [];
     expect(gatedMiddleware).toHaveLength(openMiddleware.length + 3);
+  });
+
+  it.each([true, false])('carries the owner through the Factory rewrite middleware (auth %s)', async enabled => {
+    const storage = fakeStorage();
+    const orgId = enabled ? 'org-1' : 'local';
+    const userId = enabled ? 'user-1' : 'local';
+    const auth = enabled
+      ? fakeProvider({ authenticateToken: async () => ({ id: userId, organizationId: orgId }) })
+      : null;
+    const versionControl = { initialize: () => {} } as unknown as VersionControl;
+    const config = await prepareFactory({
+      storage,
+      auth,
+      integrations: [fakeIntegration({ id: 'gitlab', versionControl })],
+    });
+    await storage.init();
+    const projects = storage.getDomain<FactoryProjectsStorage>('projects');
+    const project = await projects.create({ orgId, userId, input: { name: 'Rewrite' } });
+    const gitlab = storage.getDomain<SourceControlStorage>('source-control').forIntegration('gitlab');
+    const installation = await gitlab.installations.upsert({ orgId, connectedByUserId: userId, externalId: '1' });
+    const repository = await gitlab.repositories.upsert({
+      orgId,
+      input: { installationId: installation.id, externalId: '2', slug: 'acme/app', defaultBranch: 'main' },
+    });
+    const connection = await gitlab.connections.create({
+      orgId,
+      factoryProjectId: project.id,
+      installationId: installation.id,
+      createdByUserId: userId,
+    });
+    const { id: projectRepositoryId } = await gitlab.projectRepositories.link({
+      orgId,
+      connectionId: connection.id,
+      repositoryId: repository.id,
+    });
+    const sessionId = 'rewrite-session';
+    const branch = 'feature';
+    const session = await gitlab.sessions.create({
+      sessionId,
+      orgId,
+      userId,
+      projectRepositoryId,
+      factoryProjectId: project.id,
+      branch,
+      baseBranch: 'main',
+    });
+    const row = await gitlab.sessionRepositories.upsert({
+      sessionId,
+      projectRepositoryId,
+      branch,
+      changeRequestId: '17',
+    });
+    const proposalId = crypto.randomUUID();
+    const toolCallId = 'rewrite';
+    await gitlab.sessionRepositories.changeBranchRewrite({
+      id: row.id,
+      branch,
+      changeRequestId: '17',
+      expectedId: null,
+      next: {
+        id: proposalId,
+        expectedHead: 'a'.repeat(40),
+        targetHead: 'b'.repeat(40),
+        baseBranch: 'main',
+        repositoryId: repository.id,
+        connectionId: connection.id,
+        installationId: installation.id,
+        externalId: '2',
+        cloneUrl: 'https://gitlab.com/acme/app.git',
+        ownerId: userId,
+        pending: { toolCallId, commit: 'c'.repeat(40) },
+      },
+    });
+    const app = new Hono();
+    const server = (config.buildServerConfig as () => ServerConfig)();
+    for (const middleware of server.middleware as MiddlewareHandler[]) app.use('*', middleware);
+    const path = '/api/agent-controller/code/sessions/rewrite-session/tool-suspension';
+    app.post(path, c => c.json({ approver: rewriteApprover(session, toolCallId, proposalId, 'consume') }));
+    const answer = (id: string) =>
+      app.request(path, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer sk_live', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ toolCallId, resumeData: { action: 'approved', proposalId: id } }),
+      });
+    expect((await answer(crypto.randomUUID())).status).toBe(409);
+    const response = await answer(proposalId);
+    expect(await response.json()).toEqual({ approver: userId });
   });
 
   it('passes the resolved auth provider to both server.auth and studio.auth', async () => {

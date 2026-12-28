@@ -16,13 +16,71 @@ import {
   grantsTool,
   roleWorksPhase,
 } from '../boards/semantics.js';
-import { resolveFactorySessionAddress } from '../rules/binding-context.js';
+import { findSessionRunBinding, resolveFactorySessionAddress } from '../rules/binding-context.js';
 import { openingForSelfReview, SELF_REVIEW_TOOL } from '../rules/self-review-tool.js';
 import type { IntakeStorage } from '../storage/domains/intake/base.js';
-import type { SourceControlStorageHandle } from '../storage/domains/source-control/base.js';
+import { isFactoryPrincipalId } from '../storage/domains/projects/base.js';
+import type { SourceControlSession, SourceControlStorageHandle } from '../storage/domains/source-control/base.js';
 import { WorkItemUpdateConflictError } from '../storage/domains/work-items/base.js';
 import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
+import { isWorkerSession } from './session-threads.js';
 import { REPOSITORY_CHOICE_KEY, resolveWorkItemRepository } from './work-item-repository.js';
+
+/** Unlike ordinary tools, history rewrites require a positive grant for this active authoring run. */
+export async function branchRewriteGrant(options: {
+  requestContext: RequestContext;
+  workItems: Pick<WorkItemsStorage, 'findActiveRunBindingByThread' | 'get' | 'hasRunBindingForSession'>;
+  boards?: BoardRegistry | ProjectBoardSource;
+  session: SourceControlSession;
+  repository: string;
+  changeRequestId: string;
+}) {
+  const { requestContext, workItems, session } = options;
+  const binding = await findSessionRunBinding(requestContext, workItems);
+  if (!binding && !(await isWorkerSession(session, workItems)) && !isFactoryPrincipalId(session.userId))
+    return undefined;
+  const denied = new Error(
+    'Only an active authoring phase explicitly granting source_control_rewrite_branch may rewrite a worker branch.',
+  );
+  if (
+    !binding ||
+    !options.boards ||
+    session.originSessionId ||
+    binding.orgId !== session.orgId ||
+    binding.factoryProjectId !== session.factoryProjectId ||
+    binding.sessionId !== session.sessionId ||
+    binding.branch !== session.branch ||
+    binding.status !== 'active' ||
+    binding.role === REVIEW_CONTEXT
+  )
+    throw denied;
+  const item = await workItems.get({ orgId: binding.orgId, id: binding.workItemId });
+  if (
+    !item ||
+    item.factoryProjectId !== binding.factoryProjectId ||
+    item.stages.length !== 1 ||
+    isPullRequestCard({ source: workItemSource(item.externalSource) }) ||
+    (item.metadata?.repository && item.metadata.repository !== options.repository) ||
+    (item.metadata?.openPullRequestNumber && String(item.metadata.openPullRequestNumber) !== options.changeRequestId)
+  )
+    throw denied;
+  const board = (await toBoardSource(options.boards).load(binding)).get(boardForWorkItem(item));
+  const stage = item.stages[0]!;
+  const phase = board?.phases[stage];
+  if (
+    !board ||
+    phase?.kind !== 'working' ||
+    phase.runner.context === REVIEW_CONTEXT ||
+    phase.exitTool?.id === SELF_REVIEW_TOOL ||
+    phase.runner.skill === 'factory-review' ||
+    phase.exitTool?.id === 'submit_plan' ||
+    phase.runner.skill === 'factory-plan' ||
+    !roleWorksPhase(board, stage, binding.role) ||
+    !grantsTool(phase, 'source_control_rewrite_branch')
+  )
+    throw denied;
+  return { bindingId: binding.id, workItemId: item.id, board: boardForWorkItem(item), phase: stage };
+}
 
 /** The repository a source-control tool call targets. */
 export interface ChangeTarget {

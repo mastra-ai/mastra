@@ -138,18 +138,19 @@ export async function renameSession(baseUrl: string, sessionId: string, title: s
   return body.title;
 }
 
-/** Approve or decline the tool call a card's phase session waits on. Its owner, an admin, or anyone following the card may. */
+/** A branch rewrite requires the exact proposal ID the caller reviewed. Never look it up at submit time. */
 export async function answerParkedApproval(
   baseUrl: string,
   sessionId: string,
   decision: 'approve' | 'decline',
   toolCallId?: string,
+  proposalId?: string,
 ): Promise<void> {
   const res = await fetch(`${baseUrl}/web/user-sessions/${encodeURIComponent(sessionId)}/parked-approval`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     credentials: 'include',
-    body: JSON.stringify({ decision, ...(toolCallId ? { toolCallId } : {}) }),
+    body: JSON.stringify({ decision, toolCallId, proposalId }),
   });
   if (res.ok) return;
   const body: { error?: string } = await res.json().catch(() => ({}));

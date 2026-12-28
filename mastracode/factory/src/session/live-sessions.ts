@@ -1,5 +1,6 @@
 import type { AgentControllerEvent } from '@mastra/core/agent-controller';
 import type { PubSub } from '@mastra/core/events';
+import { z } from 'zod';
 
 import { touchFeed } from '../feed-events.js';
 import type { SourceControlSession } from '../storage/domains/source-control/base.js';
@@ -10,7 +11,11 @@ export interface LiveSession {
   readonly thread: { getId(): string | null };
   readonly run: { isRunning(): boolean };
   readonly state: { get(): Readonly<{ factoryOrgId?: string; factoryProjectId?: string }> };
-  readonly displayState: { get(): { pendingSuspensions: ReadonlyMap<string, { toolName: string }> } };
+  readonly displayState: {
+    get(): {
+      pendingSuspensions: ReadonlyMap<string, { toolName: string; toolCallId?: string; suspendPayload?: unknown }>;
+    };
+  };
   subscribe(listener: (event: AgentControllerEvent) => void): () => void;
 }
 
@@ -28,7 +33,10 @@ export interface SessionRows {
 export interface ParkedRun {
   toolName: string;
   suspendedAt: number;
+  rewrite?: { toolCallId: string; proposalId: string; reason: string };
 }
+
+const rewritePrompt = z.object({ id: z.string().uuid(), reason: z.string().min(1) });
 
 interface TrackedSession {
   session: LiveSession;
@@ -107,13 +115,20 @@ export class LiveSessions {
   }
 
   /** The tool the session is parked on, oldest first, or nothing when no answer is owed. */
-  parked(sessionId: string): ParkedRun | undefined {
+  parked(sessionId: string, callId?: string): ParkedRun | undefined {
     const tracked = this.#byId.get(sessionId);
     if (!tracked) return undefined;
     let oldest: ParkedRun | undefined;
-    for (const [toolCallId, { toolName }] of tracked.session.displayState.get().pendingSuspensions) {
+    for (const [address, pending] of tracked.session.displayState.get().pendingSuspensions) {
+      const { toolName, toolCallId = address } = pending;
+      if (callId !== undefined && callId !== toolCallId) continue;
       const suspendedAt = tracked.suspendedAt.get(toolCallId) ?? tracked.seenAt;
-      if (!oldest || suspendedAt < oldest.suspendedAt) oldest = { toolName, suspendedAt };
+      if (oldest && suspendedAt >= oldest.suspendedAt) continue;
+      oldest = { toolName, suspendedAt };
+      if (toolName === 'source_control_rewrite_branch') {
+        const prompt = rewritePrompt.safeParse(pending.suspendPayload);
+        if (prompt.success) oldest.rewrite = { toolCallId, proposalId: prompt.data.id, reason: prompt.data.reason };
+      }
     }
     return oldest;
   }
