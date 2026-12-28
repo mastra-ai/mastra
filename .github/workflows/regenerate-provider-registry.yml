@@ -37,6 +37,10 @@ jobs:
     timeout-minutes: 30
     outputs:
       base-sha: ${{ steps.base.outputs.sha }}
+      # Whether each generator finished. A skipped generator leaves main's files in the artifact,
+      # which looks the same as "nothing changed", so publish must not close the PR on it.
+      registry-ok: ${{ steps.registry.outcome == 'success' }}
+      pricing-ok: ${{ steps.pricing.outcome == 'success' }}
     env:
       HUSKY: 0
 
@@ -81,13 +85,24 @@ jobs:
         run: pnpm turbo build --filter @internal/core --filter @mastra/schema-compat
 
       - name: Generate provider registry and model documentation
+        id: registry
+        # Fails without writing anything if a gateway can't be fetched. Pricing still runs.
+        continue-on-error: true
         run: pnpm --filter @mastra/core generate:model-router
 
       - name: Generate model pricing
+        id: pricing
         # The pricing snapshot bundled in @mastra/observability comes from the same models.dev
         # catalog. If this fails, the committed snapshot stays and the registry update still runs.
         continue-on-error: true
         run: pnpm --filter @mastra/observability generate:pricing
+
+      - name: Warn about a skipped generator
+        if: steps.registry.outcome != 'success' || steps.pricing.outcome != 'success'
+        env:
+          REGISTRY: ${{ steps.registry.outcome }}
+          PRICING: ${{ steps.pricing.outcome }}
+        run: echo "::warning::Generation did not finish (registry ${REGISTRY}, pricing ${PRICING}). Unfinished output keeps main's files, and the open regeneration PR is left alone."
 
       - name: Collect the generated files
         run: |
@@ -251,6 +266,7 @@ jobs:
       # Generated output lands through a PR so CI checks it. Each run rebuilds the branch from main
       # and force-pushes it, so there is always at most one open regeneration PR.
       - name: Open or update the regeneration pull request
+        id: publish
         if: steps.apply.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ steps.app-auth.outputs.token }}
@@ -289,13 +305,18 @@ jobs:
             gh pr create --base main --head "${BRANCH}" \
               --title "chore: regenerate providers, docs and pricing" --body "${BODY}"
           fi
+          echo "published=true" >> "$GITHUB_OUTPUT"
 
       - name: Log summary
-        if: steps.apply.outputs.changed == 'true'
+        if: steps.publish.outputs.published == 'true'
         run: echo "✅ Providers and documentation updated with changeset and opened as a pull request"
 
       - name: Close an obsolete regeneration pull request
-        if: steps.apply.outputs.changed != 'true' && steps.pr.outputs.number != ''
+        # Only when both generators finished, so "no change" is real, and never an approved PR.
+        if: >-
+          steps.apply.outputs.changed != 'true' && steps.pr.outputs.number != '' &&
+          steps.pr.outputs.decision != 'APPROVED' &&
+          needs.regenerate.outputs.registry-ok == 'true' && needs.regenerate.outputs.pricing-ok == 'true'
         env:
           GH_TOKEN: ${{ steps.app-auth.outputs.token }}
           PR: ${{ steps.pr.outputs.number }}
