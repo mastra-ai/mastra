@@ -202,22 +202,33 @@ jobs:
                 return membershipCache.get(username);
               }
 
-              const response = await fetch(
-                `https://api.github.com/orgs/${encodeURIComponent(owner)}/members/${encodeURIComponent(username)}`,
-                {
-                  headers: {
-                    accept: 'application/vnd.github+json',
-                    authorization: `Bearer ${process.env.APP_TOKEN}`,
-                    'x-github-api-version': '2022-11-28',
+              let response;
+              try {
+                response = await fetch(
+                  `https://api.github.com/orgs/${encodeURIComponent(owner)}/members/${encodeURIComponent(username)}`,
+                  {
+                    headers: {
+                      accept: 'application/vnd.github+json',
+                      authorization: `Bearer ${process.env.APP_TOKEN}`,
+                      'x-github-api-version': '2022-11-28',
+                    },
+                    // This endpoint answers 302 to a caller that cannot read the
+                    // org's membership, redirecting to the *public* members
+                    // endpoint. Following that would quietly turn this into a
+                    // public-membership check and reject every private member, so
+                    // the redirect has to surface as an error instead.
+                    redirect: 'manual',
                   },
-                  // This endpoint answers 302 to a caller that cannot read the
-                  // org's membership, redirecting to the *public* members
-                  // endpoint. Following that would quietly turn this into a
-                  // public-membership check and reject every private member, so
-                  // the redirect has to surface as an error instead.
-                  redirect: 'manual',
-                },
-              );
+                );
+              } catch (error) {
+                // The request never completed (network or DNS failure). Report it
+                // on the PR so a comment-triggered run can't leave an earlier
+                // result standing.
+                const msg = `Could not check org membership for ${username}: ${error.message}`;
+                await reportCheckResult('failure', 'Unexpected Error', msg);
+                core.setFailed(msg);
+                throw error;
+              }
 
               // 204: user is a member.
               if (response.status === 204) {
@@ -239,7 +250,7 @@ jobs:
               }
               // Anything else (rate limits, outages) - fail loudly rather than
               // silently treating it as "not a member".
-              const msg = `Unexpected error checking org membership for ${username}: HTTP ${response.status} ${await response.text()}`;
+              const msg = `Unexpected error checking org membership for ${username}: HTTP ${response.status} ${await response.text().catch(() => '(response body unreadable)')}`;
               await reportCheckResult('failure', 'Unexpected Error', msg);
               core.setFailed(msg);
               throw new Error(msg);
