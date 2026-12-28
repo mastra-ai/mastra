@@ -475,21 +475,29 @@ function CollapsibleSectionStory() {
             <Sidebar.NavFoldAround
               id={id}
               open={open}
-              rows={shown.map(name => ({
-                key: name,
-                isActive: name === current,
-                row: <Sidebar.NavLink link={{ name, url: '#', icon: <IconAgents /> }} isActive={name === current} />,
-              }))}
+              rows={[
+                ...shown.map(name => ({
+                  key: name,
+                  isActive: name === current,
+                  row: <Sidebar.NavLink link={{ name, url: '#', icon: <IconAgents /> }} isActive={name === current} />,
+                })),
+                // Show more is the last row, so it folds with the others.
+                {
+                  key: 'show-more',
+                  row: (
+                    <li>
+                      <Sidebar.NavShowMore
+                        variant="row"
+                        controls={id}
+                        foldedCount={AGENTS.length - folded.length}
+                        expanded={all}
+                        onExpandedChange={setAll}
+                      />
+                    </li>
+                  ),
+                },
+              ]}
             />
-            {open ? (
-              <Sidebar.NavShowMore
-                variant="row"
-                controls={id}
-                foldedCount={AGENTS.length - folded.length}
-                expanded={all}
-                onExpandedChange={setAll}
-              />
-            ) : null}
           </Sidebar.NavSection>
         </Sidebar.Nav>
       </Sidebar>
