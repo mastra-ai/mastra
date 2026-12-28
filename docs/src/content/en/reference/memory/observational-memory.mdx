@@ -874,7 +874,9 @@ A provider outage usually takes out both stages, so set the policy on both if yo
 
 With `'continue'`, Mastra reports the failure through OM diagnostics, keeps the failed input pending for a later cycle, and lets the turn continue. It doesn't advance observation boundaries or discard unobserved messages. A Reflector failure leaves already-persisted observations committed and retries reflection at the next threshold crossing.
 
-The policy covers only Observer and Reflector model and provider failures in synchronous runs: at `blockAfter`, when async buffering is off, and in resource-scoped observation. Persistence, indexing, transform, locking, invariant and explicit abort failures stay fatal.
+The policy applies to synchronous Observer and Reflector calls: at `blockAfter`, when async buffering is off, and in resource-scoped observation. `'continue'` covers model and provider errors, including model time limits and unusable output such as repeated text or an empty reflection. It also covers errors from a separate extraction model call that stop the memory step.
+
+Aborting the turn still stops it. Storage, indexing, transform, locking, and invariant failures stay fatal.
 
 Background buffering failures never stop the turn, whatever the policy. They're reported as `om_buffering_failed`, and the failed input stays pending. If it keeps growing, it reaches `blockAfter`, where synchronous observation applies `failurePolicy`.
 

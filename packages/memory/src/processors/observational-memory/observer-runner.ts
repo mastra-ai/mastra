@@ -5,14 +5,14 @@ import { modelSupportsAttachments } from '@mastra/core/llm';
 import type { WidenedMastraModelConfig, WidenModelId } from '@mastra/core/llm';
 import type { Mastra } from '@mastra/core/mastra';
 import type { MastraMemory } from '@mastra/core/memory';
-import type { ObservabilityContext } from '@mastra/core/observability';
+import type { AnySpan, ObservabilityContext } from '@mastra/core/observability';
 import type { ProcessorContext } from '@mastra/core/processors';
 import type { RequestContext } from '@mastra/core/request-context';
 import type { ProviderMetadata } from '@mastra/core/stream';
 
 import type { Memory } from '../../index';
 import { omDebug } from './debug';
-import { formatOmError, isOmModelExecutionFailure, OmModelExecutionError } from './error';
+import { formatOmError, OmModelExecutionError, rethrowModelTimeout } from './error';
 import { getBuiltInExtractedValues, mergeExtractedValues, mergeExtractionFailures } from './extracted-values';
 import { extractStructuredValues } from './extraction-runner';
 import type { Extractor } from './extractor';
@@ -440,8 +440,9 @@ export class ObserverRunner {
             },
             callback: childObservabilityContext =>
               this.withAbortCheck(async () => {
+                attemptMemory = temporaryMemory?.newThread();
+                let output;
                 try {
-                  attemptMemory = temporaryMemory?.newThread();
                   const streamResult = await agent.stream(observerMessages, {
                     // One prompt, one reply. Without this cap, a reply cut off with finishReason
                     // "other" or "unknown" makes the loop continue from the partial text, and
@@ -455,13 +456,9 @@ export class ObserverRunner {
                     ...(internalRequestContext ? { requestContext: internalRequestContext } : {}),
                     ...childObservabilityContext,
                   });
-                  return assertRecognizedObserverOutput(
-                    assertNonEmptyObserverOutput(
-                      assertCompleteModelResponse(await streamResult.getFullOutput(), 'OM observer'),
-                      'OM observer',
-                    ),
+                  output = assertNonEmptyObserverOutput(
+                    assertCompleteModelResponse(await streamResult.getFullOutput(), 'OM observer'),
                     'OM observer',
-                    text => hasSingleThreadObserverContent(text, activeExtractors),
                   );
                 } catch (error) {
                   this.mastra?.getLogger?.().error('OM observer provider call failed', {
@@ -477,13 +474,19 @@ export class ObserverRunner {
                     hasRequestContext: Boolean(internalRequestContext),
                     aborted: abortSignal?.aborted ?? false,
                   });
-                  if (abortSignal?.aborted || !isOmModelExecutionFailure(error)) throw error;
+                  if (abortSignal?.aborted) throw error;
                   throw new OmModelExecutionError(
                     'observer-model',
                     error,
                     childObservabilityContext.tracingContext?.currentSpan,
                   );
                 }
+                return assertRecognizedObserverOutput(
+                  output,
+                  'OM observer',
+                  text => hasSingleThreadObserverContent(text, activeExtractors),
+                  childObservabilityContext.tracingContext?.currentSpan,
+                );
               }, abortSignal),
           }),
         {
@@ -492,7 +495,7 @@ export class ObserverRunner {
           idleTimeoutMs: RETRY_CONFIG.modelCallIdleTimeoutMs,
           maxRetries: this.observationConfig.maxRetries,
         },
-      );
+      ).catch(error => rethrowModelTimeout(error, 'observer-model', abortSignal));
     };
 
     let result;
@@ -538,7 +541,10 @@ export class ObserverRunner {
         omDebug(
           `[OM:callObserver] degenerate repetition on retry, failing. ${describeDegenerateOutput(result.text, 2000)}`,
         );
-        throw new Error(`Observer produced degenerate output after retry. ${describeDegenerateOutput(result.text)}`);
+        throw new OmModelExecutionError(
+          'observer-model',
+          new Error(`Observer produced degenerate output after retry. ${describeDegenerateOutput(result.text)}`),
+        );
       }
     }
 
@@ -824,6 +830,7 @@ export class ObserverRunner {
             },
             callback: childObservabilityContext =>
               this.withAbortCheck(async () => {
+                let output;
                 try {
                   const streamResult = await agent.stream(observerMessages, {
                     // One prompt, one reply. Without this cap, a reply cut off with finishReason
@@ -837,13 +844,9 @@ export class ObserverRunner {
                     ...(internalRequestContext ? { requestContext: internalRequestContext } : {}),
                     ...childObservabilityContext,
                   });
-                  return assertRecognizedObserverOutput(
-                    assertNonEmptyObserverOutput(
-                      assertCompleteModelResponse(await streamResult.getFullOutput(), 'OM multi-thread observer'),
-                      'OM multi-thread observer',
-                    ),
+                  output = assertNonEmptyObserverOutput(
+                    assertCompleteModelResponse(await streamResult.getFullOutput(), 'OM multi-thread observer'),
                     'OM multi-thread observer',
-                    text => hasMultiThreadObserverContent(text, activeExtractors, threadOrder),
                   );
                 } catch (error) {
                   this.mastra?.getLogger?.().error('OM multi-thread observer provider call failed', {
@@ -861,13 +864,19 @@ export class ObserverRunner {
                     hasRequestContext: Boolean(internalRequestContext),
                     aborted: abortSignal?.aborted ?? false,
                   });
-                  if (abortSignal?.aborted || !isOmModelExecutionFailure(error)) throw error;
+                  if (abortSignal?.aborted) throw error;
                   throw new OmModelExecutionError(
                     'observer-model',
                     error,
                     childObservabilityContext.tracingContext?.currentSpan,
                   );
                 }
+                return assertRecognizedObserverOutput(
+                  output,
+                  'OM multi-thread observer',
+                  text => hasMultiThreadObserverContent(text, activeExtractors, threadOrder),
+                  childObservabilityContext.tracingContext?.currentSpan,
+                );
               }, abortSignal),
           }),
         {
@@ -876,7 +885,7 @@ export class ObserverRunner {
           idleTimeoutMs: RETRY_CONFIG.modelCallIdleTimeoutMs,
           maxRetries: this.observationConfig.maxRetries,
         },
-      );
+      ).catch(error => rethrowModelTimeout(error, 'observer-model', abortSignal));
     };
 
     let result;
@@ -964,8 +973,11 @@ export class ObserverRunner {
         omDebug(
           `[OM:callMultiThreadObserver] degenerate repetition on retry, failing. ${describeDegenerateOutput(result.text, 2000)}`,
         );
-        throw new Error(
-          `Multi-thread observer produced degenerate output after retry. ${describeDegenerateOutput(result.text)}`,
+        throw new OmModelExecutionError(
+          'observer-model',
+          new Error(
+            `Multi-thread observer produced degenerate output after retry. ${describeDegenerateOutput(result.text)}`,
+          ),
         );
       }
     }
@@ -1070,9 +1082,10 @@ function assertRecognizedObserverOutput<T extends { text: string }>(
   output: T,
   label: string,
   isRecognized: (text: string) => boolean,
+  span?: AnySpan,
 ): T {
   if (!isRecognized(output.text)) {
-    throw new OmEmptyResponseError(label, 'no observations');
+    throw new OmModelExecutionError('observer-model', new OmEmptyResponseError(label, 'no observations'), span);
   }
   return output;
 }

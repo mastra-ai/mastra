@@ -17,7 +17,7 @@ import { BufferingCoordinator } from './buffering-coordinator';
 import type { ReflectionBufferOwner } from './buffering-coordinator';
 import { runOMCommit } from './commit-queue';
 import { omDebug, omError } from './debug';
-import { isOmModelExecutionError, isOmModelExecutionFailure, OmModelExecutionError } from './error';
+import { isOmModelExecutionError, OmModelExecutionError, rethrowModelTimeout } from './error';
 import {
   applyExtractorHooks,
   applyReflectionValuesToThreadMetadata,
@@ -527,8 +527,8 @@ export class ReflectorRunner {
                 // Reset chunk counter per attempt so retry-after-transient-error
                 // doesn't get tagged with the previous attempt's chunk count.
                 chunkCount = 0;
+                attemptMemory = temporaryMemory?.newThread();
                 try {
-                  attemptMemory = temporaryMemory?.newThread();
                   const streamResult = await agent.stream(prompt, {
                     // One prompt, one reply. Without this cap, a reply cut off with finishReason
                     // "other" or "unknown" makes the loop continue from the partial text, and
@@ -578,7 +578,7 @@ export class ReflectorRunner {
 
                   return assertCompleteModelResponse(await streamResult.getFullOutput(), 'OM reflector');
                 } catch (error) {
-                  if (abortSignal?.aborted || !isOmModelExecutionFailure(error)) throw error;
+                  if (abortSignal?.aborted) throw error;
                   throw new OmModelExecutionError(
                     'reflector-model',
                     error,
@@ -593,7 +593,7 @@ export class ReflectorRunner {
           idleTimeoutMs: RETRY_CONFIG.modelCallIdleTimeoutMs,
           maxRetries: this.reflectionConfig.maxRetries,
         },
-      );
+      ).catch(error => rethrowModelTimeout(error, 'reflector-model', abortSignal));
 
       omDebug(
         `[OM:callReflector] attempt #${attemptNumber} returned: textLen=${result.text?.length}, textPreview="${result.text?.slice(0, 120)}...", inputTokens=${result.usage?.inputTokens ?? result.totalUsage?.inputTokens}, outputTokens=${result.usage?.outputTokens ?? result.totalUsage?.outputTokens}`,
@@ -689,8 +689,11 @@ export class ReflectorRunner {
     // when every ladder attempt was degenerate (parseReflectorOutput discards
     // degenerate text) or the model returned nothing — both are failures.
     if (observations.trim().length > 0 && parsed.observations.trim().length === 0) {
-      throw new Error(
-        `Reflector produced empty output after ${attemptNumber} attempt(s)${parsed.degenerate ? ' (degenerate repetition)' : ''} — refusing to commit an empty reflection over ${originalTokens} observation tokens`,
+      throw new OmModelExecutionError(
+        'reflector-model',
+        new Error(
+          `Reflector produced empty output after ${attemptNumber} attempt(s)${parsed.degenerate ? ' (degenerate repetition)' : ''} — refusing to commit an empty reflection over ${originalTokens} observation tokens`,
+        ),
       );
     }
 
