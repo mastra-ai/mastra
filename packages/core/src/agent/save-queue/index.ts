@@ -146,6 +146,41 @@ export class SaveQueueManager {
     }
   }
 
+  // History marked for a metadata resave is written as a whole row. Another turn may
+  // already have finished a tool while this turn was waiting for the model.
+  private async checkPendingHistory(
+    memory: MastraMemory,
+    threadId: string,
+    messages: MastraDBMessage[],
+    history: Set<string>,
+  ) {
+    let stored: MastraDBMessage[] = [];
+    try {
+      const store = await memory.storage.getStore('memory');
+      const result = await store?.listMessagesById?.({ messageIds: [...history] });
+      if (result) stored = result.messages;
+    } catch (error) {
+      this.logger?.warn('Skipping unverified tool history during message save', { error });
+    }
+    const byId = new Map(stored.filter(m => m.threadId === threadId).map(m => [m.id, m]));
+    return messages.filter(message => {
+      if (!history.has(message.id)) return true;
+      const current = byId.get(message.id);
+      if (!current) return false;
+      return message.content.parts.every(
+        part =>
+          part.type !== 'tool-invocation' ||
+          part.toolInvocation.state !== 'call' ||
+          current.content.parts.some(
+            p =>
+              p.type === 'tool-invocation' &&
+              p.toolInvocation.toolCallId === part.toolInvocation.toolCallId &&
+              p.toolInvocation.state === 'call',
+          ),
+      );
+    });
+  }
+
   /**
    * Persists any unsaved messages from the MessageList to memory storage.
    * Drains the list of unsaved messages and writes them using the memory backend.
@@ -157,8 +192,20 @@ export class SaveQueueManager {
     messageList: MessageList,
     memoryConfig?: MemoryConfigInternal,
   ) {
+    const history = new Set(
+      messageList
+        .getMessagesToResave()
+        .filter(m => m.content.parts.some(p => p.type === 'tool-invocation' && p.toolInvocation.state === 'call'))
+        .map(m => m.id),
+    );
+    if (history.size) {
+      for (const m of messageList.getPersisted.input.db()) history.delete(m.id);
+    }
     const drained = messageList.drainUnsavedMessagesForSave();
-    const newMessages = filterMessagesForPersistence(drained.messages);
+    // The persisted response set can also contain reloaded history after a seal.
+    // Only a response generated in this drain must be written unconditionally.
+    for (const id of drained.generatedMessageIds) history.delete(id);
+    let newMessages = filterMessagesForPersistence(drained.messages);
     if (newMessages.length > 0 && this.memory) {
       const savedAt = Date.now();
       // Only IDs that survived filtering may be reported as generated.
@@ -166,6 +213,10 @@ export class SaveQueueManager {
       const generatedMessageIds = drained.generatedMessageIds.filter(id => compactedIds.has(id));
       let saved: Awaited<ReturnType<MastraMemory['saveMessages']>>;
       try {
+        if (history.size) {
+          newMessages = await this.checkPendingHistory(this.memory, threadId, newMessages, history);
+          if (!newMessages.length) return;
+        }
         saved = await persistGeneratedMessages(
           this.memory,
           {
