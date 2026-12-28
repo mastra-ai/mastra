@@ -1336,6 +1336,32 @@ describe('Stored Agents Handlers', () => {
       expect(version).not.toHaveProperty('tools');
     });
 
+    it('should save the first entry of the model list as the model when the two disagree', async () => {
+      const storage = new InMemoryStore();
+      const agentsStore = await storage.getStore('agents');
+      const mastra = createMockMastra({ storage: storage as unknown as MockStorage });
+      const modelList = ['gpt-6-luna', 'gpt-6.2-sol'].map(modelId => ({
+        id: modelId,
+        provider: 'openai',
+        modelId,
+        enabled: true,
+        maxRetries: 0,
+      }));
+
+      await CREATE_STORED_AGENT_ROUTE.handler({
+        ...createTestContext(mastra),
+        id: 'mismatched-agent',
+        name: 'Mismatched Agent',
+        instructions: 'Be brief.',
+        model: { name: 'gpt-6.2-sol', provider: 'openai' },
+        modelList,
+      });
+
+      const version = await agentsStore.getLatestVersion('mismatched-agent');
+      expect(version?.model).toEqual({ provider: 'openai', name: 'gpt-6-luna' });
+      expect(version?.modelList).toEqual(modelList);
+    });
+
     it('should strip code-owned fields when creating an override for a file-based agent', async () => {
       const mastra = createMockMastra({
         storage: mockStorage,
@@ -2046,6 +2072,41 @@ describe('Stored Agents Handlers', () => {
         expect(updated.modelList).toEqual(modelList);
         expect(draftVersion?.id).not.toBe(publishedVersion.id);
         expect(draftVersion?.modelList).toEqual(modelList);
+      });
+
+      it('saves the model list of a code agent again on its second draft', async () => {
+        const agentId = 'code-agent-second-save';
+        const storage = new InMemoryStore();
+        const agentsStore = await storage.getStore('agents');
+        const mastra = createMockMastra({
+          storage: storage as unknown as MockStorage,
+          agents: {
+            [agentId]: { source: 'code', __getEditorConfig: () => ({ instructions: true, model: true }) },
+          },
+        });
+        const save = { name: 'Code Agent', model: { provider: 'openai', name: 'gpt-6-luna' } };
+        await CREATE_STORED_AGENT_ROUTE.handler({
+          ...createTestContext(mastra),
+          ...save,
+          id: agentId,
+          instructions: 'Prompt A',
+          modelList: [modelEntry('gpt-6-luna')],
+          autoPublish: false,
+        });
+        await useRealAutoVersioningOnce();
+
+        await UPDATE_STORED_AGENT_ROUTE.handler({
+          ...createTestContext(mastra),
+          ...save,
+          storedAgentId: agentId,
+          instructions: 'Prompt B',
+          modelList: [modelEntry('gpt-6.2-sol')],
+        });
+
+        expect(await agentsStore.getLatestVersion(agentId)).toMatchObject({
+          instructions: 'Prompt B',
+          modelList: [modelEntry('gpt-6.2-sol')],
+        });
       });
 
       it('clears the saved model list when a PATCH sends an empty one', async () => {

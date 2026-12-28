@@ -375,7 +375,7 @@ export class EditorAgentNamespace extends CrudEditorNamespace<
       return existingCodeAgent;
     }
 
-    return super.create(finalInput);
+    return super.create({ ...finalInput, ...alignStoredAgentModelList(finalInput, {}) });
   }
 
   /**
