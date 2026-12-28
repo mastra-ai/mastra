@@ -254,13 +254,13 @@ jobs:
       base: ${{ steps.base.outputs.sha }}
       versioned: ${{ steps.version.outputs.versioned }}
     steps:
-      # On a release branch, the dispatched commit, not the branch tip: what was
-      # approved is what ships. Otherwise main.
+      # The dispatched commit, not the branch tip: what was approved (and what
+      # stable_preflight checks) is what ships.
       - name: Checkout repo
         uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
         timeout-minutes: 20
         with:
-          ref: ${{ env.RELEASE_BRANCH == 'true' && github.sha || 'main' }}
+          ref: ${{ github.sha }}
           # Changesets looks up the commit that added each pending changeset (and
           # its parent) to write changelog links, so it needs history back to the
           # last stable release. Partial clone: full history without every
@@ -276,12 +276,13 @@ jobs:
       # move of the branch, or a child that is more than a version commit, means it
       # is no longer the approved commit.
       - name: Build on the approved commit
-        if: env.RELEASE_BRANCH == 'true'
+        env:
+          BRANCH: ${{ env.RELEASE_BRANCH == 'true' && github.ref_name || 'main' }}
         run: |
-          git fetch --quiet origin "refs/heads/$GITHUB_REF_NAME"
+          git fetch --quiet origin "refs/heads/$BRANCH"
           head=$(git rev-parse FETCH_HEAD)
           if [[ "$head" != "$GITHUB_SHA" && "$(git rev-parse "$head^")" != "$GITHUB_SHA" ]]; then
-            echo "::error::$GITHUB_REF_NAME moved since $GITHUB_SHA was dispatched (head $head); stable only ships the approved commit."
+            echo "::error::$BRANCH moved since $GITHUB_SHA was dispatched (head $head); stable only ships the approved commit."
             exit 1
           fi
           if [[ "$head" != "$GITHUB_SHA" ]]; then
@@ -362,8 +363,9 @@ jobs:
 
   # Checks every publishable package exists on npm and trusts this workflow, before the
   # version commit is pushed and before anything publishes. It runs the repo's script, so
-  # it gets no app credentials. It checks out what stable_build checks out, not the base
-  # stable_build reports (an untrusted output): package names don't change when versioning.
+  # it gets no app credentials. It checks out the dispatched commit, which stable_build
+  # builds and stable_version requires, not the base stable_build reports (an untrusted
+  # output): package names don't change when versioning.
   stable_preflight:
     needs: stable_build
     runs-on: ubuntu-latest
@@ -378,7 +380,7 @@ jobs:
         uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
         timeout-minutes: 20
         with:
-          ref: ${{ env.RELEASE_BRANCH == 'true' && github.sha || 'main' }}
+          ref: ${{ github.sha }}
           fetch-depth: 1
           persist-credentials: false
 
@@ -465,22 +467,20 @@ jobs:
           if [[ ! "$BASE" =~ ^[0-9a-f]{40}$ || "$(git rev-parse HEAD)" != "$BASE" ]]; then
             echo "::error::stable_build reported an unexpected base: $BASE"; exit 1
           fi
-          if [[ "$RELEASE_BRANCH" == 'true' ]]; then
-            git fetch --quiet origin "refs/heads/$GITHUB_REF_NAME"
-            head=$(git rev-parse FETCH_HEAD)
-            if [[ "$BASE" != "$GITHUB_SHA" ]]; then
-              others=$(git diff --name-only "$GITHUB_SHA" "$BASE" \
-                | grep -vE '(^|/)package\.json$|(^|/)CHANGELOG\.md$|^\.changeset/' || true)
-              if [[ "$BASE" != "$head" || "$(git rev-parse "$BASE^")" != "$GITHUB_SHA" ]] \
-                || git cat-file -e "$BASE:.changeset/pre.json" 2>/dev/null || [[ -n "$others" ]]; then
-                echo "::error::$BASE is neither the dispatched commit $GITHUB_SHA nor its stable version commit."; exit 1
-              fi
+          # Preflight checked the dispatched commit, so only it, or the stable version commit
+          # an earlier attempt pushed on top of it, may ship.
+          branch=main; if [[ "$RELEASE_BRANCH" == 'true' ]]; then branch=$GITHUB_REF_NAME; fi
+          git fetch --quiet origin "refs/heads/$branch"
+          head=$(git rev-parse FETCH_HEAD)
+          if [[ "$BASE" != "$GITHUB_SHA" ]]; then
+            others=$(git diff --name-only "$GITHUB_SHA" "$BASE" \
+              | grep -vE '(^|/)package\.json$|(^|/)CHANGELOG\.md$|^\.changeset/' || true)
+            if [[ "$BASE" != "$head" || "$(git rev-parse "$BASE^")" != "$GITHUB_SHA" ]] \
+              || git cat-file -e "$BASE:.changeset/pre.json" 2>/dev/null || [[ -n "$others" ]]; then
+              echo "::error::$BASE is neither the dispatched commit $GITHUB_SHA nor its stable version commit on $branch."; exit 1
             fi
-          else
-            git fetch --quiet origin refs/heads/main
-            if ! git merge-base --is-ancestor "$BASE" FETCH_HEAD; then
-              echo "::error::$BASE is not on main."; exit 1
-            fi
+          elif ! git merge-base --is-ancestor "$BASE" "$head"; then
+            echo "::error::$BASE is not on $branch."; exit 1
           fi
 
       - name: Download build output
@@ -687,8 +687,9 @@ jobs:
 
       # Tags are made here, where changesets is installed, and handed to stable_tags as a
       # bundle of tag objects only. Nothing here can push them.
-      # Changesets makes annotated tags but ignores git's exit code, so without an identity
-      # it would report the tags and make none. Check every tag it reports exists.
+      # Changesets ignores git's exit code and its output format changes between versions,
+      # so check the result instead: every public workspace package must have its
+      # name@version tag (made now, or by an earlier release if its version didn't change).
       - name: Add tags
         id: tags
         if: ${{ !inputs.dry_run }}
@@ -696,17 +697,22 @@ jobs:
           GIT_COMMITTER_NAME: github-actions[bot]
           GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
         run: |
+          set -o pipefail
           pnpm changeset git-tag | tee "$RUNNER_TEMP/git-tag.log"
-          reported=$(grep -c 'New tag:' "$RUNNER_TEMP/git-tag.log" || true)
+          mapfile -t expected < <(pnpm -r ls --depth -1 --json \
+            | jq -r '.[] | select(.private != true) | "\(.name)@\(.version)"')
+          if (( ${#expected[@]} == 0 )); then
+            echo "::error::Found no public workspace packages to check tags for."; exit 1
+          fi
           missing=0
-          while read -r tag; do
+          for tag in "${expected[@]}"; do
             if ! git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
-              echo "::error::Changesets reported $tag, but git has no such tag."; missing=1
+              echo "::error::No tag $tag after changeset git-tag."; missing=1
             fi
-          done < <(sed -n 's/.*New tag:[[:space:]]*//p' "$RUNNER_TEMP/git-tag.log")
+          done
           if (( missing )); then exit 1; fi
           mapfile -t tags < <(git tag --points-at HEAD)
-          echo "Changesets made $reported new tags; ${#tags[@]} tags point at the release commit"
+          echo "All ${#expected[@]} public packages are tagged; ${#tags[@]} tags point at the release commit"
           mkdir -p "$RUNNER_TEMP/release-tags"
           if (( ${#tags[@]} )); then
             git bundle create "$RUNNER_TEMP/release-tags/tags.bundle" "${tags[@]/#/refs/tags/}" ^HEAD
