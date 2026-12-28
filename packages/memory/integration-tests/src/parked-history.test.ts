@@ -10,6 +10,10 @@ import { expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
 for (const backend of ['memory', 'libsql']) {
+  it.each(['rotate', 'rotate then reload', 'reload only'] as const)(
+    `keeps client reply ownership with %s on ${backend}`,
+    mode => checkHistory(backend, 'call', 'end', undefined, mode),
+  );
   it.each(['park', 'end'] as const)(
     `merges a client result with the other call's stored result at %s on ${backend}`,
     phase => checkHistory(backend, 'call', phase, undefined, 'client'),
@@ -36,7 +40,7 @@ async function checkHistory(
   state: 'call' | 'approval-requested' | 'background',
   when: 'park' | 'race' | 'end',
   promoted?: 'before' | 'during',
-  continuation?: 'client' | 'failure',
+  continuation?: 'client' | 'failure' | 'rotate' | 'rotate then reload' | 'reload only',
 ) {
   const storage = backend === 'memory' ? new InMemoryStore() : new LibSQLStore({ id: 'store', url: ':memory:' });
   await storage.init();
@@ -159,8 +163,15 @@ async function checkHistory(
     inputProcessors: [
       {
         id: 'resave-history',
-        processInputStep: ({ messageList, rotateResponseMessageId }) => {
-          if (continuation) return;
+        processInputStep: async ({ messageList, rotateResponseMessageId }) => {
+          if (continuation) {
+            if (continuation === 'rotate' || continuation === 'rotate then reload') rotateResponseMessageId?.();
+            if (continuation === 'reload only' || continuation === 'rotate then reload') {
+              const { messages } = await store.listMessages({ threadId, perPage: false });
+              messageList.add(messages, 'memory');
+            }
+            return;
+          }
           const history = messageList.get.remembered.db().find(m => m.id === previous.id)!;
           messageList.markForResave(history);
           if (promoted) {
@@ -200,6 +211,9 @@ async function checkHistory(
     await output.consumeStream();
     expect(await output.finishReason).toBe(when === 'end' ? 'stop' : 'suspended');
     const { messages } = await store.listMessages({ threadId, perPage: false });
+    const reply = messages.find(m => m.content.parts.some(p => p.type === 'text' && p.text === 'reply'));
+    if (continuation === 'rotate' || continuation === 'rotate then reload') expect(reply?.id).not.toBe(previous.id);
+    if (continuation === 'reload only') expect(reply?.id).toBe(previous.id);
     if (continuation === 'failure')
       expect(warning).toHaveBeenCalledWith(
         'Could not check stored tool results during message save',
