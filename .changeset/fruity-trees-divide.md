@@ -16,4 +16,4 @@ Creating an agent applies the same rule: if `model` and `modelList` disagree, th
 
 An update no longer drops a saved `skillsFormat`. When two updates race for the same version, the second one now builds on the first instead of overwriting its changes.
 
-Reordering or editing a stored agent's live model list (`POST /agents/:agentId/models/reorder` and `POST /agents/:agentId/models/:modelConfigId`) now needs edit access to that agent, as swapping its model already did. Before, anyone with `agents:write` who could run a public stored agent could change its models for every caller.
+Reordering or editing a stored agent's models in Studio's **Models** panel (`POST /agents/:agentId/models/reorder` and `POST /agents/:agentId/models/:modelConfigId`) now saves a draft, which goes live when you publish it. It needs edit access to the agent and the `stored-agents:write` permission, like `PATCH /stored/agents/:storedAgentId`.
