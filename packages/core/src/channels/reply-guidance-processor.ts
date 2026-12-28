@@ -43,7 +43,7 @@ export class ChannelReplyGuidanceProcessor implements Processor {
     if (!requestContext?.get('channel')) {
       if (!canReply) return undefined;
       content = [
-        `Post to that thread with \`${REPLY_TOOL_NAME}\`. This request came from outside it, so don't post an opener or progress there; post the outcome when the people in the thread asked for this work or are waiting on it, or when you're asked to. Don't write a note about what you posted.`,
+        `Post to that thread with \`${REPLY_TOOL_NAME}\`. This run wasn't started by a message in it, so don't post an opener. Post the outcome when the people in the thread asked for this work or are waiting on it, or when you're asked to. While they wait, don't save everything for the outcome: when an update wakes you with news on that work (a problem found or solved, a step finished, a blocker, a delay) and they haven't heard from you since the last step, post one short line on where it stands, then carry on. Say what isn't pushed or checked yet instead of waiting until it is. Stay quiet when they already know, did it themselves, or it changes nothing for them. When a person prompts you from outside the thread, keep progress out of it. Don't write a note about what you posted.`,
       ];
     } else if (canReply) {
       content = [
