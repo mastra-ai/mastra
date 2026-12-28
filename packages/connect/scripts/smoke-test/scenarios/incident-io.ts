@@ -8,8 +8,9 @@ function firstId(response: Record<string, unknown>): string | undefined {
 }
 
 /**
- * Deep incident.io scenario: follow-up + action CRUD on an existing real
- * incident, plus the broad read-only catalog/incident/schedule/alert surface.
+ * Deep incident.io scenario: follow-up, action and attachment lifecycles on an
+ * existing real incident, plus the broad read-only catalog/incident/schedule/alert
+ * surface.
  *
  * Creating or transitioning real incidents / sending incident updates / sending
  * alerts drives paging and side effects, so those mutators are only probed with
@@ -18,7 +19,7 @@ function firstId(response: Record<string, unknown>): string | undefined {
  */
 export const incidentIoScenario: Scenario = {
   integrationId: 'incident-io',
-  summary: 'follow-up + action CRUD + full catalog/incident/schedule/alert surface',
+  summary: 'follow-up + action CRUD + attachment lifecycle + full catalog/incident/schedule/alert surface',
   async run({ tools, runId, call, log }) {
     const steps: ScenarioStep[] = [];
     const missing = requireTools(tools, [
@@ -378,6 +379,74 @@ export const incidentIoScenario: Scenario = {
       );
     }
 
+    // ---- attachment lifecycle tied to real incident ----
+    let attachmentId: string | undefined;
+    if (tools['incident_io_create_incident_attachment']) {
+      try {
+        const created = await call<{ incident_attachment: { id: string } }>('incident_io_create_incident_attachment', {
+          body: {
+            incident_id: incidentId,
+            resource: {
+              resource_type: 'arbitrary_url',
+              url: `https://example.com/${runId}`,
+              title: `${runId} smoke link, safe to delete`,
+            },
+          },
+        });
+        attachmentId = created.incident_attachment.id;
+        steps.push(
+          makeStep('create incident attachment', 'incident_io_create_incident_attachment', 'pass', attachmentId),
+        );
+      } catch (error) {
+        steps.push(
+          makeStep('create incident attachment', 'incident_io_create_incident_attachment', 'fail', errorMessage(error)),
+        );
+      }
+    }
+    if (attachmentId && tools['incident_io_list_incident_attachments']) {
+      try {
+        const listed = await call<{ incident_attachments: Array<{ id: string }> }>(
+          'incident_io_list_incident_attachments',
+          { incident_id: incidentId },
+        );
+        const found = listed.incident_attachments.some(attachment => attachment.id === attachmentId);
+        steps.push(
+          makeStep(
+            'find created incident attachment',
+            'incident_io_list_incident_attachments',
+            found ? 'pass' : 'fail',
+            found ? undefined : `attachment ${attachmentId} missing from the incident`,
+          ),
+        );
+      } catch (error) {
+        steps.push(
+          makeStep(
+            'find created incident attachment',
+            'incident_io_list_incident_attachments',
+            'fail',
+            errorMessage(error),
+          ),
+        );
+      }
+    }
+    if (attachmentId && tools['incident_io_delete_incident_attachment']) {
+      try {
+        await call('incident_io_delete_incident_attachment', { id: attachmentId });
+        steps.push(makeStep('delete incident attachment', 'incident_io_delete_incident_attachment', 'pass'));
+      } catch (error) {
+        log.error(`Failed to delete smoke incident attachment ${attachmentId}`, errorMessage(error));
+        steps.push(
+          makeStep('delete incident attachment', 'incident_io_delete_incident_attachment', 'fail', errorMessage(error)),
+        );
+      }
+    } else if (tools['incident_io_delete_incident_attachment']) {
+      steps.push(
+        await probeTool(call, tools, 'delete incident attachment', 'incident_io_delete_incident_attachment', {
+          id: `attachment-smoke-${runId}`,
+        }),
+      );
+    }
+
     // ---- destructive mutators probed with synthetic IDs only ----
     // Never pass real incident or alert ids here: these endpoints rename
     // incidents, post updates that page responders, and resolve live alerts.
@@ -393,16 +462,6 @@ export const incidentIoScenario: Scenario = {
         { body: { alert_id: syntheticAlertId, url: `https://example.com/${runId}` } },
       ],
       ['incident_io_delete_alert_attachment', { id: `attachment-smoke-${runId}` }],
-      [
-        'incident_io_create_incident_attachment',
-        {
-          body: {
-            incident_id: syntheticIncidentId,
-            resource: { resource_type: 'arbitrary_url', url: `https://example.com/${runId}` },
-          },
-        },
-      ],
-      ['incident_io_delete_incident_attachment', { id: `attachment-smoke-${runId}` }],
     ];
     for (const [toolId, input] of writes) {
       steps.push(await probeTool(call, tools, toolId.replace('incident_io_', '').replaceAll('_', ' '), toolId, input));
