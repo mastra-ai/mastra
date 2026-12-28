@@ -326,7 +326,7 @@ import {
   buildExtractedValueContextSections,
   getPriorExtractedValues,
 } from './extracted-values';
-import { readNewestWindow, readThreadWindow, trimToNewestWindow } from './history-window';
+import { getLiveSince, readNewestWindow, readThreadWindow, trimToNewestWindow } from './history-window';
 import { createBufferingStartMarker, createActivationMarker } from './markers';
 import {
   findLastCompletedObservationBoundary,
@@ -1555,7 +1555,11 @@ export class ObservationalMemory {
    * Get or create the observational memory record.
    * Returns the existing record if one exists, otherwise initializes a new one.
    */
-  async getOrCreateRecord(threadId: string, resourceId?: string): Promise<ObservationalMemoryRecord> {
+  async getOrCreateRecord(
+    threadId: string,
+    resourceId?: string,
+    liveSince?: number,
+  ): Promise<ObservationalMemoryRecord> {
     const ids = await this.getStorageIds(threadId, resourceId);
     // Storage adapters identify thread-scoped records by threadId alone and
     // resource-scoped records by resourceId alone. The single-flight key must
@@ -1592,6 +1596,7 @@ export class ObservationalMemory {
           observation,
           reflection,
           scope: this.scope,
+          ...(liveSince !== undefined ? { liveSince } : {}),
         },
         observedTimezone,
       });
@@ -2454,7 +2459,7 @@ export class ObservationalMemory {
         ? {
             tokenCounter: this.tokenCounter,
             windowTokens: this.getHistoryWindowTokens(record),
-            liveSince: record.createdAt,
+            liveSince: getLiveSince(record),
             skip: (msg: MastraDBMessage) => msg.role === 'system' || isWorkingMemoryStateSignal(msg),
           }
         : undefined;
@@ -3486,7 +3491,7 @@ ${formattedMessages}
           : await readThreadWindow(this.storage, thread.id, undefined, {
               tokenCounter: this.tokenCounter,
               windowTokens: this.getHistoryWindowTokens(record),
-              liveSince: record.createdAt,
+              liveSince: getLiveSince(record),
               skip: message => message.role === 'system' || isWorkingMemoryStateSignal(message),
             });
 
