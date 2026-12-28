@@ -475,20 +475,28 @@ function CollapsibleSectionStory() {
             <Sidebar.NavFoldAround
               id={id}
               open={open}
-              rows={shown.map(name => ({
-                key: name,
-                isActive: name === current,
-                row: <Sidebar.NavLink link={{ name, url: '#', icon: <IconAgents /> }} isActive={name === current} />,
-              }))}
-              footer={
-                <Sidebar.NavShowMore
-                  variant="row"
-                  controls={id}
-                  foldedCount={AGENTS.length - folded.length}
-                  expanded={all}
-                  onExpandedChange={setAll}
-                />
-              }
+              rows={[
+                ...shown.map(name => ({
+                  key: name,
+                  isActive: name === current,
+                  row: <Sidebar.NavLink link={{ name, url: '#', icon: <IconAgents /> }} isActive={name === current} />,
+                })),
+                // Show more is the last row, so it folds with the others.
+                {
+                  key: 'show-more',
+                  row: (
+                    <li>
+                      <Sidebar.NavShowMore
+                        variant="row"
+                        controls={id}
+                        foldedCount={AGENTS.length - folded.length}
+                        expanded={all}
+                        onExpandedChange={setAll}
+                      />
+                    </li>
+                  ),
+                },
+              ]}
             />
           </Sidebar.NavSection>
         </Sidebar.Nav>
@@ -503,7 +511,7 @@ export const CollapsibleSection: Story = {
     docs: {
       description: {
         story:
-          'A NavHeader given `open` and `onOpenChange` becomes a toggle with a chevron, and its rows sit in a NavFold that opens and closes in place. NavFoldAround keeps the current agent (Analyst) in sight while closed and folds its `footer` (here Show more) with the rows, and useSidebarSectionOpen keeps the choice in this browser.',
+          'A NavHeader given `open` and `onOpenChange` becomes a toggle with a chevron, and its rows sit in a NavFold that opens and closes in place. NavFoldAround keeps the current agent (Analyst) in sight while closed, and useSidebarSectionOpen keeps the choice in this browser.',
       },
     },
   },

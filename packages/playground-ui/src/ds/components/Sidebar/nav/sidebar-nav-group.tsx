@@ -2,11 +2,10 @@ import { useId } from 'react';
 import type { ReactNode } from 'react';
 import type { SidebarState } from '../root/sidebar-context';
 import { useMaybeSidebarState } from '../root/sidebar-context';
-import { SidebarNavFold, foldChevronMotion } from './sidebar-nav-fold';
+import { SidebarNavFold } from './sidebar-nav-fold';
 import { SidebarNavLabel } from './sidebar-nav-label';
 import { SidebarNavLink } from './sidebar-nav-link';
 import { DisclosureChevron } from '@/ds/components/DisclosureChevron';
-import { cn } from '@/lib/utils';
 
 export type SidebarNavGroupProps = {
   title: string;
@@ -20,8 +19,7 @@ export type SidebarNavGroupProps = {
   children: ReactNode;
 };
 
-// A thin line under the row's icon runs down the open pages, which start past it. The 1px above them is the first
-// page's margin, not the list's padding, so a closed group adds no height.
+// A thin line under the row's icon runs down the open pages, which start past it.
 const pagesClassName = [
   'relative [&>li:first-child]:mt-px',
   'before:pointer-events-none before:absolute before:inset-y-0 before:z-10 before:w-px before:bg-border-strong',
@@ -73,7 +71,10 @@ export function SidebarNavGroup({
           <SidebarNavLabel state={state}>{title}</SidebarNavLabel>
           {isCollapsed ? null : (
             // Turns with the same timing as the pages folding under it.
-            <DisclosureChevron direction="right" className={cn('!size-icon-sm !text-hint-icon', foldChevronMotion)} />
+            <DisclosureChevron
+              direction="right"
+              className="!size-icon-sm !text-hint-icon duration-200 ease-[cubic-bezier(0.23,1,0.32,1)]"
+            />
           )}
         </button>
       }

@@ -11,15 +11,10 @@ afterEach(() => cleanup());
 
 const agents = ['Researcher', 'Planner', 'Writer'];
 
-function Agents({
-  open,
-  current,
-  footer,
-}: Pick<SidebarNavFoldAroundProps, 'open' | 'footer'> & { current?: SidebarNavFoldRow['key'] }) {
+function Agents({ open, current }: Pick<SidebarNavFoldAroundProps, 'open'> & { current?: SidebarNavFoldRow['key'] }) {
   return (
     <SidebarNavFoldAround
       open={open}
-      footer={footer}
       rows={agents.map(name => ({
         key: name,
         isActive: name === current,
@@ -51,17 +46,5 @@ describe('SidebarNavFoldAround', () => {
 
     expect(screen.getAllByRole('link').map(link => link.textContent)).toEqual(agents);
     expect(agents.map(isFolded)).toEqual([false, false, false]);
-  });
-
-  it('folds the footer with the rows, also when the current row is the last one', () => {
-    const footer = <button type="button">Show 2 more</button>;
-    const { rerender } = render(<Agents open={false} current="Writer" footer={footer} />);
-
-    expect(screen.getByRole('button', { name: 'Show 2 more' }).closest('[inert]')).not.toBeNull();
-    expect(isFolded('Writer')).toBe(false);
-
-    rerender(<Agents open current="Writer" footer={footer} />);
-
-    expect(screen.getByRole('button', { name: 'Show 2 more' }).closest('[inert]')).toBeNull();
   });
 });
