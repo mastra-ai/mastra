@@ -719,7 +719,10 @@ function reasoningSourcesInPrecedence(provider: string, modelId: string): Reason
   }
   const nested = splitNestedModelId(modelId);
   if (!nested) return [{ provider, modelId }];
-  return [{ provider, modelId }, { provider: `${provider}/${nested.provider}`, modelId: nested.modelId }, nested];
+  // Most of the Mastra gateway's ids are OpenRouter's; the others are the maker's own.
+  const listedByOpenRouter = provider === 'mastra' && providerListsModel('openrouter', modelId);
+  const upstream = listedByOpenRouter ? { provider: 'openrouter', modelId } : nested;
+  return [{ provider, modelId }, { provider: `${provider}/${nested.provider}`, modelId: nested.modelId }, upstream];
 }
 
 function sourceAnswersForModel({ provider, modelId }: ReasoningSource): boolean {
@@ -733,7 +736,7 @@ function sourceAnswersForModel({ provider, modelId }: ReasoningSource): boolean 
  * Returns `[]` when the provider data lists the model without reasoning controls, and `undefined`
  * when no provider data describes the model. The first source that publishes reasoning data and
  * lists the model answers for it: the provider itself, then a gateway's per-provider data, then
- * the nested or Bedrock vendor's data.
+ * the nested or Bedrock vendor's data. A Mastra gateway model OpenRouter lists takes OpenRouter's data.
  */
 export function getModelReasoningOptions(modelRouterId: string): ModelReasoningOption[] | undefined {
   const parsed = parseModelString(modelRouterId);

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it, expect, beforeEach, afterEach, afterAll, vi } from 'vitest';
+import { thinkingProviderOptions } from '../reasoning/index.js';
 import { MastraModelGateway } from './gateways/base.js';
 import type { ModelReasoningOption, ProviderConfig, ReasoningCapabilities } from './gateways/base.js';
 import {
@@ -389,6 +390,18 @@ describe('getModelReasoningOptions', () => {
 
   it("answers with a gateway's per-provider data before the upstream provider's", () => {
     expect(getModelReasoningOptions('acme/anthropic/claude-haiku-4-5')).toEqual(gatewayToggle);
+  });
+
+  it("answers for a Mastra gateway model with OpenRouter's data, then the maker's for an id OpenRouter does not list", () => {
+    expect(getModelReasoningOptions('mastra/anthropic/claude-haiku-4.5')).toEqual(gatewayToggle);
+    expect(getModelReasoningOptions('mastra/anthropic/claude-haiku-4-5')).toEqual(haikuBudget);
+  });
+
+  it("lets a Claude model under OpenRouter's dotted id think through the Mastra gateway", () => {
+    const model = 'mastra/anthropic/claude-haiku-4.5';
+    expect(thinkingProviderOptions(model, 'high', getModelReasoningOptions(model))).toEqual({
+      openrouter: { reasoning: { effort: 'high' } },
+    });
   });
 
   it('uses the vendor data for Bedrock-hosted models', () => {
