@@ -277,6 +277,20 @@ describe('SearchInput collapsible', () => {
     expect(document.activeElement).toBe(field());
     expect(field()).toBeTruthy();
   });
+
+  it('opens inside a form without submitting it', () => {
+    const onSubmit = vi.fn((event: { preventDefault: () => void }) => event.preventDefault());
+    render(
+      <form onSubmit={onSubmit}>
+        <SearchInput label="Search cards" collapsible value="" onValueChange={vi.fn()} />
+      </form>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Search cards' }));
+
+    expect(screen.getByRole('searchbox', { name: 'Search cards' })).toBe(document.activeElement);
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
 });
 
 describe('SearchInput controlled and debounced', () => {

@@ -166,6 +166,7 @@ export function SearchInput({
         <InputGroupAddon variant="flush" className="pr-0" aria-hidden={!collapsed}>
           <Button
             ref={buttonRef}
+            type="button"
             variant="ghost"
             size={`icon-${size}`}
             aria-label={label}
