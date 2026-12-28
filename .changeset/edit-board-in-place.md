@@ -2,7 +2,7 @@
 '@mastra/react': minor
 ---
 
-Added `useEditBoardMutation` and `useCanEditBoard` to change one thing on a Factory board without opening its settings: the board's name or icon, or a phase's name, icon or automatic start. The change shows at once and is undone if the server refuses it. Edits to the same board save one after the other, so quick changes no longer conflict.
+Added `useEditBoardMutation` and `useCanEditBoard` to change one thing on a Factory board without opening its settings: the board's name or icon, or a phase's name, icon or automatic start. `useBoardCatalog` shows the change while it saves, and drops it if the server refuses it. Edits to the same board save one after the other, so quick changes no longer conflict.
 
 ```ts
 const canEdit = useCanEditBoard(factoryId, 'work');

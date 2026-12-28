@@ -33,67 +33,77 @@ const STORED: StoredBoard = {
   problems: [],
 };
 
-const catalogOf = (board: StoredBoard): BoardCatalogResponse => ({
-  boards: [
-    {
-      id: board.key,
-      name: board.name,
-      title: board.name,
-      icon: board.icon ?? undefined,
-      source: board.source,
-      editable: board.editable,
-      initialPhase: board.phases[0]!.key,
-      phases: board.phases.map(({ key, name, kind, icon, autoStart }) => ({
-        id: key,
-        name,
-        title: name,
-        kind,
-        icon: icon ?? undefined,
-        autoStart,
-        transitions: [],
-      })),
-    },
-  ],
+const BUGS: StoredBoard = { ...STORED, key: 'bugs', name: 'Bugs', icon: null };
+
+const catalogOf = (boards: StoredBoard[]): BoardCatalogResponse => ({
+  boards: boards.map(board => ({
+    id: board.key,
+    name: board.name,
+    title: board.name,
+    icon: board.icon ?? undefined,
+    source: board.source,
+    editable: board.editable,
+    initialPhase: board.phases[0]!.key,
+    phases: board.phases.map(({ key, name, kind, icon, autoStart }) => ({
+      id: key,
+      name,
+      title: name,
+      kind,
+      icon: icon ?? undefined,
+      autoStart,
+      transitions: [],
+    })),
+  })),
 });
 
-/** A project whose server stores one board, checks revisions, and holds each save until `answerSave` lets it go. */
+/** A project whose server stores two boards, checks revisions, and holds each save until `answerSave` lets it go. */
 function boardServer({ canEdit = true }: { canEdit?: boolean } = {}) {
-  let board = STORED;
+  const boards = new Map([STORED, BUGS].map(board => [board.key, board]));
+  let catalogReads = 0;
   const saves: ReplaceBoardBody[] = [];
   const held: (() => void)[] = [];
   server.use(
-    http.get(`${API}/boards`, () => HttpResponse.json(catalogOf(board))),
+    http.get(`${API}/boards`, () => {
+      catalogReads += 1;
+      return HttpResponse.json(catalogOf([...boards.values()]));
+    }),
     http.get(`${API}/intake-routes`, () => HttpResponse.json({ intakeRoutes: [], canEdit })),
-    http.get(`${API}/boards/work`, () => HttpResponse.json({ board, canEdit } satisfies StoredBoardResponse)),
-    http.patch<never, ReplaceBoardBody>(`${API}/boards/work`, async ({ request }) => {
+    http.get<{ key: string }>(`${API}/boards/:key`, ({ params }) =>
+      HttpResponse.json({ board: boards.get(params.key)!, canEdit } satisfies StoredBoardResponse),
+    ),
+    http.patch<{ key: string }, ReplaceBoardBody>(`${API}/boards/:key`, async ({ request, params }) => {
       const body = await request.json();
       saves.push(body);
       await new Promise<void>(resolve => held.push(resolve));
-      if (body.expectedRevision !== board.revision) {
+      const stored = boards.get(params.key)!;
+      if (body.expectedRevision !== stored.revision) {
         return HttpResponse.json({ error: 'revision_mismatch', message: 'Board changed' }, { status: 409 });
       }
-      board = {
-        ...board,
+      const board: StoredBoard = {
+        ...stored,
         ...body,
         // An icon left out keeps the stored one, as on the server.
-        icon: body.icon === undefined ? board.icon : body.icon,
+        icon: body.icon === undefined ? stored.icon : body.icon,
         // The wire checks a phase's start rules on the way in, so the sent type is wider than the stored one.
         phases: body.phases as StoredBoard['phases'],
         description: body.description ?? null,
         revision: body.expectedRevision + 1,
       };
+      boards.set(params.key, board);
       return HttpResponse.json({ board, canEdit } satisfies StoredBoardResponse);
     }),
   );
   return {
     saves,
+    catalogReads: () => catalogReads,
     answerSave: async () => {
       await waitFor(() => expect(held).not.toHaveLength(0));
       held.shift()!();
     },
-    /** Someone else saves the board. */
+    /** Someone else saves the Work board. */
     changeElsewhere: (change: Partial<StoredBoard>) => {
-      board = { ...board, ...change, revision: board.revision! + 1 };
+      const board = boards.get('work')!;
+      boards.set('work', { ...board, ...change, revision: board.revision! + 1 });
     },
   };
 }
@@ -109,9 +119,11 @@ function renderBoard() {
     () => ({
       canEdit: useCanEditBoard(FP, 'work'),
       board: useBoardCatalog(FP).data?.[0],
+      bugs: useBoardCatalog(FP).data?.[1],
       // The column header and the sidebar each hold their own.
       column: useEditBoardMutation(FP, 'work'),
       sidebar: useEditBoardMutation(FP, 'work'),
+      bugsSidebar: useEditBoardMutation(FP, 'bugs'),
       setup: usePhaseSetup(FP, 'work'),
     }),
     { wrapper },
@@ -184,6 +196,73 @@ describe('Editing a board outside its settings', () => {
       expect(await act(() => second)).toBe('saved');
       // The save starts from the board the other person stored, so their name stays.
       expect(saves[1]).toMatchObject({ name: 'Delivery', expectedRevision: 5 });
+    });
+  });
+
+  describe('when an edit is refused while another waits behind it', () => {
+    it('undoes the refused one only', async () => {
+      const { answerSave, changeElsewhere } = boardServer();
+      const { result } = renderBoard();
+      await waitFor(() => expect(result.current.canEdit).toBe(true));
+
+      let icon!: Promise<string>;
+      let name!: Promise<string>;
+      act(() => {
+        icon = settled(result.current.column.mutateAsync({ phase: { id: 'planning', icon: { name: 'rocket' } } }));
+        name = settled(result.current.column.mutateAsync({ phase: { id: 'planning', name: 'Design' } }));
+      });
+      await waitFor(() =>
+        expect(result.current.board?.phases[1]).toMatchObject({ title: 'Design', icon: { name: 'rocket' } }),
+      );
+
+      changeElsewhere({});
+      await answerSave();
+      expect(await act(() => icon)).toBe('Board changed');
+      // The rename is still on its way, and still shown.
+      await waitFor(() =>
+        expect(result.current.board?.phases[1]).toMatchObject({
+          title: 'Design',
+          icon: { name: 'light-bulb', hue: 90 },
+        }),
+      );
+
+      await answerSave();
+      expect(await act(() => name)).toBe('saved');
+      expect(result.current.board?.phases[1]).toMatchObject({
+        title: 'Design',
+        icon: { name: 'light-bulb', hue: 90 },
+      });
+    });
+  });
+
+  describe('when another board is saved meanwhile', () => {
+    it('keeps showing the edit still on its way', async () => {
+      const { answerSave, catalogReads } = boardServer();
+      const { result } = renderBoard();
+      await waitFor(() => expect(result.current.canEdit).toBe(true));
+
+      let work!: Promise<string>;
+      let bugs!: Promise<string>;
+      act(() => {
+        work = settled(result.current.sidebar.mutateAsync({ name: 'Delivery' }));
+      });
+      await waitFor(() => expect(result.current.board?.title).toBe('Delivery'));
+      const reads = catalogReads();
+      act(() => {
+        bugs = settled(result.current.bugsSidebar.mutateAsync({ name: 'Defects' }));
+      });
+      await waitFor(() => expect(result.current.bugs?.title).toBe('Defects'));
+
+      await answerSave();
+      expect(await act(() => work)).toBe('saved');
+      // The catalog is read again, and still has the old name of the other board.
+      await waitFor(() => expect(catalogReads()).toBeGreaterThan(reads));
+      await act(() => new Promise(resolve => setTimeout(resolve, 50)));
+      expect(result.current).toMatchObject({ board: { title: 'Delivery' }, bugs: { title: 'Defects' } });
+
+      await answerSave();
+      expect(await act(() => bugs)).toBe('saved');
+      expect(result.current).toMatchObject({ board: { title: 'Delivery' }, bugs: { title: 'Defects' } });
     });
   });
 

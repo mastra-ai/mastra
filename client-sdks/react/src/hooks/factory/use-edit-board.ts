@@ -1,8 +1,6 @@
 import type {
   BoardCatalogResponse,
   FactoryRequestError,
-  InstalledBoardInfo,
-  InstalledPhaseInfo,
   ReplaceBoardBody,
   StoredBoardResponse,
 } from '@mastra/client-js';
@@ -11,21 +9,11 @@ import type { UseMutationResult } from '@tanstack/react-query';
 
 import { useFactory } from './context';
 import { factoryKeys } from './keys';
+import { boardEditMeta, withBoardEdits } from './pending-board-edits';
+import type { BoardEdit, BoardLabelEdit } from './pending-board-edits';
 import { storedBoardQueryOptions, useBoardCatalog, useCanEditBoards } from './use-boards';
 
-/** A phase as a board stores it. */
-type StoredPhase = ReplaceBoardBody['phases'][number];
-
-/** A new name or icon for a board or a phase; what is left out stays. A `null` icon goes back to the default. */
-export interface BoardLabelEdit {
-  name?: string;
-  icon?: StoredPhase['icon'];
-}
-
-/** A change made to a board outside its settings, one thing at a time: to the board itself, or to one phase. */
-export interface BoardEdit extends BoardLabelEdit {
-  phase?: BoardLabelEdit & { id: string; autoStart?: boolean };
-}
+export type { BoardEdit, BoardLabelEdit };
 
 /**
  * Whether the caller may edit this board: the project lets them edit boards, and the catalog lists this one as
@@ -39,9 +27,9 @@ export function useCanEditBoard(factoryProjectId: string | undefined, boardKey: 
 }
 
 /**
- * Saves one change to a board at once, shown while it saves. Each edit is made to the board as last stored, one after
- * the other wherever on the page they start, so two never race. When someone else saved the board first, the edit is
- * refused with `revision_mismatch` and the next one reads the board again.
+ * Saves one change to a board at once, shown by `useBoardCatalog` while it saves. Each edit is made to the board as
+ * last stored, one after the other wherever on the page they start, so two never race. When someone else saved the
+ * board first, the edit is refused with `revision_mismatch` and the next one reads the board again.
  */
 export function useEditBoardMutation(
   factoryProjectId: string | undefined,
@@ -53,8 +41,9 @@ export function useEditBoardMutation(
   const catalogQueryKey = factoryKeys.boardCatalog(factoryProjectId);
   const mutationKey = factoryKeys.boardWrite(factoryProjectId, boardKey);
 
-  return useMutation<StoredBoardResponse, Error, BoardEdit, BoardCatalogResponse | undefined>({
+  return useMutation<StoredBoardResponse, Error, BoardEdit>({
     mutationKey,
+    meta: boardEditMeta(boardKey),
     // Mutations of one scope run one at a time.
     scope: { id: mutationKey.join('/') },
     mutationFn: async edit => {
@@ -64,34 +53,27 @@ export function useEditBoardMutation(
       if (!board.editable || canEdit === false) throw new Error(`${board.name} can't be edited`);
       return factory!.replaceBoard(boardKey, editedBoard(board, edit));
     },
-    onMutate: async edit => {
-      // A catalog read sent before the edit would put the old value back once it lands.
-      await queryClient.cancelQueries({ queryKey: catalogQueryKey, exact: true });
-      const before = queryClient.getQueryData<BoardCatalogResponse>(catalogQueryKey);
-      if (!before) return undefined;
-      queryClient.setQueryData<BoardCatalogResponse>(catalogQueryKey, {
-        ...before,
-        boards: before.boards.map(board => (board.id === boardKey ? editedCatalogBoard(board, edit) : board)),
-      });
-      return before;
-    },
-    onSuccess: async response => {
-      // A read sent before the save would answer the older revision once it lands: drop it.
-      await queryClient.cancelQueries({ queryKey: boardQueryKey, exact: true });
+    onSuccess: async (response, edit) => {
+      // Reads sent before the save would answer the older board once they land: drop them.
+      await Promise.all(
+        [boardQueryKey, catalogQueryKey].map(queryKey => queryClient.cancelQueries({ queryKey, exact: true })),
+      );
       queryClient.setQueryData(boardQueryKey, response);
+      // Saved, the edit is no longer pending: the catalog holds it until it is read again.
+      queryClient.setQueryData<BoardCatalogResponse>(
+        catalogQueryKey,
+        catalog => catalog && { ...catalog, boards: withBoardEdits(catalog.boards, [{ boardKey, edit }]) },
+      );
     },
-    onError: (error, _edit, before) => {
-      queryClient.setQueryData(catalogQueryKey, before);
+    onError: error => {
       if ((error as Partial<FactoryRequestError>).code === 'revision_mismatch') {
         void queryClient.invalidateQueries({ queryKey: boardQueryKey, exact: true });
       }
     },
-    // The catalog serves the board to the rest of the app. While another edit waits, that one's end refreshes it, so
-    // this read doesn't undo what it shows.
-    onSettled: () =>
-      queryClient.isMutating({ mutationKey }) > 1
-        ? undefined
-        : queryClient.invalidateQueries({ queryKey: catalogQueryKey, exact: true }),
+    // The catalog serves the board to the rest of the app. Not awaited: the next edit doesn't need it.
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: catalogQueryKey, exact: true });
+    },
   });
 }
 
@@ -110,27 +92,5 @@ function editedBoard(board: StoredBoardResponse['board'], { phase: phaseEdit, ..
       return { ...phase, ...changes, ...(changes.autoStart === false ? { autoStartWhen: null } : undefined) };
     }),
     expectedRevision: board.revision ?? 0,
-  };
-}
-
-/** The catalog's board as the edit leaves it, until the server answers it. */
-function editedCatalogBoard(board: InstalledBoardInfo, { phase: phaseEdit, ...edit }: BoardEdit): InstalledBoardInfo {
-  return {
-    ...board,
-    ...catalogLabel(edit),
-    phases: board.phases.map(
-      (phase): InstalledPhaseInfo =>
-        phase.id === phaseEdit?.id
-          ? { ...phase, ...catalogLabel(phaseEdit), autoStart: phaseEdit.autoStart ?? phase.autoStart }
-          : phase,
-    ),
-  };
-}
-
-/** The catalog names things twice, `title` being the older field, and leaves out an icon that is unset. */
-function catalogLabel({ name, icon }: BoardLabelEdit) {
-  return {
-    ...(name === undefined ? undefined : { name, title: name }),
-    ...(icon === undefined ? undefined : { icon: icon ?? undefined }),
   };
 }

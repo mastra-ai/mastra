@@ -169,6 +169,26 @@ describe('Editing a board in place', () => {
     expect(await phaseName('Intake')).toBeVisible();
   });
 
+  it('drops the notice of a refused icon once a phase is renamed', async () => {
+    const state = stubProject();
+    state.refusal = 'The board is locked.';
+    const user = userEvent.setup();
+    const { client } = renderWorkBoard('board');
+
+    await user.click(await screen.findByRole('button', { name: /^Intake icon/ }));
+    await user.type(await screen.findByRole('searchbox', { name: 'Search icons' }), 'rocket{Enter}');
+    expect(await screen.findByText('The board is locked.')).toBeInTheDocument();
+    await waitForMutationsIdle(client);
+
+    state.refusal = undefined;
+    await user.click(await phaseName('Intake'));
+    await screen.findByRole('textbox', { name: 'Phase name' });
+    await user.keyboard('Design{Enter}');
+    expect(await phaseHeading('Design')).toBeInTheDocument();
+    await waitForMutationsIdle(client);
+    expect(screen.queryByText('The board is locked.')).not.toBeInTheDocument();
+  });
+
   it('keeps an empty column folded while its name is edited', async () => {
     stubProject();
     const user = userEvent.setup();

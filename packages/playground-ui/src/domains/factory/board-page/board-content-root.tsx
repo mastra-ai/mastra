@@ -157,8 +157,11 @@ export function BoardContentRoot(props: BoardContentProps | BoardContentSkeleton
       stage,
       phase: { kind: stage.kind, icon: stage.icon },
       edits: editPhase && {
-        // The rename popover says itself why a name was refused.
-        onRename: (name: string) => editPhase(stage.id, { name }),
+        // The rename popover says itself why a name was refused, so only the last action's notice goes.
+        onRename: (name: string) => {
+          setActionError(undefined);
+          return editPhase(stage.id, { name });
+        },
         onIconChange: (icon: IconAppearance | null) => void tracked(editPhase)(stage.id, { icon }).catch(() => {}),
       },
       setup: setupFor(stage),
