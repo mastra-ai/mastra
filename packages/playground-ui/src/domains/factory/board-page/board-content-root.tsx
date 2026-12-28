@@ -1,4 +1,5 @@
 import { BUSY_CARD_MOVE_REFUSAL } from '@internal/factory-contract';
+import type { IconAppearance } from '@internal/icons';
 import type { WorkItem } from '@mastra/client-js';
 import { useMemo, useState } from 'react';
 import type { DragPayload } from '../board';
@@ -150,10 +151,16 @@ export function BoardContentRoot(props: BoardContentProps | BoardContentSkeleton
     content?.snapshotCurrent === true && anyFilterActive && totalTaskCount === 0 && unfilteredTaskCount > 0;
   const intakeSetup = intake.fed ? undefined : intake.unrouted ? 'route' : 'source';
 
+  const { editPhase } = actions;
   const stageViews = stages.map(stage => {
     const shared = {
       stage,
       phase: { kind: stage.kind, icon: stage.icon },
+      edits: editPhase && {
+        // The rename popover says itself why a name was refused.
+        onRename: (name: string) => editPhase(stage.id, { name }),
+        onIconChange: (icon: IconAppearance | null) => void tracked(editPhase)(stage.id, { icon }).catch(() => {}),
+      },
       setup: setupFor(stage),
       groupOpen: collapsedStages.isStageOpen(stage.id),
       onGroupOpenChange: (open: boolean) => collapsedStages.setStageOpen(stage.id, open),

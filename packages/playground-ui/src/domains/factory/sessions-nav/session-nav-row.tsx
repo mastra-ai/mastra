@@ -1,4 +1,4 @@
-import { useId, useRef } from 'react';
+import { useId, useRef, useState } from 'react';
 import type { ReactNode, RefObject } from 'react';
 
 import { relativeTime } from '../board/relative-time';
@@ -10,6 +10,8 @@ import { ActivityBelt } from '@/ds/components/Activity';
 import type { ActivityStatus } from '@/ds/components/Activity';
 import { ContextMenu } from '@/ds/components/ContextMenu';
 import { HoverCard, HoverCardTrigger } from '@/ds/components/HoverCard';
+import { RenamePopover } from '@/ds/components/RenamePopover';
+import type { RenamePopoverProps } from '@/ds/components/RenamePopover';
 import { Sidebar, useMaybeSidebar } from '@/ds/components/Sidebar';
 import { Spinner } from '@/ds/components/Spinner';
 import { IconPin } from '@/ds/icons/central/IconPin';
@@ -45,6 +47,7 @@ export function SessionNavRow({
   actions,
   badge,
   menu,
+  rename,
   preview,
   LinkComponent,
   subItems,
@@ -81,6 +84,11 @@ export function SessionNavRow({
   /** Holds the trailing slot until the row is hovered, such as a merged badge. */
   badge?: ReactNode;
   menu?: SessionMenuActions;
+  /**
+   * Adds "Rename" to the row's menus, which renames the session in a popover on the row. Omit when the viewer may not
+   * rename this session. A host that renames it elsewhere sets `menu.onRename` instead.
+   */
+  rename?: Pick<RenamePopoverProps, 'onRename' | 'maxLength' | 'clip'>;
   /** Hover card content, anchored to the row box. Skipped on touch. */
   preview?: (anchor: RefObject<HTMLSpanElement | null>) => ReactNode;
   /** Overrides the sidebar's link, e.g. to carry router state. */
@@ -90,6 +98,7 @@ export function SessionNavRow({
 }) {
   const anchor = useRef<HTMLSpanElement>(null);
   const timeId = useId();
+  const [renaming, setRenaming] = useState(false);
   const sidebar = useMaybeSidebar();
   const Link = LinkComponent ?? sidebar?.LinkComponent ?? 'a';
   // Touch has no hover: the card would only open behind the tap that already navigated away.
@@ -144,7 +153,14 @@ export function SessionNavRow({
   );
 
   const menuItems = (kind: 'context' | 'dropdown') => (
-    <SessionMenuItems menu={kind} url={url} pinned={pinned} onPinChange={onPinChange} {...menu} />
+    <SessionMenuItems
+      menu={kind}
+      url={url}
+      pinned={pinned}
+      onPinChange={onPinChange}
+      {...menu}
+      onRename={rename ? () => setRenaming(true) : menu?.onRename}
+    />
   );
   const belt = loading ? undefined : status;
   const trailingShown = loading || badge !== undefined;
@@ -191,13 +207,40 @@ export function SessionNavRow({
     </ContextMenu>
   );
 
-  if (!previewCard) return row;
+  // Beside the row, not in it: a right click or a press in the popover is not one on the row.
+  const renamePopover = rename ? (
+    <RenamePopover
+      {...rename}
+      name={name}
+      label="Session title"
+      anchor={anchor}
+      open={renaming}
+      onOpenChange={setRenaming}
+    />
+  ) : null;
+
+  if (!previewCard) {
+    return (
+      <>
+        {row}
+        {renamePopover}
+      </>
+    );
+  }
 
   return (
-    <HoverCard>
-      {row}
-      {previewCard(anchor)}
-    </HoverCard>
+    <>
+      <HoverCard
+        onOpenChange={(open, details) => {
+          // The card would open over the popover, both anchored to the row.
+          if (open && renaming) details.cancel();
+        }}
+      >
+        {row}
+        {previewCard(anchor)}
+      </HoverCard>
+      {renamePopover}
+    </>
   );
 }
 

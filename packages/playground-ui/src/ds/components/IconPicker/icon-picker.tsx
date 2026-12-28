@@ -155,25 +155,34 @@ export interface IconPickerTriggerProps {
   /** Names what the icon belongs to, e.g. "Board icon". The current icon and color are added to it. */
   label: string;
   size?: IconSize;
+  /** `plain` draws the icon alone, for one that sits in a line of text; a fill shows it can be clicked on hover. */
+  variant?: 'tile' | 'plain';
   className?: string;
 }
 
 /** The current icon on its tile, as the button that opens the picker. */
-export function IconPickerTrigger({ label, size = 'lg', className }: IconPickerTriggerProps) {
+export function IconPickerTrigger({ label, size = 'lg', variant = 'tile', className }: IconPickerTriggerProps) {
   const { value, fallback } = useIconPicker();
+  const plain = variant === 'plain';
 
   return (
     <PopoverTrigger
       aria-label={triggerLabel(label, value)}
       render={<button type="button" />}
       className={cn(
+        'inline-flex shrink-0 cursor-pointer hover:bg-fill-hover data-[popup-open]:bg-fill-hover',
         // The tile's radius plus the 2px between them, so the hover ring stays concentric with the tile.
-        'inline-flex shrink-0 cursor-pointer rounded-[calc(var(--radius-md)+--spacing(0.5))] p-0.5 hover:bg-fill-hover data-[popup-open]:bg-fill-hover',
+        plain ? 'rounded-md p-1' : 'rounded-[calc(var(--radius-md)+--spacing(0.5))] p-0.5',
         focusRing,
         className,
       )}
     >
-      <IconTile appearance={value} fallback={fallback} size={size} />
+      <IconTile
+        appearance={value}
+        fallback={fallback}
+        size={size}
+        className={plain ? 'bg-transparent p-0' : undefined}
+      />
     </PopoverTrigger>
   );
 }
