@@ -1603,7 +1603,6 @@ describe('Agent Routes Authorization', () => {
   describe('a client asking for a prompt suggestion', () => {
     const clientSuggestionOptions = {
       suggestNextPrompt: { model: 'openai/gpt-5.5', maxLength: 5000 },
-      onPromptSuggestion: 'not a function',
     };
 
     it('is ignored on generate, stream and stream-until-idle', async () => {
@@ -1630,7 +1629,6 @@ describe('Agent Routes Authorization', () => {
       expect(captured).toHaveLength(3);
       for (const options of captured) {
         expect(options).not.toHaveProperty('suggestNextPrompt');
-        expect(options).not.toHaveProperty('onPromptSuggestion');
       }
     });
 
@@ -1681,7 +1679,6 @@ describe('Agent Routes Authorization', () => {
       expect(targets).toHaveLength(3);
       for (const streamOptions of targets) {
         expect(streamOptions).not.toHaveProperty('suggestNextPrompt');
-        expect(streamOptions).not.toHaveProperty('onPromptSuggestion');
       }
     });
 

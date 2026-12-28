@@ -49,7 +49,6 @@ export { mergeAgentPersona } from './merge-persona';
 export type { AgentPersona } from './merge-persona';
 export { getGoalActivityDurationMs } from './goal';
 export type { PromptSuggestion, PromptSuggestionsConfig } from './prompt-suggestion';
-export { PROMPT_SUGGESTION_AUTO_MODELS } from './prompt-suggestion';
 export { DEFAULT_TOOL_DECLINE_REASON, resolveDeclineReason } from './tool-approval';
 export * from './utils';
 export * from './fs-routing';

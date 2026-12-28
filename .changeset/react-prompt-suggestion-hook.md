@@ -17,4 +17,4 @@ const { promptSuggestion } = useChat({
 <textarea placeholder={promptSuggestion ?? 'Message the agent'} />;
 ```
 
-`promptSuggestion` is `undefined` while a run is going and once a newer message follows the reply it was made for. `initialPromptSuggestion` offers the suggestion saved on the thread when the conversation opens, without a model call.
+`promptSuggestion` is `undefined` while a run is going and once a newer message follows the reply it was made for. When the conversation opens, it offers the suggestion saved on the thread without a model call: pass it as `initialPromptSuggestion`, or use `withInitialHistory`, which brings it along.

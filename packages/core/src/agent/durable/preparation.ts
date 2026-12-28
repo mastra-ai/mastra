@@ -9,7 +9,6 @@ import { mergeProviderOptions } from '../../llm/model/provider-options';
 import type { MastraLanguageModel, MastraModelConfig } from '../../llm/model/shared.types';
 import type { IMastraLogger } from '../../logger';
 import { executionFailureTermination } from '../../loop/shared/execution-outcome';
-import { withDefaultToolCallConcurrencyLimit } from '../../loop/workflows/agentic-execution/tool-call-concurrency';
 import type { Mastra } from '../../mastra';
 import type { MastraMemory } from '../../memory/memory';
 import { isObservationalMemoryEnabled } from '../../memory/types';
@@ -31,7 +30,7 @@ import { asJsonSchema } from '../../stream/base/schema';
 import { resolveRunToolPayloadTransform } from '../../tools/payload-transform';
 import type { CoreTool, ToolHooks, ToolPayloadTransformPolicy } from '../../tools/types';
 import type { DynamicArgument } from '../../types';
-import { boundedStringify, deepMerge } from '../../utils';
+import { boundedStringify } from '../../utils';
 import { warnUnsharedAgentSignals } from '../../workflows/evented/setup-warning';
 import type { Workspace } from '../../workspace';
 import type { Agent } from '../agent';
@@ -45,10 +44,11 @@ import {
 import { getMcpServerGuidance } from '../mcp-guidance';
 import { withMemoryReadOnlyDefault } from '../memory-read-only';
 import { assertThreadOwnedByResource } from '../memory-thread-ownership';
+import { mergeRunOptions } from '../merge-run-options';
 import { MessageList } from '../message-list';
 import type { MessageListInput } from '../message-list';
 import { modelSpanAttributes } from '../model-span-attributes';
-import { suggestNextPromptForRun } from '../prompt-suggestion/types';
+import { resolveSuggestNextPrompt } from '../prompt-suggestion/types';
 import { snapshotRequestContextEntries } from '../request-context-snapshot';
 import { validateAgentRequestContext } from '../request-context-validation';
 import { openAgentRunSpan } from '../run-span';
@@ -374,16 +374,7 @@ async function prepareInScope<OUTPUT>(
       {}) as AgentExecutionOptions<OUTPUT>);
   let execOptions: PreparationExecutionOptions<OUTPUT> = optionsAreResolved
     ? ((rawExecOptions ?? {}) as PreparationExecutionOptions<OUTPUT>)
-    : ({
-        ...deepMerge(
-          withDefaultToolCallConcurrencyLimit(await loadDefaultOptions(), rawExecOptions) as Record<string, unknown>,
-          (rawExecOptions ?? {}) as Record<string, unknown>,
-        ),
-        suggestNextPrompt: suggestNextPromptForRun(
-          rawExecOptions?.suggestNextPrompt,
-          (await loadDefaultOptions()).suggestNextPrompt,
-        ),
-      } as PreparationExecutionOptions<OUTPUT>);
+    : (mergeRunOptions(await loadDefaultOptions(), rawExecOptions) as PreparationExecutionOptions<OUTPUT>);
 
   // An explicit `callScopes`, even undefined, means `options` already carry the Agent defaults.
   const callScopes = 'callScopes' in options ? options.callScopes : rawExecOptions?.scopes;
@@ -993,6 +984,11 @@ async function prepareInScope<OUTPUT>(
     attributes: { ...modelSnapshot.attributes, tools: undefined },
   };
 
+  const promptSuggestionConfig =
+    memory && !execOptions?.structuredOutput?.schema
+      ? resolveSuggestNextPrompt(execOptions?.suggestNextPrompt)
+      : undefined;
+
   // 13. Create serialized workflow input
   const workflowInput = createWorkflowInput({
     runId,
@@ -1032,6 +1028,7 @@ async function prepareInScope<OUTPUT>(
         typeof execOptions?.requireToolApproval === 'function' ? true : execOptions?.requireToolApproval,
       toolCallConcurrency: execOptions?.toolCallConcurrency,
       autoResumeSuspendedTools: execOptions?.autoResumeSuspendedTools,
+      suggestNextPrompt: promptSuggestionConfig ? true : undefined,
       maxProcessorRetries: execOptions?.maxProcessorRetries ?? typedAgent.__getMaxProcessorRetries?.(),
       includeRawChunks: execOptions?.includeRawChunks,
       returnScorerData: execOptions?.returnScorerData,
@@ -1092,9 +1089,6 @@ async function prepareInScope<OUTPUT>(
   });
 
   // 14. Create registry entry for non-serializable state
-  const promptSuggestionConfig = execOptions?.structuredOutput?.schema
-    ? undefined
-    : suggestNextPromptForRun(execOptions?.suggestNextPrompt);
   const registryEntry: RunRegistryEntry = {
     mastra,
     tools,
@@ -1170,14 +1164,14 @@ async function prepareInScope<OUTPUT>(
       !!memory &&
       !!agent.resolveTitleGenerationConfig(memory.getMergedThreadConfig(memoryConfig).generateTitle).emitEvent,
     onTitleGenerated: execOptions?.memory?.onTitleGenerated,
-    startPromptSuggestion:
+    generatePromptSuggestion:
       memory && promptSuggestionConfig
         ? args =>
             agent.__suggestNextPromptAfterRun({
               config: promptSuggestionConfig,
               memory,
+              runModel: model,
               ...args,
-              onPromptSuggestion: execOptions.onPromptSuggestion,
             })
         : undefined,
     // Signal messages already in the messageList at run start (from persisted

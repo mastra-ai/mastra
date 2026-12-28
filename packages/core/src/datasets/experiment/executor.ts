@@ -332,6 +332,7 @@ async function executeAgent(
           // processor, and disabling it would persist every injected thread empty.
           options: { generateTitle: false },
         },
+        suggestNextPrompt: false,
       }
     : undefined;
 

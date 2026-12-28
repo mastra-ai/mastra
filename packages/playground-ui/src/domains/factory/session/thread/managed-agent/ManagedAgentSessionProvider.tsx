@@ -8,11 +8,9 @@ import type {
 import type { MastraDBMessage } from '@mastra/core/agent/message-list';
 import { isThinkingLevelSetting, thinkingProviderOptions } from '@mastra/core/llm/reasoning';
 import type { ThinkingLevelSetting } from '@mastra/core/llm/reasoning';
-import type { StorageThreadType } from '@mastra/core/memory';
 import { omEventFromChunk } from '@mastra/core/memory/om-events';
 import type { ChunkType } from '@mastra/core/stream';
 import { useChat, useMastraClient } from '@mastra/react';
-import { threadPromptSuggestion } from '@mastra/react/chat';
 import { agentObjectiveQueryKey, useAgentObjective, useAgentObjectiveActions } from '@mastra/react/hooks/agents';
 import { useChatModelCatalogRead } from '@mastra/react/hooks/factory';
 import type { PersonalModelDefaults } from '@mastra/react/hooks/factory';
@@ -189,10 +187,6 @@ function ManagedThread({
 }) {
   const client = useMastraClient();
   const queryClient = useQueryClient();
-  // A thread not created yet has no history, model or goal to read; everything stored is read for this one.
-  const routedThreadId = newThread ? undefined : threadId;
-  // `threadQuery` below reads the same entry; it needs the chat's loading state, so it can't come first.
-  const loadedThread = queryClient.getQueryData<StorageThreadType>(managedAgentThreadKey(address));
   const chat = useChat({
     agentId,
     resourceId,
@@ -200,8 +194,9 @@ function ManagedThread({
     newThread,
     enableThreadSignals: true,
     withInitialHistory: !newThread,
-    initialPromptSuggestion: threadPromptSuggestion(loadedThread?.metadata),
   });
+  // A thread not created yet has no history, model or goal to read; everything stored is read for this one.
+  const routedThreadId = newThread ? undefined : threadId;
   const [notices, setNotices] = useState<NoticeEntry[]>([]);
   const [resolvedPrompts, setResolvedPrompts] = useState<ReadonlySet<string>>(() => new Set());
   // Prompts shown before they go out, e.g. while a draft creates its thread. Sending one hands it to useChat.

@@ -1,5 +1,4 @@
 import { Agent } from '../agent';
-import type { PromptSuggestion } from '../agent';
 import { DurableStepIds } from '../agent/durable/constants';
 import { MessageList } from '../agent/message-list';
 import type { MastraDBMessage, MastraMessageContentV2 } from '../agent/message-list/state/types';
@@ -2893,10 +2892,6 @@ export class AgentController<TState = {}> {
     const streamOptions: Record<string, unknown> = {
       ...this.buildSharedRunOptions(session, requestContext, { agentId: this.getCurrentAgent(session).id, modeId }),
       memory: { thread: runThreadId, resource: resourceId },
-      // The suggestion outlives the run, so it names the thread captured here, not whichever thread
-      // the session holds by then. The agent's `suggestNextPrompt` decides whether one is made.
-      onPromptSuggestion: ({ text, afterMessageId }: PromptSuggestion) =>
-        session.emit({ type: 'prompt_suggestion', threadId: runThreadId, text, afterMessageId }),
       abortSignal: abortSignal ?? session.run.ensureAbortController().signal,
       requestContext,
       outputWriter: async (chunk: { type?: string; data?: unknown }) => {

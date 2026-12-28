@@ -255,9 +255,9 @@ function stripClientAuthoredTurnMarksFromBody(body: object): void {
 /**
  * Run options a client may not set. `actor` and `scopes` come from server auth. Client `tools`
  * sent by UI frameworks break provider tool handling. `suggestNextPrompt` is a paid model call, so
- * server code decides it, and `onPromptSuggestion` is a server callback.
+ * server code decides it.
  */
-const CLIENT_DENIED_RUN_OPTIONS = ['tools', 'actor', 'scopes', 'suggestNextPrompt', 'onPromptSuggestion'];
+const CLIENT_DENIED_RUN_OPTIONS = ['tools', 'actor', 'scopes', 'suggestNextPrompt'];
 
 function normalizePublicExecutionOptions(
   options: Record<string, unknown> | undefined,
@@ -269,7 +269,6 @@ function normalizePublicExecutionOptions(
     actor: _actor,
     scopes: _scopes,
     suggestNextPrompt: _suggestNextPrompt,
-    onPromptSuggestion: _onPromptSuggestion,
     requestContext,
     ...normalized
   } = options;

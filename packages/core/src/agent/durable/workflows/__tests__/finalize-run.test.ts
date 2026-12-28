@@ -239,51 +239,47 @@ describe('runDurableFinishSideEffects', () => {
     authorizeDurableMemory.mockImplementation(async (_checks, input) => {
       if (input.permission === 'memory:write') throw new Error('memory write denied');
     });
-    const startPromptSuggestion = vi.fn().mockResolvedValue(undefined);
+    const generatePromptSuggestion = vi.fn().mockResolvedValue(undefined);
     globalRunRegistry.set('run-1', {
       isPlaceholder: false,
       outputProcessors: [],
-      startPromptSuggestion,
+      generatePromptSuggestion,
     } as unknown as RunRegistryEntry);
 
-    await runDurableFinishSideEffects({
+    const result = await runDurableFinishSideEffects({
       runId: 'run-1',
-      initData: makeInitData({
-        threadId: 'thread-1',
-        resourceId: 'resource-1',
-        threadExists: true,
-        observationalMemory: true,
-      }),
+      initData: makeInitData(
+        { threadId: 'thread-1', resourceId: 'resource-1', threadExists: true, observationalMemory: true },
+        { suggestNextPrompt: true },
+      ),
       messageListState: makeMessageListState(),
     });
-    await new Promise(resolve => setTimeout(resolve, 0));
+    await result.suggestNextPrompt?.();
 
-    expect(startPromptSuggestion).not.toHaveBeenCalled();
+    expect(generatePromptSuggestion).not.toHaveBeenCalled();
   });
 
   it('makes a suggestion for an observational-memory run the principal may write', async () => {
-    const startPromptSuggestion = vi.fn().mockResolvedValue(undefined);
+    const generatePromptSuggestion = vi.fn().mockResolvedValue(undefined);
     globalRunRegistry.set('run-1', {
       isPlaceholder: false,
       outputProcessors: [],
-      startPromptSuggestion,
+      generatePromptSuggestion,
     } as unknown as RunRegistryEntry);
 
-    await runDurableFinishSideEffects({
+    const result = await runDurableFinishSideEffects({
       runId: 'run-1',
-      initData: makeInitData({
-        threadId: 'thread-1',
-        resourceId: 'resource-1',
-        threadExists: true,
-        observationalMemory: true,
-      }),
+      initData: makeInitData(
+        { threadId: 'thread-1', resourceId: 'resource-1', threadExists: true, observationalMemory: true },
+        { suggestNextPrompt: true },
+      ),
       messageListState: makeMessageListState(),
     });
 
-    await vi.waitFor(() =>
-      expect(startPromptSuggestion).toHaveBeenCalledWith(
-        expect.objectContaining({ threadId: 'thread-1', resourceId: 'resource-1' }),
-      ),
+    await result.suggestNextPrompt?.();
+
+    expect(generatePromptSuggestion).toHaveBeenCalledWith(
+      expect.objectContaining({ runId: 'run-1', threadId: 'thread-1', resourceId: 'resource-1' }),
     );
   });
 

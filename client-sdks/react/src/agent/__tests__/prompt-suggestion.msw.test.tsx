@@ -140,6 +140,59 @@ describe('useChat prompt suggestions', () => {
       expect(result.current.promptSuggestion).toBeUndefined();
     });
 
+    it('stays when only a reminder or a completion check follows the reply', async () => {
+      const { emit } = threadRoutes();
+      const { result } = renderChat({
+        initialMessages: [
+          ...conversation,
+          {
+            ...message('goal-1', 'assistant', 'Goal reached'),
+            role: 'signal',
+            content: {
+              format: 2,
+              parts: [{ type: 'text', text: 'Goal reached' }],
+              metadata: { signal: { id: 'goal-1', type: 'reactive', attributes: { type: 'goal-judge' } } },
+            },
+          },
+        ],
+      });
+
+      await emit(suggestionChunk('reply-1'));
+      await waitFor(() => expect(result.current.promptSuggestion).toBe('Museums, please'));
+
+      await emit({
+        type: 'is-task-complete',
+        runId: 'run-1',
+        from: 'AGENT',
+        payload: { iteration: 1, passed: true, results: [], duration: 1, timedOut: false, maxIterationReached: false },
+      });
+      await waitFor(() => expect(result.current.messages).toHaveLength(4));
+      expect(result.current.promptSuggestion).toBe('Museums, please');
+    });
+
+    it('is gone once another person writes in the thread', async () => {
+      const { emit } = threadRoutes();
+      const { result } = renderChat({
+        initialMessages: [
+          ...conversation,
+          {
+            ...message('steer-1', 'user', 'Beaches'),
+            role: 'signal',
+            content: {
+              format: 2,
+              parts: [{ type: 'text', text: 'Beaches' }],
+              metadata: { signal: { id: 'steer-1', type: 'user' } },
+            },
+          },
+        ],
+      });
+
+      await emit(suggestionChunk('reply-1'));
+
+      expect(result.current.messages).toHaveLength(3);
+      expect(result.current.promptSuggestion).toBeUndefined();
+    });
+
     it('comes back when the message fails to send', async () => {
       const { emit } = threadRoutes();
       server.use(
@@ -178,6 +231,25 @@ describe('useChat prompt suggestions', () => {
 
       await waitFor(() => expect(result.current.messages).toHaveLength(2));
       expect(result.current.promptSuggestion).toBeUndefined();
+    });
+
+    it('comes with the stored messages of the subscription', async () => {
+      const { emit } = threadRoutes();
+      const { result } = renderChat({ initialMessages: undefined, withInitialHistory: true });
+
+      await emit({
+        type: 'thread-history',
+        runId: '',
+        from: 'AGENT',
+        payload: {
+          messages: conversation,
+          hasMore: false,
+          activeRunId: null,
+          promptSuggestion: { text: 'Beaches, please', afterMessageId: 'reply-1' },
+        },
+      });
+
+      await waitFor(() => expect(result.current.promptSuggestion).toBe('Beaches, please'));
     });
 
     it('gives way to a newer pushed suggestion', async () => {

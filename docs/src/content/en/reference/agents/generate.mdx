@@ -368,7 +368,7 @@ const result = await agent.generate('message for agent')
               type: 'boolean | PromptSuggestionsConfig',
               isOptional: true,
               description:
-                "**Experimental.** Predicts the user's next message after the run ends and saves it on the memory thread. Pass `true` for the defaults or an object to set the model and limits. See [Prompt suggestions](/docs/agents/prompt-suggestions).",
+                "**Experimental.** Predicts the user's next message after the run ends and saves it on the memory thread. Pass `true` for the defaults or an object to set the model and limits. The run's settings apply over the ones in `defaultOptions`. See [Prompt suggestions](/docs/agents/prompt-suggestions).",
               properties: [
                 {
                   type: 'PromptSuggestionsConfig',
@@ -379,7 +379,7 @@ const result = await agent.generate('message for agent')
                       isOptional: true,
                       defaultValue: "'auto'",
                       description:
-                        "Model that writes the suggestion. `'auto'` picks a low-cost model from the agent's provider.",
+                        "Model that writes the suggestion. `'auto'` picks a low-cost model from the provider of the run's model.",
                     },
                     {
                       name: 'instructions',
@@ -394,7 +394,7 @@ const result = await agent.generate('message for agent')
                       description: 'Provider options for the suggestion call. Replaces the default of minimal thinking.',
                     },
                     {
-                      name: 'maxTurns',
+                      name: 'lastTurns',
                       type: 'number',
                       isOptional: true,
                       defaultValue: '12',
@@ -410,13 +410,6 @@ const result = await agent.generate('message for agent')
                   ],
                 },
               ],
-            },
-            {
-              name: 'onPromptSuggestion',
-              type: '(suggestion: PromptSuggestion) => void | Promise<void>',
-              isOptional: true,
-              description:
-                "**Experimental.** Called when the user's predicted next message is saved on the thread, with `{ text, afterMessageId }`. Runs in the background after the run ends. Needs `suggestNextPrompt`.",
             },
             {
               name: 'autoResumeSuspendedTools',

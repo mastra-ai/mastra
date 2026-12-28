@@ -187,10 +187,9 @@ function ChatTranscriptValueProvider({
     loadMore,
   };
 
-  const lastMessage = effectiveTranscript.entries.findLast(entry => entry.kind === 'message');
   const shownSuggestion = shownPromptSuggestion({
     suggestion: promptSuggestion,
-    lastMessageId: lastMessage?.message.id,
+    messages: effectiveTranscript.entries.flatMap(entry => (entry.kind === 'message' ? [entry.message] : [])),
     isRunning: busy,
   });
 

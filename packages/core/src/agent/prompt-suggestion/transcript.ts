@@ -61,19 +61,21 @@ function formatTurn(turn: Turn): string {
  * The conversation a suggestion is written from, or `null` when the thread isn't waiting on the
  * user: its latest message is not a finished assistant reply with text, or a tool call is still
  * open (waiting for approval, or suspended). Messages are the thread's stored messages, oldest first.
- * Reasoning and tool output are left out: the model only needs what the user saw. `maxTurns`, at
+ * Reasoning and tool output are left out: the model only needs what the user saw. `lastTurns`, at
  * least 1, caps the user and assistant turns kept. Set `startsThread` to false when `messages` is
  * only the end of the thread: a reply with no user turn in view then still gets a suggestion, since
  * the user spoke earlier.
  */
 export function buildPromptSuggestionTranscript(
   messages: MastraDBMessage[],
-  maxTurns: number,
+  lastTurns: number,
   { startsThread = true }: { startsThread?: boolean } = {},
 ): PromptSuggestionTranscript | null {
   const turns: Turn[] = [];
   for (const message of messages) {
     if (isSystemReminderMessage(message)) continue;
+    // The report of a failed `isTaskComplete` check is stored as a reply, but the agent didn't write it.
+    if (message.content.metadata?.completionResult) continue;
     // A live agent-controller session stores what the user typed as `user` signals.
     const speaker: Speaker | undefined = isUserAuthoredMessage(message)
       ? 'User'
@@ -101,7 +103,7 @@ export function buildPromptSuggestionTranscript(
   if (startsThread && !turns.some(turn => turn.speaker === 'User')) return null;
 
   const lines = turns
-    .slice(-maxTurns)
+    .slice(-lastTurns)
     .filter(turn => turn.texts.length || turn.files)
     .map(formatTurn);
   // Drop the oldest lines first, but always keep the reply the suggestion answers.
