@@ -132,8 +132,8 @@ for (const store of ['memory', 'libsql']) {
 }
 
 for (const backend of ['memory', 'libsql']) {
-  it.each(['tool', 'assistant'] as const)(
-    `keeps replies to client %s input out of a later stored answer on ${backend}`,
+  it.each(['tool', 'assistant', 'same call', 'different call'] as const)(
+    `checks first reply ownership for client %s input on ${backend}`,
     async role => {
       const t = start(backend === 'libsql' ? url : undefined, [{ text: 'Answer' }]);
       await t.storage.init();
@@ -160,7 +160,12 @@ for (const backend of ['memory', 'libsql']) {
               parts: [
                 {
                   type: 'tool-invocation',
-                  toolInvocation: { toolName: 'client', toolCallId: 'client1', args: {}, state: 'call' },
+                  toolInvocation: {
+                    toolName: 'client',
+                    toolCallId: role === 'same call' ? 'earlier' : 'client1',
+                    args: {},
+                    state: 'call',
+                  },
                 },
               ],
             },
@@ -169,12 +174,27 @@ for (const backend of ['memory', 'libsql']) {
             ...row,
             id: 'other',
             createdAt: new Date(now + 60000),
-            content: { format: 2, parts: [{ type: 'text', text: 'Other' }] },
+            content: {
+              format: 2,
+              parts: role.endsWith('call')
+                ? [
+                    {
+                      type: 'tool-invocation',
+                      toolInvocation: {
+                        toolName: 'client',
+                        toolCallId: role === 'same call' ? 'client1' : 'client2',
+                        args: {},
+                        state: 'call',
+                      },
+                    },
+                  ]
+                : [{ type: 'text', text: 'Other' }],
+            },
           },
         ],
       });
       const stream = await t.agent.stream(
-        role === 'tool'
+        role !== 'assistant'
           ? {
               role: 'tool',
               content: [
@@ -187,10 +207,14 @@ for (const backend of ['memory', 'libsql']) {
               ],
             }
           : { role: 'assistant', content: 'incoming' },
-        { memory: { thread: 'thread', resource: 'user' } },
+        { memory: { thread: 'thread', resource: 'user', options: { retainFullInput: role.endsWith('call') } } },
       );
       await stream.consumeStream();
-      expect(await t.stored()).toEqual(expect.arrayContaining(['Other', 'Answer']));
+      const expected =
+        role === 'same call'
+          ? ['client1:call + Answer', 'client1:result']
+          : [role === 'different call' ? 'client2:call' : 'Other', 'Answer'];
+      expect(await t.stored()).toEqual(expect.arrayContaining(expected));
     },
   );
 }
