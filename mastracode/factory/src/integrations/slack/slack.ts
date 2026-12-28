@@ -278,12 +278,15 @@ export async function resolveFactoryForLink({
   key,
   accountLinks,
   projects,
+  retry = retryHint(thread),
 }: {
   thread: HandlerThread;
   link: ChannelAccountLink;
   key: ChannelAccountLinkKey;
   accountLinks: ChannelIdentityStorage;
   projects?: FactoryProjectsStorage;
+  /** What the card tells them to do once they've picked; messaging again by default. */
+  retry?: string;
 }): Promise<FactoryRouteResult> {
   if (!projects) return { status: 'ungated' };
   // Factories are org-scoped; a personal account (no org) has none and lands
@@ -312,8 +315,8 @@ export async function resolveFactoryForLink({
         children: [
           CardText(
             factories.length === 0
-              ? `Your account has no factory yet. Create one in the web app, then ${retryHint(thread)}.`
-              : `Your account has several factories. Pick which one Slack sessions should go to, then ${retryHint(thread)}.`,
+              ? `Your account has no factory yet. Create one in the web app, then ${retry}.`
+              : `Your account has several factories. Pick which one Slack sessions should go to, then ${retry}.`,
           ),
           Actions([
             LinkButton({
@@ -948,7 +951,7 @@ async function gateDispatch(
         : null;
     const route: FactoryRouteResult = alertProject
       ? { status: 'resolved', factoryProjectId: alertProject.id }
-      : await resolveFactoryForLink({ thread, ...sender, accountLinks, projects });
+      : await resolveFactoryForLink({ thread, ...sender, accountLinks, projects, retry: options.retry });
     if (route.status === 'blocked') return null;
     if (route.status === 'resolved' && sender.link.orgId) {
       // The model runs with the session owner's credentials, but Factory tools

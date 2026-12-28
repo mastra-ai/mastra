@@ -3102,4 +3102,30 @@ describe('answering an approval card', () => {
     expect(defaultHandler).not.toHaveBeenCalled();
     expect(thread.post).toHaveBeenCalledWith('This private Factory session belongs to another user.');
   });
+
+  it.each([
+    ['no factory', []],
+    ['several factories', [{ id: 'fp-1' }, { id: 'fp-2' }]],
+  ])('tells a clicker with %s to answer the card again, not to send a message', async (_name, factories) => {
+    process.env.MASTRACODE_PUBLIC_URL = 'https://factory.example';
+    const thread = { ...makeThread(), id: 'slack:C-1:1700.1' };
+    const defaultHandler = vi.fn();
+    const handlers = createHandlers({
+      accountLinks: { ...makeStore({ orgId: 'org-1', userId: 'user-1' }), setDefaultFactory: vi.fn() } as any,
+      projects: { list: vi.fn().mockResolvedValue(factories), get: vi.fn() } as any,
+    });
+    const event = {
+      actionId: 'tool_approve:call-1',
+      thread,
+      messageId: '1700.2',
+      user: { userId: 'U-1', userName: 'sam' },
+      raw: { type: 'block_actions', team: { id: 'T-1' } },
+    };
+    await (handlers.onAction as any)(event, defaultHandler, handlerCtx(chatOnlyMastra()));
+
+    expect(defaultHandler).not.toHaveBeenCalled();
+    const card = JSON.stringify(thread.post.mock.calls);
+    expect(card).toContain('then answer the request again.');
+    expect(card).not.toContain('mention me again');
+  });
 });
