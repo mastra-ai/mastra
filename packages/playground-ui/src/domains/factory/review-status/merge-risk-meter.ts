@@ -5,7 +5,7 @@ export const MERGE_RISK_LEVELS = [1, 2, 3, 4, 5] as const;
 export type MergeRiskLevel = (typeof MERGE_RISK_LEVELS)[number];
 
 /**
- * The five dashes next to "Merge risk · low" in a published review. The words carry the level; the meter shows how much
+ * The five dashes between "Merge risk" and "low" in a published review. The words carry the level; the meter shows how much
  * risk there is, so more dashes light up as the risk grows. The size is in CSS pixels; the files are drawn at twice that.
  */
 export const MERGE_RISK_METER = { width: 73, height: 10, scale: 2 } as const;
