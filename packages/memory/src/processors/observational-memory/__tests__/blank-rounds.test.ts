@@ -200,7 +200,7 @@ describe.each(['memory', 'libsql'])('blank rounds on %s', adapter => {
     const before = await f.metadata();
     expect(before).toHaveProperty(path);
     await f.push('pears '.repeat(200));
-    expect((await f.buffer()).buffered).toBe(good);
+    expect((await f.buffer()).record.bufferedObservationChunks ?? []).toHaveLength(good ? 1 : 0);
     expect(f.inputs[2]).toContain('pears');
     if (good) expect(await f.metadata()).not.toHaveProperty(path);
     else expect(await f.metadata()).toMatchObject(before!);
