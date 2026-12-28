@@ -460,6 +460,16 @@ describe('reviewStatusAnimationFromEnv', () => {
     }
   });
 
+  it('serves every variant from FACTORY_REVIEW_ASSETS_BASE_URL with the other review pictures', () => {
+    expect(reviewStatusAnimationFromEnv({ FACTORY_REVIEW_ASSETS_BASE_URL: 'https://a.test/review' })).toEqual({
+      url: 'https://a.test/review/review-working-light.png',
+      darkUrl: 'https://a.test/review/review-working-dark.png',
+      stillUrl: 'https://a.test/review/review-working-still-light.png',
+      stillDarkUrl: 'https://a.test/review/review-working-still-dark.png',
+      width: 204,
+    });
+  });
+
   it('never pairs a self-hosted image with a stock variant, and keeps its width', () => {
     expect(reviewStatusAnimationFromEnv({ FACTORY_REVIEW_STATUS_GIF_URL: ' https://a.test/l.gif ' })).toEqual({
       url: 'https://a.test/l.gif',

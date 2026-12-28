@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { normalizedVerdictLine, requestsChangesVerdict } from './review-verdict.js';
+import { normalizedVerdictLine, opensLaidOut, requestsChangesVerdict } from './review-verdict.js';
 
 describe('requestsChangesVerdict', () => {
   // The Platform GitHub proxy prefixes every body it writes for a session with
@@ -13,5 +13,20 @@ describe('requestsChangesVerdict', () => {
   it('does not look past a first line that is not the attribution', () => {
     expect(requestsChangesVerdict('Looks fine to me.\nVerdict: request changes')).toBe(false);
     expect(requestsChangesVerdict('> Opened by @DSchau\n\nThanks, will fix.')).toBe(false);
+  });
+
+  it('reads the hidden verdict a published review opens with', () => {
+    const body =
+      '<!-- Verdict: request changes -->\n<!-- Merge risk: low (4/5, 5 is safest) -->\n\n### Changes requested';
+    expect(normalizedVerdictLine(body)).toBe('verdict: request changes');
+    expect(requestsChangesVerdict(body)).toBe(true);
+    expect(requestsChangesVerdict(`> Opened by @DSchau\n\n${body}`)).toBe(true);
+    expect(opensLaidOut(`> Opened by @DSchau\n\n${body}`)).toBe(true);
+  });
+
+  it('does not count a hidden verdict below the first line, or a hidden line with more than one', () => {
+    expect(requestsChangesVerdict('Looks fine to me.\n<!-- Verdict: request changes -->')).toBe(false);
+    expect(requestsChangesVerdict('<!-- Verdict: approve --> <!-- Verdict: request changes -->')).toBe(false);
+    expect(opensLaidOut('## Verdict: approve\n\nThe diff adds `<!-- Verdict: approve -->`.')).toBe(false);
   });
 });

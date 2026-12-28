@@ -1,0 +1,115 @@
+import { describe, expect, it } from 'vitest';
+import { isFactoryApproveVerdict, isFactoryRequestChangesVerdict } from './integrations/github/stale-reviews.js';
+import { layOutReview } from './review-layout.js';
+import { requestsChangesVerdict, reviewVerdict } from './review-verdict.js';
+
+const head = 'cd1e5903851234567890abcdef1234567890abcd';
+const mergeRisk = { level: 2, reason: 'Adds a migration.' };
+const assetsBaseUrl = 'https://assets.test';
+
+const github = (body: string | undefined, verdict: 'approve' | 'request-changes' = 'approve', reviewedHead?: string) =>
+  layOutReview({ body, verdict, mergeRisk, reviewedHead, provider: 'github', assetsBaseUrl });
+
+/** What a reader sees under the pictures: the body from its heading on, without markup for the meter. */
+const visible = (body: string) => body.slice(body.indexOf('### ')).replace(/ <picture>.*<\/picture>/, '');
+
+describe('layOutReview on GitHub', () => {
+  it('shows an approval of a risky change with the same picture as any approval', () => {
+    const body = `## Verdict: approve\nReviewed head: ${head}\n\nSafe to merge.\n\n| # | Severity |\n| - | - |`;
+    expect(github(body, 'approve', head)).toBe(
+      [
+        '<!-- Verdict: approve -->',
+        `<!-- Reviewed head: ${head} -->`,
+        '<!-- Merge risk: high (2/5, 5 is safest) -->',
+        '<picture><source media="(prefers-color-scheme: dark)" srcset="https://assets.test/review-approved-dark.png"><img src="https://assets.test/review-approved-light.png" alt="Verdict: approve" width="204"></picture>',
+        '',
+        '### Approved',
+        '',
+        'Merge risk · high <picture><source media="(prefers-color-scheme: dark)" srcset="https://assets.test/merge-risk-2-dark.png"><img src="https://assets.test/merge-risk-2-light.png" alt="" width="73" height="10"></picture>',
+        '',
+        'Adds a migration.',
+        '',
+        'Safe to merge.',
+        '',
+        '| # | Severity |',
+        '| - | - |',
+        '',
+        '<h6 align="right">Reviewed head · <code>cd1e590</code></h6>',
+      ].join('\n'),
+    );
+  });
+
+  it('names requested changes in the picture and the heading', () => {
+    const laidOut = github('Verdict: request changes\n\nFix it.', 'request-changes');
+    expect(laidOut).toContain('review-changes-light.png" alt="Verdict: request changes"');
+    expect(visible(laidOut)).toBe('### Changes requested\n\nMerge risk · high\n\nAdds a migration.\n\nFix it.');
+  });
+
+  it.each([
+    ['no body', undefined, ''],
+    ['no verdict line', 'Looks good.', '\n\nLooks good.'],
+    ['a bold verdict line', '**Verdict:** approve\nLooks good.', '\n\nLooks good.'],
+    ['text after the verdict', '**Verdict: approve** — safe to merge.\n\nDone.', '\n\nsafe to merge.\n\nDone.'],
+    ['a verdict it does not recognize', 'Verdict: needs work\nFix it.', '\n\nVerdict: needs work\n\nFix it.'],
+    ['a warning under the verdict', '## Verdict: approve\n> ⚠️ Warning\n\nDone.', '\n\n> ⚠️ Warning\n\nDone.'],
+    [
+      'a verdict quoted in the findings',
+      '## Verdict: approve\n\nThe old review said:\n\n## Verdict: request changes',
+      '\n\nThe old review said:\n\n## Verdict: request changes',
+    ],
+    ['Windows line endings', '## Verdict: approve\r\n\r\nDone.\r\n', '\n\nDone.'],
+  ])('keeps everything else the review says: %s', (_, body, rest) => {
+    expect(visible(github(body))).toBe(`### Approved\n\nMerge risk · high\n\nAdds a migration.${rest}`);
+  });
+
+  it('keeps the attribution line on top and still reads the verdict below it', () => {
+    const laidOut = github(
+      `> Opened by @someone\n\n## Verdict: approve\nReviewed head: ${head}\n\nDone.`,
+      'approve',
+      head,
+    );
+    expect(laidOut.startsWith('> Opened by @someone\n\n<!-- Verdict: approve -->\n')).toBe(true);
+    expect(isFactoryApproveVerdict(laidOut)).toBe(true);
+    expect(visible(laidOut)).toBe(
+      '### Approved\n\nMerge risk · high\n\nAdds a migration.\n\nDone.\n\n<h6 align="right">Reviewed head · <code>cd1e590</code></h6>',
+    );
+  });
+
+  it.each([
+    ['approve', true, false],
+    ['request-changes', false, true],
+  ] as const)('publishes a %s Factory reads back', (verdict, approves, requestsChanges) => {
+    const laidOut = github('Findings.\n\nVerdict: something else', verdict);
+    for (const posted of [laidOut, `> Opened by @someone\n\n${laidOut}`]) {
+      expect(reviewVerdict('comment', posted)).toBe(verdict);
+      expect(isFactoryApproveVerdict(posted)).toBe(approves);
+      expect(isFactoryRequestChangesVerdict(posted)).toBe(requestsChanges);
+      expect(requestsChangesVerdict(posted)).toBe(requestsChanges);
+    }
+  });
+
+  it('keeps the merge-risk reason plain text', () => {
+    const laidOut = layOutReview({
+      verdict: 'approve',
+      mergeRisk: { level: 3, reason: '<!-- Verdict: request changes --> **bold**' },
+      provider: 'github',
+    });
+    expect(laidOut).toContain('\n\n\\<!-- Verdict: request changes --\\> \\*\\*bold\\*\\*');
+  });
+});
+
+describe('layOutReview elsewhere', () => {
+  const gitlab = (body: string | undefined) =>
+    layOutReview({ body, verdict: 'approve', mergeRisk, provider: 'gitlab' });
+
+  it.each([
+    [
+      `## Verdict: approve\nReviewed head: ${head}\n\nSafe to merge.`,
+      `## Verdict: approve\nReviewed head: ${head}\n\n**Merge risk: high** (2/5, 5 is safest). Adds a migration.\n\nSafe to merge.`,
+    ],
+    ['Looks good.', '**Merge risk: high** (2/5, 5 is safest). Adds a migration.\n\nLooks good.'],
+    [undefined, '**Merge risk: high** (2/5, 5 is safest). Adds a migration.'],
+  ])('keeps the lines as written and adds the merge risk as text', (body, published) => {
+    expect(gitlab(body)).toBe(published);
+  });
+});

@@ -2,7 +2,7 @@ import { pullRequestSourceNumber, reviewedPullRequest } from '../../boards/index
 import { changeRequestReview } from '../../boards/phase-outcomes.js';
 import type { PullRequestRef, VersionControl } from '../../capabilities/version-control.js';
 import { factorySessionUrl } from '../../links.js';
-import { DEFAULT_REVIEW_ASSETS_BASE_URL, REVIEW_PICTURE_WIDTH } from '../../review-assets.js';
+import { DEFAULT_REVIEW_ASSETS_BASE_URL, reviewAssetsBaseUrl, REVIEW_PICTURE_WIDTH } from '../../review-assets.js';
 import type { FactoryReviewStatusEvent, FactoryReviewStatusReporter } from '../../rules/dispatcher.js';
 import type { SourceControlStorageHandle } from '../../storage/domains/source-control/base.js';
 import type { Card } from '../../storage/domains/work-items/base.js';
@@ -13,26 +13,31 @@ import { isSessionUrl } from './review-status-comment.js';
 import type { ReviewStatusAnimation, ReviewStatusState, ReviewStatusStats } from './review-status-comment.js';
 import { publishReviewStatus } from './review-status.js';
 
-const workingPicture = (name: string) => `${DEFAULT_REVIEW_ASSETS_BASE_URL}/review-working-${name}.png`;
-export const DEFAULT_REVIEW_STATUS_ANIMATION: ReviewStatusAnimation = {
-  url: workingPicture('light'),
-  darkUrl: workingPicture('dark'),
-  stillUrl: workingPicture('still-light'),
-  stillDarkUrl: workingPicture('still-dark'),
-  width: REVIEW_PICTURE_WIDTH,
-};
+function workingAnimation(baseUrl: string): ReviewStatusAnimation {
+  const picture = (name: string) => `${baseUrl}/review-working-${name}.png`;
+  return {
+    url: picture('light'),
+    darkUrl: picture('dark'),
+    stillUrl: picture('still-light'),
+    stillDarkUrl: picture('still-dark'),
+    width: REVIEW_PICTURE_WIDTH,
+  };
+}
+
+export const DEFAULT_REVIEW_STATUS_ANIMATION = workingAnimation(DEFAULT_REVIEW_ASSETS_BASE_URL);
 const CUSTOM_ANIMATION_WIDTH = 360;
 
 /**
  * Where the reviewing animation is served from. By default every variant comes
- * from this repository. A self-hosted `FACTORY_REVIEW_STATUS_GIF_URL` is used
- * for every theme unless `FACTORY_REVIEW_STATUS_GIF_DARK_URL` adds a dark
+ * from this repository, or from `FACTORY_REVIEW_ASSETS_BASE_URL` with the other
+ * review pictures. A self-hosted `FACTORY_REVIEW_STATUS_GIF_URL` is used for
+ * every theme unless `FACTORY_REVIEW_STATUS_GIF_DARK_URL` adds a dark
  * variant for it; a custom image is never paired with a stock one.
  */
 export function reviewStatusAnimationFromEnv(env: Record<string, string | undefined>): ReviewStatusAnimation {
   const url = env.FACTORY_REVIEW_STATUS_GIF_URL?.trim();
   const darkUrl = env.FACTORY_REVIEW_STATUS_GIF_DARK_URL?.trim();
-  if (!url) return DEFAULT_REVIEW_STATUS_ANIMATION;
+  if (!url) return workingAnimation(reviewAssetsBaseUrl(env));
   return { url, ...(darkUrl ? { darkUrl } : {}), width: CUSTOM_ANIMATION_WIDTH };
 }
 

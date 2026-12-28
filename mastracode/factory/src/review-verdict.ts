@@ -2,24 +2,36 @@
  * The Platform GitHub proxy prefixes bodies it writes for a session with
  * `> Opened by @<actor>`, which pushes the skill's verdict off the first line.
  */
-const ACTOR_ATTRIBUTION_LINE = /^>\s*Opened by\s+\S+$/;
+export const ACTOR_ATTRIBUTION_LINE = /^>\s*Opened by\s+\S+$/;
 
-/**
- * Normalizes the first non-empty line of a review body so its `Verdict:` line can be read
- * regardless of the markdown it is wrapped in (`**Verdict:** request changes`, `# Verdict: ...`).
- * A leading proxy attribution line is skipped.
- */
-export function normalizedVerdictLine(body: string | undefined): string | undefined {
+const HIDDEN_VERDICT_LINE = /^<!--\s*(verdict:.*?)\s*-->$/i;
+
+function verdictLine(body: string | undefined): string | undefined {
   const lines = body
     ?.split('\n')
     .map(line => line.trim())
     .filter(line => line.length > 0);
-  const firstLine = lines?.[0] && ACTOR_ATTRIBUTION_LINE.test(lines[0]) ? lines[1] : lines?.[0];
-  if (!firstLine) return undefined;
-  return firstLine
+  return lines?.[0] && ACTOR_ATTRIBUTION_LINE.test(lines[0]) ? lines[1] : lines?.[0];
+}
+
+/**
+ * Normalizes the first non-empty line of a review body so its `Verdict:` line can be read
+ * regardless of the markdown it is wrapped in (`**Verdict:** request changes`, `# Verdict: ...`).
+ * A leading proxy attribution line is skipped. Reviews published on GitHub open with it as a hidden
+ * line (`<!-- Verdict: approve -->`, see `layOutReview`), which reads the same.
+ */
+export function normalizedVerdictLine(body: string | undefined): string | undefined {
+  const line = verdictLine(body);
+  if (!line) return undefined;
+  return (HIDDEN_VERDICT_LINE.exec(line)?.[1] ?? line)
     .replaceAll(/[*_`#>\s]+/g, ' ')
     .trim()
     .toLowerCase();
+}
+
+/** Whether a body opens the way `layOutReview` publishes one, so it is not a verdict written for this pass. */
+export function opensLaidOut(body: string | undefined): boolean {
+  return HIDDEN_VERDICT_LINE.test(verdictLine(body) ?? '');
 }
 
 /**

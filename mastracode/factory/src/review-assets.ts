@@ -7,3 +7,19 @@ export const DEFAULT_REVIEW_ASSETS_BASE_URL =
 
 /** The display width, in CSS pixels, of the factory picture; its files are drawn at twice that. */
 export const REVIEW_PICTURE_WIDTH = 204;
+
+/** The display size, in CSS pixels, of the merge-risk meter; its files are drawn at twice that. */
+export const MERGE_RISK_METER_SIZE = { width: 73, height: 10 };
+
+/** The pictures' base URL: `FACTORY_REVIEW_ASSETS_BASE_URL` when it is an http(s) URL, else this repository. */
+export function reviewAssetsBaseUrl(env: Record<string, string | undefined>): string {
+  const configured = env.FACTORY_REVIEW_ASSETS_BASE_URL?.trim().replace(/\/+$/, '');
+  // The URL lands in an HTML attribute.
+  if (!configured || /["'<>\s]/.test(configured)) return DEFAULT_REVIEW_ASSETS_BASE_URL;
+  try {
+    const { protocol } = new URL(configured);
+    return protocol === 'https:' || protocol === 'http:' ? configured : DEFAULT_REVIEW_ASSETS_BASE_URL;
+  } catch {
+    return DEFAULT_REVIEW_ASSETS_BASE_URL;
+  }
+}
