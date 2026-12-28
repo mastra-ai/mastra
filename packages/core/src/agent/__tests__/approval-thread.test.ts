@@ -9,7 +9,7 @@ import { createTool } from '../../tools';
 import { Agent } from '../agent';
 import { createDurableAgent, createEventedAgent } from '../durable';
 import { agentThreadStreamRuntime } from '../thread-stream-runtime';
-import { withTimeout } from './signals-test-utils';
+import { ControlledLeasePubSub, withTimeout } from './signals-test-utils';
 
 const memory = { thread: 'parent', resource: 'user' };
 const target = { threadId: memory.thread, resourceId: memory.resource };
@@ -23,6 +23,7 @@ function setup(
   beforeAnswer?: (message: string) => Promise<void>,
   parkOutside = false,
   parkParent = false,
+  pubsub?: ControlledLeasePubSub,
 ) {
   const storage = new InMemoryStore();
   const history = new MockMemory({ storage });
@@ -89,7 +90,7 @@ function setup(
           : {}),
       },
     });
-    new Mastra({ agents: { agent }, storage, logger: false });
+    new Mastra({ agents: { agent }, storage, pubsub, logger: false });
     return agent;
   }
   const agent = boot();
@@ -741,3 +742,60 @@ for (const engine of ['plain', 'durable', 'evented'] as const) {
     });
   }
 }
+
+class SharedBus extends ControlledLeasePubSub {
+  override get deliversAcrossProcesses() {
+    return true;
+  }
+}
+
+it.each(['plain', 'default', 'evented'] as const)('keeps a shared lease for an unfinished %s child', async engine => {
+  const bus = new SharedBus();
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  let result: Promise<string> | undefined;
+  const { agent, model, storage } = setup(
+    async () => {
+      result = (async () => {
+        const stream = await child.stream('nested', { memory, runId: 'child' });
+        let text = '';
+        for await (const chunk of stream.fullStream) {
+          if (chunk.type === 'error') throw chunk.payload.error;
+          if (chunk.type === 'text-delta') text += chunk.payload.text;
+        }
+        return text;
+      })().catch(error => String(error));
+      if (engine === 'evented') await new Promise(resolve => setTimeout(resolve, 200));
+      else await started.promise;
+    },
+    false,
+    async message => {
+      if (message.includes('nested')) {
+        started.resolve();
+        await finish.promise;
+      }
+    },
+    false,
+    false,
+    bus,
+  );
+  const child = new Agent({
+    id: 'child',
+    name: 'child',
+    instructions: 'Test',
+    model,
+    memory: new MockMemory({ storage }),
+    ...(engine === 'plain' ? {} : { durable: { executionEngine: engine } }),
+  });
+  new Mastra({ agents: { agent, child }, storage, pubsub: bus, logger: false });
+  try {
+    const parent = await agent.stream('parent', { memory });
+    await withTimeout(parent.consumeStream(), 'parent blocked', 2000);
+    if (engine !== 'evented')
+      await vi.waitFor(() => expect([...bus.owners.values()].some(owner => owner.startsWith('child'))).toBe(true));
+  } finally {
+    finish.resolve();
+  }
+  expect(await withTimeout(result!, 'child blocked', 3000)).toBe('answer');
+  await vi.waitFor(() => expect(bus.owners.size).toBe(0));
+});
