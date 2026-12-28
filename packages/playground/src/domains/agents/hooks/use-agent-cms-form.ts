@@ -30,12 +30,13 @@ import {
 import type { PromptBlockPublicationStatus, UnresolvedPromptBlock } from '../utils/instruction-blocks-runtime';
 
 const mapModelListToApi = (modelList: AgentFormValues['modelList']) =>
-  modelList?.map(({ id, model, enabled, maxRetries }) => ({
+  modelList?.map(({ id, model, enabled, maxRetries, thinkingLevel }) => ({
     id,
     provider: model.provider,
     modelId: model.modelId,
     enabled,
     maxRetries,
+    thinkingLevel,
   }));
 
 type CreateOptions = {
