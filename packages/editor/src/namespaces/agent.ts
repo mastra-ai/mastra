@@ -1168,11 +1168,18 @@ export class EditorAgentNamespace extends CrudEditorNamespace<
       model = `${staticModelConfig.provider}/${staticModelConfig.name}`;
     }
 
-    // A conditional model keeps choosing per request; a static model runs the saved list in its saved order.
-    const modelList =
-      typeof model === 'string' && storedAgent.modelList?.length
-        ? storedAgent.modelList.map(runtimeModelListEntry)
-        : undefined;
+    // A conditional model keeps choosing per request; a static model runs the saved list in its saved order. Agents saved
+    // before saves kept the two in step can name a model that isn't the list's first: that model ran alone, so it leads.
+    const savedHead = storedAgent.modelList?.[0];
+    const savedList =
+      staticModelConfig &&
+      savedHead &&
+      (alignStoredAgentModelList(
+        { model: staticModelConfig },
+        { model: { provider: savedHead.provider, name: savedHead.modelId }, modelList: storedAgent.modelList },
+      ).modelList ??
+        storedAgent.modelList);
+    const modelList = savedList?.map(runtimeModelListEntry);
 
     // Default options (object): accumulate by merging from all matching variants.
     // When the model is conditional, defaultOptions must also be dynamic so that
