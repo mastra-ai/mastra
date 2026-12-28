@@ -318,7 +318,8 @@ export const incidentIoScenario: Scenario = {
 
     // ---- action lifecycle tied to real incident ----
     let actionId: string | undefined;
-    if (tools['incident_io_create_action']) {
+    // Only create an action we can remove again, so a run never leaves one behind.
+    if (tools['incident_io_create_action'] && tools['incident_io_delete_action']) {
       try {
         const action = await call<{ action?: { id?: string }; id?: string }>('incident_io_create_action', {
           body: {
@@ -575,14 +576,14 @@ export const incidentIoScenario: Scenario = {
     // ---- follow-up lifecycle (unchanged) ----
     let followUpId: string | undefined;
     try {
-      const followUp = await call<{ id: string }>('incident_io_create_follow_up', {
+      const followUp = await call<{ follow_up: { id: string } }>('incident_io_create_follow_up', {
         body: {
           incident_id: incidentId,
           title: `${runId} smoke follow-up`,
           description: 'Automated @mastra/connect smoke test. Safe to delete.',
         },
       });
-      followUpId = followUp.id;
+      followUpId = followUp.follow_up.id;
       steps.push(makeStep('create follow-up', 'incident_io_create_follow_up', 'pass', followUpId));
     } catch (error) {
       steps.push(makeStep('create follow-up', 'incident_io_create_follow_up', 'fail', errorMessage(error)));

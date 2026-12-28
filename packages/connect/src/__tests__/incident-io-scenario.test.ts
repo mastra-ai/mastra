@@ -70,7 +70,7 @@ async function runScenario({ failOn }: { failOn?: string } = {}) {
       }
       const listed = toolId.match(/^incident_io_list_(.+)$/)?.[1];
       if (listed) return { [listed]: [{ id: `real-${listed}` }] };
-      return { id: 'created', action: { id: 'created' }, follow_up: { id: 'created' } };
+      return { action: { id: 'created' }, follow_up: { id: 'created' } };
     },
   } as unknown as ScenarioContext);
   return { steps, calls, errors, attachments };
@@ -101,6 +101,18 @@ describe('incident.io smoke scenario', () => {
 
     expect(inputs).toEqual([expect.anything()]);
     expect(inputs[0]).toMatchObject(target);
+  });
+
+  it('edits, reads and deletes the follow-up it creates', async () => {
+    const { calls } = await runScenario();
+
+    for (const toolId of [
+      'incident_io_update_follow_up',
+      'incident_io_get_follow_up',
+      'incident_io_delete_follow_up',
+    ]) {
+      expect(calls.find(call => call.toolId === toolId)?.input).toMatchObject({ id: 'created' });
+    }
   });
 
   it('removes the link it adds to the incident and leaves existing links alone', async () => {

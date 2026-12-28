@@ -9,7 +9,19 @@ export const listEscalationsInputSchema = z.object({
   alert_id: z.string().min(1).optional(),
   incident_id: z.string().min(1).optional(),
   status: z
-    .array(z.enum(['pending', 'triggered', 'acked', 'resolved', 'expired', 'cancelled']))
+    .array(
+      z.enum([
+        'pending',
+        'triggered',
+        'acked',
+        'resolved',
+        'expired',
+        'cancelled',
+        'snoozed',
+        'delayed',
+        'pending_repeat',
+      ]),
+    )
     .min(1)
     .optional(),
   page_size: z.number().int().min(1).max(50).optional(),
