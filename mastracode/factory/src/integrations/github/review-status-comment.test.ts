@@ -58,9 +58,12 @@ describe('renderReviewStatusComment', () => {
     expect(body).toContain('Shipyard is reviewing this pull request on `aaaaaaa` since 2026-11-05T10:01:00Z.');
   });
 
-  it("shows the animation in the reader's GitHub theme, above the text", () => {
+  it("shows the animation in the reader's GitHub theme, centered under the heading", () => {
     const body = renderReviewStatusComment(view({ state: state({ phase: 'reviewing' }), animation: THEMED }));
     const picture = [
+      '<div align="center">',
+      '',
+      '### Reviewing…',
       '',
       '<picture>',
       `  <source media="(prefers-color-scheme: dark)" srcset="${DARK_GIF}">`,
@@ -68,10 +71,11 @@ describe('renderReviewStatusComment', () => {
       `  <img src="${GIF}" alt="Animated drawing of a factory at work: Shipyard is reviewing this pull request" width="204">`,
       '</picture>',
       '',
-      '### Reviewing…',
+      'Shipyard is reviewing this pull request. This comment updates when the review finishes.',
       '',
+      '</div>',
     ].join('\n');
-    // Blank lines around the block keep GitHub from reading the markup as text.
+    // Blank lines keep GitHub reading the heading and the sentence inside the div as markdown.
     expect(body).toContain(picture);
     // The width sits on the fallback img, which sizes whichever source the theme picks.
     expect(body.match(/width="204"/g)).toHaveLength(1);
