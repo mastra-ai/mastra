@@ -3182,12 +3182,28 @@ export class MessageList {
     const responseIds = new Set(Array.from(this.newResponseMessagesPersisted, m => m.id));
     if (responseIds.has(latest.id)) return false;
 
-    // Even before the first reply, clock skew can put another run's stored reply after our question.
-    // A client-supplied assistant message can still continue its own tool call.
+    // Clock skew can put stored history after any of this run's inputs. With retainFullInput,
+    // a client result can still answer the latest stored call without sharing its message ID.
     const inputIds = new Set(Array.from(this.newUserMessagesPersisted, m => m.id));
-    const continuingInput = inputIds.has(latest.id);
+    const continuingInput =
+      inputIds.has(latest.id) ||
+      this.messages.some(
+        m =>
+          inputIds.has(m.id) &&
+          m.content.parts.some(
+            part =>
+              part.type === 'tool-invocation' &&
+              isClientToolInvocationUpdate(part.toolInvocation.state) &&
+              latest.content.parts.some(
+                stored =>
+                  stored.type === 'tool-invocation' &&
+                  stored.toolInvocation.toolCallId === part.toolInvocation.toolCallId &&
+                  advancesToolInvocationState(stored.toolInvocation.state, part.toolInvocation.state),
+              ),
+          ),
+      );
     return this.messages.some(m => {
-      if (m.role === 'user' || m.role === 'signal') return !continuingInput && inputIds.has(m.id);
+      if (!continuingInput && inputIds.has(m.id)) return true;
       return (
         responseIds.has(m.id) &&
         (m.content.metadata as { mastra?: { responseBoundary?: boolean } } | undefined)?.mastra?.responseBoundary
