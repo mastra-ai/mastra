@@ -169,7 +169,13 @@ export class ObservationTurn {
     if (this._started) throw new Error('Turn already started');
     this._started = true;
 
-    this._record = await this.om.getOrCreateRecord(this.threadId, this.resourceId);
+    // A client may resend older history alongside the new input, in any order.
+    let newestInput: number | undefined;
+    for (const message of this.messageList.get.input.db()) {
+      const time = message.createdAt?.getTime();
+      if (Number.isFinite(time) && (newestInput === undefined || time > newestInput)) newestInput = time;
+    }
+    this._record = await this.om.getOrCreateRecord(this.threadId, this.resourceId, newestInput);
     runState?.set(`observational-memory:record:${this.threadId}:${this.resourceId ?? ''}`, this._record);
     this._generationCountAtStart = this._record.generationCount;
     this.memory = memory;

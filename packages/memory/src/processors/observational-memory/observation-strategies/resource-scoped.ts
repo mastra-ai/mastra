@@ -13,7 +13,7 @@ import {
   getPriorExtractedValues,
 } from '../extracted-values';
 import type { Extractor } from '../extractor';
-import { readThreadWindow, trimToNewestWindow } from '../history-window';
+import { getLiveSince, readThreadWindow, trimToNewestWindow } from '../history-window';
 import {
   createObservationEndMarker,
   createObservationFailedMarker,
@@ -156,7 +156,7 @@ export class ResourceScopedObservationStrategy extends ObservationStrategy {
       const historyWindow = {
         tokenCounter: this.tokenCounter,
         windowTokens: this.deps.historyWindowTokens(record),
-        liveSince: record.createdAt,
+        liveSince: getLiveSince(record),
         skip: (msg: MastraDBMessage) => msg.role === 'system',
       };
       const threadMessages: MastraDBMessage[] = [];

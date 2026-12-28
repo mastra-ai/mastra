@@ -1,5 +1,5 @@
 import type { MastraDBMessage } from '@mastra/core/agent';
-import type { MemoryStorage } from '@mastra/core/storage';
+import type { MemoryStorage, ObservationalMemoryRecord } from '@mastra/core/storage';
 
 import { compareMessageTuples } from '../../branching/lineage';
 import type { TokenCounter } from './token-counter';
@@ -23,6 +23,13 @@ export interface HistoryWindowOptions {
   liveSince?: Date;
   /** Messages OM never observes; they are dropped and not counted. */
   skip: (message: MastraDBMessage) => boolean;
+}
+
+// The opening message can predate the record. It must not consume the old-history budget on retries.
+export function getLiveSince(record: ObservationalMemoryRecord): Date {
+  const start = record.config?.liveSince;
+  const createdAt = new Date(record.createdAt);
+  return typeof start === 'number' && new Date(start) < createdAt ? new Date(start) : createdAt;
 }
 
 function countsTowardWindow(message: MastraDBMessage, options: HistoryWindowOptions): boolean {

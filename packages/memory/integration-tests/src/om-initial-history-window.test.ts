@@ -1,9 +1,11 @@
+import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-sdk-v5/test';
 import { Agent } from '@mastra/core/agent';
 import type { MastraDBMessage } from '@mastra/core/agent';
+import { InMemoryStore } from '@mastra/core/storage';
 import { LibSQLStore } from '@mastra/libsql';
 import { Memory } from '@mastra/memory';
 import { PostgresStore } from '@mastra/pg';
@@ -395,4 +397,76 @@ describe.each(stores)('Observational Memory on a long thread that has never been
     expect(prompt).toContain('Newer fact 299.');
     expect(prompt).not.toContain('Older fact 299.');
   });
+});
+
+describe.each(['InMemory', 'LibSQL'])('first observation retry on %s', store => {
+  it.each(['thread', 'resource'] as const)(
+    'keeps the opening input outside the old history budget (%s)',
+    async scope => {
+      const thread = randomUUID();
+      const resource = randomUUID();
+      const storage = store === 'InMemory' ? new InMemoryStore() : new LibSQLStore({ id: thread, url: ':memory:' });
+      await storage.init();
+      const successful: string[] = [];
+      const failed: string[] = [];
+      let failing = true;
+      const observer = recordingModel([], prompt => {
+        if (failing) {
+          failed.push(prompt);
+          throw new Error('Observer unavailable');
+        }
+        successful.push(prompt);
+        const note = '* The user discussed inventory.';
+        return `<observations>\n${scope === 'resource' ? `<thread id="${thread}">\n${note}\n</thread>` : note}\n</observations>`;
+      });
+      const memory = new Memory({
+        storage,
+        options: {
+          lastMessages: false,
+          observationalMemory: {
+            scope,
+            observation: { model: observer, messageTokens: 1000, bufferTokens: false, failurePolicy: 'continue' },
+            reflection: { model: observer, observationTokens: 1000000 },
+          },
+        },
+      });
+      const agent = new Agent({
+        id: 'retry',
+        name: 'retry',
+        instructions: 'Answer briefly.',
+        memory,
+        model: recordingModel([], 'ok'),
+      });
+      const hourAgo = Date.now() - 3600000;
+      const [resent, ancient, bulk, recent] = historyRows(thread, resource, 4, 'history', hourAgo);
+      bulk!.content.parts = [{ type: 'text', text: FILLER.repeat(100) }];
+      const opening = historyRows(thread, resource, 1, 'opening', Date.now() - 100)[0]!;
+      opening.content.parts = [{ type: 'text', text: `FIRST ${FILLER.repeat(100)}` }];
+      try {
+        await memory.saveThread({
+          thread: {
+            id: thread,
+            resourceId: resource,
+            title: 'History',
+            createdAt: new Date(hourAgo),
+            updatedAt: new Date(hourAgo),
+          },
+        });
+        await memory.saveMessages({ messages: [ancient!, bulk!, recent!] });
+        const options = { memory: { thread, resource } };
+        await agent.generate([resent!, opening], options);
+        await memory.settled();
+        expect(failed.join(' ')).toContain('FIRST');
+        failing = false;
+        await agent.generate('Continue', options);
+        await agent.generate(FILLER.repeat(100), options);
+        await memory.settled();
+        expect(successful.join(' ')).toContain('history fact 003');
+        expect(successful.join(' ')).toContain('FIRST');
+        expect([...failed, ...successful].join(' ')).not.toContain('history fact 001');
+      } finally {
+        if (storage instanceof LibSQLStore) await storage.close();
+      }
+    },
+  );
 });
