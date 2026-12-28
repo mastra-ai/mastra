@@ -8,8 +8,8 @@ import { MockLanguageModelV2, convertArrayToReadableStream } from 'ai-v5/test';
 import { z } from 'zod';
 
 type Reply = { call: string } | { text: string; started?: () => void; wait?: Promise<void> };
-export function setup(url: string | undefined, replies: Reply[], durable = false) {
-  const storage = url ? new LibSQLStore({ id: 'store', url }) : new InMemoryStore();
+export function setup(url: string | InMemoryStore | LibSQLStore | undefined, replies: Reply[], durable = false) {
+  const storage = typeof url === 'string' ? new LibSQLStore({ id: 'store', url }) : (url ?? new InMemoryStore());
   const model = new MockLanguageModelV2({
     doStream: async () => {
       const reply = replies.shift();
@@ -85,5 +85,5 @@ export function setup(url: string | undefined, replies: Reply[], durable = false
       )
       .sort();
   }
-  return { ask, answer, stored, storage };
+  return { agent, ask, answer, stored, storage };
 }

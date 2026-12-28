@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest';
+import { createSignal } from '../signals';
 import type { MastraDBMessage } from './types';
 import { MessageList } from './index';
 
@@ -58,4 +59,13 @@ it.each(['old', 'new'])('recognizes a changed stored copy of the %s response ID 
     list.add(message('later-step', 'assistant', 103), 'response');
   }
   expect(list.get.response.db().map(m => m.id)).toEqual([next]);
+});
+
+it.each(['user', 'reactive'] as const)('separates the first reply to a %s signal from a later stored reply', type => {
+  const list = new MessageList({ threadId: 't' });
+  list.addSignal(createSignal({ type, contents: 'question' }));
+  const time = list.drainUnsavedMessages()[0]!.createdAt.getTime();
+  list.add(message('parked', 'assistant', time + 1), 'memory');
+  list.add(message('answer', 'assistant', time + 2), 'response');
+  expect(list.get.response.db().map(m => m.id)).toEqual(['answer']);
 });

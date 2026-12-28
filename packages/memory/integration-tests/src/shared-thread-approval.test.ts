@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createSignal } from '@mastra/core/signals';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { setup } from './shared-thread-agent';
 
@@ -80,36 +81,52 @@ it.each([false, true])('resumes in a different process (durable: %s)', async dur
 });
 
 for (const store of ['memory', 'libsql']) {
-  it.each(['A', 'B'])(
-    `preserves the parked result and both replies after clock skew on ${store} (last save: %s)`,
-    async last => {
-      const t = start(store === 'memory' ? undefined : url, [
-        { call: 'c1' },
-        { text: 'Answer B' },
-        { text: 'Answer A' },
-      ]);
-      const a = await t.ask('Question A');
-      const rows = (await t.storage.getStore('memory'))!;
-      const writes = vi.spyOn(rows, 'saveMessages');
-      // B reads A's parked call, but B's clock puts its question before that call.
-      vi.useFakeTimers({ toFake: ['Date'] });
-      try {
-        vi.setSystemTime(Date.now() - 60_000);
-        await t.ask('Question B');
-      } finally {
-        vi.useRealTimers();
-      }
-      const reply = structuredClone(
-        writes.mock.calls
-          .flatMap(([batch]) => batch.messages)
-          .find(m => m.content.parts.some(part => part.type === 'text' && part.text === 'Answer B')),
-      );
-      writes.mockRestore();
-      expect(reply).toBeDefined();
-      await t.answer(a, 'c1');
-      // Retry the actual write from B after A saves, without depending on scheduler timing.
-      if (last === 'B') await rows.saveMessages({ messages: [reply!] });
-      expect(await t.stored()).toEqual(['Answer A', 'Answer B', 'c1:result']);
-    },
-  );
+  for (const via of ['text', 'user', 'reactive', 'sendMessage'] as const) {
+    it.each(['A', 'B'])(
+      `preserves the parked result and both replies after clock skew on ${store} via ${via} (last save: %s)`,
+      async last => {
+        const t = start(store === 'memory' ? undefined : url, [
+          { call: 'c1' },
+          ...(via === 'sendMessage' ? [] : [{ text: 'Answer B' }]),
+          { text: 'Answer A' },
+        ]);
+        const a = await t.ask('Question A');
+        const rows = (await t.storage.getStore('memory'))!;
+        const writes = vi.spyOn(rows, 'saveMessages');
+        // B reads A's parked call, but B's clock puts its question before that call.
+        vi.useFakeTimers({ toFake: ['Date'] });
+        try {
+          vi.setSystemTime(Date.now() - 60_000);
+          if (via === 'text') {
+            await t.ask('Question B');
+          } else if (via === 'sendMessage') {
+            // A second agent sees the parked message but does not own the suspended run.
+            const other = setup(t.storage, [{ text: 'Answer B' }]);
+            const sent = await other.agent.sendMessage('Question B', { threadId: 'thread', resourceId: 'user' })
+              .accepted;
+            if (sent.action !== 'wake') throw new Error(`Expected wake, got ${sent.action}`);
+            await sent.output.consumeStream();
+          } else {
+            const stream = await t.agent.stream(createSignal({ type: via, contents: 'Question B' }), {
+              memory: { thread: 'thread', resource: 'user' },
+            });
+            await stream.consumeStream();
+          }
+        } finally {
+          vi.useRealTimers();
+        }
+        const reply = structuredClone(
+          writes.mock.calls
+            .flatMap(([batch]) => batch.messages)
+            .find(m => m.content.parts.some(part => part.type === 'text' && part.text === 'Answer B')),
+        );
+        writes.mockRestore();
+        expect(reply).toBeDefined();
+        await t.answer(a, 'c1');
+        // Retry the actual write from B after A saves, without depending on scheduler timing.
+        if (last === 'B') await rows.saveMessages({ messages: [reply!] });
+        expect(await t.stored()).toEqual(['Answer A', 'Answer B', 'c1:result']);
+      },
+    );
+  }
 }
