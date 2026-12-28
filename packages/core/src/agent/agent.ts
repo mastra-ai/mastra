@@ -12936,31 +12936,33 @@ export class Agent<
         { ...loopStreamOptions, actor } as unknown as AgentExecutionOptions<OUTPUT>,
         threadStreamPubSub,
         () => this.#deleteAbortedSuspendedRun(runId),
-        { resuming: true },
       );
 
-      const result = await this.#prepareAndStartPlainWorkflow({
-        ...preparedOptions,
-        actor,
-        structuredOutput: mergedStreamOptions.structuredOutput
-          ? {
-              ...mergedStreamOptions.structuredOutput,
-              schema: toStandardSchema(mergedStreamOptions.structuredOutput.schema),
-            }
-          : undefined,
-        messages: [],
-        resolvedScopes: resolvedScopes.scopes,
-        toolCallId,
-        resumeContext: {
-          resumeData: resumeWith,
-          snapshot: resumeSnapshot,
-          claim: resumeClaim,
-        },
-        methodType: 'stream',
-        // Use agent's maxProcessorRetries as default, allow options to override
-        maxProcessorRetries: mergedStreamOptions.maxProcessorRetries ?? this.#maxProcessorRetries,
-        _threadStreamPubSub: threadStreamPubSub,
-      } as unknown as InnerAgentExecutionOptions<OUTPUT> & { _threadStreamPubSub?: PubSub });
+      const resumedOptions = preparedOptions;
+      const result = await agentThreadStreamRuntime.startResumed(resumedOptions.abortSignal, () =>
+        this.#prepareAndStartPlainWorkflow({
+          ...resumedOptions,
+          actor,
+          structuredOutput: mergedStreamOptions.structuredOutput
+            ? {
+                ...mergedStreamOptions.structuredOutput,
+                schema: toStandardSchema(mergedStreamOptions.structuredOutput.schema),
+              }
+            : undefined,
+          messages: [],
+          resolvedScopes: resolvedScopes.scopes,
+          toolCallId,
+          resumeContext: {
+            resumeData: resumeWith,
+            snapshot: resumeSnapshot,
+            claim: resumeClaim,
+          },
+          methodType: 'stream',
+          // Use agent's maxProcessorRetries as default, allow options to override
+          maxProcessorRetries: mergedStreamOptions.maxProcessorRetries ?? this.#maxProcessorRetries,
+          _threadStreamPubSub: threadStreamPubSub,
+        } as unknown as InnerAgentExecutionOptions<OUTPUT> & { _threadStreamPubSub?: PubSub }),
+      );
 
       if (result.status !== 'success') {
         if (result.status === 'failed') {

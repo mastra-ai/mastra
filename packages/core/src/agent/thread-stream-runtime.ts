@@ -94,7 +94,6 @@ import { LeaseThreadHold } from './thread-hold/lease-thread-hold';
 import type { HeldThread, HolderAnswer, PickedThreadHold, ThreadHold, ThreadMessage } from './thread-hold/thread-hold';
 import { onThreadMessagesSaved } from './thread-saves';
 import { AGENT_THREAD_KEY_SEPARATOR, agentThreadStreamKey, agentThreadStreamTopicForKey } from './thread-stream-topic';
-import { belongsToRunningTool } from './tool-execution-context';
 import type {
   AgentAbortThreadOptions,
   AgentClaimThreadPeerOptions,
@@ -763,7 +762,6 @@ type ThreadControlSubscription = {
 };
 
 type PreparedThreadRun = {
-  resuming?: boolean;
   threadKey?: string;
   abortController: AbortController;
   cleanup: () => void;
@@ -773,6 +771,9 @@ type PreparedThreadRun = {
   /** The model is done, but the output processors, which also save the reply, are not. */
   isSavingReply?: boolean;
 };
+
+/** The resumed runs the current code was called by: their tools, hooks, processors and callbacks. */
+const resumedCallers = new AsyncLocalStorage<PreparedThreadRun[]>();
 
 /** The runs whose output processors the current code was called by. */
 const savingRuns = new AsyncLocalStorage<PreparedThreadRun[]>();
@@ -3566,6 +3567,12 @@ export class AgentThreadStreamRuntime {
     return !!run?.isSavingReply && !run.abortController.signal.aborted;
   }
 
+  /** @internal Starts a resumed plain run. Code it calls may start a turn on its thread, as before the run counted as active. */
+  startResumed<T>(runSignal: AbortSignal | undefined, start: () => Promise<T>): Promise<T> {
+    const run = runSignal && this.#preparedRunsByAbortSignal.get(runSignal);
+    return run ? resumedCallers.run([...(resumedCallers.getStore() ?? []), run], start) : start();
+  }
+
   /** @internal Runs the output processors of a plain run, which save its reply. `runSignal` is the run's own signal. */
   async whileSavingReply<T>(runSignal: AbortSignal | undefined, save: () => Promise<T>): Promise<T> {
     const run = runSignal && this.#preparedRunsByAbortSignal.get(runSignal);
@@ -5376,7 +5383,6 @@ export class AgentThreadStreamRuntime {
     options: AgentExecutionOptions<OUTPUT>,
     pubsub?: PubSub,
     cleanupAbortedRun?: () => Promise<boolean>,
-    segment?: { resuming: true },
   ): AgentExecutionOptions<OUTPUT> {
     if (!options.runId) return options;
     const { threadId, resourceId } = this.#getThreadTarget(options);
@@ -5393,7 +5399,6 @@ export class AgentThreadStreamRuntime {
     }
 
     const preparedRun: PreparedThreadRun = {
-      resuming: segment?.resuming,
       ...(key ? { threadKey: key } : {}),
       abortController,
       cleanup: () => upstreamAbortSignal?.removeEventListener('abort', abort),
@@ -9897,9 +9902,9 @@ export class AgentThreadStreamRuntime {
             canTakeOverParked = !hold.usesLease;
           }
           const endsAtPark = options.untilSuspended || activeRecord.agent.id === agent.id || canTakeOverParked;
-          // A resumed plain tool could already call back into this thread while its output
-          // still said suspended. Preserve only that caller's old admission, not outside turns.
-          if (endsAtPark && activeRun?.resuming && belongsToRunningTool(activeRun.abortController.signal)) {
+          // Each resume prepares a new object, even for the same run ID. A callback from
+          // an earlier segment must wait like an outside turn.
+          if (endsAtPark && activeRun && resumedCallers.getStore()?.includes(activeRun)) {
             return 'suspended';
           }
           if (endsAtPark && !this.#isActivelyRunning(state, activeRecord)) {

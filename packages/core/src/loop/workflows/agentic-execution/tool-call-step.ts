@@ -1749,7 +1749,6 @@ export function createToolCallStep<Tools extends ToolSet = ToolSet, OUTPUT = und
         // running until the tool body settles, even after the abort grace hands control back to the loop.
         const settleRunTool = startRunStep(options?.stepOwner ?? options?.abortSignal);
         const outcome = await executeToolCall({
-          stepOwner: options?.stepOwner,
           tool: tool as any,
           args,
           toolOptions,
