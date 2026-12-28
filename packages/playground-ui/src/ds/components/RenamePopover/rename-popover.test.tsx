@@ -138,6 +138,37 @@ describe('RenamePopover', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
+  it('keeps the reason of a refused save when Enter is pressed again and the new name already shows', async () => {
+    const user = userEvent.setup();
+    let refuse!: (error: Error) => void;
+    // A host that shows the new name while it saves, and the old one again once it is refused.
+    function Optimistic() {
+      const [name, setName] = useState('Planning');
+      return (
+        <RenamePopover
+          name={name}
+          label="Phase name"
+          onRename={next => {
+            setName(next);
+            return new Promise((_, reject) => (refuse = reject)).finally(() => setName('Planning'));
+          }}
+        >
+          <RenamePopoverTrigger>{name}</RenamePopoverTrigger>
+        </RenamePopover>
+      );
+    }
+    render(<Optimistic />);
+
+    await open(user);
+    await user.keyboard('Design{Enter}');
+    expect(await screen.findByText('Design')).toBeTruthy();
+    await user.keyboard('{Enter}');
+    refuse(new Error('Another phase has this name'));
+
+    expect((await screen.findByRole('alert')).textContent).toBe('Another phase has this name');
+    expect((await field()).value).toBe('Design');
+  });
+
   it('does not save on the Enter that confirms an input-method candidate', async () => {
     const user = userEvent.setup();
     render(<Heading />);

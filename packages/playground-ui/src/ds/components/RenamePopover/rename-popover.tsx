@@ -173,10 +173,11 @@ function RenameForm({
             if (event.key !== 'Enter') return;
             // Enter that confirms an input-method candidate is not a save.
             if (event.nativeEvent.isComposing || event.keyCode === 229) return event.preventDefault();
-            // Browsers don't submit a form whose submit button is disabled, so a name left as it was closes here.
+            // Browsers don't submit a form whose submit button is disabled, so a name left as it was closes here. While
+            // it saves, the host may already show the new name: that one waits for the answer.
             if (!changed) {
               event.preventDefault();
-              onDone();
+              if (!pending) onDone();
             }
           }}
         />
