@@ -3,7 +3,7 @@ name: Sync Template Repositories
 # Pushes each directory under templates/ to the mastra-ai repository of the same name.
 #
 # Two jobs, so the token minted on every push never carries repository administration rights:
-# - sync-templates: every push to templates/** and every manual run. Token is scoped to the existing
+# - sync-templates: every push to templates/** and manual runs from main. Token is scoped to the existing
 #   template repositories with contents: write only. Templates without a repository are skipped with a warning.
 # - create-template-repos: manual runs with "create-repositories" enabled, from main only. Creates missing
 #   template repositories (and pushes their first commit) and refreshes descriptions from package.json.
@@ -34,7 +34,8 @@ concurrency:
 jobs:
   sync-templates:
     name: Sync Template Repositories
-    if: ${{ github.repository == 'mastra-ai/mastra' }}
+    # Manual runs must come from main too: this job pushes the checked-out branch's templates to the public repositories.
+    if: ${{ github.repository == 'mastra-ai/mastra' && github.ref == 'refs/heads/main' }}
     runs-on: starsling-ubuntu-26.04
     permissions:
       contents: read
@@ -48,13 +49,15 @@ jobs:
           ref: ${{ github.ref }}
           persist-credentials: false
 
-      - name: Setup pnpm and Node.js
-        uses: ./.github/actions/setup-pnpm-node
+      # The script only uses Node built-ins, so nothing is installed.
+      - name: Setup Node.js
+        uses: actions/setup-node@04be95cf3511ea51ebf9f224ddfb99cc7ab87cd4
+        with:
+          node-version: 24.22.1
+          package-manager-cache: false
 
-      - name: Install dependencies
-        run: pnpm --config.trust-policy=no-check add -w --no-lockfile @octokit/rest fs-extra dotenv
-
-      # Same source of truth as the script: every directory under templates/ maps to mastra-ai/<directory>.
+      # Same source of truth as the script: every template-* directory under templates/ (plus weather-agent)
+      # maps to mastra-ai/<directory>. Anything else is skipped, so the token never covers other repositories.
       # Only repositories that already exist are listed, since a token cannot be minted for a missing one.
       # Template repositories are public, so the job's own GITHUB_TOKEN can check them.
       - name: List template repositories
@@ -65,6 +68,10 @@ jobs:
           names=()
           for dir in templates/*/; do
             name="$(basename "$dir")"
+            if [[ ! "$name" =~ ^(template-[a-z0-9-]+|weather-agent)$ ]]; then
+              echo "::warning::Skipping templates/$name: not a template-* directory or weather-agent"
+              continue
+            fi
             if err="$(gh api "repos/mastra-ai/$name" --silent 2>&1)"; then
               names+=("$name")
             elif [[ "$err" == *"HTTP 404"* ]]; then
@@ -82,7 +89,6 @@ jobs:
           fi
           echo "names=$(IFS=,; echo "${names[*]}")" >> "$GITHUB_OUTPUT"
 
-      # Minted after dependencies are installed, so install scripts never run with it.
       - name: Dane App Auth
         id: app-auth
         uses: ./.github/actions/app-auth
@@ -119,13 +125,13 @@ jobs:
           ref: main
           persist-credentials: false
 
-      - name: Setup pnpm and Node.js
-        uses: ./.github/actions/setup-pnpm-node
+      # The script only uses Node built-ins, so nothing is installed.
+      - name: Setup Node.js
+        uses: actions/setup-node@04be95cf3511ea51ebf9f224ddfb99cc7ab87cd4
+        with:
+          node-version: 24.22.1
+          package-manager-cache: false
 
-      - name: Install dependencies
-        run: pnpm --config.trust-policy=no-check add -w --no-lockfile @octokit/rest fs-extra dotenv
-
-      # Minted after dependencies are installed, so install scripts never run with it.
       - name: Dane App Auth
         id: app-auth
         uses: ./.github/actions/app-auth
