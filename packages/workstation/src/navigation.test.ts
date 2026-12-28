@@ -268,11 +268,11 @@ describe('Project workspace navigation', () => {
 
     // The Fleet tab closes the agent and opens Fleet.
     click(app, stripRow(), strip().indexOf('Fleet') + 2);
-    await press(app, '', 'Tab agents/activity');
+    await press(app, '', 'Tab blocked/threads/agents');
     expect(frame(app)).not.toContain('Fleet │');
 
     // Back on the list tab, the strip's Agents tab works the same way from another open agent.
-    await press(app, keys.ctrlA, 'Tab agents/activity');
+    await press(app, keys.ctrlA, 'Tab blocked/threads/agents');
     app.stdin.write('\x1b[D');
     await press(app, '', 'Managed agents');
     await openSupport(app);

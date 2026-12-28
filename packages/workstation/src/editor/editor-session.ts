@@ -8,6 +8,13 @@ import type { SandboxExec, SandboxExecResult } from './exec.js';
 import { NVIM_PROFILE, PROFILE_OSC, profilePath } from './profile.js';
 import { TerminalPane } from './terminal-pane.js';
 import type { PtySpawn } from './terminal-pane.js';
+import {
+  INSTALL_USER_CONFIG,
+  packNvimConfig,
+  USER_CONFIG_APPNAME,
+  USER_CONFIG_HOOK,
+  USER_CONFIG_STATE,
+} from './user-config.js';
 
 /** A Vim string literal for any text. */
 const vimString = (value: string) => `'${value.replaceAll("'", "''")}'`;
@@ -94,12 +101,13 @@ if [ ! -x "$dir/bin/nvim" ]; then
 fi
 printf 'nvim=%s\\n' "$dir/bin/nvim"`;
 
-// The Workstation's profile, written once per version beside the install and moved in whole.
-const INSTALL_PROFILE = `f="$HOME/$PROFILE_PATH"
+// The Workstation's profile (or the hook for a config of the user's own), written once per version beside the
+// install and moved in whole.
+const INSTALL_FILE = `f="$HOME/$FILE_PATH"
 if [ ! -f "$f" ]; then
-  mkdir -p "$(dirname "$f")" && printf '%s' "$PROFILE" > "$f.partial" && mv "$f.partial" "$f" || exit 4
+  mkdir -p "$(dirname "$f")" && printf '%s' "$CONTENT" > "$f.partial" && mv "$f.partial" "$f" || exit 4
 fi
-printf 'profile=%s\\n' "$f"`;
+printf 'file=%s\\n' "$f"`;
 
 /** Lines of a file the user asked the agent about, from the editor's `Ask`. */
 export interface EditorAsk {
@@ -161,16 +169,48 @@ export function askPrompt(ask: EditorAsk, where: string): { prompt: string; noti
   return { prompt, notice: `✦ ${lines} of ${basename(file)} are in the prompt; add your question` };
 }
 
-async function installProfile(exec: SandboxExec): Promise<string> {
-  const result = await exec(INSTALL_PROFILE, {
-    env: { PROFILE: NVIM_PROFILE, PROFILE_PATH: profilePath() },
+async function installFile(exec: SandboxExec, path: string, content: string): Promise<string> {
+  const result = await exec(INSTALL_FILE, {
+    env: { CONTENT: content, FILE_PATH: path },
     timeoutSeconds: STEP_TIMEOUT_SECONDS,
   });
-  const path = /^profile=(.+)$/m.exec(result.stdout)?.[1];
-  if (result.exitCode !== 0 || !path) {
+  const written = /^file=(.+)$/m.exec(result.stdout)?.[1];
+  if (result.exitCode !== 0 || !written) {
     throw new Error(`Couldn't write the editor's profile: ${result.stderr.trim() || `exit ${result.exitCode}`}`);
   }
-  return path;
+  return written;
+}
+
+/**
+ * Brings a config on this machine into the sandbox, unless it's already there unchanged, with the hook that runs
+ * ahead of it. Returns the hook and the config home it went under, for `XDG_CONFIG_HOME`.
+ */
+async function installUserConfig(
+  exec: SandboxExec,
+  pipe: (command: string, stdin: Buffer) => Promise<SandboxExecResult>,
+  dir: string,
+): Promise<{ hook: string; base: string }> {
+  const [packed, hook, state] = await Promise.all([
+    packNvimConfig(dir),
+    installFile(exec, hookPath(), USER_CONFIG_HOOK),
+    exec(USER_CONFIG_STATE, { timeoutSeconds: STEP_TIMEOUT_SECONDS }),
+  ]);
+  const base = /^base=(.+)$/m.exec(state.stdout)?.[1];
+  if (state.exitCode === 0 && base && /^digest=(.*)$/m.exec(state.stdout)?.[1] === packed.digest) return { hook, base };
+  const result = await pipe(INSTALL_USER_CONFIG(packed.digest), packed.archive);
+  const written = /^base=(.+)$/m.exec(result.stdout)?.[1];
+  if (result.exitCode !== 0 || !written) {
+    throw new Error(
+      `Couldn't copy your Neovim config into the sandbox: ${result.stderr.trim() || `exit ${result.exitCode}`}`,
+    );
+  }
+  return { hook, base: written };
+}
+
+/** Where the hook lives in the sandbox: one file per version, as for the profile. */
+function hookPath(): string {
+  const digest = createHash('sha256').update(USER_CONFIG_HOOK).digest('hex').slice(0, 12);
+  return `.mastra-workstation/nvim-hook-${digest}.lua`;
 }
 
 // What changed under $DIR since HEAD, tracked or new, each with HEAD's copy (empty for a new file)
@@ -207,6 +247,12 @@ export interface EditorSessionOptions {
   nvimArchive?: NvimArchive;
   /** Which of the profile's palettes to paint with; dark by default. */
   theme?: 'dark' | 'light';
+  /**
+   * A Neovim config directory on this machine to run in place of the Workstation's profile. It's copied into the
+   * sandbox (again whenever it changes) and runs under `NVIM_APPNAME=mastra-workstation-nvim`, with a hook ahead of
+   * it for asking the agent.
+   */
+  config?: string;
   /** What opening is doing, for a status line (an install takes a while). */
   onStep?: (step: string) => void;
   signal?: AbortSignal;
@@ -366,19 +412,30 @@ export class EditorSession {
 
   static async open(options: EditorSessionOptions): Promise<EditorSession> {
     options.onStep?.('Checking for Neovim in the coding sandbox…');
-    const [nvim, profile] = await Promise.all([
+    const pipe = (command: string, stdin: Buffer) =>
+      pipeTo(options.connect, options.sandboxId, command, stdin, options.signal);
+    const [nvim, startup] = await Promise.all([
       installNvim(options.exec, options.sandboxId, options.nvim ?? NVIM_RELEASE, {
         archive: async (release, arch) => {
           options.onStep?.(`Bringing Neovim ${release.version} in from this machine…`);
           return (options.nvimArchive ?? downloadNvimArchive)(release, arch);
         },
-        pipe: (command, stdin) => pipeTo(options.connect, options.sandboxId, command, stdin, options.signal),
+        pipe,
       }),
-      installProfile(options.exec),
+      // A config of the user's own runs as Neovim would run it, under its own name, with the hook ahead of it.
+      options.config
+        ? installUserConfig(options.exec, pipe, options.config).then(({ hook, base }) => ({
+            env: ` NVIM_APPNAME=${USER_CONFIG_APPNAME} XDG_CONFIG_HOME=${shellQuote(base)} MASTRA_WORKSTATION_HOOK=${shellQuote(hook)}`,
+            args: `--cmd ${shellQuote('lua dofile(vim.env.MASTRA_WORKSTATION_HOOK)')}`,
+          }))
+        : installFile(options.exec, profilePath(), NVIM_PROFILE).then(profile => ({
+            env: '',
+            args: `-u ${shellQuote(profile)}`,
+          })),
     ]);
     options.onStep?.('Connecting over SSH…');
     const socket = `/tmp/mastra-editor-${randomUUID().slice(0, 8)}.sock`;
-    const command = `cd ${shellQuote(options.cwd)} 2>/dev/null || cd; exec env MASTRA_WORKSTATION_THEME=${options.theme ?? 'dark'} ${shellQuote(nvim)} -u ${shellQuote(profile)} --listen ${shellQuote(socket)}`;
+    const command = `cd ${shellQuote(options.cwd)} 2>/dev/null || cd; exec env MASTRA_WORKSTATION_THEME=${options.theme ?? 'dark'}${startup.env} ${shellQuote(nvim)} ${startup.args} --listen ${shellQuote(socket)}`;
     const launch = await options.connect({ sandboxId: options.sandboxId, command, signal: options.signal });
     let pane: TerminalPane;
     try {

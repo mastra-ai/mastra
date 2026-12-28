@@ -17,6 +17,7 @@ const launched = vi.hoisted(() => ({
         };
         editor?: {
           sshDir?: string;
+          nvimConfig?: string;
           sandboxStore?: {
             load(projectId: string): Promise<string | undefined>;
             save(projectId: string, sandboxId: string): Promise<void>;
@@ -72,6 +73,8 @@ const env = [
   'MASTRA_WORKSTATION_PROJECT_ID',
   'MASTRA_WORKSTATION_RESOURCE_ID',
   'MASTRA_WORKSTATION_ORGANIZATION_ID',
+  'MASTRA_WORKSTATION_NVIM_CONFIG',
+  'XDG_CONFIG_HOME',
 ];
 const saved = Object.fromEntries(env.map(name => [name, process.env[name]]));
 const tty = { stdin: process.stdin.isTTY, stdout: process.stdout.isTTY };
@@ -124,10 +127,10 @@ afterEach(async () => {
   await rm(home, { recursive: true, force: true });
 });
 
-async function launch() {
+async function launch(options: { nvimConfig?: string | boolean } = {}) {
   // Imported after HOME is set: the credentials module reads its location when it loads.
   const { workstationAction } = await import('./workstation.js');
-  await workstationAction({ apiUrl });
+  await workstationAction({ apiUrl, ...options });
   await launched.options!.platform.projects.list();
 }
 
@@ -162,6 +165,29 @@ describe('mastra workstation', { timeout: 30_000 }, () => {
   it('keeps the editor’s SSH key and known hosts under ~/.mastra, so they outlive the session', async () => {
     await launch();
     expect(launched.options!.editor!.sshDir).toBe(join(home, '.mastra', 'workstation-ssh'));
+  });
+
+  it('runs your own Neovim config in sandbox editors only when asked, from the usual place or one you name', async () => {
+    await launch();
+    expect(launched.options!.editor!.nvimConfig).toBeUndefined();
+
+    const usual = join(home, '.config', 'nvim');
+    await mkdir(usual, { recursive: true });
+    await launch({ nvimConfig: true });
+    expect(launched.options!.editor!.nvimConfig).toBe(usual);
+
+    const dotfiles = join(home, 'dotfiles', 'nvim');
+    await mkdir(dotfiles, { recursive: true });
+    await launch({ nvimConfig: '~/dotfiles/nvim' });
+    expect(launched.options!.editor!.nvimConfig).toBe(dotfiles);
+
+    process.env.MASTRA_WORKSTATION_NVIM_CONFIG = dotfiles;
+    await launch();
+    expect(launched.options!.editor!.nvimConfig).toBe(dotfiles);
+
+    await expect(launch({ nvimConfig: '~/missing' })).rejects.toThrow(
+      `No Neovim config at ${join(home, 'missing')}. Pass --nvim-config with the directory holding your init.lua.`,
+    );
   });
 
   it('persists an in-app organization switch to the saved login', async () => {

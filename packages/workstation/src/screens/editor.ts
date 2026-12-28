@@ -26,6 +26,8 @@ export interface EditorSource {
   exec(sandboxId: string): SandboxExec;
   connect: EditorConnect;
   nvim?: NvimRelease;
+  /** A Neovim config directory on this machine, run in place of the Workstation's profile. */
+  nvimConfig?: string;
   /** The user asked the agent about lines in the editor (Space a). */
   ask?: (ask: EditorAsk) => void;
 }
@@ -119,6 +121,7 @@ export class EditorView extends Screen {
       cols: this.#size.cols,
       rows: this.#size.rows,
       ...(this.source.nvim ? { nvim: this.source.nvim } : {}),
+      ...(this.source.nvimConfig ? { config: this.source.nvimConfig } : {}),
       theme: this.env.theme.name,
       onStep: step,
       signal: abort.signal,

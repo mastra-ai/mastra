@@ -26,6 +26,8 @@ import type { WorkspaceScope } from '../navigation.js';
 import { PlatformKey } from '../platform-key.js';
 import type { Theme } from '../theme.js';
 import { deployLifecycle, healthColor, healthGlyph, healthStrip } from './infrastructure-charts.js';
+import { SandboxView } from './sandbox.js';
+import type { SandboxReach, TerminalSurface } from './sandbox.js';
 
 export type CategoryId = 'environments' | 'deploys' | 'databases' | 'filesystems' | 'sandboxes' | 'browsers';
 
@@ -54,7 +56,7 @@ const categories: {
 /** Statuses that change on their own; while one is on screen the panel re-reads itself. */
 const transitional = new Set(['provisioning', 'queued', 'uploading', 'starting', 'building', 'deploying']);
 
-type Action = 'logs' | 'files' | 'recordings' | 'use';
+type Action = 'logs' | 'files' | 'recordings' | 'use' | 'sandbox';
 
 /** One row, already reduced to terminal-safe text, so rendering never sees raw records. */
 export interface Item {
@@ -68,6 +70,8 @@ export interface Item {
   at?: string | null;
   /** Deploys draw their progress through the build stages over their details. */
   kind?: 'deploy';
+  /** Who runs it, for a sandbox's page. */
+  provider?: string;
   /** Short names drawn as chips over the details, such as an environment's variable names. */
   chips?: string[];
   /** A small bar after the cells, when the list draws one: see {@link Gauge}. */
@@ -159,7 +163,8 @@ function diagnosticLines(text: string): string[] {
 
 /**
  * The project's hosted resources, one category at a time: what exists, its status and its recorded
- * failures. Read-only: nothing here provisions, deletes, restarts, runs commands or requests credentials.
+ * failures. Nothing here provisions, deletes or restarts anything. The one way in is a ready sandbox's
+ * page, which reads its stats and opens Neovim or a shell in it when asked.
  */
 export class Infrastructure extends Screen {
   /** How often a panel showing a provisioning or deploying resource re-reads itself. */
@@ -197,6 +202,10 @@ export class Infrastructure extends Screen {
   #keyEditor?: ReturnType<PlatformKey['editor']>;
   /** Bumped when the API key changes, so file systems reopen with it. */
   #keyVersion = 0;
+  /** Each sandbox page opened, kept so its Neovim and shell survive going back to the list. */
+  #sandboxes = new Map<string, SandboxView>();
+  /** The sandbox page on screen. */
+  #sandbox?: SandboxView;
 
   constructor(
     env: Env,
@@ -206,6 +215,8 @@ export class Infrastructure extends Screen {
     private readonly onScope: (scope: WorkspaceScope) => void = () => {},
     /** File systems and browser sessions are read through the workspace proxy, which needs an API key. */
     private readonly key: PlatformKey = new PlatformKey(project),
+    /** How a sandbox page reaches its sandbox; without it, sandboxes only list. */
+    private readonly sandboxReach?: SandboxReach,
   ) {
     super(env);
     this.#scope = scope;
@@ -231,7 +242,63 @@ export class Infrastructure extends Screen {
   /** Reads and polling happen only while this section is on screen. */
   set visible(visible: boolean) {
     this.#visible = visible;
+    this.#showSandbox(this.#sandbox);
     this.changed();
+  }
+
+  /** A sandbox page's Neovim or shell is on screen and takes every key but the way back and quit. */
+  get capturesKeys(): boolean {
+    return Boolean(this.#sandbox?.capturesKeys);
+  }
+
+  /** Whether a sandbox page is on screen. */
+  get sandboxOpen(): boolean {
+    return Boolean(this.#sandbox);
+  }
+
+  /** The sandbox page's terminal on screen, for mouse reports. */
+  get terminal(): TerminalSurface | undefined {
+    return this.#sandbox?.terminal;
+  }
+
+  /** Ctrl+\\: from a sandbox's Neovim or shell back to its page, leaving them running. */
+  release() {
+    this.#sandbox?.release();
+    this.changed();
+  }
+
+  /** Unsaved buffers in any sandbox page's Neovim; see `EditorView.settleUnsaved`. */
+  settleUnsaved(): Promise<void> | undefined {
+    const settling = [...this.#sandboxes.values()]
+      .map(view => view.settleUnsaved())
+      .filter((promise): promise is Promise<void> => Boolean(promise));
+    return settling.length ? Promise.all(settling).then(() => undefined) : undefined;
+  }
+
+  #showSandbox(view: SandboxView | undefined) {
+    for (const other of this.#sandboxes.values()) other.visible = other === view && this.#visible;
+    this.#sandbox = view;
+  }
+
+  #openSandbox(item: Item) {
+    if (!this.sandboxReach) return;
+    let view = this.#sandboxes.get(item.id);
+    if (!view) {
+      view = new SandboxView(
+        this.env,
+        { id: item.id, status: item.status, ...(item.provider ? { provider: item.provider } : {}) },
+        this.sandboxReach,
+      );
+      this.#sandboxes.set(item.id, view);
+    }
+    this.#showSandbox(view);
+  }
+
+  override dispose(): void {
+    for (const view of this.#sandboxes.values()) view.dispose();
+    this.#sandboxes.clear();
+    this.#sandbox = undefined;
+    super.dispose();
   }
 
   set scope(scope: WorkspaceScope) {
@@ -307,6 +374,7 @@ export class Infrastructure extends Screen {
   #closeAttached() {
     this.#attached = undefined;
     this.#files = undefined;
+    this.#showSandbox(undefined);
     this.#detailScroll = 0;
   }
 
@@ -361,7 +429,11 @@ export class Infrastructure extends Screen {
         return all((await project.filesystems.list(environmentId!)).map(filesystemItem));
       case 'sandboxes': {
         const result = await project.sandboxes.listPage(environmentId!, { page: page + 1, signal });
-        return { items: result.sandboxes.map(sandboxItem), hasMore: result.hasMore, total: result.total };
+        return {
+          items: result.sandboxes.map(sandbox => sandboxItem(sandbox, Boolean(this.sandboxReach))),
+          hasMore: result.hasMore,
+          total: result.total,
+        };
       }
       case 'browsers': {
         await this.key.ready;
@@ -566,6 +638,13 @@ export class Infrastructure extends Screen {
       return true;
     }
     if (this.#files) return this.#filesKey(data);
+    if (this.#sandbox) {
+      if (this.#sandbox.handleKey(data)) return true;
+      if (!isKey(data, 'escape')) return false;
+      this.#showSandbox(undefined);
+      this.changed();
+      return true;
+    }
     if (!this.#key()) return this.#pickerKey(data);
     if (data === 'g') {
       this.#graphs = !this.#graphs;
@@ -598,7 +677,8 @@ export class Infrastructure extends Screen {
       if (item.action === 'use') this.#use(this.#environments.find(environment => environment.id === item.id));
       else if (item.action === 'files') {
         this.#files = { filesystemId: item.id, name: item.cells[0]!, path: '/', cursors: [undefined], cursor: 0 };
-      } else {
+      } else if (item.action === 'sandbox') this.#openSandbox(item);
+      else {
         this.#attached = { itemId: item.id, title: item.action === 'logs' ? 'Deploy logs' : 'Recordings' };
         this.#attachRequest++;
       }
@@ -691,7 +771,7 @@ export class Infrastructure extends Screen {
 
   /** A click on the tab line opens that category; on a row it selects, and again it opens, like Enter. */
   click(row: number, col: number): boolean {
-    if (this.#files) return false;
+    if (this.#files || this.#sandbox) return false;
     const layout = this.#listLayout;
     if (row === 0) {
       if (this.#tabsCompact) {
@@ -743,7 +823,7 @@ export class Infrastructure extends Screen {
 
   /** The wheel moves the selection over the list and scrolls over the detail pane. */
   wheel(direction: 1 | -1, _row: number, col: number): boolean {
-    if (this.#files) return false;
+    if (this.#files || this.#sandbox) return false;
     if (this.#listLayout && col < this.#listLayout.listWidth) this.#select(this.#cursor() + direction);
     else this.#detailScroll = Math.max(0, this.#detailScroll + direction * 3);
     this.changed();
@@ -751,6 +831,7 @@ export class Infrastructure extends Screen {
   }
 
   render(width: number, height: number, focused: boolean): string[] {
+    if (this.#sandbox) return this.#sandbox.render(width, height, focused);
     const editor = this.#keyEditor;
     if (!editor) return this.#render(width, height);
     const { theme } = this.env;
@@ -846,6 +927,7 @@ export class Infrastructure extends Screen {
       '↑↓ select',
       items[cursor]?.action === 'logs' ? 'Enter logs' : '',
       items[cursor]?.action === 'files' ? 'Enter browse files' : '',
+      items[cursor]?.action === 'sandbox' ? 'Enter stats, Neovim and terminal' : '',
       items[cursor]?.action === 'recordings' ? 'Enter recordings' : '',
       items[cursor]?.action === 'use' ? 'Enter use environment' : '',
       this.#proxied() ? 'k API key' : '',
@@ -1324,13 +1406,16 @@ function filesystemItem(filesystem: PlatformFilesystemRecord): Item {
   };
 }
 
-function sandboxItem(sandbox: PlatformSandboxRecord): Item {
+function sandboxItem(sandbox: PlatformSandboxRecord, reachable: boolean): Item {
   const record = sandbox as PlatformSandboxRecord & Record<string, unknown>;
   const ports = Array.isArray(record.publicPorts) ? record.publicPorts.map(clean).join(', ') : '';
+  const ready = reachable && sandbox.status === 'ready';
   return {
     id: sandbox.id,
     status: sandbox.status,
     environmentId: sandbox.environmentId,
+    provider: clean(sandbox.provider),
+    ...(ready ? { action: 'sandbox' as const } : {}),
     at: sandbox.createdAt,
     cells: [clean(sandbox.id), clean(sandbox.status), formatAgo(sandbox.createdAt)],
     details: [
@@ -1342,7 +1427,14 @@ function sandboxItem(sandbox: PlatformSandboxRecord): Item {
       ['Destroyed', formatTime(typeof record.destroyedAt === 'string' ? record.destroyedAt : null)],
       ['Created', formatWhen(sandbox.createdAt)],
       ...(sandbox.error ? [['Error', clean(sandbox.error)] as [string, string]] : []),
-      ['Commands', 'Not run from here.'],
+      [
+        'Inside',
+        ready
+          ? 'Enter shows live CPU, memory, disk and processes, with Neovim and a terminal a key away.'
+          : reachable
+            ? 'Stats, Neovim and a terminal once the sandbox is ready.'
+            : 'Not reachable from here.',
+      ],
     ],
   };
 }

@@ -1,5 +1,14 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -16,7 +25,7 @@ afterEach(() => {
 });
 
 /** A sandbox stand-in: a home directory, with commands and the login both running this machine's `sh`. */
-async function open(options: { theme?: 'dark' | 'light'; home?: string } = {}) {
+async function open(options: { theme?: 'dark' | 'light'; home?: string; config?: string } = {}) {
   const { home = mkdtempSync(join(tmpdir(), 'editor-session-')), ...rest } = options;
   const env = { ...process.env, HOME: home, XDG_CONFIG_HOME: join(home, '.config') };
   const session = await EditorSession.open({
@@ -239,6 +248,65 @@ describe.skipIf(!hasNvim)('EditorSession', () => {
     await second.session.remote(`execute('edit ${join(home, 'app.ts')}')`);
     await waitFor(async () => (await second.session.remote('mode()')) === 'i');
     expect(await second.session.remote("luaeval('MastraWorkstation.vim')")).toBe('false');
+  });
+
+  it("runs a config from this machine in place of the Workstation's, copied in again only when it changes, and still asks the agent", async () => {
+    const config = mkdtempSync(join(tmpdir(), 'nvim-config-'));
+    mkdirSync(join(config, 'lua'));
+    mkdirSync(join(config, '.git'));
+    writeFileSync(join(config, 'init.lua'), "vim.g.mapleader = ','\nvim.o.statusline = 'MINE %t'\nrequire('mine')\n");
+    writeFileSync(join(config, 'lua/mine.lua'), "vim.g.mine = 'loaded'\n");
+    writeFileSync(join(config, '.git/HEAD'), 'ref: refs/heads/main\n');
+    const home = mkdtempSync(join(tmpdir(), 'editor-session-'));
+    // A config already in the sandbox isn't the one that runs.
+    mkdirSync(join(home, '.config/nvim'), { recursive: true });
+    writeFileSync(join(home, '.config/nvim/init.lua'), 'vim.g.sandbox_config = 1\n');
+    writeFileSync(join(home, 'app.ts'), 'const a = 1;\nconst b = 2;\n');
+    const copied = join(home, '.config/mastra-workstation-nvim');
+
+    const first = await open({ home, config });
+    expect(await first.session.remote('g:mine')).toBe('loaded');
+    expect(await first.session.remote("exists('g:sandbox_config')")).toBe('0');
+    expect(await first.session.remote("luaeval('type(MastraWorkstation)')")).toBe('nil');
+    expect(await first.session.remote("stdpath('config')")).toBe(copied);
+    expect(existsSync(join(copied, '.git'))).toBe(false);
+    await first.session.remote(`execute('edit ${join(home, 'app.ts')}')`);
+    await waitFor(() => screen(first.session).includes('MINE app.ts'));
+
+    // Its own leader, then a, asks about the line; :Ask about a range.
+    const asks: EditorAsk[] = [];
+    first.session.onAsk(ask => asks.push(ask));
+    first.session.pane.write('2G,a');
+    await waitFor(() => asks.length === 1);
+    expect(asks[0]).toEqual({
+      path: join(realpathSync(home), 'app.ts'),
+      cwd: realpathSync(home),
+      startLine: 2,
+      endLine: 2,
+      filetype: 'typescript',
+      text: 'const b = 2;',
+    });
+    first.session.pane.write(':1,2Ask\r');
+    await waitFor(() => asks.length === 2);
+    expect(asks[1]).toMatchObject({ startLine: 1, endLine: 2, text: 'const a = 1;\nconst b = 2;' });
+    first.session.dispose();
+
+    // Unchanged, it isn't copied again; changed, it is.
+    const copy = statSync(copied).ino;
+    const second = await open({ home, config });
+    expect(await second.session.remote('g:mine')).toBe('loaded');
+    expect(statSync(copied).ino).toBe(copy);
+    second.session.dispose();
+    writeFileSync(join(config, 'lua/mine.lua'), "vim.g.mine = 'changed'\n");
+    const third = await open({ home, config });
+    expect(await third.session.remote('g:mine')).toBe('changed');
+    expect(statSync(copied).ino).not.toBe(copy);
+  });
+
+  it("says when the config to bring in isn't there", async () => {
+    await expect(open({ config: join(tmpdir(), 'no-such-nvim-config') })).rejects.toThrow(
+      `Your Neovim config ${join(tmpdir(), 'no-such-nvim-config')} isn't a directory on this machine.`,
+    );
   });
 
   it('opens a tab per changed file, each diffed against HEAD', async () => {

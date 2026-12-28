@@ -79,8 +79,8 @@ if [ -n "$out" ]; then cp "$file" "$out"; else cat "$file"; fi
   const sandbox = (id: string) => sandboxes.get(id);
   const authorized = (header: string | undefined) => header === `Bearer ${token}`;
 
-  const create = (existing?: string) => {
-    const id = `sbx-${sandboxes.size + 1}`;
+  const create = (existing?: string, named?: string) => {
+    const id = named ?? `sbx-${sandboxes.size + 1}`;
     const home = existing ?? join(root, id);
     if (!existing) mkdirSync(home);
     const record = { id, home, createdAt: new Date().toISOString(), destroyed: false };
@@ -195,6 +195,10 @@ if [ -n "$out" ]; then cp "$file" "$out"; else cat "$file"; fi
       const record = create(options.home);
       threads.set(`${agentId}/${resourceId}/${threadId}`, record.id);
       return record.id;
+    },
+    /** Starts a sandbox under `id`, as another fixture (such as the infrastructure listing) names it. */
+    start(id: string): string {
+      return create(undefined, id).id;
     },
     /** The live sandboxes. */
     ids: () => [...sandboxes.values()].filter(record => !record.destroyed).map(record => record.id),

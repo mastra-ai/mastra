@@ -14,6 +14,7 @@ const keys = {
   ctrlA: '\x01',
   ctrlK: '\x0b',
   ctrlR: '\x12',
+  up: '\x1b[A',
 };
 
 const apps: TestApp[] = [];
@@ -31,17 +32,47 @@ async function press(app: TestApp, input: string, expected: string | RegExp, tim
   await vi.waitFor(() => expect(frame(app)).toMatch(expected), { timeout });
 }
 
-/** The line of the frame that contains `text`. */
-const line = (app: TestApp, text: string) =>
+/** What the pane on the right shows, without the navigation beside it. */
+const pane = (app: TestApp) =>
   frame(app)
     .split('\n')
-    .find(row => row.includes(text)) ?? '';
+    .map(row => row.slice(row.indexOf('│') + 1));
 
-/** The activity row the cursor is on. */
-const selectedEvent = (app: TestApp) =>
-  frame(app)
-    .split('\n')
-    .find(row => /▸ [\dms ]+ago/.test(row)) ?? '';
+/** The row of the Agents table for `name`. */
+const agentLine = (app: TestApp, name: string) => {
+  const rows = pane(app);
+  return (
+    rows.slice(rows.findIndex(row => /Agent\s+Status\s+Model/.test(row)) + 1).find(row => row.includes(` ${name} `)) ??
+    ''
+  );
+};
+
+/** The rows of a Fleet section, from its title to the blank line under it. */
+const section = (app: TestApp, title: 'Blocked' | 'Threads') => {
+  const rows = pane(app);
+  const start = rows.findIndex(row => row.startsWith(` ${title} · `));
+  const end = rows.findIndex((row, index) => index > start && !row.trim());
+  return rows.slice(start + 1, end);
+};
+
+/** The row the cursor is on. */
+const selectedRow = (app: TestApp) => pane(app).find(row => row.trimStart().startsWith('▸ ')) ?? '';
+
+/** Each pattern matches a row, in this order. */
+const inOrder = (rows: string[], patterns: RegExp[]) => {
+  const at = patterns.map(pattern => rows.findIndex(row => pattern.test(row)));
+  expect(
+    at.every(index => index >= 0),
+    `${String(at)}\n${rows.join('\n')}`,
+  ).toBe(true);
+  expect([...at].sort((a, b) => a - b)).toEqual(at);
+};
+
+/** Moves the cursor to the Agents table, onto its first agent. */
+async function toAgents(app: TestApp) {
+  app.stdin.write(keys.tab);
+  await press(app, keys.tab, /▸ Support /);
+}
 
 const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000);
 
@@ -95,6 +126,55 @@ async function seedFleet() {
   return server;
 }
 
+/**
+ * On top of the fleet: Support asked Publisher whether an order shipped and waits on its answer,
+ * and Publisher has a publish run waiting on the person's approval.
+ */
+async function seedTalk() {
+  await server!.seedThread({
+    agentId: 'support',
+    threadId: 'support-2',
+    at: minutesAgo(8),
+    messages: [
+      { role: 'signal', text: 'Check order 1182', metadata: { signal: { type: 'user' } } },
+      {
+        role: 'assistant',
+        parts: [
+          {
+            type: 'tool-invocation',
+            toolInvocation: { state: 'result', toolName: 'agent_signal_send', result: { requestId: 'req-11' } },
+          },
+          { type: 'text', text: 'Asked Publisher whether 1182 shipped.' },
+        ],
+      },
+    ],
+  });
+  await server!.seedThread({
+    agentId: 'publisher',
+    threadId: 'publisher-3',
+    at: minutesAgo(7),
+    messages: [
+      {
+        role: 'signal',
+        text: 'Did order 1182 ship?',
+        metadata: {
+          signal: {
+            type: 'user-message',
+            attributes: { fromAgentId: 'support', fromThreadId: 'support-2', requestId: 'req-11' },
+          },
+        },
+      },
+      { role: 'assistant', text: 'Checking the shipping log.' },
+    ],
+  });
+  const publisher = await server!.platform.getProject(projectId).getAgent('publisher');
+  await publisher.conversation.sendMessage({
+    resourceId,
+    threadId: 'publish-now',
+    message: { contents: 'Publish the document' },
+  });
+}
+
 async function openFleet(options: { columns?: number } = {}) {
   const app = renderApp({ platform: server!.platform, resourceId }, { columns: options.columns ?? 140, rows: 40 });
   apps.push(app);
@@ -106,63 +186,109 @@ async function openFleet(options: { columns?: number } = {}) {
 }
 
 describe('fleet overview', { timeout: 30_000 }, () => {
-  it('shows each agent with what it owes, its schedules and model, over activity newest first', async () => {
+  it('shows what waits on you, then on another agent, and which threads talk to each other', async () => {
     await seedFleet();
+    await seedTalk();
     const app = await openFleet();
-    await press(app, '', '2 agents · 1 owes a reply · 1 on a schedule');
+    await press(app, '', 'waiting on you');
+    expect(frame(app)).toContain(
+      '2 agents · 1 thread waiting on you · 2 threads waiting on an agent · 1 thread owing a reply · 1 on a schedule',
+    );
 
-    const support = line(app, '▸ Support');
+    // The person's turn first, then the longest wait.
+    inOrder(section(app, 'Blocked'), [
+      /waiting on you\s+Publisher\s+Publish the document · approve publish/,
+      /7m ago\s+waiting on Publisher\s+Support\s+Check order 1182 · request req-11/,
+      /waiting on a reply\s+Publisher\s+Draft the release notes for 1\.4\. · request req-9/,
+      /30m ago\s+owes planner a reply\s+Support\s+Which refunds are stuck\? · request req-7/,
+    ]);
+    // Publisher's answer hangs under the Support thread that asked for it, owing the reply.
+    expect(frame(app)).toContain('Threads · 3 between agents, then the rest');
+    const conversations = section(app, 'Threads');
+    inOrder(conversations, [
+      /waiting on a reply\s+you → Publisher · Draft the release notes for 1\.4\./,
+      /└ asked another agent \(request req-9, no reply yet\)/,
+      /waiting on Publisher\s+you → Support · Check order 1182 — Asked Publisher whether 1182 shipped\./,
+      /owes Support a reply\s+└ asked Publisher \(request req-11, no reply yet\) · Did order 1182/,
+      /owes planner a reply\s+planner → Support · Which refunds are stuck\?/,
+      /waiting on you\s+you → Publisher · Publish the document/,
+    ]);
+
+    const support = agentLine(app, 'Support');
     expect(support).toMatch(/owes 1/);
     expect(support).toMatch(/1 open, 1 due/);
     expect(support).toMatch(/mock-provider\/mock-model-id/);
-    expect(support).toMatch(/29m ago/);
-    const publisher = line(app, '  Publisher');
-    expect(publisher).toMatch(/active/);
-    expect(publisher).toMatch(/1 active$/);
-    expect(publisher).not.toMatch(/open/);
-
-    const feed = frame(app).slice(frame(app).indexOf('Activity')).split('\n');
-    const order = [
-      /Publisher\s+replied Asked Support for the refund changes\./,
-      /Publisher\s+asked for a reply \(request req-9\)/,
-      /Publisher\s+you → Draft the release notes for 1\.4\./,
-      /Support\s+got a signal — noise/,
-      /Support\s+replied Looking into the stuck refunds now\./,
-      /Support\s+was asked for a reply from planner \(request req-7\) — Which refunds are stuck\?/,
-    ].map(pattern => feed.findIndex(row => pattern.test(row)));
-    expect(
-      order.every(index => index >= 0),
-      String(order),
-    ).toBe(true);
-    expect([...order].sort((a, b) => a - b)).toEqual(order);
+    expect(agentLine(app, 'Publisher')).toMatch(/needs you.*1 active$/);
   });
 
-  it('opens the agent from its row, and an event’s thread from the feed, by key and by click', async () => {
+  it('takes a thread out of Blocked once the agent it asked replies, and keeps the two linked', async () => {
+    await seedFleet();
+    await seedTalk();
+    const app = await openFleet();
+    await press(app, '', /waiting on Publisher\s+Support\s+Check order 1182/);
+
+    // Publisher answers Support's request from its own thread.
+    await server!.seedThread({
+      agentId: 'publisher',
+      threadId: 'publisher-3',
+      at: minutesAgo(7),
+      messages: [
+        {
+          role: 'signal',
+          text: 'Did order 1182 ship?',
+          metadata: {
+            signal: {
+              type: 'user-message',
+              attributes: { fromAgentId: 'support', fromThreadId: 'support-2', requestId: 'req-11' },
+            },
+          },
+        },
+        {
+          role: 'assistant',
+          parts: [
+            {
+              type: 'tool-invocation',
+              toolInvocation: { state: 'result', toolName: 'agent_signal_send', result: { inReplyTo: 'req-11' } },
+            },
+            { type: 'text', text: 'Order 1182 shipped Monday.' },
+          ],
+        },
+      ],
+    });
+    await press(app, keys.ctrlR, 'request req-11, answered');
+    expect(section(app, 'Blocked').join('\n')).not.toContain('Check order 1182');
+    expect(frame(app)).toContain('1 thread waiting on an agent');
+    inOrder(section(app, 'Threads'), [
+      /you → Support · Check order 1182/,
+      /└ asked Publisher \(request req-11, answered\)/,
+    ]);
+  });
+
+  it('opens a blocked thread, an agent and a conversation, by key and by click', async () => {
     await seedFleet();
     const app = await openFleet();
-    await press(app, '', 'owes 1');
+    await press(app, '', 'owes planner a reply');
 
-    await press(app, '\r', '● Ready');
-    expect(frame(app)).toContain('▸ Agents');
-    await press(app, keys.ctrlK, 'Go to');
-    await press(app, 'Fleet', 'Fleet');
-    await press(app, '\r', 'owes 1');
-
-    // Tab moves to the activity; Enter opens the newest event's thread.
-    await press(app, keys.tab, /▸ [\dms ]+ago\s+Publisher/);
+    // Fleet opens on what's blocked; Enter opens the thread waiting longest on another agent.
+    expect(selectedRow(app)).toMatch(/waiting on a reply\s+Publisher/);
     await press(app, '\r', 'Asked Support for the refund changes.');
-    expect(frame(app)).toContain('▸ Agents');
+    await vi.waitFor(() => expect(frame(app)).not.toContain('Blocked · '));
     expect(frame(app)).toContain('Draft the release notes for 1.4.');
 
     await press(app, keys.ctrlK, 'Go to');
     await press(app, 'Fleet', 'Fleet');
-    await press(app, '\r', 'owes 1');
+    await press(app, '\r', 'owes planner a reply');
+    await toAgents(app);
+    await press(app, '\r', '● Ready');
+
+    await press(app, keys.ctrlK, 'Go to');
+    await press(app, 'Fleet', 'Fleet');
+    await press(app, '\r', 'owes planner a reply');
     const rows = frame(app).split('\n');
-    const row = rows.findIndex(text => text.includes('Which refunds are stuck?'));
-    const col = rows[row]!.indexOf('Support') + 1;
+    const row = rows.findIndex(text => text.includes('planner → Support'));
+    const col = rows[row]!.indexOf('planner') + 1;
     app.stdin.write(`\x1b[<0;${col};${row + 1}M\x1b[<0;${col};${row + 1}m`);
     await vi.waitFor(() => expect(frame(app)).toContain('Looking into the stuck refunds now.'));
-    expect(frame(app)).toContain('▸ Agents');
     expect(frame(app)).not.toContain('Draft the release notes for 1.4.');
   });
 
@@ -170,6 +296,7 @@ describe('fleet overview', { timeout: 30_000 }, () => {
     const platform = await seedFleet();
     const app = await openFleet();
     await press(app, '', 'owes 1');
+    await toAgents(app);
     const sent = async () => {
       const agent = await platform.platform.getProject(projectId).getAgent('support');
       const { threads } = await agent.listThreads({ resourceId });
@@ -186,15 +313,18 @@ describe('fleet overview', { timeout: 30_000 }, () => {
     await press(app, 'Close the stuck refunds', 'Close the stuck refunds');
     await press(app, '\r', /Sent to Support in thread delegation-/);
     expect(await sent()).toHaveLength(1);
-    // The next read shows the task and the agent's answer in the feed.
-    await vi.waitFor(() => expect(frame(app)).toContain('you → Close the stuck refunds'), { timeout: 10_000 });
-    await vi.waitFor(() => expect(frame(app)).toContain(`replied ${reply}`), { timeout: 10_000 });
+    // The next read shows the task, then the agent's answer, as a conversation.
+    await vi.waitFor(() => expect(frame(app)).toContain('you → Support · Close the stuck refunds'), {
+      timeout: 10_000,
+    });
+    await vi.waitFor(() => expect(frame(app)).toContain(`Close the stuck refunds — ${reply}`), { timeout: 10_000 });
   });
 
   it('shows a delegated task at once, even when a read of that agent from before the send is still out', async () => {
     await seedFleet();
     const app = await openFleet();
     await press(app, '', 'owes 1');
+    await toAgents(app);
     // A refresh reads Support's threads before the task is sent, and its answer is held up past the send.
     let answer = () => {};
     const held = new Promise<void>(resolve => (answer = resolve));
@@ -208,17 +338,19 @@ describe('fleet overview', { timeout: 30_000 }, () => {
     await press(app, '\r', /Sent to Support in thread delegation-/);
     answer();
     // Well inside a poll: the read after the send asks Support again rather than waiting on the old one.
-    await vi.waitFor(() => expect(frame(app)).toContain('you → Close the stuck refunds'), { timeout: POLL_MS / 3 });
+    await vi.waitFor(() => expect(frame(app)).toContain('you → Support · Close the stuck refunds'), {
+      timeout: POLL_MS / 3,
+    });
   });
 
   it("marks an agent whose threads can't be read and keeps the rest of the fleet", async () => {
     const platform = await seedFleet();
     platform.failThreadLists('support', 503);
     const app = await openFleet();
-    await press(app, '', /▸ Support\s+read failed/);
+    await press(app, '', / Support\s+read failed/);
     expect(frame(app)).toContain('Support: Memory is unavailable (503)');
-    expect(line(app, '  Publisher')).toMatch(/active/);
-    expect(frame(app)).toContain('you → Draft the release notes for 1.4.');
+    expect(agentLine(app, 'Publisher')).toMatch(/active/);
+    expect(frame(app)).toContain('you → Publisher · Draft the release notes for 1.4.');
     expect(frame(app)).not.toContain('Which refunds are stuck?');
   });
 
@@ -236,8 +368,8 @@ describe('fleet overview', { timeout: 30_000 }, () => {
         messages: [{ role: 'signal', text: `Follow-up ${n}`, metadata: { signal: { type: 'user' } } }],
       });
     const app = await openFleet();
-    await press(app, '', /▸ Support\s+owes 1/);
-    expect(frame(app)).toContain('you → Follow-up 3');
+    await press(app, '', / Support\s+owes 1/);
+    expect(frame(app)).toContain('you → Support · Follow-up 3');
   });
 
   it(`reads at most ${FLEET_AGENTS} agents and says so`, async () => {
@@ -254,11 +386,11 @@ describe('fleet overview', { timeout: 30_000 }, () => {
     vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
     try {
       const app = await openFleet();
-      await press(app, '', /▸ Support.*29m ago/);
+      await press(app, '', / Support\s+owes 1.*29m ago/);
       // Three minutes on; seconds past the minute may round it up by one.
       vi.setSystemTime(Date.now() + 3 * 60_000);
       vi.advanceTimersByTime(POLL_MS);
-      await vi.waitFor(() => expect(line(app, '▸ Support')).toMatch(/3[23]m ago/));
+      await vi.waitFor(() => expect(agentLine(app, 'Support')).toMatch(/3[23]m ago/));
       expect(frame(app)).not.toContain('29m ago');
     } finally {
       vi.useRealTimers();
@@ -269,7 +401,8 @@ describe('fleet overview', { timeout: 30_000 }, () => {
     server = await startTestPlatform();
     const app = await openFleet();
     await press(app, '', 'Nothing yet in your threads with these agents.');
-    expect(line(app, '▸ Support')).toMatch(/idle/);
+    expect(frame(app)).toContain('Nothing is blocked: no thread waits on you or on another agent.');
+    expect(agentLine(app, 'Support')).toMatch(/idle/);
   });
 
   it('shows the rest of the fleet while one agent hangs, keeps waiting on that agent, and asks it again after about a minute', async () => {
@@ -278,7 +411,7 @@ describe('fleet overview', { timeout: 30_000 }, () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     try {
       const app = await openFleet();
-      await press(app, '', /▸ Support\s+owes 1/);
+      await press(app, '', / Support\s+owes 1/);
       const release = server!.holdThreadLists('support');
       const before = server!.threadListReads('support');
       await server!.seedThread({
@@ -293,9 +426,9 @@ describe('fleet overview', { timeout: 30_000 }, () => {
       // The next tick stops waiting on Support: Publisher's news lands, Support keeps its last read.
       vi.advanceTimersByTime(POLL_MS);
       await vi.waitFor(() => expect(frame(app)).toContain('Release notes for 1.4 are drafted.'));
-      expect(line(app, '▸ Support')).toMatch(/slow.*1 open, 1 due/);
+      expect(agentLine(app, 'Support')).toMatch(/slow.*1 open, 1 due/);
       expect(frame(app)).toContain('Support hasn’t answered yet · Showing its last read.');
-      expect(frame(app)).toContain('Looking into the stuck refunds now.');
+      expect(frame(app)).toContain('planner → Support · Which refunds are stuck?');
 
       // Later reads wait on the same Support read instead of asking again.
       vi.advanceTimersByTime(POLL_MS * 2);
@@ -318,7 +451,7 @@ describe('fleet overview', { timeout: 30_000 }, () => {
       release();
       await vi.waitFor(() => {
         vi.advanceTimersByTime(POLL_MS);
-        expect(frame(app)).toMatch(/▸ Support\s+owes 1/);
+        expect(frame(app)).toMatch(/ Support\s+owes 1/);
       });
       expect(frame(app)).not.toContain('Showing its last read');
       const settled = server!.threadListReads('support');
@@ -334,18 +467,18 @@ describe('fleet overview', { timeout: 30_000 }, () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     try {
       const app = await openFleet();
-      await press(app, '', /▸ Support\s+owes 1/);
+      await press(app, '', / Support\s+owes 1/);
       const release = server!.holdThreadLists('support');
       const before = server!.threadListReads('support');
       vi.advanceTimersByTime(POLL_MS);
       await vi.waitFor(() => expect(server!.threadListReads('support')).toBe(before + 1));
       vi.advanceTimersByTime(POLL_MS);
-      await vi.waitFor(() => expect(line(app, '▸ Support')).toMatch(/slow/));
+      await vi.waitFor(() => expect(agentLine(app, 'Support')).toMatch(/slow/));
 
       server!.indexFailure({ agentId: 'support', agentName: 'Support', traceId: 'trace-support-fail' });
       vi.advanceTimersByTime(POLL_MS);
       vi.advanceTimersByTime(POLL_MS);
-      await vi.waitFor(() => expect(line(app, '▸ Support')).toMatch(/1 failed.*1 open, 1 due/));
+      await vi.waitFor(() => expect(agentLine(app, 'Support')).toMatch(/1 failed.*1 open, 1 due/));
       expect(frame(app)).toContain('Support hasn’t answered yet · Showing its last read.');
       expect(server!.threadListReads('support')).toBe(before + 1);
       release();
@@ -363,7 +496,7 @@ describe('fleet overview', { timeout: 30_000 }, () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     try {
       const app = await openFleet();
-      await press(app, '', /▸ Support\s+owes 1/);
+      await press(app, '', / Support\s+owes 1/);
       const before = Object.fromEntries(ids.map(id => [id, server!.threadListReads(id)]));
       // Two agents hang first; their reads are carried into polls that read the rest afresh.
       const releases = ids.slice(0, 2).map(id => server!.holdThreadLists(id));
@@ -398,7 +531,7 @@ describe('fleet overview', { timeout: 30_000 }, () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     try {
       const app = await openFleet();
-      await press(app, '', /▸ Support\s+owes 1/);
+      await press(app, '', / Support\s+owes 1/);
       let release = server!.holdThreadLists('support');
       const before = server!.threadListReads('support');
       vi.advanceTimersByTime(POLL_MS);
@@ -436,7 +569,7 @@ describe('fleet overview', { timeout: 30_000 }, () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     try {
       const app = await openFleet();
-      await press(app, '', /▸ Support\s+owes 1/);
+      await press(app, '', / Support\s+owes 1/);
       const releaseAgents = server!.holdAgentLists();
       const releaseSchedules = server!.holdScheduleLists();
       vi.advanceTimersByTime(POLL_MS);
@@ -458,7 +591,7 @@ describe('fleet overview', { timeout: 30_000 }, () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     try {
       const app = await openFleet();
-      await press(app, '', /▸ Support\s+owes 1/);
+      await press(app, '', / Support\s+owes 1/);
       const release = server!.holdThreadLists('support');
       const before = server!.threadListReads('support');
       vi.advanceTimersByTime(POLL_MS);
@@ -489,7 +622,7 @@ describe('fleet overview', { timeout: 30_000 }, () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     try {
       const app = await openFleet();
-      await press(app, '', /▸ Support\s+owes 1/);
+      await press(app, '', / Support\s+owes 1/);
       const release = server!.holdAgentLists();
       const before = server!.agentListReads();
       vi.advanceTimersByTime(POLL_MS);
@@ -520,43 +653,56 @@ describe('fleet overview', { timeout: 30_000 }, () => {
     }
   });
 
-  it('keeps the selection on the same event when newer activity arrives above it', async () => {
+  it('keeps the selection on the same conversation when newer activity lands above it', async () => {
     await seedFleet();
     const app = await openFleet();
     await press(app, '', 'owes 1');
-    await press(app, keys.tab, /▸ [\dms ]+ago\s+Publisher/);
-    // Down to Support's reply, three events below the newest.
-    for (let step = 0; step < 4; step++) app.stdin.write(keys.down);
-    await vi.waitFor(() => expect(selectedEvent(app)).toMatch(/Support\s+replied Looking into the stuck refunds/));
+    await press(app, keys.tab, /▸ .*you → Publisher/);
+    app.stdin.write(keys.down);
+    await press(app, keys.down, /▸ .*planner → Support/);
 
+    // Another agent asks Support something: a newer conversation between agents, listed first.
     await server!.seedThread({
-      agentId: 'publisher',
-      threadId: 'publisher-2',
+      agentId: 'support',
+      threadId: 'support-3',
       at: new Date(),
-      messages: [{ role: 'assistant', text: 'Release notes for 1.4 are drafted.' }],
+      messages: [
+        {
+          role: 'signal',
+          text: 'Any refunds over $500?',
+          metadata: {
+            signal: {
+              type: 'user-message',
+              attributes: { fromAgentId: 'auditor', fromThreadId: 'audit-1', requestId: 'req-12' },
+            },
+          },
+        },
+      ],
     });
-    await press(app, keys.ctrlR, 'Release notes for 1.4 are drafted.');
-    expect(selectedEvent(app)).toMatch(/Support\s+replied Looking into the stuck refunds/);
+    await press(app, keys.ctrlR, 'auditor → Support');
+    inOrder(section(app, 'Threads'), [/auditor → Support/, /planner → Support/]);
+    expect(selectedRow(app)).toMatch(/planner → Support/);
     await press(app, '\r', 'Looking into the stuck refunds now.');
     expect(frame(app)).toContain('Which refunds are stuck?');
   });
 
-  it('does not act on a selected event that a refresh took away', async () => {
+  it('does not act on a selected conversation that a refresh took away', async () => {
     await seedFleet();
     const app = await openFleet();
     await press(app, '', 'owes 1');
-    await press(app, keys.tab, /▸ [\dms ]+ago\s+Publisher/);
-    for (let step = 0; step < 4; step++) app.stdin.write(keys.down);
-    await vi.waitFor(() => expect(selectedEvent(app)).toMatch(/Support\s+replied Looking into the stuck refunds/));
+    await press(app, keys.tab, /▸ .*you → Publisher/);
+    app.stdin.write(keys.down);
+    await press(app, keys.down, /▸ .*planner → Support/);
 
-    // Support's threads stop reading, so its events leave the feed.
+    // Support's threads stop reading, so its conversation leaves Fleet.
     server!.failThreadLists('support', 503);
-    await press(app, keys.ctrlR, /Support\s+read failed/);
-    await vi.waitFor(() => expect(frame(app)).not.toContain('Looking into the stuck refunds'));
-    await press(app, '\r', 'The event you had selected is gone after a refresh; the cursor moved.');
-    expect(frame(app)).toContain('activity come from your threads with them');
+    await press(app, keys.ctrlR, / Support\s+read failed/);
+    await vi.waitFor(() => expect(frame(app)).not.toContain('planner → Support'));
+    await press(app, '\r', 'The thread you had selected is gone after a refresh; the cursor moved.');
     // The cursor now sits on a row that's there, and Enter acts on it.
-    await press(app, '\r', '● Ready');
+    expect(selectedRow(app)).toMatch(/asked another agent/);
+    await press(app, '\r', 'Asked Support for the refund changes.');
+    await vi.waitFor(() => expect(frame(app)).not.toContain('Threads · '));
   });
 
   it('counts a conversation once when a new run shifts it onto the next page mid-read', async () => {
@@ -592,10 +738,10 @@ describe('fleet overview', { timeout: 30_000 }, () => {
     // Between the first page and the second, a new run lands on top and pushes it onto the second.
     server.afterNextThreadList('support', () => runThread(99, new Date()));
     const app = await openFleet();
-    await press(app, '', /▸ Support\s+owes 1/);
+    await press(app, '', / Support\s+owes 1/);
     expect(server.threadListReads('support')).toBe(2);
     expect(frame(app)).toContain('1 open, 1 due');
-    expect(frame(app).match(/was asked/g)).toHaveLength(1);
+    expect(frame(app).match(/planner → Support/g)).toHaveLength(1);
   });
 
   it(`stops after ${FLEET_THREAD_PAGES} pages, leaving a request behind more runs than that uncounted`, async () => {
@@ -626,7 +772,7 @@ describe('fleet overview', { timeout: 30_000 }, () => {
         messages: [],
       });
     const app = await openFleet();
-    await press(app, '', /▸ Support\s+(active|idle)/);
+    await press(app, '', / Support\s+(active|idle) /);
     expect(server.threadListReads('support')).toBe(FLEET_THREAD_PAGES);
     expect(frame(app)).not.toContain('owes 1');
   });
@@ -674,13 +820,16 @@ describe('fleet overview', { timeout: 30_000 }, () => {
           { role: 'assistant', text: `Hourly check ${run}: queue is clear.` },
         ],
       });
-    const app = await openFleet();
-    await press(app, '', /▸ Support\s+owes 1/);
+    // Wide enough for a run's first and newest lines on its row.
+    const app = await openFleet({ columns: 220 });
+    await press(app, '', / Support\s+owes 1/);
     // Two pages: the second holds the conversation, and says it's the last.
     expect(server.threadListReads('support')).toBe(2);
     // The newest run is read; the older runs aren't, so they can't crowd out the conversation.
     expect(frame(app)).toContain(`Hourly check ${runs}: queue is clear.`);
-    expect(frame(app)).toContain(`schedule fired — Your schedule "hourly" is running (${runs}).`);
+    expect(frame(app)).toContain(
+      `schedule → Support · Your schedule "hourly" is running (${runs}). — Hourly check ${runs}: queue is clear.`,
+    );
     expect(frame(app)).not.toContain(`Hourly check ${runs - 1}:`);
   });
 
@@ -728,10 +877,11 @@ describe('fleet overview', { timeout: 30_000 }, () => {
     await seedFleet();
     const app = await openFleet();
     await press(app, '', 'owes 1');
+    await toAgents(app);
     await press(app, 'd', 'Delegate to Support');
     await press(app, 'Close out invoice 88.', 'invoice 88');
     await press(app, '\r', /Sent to Support in thread delegation-/);
-    await press(app, keys.down, 'Requests and activity from your');
+    await press(app, keys.down, `From your ${FLEET_THREADS} latest threads`);
     expect(frame(app)).not.toContain('Sent to Support');
   });
 });
@@ -775,7 +925,8 @@ describe('Fleet as a tab of Agents', { timeout: 30_000 }, () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     try {
       const app = await openFleet();
-      await press(app, '', /▸ Support\s+owes 1/);
+      await press(app, '', / Support\s+owes 1/);
+      await toAgents(app);
       await press(app, '\r', '● Ready');
       const before = server!.threadListReads('publisher');
       vi.advanceTimersByTime(POLL_MS * 3);
@@ -784,7 +935,7 @@ describe('Fleet as a tab of Agents', { timeout: 30_000 }, () => {
 
       await press(app, keys.ctrlA, FLEET_NOTE);
       await vi.waitFor(() => expect(server!.threadListReads('publisher')).toBeGreaterThan(before));
-      await press(app, '', /▸ Support\s+owes 1/);
+      await press(app, '', / Support\s+owes 1/);
     } finally {
       vi.useRealTimers();
     }
@@ -818,9 +969,10 @@ describe('diagnosing a failing agent from the fleet', { timeout: 60_000 }, () =>
     }
     const { app, sent } = await openWithMastraCode();
     await press(app, '\r', '1 with failed runs in 24h');
-    expect(line(app, 'Support')).toContain(`${FAILURE_SCAN}+ failed`);
+    expect(agentLine(app, 'Support')).toContain(`${FAILURE_SCAN}+ failed`);
 
     // Fleet's scan stopped short of Publisher's failure; Mastra Code reads Publisher's own runs.
+    await toAgents(app);
     await press(app, keys.down, '▸ Publisher');
     await press(app, 'f', `Publisher has none of the project's ${FAILURE_SCAN} newest failed runs`);
     await press(app, '', 'Diagnose agent publisher: why have its runs failed in the last 24 hours?', 15_000);
@@ -840,17 +992,18 @@ describe('diagnosing a failing agent from the fleet', { timeout: 60_000 }, () =>
       entityType: 'workflow_run',
     });
     const { app, sent } = await openWithMastraCode();
-    await press(app, '\r', '2 agents · 1 with failed runs in 24h');
-    expect(line(app, 'Support')).toContain('1 failed');
-    expect(line(app, 'Publisher')).not.toContain('failed');
+    await press(app, '\r', /2 agents · .* · 1 with failed runs in 24h/);
+    expect(agentLine(app, 'Support')).toContain('1 failed');
+    expect(agentLine(app, 'Publisher')).not.toContain('failed');
     // The failure outranks the reply Support owes; the owed request still shows in its column.
-    expect(line(app, 'Support')).toContain('1 open, 1 due');
+    expect(agentLine(app, 'Support')).toContain('1 open, 1 due');
 
     // Publisher has nothing to diagnose.
+    await toAgents(app);
     await press(app, keys.down, '▸ Publisher');
     await press(app, 'f', 'Publisher has no failed runs in the last 24 hours.');
 
-    app.stdin.write('\x1b[A');
+    app.stdin.write(keys.up);
     await press(app, 'f', 'Enter asks Mastra Code to diagnose Support; its diagnosis tools only read.');
     await press(app, '', 'Diagnose agent support: why have its runs failed in the last 24 hours?', 15_000);
     await press(app, '\r', 'sent "Diagnose agent support', 15_000);
@@ -861,7 +1014,7 @@ describe('diagnosing a failing agent from the fleet', { timeout: 60_000 }, () =>
     await seedFleet();
     server!.failObservability(projectId, 403);
     const app = await openFleet();
-    await press(app, '', '2 agents · 1 owes a reply');
+    await press(app, '', '2 agents · 1 thread waiting on an agent · 1 thread owing a reply');
     expect(frame(app)).not.toContain('failed runs in 24h');
     await press(app, 'f', "Failed runs couldn't be read: ");
     expect(frame(app)).toContain('Project access denied');

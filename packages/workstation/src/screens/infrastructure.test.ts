@@ -1,9 +1,16 @@
+import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { EditorConnect } from '../editor/editor-session.js';
 import { environmentsByProject, projectId, resourceId, startTestPlatform } from '../test-server.js';
 import { renderApp, switchProject } from '../test-terminal.js';
 import type { TestApp } from '../test-terminal.js';
 import { Infrastructure } from './infrastructure.js';
+import { SandboxView } from './sandbox.js';
+
+const hasNvim = spawnSync('nvim', ['--version']).status === 0;
 
 const keys = {
   escape: '\x1b',
@@ -530,5 +537,108 @@ describe('Infrastructure', () => {
     app.resize(70, 24);
     await see(app, () => expect(frame(app)).toContain('‹ Browsers 4/6 ›'));
     expect(frame(app)).toMatch(/› production\s+production · iad/);
+  });
+});
+
+describe('Sandbox page', () => {
+  const defaultSandboxPoll = SandboxView.pollInterval;
+  afterEach(() => {
+    SandboxView.pollInterval = defaultSandboxPoll;
+  });
+
+  /** Infrastructure on production's sandboxes, with SSH replaced by a login to the fixture sandbox. */
+  async function openSandboxes() {
+    SandboxView.pollInterval = 150;
+    server = await startTestPlatform();
+    const fixture = server.sandboxes;
+    const logins: string[] = [];
+    const login: EditorConnect = async ({ sandboxId, command }) => {
+      logins.push(command);
+      return { ...fixture.login(sandboxId, command), close() {} };
+    };
+    const { app } = await openInfrastructure(undefined, { editor: { connect: login } });
+    await jump(app, 'production', 'Environment: production');
+    await category(app, 'Sandboxes', '7 sandboxes · page 1, more');
+    return { app, fixture, logins };
+  }
+
+  it('opens a ready sandbox on Enter with live stats read from inside it, and Esc goes back to the list', async () => {
+    const { app, fixture } = await openSandboxes();
+    // The listing's newest sandbox is the one the fixture runs commands in.
+    fixture.start('sbx-7');
+    await see(app, () => expect(frame(app)).toMatch(/ID\s+sbx-7/));
+    expect(frame(app)).toContain('Enter stats, Neovim and terminal');
+
+    await press(app, '\r', "Reading the sandbox's stats…");
+    await see(app, () => expect(frame(app)).toMatch(/sbx-7 · ● ready · e2b · up \d+[dhms]( \d+[hm])? · [/…]/));
+    // CPU needs two readings where it comes from /proc/stat; the poll brings the second.
+    await see(app, () => expect(frame(app)).toMatch(/CPU\s+\d+%\s+\d+ cores? · load \d+\.\d\d/));
+    expect(frame(app)).toMatch(/Memory\s+\d+%\s+[\d.]+ \S+ of [\d.]+ \S+/);
+    expect(frame(app)).toMatch(/Disk\s+\S+ \d+%\s+[\d.]+ \S+ of [\d.]+ \S+ on \//);
+    expect(frame(app)).toMatch(/Processes\s+\d+/);
+    expect(frame(app)).toContain('Ctrl+O Neovim · Ctrl+T terminal · r read now · Esc sandboxes');
+    // It keeps reading while it's open.
+    const reads = () => fixture.state.execs.filter(exec => exec.command.includes('cpu_ticks')).length;
+    const before = reads();
+    await see(app, () => expect(reads()).toBeGreaterThan(before + 1));
+
+    await press(app, keys.escape, /ID\s+sbx-7/);
+    expect(frame(app)).toContain('7 sandboxes');
+    // Closed, it stops reading.
+    const closed = reads();
+    await new Promise(resolve => setTimeout(resolve, 500));
+    expect(reads()).toBeLessThanOrEqual(closed + 1);
+  });
+
+  it('marks the stats stale when a read fails and keeps the last ones', async () => {
+    const { app, fixture } = await openSandboxes();
+    fixture.start('sbx-7');
+    await press(app, '\r', /Processes\s+\d+/);
+    fixture.destroy('sbx-7');
+    await press(app, 'r', /Stale: the last read failed: .*410/);
+    expect(frame(app)).toMatch(/Processes\s+\d+/);
+  });
+
+  it("offers nothing on a sandbox that isn't ready", async () => {
+    const { app } = await openSandboxes();
+    await press(app, 'n', /page 2/);
+    await see(app, () => expect(frame(app)).toMatch(/ID\s+sbx-2/));
+    expect(detail(app)).toContain('Stats,Neovimandaterminaloncethesandboxisready.');
+    expect(frame(app)).not.toContain('Enter stats, Neovim and terminal');
+    await press(app, '\r', /ID\s+sbx-2/);
+    expect(frame(app)).not.toContain("Reading the sandbox's stats");
+  });
+
+  it('opens a shell in the sandbox on Ctrl+T, and Ctrl+\\ goes back to the stats leaving it running', async () => {
+    const { app, fixture, logins } = await openSandboxes();
+    fixture.start('sbx-7');
+    await press(app, '\r', /Processes\s+\d+/);
+
+    await press(app, '\x14', /Terminal · sbx-7 · \S*\/sbx-7$/m);
+    expect(frame(app)).toContain('Ctrl+\\ back to the sandbox');
+    // Keys the Workstation would act on go to the shell.
+    app.stdin.write('echo "shell says $((6 * 7))" > from-shell.txt; cat from-shell.txt\r');
+    await see(app, () => expect(frame(app)).toContain('shell says 42'));
+    expect(readFileSync(join(fixture.home('sbx-7')!, 'from-shell.txt'), 'utf8')).toBe('shell says 42\n');
+
+    await press(app, '\x1c', 'Ctrl+T terminal (running)');
+    expect(frame(app)).toMatch(/Processes\s+\d+/);
+    // Back in, it's the same shell: its output is still there and nothing reconnected.
+    await press(app, '\x14', 'shell says 42');
+    expect(logins).toHaveLength(1);
+
+    app.stdin.write('exit\r');
+    await press(app, '', 'The shell exited. Enter starts another.');
+    await press(app, '\r', /Terminal · sbx-7 · \S*\/sbx-7$/m);
+    expect(logins).toHaveLength(2);
+  });
+
+  it.skipIf(!hasNvim)('opens Neovim in the sandbox on Ctrl+O', { timeout: 60_000 }, async () => {
+    const { app, fixture } = await openSandboxes();
+    fixture.start('sbx-7');
+    await press(app, '\r', /Processes\s+\d+/);
+    await press(app, '\x0f', /Neovim · sandbox · sbx-7/);
+    expect(frame(app)).toContain('Ctrl+\\ back to the sandbox');
+    await press(app, '\x1c', 'Ctrl+O Neovim (running)');
   });
 });

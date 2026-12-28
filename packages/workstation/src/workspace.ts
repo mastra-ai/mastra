@@ -36,7 +36,7 @@ export interface WorkspaceHandlers {
    * gets the sandbox commands Neovim runs with. Without it Ctrl+O says so.
    */
   editor?: (
-    build: (reach: Pick<EditorSource, 'exec'>) => Omit<EditorSource, 'exec' | 'connect' | 'nvim'>,
+    build: (reach: Pick<EditorSource, 'exec'>) => Omit<EditorSource, 'exec' | 'connect' | 'nvim' | 'nvimConfig'>,
   ) => EditorView;
   /** Runs a command in a sandbox, for following what an agent changes in its thread's sandbox. */
   exec?: (sandboxId: string) => SandboxExec;

@@ -54,10 +54,11 @@ const EDITOR_OPEN = 'Ctrl+E editor';
 /** While Mastra Code has the keys, the one that hands them back. */
 const MASTRA_CODE_LEAVE = 'Ctrl+\\ navigation';
 const EDITOR_THREAD_LEAVE = 'Ctrl+\\ back to the thread';
+const SANDBOX_LEAVE = 'Ctrl+\\ back to the sandbox';
 /** Every footer ends with these, so they are where the eye expects them from any section. */
 const GLOBAL_KEYS = 'Ctrl+K go to · Ctrl+Q quit';
 /** Footer hints that never give way to a narrow terminal: the ways to leave where you are. */
-const KEPT_HINTS = [GLOBAL_KEYS, EDITOR_LEAVE, MASTRA_CODE_LEAVE, 'Esc close'];
+const KEPT_HINTS = [GLOBAL_KEYS, EDITOR_LEAVE, MASTRA_CODE_LEAVE, SANDBOX_LEAVE, 'Esc close'];
 type Overlay = 'palette' | 'help' | undefined;
 
 const keyHelp = [
@@ -74,12 +75,16 @@ const keyHelp = [
   ['1–8', 'From the rail, open the nth section'],
   ['?', 'From the rail, this help'],
   ['Mouse', 'Click to select and open; the wheel moves lists and scrolls details'],
-  ['Ctrl+\\', 'In Mastra Code, hand the keys back to the Workstation; in Neovim, back to Mastra Code'],
+  [
+    'Ctrl+\\',
+    'In Mastra Code, hand the keys back to the Workstation; in Neovim or a terminal, back to where it opened',
+  ],
   ['Ctrl+E', 'From the rail on Mastra Code, Neovim in the project’s sandbox; on an agent, its configuration'],
   ['Ctrl+D', 'From the rail on Mastra Code, diff what changed in Neovim’s directory'],
   ['Ctrl+A', 'Back to Agents, on the tab you left: the agent list or Fleet'],
   ['Ctrl+N', 'New thread with the open agent; in the agent list, a new agent'],
-  ['Ctrl+T', 'The open agent’s schedules: recurring work on a cadence'],
+  ['Ctrl+O', 'On an agent thread, Neovim in its sandbox; on a sandbox’s page, Neovim in that sandbox'],
+  ['Ctrl+T', 'The open agent’s schedules; on a sandbox’s page, a terminal in that sandbox'],
   ['f', 'In Traces or Fleet, have Mastra Code diagnose the failed trace or agent'],
   ['Ctrl+R', 'Refresh the visible data'],
   ['Ctrl+P', 'Search projects; each keeps its place'],
@@ -96,6 +101,11 @@ export interface WorkspaceEditorOptions {
   sshDir?: string;
   /** The Neovim release a sandbox without one installs, with each archive's SHA-256; the download must match. */
   nvim?: NvimRelease;
+  /**
+   * A Neovim config directory on this machine (such as `~/.config/nvim`) to run in every sandbox editor in place of
+   * the Workstation's VS Code-style profile. It's copied in, and again whenever it changes.
+   */
+  nvimConfig?: string;
   /** Replaces the SSH transport. */
   connect?: EditorConnect;
   /** Where each project's sandbox id is kept, so later sessions reconnect to it instead of creating another. */
@@ -516,6 +526,7 @@ export class ProjectWorkspace extends Screen {
           this.changed();
         },
         this.#platformKey(),
+        this.#editorReach(),
       );
       this.#infrastructure.environments = this.#environments;
       const state = this.#environmentState;
@@ -664,9 +675,11 @@ export class ProjectWorkspace extends Screen {
 
   /** See `EditorView.settleUnsaved`; the project's editor and every agent thread's. */
   settleUnsaved(): Promise<void> | undefined {
-    const settling = [this.#editor?.settleUnsaved(), this.#agentWorkspace()?.settleUnsaved()].filter(
-      (promise): promise is Promise<void> => Boolean(promise),
-    );
+    const settling = [
+      this.#editor?.settleUnsaved(),
+      this.#agentWorkspace()?.settleUnsaved(),
+      this.#infrastructure?.settleUnsaved(),
+    ].filter((promise): promise is Promise<void> => Boolean(promise));
     return settling.length ? Promise.all(settling).then(() => undefined) : undefined;
   }
 
@@ -679,15 +692,21 @@ export class ProjectWorkspace extends Screen {
     return this.#domain === 'agents' ? this.#agentWorkspace()?.editor : undefined;
   }
 
-  /** Mastra Code or Neovim has focus: every key but Ctrl+\\ and quit goes to it. */
+  /** Mastra Code, Neovim or a sandbox's shell has focus: every key but Ctrl+\\ and quit goes to it. */
   get capturesKeys(): boolean {
     return (
       ((this.#domain === 'mastra-code' && (this.#editing || this.#mastraCode.isOpen)) ||
-        Boolean(this.#threadEditor())) &&
+        Boolean(this.#threadEditor()) ||
+        this.#sandboxTerminal()) &&
       this.#focus === 'content' &&
       !this.#overlay &&
       !this.env.shell.confirming
     );
+  }
+
+  /** A sandbox page's Neovim or shell, while it shows in the Infrastructure section. */
+  #sandboxTerminal(): boolean {
+    return this.#domain === 'infrastructure' && Boolean(this.#infrastructure?.capturesKeys);
   }
 
   /** The organization API key Knowledge, file systems and browser sessions read with, shared between them. */
@@ -718,7 +737,7 @@ export class ProjectWorkspace extends Screen {
   }
 
   /** How Neovim reaches a sandbox: its commands, its SSH connection and the Neovim it installs. */
-  #editorReach(): Pick<EditorSource, 'exec' | 'connect' | 'nvim'> {
+  #editorReach(): Pick<EditorSource, 'exec' | 'connect' | 'nvim' | 'nvimConfig'> {
     const options = this.options.editor ?? {};
     // The workspace proxy turns down a CLI sign-in, so sandboxes are reached with the organization key.
     const key = this.#platformKey();
@@ -737,6 +756,7 @@ export class ProjectWorkspace extends Screen {
             sandboxes().createSshLease(sandboxId, { publicKey, ...(signal ? { signal } : {}) }),
         }),
       ...(options.nvim ? { nvim: options.nvim } : {}),
+      ...(options.nvimConfig ? { nvimConfig: options.nvimConfig } : {}),
     };
   }
 
@@ -772,6 +792,7 @@ export class ProjectWorkspace extends Screen {
     if (this.capturesKeys) {
       if (!isKey(data, 'ctrl+\\')) this.#content()?.handleKey(data);
       else if (this.#threadEditor()) this.#agentWorkspace()?.closeEditor();
+      else if (this.#sandboxTerminal()) this.#infrastructure?.release();
       else if (this.#editing) this.#showEditor(false);
       else {
         this.#focus = 'rail';
@@ -865,10 +886,13 @@ export class ProjectWorkspace extends Screen {
     if (this.#domain === 'agents' && this.#agents instanceof Workspace && this.#agents.scheduling)
       return `Ctrl+A agents · Ctrl+R refresh · ${GLOBAL_KEYS}`;
     if (this.#threadEditor()) return `${EDITOR_THREAD_LEAVE} · Ctrl+Q quit`;
+    if (this.#sandboxTerminal()) return `${SANDBOX_LEAVE} · Ctrl+Q quit`;
+    if (this.#domain === 'infrastructure' && this.#infrastructure?.sandboxOpen)
+      return `Ctrl+O Neovim · Ctrl+T terminal · Esc sandboxes · Ctrl+R refresh · ${GLOBAL_KEYS}`;
     if (this.#domain === 'agents' && this.#agentId)
       return `Tab threads · Ctrl+N new thread · Ctrl+O sandbox · Ctrl+T schedules · Ctrl+E configure · Ctrl+A agents · Esc navigation · ${GLOBAL_KEYS}`;
     if (this.#domain === 'agents' && this.#agentTabs?.tab === 'fleet')
-      return `←→ tabs · Tab agents/activity · Enter open · d delegate · f diagnose · Esc navigation · Ctrl+R refresh · ${GLOBAL_KEYS}`;
+      return `←→ tabs · Tab blocked/threads/agents · Enter open · d delegate · f diagnose · Esc navigation · Ctrl+R refresh · ${GLOBAL_KEYS}`;
     if (this.#domain === 'agents') return `←→ tabs · Esc navigation · Ctrl+R refresh · ${GLOBAL_KEYS}`;
     if (['traces', 'infrastructure', 'development', 'knowledge', 'memory', 'connections'].includes(this.#domain))
       return `Ctrl+R refresh · ${GLOBAL_KEYS}`;
@@ -924,7 +948,13 @@ export class ProjectWorkspace extends Screen {
     if (event.kind === 'press' && event.button === 0 && event.row === height && this.#footerToggle(event.col, width))
       return;
     const terminal =
-      this.#domain === 'mastra-code' ? (this.#editing ? this.#editor : this.#mastraCode) : this.#threadEditor();
+      this.#domain === 'mastra-code'
+        ? this.#editing
+          ? this.#editor
+          : this.#mastraCode
+        : this.#domain === 'infrastructure'
+          ? this.#infrastructure?.terminal
+          : this.#threadEditor();
     if (terminal && event.col > railWidth(width)) {
       // As below: the body starts after the 3-line header, the pane after the section's title and rule.
       const bodyRow = event.row - 3;

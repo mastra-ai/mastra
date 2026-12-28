@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { MastraProject, PlatformSignalEvent } from '@mastra/platform';
+import type { MastraProject } from '@mastra/platform';
 import { signalActivityIn, signalRequestsIn } from '@mastra/platform';
 import { errorState, stateView } from '../components/chrome.js';
 import type { ViewState } from '../components/chrome.js';
@@ -10,6 +10,8 @@ import type { Env } from '../components/screen.js';
 import { fitLine, paint } from '../components/style.js';
 import { describeError, messageText, safeText } from '../conversation.js';
 import { fit, formatAgo } from '../format.js';
+import { fleetGraph } from './fleet-graph.js';
+import type { BlockedRow, ConversationRow, FleetGraph, FleetRequest, FleetThread } from './fleet-graph.js';
 
 /** Agents read per load; a larger fleet is named in the title, not read. */
 export const FLEET_AGENTS = 30;
@@ -28,7 +30,8 @@ export const FLEET_SCHEDULE_RUNS = 1;
 const THREAD_PAGE = FLEET_THREADS * 4;
 /** Pages listed at most per agent, so a schedule's runs can't make one read unbounded. */
 export const FLEET_THREAD_PAGES = 5;
-const FEED_LIMIT = 200;
+/** Suspended runs read per agent. */
+const SUSPENDED_RUNS = 50;
 /** Activity this recent counts as the agent being active. */
 const ACTIVE_MS = 10 * 60_000;
 /** Failed runs this recent mark an agent as failing. */
@@ -60,23 +63,15 @@ interface FleetAgent {
   error?: string;
   /** Set when the agent hadn't answered by the time the rest of the fleet had; its last read is shown. */
   slow?: string;
-}
-
-interface FleetEvent {
-  key: string;
-  at: number;
-  agentId: string;
-  agentName: string;
-  threadId?: string;
-  kind: 'you' | 'agent' | 'signal';
-  text: string;
+  /** Threads with a run waiting on the person. */
+  waiting: number;
 }
 
 interface Fleet {
   agents: FleetAgent[];
   /** How many agents the project has; more than `agents` when the fleet is larger than one read covers. */
   total: number;
-  events: FleetEvent[];
+  threads: FleetThread[];
   /** Why the schedules column is empty, when the read failed. */
   schedulesError?: string;
   /** Why failures aren't counted, when the traces read failed. */
@@ -88,7 +83,7 @@ interface Fleet {
 /** One agent's part of a fleet read. */
 interface AgentRead {
   agent: FleetAgent;
-  events: FleetEvent[];
+  threads: FleetThread[];
 }
 
 /** An agent read in flight or settled but not yet shown, carried between fleet reads. */
@@ -115,7 +110,8 @@ export interface FleetCarry {
   previous?: Fleet;
 }
 
-type Pane = 'agents' | 'feed';
+type Pane = 'blocked' | 'conversations' | 'agents';
+const PANES: readonly Pane[] = ['blocked', 'conversations', 'agents'];
 type Message = { id?: unknown; role?: unknown; createdAt?: unknown; content?: unknown };
 
 /**
@@ -163,19 +159,6 @@ const firstLine = (text: string) =>
     .find(line => line.trim())
     ?.trim() ?? '';
 
-function signalText(event: PlatformSignalEvent): string {
-  if (event.kind === 'replied') return `answered request ${event.inReplyTo} as its run ended`;
-  if (event.kind === 'sent') {
-    if (event.handedOff) return `passed request ${event.handedOff} on`;
-    if (event.inReplyTo) return `answered request ${event.inReplyTo}`;
-    return event.requestId ? `asked for a reply (request ${event.requestId})` : 'sent a signal';
-  }
-  const from = event.fromAgentId ? ` from ${event.fromAgentId}` : '';
-  if (event.inReplyTo) return `got the answer to request ${event.inReplyTo}${from}`;
-  if (event.requestId) return `was asked for a reply${from} (request ${event.requestId})`;
-  return `got a signal${from}`;
-}
-
 type SignalMeta = { type?: unknown; tagName?: unknown; attributes?: Record<string, unknown> };
 
 /** A stored signal's own metadata: its type, tag and attributes. */
@@ -185,56 +168,96 @@ function signalMeta(message: Message): SignalMeta {
 }
 
 /**
- * The activity one thread's messages show, each event timed by its message. Messages the person
- * sends are stored as `user` signals; a schedule's fire as a `schedule.run` notification (a
- * `schedule`-tagged signal when core's own worker fires it); signals
- * between agents carry who sent them and the request they open or answer.
+ * What one thread's messages say: who started it, its newest line, and the requests between agents
+ * running through it, each timed by its message. Messages the person sends are stored as `user`
+ * signals; a schedule's fire as a `schedule.run` notification (a `schedule`-tagged signal when
+ * core's own worker fires it); signals between agents carry who sent them and the request they open
+ * or answer. Pass the messages oldest first.
  */
-function threadEvents(agent: FleetAgent, threadId: string, messages: readonly Message[]): FleetEvent[] {
-  const events: FleetEvent[] = [];
-  messages.forEach((message, index) => {
+function threadState(
+  agent: FleetAgent,
+  threadId: string,
+  title: string,
+  scheduled: boolean,
+  messages: readonly Message[],
+): FleetThread {
+  const thread: FleetThread = {
+    key: `${agent.id}/${threadId}`,
+    agentId: agent.id,
+    agentName: agent.name,
+    threadId,
+    title: safeText(firstLine(title)),
+    origin: scheduled ? 'schedule' : 'you',
+    asked: [],
+    askedBy: [],
+  };
+  const asked = new Map<string, FleetRequest>();
+  const askedBy = new Map<string, FleetThread['askedBy'][number]>();
+  let first = true;
+  for (const message of messages) {
     const at = Date.parse(String(message.createdAt));
-    if (!Number.isFinite(at)) return;
-    const id = typeof message.id === 'string' ? message.id : `${threadId}:${index}`;
-    const base = { at, agentId: agent.id, agentName: agent.name, threadId };
-    const text = firstLine(messageText(message.content));
+    if (!Number.isFinite(at)) continue;
+    let by: 'you' | 'agent' | 'signal' | undefined;
+    let text = firstLine(messageText(message.content));
     if (message.role === 'signal') {
       const meta = signalMeta(message);
       const attributes = meta.attributes ?? {};
       const fromAgent = ['fromAgentId', 'requestId', 'inReplyTo'].some(key => typeof attributes[key] === 'string');
-      if (fromAgent)
-        signalActivityIn([message]).forEach((event, n) =>
-          events.push({
-            ...base,
-            key: `${id}:${n}`,
-            kind: 'signal',
-            text: `${signalText(event)}${text ? ` — ${text}` : ''}`,
-          }),
-        );
-      else if (meta.type === 'user' || meta.type === 'user-message') {
-        if (text) events.push({ ...base, key: id, kind: 'you', text });
-      } else if (meta.tagName === 'schedule' || attributes.kind === 'schedule.run')
-        events.push({ ...base, key: id, kind: 'signal', text: `schedule fired${text ? ` — ${text}` : ''}` });
-      else events.push({ ...base, key: id, kind: 'signal', text: `got a signal${text ? ` — ${text}` : ''}` });
-      return;
+      const schedule = meta.tagName === 'schedule' || attributes.kind === 'schedule.run';
+      by = !fromAgent && (meta.type === 'user' || meta.type === 'user-message') ? 'you' : 'signal';
+      if (first) thread.origin = fromAgent ? 'agent' : schedule ? 'schedule' : by === 'you' ? 'you' : thread.origin;
+    } else if (message.role === 'user') by = 'you';
+    else if (message.role === 'assistant') {
+      by = 'agent';
+      text = firstLine(
+        messageText({
+          parts: ((message.content as { parts?: { type?: unknown }[] } | undefined)?.parts ?? []).filter(
+            part => part.type === 'text',
+          ),
+        }),
+      );
     }
-    if (message.role === 'user' && text) events.push({ ...base, key: id, kind: 'you', text });
-    if (message.role !== 'assistant') return;
-    const said = firstLine(
-      messageText({
-        parts: ((message.content as { parts?: { type?: unknown }[] } | undefined)?.parts ?? []).filter(
-          part => part.type === 'text',
-        ),
-      }),
-    );
-    // Listed newest first, so the answer comes before the signals the agent sent on the way to it.
-    if (said) events.push({ ...base, key: id, kind: 'agent', text: said });
-    // An assistant message carries the signals the agent sent through its signal tool.
-    signalActivityIn([message]).forEach((event, n) =>
-      events.push({ ...base, key: `${id}:${n}`, kind: 'signal', text: signalText(event) }),
-    );
-  });
-  return events;
+    first = false;
+    for (const event of signalActivityIn([message])) {
+      if (event.kind === 'received') {
+        if (event.requestId)
+          askedBy.set(event.requestId, {
+            id: event.requestId,
+            at,
+            ...(event.fromAgentId ? { fromAgentId: event.fromAgentId } : {}),
+            ...(event.fromThreadId ? { fromThreadId: event.fromThreadId } : {}),
+          });
+        const answer = event.inReplyTo ? asked.get(event.inReplyTo) : undefined;
+        if (answer) answer.answeredAt = at;
+      } else if (event.kind === 'sent') {
+        if (event.requestId) asked.set(event.requestId, { id: event.requestId, at });
+        for (const closed of [event.inReplyTo, event.handedOff]) {
+          const request = closed ? askedBy.get(closed) : undefined;
+          if (request) request.answeredAt = at;
+        }
+      } else {
+        const request = askedBy.get(event.inReplyTo);
+        if (request) request.answeredAt = at;
+      }
+    }
+    if (!by) continue;
+    thread.lastActivity = Math.max(thread.lastActivity ?? 0, at);
+    if (!text) continue;
+    if (!thread.title) thread.title = safeText(text);
+    // The newest line, unless it's what the title already says.
+    thread.latest = safeText(text) === thread.title ? undefined : { by, text: safeText(text) };
+  }
+  thread.asked = [...asked.values()];
+  thread.askedBy = [...askedBy.values()];
+  if (!thread.title) thread.title = threadId;
+  return thread;
+}
+
+/** What a suspended run waits on, said for the person: the tools to approve, or the one that paused. */
+function suspendedText(toolCalls: readonly { toolName?: string; requiresApproval: boolean }[]): string {
+  const approve = toolCalls.filter(call => call.requiresApproval).map(call => call.toolName ?? 'a tool');
+  if (approve.length) return `approve ${[...new Set(approve)].join(', ')}`;
+  return `${toolCalls[0]?.toolName ?? 'a tool'} paused for input`;
 }
 
 /**
@@ -311,13 +334,14 @@ export async function readFleet(
         model: safeText([summary.provider, summary.modelId].filter(Boolean).join('/') || '—'),
         open: 0,
         due: 0,
+        waiting: 0,
         ...(failures.counts ? { failed: failures.counts.get(id) ?? 0 } : {}),
         schedules: {
           active: scheduled.filter(row => row.status === 'active').length,
           paused: scheduled.filter(row => row.status === 'paused').length,
         },
       };
-      if (signal.aborted) return { agent, events: [] };
+      if (signal.aborted) return { agent, threads: [] };
       let pending = carry.pending.get(id);
       let note = 'hasn’t answered yet';
       let replaced: Promise<unknown> | undefined;
@@ -361,27 +385,26 @@ export async function readFleet(
       const outcome = await Promise.race([entry.read, patient]);
       if (outcome !== 'late') {
         if (!signal.aborted && carry.pending.get(id) === entry) carry.pending.delete(id);
-        return { agent: current(outcome.agent), events: outcome.events };
+        return { agent: current(outcome.agent), threads: outcome.threads };
       }
       const before = carry.previous?.agents.find(row => row.id === id);
       return {
         agent: { ...current(before && !before.error ? before : agent), slow: note },
-        events: before ? (carry.previous?.events ?? []).filter(event => event.agentId === id) : [],
+        threads: before ? (carry.previous?.threads ?? []).filter(thread => thread.agentId === id) : [],
       };
     }),
   );
-  const events = reads.flatMap(read => read.events).sort((a, b) => b.at - a.at);
   return {
     agents: reads.map(read => read.agent),
     total: entries.length,
-    events: events.slice(0, FEED_LIMIT),
+    threads: reads.flatMap(read => read.threads),
     ...(schedules.error ? { schedulesError: schedules.error } : {}),
     ...(failures.error ? { failuresError: failures.error } : {}),
     ...(failures.capped ? { failuresCapped: true } : {}),
   };
 }
 
-/** One agent's threads and the requests and activity in them; a failed read marks the row. */
+/** One agent's threads, the requests in them and its runs waiting on the person; a failed read marks the row. */
 async function readAgent(
   project: MastraProject,
   resourceId: string,
@@ -392,29 +415,37 @@ async function readAgent(
   signal: AbortSignal,
   replaced?: Promise<unknown>,
 ): Promise<AgentRead> {
-  const id = agent.id;
-  const events: FleetEvent[] = [];
+  const threads: FleetThread[] = [];
   try {
     // A read given up on finishes cancelling before this one asks, so the two never overlap.
     await replaced;
-    await slots.run(signal, () => readThreads(project, resourceId, agent, events, mayHaveRuns, claimed, signal));
+    await slots.run(signal, () => readThreads(project, resourceId, agent, threads, mayHaveRuns, claimed, signal));
   } catch (error) {
     agent.error = describeError(error);
   }
-  return { agent, events };
+  return { agent, threads };
 }
 
 async function readThreads(
   project: MastraProject,
   resourceId: string,
   agent: FleetAgent,
-  events: FleetEvent[],
+  threads: FleetThread[],
   mayHaveRuns: boolean,
   claimed: Set<string>,
   signal: AbortSignal,
 ): Promise<void> {
   const id = agent.id;
   const platformAgent = await project.getAgent(id, { signal });
+  // Runs waiting on the person, from storage: tool approvals and tools that suspended.
+  const suspended = await platformAgent.conversation.listSuspendedRuns({ resourceId, perPage: SUSPENDED_RUNS });
+  const waiting = new Map<string, { at: number; text: string }>();
+  for (const run of suspended.runs) {
+    const at = Date.parse(String(run.suspendedAt));
+    if (!run.threadId || !Number.isFinite(at)) continue;
+    const known = waiting.get(run.threadId);
+    if (!known || at < known.at) waiting.set(run.threadId, { at, text: suspendedText(run.toolCalls) });
+  }
   type Thread = Awaited<ReturnType<typeof platformAgent.listThreads>>['threads'][number];
   // The Platform binds each thread to its agent in `metadata.agentId`; others' threads are skipped.
   const mine = (thread: Thread) => {
@@ -449,36 +480,57 @@ async function readThreads(
     ...unclaimed.filter(thread => !run(thread)).slice(0, FLEET_THREADS),
     ...unclaimed.filter(run).slice(0, FLEET_SCHEDULE_RUNS),
   ];
+  const toRead = reading.map((thread): { id: string; title: string; updatedAt?: unknown; scheduled: boolean } => ({
+    id: thread.id,
+    title: thread.title ?? '',
+    updatedAt: thread.updatedAt,
+    scheduled: run(thread),
+  }));
+  // A thread waiting on the person is read even when it's older than the threads above.
+  for (const [threadId] of waiting)
+    if (!toRead.some(thread => thread.id === threadId) && !claimed.has(threadId)) {
+      const listed = own.find(thread => thread.id === threadId);
+      toRead.push({
+        id: threadId,
+        title: listed?.title ?? '',
+        updatedAt: listed?.updatedAt,
+        scheduled: listed ? run(listed) : false,
+      });
+    }
   // Claimed before the reads below yield, so an agent read alongside can't take them too.
-  for (const thread of reading) claimed.add(thread.id);
-  for (const thread of reading) {
+  for (const thread of toRead) claimed.add(thread.id);
+  for (const thread of toRead) {
     signal.throwIfAborted();
     const { messages } = await platformAgent.listMessages(
       thread.id,
       { resourceId, perPage: FLEET_MESSAGES, orderBy: { field: 'createdAt', direction: 'DESC' } },
       { signal },
     );
-    const oldestFirst = [...messages].reverse() as Message[];
+    // The newest page comes back oldest first on some stores and newest first on others; sorted here.
+    const time = (message: Message) => Date.parse(String(message.createdAt));
+    const oldestFirst = ([...messages] as Message[]).sort((a, b) => time(a) - time(b));
     const requests = signalRequestsIn(oldestFirst);
     agent.open += requests.open.length;
     agent.due += requests.due.length;
-    const threadActivity = threadEvents(agent, thread.id, oldestFirst);
-    events.push(...threadActivity);
+    const state = threadState(agent, thread.id, thread.title, thread.scheduled, oldestFirst);
     // The thread's own time only when no message carries one: storage bumps it on writes that aren't activity.
     const updated = Date.parse(String(thread.updatedAt));
-    const latest = threadActivity.length
-      ? Math.max(...threadActivity.map(event => event.at))
-      : Number.isFinite(updated)
-        ? updated
-        : 0;
-    if (latest > 0) agent.lastActivity = Math.max(agent.lastActivity ?? 0, latest);
+    if (state.lastActivity === undefined && Number.isFinite(updated)) state.lastActivity = updated;
+    if (state.lastActivity) agent.lastActivity = Math.max(agent.lastActivity ?? 0, state.lastActivity);
+    const wait = waiting.get(thread.id);
+    if (wait) {
+      state.waitingOnYou = wait;
+      agent.waiting++;
+    }
+    threads.push(state);
   }
 }
 
 /**
- * The fleet at a glance: one row per managed agent (status, model, last activity, the signal
- * requests it owes, its schedules), above a feed of recent activity
- * across them, newest first. Enter opens an agent or the event's thread; d delegates a task.
+ * The fleet at a glance, by what's stuck: threads blocked on the person or on another agent, the
+ * conversations agents hold with each other as a tree of who asked whom, and a compact row per
+ * agent. Tab moves between the three; Enter opens a thread or an agent; d delegates a task; f
+ * diagnoses an agent's failed runs.
  */
 export class FleetView extends Screen {
   #fleet?: Fleet;
@@ -486,12 +538,14 @@ export class FleetView extends Screen {
   /** The last read failed; what's shown is the read before it. */
   #stale = '';
   #notice = '';
-  #pane: Pane = 'agents';
-  #agentCursor = 0;
-  #feedCursor = 0;
-  /** What the cursors are on, so a refresh that reorders rows keeps them there. */
-  #agentKey?: string;
-  #feedKey?: string;
+  #pane: Pane = 'blocked';
+  /** The pane was picked, by the person or on the first read; until then it follows what's blocked. */
+  #paneSet = false;
+  #cursor: Record<Pane, number> = { blocked: 0, conversations: 0, agents: 0 };
+  /** What each cursor is on, so a refresh that reorders rows keeps it there. */
+  #key: Partial<Record<Pane, string>> = {};
+  /** The graph of the fleet shown, worked out once per read. */
+  #graph?: { fleet: Fleet; graph: FleetGraph };
   /** A read is in flight; poll ticks wait for it rather than abort it. */
   #reading = false;
   /** Poll ticks the read in flight has let pass. */
@@ -584,35 +638,41 @@ export class FleetView extends Screen {
     });
   }
 
+  #view(): { graph: FleetGraph; lists: Record<Pane, readonly { key: string }[]>; agents: FleetAgent[] } {
+    const fleet = this.#fleet;
+    const agents = fleet?.agents ?? [];
+    if (fleet && this.#graph?.fleet !== fleet) {
+      const names = new Map(agents.map(agent => [agent.id, agent.name]));
+      this.#graph = { fleet, graph: fleetGraph(fleet.threads, id => names.get(id) ?? safeText(id)) };
+    }
+    const graph = fleet && this.#graph ? this.#graph.graph : { blocked: [], holds: new Map(), rows: [], connected: 0 };
+    return {
+      graph,
+      agents,
+      lists: { blocked: graph.blocked, conversations: graph.rows, agents: agents.map(agent => ({ key: agent.id })) },
+    };
+  }
+
   /**
    * Puts the cursors back on the rows they were on, then clamps them to the lists. A row that's
    * gone leaves its cursor where it was; on a key press (`settle`) the cursor takes the row now
    * there, and the pane whose selected row went is returned so that key isn't acted on.
    */
-  #place(agents: readonly FleetAgent[], events: readonly FleetEvent[], settle = false): Pane | undefined {
-    const agentAt = agents.findIndex(agent => agent.id === this.#agentKey);
-    const feedAt = events.findIndex(event => event.key === this.#feedKey);
-    this.#agentCursor = Math.max(0, Math.min(agents.length - 1, agentAt >= 0 ? agentAt : this.#agentCursor));
-    this.#feedCursor = Math.max(0, Math.min(events.length - 1, feedAt >= 0 ? feedAt : this.#feedCursor));
-    const lost: Pane | undefined =
-      this.#pane === 'agents'
-        ? this.#agentKey !== undefined && agentAt < 0
-          ? 'agents'
-          : undefined
-        : this.#feedKey !== undefined && feedAt < 0
-          ? 'feed'
-          : undefined;
-    if (settle || this.#agentKey === undefined) this.#agentKey = agents[this.#agentCursor]?.id;
-    if (settle || this.#feedKey === undefined) this.#feedKey = events[this.#feedCursor]?.key;
+  #place(lists: Record<Pane, readonly { key: string }[]>, settle = false): Pane | undefined {
+    // Until the person picks a pane, Fleet opens on what's blocked, or on the conversations when nothing is.
+    if (!this.#paneSet && this.#fleet) {
+      this.#pane = lists.blocked.length ? 'blocked' : 'conversations';
+      this.#paneSet = true;
+    }
+    let lost: Pane | undefined;
+    for (const pane of PANES) {
+      const list = lists[pane];
+      const at = list.findIndex(row => row.key === this.#key[pane]);
+      this.#cursor[pane] = Math.max(0, Math.min(list.length - 1, at >= 0 ? at : this.#cursor[pane]));
+      if (pane === this.#pane && this.#key[pane] !== undefined && at < 0) lost = pane;
+      if (settle || this.#key[pane] === undefined) this.#key[pane] = list[this.#cursor[pane]]?.key;
+    }
     return settle ? lost : undefined;
-  }
-
-  #agents(): FleetAgent[] {
-    return this.#fleet?.agents ?? [];
-  }
-
-  #events(): FleetEvent[] {
-    return (this.#fleet?.events ?? []).slice(0, FEED_LIMIT);
   }
 
   #status(agent: FleetAgent, now: number): { text: string; color: string } {
@@ -621,15 +681,27 @@ export class FleetView extends Screen {
     if (agent.failed)
       return { text: `${agent.failed}${this.#fleet?.failuresCapped ? '+' : ''} failed`, color: theme.error };
     if (agent.slow) return { text: 'slow', color: theme.warning };
+    if (agent.waiting) return { text: 'needs you', color: theme.warning };
     if (agent.due) return { text: `owes ${agent.due}`, color: theme.warning };
     if (agent.lastActivity && now - agent.lastActivity < ACTIVE_MS) return { text: 'active', color: theme.success };
     return { text: 'idle', color: theme.muted };
   }
 
+  /** The agent of the row at `index` in `pane`. */
+  #agentAt(pane: Pane, index: number): FleetAgent | undefined {
+    const { graph, agents } = this.#view();
+    const id =
+      pane === 'agents'
+        ? agents[index]?.id
+        : pane === 'blocked'
+          ? graph.blocked[index]?.thread.agentId
+          : graph.rows[index]?.thread.agentId;
+    return agents.find(agent => agent.id === id);
+  }
+
   handleKey(data: string): boolean {
-    const agents = this.#agents();
-    const events = this.#events();
-    const lost = this.#place(agents, events, true);
+    const { lists } = this.#view();
+    const lost = this.#place(lists, true);
     // A notice is read once; the next key gives the line back to the scope note.
     if (this.#notice) {
       this.#notice = '';
@@ -637,32 +709,31 @@ export class FleetView extends Screen {
     }
     // The selected row left in a refresh: show where the cursor is now rather than act on it.
     if (lost && (isKey(data, 'enter') || data === 'd' || data === 'f')) {
-      this.#notice = `The ${lost === 'agents' ? 'agent' : 'event'} you had selected is gone after a refresh; the cursor moved.`;
+      const noun = { blocked: 'blocked thread', conversations: 'thread', agents: 'agent' }[lost];
+      this.#notice = `The ${noun} you had selected is gone after a refresh; the cursor moved.`;
       this.changed();
       return true;
     }
-    if (isKey(data, 'tab')) {
-      this.#pane = this.#pane === 'agents' ? 'feed' : 'agents';
+    if (isKey(data, 'tab') || isKey(data, 'shift+tab')) {
+      const step = isKey(data, 'tab') ? 1 : PANES.length - 1;
+      this.#pane = PANES[(PANES.indexOf(this.#pane) + step) % PANES.length]!;
       this.changed();
       return true;
     }
     if (isKey(data, 'up') || isKey(data, 'down')) {
+      const list = lists[this.#pane];
       const step = isKey(data, 'up') ? -1 : 1;
-      if (this.#pane === 'agents')
-        this.#agentCursor = Math.max(0, Math.min(agents.length - 1, this.#agentCursor + step));
-      else this.#feedCursor = Math.max(0, Math.min(events.length - 1, this.#feedCursor + step));
-      this.#agentKey = agents[this.#agentCursor]?.id;
-      this.#feedKey = events[this.#feedCursor]?.key;
+      this.#cursor[this.#pane] = Math.max(0, Math.min(list.length - 1, this.#cursor[this.#pane] + step));
+      this.#key[this.#pane] = list[this.#cursor[this.#pane]]?.key;
       this.changed();
       return true;
     }
     if (isKey(data, 'enter')) {
-      this.#open(this.#pane, this.#pane === 'agents' ? this.#agentCursor : this.#feedCursor);
+      this.#open(this.#pane, this.#cursor[this.#pane]);
       return true;
     }
     if (data === 'f') {
-      const agentId = this.#pane === 'agents' ? agents[this.#agentCursor]?.id : events[this.#feedCursor]?.agentId;
-      const agent = agents.find(row => row.id === agentId);
+      const agent = this.#agentAt(this.#pane, this.#cursor[this.#pane]);
       if (!agent) return true;
       if (agent.failed) this.handlers.onDiagnose({ id: agent.id, name: agent.name });
       // The scan stopped at the project's newest failures; Mastra Code reads this agent's own.
@@ -678,8 +749,7 @@ export class FleetView extends Screen {
       return true;
     }
     if (data === 'd') {
-      const agentId = this.#pane === 'agents' ? agents[this.#agentCursor]?.id : events[this.#feedCursor]?.agentId;
-      const agent = agents.find(row => row.id === agentId);
+      const agent = this.#agentAt(this.#pane, this.#cursor[this.#pane]);
       if (agent) this.#delegate(agent);
       return true;
     }
@@ -690,27 +760,22 @@ export class FleetView extends Screen {
     const target = this.#targets[row];
     if (!target) return false;
     this.#pane = target.pane;
-    if (target.pane === 'agents') {
-      this.#agentCursor = target.index;
-      this.#agentKey = this.#agents()[target.index]?.id;
-    } else {
-      this.#feedCursor = target.index;
-      this.#feedKey = this.#events()[target.index]?.key;
-    }
+    this.#paneSet = true;
+    this.#cursor[target.pane] = target.index;
+    this.#key[target.pane] = this.#view().lists[target.pane][target.index]?.key;
     this.#open(target.pane, target.index);
     return true;
   }
 
   #open(pane: Pane, index: number) {
+    const { graph, agents } = this.#view();
     if (pane === 'agents') {
-      const agent = this.#agents()[index];
-      if (!agent) return;
-      this.handlers.onOpenAgent(agent.id);
+      const agent = agents[index];
+      if (agent) this.handlers.onOpenAgent(agent.id);
       return;
     }
-    const event = this.#events()[index];
-    if (!event) return;
-    if (event.threadId) this.handlers.onOpenThread(event.agentId, event.threadId);
+    const thread = pane === 'blocked' ? graph.blocked[index]?.thread : graph.rows[index]?.thread;
+    if (thread) this.handlers.onOpenThread(thread.agentId, thread.threadId);
   }
 
   /** Sends `agent` a task as a new turn in a new thread of the person's, after they submit the form. */
@@ -739,24 +804,47 @@ export class FleetView extends Screen {
     });
   }
 
+  /** The pane's title, accented while the cursor is in it. */
+  #title(text: string, note: string, pane: Pane, focused: boolean, width: number): string {
+    const { theme } = this.env;
+    return fitLine(
+      paint(text, { color: this.#pane === pane && focused ? theme.accent : theme.text, bold: true }) +
+        paint(note ? ` · ${note}` : '', { color: theme.muted }),
+      width,
+    );
+  }
+
+  /** What a thread is held up by, or whether it's moving. */
+  #threadState(thread: FleetThread, holds: FleetGraph['holds'], now: number): { text: string; color: string } {
+    const { theme } = this.env;
+    const row = holds.get(thread.key);
+    if (row) return { text: row.label, color: row.kind === 'agent' ? theme.highlight : theme.warning };
+    if (thread.lastActivity && now - thread.lastActivity < ACTIVE_MS) return { text: 'active', color: theme.success };
+    return { text: 'idle', color: theme.muted };
+  }
+
   render(width: number, height: number, focused: boolean): string[] {
     const { theme } = this.env;
     const now = Date.now();
     this.#targets = [];
     const fleet = this.#fleet;
-    const agents = this.#agents();
-    const events = this.#events();
-    this.#place(agents, events);
+    const { graph, lists, agents } = this.#view();
+    this.#place(lists);
 
-    const owing = agents.filter(agent => agent.due).length;
+    const threads = (kind: BlockedRow['kind']) =>
+      new Set(graph.blocked.filter(row => row.kind === kind).map(row => row.thread.key)).size;
+    const plural = (n: number) => `${n} ${n === 1 ? 'thread' : 'threads'}`;
+    const [onYou, onAgent, owing] = [threads('you'), threads('agent'), threads('owes')];
     const scheduled = agents.filter(agent => agent.schedules.active).length;
     const failing = agents.filter(agent => agent.failed).length;
     const summary = fleet
       ? [
           `${fleet.total} ${fleet.total === 1 ? 'agent' : 'agents'}`,
           fleet.total > fleet.agents.length ? `reading the first ${fleet.agents.length}` : '',
+          onYou ? `${plural(onYou)} waiting on you` : '',
+          onAgent ? `${plural(onAgent)} waiting on an agent` : '',
+          owing ? `${plural(owing)} owing a reply` : '',
           failing ? `${failing} with failed runs in 24h` : '',
-          owing ? `${owing} ${owing === 1 ? 'owes' : 'owe'} a reply` : '',
           scheduled ? `${scheduled} on a schedule` : '',
         ]
           .filter(Boolean)
@@ -774,16 +862,96 @@ export class FleetView extends Screen {
         paint(
           note
             ? safeText(note)
-            : `Requests and activity from your ${FLEET_THREADS} latest threads with each agent, plus its newest scheduled run.`,
-          {
-            color: this.#stale || fleet.schedulesError ? theme.warning : theme.muted,
-          },
+            : `From your ${FLEET_THREADS} latest threads with each agent, its newest scheduled run, and any run waiting on you.`,
+          { color: this.#stale || fleet.schedulesError ? theme.warning : theme.muted },
         ),
         width,
       ),
     );
     lines.push('');
 
+    const selectedAgent = agents[this.#cursor.agents];
+    const unread = selectedAgent?.error || selectedAgent?.slow ? selectedAgent : undefined;
+    // Blocked and Agents keep a few rows each; the conversations take the rest.
+    let blockedRows = Math.min(Math.max(1, graph.blocked.length), 6);
+    let agentRows = Math.min(Math.max(1, agents.length), 6);
+    const fixed = lines.length + 1 + 1 + 1 + 1 + 2 + (unread ? 1 : 0);
+    const room = () => height - fixed - blockedRows - agentRows;
+    while (room() < 3 && agentRows > 1) agentRows--;
+    while (room() < 3 && blockedRows > 1) blockedRows--;
+    const conversationRows = Math.max(0, room());
+    const start = (count: number, rows: number, cursor: number) =>
+      Math.max(0, Math.min(cursor - rows + 1, count - rows));
+    const age = (at?: number) =>
+      paint(fit(at ? formatAgo(new Date(at).toISOString(), now) : '', 12), { color: theme.muted });
+    const who = Math.max(10, Math.min(16, Math.floor(width * 0.14)));
+    const pointer = (selected: boolean) => paint(selected ? '▸ ' : '  ', { color: theme.accent });
+
+    lines.push(this.#title('Blocked', 'waiting on you first, then longest waiting', 'blocked', focused, width));
+    if (!graph.blocked.length)
+      lines.push(
+        fitLine(
+          paint('  Nothing is blocked: no thread waits on you or on another agent.', { color: theme.muted }),
+          width,
+        ),
+      );
+    const blockedStart = start(graph.blocked.length, blockedRows, this.#cursor.blocked);
+    graph.blocked.slice(blockedStart, blockedStart + blockedRows).forEach((row, offset) => {
+      const index = blockedStart + offset;
+      const selected = index === this.#cursor.blocked && this.#pane === 'blocked';
+      const line =
+        pointer(selected) +
+        age(row.at) +
+        ' ' +
+        paint(fit(row.label, 26), { color: row.kind === 'agent' ? theme.highlight : theme.warning }) +
+        ' ' +
+        paint(fit(row.thread.agentName, who), { color: theme.text, bold: selected && focused }) +
+        ' ' +
+        paint(row.thread.title, { color: theme.text }) +
+        paint(` · ${safeText(row.detail)}`, { color: theme.muted });
+      this.#targets[lines.length] = { pane: 'blocked', index };
+      lines.push(fitLine(line, width));
+    });
+    lines.push('');
+
+    lines.push(
+      this.#title(
+        'Threads',
+        graph.connected
+          ? `${graph.connected} between agents, then the rest · newest first`
+          : 'none between agents yet · newest first',
+        'conversations',
+        focused,
+        width,
+      ),
+    );
+    if (!graph.rows.length && conversationRows)
+      lines.push(fitLine(paint('  Nothing yet in your threads with these agents.', { color: theme.muted }), width));
+    const rowsStart = start(graph.rows.length, conversationRows, this.#cursor.conversations);
+    graph.rows.slice(rowsStart, rowsStart + conversationRows).forEach((row: ConversationRow, offset) => {
+      const index = rowsStart + offset;
+      const selected = index === this.#cursor.conversations && this.#pane === 'conversations';
+      const state = row.shown ? this.#threadState(row.thread, graph.holds, now) : { text: '', color: theme.muted };
+      const latest = row.shown ? row.thread.latest : undefined;
+      const line =
+        pointer(selected) +
+        age(row.shown ? row.thread.lastActivity : undefined) +
+        ' ' +
+        paint(fit(state.text, 26), { color: state.color }) +
+        ' ' +
+        paint(`${'  '.repeat(row.depth)}${row.depth ? '└ ' : ''}`, { color: theme.muted }) +
+        paint(safeText(row.text), {
+          color: row.connected ? theme.text : theme.secondary,
+          bold: selected && focused,
+        }) +
+        paint(row.shown ? ` · ${row.thread.title}` : '', { color: row.connected ? theme.text : theme.secondary }) +
+        paint(latest ? ` — ${latest.by === 'you' ? 'you: ' : ''}${latest.text}` : '', { color: theme.muted });
+      this.#targets[lines.length] = { pane: 'conversations', index };
+      lines.push(fitLine(line, width));
+    });
+    lines.push('');
+
+    lines.push(this.#title('Agents', '', 'agents', focused, width));
     const name = Math.max(10, Math.min(20, Math.floor(width * 0.2)));
     const model = Math.max(10, Math.min(28, Math.floor(width * 0.24)));
     const status = 11;
@@ -791,18 +959,14 @@ export class FleetView extends Screen {
     const requests = 14;
     const header = `  ${fit('Agent', name)} ${fit('Status', status)} ${fit('Model', model)} ${fit('Last active', last)} ${fit('Requests', requests)} Schedules`;
     lines.push(fitLine(paint(header, { color: theme.muted }), width));
-
-    const feedMin = 6;
-    const agentRows = Math.max(1, Math.min(agents.length, height - lines.length - feedMin - 3));
-    const agentStart = Math.max(0, Math.min(this.#agentCursor - agentRows + 1, agents.length - agentRows));
     if (!agents.length)
       lines.push(
         fitLine(paint('  No managed agents yet. Ctrl+N in Agents creates one.', { color: theme.muted }), width),
       );
+    const agentStart = start(agents.length, agentRows, this.#cursor.agents);
     agents.slice(agentStart, agentStart + agentRows).forEach((agent, offset) => {
       const index = agentStart + offset;
-      const selected = index === this.#agentCursor;
-      const active = selected && focused && this.#pane === 'agents';
+      const selected = index === this.#cursor.agents && this.#pane === 'agents';
       const state = this.#status(agent, now);
       const sched = fleet.schedulesError
         ? '?'
@@ -815,8 +979,8 @@ export class FleetView extends Screen {
       const owed = agent.open ? `${agent.open} open${agent.due ? `, ${agent.due} due` : ''}` : '—';
       const lastText = agent.lastActivity ? formatAgo(new Date(agent.lastActivity).toISOString(), now) : '—';
       const line =
-        paint(selected ? '▸ ' : '  ', { color: theme.accent }) +
-        paint(fit(agent.name, name), { color: theme.text, bold: active }) +
+        pointer(selected) +
+        paint(fit(agent.name, name), { color: theme.text, bold: selected && focused }) +
         ' ' +
         paint(fit(state.text, status), { color: state.color }) +
         ' ' +
@@ -830,42 +994,11 @@ export class FleetView extends Screen {
       this.#targets[lines.length] = { pane: 'agents', index };
       lines.push(fitLine(line, width));
     });
-    const unread = agents.find((agent, index) => index === this.#agentCursor && (agent.error || agent.slow));
     if (unread?.error) lines.push(fitLine(paint(`  ${unread.name}: ${unread.error}`, { color: theme.error }), width));
     else if (unread?.slow)
       lines.push(
         fitLine(paint(`  ${unread.name} ${unread.slow} · Showing its last read.`, { color: theme.warning }), width),
       );
-
-    lines.push('');
-    lines.push(
-      fitLine(
-        paint('Activity', { color: this.#pane === 'feed' && focused ? theme.accent : theme.text, bold: true }) +
-          paint(' · newest first', { color: theme.muted }),
-        width,
-      ),
-    );
-    const feedRows = Math.max(0, height - lines.length);
-    if (!events.length && feedRows)
-      lines.push(fitLine(paint('  Nothing yet in your threads with these agents.', { color: theme.muted }), width));
-    const feedStart = Math.max(0, Math.min(this.#feedCursor - feedRows + 1, events.length - feedRows));
-    const kindColor = { you: theme.secondary, agent: theme.text, signal: theme.highlight, run: theme.accent };
-    const who = Math.max(10, Math.min(16, Math.floor(width * 0.16)));
-    events.slice(feedStart, feedStart + feedRows).forEach((event, offset) => {
-      const index = feedStart + offset;
-      const selected = index === this.#feedCursor && this.#pane === 'feed';
-      const speaker = event.kind === 'you' ? 'you →' : event.kind === 'agent' ? 'replied' : '';
-      const line =
-        paint(selected ? '▸ ' : '  ', { color: theme.accent }) +
-        paint(fit(formatAgo(new Date(event.at).toISOString(), now), 12), { color: theme.muted }) +
-        ' ' +
-        paint(fit(event.agentName, who), { color: theme.text, bold: selected && focused }) +
-        ' ' +
-        paint(speaker ? `${speaker} ` : '', { color: theme.muted }) +
-        paint(safeText(event.text), { color: kindColor[event.kind] });
-      this.#targets[lines.length] = { pane: 'feed', index };
-      lines.push(fitLine(line, width));
-    });
     return lines.slice(0, height);
   }
 }

@@ -1,6 +1,6 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { getCurrentOrgId, getToken, loadCredentials, openBrowser, setCurrentOrgId } from '../auth/credentials.js';
 import { workstationSession } from './workstation-session.js';
 
@@ -48,9 +48,31 @@ export const workstationApiKeyStore = {
   save: (organizationId: string, apiKey: string | undefined) => writeEntry(API_KEYS_FILE, organizationId, apiKey),
 };
 
-export async function workstationAction(options: { project?: string; resourceId?: string; apiUrl?: string }) {
+/**
+ * The Neovim config to run in sandbox editors in place of the Workstation's: `--nvim-config` alone means the usual
+ * one (`$XDG_CONFIG_HOME/nvim`, or `~/.config/nvim`), and the option wins over `MASTRA_WORKSTATION_NVIM_CONFIG`.
+ */
+export async function nvimConfigDir(option: string | boolean | undefined): Promise<string | undefined> {
+  const value = option ?? process.env.MASTRA_WORKSTATION_NVIM_CONFIG;
+  if (value === undefined || value === false || value === '') return undefined;
+  const dir =
+    value === true
+      ? join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'nvim')
+      : resolve(value.replace(/^~(?=$|\/)/, homedir()));
+  if (!(await stat(dir).catch(() => undefined))?.isDirectory())
+    throw new Error(`No Neovim config at ${dir}. Pass --nvim-config with the directory holding your init.lua.`);
+  return dir;
+}
+
+export async function workstationAction(options: {
+  project?: string;
+  resourceId?: string;
+  apiUrl?: string;
+  nvimConfig?: string | boolean;
+}) {
   if (!process.stdin.isTTY || !process.stdout.isTTY)
     throw new Error('mastra workstation requires an interactive terminal.');
+  const nvimConfig = await nvimConfigDir(options.nvimConfig);
   const envToken = process.env.MASTRA_PLATFORM_ACCESS_TOKEN || process.env.MASTRA_API_TOKEN;
   const accessToken = envToken || (await getToken());
   const credentials = envToken ? undefined : await loadCredentials();
@@ -83,7 +105,7 @@ export async function workstationAction(options: { project?: string; resourceId?
     projectId: options.project || process.env.MASTRA_PROJECT_ID,
     resourceId,
     mastraCode: { launch: { command: process.execPath, args: [...process.execArgv, ...process.argv.slice(1)] } },
-    editor: { sandboxStore: workstationSandboxStore, sshDir: SSH_DIR },
+    editor: { sandboxStore: workstationSandboxStore, sshDir: SSH_DIR, ...(nvimConfig ? { nvimConfig } : {}) },
     // An environment token's organization comes from MASTRA_ORG_ID, not the saved login, so an
     // in-app switch is kept for the session only in that case.
     onOrganizationChange: envToken ? undefined : organizationId => setCurrentOrgId(organizationId),
