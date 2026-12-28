@@ -68,6 +68,7 @@ export const Folded: Story = {};
 
 export const Expanded: Story = { args: { defaultOpen: true } };
 
+/** Between two paragraphs of a reply. */
 export const Inline: Story = {
   args: { defaultOpen: true },
   decorators: [
@@ -81,6 +82,7 @@ export const Inline: Story = {
   ],
 };
 
+/** Nothing to open, so no chevron. */
 export const WithoutBody: Story = {
   args: {
     icon: <IconSparklesTwo aria-hidden />,
@@ -98,6 +100,7 @@ export const Running: Story = {
   args: { icon: <IconConsole aria-hidden />, label: 'Running command', detail: 'pnpm test', status: 'running' },
 };
 
+/** The line is marked as failed, and its body says why. */
 export const Failed: Story = {
   args: {
     label: 'Write file',
@@ -108,6 +111,7 @@ export const Failed: Story = {
   },
 };
 
+/** Opens and closes from the keyboard. */
 export const KeyboardDisclosure: Story = {
   play: async ({ canvasElement }) => {
     const trigger = within(canvasElement).getByRole('button');
@@ -187,6 +191,7 @@ function ControlledExample() {
   );
 }
 
+/** Built from the parts, with the app holding whether it is open. */
 export const ComposedAndControlled: Story = {
   render: () => <ControlledExample />,
 };

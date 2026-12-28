@@ -39,7 +39,7 @@ import type { PublicSchema } from '@mastra/core/schema';
 import type { ApiRoute } from '@mastra/core/server';
 import { TaskSignalProvider } from '@mastra/core/signals';
 import type { SignalProvider } from '@mastra/core/signals';
-import { MastraCompositeStore } from '@mastra/core/storage';
+import { InMemoryDB, InMemorySchedulesStorage, MastraCompositeStore } from '@mastra/core/storage';
 import { DEFAULT_GOAL_JUDGE_PROMPT } from '@mastra/core/tools';
 import type { MastraEmbeddingOptions, MastraVector } from '@mastra/core/vector';
 import type { DuckDBStore } from '@mastra/duckdb';
@@ -151,6 +151,7 @@ import {
   shortScheduleId,
   ThreadScheduler,
 } from './schedules/index.js';
+import type { ThreadSchedulerOptions } from './schedules/index.js';
 import { stateSchema } from './schema.js';
 import type { MastraCodeState } from './schema.js';
 
@@ -165,6 +166,7 @@ import { registerSessionAndWaitForMaintenance, UNKNOWN_OWNER, unregisterSession 
 import { createResourceNotificationDispatcher, shouldHoldNotificationDelivery } from './utils/notification-dispatch.js';
 import { readNotificationNotBefore } from './utils/notification-not-before.js';
 import {
+  getAppDataDir,
   detectProject,
   getObservabilityDatabasePath,
   getStorageConfig,
@@ -527,7 +529,7 @@ export interface MastraCodeConfig {
   /**
    * Enable the experimental agent schedule tools (`schedule_create`,
    * `schedule_list`, `schedule_update`, `schedule_run`), which manage the same
-   * process-local schedules as `/schedules`. Defaults to the
+   * saved schedules as `/schedules`. Defaults to the
    * `signals.experimentalScheduleTools` global setting (off).
    */
   scheduleTools?: boolean;
@@ -1348,25 +1350,23 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
     };
   };
 
-  // `/schedules` lives in this process only: timers fire it and it dies with
-  // the process, so other Mastra Code processes sharing the database never
-  // see or fire it. File-backed schedules are assembled at fire time so script
-  // output and file edits are current; scripts run via execFile on the literal
-  // path with the workspace as cwd — the extra prompt never reaches a command
-  // line. Idle wakes use the shared wake stream options so a model is
-  // selected for the woken run (see getWakeStreamOptions).
-  const threadScheduler = new ThreadScheduler({
+  const schedulerOptions: Omit<ThreadSchedulerOptions, 'isSelected'> = {
+    schedules: await storage.getStore('schedules'),
+    fallbackSchedules: new InMemorySchedulesStorage({ db: new InMemoryDB() }),
+    consentDir: path.join(getAppDataDir(), 'schedule-consent'),
+    projectPath: project.rootPath,
     assemblePrompt: schedule =>
       assembleSchedulePrompt(schedule, {
         cwd: project.rootPath,
         runScript,
         readFile: absPath => readFile(absPath, 'utf8'),
       }),
-    deliver: async (schedule, assembled) => {
+    deliver: async (schedule, assembled, isCurrent) => {
       const target = { resourceId: schedule.resourceId, threadId: schedule.threadId };
       const owner = await resolveWakeOwner(target);
       const streamOptions =
         owner && owner !== FOREIGN_THREAD ? await getWakeStreamOptions({ ...target, owner }) : undefined;
+      if (!isCurrent()) return;
       // A busy thread gets the prompt as the running agent's next input
       // (`deliver`); `persist` would only write it to history without a run.
       const accepted = await codeAgent.sendSignal(
@@ -1395,10 +1395,17 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
     onError: (error, schedule) => {
       console.warn(`Schedule ${shortScheduleId(schedule.id)} failed to fire:`, error);
     },
-  });
+  };
+  // One per open session, for the thread that session has selected.
+  const threadSchedulers = new Map<Session<MastraCodeState>, ThreadScheduler>();
   const scheduleTools = useScheduleTools
     ? createScheduleTools({
-        scheduler: threadScheduler,
+        schedulerFor: ({ threadId, resourceId }) => {
+          for (const [session, scheduler] of threadSchedulers) {
+            if (session.thread.getId() === threadId && session.identity.getResourceId() === resourceId)
+              return scheduler;
+          }
+        },
         fileOptions: () => ({
           cwd: project.rootPath,
           homeDir: homedir(),
@@ -2192,6 +2199,29 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
     sessionDeleted.get(session)?.resolve();
   });
 
+  controller.onSessionCreated(session => {
+    const scheduler = new ThreadScheduler({
+      ...schedulerOptions,
+      isSelected: ({ threadId, resourceId }) =>
+        session.thread.getId() === threadId && session.identity.getResourceId() === resourceId,
+    });
+    threadSchedulers.set(session, scheduler);
+    const select = () => scheduler.activate(session.thread.getId(), session.identity.getResourceId());
+    scheduler.unsubscribe = session.subscribe(event => {
+      if (event.type === 'thread_changed' || event.type === 'thread_created') select();
+      if (event.type !== 'thread_deleted') return;
+      if (!session.thread.getId()) select();
+      scheduler
+        .deleteThread(event.threadId, session.identity.getResourceId())
+        .catch(error => console.warn('Could not remove the schedules of a deleted thread:', error));
+    });
+    select();
+  });
+  controller.onSessionDeleted(session => {
+    threadSchedulers.get(session)?.stop();
+    threadSchedulers.delete(session);
+  });
+
   const sessionPeerCleanup = new WeakMap<Session<MastraCodeState>, () => void>();
   // Thread ownership advertisement is part of experimental cross-agent
   // communication: without it, sessions never claim or advertise their thread to
@@ -2280,7 +2310,7 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
 
     // Claims first, so a restarted process can take the thread while the slower steps run.
     await settle(releaseThreadClaims);
-    await settle(stopPluginSignalProviders, () => threadScheduler.stop());
+    await settle(stopPluginSignalProviders, ...[...threadSchedulers.values()].map(scheduler => () => scheduler.stop()));
     // A start still in flight finishes against open storage, then all polling stops. The wait is
     // bounded by its storage reads: starting polling schedules the first poll without awaiting it.
     await Promise.all(pendingGithubPollingStarts);
@@ -2458,8 +2488,8 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
      * keeps firing for a controller that is gone.
      */
     stopPluginSignalProviders,
-    /** Process-local `/schedules` scheduler. Call `stop()` on shutdown. */
-    threadScheduler,
+    /** The scheduler running the schedules of an open session's selected thread. */
+    getThreadScheduler: (session: Session<MastraCodeState>) => threadSchedulers.get(session),
     /**
      * Starts delivering the due notifications of this controller's sessions'
      * resources from this process. Called by the composition layer once the
@@ -2621,6 +2651,8 @@ export async function bootLocalAgentController(config?: MastraCodeConfig) {
 
   return {
     ...base,
+    /** Runs `/schedules` for this session's selected thread. `shutdown()` stops it. */
+    threadScheduler: base.getThreadScheduler(session),
     session,
     knowledgeInspector,
     knowledgeInspectorUnavailableReason,

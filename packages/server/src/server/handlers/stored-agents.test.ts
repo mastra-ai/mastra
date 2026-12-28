@@ -9,7 +9,12 @@ import { MASTRA_RESOURCE_ID_KEY, MASTRA_USER_PERMISSIONS_KEY } from '../constant
 import { HTTPException } from '../http-exception';
 import { createStoredAgentBodySchema, updateStoredAgentBodySchema } from '../schemas/stored-agents';
 import type { ServerContext } from '../server-adapter';
-import { ACTIVATE_AGENT_VERSION_ROUTE, GET_AGENT_VERSION_ROUTE } from './agent-versions';
+import {
+  ACTIVATE_AGENT_VERSION_ROUTE,
+  CREATE_AGENT_VERSION_ROUTE,
+  GET_AGENT_VERSION_ROUTE,
+  RESTORE_AGENT_VERSION_ROUTE,
+} from './agent-versions';
 import {
   LIST_STORED_AGENTS_ROUTE,
   GET_STORED_AGENT_ROUTE,
@@ -2059,6 +2064,30 @@ describe('Stored Agents Handlers', () => {
 
         expect(updated.modelList ?? []).toEqual([]);
         expect((await agentsStore.getLatestVersion(agentId))?.modelList ?? []).toEqual([]);
+      });
+
+      it('keeps the model list in a version made by hand or restored from an older one', async () => {
+        const agentId = 'model-list-version-test';
+        const modelList = [modelEntry('gpt-6-luna'), modelEntry('gpt-6.2-sol')];
+        const { agentsStore, lifecycleMastra, publishedVersion } = await setupPublishedAgent(
+          agentId,
+          undefined,
+          modelList,
+          'gpt-6-luna',
+        );
+
+        await CREATE_AGENT_VERSION_ROUTE.handler({ ...createTestContext(lifecycleMastra), agentId });
+        const created = await agentsStore.getLatestVersion(agentId);
+        await RESTORE_AGENT_VERSION_ROUTE.handler({
+          ...createTestContext(lifecycleMastra),
+          agentId,
+          versionId: publishedVersion.id,
+        });
+        const restored = await agentsStore.getLatestVersion(agentId);
+
+        expect([created?.versionNumber, restored?.versionNumber]).toEqual([2, 3]);
+        expect(created?.modelList).toEqual(modelList);
+        expect(restored?.modelList).toEqual(modelList);
       });
 
       // Studio sends the single model and the list on every save; the run follows the list.

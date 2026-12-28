@@ -178,6 +178,26 @@ export class ConvexDB extends MastraBase {
     });
   }
 
+  async compareAndSetThreadMetadata(args: {
+    id: string;
+    resourceId?: string;
+    expected: Record<string, unknown>;
+    metadata: Record<string, unknown>;
+  }): Promise<
+    | { status: 'changed' | 'missing' }
+    | {
+        status: 'written';
+        thread: Omit<StorageThreadType, 'createdAt' | 'updatedAt'> & { createdAt: string; updatedAt: string };
+      }
+  > {
+    return this.client.callStorage({
+      op: 'compareAndSetThreadMetadata',
+      tableName: TABLE_THREADS,
+      ...args,
+      updatedAt: new Date().toISOString(),
+    });
+  }
+
   async updateThread({
     id,
     title,

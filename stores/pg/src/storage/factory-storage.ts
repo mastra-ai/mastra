@@ -16,6 +16,7 @@ import pg from 'pg';
 import type { Pool, PoolClient } from 'pg';
 
 import { guardCheckedOutClientErrors } from '../shared/pool-error-guard';
+import { isDuplicateRelationError } from './db/pg-errors';
 import { toPgJson } from './db/sanitize-json';
 import { PostgresStore } from './index';
 
@@ -659,9 +660,18 @@ export class PgFactoryStorage extends FactoryStorage {
     }
   }
 
+  /** `IF NOT EXISTS` is not atomic: a concurrent create can still fail on a catalog index once the other commits. */
+  async #createRelation(ddl: string): Promise<void> {
+    try {
+      await this.#pool.query(ddl);
+    } catch (error) {
+      if (!isDuplicateRelationError(error)) throw error;
+    }
+  }
+
   async #ensureCollection(schema: CollectionSchema): Promise<void> {
     const columns = Object.entries(schema.columns).map(([name, spec]) => this.#columnDdl(name, spec));
-    await this.#pool.query(`CREATE TABLE IF NOT EXISTS "${schema.name}" (${columns.join(', ')})`);
+    await this.#createRelation(`CREATE TABLE IF NOT EXISTS "${schema.name}" (${columns.join(', ')})`);
 
     // Additive evolution: add any columns missing from an existing table.
     for (const [name, spec] of Object.entries(schema.columns)) {
@@ -717,14 +727,14 @@ export class PgFactoryStorage extends FactoryStorage {
       } else if (index.whereNull) {
         where = ` WHERE "${index.whereNull}" IS NULL`;
       }
-      await this.#pool.query(
+      await this.#createRelation(
         `CREATE UNIQUE INDEX IF NOT EXISTS "${index.name}" ON "${schema.name}" (${index.columns
           .map(c => `"${c}"`)
           .join(', ')})${where}`,
       );
     }
     for (const index of schema.indexes ?? []) {
-      await this.#pool.query(
+      await this.#createRelation(
         `CREATE INDEX IF NOT EXISTS "${index.name}" ON "${schema.name}" (${index.columns
           .map(c => `"${c}"`)
           .join(', ')})`,

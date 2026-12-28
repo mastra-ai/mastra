@@ -48,6 +48,7 @@ import {
   withCodexFastModels,
 } from '@mastra/code-sdk/providers/model-ids';
 import type { ThinkingLevelSetting } from '@mastra/code-sdk/thinking';
+import type { AgentController } from '@mastra/core/agent-controller';
 import { getModelReasoningOptions, MastraGateway, PROVIDER_REGISTRY } from '@mastra/core/llm';
 import type { ModelReasoningOption } from '@mastra/core/llm';
 import { RequestContext } from '@mastra/core/request-context';
@@ -164,6 +165,7 @@ export interface ModelCatalog {
       hasApiKey: boolean;
       apiKeyEnvVar?: string;
       releaseDate?: string;
+      deprecated?: true;
     }>
   >;
   /** Drops cached auth so the next `listAvailableModels` call sees a credential change. */
@@ -176,6 +178,17 @@ export interface ModelCatalog {
   listModes?: () => Array<{ id: string; defaultModelId?: string }>;
   getDefaultMode?: () => { defaultModelId?: string };
   getSession?: (sessionId: string) => Promise<OMSession | undefined>;
+  /** Read stored threads, whether or not a session on this server has them open. */
+  queryThreadById?: AgentController<any>['queryThreadById'];
+  queryThreads?: AgentController<any>['queryThreads'];
+  /** Saves a thread's model without needing a live session on this server. */
+  setThreadModel?: (args: {
+    resourceId: string;
+    threadId: string;
+    modelId: string;
+    thinkingLevel?: ThinkingLevelSetting;
+    metadata?: Record<string, unknown>;
+  }) => Promise<{ live: boolean }>;
 }
 
 type CatalogModel = Awaited<ReturnType<ModelCatalog['listAvailableModels']>>[number];
@@ -222,12 +235,14 @@ async function listCatalogModels(
   )
     return models;
   const gateway = (await new MastraGateway().fetchProviders())[MASTRA_GATEWAY_CATALOG_PROVIDER];
+  const deprecated = new Set(gateway?.deprecatedModels);
   const gatewayModels = (gateway?.models ?? []).map(modelName => ({
     id: `${MASTRA_GATEWAY_CATALOG_PROVIDER}/${modelName}`,
     provider: MASTRA_GATEWAY_CATALOG_PROVIDER,
     modelName,
     hasApiKey: false,
     releaseDate: gateway?.modelReleaseDates?.[modelName],
+    deprecated: deprecated.has(modelName) || undefined,
   }));
   return [...models, ...gatewayModels];
 }
@@ -886,7 +901,7 @@ export async function buildModelCatalog({
       deploymentProviders,
     }),
   ]);
-  const builtIn: ModelCatalogEntry[] = models.flatMap(({ id, provider, modelName, releaseDate }) =>
+  const builtIn: ModelCatalogEntry[] = models.flatMap(({ id, provider, modelName, releaseDate, deprecated }) =>
     typeof id === 'string' && canUseModelProvider(access, provider)
       ? [
           {
@@ -894,6 +909,7 @@ export async function buildModelCatalog({
             provider,
             modelName,
             releaseDate,
+            deprecated,
             hasApiKey: true as const,
             reasoningOptions: getModelReasoningOptions(id),
             ...tenantModelCredential(tenantCredentials, provider),
@@ -1957,7 +1973,7 @@ export class ConfigRoutes extends Route<ConfigRoutesDeps> {
                 const packSelection: SessionModelPackSelection = {
                   modelPacks: packs.modelPackSet.modelPacks,
                   defaultModelPackId: packs.modelPackSet.defaultModelPackId,
-                  modelSelection: await readSessionModelSelection(controller, address.data, packs),
+                  modelSelection: await readSessionModelSelection(options, address.data, packs),
                 };
                 sessionPolicy = packSelection;
                 if (context) {

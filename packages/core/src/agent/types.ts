@@ -84,6 +84,7 @@ import type { Agent } from './agent';
 import type { AgentExecutionOptions, NetworkOptions, PublicAgentExecutionOptions } from './agent.types';
 import type { AgentStreamEvent } from './durable/types';
 import type { MessageList } from './message-list/index';
+import type { RunHooks } from './run-hooks';
 import type { AgentScopesConfig } from './scopes';
 import type { AgentSignalAttributes, AgentSignalType, CreatedAgentSignal } from './signals';
 import type { AgentStreamsConfig } from './streams/types';
@@ -451,6 +452,8 @@ export interface AgentAbortThreadOptions extends AgentThreadIdentityOptions {
    * never kills another instance's run.
    */
   localOnly?: boolean;
+  /** Needed to find a run on another server when the agent's `memory` is a function that reads it. */
+  requestContext?: RequestContext;
 }
 
 export interface AgentSubscribeToThreadOptions extends AgentThreadIdentityOptions {
@@ -467,6 +470,11 @@ export interface AgentSubscribeToThreadOptions extends AgentThreadIdentityOption
   withRunStatus?: boolean;
   /** Request context used to resolve the agent's memory when loading initial history. */
   requestContext?: RequestContext;
+  /**
+   * Ends this subscription when aborted, including while it is still loading history, in which case
+   * `subscribeToThread` rejects with the abort reason. Runs on the thread are not affected.
+   */
+  abortSignal?: AbortSignal;
 }
 
 export interface AgentThreadSubscription<
@@ -775,6 +783,12 @@ interface AgentConfigBase<
    * If a workspace also defines tool hooks, workspace hooks wrap the workspace tool first, then agent hooks wrap the exposed tool call.
    */
   hooks?: ToolHooks;
+  /**
+   * Callbacks for this agent's runs: step finish, finish, error, abort, suspend and generated title.
+   * On durable engines they run in whichever process runs the step, so they keep firing when
+   * the run moves to another process. Hooks set on Mastra run first, then these.
+   */
+  runHooks?: RunHooks;
   /**
    * Workflows that the agent can execute. Can be static or dynamically resolved.
    */

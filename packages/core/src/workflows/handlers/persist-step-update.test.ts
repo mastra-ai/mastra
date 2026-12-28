@@ -353,3 +353,23 @@ describe('onStepExecutionStart — durable operation skipping (#24731)', () => {
     expect(pubsub.publish).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('persistStepUpdate — active steps', () => {
+  it('keeps a step active in the saved snapshot after the run ends that step', async () => {
+    const { engine, store } = makeEngine(() => true);
+    const executionContext = baseExecutionContext({ activeStepsPath: { tool: [3] } });
+
+    await engine.persistStepUpdate({
+      workflowId: 'wf',
+      runId: 'run-1',
+      stepResults: {},
+      serializedStepGraph: [],
+      executionContext,
+      workflowStatus: 'running',
+      requestContext: new RequestContext(),
+    });
+    delete executionContext.activeStepsPath.tool;
+
+    expect(store.calls[0]!.snapshot.activeStepsPath).toEqual({ tool: [3] });
+  });
+});

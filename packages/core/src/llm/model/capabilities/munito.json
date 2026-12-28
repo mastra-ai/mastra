@@ -4,6 +4,7 @@
     "deepseek-ai/deepseek-v4.1-flash-1017",
     "deepseek-ai/deepseek-v4.1-flash-1214",
     "google/gemma-4-12b",
+    "munito/deepseek-v4.1-flash-1017-abliterated",
     "qwen/qwen3.8-27b",
     "thinkingmachines/inkling-2-mini",
     "xiaofengalg/mechvl-4b-rl",
@@ -16,6 +17,7 @@
     "deepseek-ai/deepseek-v4.1-flash-1017",
     "deepseek-ai/deepseek-v4.1-flash-1214",
     "google/gemma-4-12b",
+    "munito/deepseek-v4.1-flash-1017-abliterated",
     "qwen/qwen3.8-27b",
     "qwen/qwen4-35b-a3b",
     "thinkingmachines/inkling-2-mini",
@@ -28,48 +30,14 @@
     "deepseek-ai/deepseek-v4.1-flash-1017",
     "deepseek-ai/deepseek-v4.1-flash-1214",
     "google/gemma-4-12b",
+    "munito/deepseek-v4.1-flash-1017-abliterated",
     "qwen/qwen3.8-27b",
     "qwen/qwen4-35b-a3b",
     "thinkingmachines/inkling-2-mini",
     "zai-org/glm-5.3-flash"
   ],
   "reasoning": {
-    "thinkingmachines/inkling-2-mini": [
-      {
-        "type": "effort",
-        "values": ["minimal", "low", "medium", "high", "xhigh", "max"]
-      }
-    ],
-    "zai-org/glm-5.3-flash": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "qwen/qwen3.8-27b": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "medium", "xhigh"]
-      }
-    ],
-    "qwen/qwen4-35b-a3b": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high", "xhigh"]
-      }
-    ],
-    "google/gemma-4-12b": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "aleph-alpha/kolibri-1": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "medium", "high"]
-      }
-    ],
-    "deepseek-ai/deepseek-v4.1-flash-1214": [
+    "deepseek-ai/deepseek-v4-flash": [
       {
         "type": "effort",
         "values": ["none", "low", "high", "max"]
@@ -81,10 +49,51 @@
         "values": ["none", "low", "high", "max"]
       }
     ],
-    "deepseek-ai/deepseek-v4-flash": [
+    "deepseek-ai/deepseek-v4.1-flash-1214": [
       {
         "type": "effort",
         "values": ["none", "low", "high", "max"]
+      }
+    ],
+    "munito/deepseek-v4.1-flash-1017-abliterated": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
+      }
+    ],
+    "aleph-alpha/kolibri-1": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "medium", "high"]
+      }
+    ],
+    "qwen/qwen4-35b-a3b": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "xhigh"]
+      }
+    ],
+    "qwen/qwen3.8-27b": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "medium", "xhigh"]
+      }
+    ],
+    "google/gemma-4-12b": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "thinkingmachines/inkling-2-mini": [
+      {
+        "type": "effort",
+        "values": ["minimal", "low", "medium", "high", "xhigh", "max"]
+      }
+    ],
+    "zai-org/glm-5.3-flash": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
       }
     ]
   }

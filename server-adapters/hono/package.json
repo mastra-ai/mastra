@@ -1,6 +1,6 @@
 {
   "name": "@mastra/hono",
-  "version": "1.7.34-alpha.9",
+  "version": "1.8.0-alpha.19",
   "description": "Mastra Hono adapter for the server",
   "type": "module",
   "main": "dist/index.js",
@@ -58,7 +58,7 @@
     "zod": "catalog:"
   },
   "peerDependencies": {
-    "@mastra/core": ">=1.92.0-0 <2.0.0-0",
+    "@mastra/core": ">=1.86.0-0 <2.0.0-0",
     "hono": "^4.13.5 || ^5.0.0"
   },
   "engines": {

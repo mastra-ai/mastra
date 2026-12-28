@@ -138,10 +138,14 @@ describe('stored agent with a model list', () => {
     expect(bodiesTo(gatewayModel)[0]?.reasoning).toMatchObject({ effort: 'high' });
   });
 
-  // Studio reorders the list and sends the single model back unchanged.
-  it('runs a reordered list in its saved order', async () => {
+  // Older saves changed the model without the list, and such an agent ran only its model.
+  it.each([
+    ['is in the list', [entry(PRIMARY), entry(FALLBACK)]],
+    ['is turned off in the list', [entry(PRIMARY), entry(FALLBACK, { enabled: false })]],
+    ['is missing from the list', [entry(PRIMARY)]],
+  ])('keeps running the saved model of an older save whose list starts with another, when it %s', async (_, list) => {
     llm.on({ model: FALLBACK }, { content: FALLBACK_REPLY });
-    const agent = await storedAgent([entry(FALLBACK), entry(PRIMARY)], { provider: 'openai', name: PRIMARY });
+    const agent = await storedAgent(list, { provider: 'openai', name: FALLBACK });
 
     await agent.generate('Summarize the release.');
 

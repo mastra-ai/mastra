@@ -243,6 +243,284 @@ export function hoistSchemaDefinitions(schema: unknown, components: OpenAPICompo
   return rootIsReferenced ? { $ref: componentRef(names[names.length - 1]!) } : rewriteRefs(root, rewrite);
 }
 
+// Shorter schemas stay inline: a ref saves little and makes the document harder to read.
+const MIN_SHARED_SCHEMA_LENGTH = 200;
+const SCHEMA_MAP_KEYWORDS = new Set(['properties', 'patternProperties', 'dependentSchemas', ...DEFINITION_KEYWORDS]);
+const SCHEMA_KEYWORDS = new Set([
+  'items',
+  'prefixItems',
+  'additionalProperties',
+  'unevaluatedItems',
+  'unevaluatedProperties',
+  'propertyNames',
+  'contains',
+  'anyOf',
+  'oneOf',
+  'allOf',
+  'not',
+  'if',
+  'then',
+  'else',
+]);
+
+/**
+ * Visits a schema. `location` names where it sits, such as `GetOrdersResponse200_Items`. `dialect` is the
+ * `$schema` of the nearest schema around it that declares one, if any.
+ */
+type SchemaVisitor = (schema: any, location: string, dialect?: string) => any;
+
+const HTTP_METHODS = new Set(['get', 'put', 'post', 'delete', 'options', 'head', 'patch', 'trace']);
+
+/** The dialect OpenAPI 3.1 reads a schema in when neither it nor the document names one. */
+const OPENAPI_DEFAULT_DIALECT = 'https://json-schema.org/draft/2020-12/schema';
+// Keywords that only some dialects know, or that changed meaning between draft-07 and 2020-12.
+const DIALECT_KEYWORDS = new Set([
+  'additionalItems',
+  'dependencies',
+  'dependentRequired',
+  'dependentSchemas',
+  'prefixItems',
+  'unevaluatedItems',
+  'unevaluatedProperties',
+  '$recursiveRef',
+  '$recursiveAnchor',
+  '$dynamicRef',
+  '$dynamicAnchor',
+]);
+
+/**
+ * Whether a schema could mean something else under another dialect: it uses a keyword from
+ * `DIALECT_KEYWORDS`, a list of `items`, or a `$ref` with siblings, which draft-07 ignores.
+ */
+function dependsOnDialect(node: unknown): boolean {
+  if (!node || typeof node !== 'object') return false;
+  if (Array.isArray(node)) return node.some(dependsOnDialect);
+  const entries = Object.entries(node);
+  if ('$ref' in node && entries.length > 1) return true;
+  return entries.some(
+    ([keyword, value]) =>
+      DIALECT_KEYWORDS.has(keyword) || (keyword === 'items' && Array.isArray(value)) || dependsOnDialect(value),
+  );
+}
+
+/** Upper-cases the first letter of each word and drops what separates them: `/orders/{id}` → `OrdersId`. */
+function toPascalCase(text: string): string {
+  return text
+    .split(/[^a-zA-Z0-9]+/)
+    .map(word => word.charAt(0).toUpperCase() + word.slice(1))
+    .join('');
+}
+
+/** Rebuilds a schema from its visited subschemas. Data such as `default` and `enum` is kept as is. */
+function mapSubschemas(schema: any, location: string, visit: SchemaVisitor, inheritedDialect?: string): any {
+  if (!schema || typeof schema !== 'object') return schema;
+  // An `$id` sets a new base URI, so refs to the document's components don't resolve inside it.
+  if (typeof schema.$id === 'string') return schema;
+  const dialect = typeof schema.$schema === 'string' ? schema.$schema : inheritedDialect;
+  const result: Record<string, any> = Object.create(null);
+  for (const [keyword, value] of Object.entries<any>(schema)) {
+    if (SCHEMA_MAP_KEYWORDS.has(keyword) && value && typeof value === 'object') {
+      const entries = Object.create(null);
+      for (const [key, child] of Object.entries(value)) {
+        // A pattern makes a poor name, so name its schema after the keyword.
+        const segment = keyword === 'patternProperties' ? 'PatternProperty' : toPascalCase(key);
+        entries[key] = visit(child, `${location}_${segment}`, dialect);
+      }
+      result[keyword] = entries;
+    } else if (SCHEMA_KEYWORDS.has(keyword)) {
+      const segment = `${location}_${toPascalCase(keyword)}`;
+      result[keyword] = Array.isArray(value)
+        ? value.map((child, index) => visit(child, `${segment}${index}`, dialect))
+        : visit(value, segment, dialect);
+    } else {
+      result[keyword] = value;
+    }
+  }
+  return result;
+}
+
+/** Rebuilds a list of parameters from their visited schemas. */
+function mapParameterSchemas(parameters: unknown, location: string, visit: SchemaVisitor): unknown {
+  if (!Array.isArray(parameters)) return parameters;
+  return parameters.map((parameter: any) => {
+    if (!parameter?.schema) return parameter;
+    const name = toPascalCase(String(parameter.name ?? ''));
+    // Without a path or a parameter name, the location says nothing about the schema.
+    const parameterLocation = location || name ? `${location}Param${name ? `_${name}` : ''}` : '';
+    return { ...parameter, schema: visit(parameter.schema, parameterLocation) };
+  });
+}
+
+/** Rebuilds an operation from its visited parameter, request body and response schemas. */
+function mapOperationSchemas(operation: any, location: string, visit: SchemaVisitor): any {
+  const mapContent = (holder: any, holderLocation: string) => {
+    if (!holder?.content) return holder;
+    const content: Record<string, any> = {};
+    for (const [mediaType, media] of Object.entries<any>(holder.content)) {
+      content[mediaType] = media?.schema ? { ...media, schema: visit(media.schema, holderLocation) } : media;
+    }
+    return { ...holder, content };
+  };
+
+  const result = { ...operation };
+  if (result.parameters) result.parameters = mapParameterSchemas(result.parameters, location, visit);
+  if (result.requestBody) result.requestBody = mapContent(result.requestBody, `${location}Body`);
+  if (result.responses) {
+    result.responses = Object.fromEntries(
+      Object.entries(result.responses).map(([status, response]) => [
+        status,
+        mapContent(response, `${location}Response${toPascalCase(status)}`),
+      ]),
+    );
+  }
+  return result;
+}
+
+/**
+ * Names the component for a shared schema after the schema itself: its `title`, else where it
+ * first sits. Returns undefined when neither gives a usable name.
+ */
+function sharedComponentName(schema: any, location: string): string | undefined {
+  for (const candidate of [schema.title, location]) {
+    if (typeof candidate !== 'string') continue;
+    const name = candidate.replace(/[^a-zA-Z0-9.\-_]/g, '_').replace(/^_+/, '');
+    if (/[a-zA-Z0-9]/.test(name)) return name;
+  }
+  return undefined;
+}
+
+/** Undoes the URI escaping of a ref. */
+function decodeRef(ref: string): string {
+  try {
+    return decodeURIComponent(ref);
+  } catch {
+    return ref; // A hand-written ref can hold a bare `%`.
+  }
+}
+
+/**
+ * Moves every schema that an OpenAPI document repeats into its components and replaces each copy
+ * with a ref. Call it once the document has all its routes: a ref in any of them can point inside
+ * a schema of another, which then has to stay as it is.
+ */
+export function shareRepeatedSchemas(document: any): void {
+  // Null-prototype maps so a route path like "__proto__" can't pollute Object.prototype.
+  const paths: Record<string, any> = Object.assign(Object.create(null), document.paths);
+  const components: OpenAPIComponentSchemas = Object.assign(createComponentSchemas(), document.components?.schemas);
+
+  // A ref can also point inside a component or path. Leave those as they are, so it still resolves.
+  const pinned = new Set<string>();
+  JSON.stringify([paths, components], (key, value) => {
+    if ((key === '$ref' || key === '$dynamicRef') && typeof value === 'string') {
+      const [, parent] = /^#(\/components\/schemas\/[^/]+|\/paths\/[^/]+)\//.exec(decodeRef(value)) ?? [];
+      if (parent) pinned.add(parent.replace(/~1/g, '/').replace(/~0/g, '~'));
+    }
+    return value;
+  });
+
+  const documentDialect = typeof document.jsonSchemaDialect === 'string' ? document.jsonSchemaDialect : undefined;
+  const sensitive = new WeakMap<object, boolean>();
+  /** The dialect a schema must carry once moved to a component, when it differs from the document's. */
+  const dialectOf = (schema: any, dialect?: string): string | undefined => {
+    if (!dialect || typeof schema.$schema === 'string') return undefined;
+    if (dialect === (documentDialect ?? OPENAPI_DEFAULT_DIALECT)) return undefined;
+    if (!sensitive.has(schema)) sensitive.set(schema, dependsOnDialect(schema));
+    return sensitive.get(schema) ? dialect : undefined;
+  };
+
+  const keys = new WeakMap<object, string | undefined>();
+  const keyOf = (schema: any, dialect?: string): string | undefined => {
+    if (!schema || typeof schema !== 'object') return undefined;
+    if (!keys.has(schema)) {
+      const key = JSON.stringify(schema);
+      // Moving a schema with its own base URI or anchor would change what refs resolve to.
+      const shareable = key.length >= MIN_SHARED_SCHEMA_LENGTH && !/"\$(?:id|anchor|dynamicAnchor)":/.test(key);
+      keys.set(schema, shareable ? key : undefined);
+    }
+    const key = keys.get(schema);
+    // The same body can mean different things under different dialects, such as a list of `items`.
+    return key && dialectOf(schema, dialect) ? `${dialect}\n${key}` : key;
+  };
+
+  const names = new Map<string, string>();
+  const existing = Object.entries(components).filter(([name]) => !pinned.has(`/components/schemas/${name}`));
+  for (const [name, schema] of existing) {
+    const key = keyOf(schema);
+    if (key && !names.has(key)) names.set(key, name);
+  }
+
+  const visitAll = (visit: SchemaVisitor) => {
+    const visitedComponents = existing.map(([name, schema]) => [name, mapSubschemas(schema, name, visit)] as const);
+    const sharedPaths = Object.entries(paths).filter(([path]) => !pinned.has(`/paths/${path}`));
+    const visitedPaths = sharedPaths.map(([path, item]) => {
+      if (!item || typeof item !== 'object') return [path, item] as const;
+      const pathName = toPascalCase(path);
+      const visited = Object.create(null);
+      for (const [field, value] of Object.entries<any>(item)) {
+        if (field === 'parameters') {
+          visited[field] = mapParameterSchemas(value, pathName, visit);
+        } else if (HTTP_METHODS.has(field) && value && typeof value === 'object' && !Array.isArray(value)) {
+          const operationName =
+            typeof value.operationId === 'string' && value.operationId
+              ? toPascalCase(value.operationId)
+              : `${toPascalCase(field)}${pathName}`;
+          visited[field] = mapOperationSchemas(value, operationName, visit);
+        } else {
+          // Everything else, such as `summary`, `servers`, `$ref` and `x-` extensions, stays as it is.
+          visited[field] = value;
+        }
+      }
+      return [path, visited] as const;
+    });
+    return { visitedComponents, visitedPaths };
+  };
+
+  // Look inside only the first copy, so a schema that repeats just because its parent does isn't shared.
+  const seen = new Set<string>();
+  const repeated = new Set<string>();
+  const count: SchemaVisitor = (schema, location, dialect) => {
+    const key = keyOf(schema, dialect);
+    if (key && (seen.has(key) || names.has(key))) {
+      repeated.add(key);
+      return schema;
+    }
+    if (key) seen.add(key);
+    mapSubschemas(schema, location, count, dialect);
+    return schema;
+  };
+  visitAll(count);
+
+  const share: SchemaVisitor = (schema, location, dialect) => {
+    const key = keyOf(schema, dialect);
+    if (!key || !repeated.has(key)) return mapSubschemas(schema, location, share, dialect);
+    let component = names.get(key);
+    if (!component) {
+      const base = sharedComponentName(schema, location);
+      if (base) {
+        component = base;
+        for (let suffix = 2; component in components; suffix++) component = `${base}_${suffix}`;
+      } else {
+        component = 'SharedSchema1';
+        for (let counter = 2; component in components; counter++) component = `SharedSchema${counter}`;
+      }
+      names.set(key, component);
+      components[component] = {}; // Reserve the name while the nested schemas are visited.
+      // Nested schemas now sit in this component, so they're named after it.
+      const shared = mapSubschemas(schema, component, share, dialect);
+      // A component is read under the document's dialect, so keep the one this schema was written in.
+      const ownDialect = dialectOf(schema, dialect);
+      components[component] = ownDialect ? { $schema: ownDialect, ...shared } : shared;
+    }
+    return { $ref: componentRef(component) };
+  };
+  const { visitedComponents, visitedPaths } = visitAll(share);
+  for (const [name, schema] of visitedComponents) components[name] = schema;
+  for (const [path, item] of visitedPaths) paths[path] = item;
+
+  document.paths = paths;
+  if (Object.keys(components).length > 0) document.components = { ...document.components, schemas: components };
+}
+
 function toComponentSchema(
   schema: PublicSchema<unknown>,
   components?: OpenAPIComponentSchemas,

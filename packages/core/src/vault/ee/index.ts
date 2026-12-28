@@ -10,7 +10,11 @@ export type { LocalEncryptionKey } from './encryption';
 
 /** Bindings use only their own grants. Other sessions check agent-owned, then user-owned grants. */
 /** `environment` only owns grants: every agent in that environment may use them, after its own grants. */
-export type VaultSubject = { kind: 'user' | 'agent' | 'environment' | 'sandbox' | 'server'; id: string };
+/** `workload` is named background code, such as an importer or a scheduled job. It uses only its own grants. */
+export type VaultSubject = {
+  kind: 'user' | 'agent' | 'workload' | 'environment' | 'sandbox' | 'server';
+  id: string;
+};
 
 export interface VaultScope {
   orgId: string;
@@ -18,8 +22,14 @@ export interface VaultScope {
   environmentId?: string;
 }
 
-/** Trusted identity. Both IDs identify an agent acting for a user. */
-export type VaultPrincipal = { userId: string; agentId?: string } | { agentId: string; userId?: string };
+/**
+ * Trusted identity. `userId` with `agentId` identifies an agent acting for a user. `workloadId` identifies background
+ * code acting for no one else; take it from registered code, never from a request.
+ */
+export type VaultPrincipal =
+  | { userId: string; agentId?: string; workloadId?: never }
+  | { agentId: string; userId?: string; workloadId?: never }
+  | { workloadId: string; userId?: never; agentId?: never };
 
 export type VaultTarget = { type: 'server'; serverId: string } | { type: 'sandbox'; sandboxId: string };
 
@@ -49,6 +59,11 @@ export type VaultCredential =
   | { type: 'static'; header: string; prefix?: string }
   | { type: 'source'; source: string; params: Record<string, unknown> }
   /**
+   * Named secret fields (e.g. `username`, `password`) encrypted together. `fields` lists the names only.
+   * With `header` and `format`, `fetch` sends the header with `{{field}}` placeholders filled in.
+   */
+  | { type: 'fields'; fields: string[]; header?: string; format?: string }
+  /**
    * Binding grants only: borrow the credential of `grantId`, a user- or agent-owned grant the binding's principal
    * can use. Checked live on every request, so revoking the parent cuts the binding off immediately.
    */
@@ -73,6 +88,7 @@ export interface VaultGrant extends VaultScope {
 
 export type NewVaultCredential =
   | { type: 'static'; secret: string; header?: string; prefix?: string }
+  | { type: 'fields'; values: Record<string, string>; header?: string; format?: string }
   | {
       type: 'source';
       source: string;
@@ -135,7 +151,9 @@ export type VaultRejection =
   | 'ambiguous_credential'
   | 'policy_denied'
   | 'runtime_not_allowed'
-  | 'source_failed';
+  | 'source_failed'
+  /** A `{{vault:...}}` reference names another grant or field, or sits where it can't be filled in. */
+  | 'reference_not_allowed';
 
 export type VaultDecision =
   | {
@@ -255,6 +273,10 @@ export interface VaultBinding {
 
 /** Restricted execution surface for tools. No grant management or credential access. */
 export interface VaultClient {
+  /**
+   * Fetches with the caller's credential for the host attached. `{{vault:<grantId>.<field>}}` in a header, JSON body
+   * or form body is replaced with that field, only when the grant is the one approved for the host.
+   */
   fetch(input: string | URL | Request, init?: RequestInit): Promise<Response>;
 }
 
@@ -303,13 +325,14 @@ export interface VaultOptions {
   tokenClaim?: string;
 }
 
-/** A grant is owned by exactly one user or one agent. */
+/** A grant has exactly one owner. */
 type OwnerScope = VaultScope &
   (
-    | { userId: string; agentId?: never; environmentOwned?: never }
-    | { agentId: string; userId?: never; environmentOwned?: never }
+    | { userId: string; agentId?: never; workloadId?: never; environmentOwned?: never }
+    | { agentId: string; userId?: never; workloadId?: never; environmentOwned?: never }
+    | { workloadId: string; userId?: never; agentId?: never; environmentOwned?: never }
     /** Owned by `environmentId`; usable by every agent acting in that exact scope. */
-    | { environmentOwned: true; environmentId: string; userId?: never; agentId?: never }
+    | { environmentOwned: true; environmentId: string; userId?: never; agentId?: never; workloadId?: never }
   );
 
 /** Trusted broker interface. Only the broker should see resolved credential headers. */
@@ -345,6 +368,9 @@ export interface VaultBroker {
 
 export { Vault, VaultUnavailableError } from './engine';
 export { CredentialSource } from './source';
+export { requestCredentialTool } from './request-credential-tool';
+export { VaultRequestError } from './requests';
+export type { NewVaultCredentialRequest, VaultCredentialRequest, VaultRequestField, VaultRequests } from './requests';
 export type {
   CredentialParams,
   CredentialRuntime,

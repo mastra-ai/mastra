@@ -120,7 +120,7 @@ it('validates owners and delegates at creation', async () => {
   await expect(grant({ userId: 'alice' }, 'x', '')).rejects.toThrow('non-empty');
   await expect(grant({ userId: 'alice' }, 'x', ['a', 'b'] as never)).rejects.toThrow('non-empty');
   await expect(vault.grants.create({ ...base, userId: 'a', agentId: 'b' } as never)).rejects.toThrow('one owner');
-  await expect(vault.grants.create(base as never)).rejects.toThrow('userId or agentId');
+  await expect(vault.grants.create(base as never)).rejects.toThrow('userId, agentId or workloadId');
 });
 
 it('keeps a plain and a delegated grant for one host apart, so neither session is ambiguous', async () => {

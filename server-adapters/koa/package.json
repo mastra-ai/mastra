@@ -1,6 +1,6 @@
 {
   "name": "@mastra/koa",
-  "version": "1.7.36-alpha.9",
+  "version": "1.7.36-alpha.19",
   "description": "Mastra Koa adapter for the server",
   "type": "module",
   "main": "dist/index.js",
@@ -55,7 +55,7 @@
     "zod": "catalog:"
   },
   "peerDependencies": {
-    "@mastra/core": ">=1.92.0-0 <2.0.0-0",
+    "@mastra/core": ">=1.86.0-0 <2.0.0-0",
     "koa": "^3.0.0"
   },
   "engines": {

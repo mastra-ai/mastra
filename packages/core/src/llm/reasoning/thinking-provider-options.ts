@@ -26,10 +26,17 @@ export function thinkingProviderOptions(
   if (!level || level === 'off') return undefined;
   const viaGateway = modelId.startsWith(MASTRA_GATEWAY_PREFIX);
   if (viaGateway && !requestableReasoningOptions(modelId, reasoningOptions)?.length) return undefined;
-  const runLevel = runThinkingLevel(modelId, level, reasoningOptions);
-  if (runLevel === 'off') return undefined;
   // The gateway's chat endpoint reads only OpenRouter's `reasoning`, whichever provider serves the model.
   const requestModelId = viaGateway ? `openrouter/${stripMastraGatewayPrefix(modelId)}` : modelId;
+  const format = thinkingRequestFormatFor(requestModelId);
+  // Without a catalog entry, limit the level to what the provider accepts.
+  const acceptedEfforts = format?.acceptedEfforts;
+  const runLevel = runThinkingLevel(
+    modelId,
+    level,
+    reasoningOptions ?? (acceptedEfforts && [{ type: 'effort', values: [...acceptedEfforts] }]),
+  );
+  if (runLevel === 'off') return undefined;
   const [provider = '', ...rest] = requestModelId.split('/');
   const bareModelId = rest.join('/');
 
@@ -49,7 +56,6 @@ export function thinkingProviderOptions(
     return thinkingConfig ? { google: { thinkingConfig } } : undefined;
   }
 
-  const format = thinkingRequestFormatFor(requestModelId);
   const options = format?.sendEffort?.(runLevel) ?? format?.enableThinking;
   return format && options ? { [format.optionsKey]: options } : undefined;
 }

@@ -51,7 +51,7 @@ export function DisconnectedLinearWorkspaces({
                 variant="ghost"
                 icon={<IconChainLink3 />}
                 disabled={linear.pending}
-                onClick={() => void linear.connect()}
+                onClick={() => void linear.reconnect({ workspaceId: workspace.workspaceId })}
               >
                 Reconnect
               </Button>

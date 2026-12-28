@@ -21,7 +21,7 @@ function Reply({ posted }: { posted: boolean }) {
 }
 
 const meta = {
-  title: 'AI/Channel thread',
+  title: 'AI/Messages/Channel Thread',
   parameters: {
     docs: {
       description: {
@@ -42,10 +42,15 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
+/** Marks where the thread began in a channel. */
 export const StartMarker: Story = {
   render: () => <ChannelThreadStart platform="slack" />,
+  play: async ({ canvasElement }) => {
+    await expect(within(canvasElement).getByRole('note')).toHaveTextContent('Started in Slack');
+  },
 };
 
+/** The reply never reached the channel, so the app offers ways to fix it. */
 export const ReplyFailed: Story = {
   render: () => (
     <TranscriptSlotsProvider
@@ -73,6 +78,23 @@ export const ReplyFailed: Story = {
   },
 };
 
+/** The reply reached the channel. */
 export const ReplySent: Story = {
   render: () => <Reply posted />,
+};
+
+/** The reply draws while the agent is still writing it. */
+export const ReplySending: Story = {
+  render: () => (
+    <ToolFactory
+      toolName="reply_in_thread"
+      toolCallId="call-1"
+      argsText='{"text":"Here’s a draft: “Hi Lee, the pilot results are in.'
+      status="running"
+      fallback={() => null}
+    />
+  ),
+  play: async ({ canvasElement }) => {
+    await expect(within(canvasElement).getByRole('status')).toHaveTextContent('Sending to Slack…');
+  },
 };

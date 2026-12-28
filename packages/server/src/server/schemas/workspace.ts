@@ -417,8 +417,8 @@ export const skillsShSearchQuerySchema = z.object({
 });
 
 export const skillsShPopularQuerySchema = z.object({
-  limit: z.coerce.number().optional().default(10).describe('Maximum number of results'),
-  offset: z.coerce.number().optional().default(0).describe('Offset for pagination'),
+  limit: z.coerce.number().int().min(1).max(200).optional().default(10).describe('Maximum number of results (1-200)'),
+  offset: z.coerce.number().int().min(0).optional().default(0).describe('Offset for pagination'),
 });
 
 export const skillsShSkillSchema = z.object({

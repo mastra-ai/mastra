@@ -29,7 +29,14 @@ async function seed(stored: number, maxPins = 20, maxTokens = 2_000) {
   for (let i = 0; i < stored; i++) {
     const vip = i % 10 === 0;
     const name = `Pin ${String(i).padStart(3, '0')}`;
-    const page = await storage.createPage({ parentId: org.id, name, body: `Body of ${name}.`, provenance: host });
+    // Unkeyed refs include generated UUIDs whose token cost varies with test file order.
+    const page = await storage.createPage({
+      parentId: org.id,
+      key: `p${i}`,
+      name,
+      body: `Body of ${name}.`,
+      provenance: host,
+    });
     await storage.addPinAudience({
       pageId: page.id,
       audience: [vip ? 'role:acme:vip' : 'org:acme'],
@@ -101,14 +108,18 @@ describe('Knowledge pin delivery cost', () => {
     );
   });
 
-  it('keeps the overflow line inside the token budget', async () => {
-    const { knowledge, context } = await seed(60, 20, 120);
+  // Five pins leave room for four names. A sixth leaves room only for the compact count.
+  it.each([
+    {
+      maxPins: 5,
+      overflow: 'Also pinned (open with knowledge_read): Pin 000, Pin 059, Pin 058, Pin 057, …and 51 more',
+    },
+    { maxPins: 20, overflow: '54 more pinned' },
+  ])('keeps the overflow line inside the token budget with maxPins=$maxPins', async ({ maxPins, overflow }) => {
+    const { knowledge, context } = await seed(60, maxPins, 120);
     const pins = await knowledge.__deliveredPins(context as never);
     expect(estimateTokenCount(pins.map(pin => pin.text).join(''))).toBeLessThanOrEqual(120);
-    const overflow = pins.find(pin => pin.id === PIN_OVERFLOW_ID)!;
-    expect(overflow.text).toMatch(/…and \d+ more$/);
-    const listed = overflow.text.replace(/^.*?: /, '').split(', ').length - 1;
-    expect(listed).toBeLessThanOrEqual(OVERFLOW_NAMES);
+    expect(pins.at(-1)).toEqual({ id: PIN_OVERFLOW_ID, text: overflow });
   });
 
   it('says nothing about overflow when every stored pin fits', async () => {
