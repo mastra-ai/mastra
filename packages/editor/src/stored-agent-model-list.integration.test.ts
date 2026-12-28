@@ -5,6 +5,8 @@ import { Mastra } from '@mastra/core/mastra';
 import { RequestContext } from '@mastra/core/request-context';
 import { InMemoryStore } from '@mastra/core/storage';
 import type { StorageConditionalField, StorageModelConfig, StorageModelListEntry } from '@mastra/core/storage';
+import { MastraServer } from '@mastra/hono';
+import { Hono } from 'hono';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { MastraEditor } from './index';
@@ -254,6 +256,59 @@ describe('stored agent with a model list', () => {
       );
 
       expect(body.reasoning).toEqual({ effort: 'high' });
+    });
+
+    // Studio reorders and edits the list through these routes, and reads it back from the draft.
+    it('keeps the saved levels of the draft when its list is reordered or an entry is edited', async () => {
+      const storage = new InMemoryStore();
+      const api = async (method: string, path: string, body?: unknown) => {
+        // A new app and agent each time, so only storage carries the list from one request to the next.
+        const agent = new Agent({
+          id: 'release-notes',
+          name: 'Release notes',
+          instructions: 'Be brief.',
+          model: [
+            { id: 'primary', model: `openai/${PRIMARY}` },
+            { id: 'fallback', model: `openai/${FALLBACK}` },
+          ],
+          editor: { model: true },
+        });
+        const mastra = new Mastra({
+          logger: false,
+          storage,
+          editor: new MastraEditor(),
+          agents: { 'release-notes': agent },
+        });
+        const app = new Hono();
+        await new MastraServer({ app, mastra }).init();
+        const response = await app.request(`/api${path}`, {
+          method,
+          headers: { 'content-type': 'application/json' },
+          body: body && JSON.stringify(body),
+        });
+        expect(response.status).toBe(200);
+        return response.json();
+      };
+      const primary = entry(PRIMARY, { id: 'primary' });
+      const fallback = entry(FALLBACK, { id: 'fallback', thinkingLevel: 'low' });
+      const agents = (await storage.getStore('agents'))!;
+      await agents.create({ agent: { id: 'release-notes', name: 'Release notes', modelList: [primary, fallback] } });
+      const published = await agents.getLatestVersion('release-notes');
+      await agents.update({ id: 'release-notes', activeVersionId: published!.id, status: 'published' });
+      const savedList = async () => (await api('GET', '/stored/agents/release-notes?status=draft')).modelList;
+
+      await api('PATCH', '/stored/agents/release-notes', {
+        modelList: [primary, { ...fallback, thinkingLevel: 'high' }],
+      });
+      await api('POST', '/agents/release-notes/models/reorder', { reorderedModelIds: ['fallback', 'primary'] });
+      expect(await savedList()).toEqual([{ ...fallback, thinkingLevel: 'high' }, primary]);
+
+      await api('POST', '/agents/release-notes/models/primary', { enabled: false });
+      await api('POST', '/agents/release-notes/models/fallback', { model: { provider: 'openai', modelId: EDITED } });
+      expect(await savedList()).toEqual([
+        { ...fallback, modelId: EDITED, thinkingLevel: 'high' },
+        { ...primary, enabled: false },
+      ]);
     });
   });
 });
