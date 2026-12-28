@@ -278,7 +278,12 @@ function threadListComparator(
 function comparableBranchInput(message: MastraDBMessage, storedType?: string) {
   // Match only OM's own metadata paths, never same-named keys in app data or tool payloads.
   const clean = (value: unknown, path: (string | null)[] = []): unknown => {
-    if (Array.isArray(value)) return value.map(item => clean(item, [...path, null]));
+    if (Array.isArray(value)) {
+      const items = isDeepStrictEqual(path, ['content', 'parts'])
+        ? value.filter(part => !(typeof part?.type === 'string' && part.type.startsWith('data-om-')))
+        : value;
+      return items.map(item => clean(item, [...path, null]));
+    }
     if (!value || typeof value !== 'object' || Object.getPrototypeOf(value) !== Object.prototype) return value;
     const entries = Object.entries(value).filter(([, item]) => item !== undefined);
     const kept = [];
