@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { PanelStack } from '../panel-stack';
 import {
   cardHeightClass,
   cardMotionClass,
@@ -19,6 +20,8 @@ export function WorkspacePanelDockCard() {
 
   return (
     <div
+      inert={!docked}
+      data-testid="workspace-files-card"
       className={cn(
         'absolute',
         '-top-[calc(var(--panel-reveal)*var(--dock-overhang))] -right-[calc(var(--panel-reveal)*var(--dock-overhang))]',
@@ -27,34 +30,31 @@ export function WorkspacePanelDockCard() {
         panelRevealClass,
       )}
     >
-      <div
-        data-resized={size !== undefined || undefined}
-        className={cn(
-          'pointer-events-auto flex max-h-full flex-col overflow-hidden',
-          '[transition-property:border-radius,box-shadow] [interpolate-size:allow-keywords]',
-          // Without keyword interpolation the height would jump while the width glides.
-          'motion-safe:supports-[interpolate-size:allow-keywords]:[transition-property:height,border-radius,box-shadow]',
-          cardMotionClass,
+      <PanelStack
+        full={size === 'full'}
+        card={{
+          'data-resized': size !== undefined || undefined,
+          className: cn(
+            '[transition-property:border-radius,box-shadow] [interpolate-size:allow-keywords]',
+            // Without keyword interpolation the height would jump while the width glides.
+            'motion-safe:supports-[interpolate-size:allow-keywords]:[transition-property:height,border-radius,box-shadow]',
+            cardMotionClass,
+            docked
+              ? cn(overlaySurfaceStyle, cardRadiusClass, cardHeightClass[size ?? 'compact'])
+              : cn(raisedSurfaceStyle, 'h-(--capsule-height) rounded-[calc(var(--capsule-height)/2)]'),
+          ),
+        }}
+        contentClassName={cn(
+          // Floored at the dock threshold's width: folded, the content keeps one layout however the chat resizes.
+          'w-[max(var(--workspace-files-card),var(--workspace-card-min))] origin-top-right self-end',
+          'transition-[opacity,filter,scale] ease-(--resize-ease) motion-reduce:transition-none',
           docked
-            ? cn(overlaySurfaceStyle, cardRadiusClass, cardHeightClass[size ?? 'compact'])
-            : cn(raisedSurfaceStyle, 'h-(--capsule-height) rounded-[calc(var(--capsule-height)/2)]'),
+            ? 'opacity-100 duration-0 [[data-panel-moved]_&]:delay-75 [[data-panel-moved]_&]:duration-(--duration-slow)'
+            : 'opacity-0 duration-(--duration-fast) motion-safe:scale-[0.96] motion-safe:blur-xs',
         )}
       >
-        <div
-          inert={!docked}
-          data-testid="workspace-files-card"
-          className={cn(
-            // Floored at the dock threshold's width: folded, the content keeps one layout however the chat resizes.
-            'flex min-h-0 w-[max(var(--workspace-files-card),var(--workspace-card-min))] grow origin-top-right flex-col self-end',
-            'transition-[opacity,filter,scale] ease-(--resize-ease) motion-reduce:transition-none',
-            docked
-              ? 'opacity-100 duration-0 [[data-panel-moved]_&]:delay-75 [[data-panel-moved]_&]:duration-(--duration-slow)'
-              : 'opacity-0 duration-(--duration-fast) motion-safe:scale-[0.96] motion-safe:blur-xs',
-          )}
-        >
-          {hasDocked && <WorkspaceFilesContent visible={docked} onSizeChange={setSize} />}
-        </div>
-      </div>
+        {hasDocked && <WorkspaceFilesContent visible={docked} onSizeChange={setSize} />}
+      </PanelStack>
     </div>
   );
 }
