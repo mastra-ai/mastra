@@ -29,7 +29,7 @@ import {
 import { reviewAssetsBaseUrl } from '../review-assets.js';
 import { layOutReview } from '../review-layout.js';
 import { MERGE_RISK_LEVELS, mergeRiskSchema } from '../review-merge-risk.js';
-import { normalizedVerdictLine, opensLaidOut, REVIEW_EXIT_OUTCOMES, reviewVerdict } from '../review-verdict.js';
+import { leadingVerdict, opensLaidOut, REVIEW_EXIT_OUTCOMES, reviewVerdict } from '../review-verdict.js';
 import { findSessionRunBinding } from '../rules/binding-context.js';
 import { exitOutcome, exitRefused } from '../rules/exit-result.js';
 import type { ExecutableSandbox } from '../sandbox/materialization.js';
@@ -77,17 +77,14 @@ interface SessionTarget {
 
 type ReviewEvent = 'approve' | 'request-changes' | 'comment';
 
-const VERDICT_LINE = /^verdict: ?(approve|request changes|changes requested)\b/;
-
 /** Returns why a review's leading `Verdict:` line contradicts the submitted event, if it does. */
 export function verdictEventMismatch(event: ReviewEvent, body: string | undefined): string | undefined {
-  const match = VERDICT_LINE.exec(normalizedVerdictLine(body) ?? '');
-  if (!match) return undefined;
-  const verdict = match[1] === 'approve' ? 'approve' : 'request changes';
+  const verdict = leadingVerdict(body);
+  if (!verdict) return undefined;
   // GitLab has no request-changes state, so a blocking verdict is published as a comment review.
   const allowed: ReviewEvent[] = verdict === 'approve' ? ['approve'] : ['request-changes', 'comment'];
   if (allowed.includes(event)) return undefined;
-  return `Review body opens with "Verdict: ${verdict}" but event is "${event}". Nothing was posted. Use event ${allowed
+  return `Review body opens with "Verdict: ${verdict === 'approve' ? 'approve' : 'request changes'}" but event is "${event}". Nothing was posted. Use event ${allowed
     .map(e => `"${e}"`)
     .join(' or ')} for this body, or regenerate the body for the verdict you intend.`;
 }
@@ -122,21 +119,6 @@ function isOwnChangeRequestRejection(err: unknown): boolean {
 
 export const OWN_CHANGE_REQUEST_WARNING =
   '> ⚠️ **Factory misconfiguration:** the review token is the PR author, so GitHub cannot record this verdict as a review or count it toward branch protection. Configure a separate reviewer token for Factory reviews.';
-
-/**
- * Puts the misconfiguration warning after the verdict and `Reviewed head:` lines, which must stay
- * first. A comment carries no review state, so a body that names no verdict gets one.
- */
-function withOwnChangeRequestWarning(body: string | undefined, verdict: 'approve' | 'request-changes'): string {
-  const lines = (body ?? '').split('\n');
-  if (!VERDICT_LINE.test(normalizedVerdictLine(body) ?? '')) {
-    lines.unshift(verdict === 'approve' ? '## Verdict: approve' : '## Verdict: request changes');
-  }
-  let at = lines.findIndex(line => line.trim().length > 0) + 1;
-  if (/^\s*reviewed head:/i.test(lines[at] ?? '')) at++;
-  lines.splice(at, 0, OWN_CHANGE_REQUEST_WARNING);
-  return lines.join('\n');
-}
 
 function authIdentity(requestContext: RequestContext) {
   const user = getFactoryAuthUserFromContext(requestContext);
@@ -1113,18 +1095,19 @@ export async function createSourceControlTools({
               : undefined;
         const { mergeRisk } = input;
         // Only a verdict is laid out; the schema requires its merge risk.
-        const published = (text: string | undefined) =>
+        const published = (notice?: string) =>
           verdict && mergeRisk
             ? layOutReview({
-                body: text,
+                body: input.body,
                 verdict,
                 mergeRisk,
+                notice,
                 reviewedHead: reviewedHead ?? undefined,
                 provider: target.provider.id,
                 assetsBaseUrl: reviewAssetsBaseUrl(process.env),
               })
-            : text;
-        const body = published(input.body);
+            : input.body;
+        const body = published();
         let review: Awaited<ReturnType<VersionControl['createReview']>>;
         let publishedAs: 'comment' | undefined;
         try {
@@ -1144,7 +1127,7 @@ export async function createSourceControlTools({
           review = await target.provider.versionControl.createReview({
             ...base,
             event: 'comment',
-            body: published(withOwnChangeRequestWarning(input.body, verdict))!,
+            body: published(OWN_CHANGE_REQUEST_WARNING)!,
           });
           publishedAs = 'comment';
         }

@@ -26,7 +26,15 @@ export function normalizedVerdictLine(body: string | undefined): string | undefi
   return (HIDDEN_VERDICT_LINE.exec(line)?.[1] ?? line)
     .replaceAll(/[*_`#>\s]+/g, ' ')
     .trim()
-    .toLowerCase();
+    .toLowerCase()
+    .replace(/^verdict :/, 'verdict:');
+}
+
+/** The verdict a body's leading `Verdict:` line names, if it has one. */
+export function leadingVerdict(body: string | undefined): 'approve' | 'request-changes' | undefined {
+  const match = /^verdict: ?(approved?|request changes|changes requested)\b/.exec(normalizedVerdictLine(body) ?? '');
+  if (!match) return undefined;
+  return match[1]!.startsWith('approve') ? 'approve' : 'request-changes';
 }
 
 /** Whether a body opens the way `layOutReview` publishes one, so it is not a verdict written for this pass. */
@@ -53,9 +61,7 @@ export function reviewVerdict(
   event: 'approve' | 'request-changes' | 'comment',
   body: string | undefined,
 ): 'approve' | 'request-changes' | undefined {
-  const match = /^verdict: ?(approve|request changes|changes requested)\b/.exec(normalizedVerdictLine(body) ?? '');
-  if (match) return match[1] === 'approve' ? 'approve' : 'request-changes';
-  return event === 'comment' ? undefined : event;
+  return leadingVerdict(body) ?? (event === 'comment' ? undefined : event);
 }
 
 /**

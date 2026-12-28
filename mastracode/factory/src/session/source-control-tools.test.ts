@@ -25,8 +25,8 @@ import {
 /** The merge risk every verdict in these tests carries. */
 const MERGE_RISK = { level: 4, reason: 'Local change with tests.' };
 /** The GitHub body of a verdict that carries it, with `rest` below the merge risk. */
-const laidOut = (verdict: 'approve' | 'request-changes', rest: string, reviewedHead?: string) =>
-  layOutReview({ body: rest, verdict, mergeRisk: MERGE_RISK, reviewedHead, provider: 'github' });
+const laidOut = (verdict: 'approve' | 'request-changes', rest: string, reviewedHead?: string, notice?: string) =>
+  layOutReview({ body: rest, verdict, mergeRisk: MERGE_RISK, reviewedHead, notice, provider: 'github' });
 
 function requestContext({ orgId = 'org-1', userId = 'user-1' } = {}) {
   const requestContext = new RequestContext();
@@ -1475,7 +1475,7 @@ describe('createSourceControlTools', () => {
         {
           changeRequestId: 17,
           event: 'approve',
-          body: `## Verdict: approve\nReviewed head: ${head}\n\nLooks good.`,
+          body: `## Verdict: approve\n\nReviewed head: ${head}\n\nLooks good.`,
         },
         setup => setup.createReview.mockRejectedValueOnce(ownPullRequest),
       );
@@ -1490,7 +1490,7 @@ describe('createSourceControlTools', () => {
         expect.objectContaining({
           event: 'comment',
           commitId: head,
-          body: laidOut('approve', `${OWN_CHANGE_REQUEST_WARNING}\n\nLooks good.`, head),
+          body: laidOut('approve', 'Looks good.', head, OWN_CHANGE_REQUEST_WARNING),
         }),
       );
     });
@@ -1520,7 +1520,7 @@ describe('createSourceControlTools', () => {
       await expect(run).resolves.toMatchObject({ publishedAs: 'comment', outcome: 'approve' });
       expect(setup.createReview).toHaveBeenLastCalledWith(
         expect.objectContaining({
-          body: laidOut('approve', `${OWN_CHANGE_REQUEST_WARNING}\nLooks good.`),
+          body: laidOut('approve', 'Looks good.', undefined, OWN_CHANGE_REQUEST_WARNING),
         }),
       );
     });
@@ -1533,7 +1533,7 @@ describe('createSourceControlTools', () => {
       await expect(run).resolves.toMatchObject({ publishedAs: 'comment', outcome: 'author-changes' });
       expect(setup.createReview).toHaveBeenLastCalledWith(
         expect.objectContaining({
-          body: laidOut('request-changes', `${OWN_CHANGE_REQUEST_WARNING}\nVerdict: needs work\nFix it.`),
+          body: laidOut('request-changes', 'Verdict: needs work\nFix it.', undefined, OWN_CHANGE_REQUEST_WARNING),
         }),
       );
     });
@@ -1602,6 +1602,18 @@ describe('createSourceControlTools', () => {
       expect(setup.createReview).not.toHaveBeenCalled();
     });
 
+    it.each([
+      ['approve', '**Verdict**: request changes\n\nThe retry loop never stops.'],
+      ['request-changes', '## Verdict: approved\n\nLooks good.'],
+      ['comment', '## Verdict: approved\n\nLooks good.'],
+    ])('refuses a %s review whose body names the other verdict', async (event, contradicting) => {
+      const { setup, execute } = await reviewTools('github');
+      await expect(
+        execute({ changeRequestId: 17, event, body: contradicting, mergeRisk: MERGE_RISK }),
+      ).resolves.toMatchObject({ error: true, message: expect.stringContaining(`but event is "${event}"`) });
+      expect(setup.createReview).not.toHaveBeenCalled();
+    });
+
     it('leaves a comment without a verdict as written', async () => {
       const { setup, execute } = await reviewTools('github');
       await expect(
@@ -1622,11 +1634,11 @@ describe('createSourceControlTools', () => {
             '<!-- Verdict: approve -->',
             `<!-- Reviewed head: ${head} -->`,
             '<!-- Merge risk: minimal (5/5, 5 is safest) -->',
-            `<picture><source media="(prefers-color-scheme: dark)" srcset="${assets}/review-approved-dark.png"><img src="${assets}/review-approved-light.png" alt="Verdict: approve" width="204"></picture>`,
+            `<picture><source media="(prefers-color-scheme: dark)" srcset="${assets}/review-approved-dark.png"><img src="${assets}/review-approved-light.png" alt="" width="204"></picture>`,
             '',
             '### Approved',
             '',
-            `Merge risk · minimal <picture><source media="(prefers-color-scheme: dark)" srcset="${assets}/merge-risk-5-dark.png"><img src="${assets}/merge-risk-5-light.png" alt="" width="73" height="10"></picture>`,
+            `Merge risk <picture><source media="(prefers-color-scheme: dark)" srcset="${assets}/merge-risk-5-dark.png"><img src="${assets}/merge-risk-5-light.png" alt="" width="73" height="10"></picture> minimal`,
             '',
             'Docs only.',
             '',
@@ -1634,7 +1646,7 @@ describe('createSourceControlTools', () => {
             '',
             'No findings.',
             '',
-            '<h6 align="right">Reviewed head · <code>cd1e590</code></h6>',
+            '<h6 align="right">Reviewed head <code>cd1e590</code></h6>',
           ].join('\n'),
         }),
       );

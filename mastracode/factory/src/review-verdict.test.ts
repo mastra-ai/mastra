@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { normalizedVerdictLine, opensLaidOut, requestsChangesVerdict } from './review-verdict.js';
+import { leadingVerdict, normalizedVerdictLine, opensLaidOut, requestsChangesVerdict } from './review-verdict.js';
 
 describe('requestsChangesVerdict', () => {
   // The Platform GitHub proxy prefixes every body it writes for a session with
@@ -28,5 +28,22 @@ describe('requestsChangesVerdict', () => {
     expect(requestsChangesVerdict('Looks fine to me.\n<!-- Verdict: request changes -->')).toBe(false);
     expect(requestsChangesVerdict('<!-- Verdict: approve --> <!-- Verdict: request changes -->')).toBe(false);
     expect(opensLaidOut('## Verdict: approve\n\nThe diff adds `<!-- Verdict: approve -->`.')).toBe(false);
+  });
+});
+
+describe('leadingVerdict', () => {
+  it.each([
+    ['## Verdict: approve', 'approve'],
+    ['## Verdict: approved', 'approve'],
+    ['**Verdict**: approve', 'approve'],
+    ['Verdict: approve (approval not recorded)', 'approve'],
+    ['**Verdict**: request changes', 'request-changes'],
+    ['Verdict : changes requested', 'request-changes'],
+    ['<!-- Verdict: request changes -->', 'request-changes'],
+    ['Verdict: approval pending', undefined],
+    ['Verdict: needs work', undefined],
+    ['Looks good.', undefined],
+  ])('reads %s', (body, verdict) => {
+    expect(leadingVerdict(body)).toBe(verdict);
   });
 });

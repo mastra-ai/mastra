@@ -15,6 +15,15 @@ const VERDICT_LINE = /^[\s*_#>]*verdict\b/i;
 const VERDICT_WORDS =
   /^[\s*_#>]*verdict[*_]*:[\s*_]*(?:approved?|request changes|changes requested)\b[\s*_.,:;\u2013\u2014-]*/i;
 const REVIEWED_HEAD_LINE = /^[\s*_>-]*reviewed head[*_]*:/i;
+const REVIEWED_HEAD_WORDS = /^[\s*_>-]*reviewed head[*_]*:[\s*_`]*[0-9a-f]+[\s*_`]*/i;
+
+/** What the model wrote on a header line after the words Factory shows itself. */
+function textAfterHeader(line: string): string {
+  const text = line.replace(REVIEWED_HEAD_LINE.test(line) ? REVIEWED_HEAD_WORDS : VERDICT_WORDS, '').trimEnd();
+  // `**Verdict: approve, safe**` opens its emphasis in the part that is cut, so the closing mark goes too.
+  const marks = line.slice(0, line.trimEnd().length - text.length).match(/\*\*|__|\*|_/g) ?? [];
+  return marks.length % 2 === 1 ? text.replace(marks.at(-1)!, '') : text;
+}
 
 /** Splits a review body after the `Verdict:` and `Reviewed head:` lines it opens with. */
 function readHeader(body: string) {
@@ -48,7 +57,8 @@ function themedImage(baseUrl: string, name: string, attributes: string): string 
  *
  * GitHub shows them as a picture, a heading and a merge-risk line, with the head as a small note at the end. The verdict,
  * the head and the merge risk also stay on top as hidden lines in the same words, for Factory, agents and anything else
- * that reads the comment without seeing the pictures. The picture shows the verdict only: an approved change can be
+ * that reads the comment without seeing the pictures. The heading says what the picture shows, so the picture has no alt
+ * text of its own and a screen reader says the verdict once. The picture shows the verdict only: an approved change can be
  * risky to merge, and a blocked one safe.
  *
  * Other providers keep the lines as written and get the merge risk as one line of text after them.
@@ -58,6 +68,7 @@ export function layOutReview({
   verdict,
   mergeRisk,
   reviewedHead,
+  notice,
   provider,
   assetsBaseUrl = DEFAULT_REVIEW_ASSETS_BASE_URL,
 }: {
@@ -66,6 +77,8 @@ export function layOutReview({
   mergeRisk: MergeRisk;
   /** The full SHA the body names, already checked against the change request. */
   reviewedHead?: string;
+  /** Something Factory has to tell the readers, shown above the findings. */
+  notice?: string;
   provider: string;
   assetsBaseUrl?: string;
 }): string {
@@ -78,6 +91,7 @@ export function layOutReview({
       attribution,
       header.join('\n').trim(),
       `**Merge risk: ${label}** (${level}/5, 5 is safest). ${reason}`,
+      notice,
       rest,
     );
   }
@@ -88,12 +102,8 @@ export function layOutReview({
     reviewedHead && `Reviewed head: ${reviewedHead}`,
     `Merge risk: ${label} (${level}/5, 5 is safest)`,
   ];
-  // Anything else the model wrote on the verdict line is kept as text.
-  const written = header
-    .filter(text => !REVIEWED_HEAD_LINE.test(text))
-    .map(text => text.replace(VERDICT_WORDS, ''))
-    .join('\n')
-    .trim();
+  // Anything else the model wrote on those lines is kept as text.
+  const written = header.map(textAfterHeader).filter(Boolean).join('\n').trim();
   const meter = themedImage(
     assetsBaseUrl,
     `merge-risk-${level}`,
@@ -103,13 +113,14 @@ export function layOutReview({
     attribution,
     [
       ...hidden.filter(Boolean).map(text => `<!-- ${text} -->`),
-      themedImage(assetsBaseUrl, picture, `alt="${line}" width="${REVIEW_PICTURE_WIDTH}"`),
+      themedImage(assetsBaseUrl, picture, `alt="" width="${REVIEW_PICTURE_WIDTH}"`),
     ].join('\n'),
     `### ${heading}`,
-    `Merge risk · ${label} ${meter}`,
+    `Merge risk ${meter} ${label}`,
     reason,
+    notice,
     written,
     rest,
-    reviewedHead && `<h6 align="right">Reviewed head · <code>${reviewedHead.slice(0, 7)}</code></h6>`,
+    reviewedHead && `<h6 align="right">Reviewed head <code>${reviewedHead.slice(0, 7)}</code></h6>`,
   );
 }

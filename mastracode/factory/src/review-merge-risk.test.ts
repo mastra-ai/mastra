@@ -28,8 +28,21 @@ describe('mergeRiskSchema', () => {
 
 describe('plainMarkdownLine', () => {
   it('escapes inline markup', () => {
-    expect(plainMarkdownLine('<img src=x> changes `core` *and* [docs](https://x.test) | #1 & more')).toBe(
-      '\\<img src=x\\> changes \\`core\\` \\*and\\* \\[docs\\](https://x.test) \\| \\#1 \\& more',
+    expect(plainMarkdownLine('<img src=x> changes *core* and [docs](x) | one & more `open')).toBe(
+      '\\<img src=x\\> changes \\*core\\* and \\[docs\\](x) \\| one \\& more \\`open',
+    );
+  });
+
+  it('keeps inline code and bare URLs as written', () => {
+    const url = 'https://github.com/o/r/blob/main/src/my_file.ts#L10';
+    expect(plainMarkdownLine(`Marks \`create_tool\` \`@deprecated\`, as in ${url}`)).toBe(
+      `Marks \`create_tool\` \`@deprecated\`, as in ${url}`,
+    );
+  });
+
+  it('mentions nobody and links no issue', () => {
+    expect(plainMarkdownLine('Asked by @octocat and @org/team in #123 and o/r#7')).toBe(
+      'Asked by @\u200Boctocat and @\u200Borg/team in \\#\u200B123 and o/r\\#\u200B7',
     );
   });
 

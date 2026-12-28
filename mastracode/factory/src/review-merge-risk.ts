@@ -36,13 +36,21 @@ export const mergeRiskSchema = z.object({
 
 export type MergeRisk = z.infer<typeof mergeRiskSchema>;
 
+/** Inline code and bare URLs, which render as written: a backslash would show up in them. */
+const VERBATIM = /((?<!`)`[^`]+`(?!`)|(?:https?:\/\/|www\.)[^\s<>]+)/;
+
 /**
- * Escapes the characters that would let a one-line reason turn into markup: emphasis, code, links, HTML, tables,
- * headings, entities, and a leading list or quote marker. GitHub and GitLab both drop the backslashes when rendering.
+ * Escapes the characters that would let a one-line reason turn into markup: emphasis, links, HTML, tables, headings,
+ * entities, and a leading list or quote marker. Inline code and bare URLs stay as they are. A zero-width space after
+ * `@` and `#` keeps the reason from mentioning people or linking issues.
  */
 export function plainMarkdownLine(text: string): string {
   return text
-    .replace(/[\\`*_[\]<>|~#&]/g, '\\$&')
+    .split(VERBATIM)
+    .map((part, i) =>
+      i % 2 === 1 ? part : part.replace(/[\\`*_[\]<>|~#&]/g, '\\$&').replace(/@(?=\w)|#(?=\d)/g, '$&\u200B'),
+    )
+    .join('')
     .replace(/^([-+=])/, '\\$1')
     .replace(/^(\d+)([.)])/, '$1\\$2');
 }
