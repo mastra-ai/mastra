@@ -31,12 +31,11 @@ env:
 
 jobs:
   regenerate:
-    # Only run on the main repository, not on forks
-    if: ${{ github.repository == 'mastra-ai/mastra' }}
+    # Only run on the main repository, not on forks, and only from main.
+    if: ${{ github.repository == 'mastra-ai/mastra' && github.ref == 'refs/heads/main' }}
     runs-on: starsling-ubuntu-26.04
     timeout-minutes: 30
     outputs:
-      base-sha: ${{ steps.base.outputs.sha }}
       # Whether each generator finished. A skipped generator leaves main's files in the artifact,
       # which looks the same as "nothing changed", so publish must not close the PR on it.
       registry-ok: ${{ steps.registry.outcome == 'success' }}
@@ -51,7 +50,7 @@ jobs:
         with:
           # Use default GITHUB_TOKEN for initial checkout
           # This is needed to access the .github/actions/app-auth action
-          ref: main
+          ref: ${{ github.sha }}
           fetch-depth: 1
           persist-credentials: false
 
@@ -61,15 +60,11 @@ jobs:
         uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
         timeout-minutes: 20
         with:
-          ref: main
+          ref: ${{ github.sha }}
           fetch-depth: 0
           # Partial clone: full history without every historical file version.
           filter: blob:none
           persist-credentials: false
-
-      - name: Record the commit the files are generated from
-        id: base
-        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Setup pnpm and Node.js
         uses: ./.github/actions/setup-pnpm-node
@@ -155,11 +150,13 @@ jobs:
       GH_REPO: ${{ github.repository }}
 
     steps:
+      # The commit this run was triggered on, never a value from the regenerate job: this
+      # checkout's app-auth action receives the app key.
       - name: Checkout
         uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
         timeout-minutes: 20
         with:
-          ref: ${{ needs.regenerate.outputs.base-sha }}
+          ref: ${{ github.sha }}
           fetch-depth: 1
           persist-credentials: false
 
@@ -178,12 +175,20 @@ jobs:
           if [ -n "${BAD}" ]; then
             echo "::error::Unexpected entries in the artifact:"; echo "${BAD}"; exit 1
           fi
-          # Every file must be one of the generated files or sit inside a generated directory.
+          # Every file must be one of the generated files, or a file the generators write directly
+          # inside a generated directory (no subdirectories). The handwritten _meta.ts files in the
+          # docs directories must match this checkout.
           while IFS= read -r f; do
             rel="${f#"${PAYLOAD}"/}"
             ok=false
             for g in ${GENERATED_FILES}; do [ "$rel" = "$g" ] && ok=true; done
-            for d in ${GENERATED_DIRS}; do case "$rel" in "$d"/*) ok=true ;; esac; done
+            name="${rel##*/}"
+            case "${rel%/*}:${name}" in
+              packages/core/src/llm/model/capabilities:*.json) ok=true ;;
+              docs/src/content/en/models/providers:*.mdx | docs/src/content/en/models/gateways:*.mdx) ok=true ;;
+              docs/src/content/en/models/providers:_meta.ts | docs/src/content/en/models/gateways:_meta.ts)
+                if cmp -s "$f" "$rel"; then ok=true; fi ;;
+            esac
             if [ "$ok" != true ]; then
               echo "::error::Unexpected file in the artifact: ${rel}"; exit 1
             fi
@@ -198,6 +203,8 @@ jobs:
           for d in ${GENERATED_DIRS}; do
             rm -rf "$d"
             if [ -d "${PAYLOAD}/$d" ]; then cp -R "${PAYLOAD}/$d" "$d"; fi
+            # The handwritten _meta.ts always comes from this checkout.
+            if git cat-file -e "HEAD:$d/_meta.ts" 2>/dev/null; then git checkout HEAD -- "$d/_meta.ts"; fi
           done
 
           git add -A -- packages/core/src/llm/model docs/src/content/en/models observability/mastra/src/metrics/pricing-data.json
