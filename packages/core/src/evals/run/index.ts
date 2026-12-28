@@ -741,7 +741,8 @@ function aggregateTurnResults(perItemTurnResults: ItemTurnResults[]): {
       }
       for (const th of turn.thresholds) {
         // Conversations can set different thresholds for one scorer on a turn, so each threshold gets its own check.
-        const key = JSON.stringify([th.id, th.threshold]);
+        const { min, max } = typeof th.threshold === 'number' ? { min: th.threshold, max: undefined } : th.threshold;
+        const key = JSON.stringify([th.id, min, max]);
         const existing = bucket.thresholds.get(key);
         if (existing) existing.scores.push(th.score);
         else bucket.thresholds.set(key, { id: th.id, scores: [th.score], threshold: th.threshold });
