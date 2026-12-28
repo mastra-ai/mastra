@@ -2,8 +2,7 @@ import type { WorkspaceChange } from '@mastra/client-js';
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { expect, fn, userEvent, within } from 'storybook/test';
 
-import { ChangeRequestBadge } from '../../../card-panel/change-request-badge';
-import type { WorkspaceChangesSummary } from './workspace-changes-card';
+import type { WorkspaceChangesSummary } from './changes-overview';
 import { WorkspaceBranchSkeleton, WorkspaceSection, WorkspaceSectionSkeleton } from './workspace-section';
 import { TooltipProvider } from '@/ds/components/Tooltip';
 
@@ -27,23 +26,13 @@ const read = (
   },
 });
 
-/** Enough files that each becomes a tile, and some don't fit. */
+/** More files than the card draws tiles for. */
 const manyFiles: WorkspaceChange[] = Array.from({ length: 64 }, (_, index) => ({
   path: `src/ledger/columns/column-${index + 1}.ts`,
   status: 'modified',
   additions: (index * 7) % 40,
   deletions: (index * 11) % 30,
 }));
-
-const openRequest = {
-  badge: (
-    <ChangeRequestBadge
-      sessionRepository="acme/ledger"
-      request={{ url: 'https://github.com/acme/ledger/pull/128', provider: 'github', number: 128, status: 'open' }}
-    />
-  ),
-  status: 'open' as const,
-};
 
 const meta = {
   title: 'Factory/Session/Workspace Section',
@@ -53,7 +42,6 @@ const meta = {
       branch: 'dana/ledger-csv-export-with-quoted-values',
       baseBranch: 'main',
       repository: 'acme/ledger',
-      provider: 'github',
     },
     changes: read(files),
     onOpen: fn(),
@@ -61,7 +49,7 @@ const meta = {
   decorators: [
     Story => (
       <TooltipProvider>
-        <div className="w-84 rounded-lg border border-border bg-surface-panel">
+        <div className="flex w-84 flex-col">
           <Story />
         </div>
       </TooltipProvider>
@@ -69,7 +57,6 @@ const meta = {
   ],
   argTypes: {
     workspace: { description: "The session's branch; without it the section says it is unavailable." },
-    changeRequest: { control: false },
     branchPlaceholder: { control: false },
     action: { control: false },
   },
@@ -78,7 +65,7 @@ const meta = {
     docs: {
       description: {
         component:
-          "A session's branch and what changed on it, in the session's side panel. The changes card opens the diff.",
+          "A session's branch and what changed on it, as a card of the session's side panel. The card opens the diff, and the branch icon copies the branch's name.",
       },
     },
   },
@@ -87,36 +74,29 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-/** Up to six files are listed by name. */
+/** A tile per file, split between the lines it adds and removes. Pointing at one names the file. */
 export const FewFiles: Story = {
   play: async ({ args, canvasElement }) => {
     const canvas = within(canvasElement);
     await userEvent.click(canvas.getByRole('button', { name: 'Changes, 4 files' }));
     await expect(args.onOpen).toHaveBeenCalledOnce();
+    await expect(canvas.getByRole('button', { name: /^Copy branch/ })).toBeVisible();
   },
 };
 
-/** Past six files each one is a tile: green mostly adds, red mostly removes, and the stronger the color the more lines changed. */
+/** Past four files, the rest are counted. */
 export const ManyFiles: Story = {
   args: { changes: read(manyFiles) },
   play: async ({ canvasElement }) => {
-    await expect(within(canvasElement).getByText(/^\+\d+ more$/)).toBeVisible();
+    await expect(within(canvasElement).getByText('+60')).toBeVisible();
   },
 };
 
-/** Conflicts come first, since they block the branch. */
+/** Conflicts come first, outlined, since they block the branch. */
 export const Conflicts: Story = {
   args: { changes: read([...files, { path: 'package.json', status: 'conflicted' }]) },
   play: async ({ canvasElement }) => {
     await expect(within(canvasElement).getByRole('button', { name: 'Changes, 5 files, 1 conflict' })).toBeVisible();
-  },
-};
-
-/** The branch's pull request sits on the line to its base. */
-export const WithPullRequest: Story = {
-  args: { changeRequest: openRequest },
-  play: async ({ canvasElement }) => {
-    await expect(within(canvasElement).getByRole('link', { name: /#128/ })).toBeVisible();
   },
 };
 

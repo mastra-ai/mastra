@@ -340,6 +340,16 @@ function holdSessionCards(sessionCard: WireCard) {
   return release;
 }
 
+const movedCard: WireCard = {
+  ...card,
+  stages: ['build'],
+  stageHistory: [
+    { stage: 'backlog', enteredAt: '2026-11-27T00:00:00.000Z', by: 'u1', exitedAt: '2026-11-28T00:00:00.000Z' },
+    { stage: 'build', enteredAt: '2026-11-28T00:00:00.000Z', by: 'u1' },
+  ],
+  sessions: { chat: { sessionId: THREAD, threadId: THREAD } },
+};
+
 const otherCard: WireCard = { ...card, id: 'w2', title: 'Tidy the settings page' };
 
 /** Starts whichever card it shows, and switches cards while a start runs. */
@@ -592,6 +602,47 @@ describe('card session', () => {
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     expect(screen.getByRole('group', { name: 'Card stage' })).toBe(stage);
     expect(within(panel).getByText('Fix the login redirect')).toBeTruthy();
+  });
+
+  it.each([
+    ['on its draft', draftHost],
+    [
+      'over its session, which has no workspace to show',
+      () => sessionHost({ routeKind: 'user-thread', sessionId: THREAD, threadId: THREAD }),
+    ],
+  ])('shows the phases a card went through in a card of their own %s', async (_, host) => {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, 0, 1200, 800));
+    onTestFinished(() => {
+      vi.restoreAllMocks();
+    });
+    serveCard(movedCard);
+    renderWithProviders(frameTree(host()));
+
+    const panel = within(await screen.findByRole('complementary', { name: 'Session panel' }));
+    const phases = await panel.findByRole('region', { name: 'Phases' });
+    expect(
+      within(phases)
+        .getByRole('button', { name: /^Phases/ })
+        .getAttribute('aria-expanded'),
+    ).toBe('true');
+    expect(within(phases).getByRole('slider', { name: 'Moves' })).toBeTruthy();
+    expect(panel.getByRole('region', { name: 'Card' }).contains(phases)).toBe(false);
+    expect(panel.queryByRole('region', { name: 'Workspace' })).toBeNull();
+  });
+
+  it("says in the phases' card that the board couldn't be read", async () => {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, 0, 1200, 800));
+    onTestFinished(() => {
+      vi.restoreAllMocks();
+    });
+    serveCard(movedCard);
+    server.use(http.get(`${API}/boards`, () => HttpResponse.json({ error: 'down' }, { status: 500 })));
+    const host = sessionHost({ routeKind: 'user-thread', sessionId: THREAD, threadId: THREAD });
+    renderWithProviders(frameTree(host));
+
+    const panel = within(await screen.findByRole('complementary', { name: 'Session panel' }));
+    const phases = await panel.findByRole('region', { name: 'Phases' });
+    expect(within(phases).getByText("Couldn't load the board, so phases aren't shown.")).toBeTruthy();
   });
 
   it("shows the card's stage on a thread its card's draft opened, even where the frame mounts with the thread", async () => {

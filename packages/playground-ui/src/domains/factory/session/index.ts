@@ -7,5 +7,7 @@ export * from './description-markdown';
 export * from './card-description';
 export * from './card-overview';
 export * from './panel-frame';
+export * from './panel-stack';
+export * from './phases-panel';
 export * from './frame';
 export * from './empty-thread-state';

@@ -1,22 +1,53 @@
 name: Labeler
 
-permissions:
-  contents: read
-  pull-requests: write
-
+# Fork PRs get a read-only token on pull_request, and GitHub blocks
+# pull_request_target on public repositories by default, so labels are applied
+# from workflow_run after labeler-trigger.yml completes. This job has no
+# checkout: actions/labeler reads the PR's changed files from the API and
+# .github/labeler.yml from the default branch.
 on:
-  - pull_request_target
+  workflow_run:
+    workflows: ['Labeler Trigger']
+    types: [completed]
+
+permissions: {}
 
 jobs:
   labeler:
+    if: |
+      github.repository == 'mastra-ai/mastra' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success'
     runs-on: starsling-ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
     steps:
-      - name: Checkout Repo
-        uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
-        timeout-minutes: 20
-        with:
-          fetch-depth: 1
-          fetch-tags: false
-          filter: 'blob:none'
-          show-progress: false
+      # workflow_run.pull_requests is empty for fork PRs, so look the PR up by
+      # its head and keep only PRs still at the commit that triggered this run.
+      - name: Find the pull request
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_OWNER: ${{ github.event.workflow_run.head_repository.owner.login }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          NUMBERS=$(gh api -X GET "repos/${GITHUB_REPOSITORY}/pulls" \
+            -f state=open -f head="${HEAD_OWNER}:${HEAD_BRANCH}" \
+            | jq -r --arg sha "$HEAD_SHA" '.[] | select(.head.sha == $sha) | .number')
+          if [ -z "$NUMBERS" ]; then
+            echo "No open pull request is at ${HEAD_SHA}; nothing to label."
+          fi
+          {
+            echo 'numbers<<EOF'
+            echo "$NUMBERS"
+            echo 'EOF'
+          } >> "$GITHUB_OUTPUT"
+
       - uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # v7
+        if: steps.pr.outputs.numbers != ''
+        with:
+          pr-number: ${{ steps.pr.outputs.numbers }}
