@@ -3187,7 +3187,7 @@ export class MessageList {
     const inputIds = new Set(Array.from(this.newUserMessagesPersisted, m => m.id));
     const continuingInput = inputIds.has(latest.id);
     return this.messages.some(m => {
-      if (m.role === 'user') return !continuingInput && inputIds.has(m.id);
+      if (m.role === 'user' || m.role === 'signal') return !continuingInput && inputIds.has(m.id);
       return (
         responseIds.has(m.id) &&
         (m.content.metadata as { mastra?: { responseBoundary?: boolean } } | undefined)?.mastra?.responseBoundary
