@@ -10,6 +10,7 @@ import {
   IconPickerSearch,
   IconPickerTrigger,
 } from '@/ds/components/IconPicker';
+import type { IconPickerTriggerProps } from '@/ds/components/IconPicker';
 import type { IconSize } from '@/ds/icons/icon-size-classes';
 
 /**
@@ -22,6 +23,7 @@ export function StoredIconPicker({
   fallback,
   defaultHue,
   size,
+  variant,
   className,
   onChange,
 }: {
@@ -33,6 +35,7 @@ export function StoredIconPicker({
   /** The hue a first pick uses, so it keeps the one the default had. */
   defaultHue?: number;
   size?: IconSize;
+  variant?: IconPickerTriggerProps['variant'];
   className?: string;
   onChange: (icon: IconAppearance | null) => void;
 }) {
@@ -43,7 +46,7 @@ export function StoredIconPicker({
       fallback={fallback}
       defaultHue={defaultHue}
     >
-      <IconPickerTrigger label={label} size={size} className={className} />
+      <IconPickerTrigger label={label} size={size} variant={variant} className={className} />
       <IconPickerContent>
         <IconPickerHeader>
           <IconPickerSearch />
