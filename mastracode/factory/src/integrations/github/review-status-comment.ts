@@ -52,9 +52,8 @@ export interface ReviewStatusAnimation {
   url: string;
   /** The same animation drawn for GitHub's dark theme, swapped in with `prefers-color-scheme`. */
   darkUrl?: string;
-  /** Still versions for readers who ask for reduced motion. */
+  /** A still version for readers who ask for reduced motion. One file, so it has to read on every theme. */
   stillUrl?: string;
-  stillDarkUrl?: string;
   /** Display width in CSS pixels. */
   width: number;
 }
@@ -246,9 +245,8 @@ function htmlAttribute(value: string): string {
  */
 function animation({ animation: image, reviewerName }: ReviewStatusView): string[] {
   const sources = [
-    // No space before `dark`: for a reader who set GitHub to one theme, its script replaces the whole `media` of every
-    // source that contains `prefers-color-scheme: dark`. That would drop the motion condition and always show the still.
-    ['(prefers-reduced-motion: reduce) and (prefers-color-scheme:dark)', image.stillDarkUrl],
+    // One still for every theme: for a reader who set GitHub to one theme, its script replaces the whole `media` of a
+    // source that names a color scheme, which would drop the motion condition.
     ['(prefers-reduced-motion: reduce)', image.stillUrl],
     ['(prefers-color-scheme: dark)', image.darkUrl],
     ['(prefers-color-scheme: light)', image.darkUrl && image.url],

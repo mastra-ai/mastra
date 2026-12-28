@@ -453,7 +453,7 @@ describe('reviewStatusAnimationFromEnv', () => {
     expect(reviewStatusAnimationFromEnv({})).toEqual(DEFAULT_REVIEW_STATUS_ANIMATION);
     const { width, ...urls } = DEFAULT_REVIEW_STATUS_ANIMATION;
     expect(width).toBe(204);
-    expect(Object.values(urls)).toHaveLength(4);
+    expect(Object.values(urls)).toHaveLength(3);
     for (const url of Object.values(urls)) {
       const path = url.split('/mastra-ai/mastra/main/')[1]!;
       expect(existsSync(fileURLToPath(new URL(`../../../../../${path}`, import.meta.url)))).toBe(true);

@@ -17,8 +17,7 @@ const workingPicture = (name: string) => `${DEFAULT_REVIEW_ASSETS_BASE_URL}/revi
 export const DEFAULT_REVIEW_STATUS_ANIMATION: ReviewStatusAnimation = {
   url: workingPicture('light'),
   darkUrl: workingPicture('dark'),
-  stillUrl: workingPicture('still-light'),
-  stillDarkUrl: workingPicture('still-dark'),
+  stillUrl: workingPicture('still'),
   width: REVIEW_PICTURE_WIDTH,
 };
 const CUSTOM_ANIMATION_WIDTH = 360;
