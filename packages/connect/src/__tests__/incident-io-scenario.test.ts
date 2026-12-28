@@ -12,7 +12,7 @@ if (provider.transport === 'mcp') throw new Error('incident-io unexpectedly uses
 const tools = provider.createTools({ connectionId: 'connection' });
 
 describe('incident.io smoke scenario', () => {
-  it('covers every tool and changes no existing alert', async () => {
+  it('covers every tool and writes to existing data only through its own action and follow-up', async () => {
     const calls: Array<{ toolId: string; input: unknown }> = [];
     const steps = await incidentIoScenario.run({
       integrationId: 'incident-io',
@@ -35,6 +35,10 @@ describe('incident.io smoke scenario', () => {
       input: { incident_id: 'real-incidents', page_size: 5 },
     });
     const writes = calls.filter(call => !/^incident_io_(list|get)_/.test(call.toolId));
-    expect(writes.filter(call => JSON.stringify(call.input).includes('real-alerts'))).toEqual([]);
+    const onExisting = writes.filter(call => JSON.stringify(call.input).includes('"real-'));
+    expect(onExisting.map(call => call.toolId).sort()).toEqual([
+      'incident_io_create_action',
+      'incident_io_create_follow_up',
+    ]);
   });
 });

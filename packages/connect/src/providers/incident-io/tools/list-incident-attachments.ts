@@ -13,7 +13,7 @@ export const listIncidentAttachmentsInputSchema = z
       .min(1)
       .optional()
       .describe('The ID of the resource in the external system. Requires resource_type.'),
-    resource_type: z.enum(attachmentResourceTypes).optional(),
+    resource_type: z.enum([...attachmentResourceTypes, 'scrubbed']).optional(),
   })
   .refine(
     value =>
