@@ -171,7 +171,7 @@ try {
     return REVIEW_PICTURE_STATES.flatMap(state => REVIEW_ASSET_THEMES.map(theme => ({ state, theme })));
   });
   for (const { state, theme } of pictures) {
-    const { still, frames, ...size } = await tab.evaluate(
+    const { frames, ...size } = await tab.evaluate(
       async ({ state, theme }) => {
         const { drawReviewPicture, REVIEW_PICTURE, reviewPictureFrames } =
           await import('/review-status/review-picture');
@@ -189,18 +189,27 @@ try {
           for (let i = 0; i < rgba.length; i += 0x8000) binary += String.fromCharCode(...rgba.subarray(i, i + 0x8000));
           return btoa(binary);
         });
-        drawReviewPicture(ctx, 0, state, theme);
-        const still = canvas.toDataURL('image/png').split(',')[1];
-        return { still, frames, width: canvas.width, height: canvas.height, fps };
+        return { frames, width: canvas.width, height: canvas.height, fps };
       },
       { state, theme },
     );
     const loop = state === 'working';
     const png = encodeAnimatedPng({ ...size, loop, frames: frames.map(frame => Buffer.from(frame, 'base64')) });
     write(`review-${state}-${theme}.png`, png);
-    // For people who ask for reduced motion: a verdict ends on its own, the loop does not.
-    if (loop) write(`review-${state}-still-${theme}.png`, Buffer.from(still, 'base64'));
   }
+
+  // For readers who ask for reduced motion: a verdict ends on its own, the loop does not. One file for every theme,
+  // because GitHub's script for a fixed theme can't choose between two sources that also ask for reduced motion.
+  const still = await tab.evaluate(async () => {
+    const { drawReviewPicture, REVIEW_PICTURE } = await import('/review-status/review-picture');
+    const { width, height, scale } = REVIEW_PICTURE;
+    const canvas = Object.assign(document.createElement('canvas'), { width: width * scale, height: height * scale });
+    const ctx = canvas.getContext('2d');
+    ctx.scale(scale, scale);
+    drawReviewPicture(ctx, 0, 'working', 'neutral');
+    return canvas.toDataURL('image/png').split(',')[1];
+  });
+  write('review-working-still.png', Buffer.from(still, 'base64'));
 } finally {
   await browser.close();
 }

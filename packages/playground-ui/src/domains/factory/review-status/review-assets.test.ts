@@ -16,20 +16,20 @@ function readPng(name: string) {
 
 // Factory links these files from `main` by name in every review it posts, so a missing, resized or endlessly looping
 // one shows up on pull requests that were reviewed long ago.
-describe.each(REVIEW_ASSET_THEMES)('review assets for the %s theme', theme => {
-  const pictureSize = {
-    width: REVIEW_PICTURE.width * REVIEW_PICTURE.scale,
-    height: REVIEW_PICTURE.height * REVIEW_PICTURE.scale,
-  };
+const pictureSize = {
+  width: REVIEW_PICTURE.width * REVIEW_PICTURE.scale,
+  height: REVIEW_PICTURE.height * REVIEW_PICTURE.scale,
+};
 
+it('ships one still working factory for reduced motion, for every theme', () => {
+  expect(readPng('review-working-still.png')).toMatchObject({ ...pictureSize, plays: undefined });
+});
+
+describe.each(REVIEW_ASSET_THEMES)('review assets for the %s theme', theme => {
   it.each(REVIEW_PICTURE_STATES)('ships the %s picture: a verdict plays once, the working factory loops', state => {
     const png = readPng(`review-${state}-${theme}.png`);
     expect(png).toMatchObject({ ...pictureSize, plays: state === 'working' ? 0 : 1 });
     expect(png.bytes).toBeLessThan(400 * 1024);
-  });
-
-  it('ships a still working factory for reduced motion', () => {
-    expect(readPng(`review-working-still-${theme}.png`)).toMatchObject({ ...pictureSize, plays: undefined });
   });
 
   it.each(MERGE_RISK_LEVELS)('ships the merge-risk meter for level %i', level => {

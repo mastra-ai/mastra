@@ -21,7 +21,7 @@ describe('the pictures Factory links in a GitHub review', () => {
   ]);
 
   it('covers the working picture, both verdicts and every merge risk, in two themes', () => {
-    expect(urls.size).toBe(4 + 2 * 2 + 5 * 2);
+    expect(urls.size).toBe(3 + 2 * 2 + 5 * 2);
   });
 
   it.each([...urls])('%s is a file in this repository', url => {

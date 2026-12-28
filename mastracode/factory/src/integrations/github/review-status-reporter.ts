@@ -18,8 +18,7 @@ function workingAnimation(baseUrl: string): ReviewStatusAnimation {
   return {
     url: picture('light'),
     darkUrl: picture('dark'),
-    stillUrl: picture('still-light'),
-    stillDarkUrl: picture('still-dark'),
+    stillUrl: picture('still'),
     width: REVIEW_PICTURE_WIDTH,
   };
 }

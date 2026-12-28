@@ -92,12 +92,11 @@ describe('renderReviewStatusComment', () => {
     const body = renderReviewStatusComment(
       view({
         state: state({ phase: 'reviewing' }),
-        animation: { ...THEMED, stillUrl: 'https://example.test/still.png', stillDarkUrl: 'https://example.test/still-dark.png' },
+        animation: { ...THEMED, stillUrl: 'https://example.test/still.png' },
       }),
     );
-    // Browsers take the first source that matches, so the still ones come before the themed animation.
+    // Browsers take the first source that matches, so the still one comes before the themed animation.
     expect(body.match(/media="[^"]*" srcset="[^"]*"/g)).toEqual([
-      'media="(prefers-reduced-motion: reduce) and (prefers-color-scheme:dark)" srcset="https://example.test/still-dark.png"',
       'media="(prefers-reduced-motion: reduce)" srcset="https://example.test/still.png"',
       `media="(prefers-color-scheme: dark)" srcset="${DARK_GIF}"`,
       `media="(prefers-color-scheme: light)" srcset="${GIF}"`,
@@ -162,9 +161,7 @@ describe('renderReviewStatusComment', () => {
     );
     expect(body).toContain('srcset="https://a.test/d.gif&quot;&gt;&lt;script&gt;"');
     expect(body).toContain('src="https://a.test/l.gif?a=1&amp;b=&quot;2&quot;"');
-    expect(body).toContain(
-      'alt="Animated drawing of a factory at work: Bot &quot;x&quot; &lt;b&gt; is',
-    );
+    expect(body).toContain('alt="Animated drawing of a factory at work: Bot &quot;x&quot; &lt;b&gt; is');
     expect(body).not.toContain('<script>');
   });
 
