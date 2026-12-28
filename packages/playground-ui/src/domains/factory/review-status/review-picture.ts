@@ -27,6 +27,8 @@ export const REVIEW_PICTURE_STATES = ['working', 'approved', 'changes'] as const
 export type ReviewPictureState = (typeof REVIEW_PICTURE_STATES)[number];
 export const REVIEW_ASSET_THEMES = ['light', 'dark'] as const;
 export type ReviewAssetTheme = (typeof REVIEW_ASSET_THEMES)[number];
+/** `neutral` reads on any background, for a picture that can't know the reader's theme. */
+export type ReviewPictureTheme = ReviewAssetTheme | 'neutral';
 
 /** Seconds of animation. `working` loops without a seam; a verdict plays once and holds its last frame. */
 export const REVIEW_PICTURE_SECONDS: Record<ReviewPictureState, number> = {
@@ -52,7 +54,15 @@ const PALETTES = {
     approved: { face: '#2ea043', side: '#1a7431' },
     changes: { face: '#e5484d', side: '#a8323a' },
   },
-} as const;
+  neutral: {
+    line: '#7d8691',
+    soft: '#7d869180',
+    ink: '#6e7781',
+    lamp: '#d4912a',
+    approved: { face: '#238636', side: '#176329' },
+    changes: { face: '#da3633', side: '#a8323a' },
+  },
+} as const satisfies Record<ReviewPictureTheme, unknown>;
 
 /** The onboarding drawing's units to picture pixels. */
 const DRAWING_SCALE = 0.6;
@@ -111,7 +121,7 @@ export function drawReviewPicture(
   ctx: CanvasRenderingContext2D,
   seconds: number,
   state: ReviewPictureState,
-  theme: ReviewAssetTheme,
+  theme: ReviewPictureTheme,
 ) {
   const colors = PALETTES[theme];
   const working = state === 'working';
@@ -212,14 +222,15 @@ export function drawReviewPicture(
     const rise = settle(progress);
     const angle = (Math.min(rise, 1.06) * Math.PI) / 2;
     const [cos, sin] = [Math.cos(angle), Math.sin(angle)];
-    const width = mix(out ? 34 : 28, 60, rise);
-    const height = mix(out ? 28 : 34, 52, rise);
+    // Starts as the ticket `conveyorTicket` left on the belt, so nothing jumps when it stands up.
+    const width = mix(34, 60, rise);
+    const height = mix(28, 52, rise);
     const thickness = mix(out ? 6 : 3, 8, rise);
     // The bottom edge stays on the belt. `right` follows the reading direction, `up` the edge that lifts, and `normal`
     // where the face looks.
     const base: World = out
       ? [mix(19 + 92 * EXIT_STOP + 28, 130, rise), 9, mix(13, 7, rise)]
-      : [-31, mix(112 - 116 * ENTRY_STOP + 34, 127, rise), mix(10, 7, rise)];
+      : [-31, mix(112 - 116 * ENTRY_STOP + 28, 127, rise), mix(10, 7, rise)];
     const right: World = out ? [0, -1, 0] : [1, 0, 0];
     const up: World = out ? [-cos, 0, sin] : [0, -cos, sin];
     const normal: World = out ? [sin, 0, cos] : [0, sin, cos];
