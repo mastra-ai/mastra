@@ -302,6 +302,24 @@ describe('runExperiment', () => {
       expect(result.failedCount).toBe(2);
     });
 
+    it('gives a failed item no score', async () => {
+      const failingAgent = createMockAgent('', true);
+      vi.mocked(mastra.getAgent).mockReturnValue(failingAgent as any);
+      vi.mocked(mastra.getAgentById).mockReturnValue(failingAgent as any);
+      const scorer = createMockScorer('output-scorer', 'Output scorer');
+
+      const result = await runExperiment(mastra, {
+        datasetId,
+        targetType: 'agent',
+        targetId: 'failing-agent',
+        scorers: [scorer],
+      });
+
+      expect(result.failedCount).toBe(2);
+      expect(scorer.run).not.toHaveBeenCalled();
+      expect(result.results.map(r => r.scores)).toEqual([[], []]);
+    });
+
     it('throws for non-existent dataset', async () => {
       await expect(
         runExperiment(mastra, {
