@@ -247,6 +247,144 @@ export function getBranchingTests(name: string, createContext: () => Promise<Bra
       expect(await read(child.thread.id)).toEqual(messages);
     });
 
+    it('keeps shared rows unchanged when the first seal arrives with a new row', async () => {
+      const { memory } = context;
+      await memory.createThread({ threadId: 'root', resourceId: 'r' });
+      const reply = message('b', 'root', 'r', 1);
+      reply.role = 'assistant';
+      await memory.saveMessages({ messages: [message('a', 'root', 'r'), reply] });
+      await memory.branchThread({ threadId: 'root', branchPointMessageId: 'b' });
+      const store = (await memory.storage.getStore('memory'))!;
+      const read = async () => (await store.listMessages({ threadId: 'root', perPage: false })).messages;
+      const before = structuredClone(await read());
+      const sealed = structuredClone(before);
+      for (const row of sealed) {
+        row.content.metadata = { mastra: { sealed: true, responseBoundary: true } };
+        Object.assign(row.content.parts[0], { metadata: { mastra: { sealedAt: 3 } } });
+        const edit = structuredClone(row);
+        edit.content.metadata = { ...edit.content.metadata, app: { sealed: true } };
+        await expect(memory.saveMessages({ messages: [edit] })).rejects.toThrow(/referenced branch prefix/);
+      }
+      await memory.saveMessages({ messages: [...sealed, message('c', 'root', 'r', 2)] });
+      const after = await read();
+      expect(after.map(row => row.id)).toEqual(['a', 'b', 'c']);
+      expect(after.slice(0, 2)).toStrictEqual(before);
+    });
+
+    it.each([false, true])(
+      'keeps the first turn that triggers buffering after a branch (background: %s)',
+      async background => {
+        const storage = context.memory.storage;
+        const usage = { inputTokens: 1, outputTokens: 1, totalTokens: 2 };
+        const observer = new MockLanguageModelV2({
+          doStream: async () => ({
+            stream: convertArrayToReadableStream([
+              { type: 'stream-start', warnings: [] },
+              { type: 'text-start', id: 'o' },
+              { type: 'text-delta', id: 'o', delta: '<observations>\n- Discussed the coast trip.\n</observations>' },
+              { type: 'text-end', id: 'o' },
+              { type: 'finish', finishReason: 'stop', usage },
+            ]),
+          }),
+        });
+        const memory = new Memory({ storage, options: { observationalMemory: { model: observer } } });
+        let release!: () => void;
+        const gate = new Promise<void>(resolve => {
+          release = resolve;
+        });
+        let calls = 0;
+        const agent = new Agent({
+          id: 'parent',
+          name: 'Parent',
+          instructions: 'Help.',
+          memory,
+          model: new MockLanguageModelV2({
+            doStream: async () => ({
+              stream:
+                background && ++calls === 3
+                  ? convertArrayToReadableStream([
+                      { type: 'stream-start', warnings: [] },
+                      { type: 'tool-call', toolCallId: 'x', toolName: 'job', input: '{}' },
+                      { type: 'finish', finishReason: 'tool-calls', usage },
+                    ])
+                  : convertArrayToReadableStream([
+                      { type: 'stream-start', warnings: [] },
+                      { type: 'text-start', id: 't' },
+                      { type: 'text-delta', id: 't', delta: 'Acknowledged' },
+                      { type: 'text-end', id: 't' },
+                      { type: 'finish', finishReason: 'stop', usage },
+                    ]),
+            }),
+          }),
+          tools: background
+            ? {
+                job: createTool({
+                  id: 'job',
+                  description: 'Job',
+                  inputSchema: z.object({}),
+                  background: { enabled: true },
+                  execute: async () => {
+                    await gate;
+                    return 'job-finished';
+                  },
+                }),
+              }
+            : {},
+        });
+        const mastra = new Mastra({
+          storage,
+          agents: { parent: agent },
+          backgroundTasks: { enabled: true },
+          logger: false,
+        });
+        const threadId = crypto.randomUUID();
+        const ask = async (text: string) => {
+          const stream = await agent.stream(text, { memory: { thread: threadId, resource: 'r' } });
+          await stream.consumeStream();
+          await memory.settled();
+        };
+        const read = async () =>
+          (await new Memory({ storage }).recall({ threadId, resourceId: 'r', perPage: false })).messages;
+        try {
+          await ask('small one');
+          await ask('small two');
+          await memory.branchThread({ threadId, branchPointMessageId: (await read()).at(-1)!.id });
+          const long = 'Fact about the coast trip. '.repeat(1400).trim();
+          await ask(long);
+          release();
+          await vi.waitFor(
+            async () => {
+              const rows = await read();
+              expect(
+                rows.some(
+                  row =>
+                    row.role === 'user' && row.content.parts.some(part => part.type === 'text' && part.text === long),
+                ),
+              ).toBe(true);
+              if (background)
+                expect(
+                  rows.some(row =>
+                    row.content.parts.some(
+                      part =>
+                        part.type === 'tool-invocation' &&
+                        part.toolInvocation.state === 'result' &&
+                        part.toolInvocation.result === 'job-finished',
+                    ),
+                  ),
+                ).toBe(true);
+            },
+            { timeout: 5000 },
+          );
+          expect(observer.doStreamCalls.length).toBeGreaterThan(0);
+        } finally {
+          release();
+          await mastra.backgroundTaskManager!.shutdown();
+          await memory.settled();
+        }
+      },
+      20000,
+    );
+
     it.each(['seal', 'estimate', 'undefined', 'assistant'])(
       'keeps the original shared row on a repeated flush: %s',
       async mode => {
