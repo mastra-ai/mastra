@@ -14,3 +14,5 @@ thinkingProviderOptions(model, 'high', getModelReasoningOptions(model));
 ```
 
 The gateway refuses `reasoning` for a model that cannot reason. For any `mastra/` model whose entry is missing or lists no reasoning, the result is now `undefined`, including providers such as DeepSeek that were asked without an entry before. Models called directly keep their provider's own options.
+
+`getModelReasoningOptions` now also finds gateway models under OpenRouter's ids, such as `mastra/anthropic/claude-opus-4.6`. It returned `undefined` for them before.
