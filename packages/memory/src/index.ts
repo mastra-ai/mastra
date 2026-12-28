@@ -1682,6 +1682,22 @@ export class Memory extends MastraMemory {
     );
   }
 
+  // A background flush can repeat the user's input alongside the result. Stores
+  // can fill in the default type and omit undefined fields on that same input.
+  private comparableBranchInput(message: MastraDBMessage, storedType?: string) {
+    return {
+      ...message,
+      type: message.type === undefined && storedType === 'text' ? 'text' : message.type,
+      content: {
+        toolInvocations: undefined,
+        reasoning: undefined,
+        experimental_attachments: undefined,
+        metadata: undefined,
+        ...message.content,
+      },
+    };
+  }
+
   private async validateMessageMutation({
     memoryStore,
     messages,
@@ -1829,6 +1845,13 @@ export class Memory extends MastraMemory {
         };
         const existingWasReferenced = existing ? compareMessageTuples(existing, cutoff) <= 0 : false;
         const resultWouldBeReferenced = compareMessageTuples(message, cutoff) <= 0;
+        if (
+          existingWasReferenced &&
+          existing?.role === 'user' &&
+          isDeepStrictEqual(this.comparableBranchInput(existing), this.comparableBranchInput(message, existing.type))
+        ) {
+          message = existing;
+        }
         if (
           (existingWasReferenced && !isDeepStrictEqual(existing, message)) ||
           (!existingWasReferenced && resultWouldBeReferenced)

@@ -26,7 +26,7 @@ function hasWaitingPrompt(content: MastraDBMessage['content'], toolCallId: strin
 
 const REQUEST_KEYS = ['suspendedTools', 'pendingToolApprovals', 'requireApprovalMetadata'];
 
-function waitingCalls({ content }: MastraDBMessage) {
+function waitingCalls({ content }: MastraDBMessage, firstRow = false) {
   const ids = new Set<string>();
   const finished = new Set<string>();
   // Approval metadata disappears as soon as execution starts, before the result is saved.
@@ -34,9 +34,9 @@ function waitingCalls({ content }: MastraDBMessage) {
     if (part.type !== 'tool-invocation') continue;
     const { state, toolCallId } = part.toolInvocation;
     if (state === 'result') {
-      // A background task returns a placeholder while it runs. Only split if it also asks for input.
+      // A running result is a placeholder that the parent still needs to replace.
       const task = part.providerMetadata?.mastra?.backgroundTask as { status?: string } | undefined;
-      if (task?.status === 'running' && hasWaitingPrompt(content, toolCallId)) ids.add(toolCallId);
+      if (task?.status === 'running' && (!firstRow || hasWaitingPrompt(content, toolCallId))) ids.add(toolCallId);
       else finished.add(toolCallId);
     } else if (state !== 'output-denied' && state !== 'output-error') ids.add(toolCallId);
     else finished.add(toolCallId);
@@ -56,7 +56,9 @@ function waitingCalls({ content }: MastraDBMessage) {
 
 export function branchPrefix(messages: MastraDBMessage[], fork: MastraDBMessage) {
   const history = messages.slice(0, messages.indexOf(fork) + 1);
-  const split = history.findIndex(row => waitingCalls(row).size > 0);
+  // A branch needs a real shared predecessor. Keep a first-row placeholder shared
+  // as before, but still reject an open prompt there and isolate later tasks.
+  const split = history.findIndex((row, index) => waitingCalls(row, index === 0).size > 0);
   if (split === 0)
     throw createThreadBranchError(
       'BRANCH_INVALID_REQUEST',
