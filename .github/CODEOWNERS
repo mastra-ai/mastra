@@ -223,3 +223,18 @@
 /examples/ @wardpeet @abhiaiyer91 @TylerBarnes
 /explorations/ @wardpeet @abhiaiyer91 @TylerBarnes
 /mastracode/ @wardpeet @abhiaiyer91 @TylerBarnes
+
+# ============================================================================
+# Generated from models.dev by regenerate-provider-registry.yml
+# ============================================================================
+# These owners review the scheduled regeneration PR. Kept last so it overrides
+# the broader llm, observability and docs owners for these files only.
+/packages/core/src/llm/model/provider-registry.json @wardpeet @abhiaiyer91 @TylerBarnes
+/packages/core/src/llm/model/provider-types.generated.d.ts @wardpeet @abhiaiyer91 @TylerBarnes
+/packages/core/src/llm/model/capabilities/ @wardpeet @abhiaiyer91 @TylerBarnes
+/observability/mastra/src/metrics/pricing-data.json @wardpeet @abhiaiyer91 @TylerBarnes
+/docs/src/content/en/models/index.mdx @wardpeet @abhiaiyer91 @TylerBarnes
+/docs/src/content/en/models/environment-variables.mdx @wardpeet @abhiaiyer91 @TylerBarnes
+/docs/src/content/en/models/sidebars.js @wardpeet @abhiaiyer91 @TylerBarnes
+/docs/src/content/en/models/providers/ @wardpeet @abhiaiyer91 @TylerBarnes
+/docs/src/content/en/models/gateways/ @wardpeet @abhiaiyer91 @TylerBarnes
