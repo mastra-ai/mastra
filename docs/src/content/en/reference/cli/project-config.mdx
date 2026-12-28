@@ -88,20 +88,6 @@ Paths use dots for fields and brackets for list positions, counted from 0.
       defaultValue: '{}',
     },
     {
-      name: 'mcpServers',
-      type: 'Record<key, { name: string; url: string }>',
-      description:
-        'Remote MCP servers. Use an HTTPS endpoint without credentials or a fragment. Never put secrets in the URL. The key internal is reserved. Setup asks you to sign in with OAuth once for each server that agents use.',
-      isOptional: true,
-    },
-    {
-      name: 'schedules',
-      type: 'Record<key, { agent: key; cron: string; prompt: string; days?: number }>',
-      description:
-        'Recurring prompts for declared agents. Use UTC with a minute and hour, followed by three asterisks. The hour can be * and the minute can be */N for N of 5, 6, 10, 12, 15, 20, or 30. For example, 0 9 * * * runs daily at 09:00 UTC. Set days to 1–90 (default 30). A project can have up to 50 schedules and each agent can have up to 10.',
-      isOptional: true,
-    },
-    {
       name: 'agents',
       type: 'Record<key, Agent>',
       description: 'The managed agents to create. See Agents.',
@@ -167,13 +153,6 @@ Each key under `agents` creates one managed agent. Other parts of the config ref
       defaultValue: '[]',
     },
     {
-      name: 'relationships',
-      type: 'Record<key, string>',
-      description:
-        "What this agent knows about each teammate, keyed by agent, up to 2,000 characters each. Both agents see the note while they're connected in a conversation, so at least one must list the other in `connectionAllowlist`. Setup turns on Knowledge to store the notes. For a shared goal, or handoffs between agents that don't message each other, use the `guidance` Knowledge page.",
-      isOptional: true,
-    },
-    {
       name: 'connections',
       type: 'Record<key, AgentConnection>',
       description:
@@ -213,30 +192,9 @@ Each key under `agents` creates one managed agent. Other parts of the config ref
       isOptional: true,
     },
     {
-      name: 'mcp',
-      type: 'Record<key, { alwaysAllow?: string[] }>',
-      description:
-        'mcpServers the agent uses. Every tool needs approval before it runs, except the tools listed in alwaysAllow. Use {} to require approval for all of them.',
-      isOptional: true,
-    },
-    {
       name: 'deployMcp',
       type: 'boolean',
       description: "Connects the MCP server of the project's production deploy. Unset means on.",
-      isOptional: true,
-    },
-    {
-      name: 'editProjectGuidance',
-      type: 'boolean',
-      description:
-        "Lets the agent edit the project's Knowledge pages, including every page in this config. Only runs that a person starts can edit them, not scheduled runs or Factory cards.",
-      isOptional: true,
-    },
-    {
-      name: 'sharedFiles',
-      type: "'read' | 'write'",
-      description:
-        "Lets the agent list and read the files this project's agents share. write also lets it add files of up to 10 MB each. No agent can change or delete a shared file, and each read and save returns the file's SHA-256, so the files suit evidence. People can open them from the project's Filesystem page, in the agent-shared-files bucket. Unset means no access.",
       isOptional: true,
     },
     {
@@ -300,7 +258,6 @@ Each grant has a `label` and a `credential` with `type: source` and one of these
 | `http_header` | `hosts`: 1 to 20 exact lowercase hostnames the header is sent to, without schemes, paths, ports or wildcards. `header`: the header name, such as `Authorization`, to show without opening the secret. | A JSON object of header name to full value. |
 | `gcp-logging` | None | A Google Cloud service-account key. |
 | `gcp-monitoring` | None | A Google Cloud service-account key. |
-| `gcp-asset-inventory` | None | A Google Cloud service-account key. Give the account only the Cloud Asset Viewer role (`roles/cloudasset.viewer`). Google has no read-only scope for this API, so the account's roles are the only limit on what the agent can do with it. |
 
 ## Knowledge pages and files
 
@@ -365,13 +322,6 @@ Factory needs organization admin access to set up.
         'Repositories the Factory works in. connection must be a connection with provider github-app or github-app-oauth. repository is owner/name; omit it to choose the repository at setup.',
       isOptional: true,
       defaultValue: '{}',
-    },
-    {
-      name: 'incidentio',
-      type: '{ connection: key; alerts?: boolean }',
-      description:
-        'Brings new incident.io incidents into the Factory. connection must be a connection with provider incident-io. Add a rule that matches source.integration equals incidentio to choose the board and phase. incident.io must send its incident-created webhooks to Mastra. Set alerts: true to bring in new alerts too. They match source.integration equals incidentio-alert, and incident.io must also send its alert-created webhooks.',
-      isOptional: true,
     },
     {
       name: 'intake',
