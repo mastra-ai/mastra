@@ -58,7 +58,9 @@ describe('ChannelReplyGuidanceProcessor', () => {
     const text = instruction(new RequestContext(), { reply_in_thread: {} });
     expect(text).toContain('Post to that thread with `reply_in_thread`.');
     expect(text).toContain("don't post an opener");
-    expect(text).toContain('when an update wakes you with news on that work');
+    expect(text).toContain('When an update wakes you, first check who moved the work forward.');
+    expect(text).toContain('they already know: end with an empty message');
+    expect(text).toContain('post one short line on where it stands');
     expect(text).toContain('When a person prompts you from outside the thread, keep progress out of it.');
     expect(text).not.toContain('Send messages to this thread with');
   });
