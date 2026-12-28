@@ -123,11 +123,12 @@ describe('Board empty-state actions', () => {
     const user = userEvent.setup();
     const intake = await screen.findByTestId('board-column-intake');
 
+    expect(screen.getByRole('searchbox', { name: 'Search cards' })).toHaveValue('also-missing');
     await user.click(await within(intake).findByRole('button', { name: 'Clear filters' }));
 
     expect(await screen.findByText('Created later')).toBeVisible();
     expect(screen.getByText('Moved recently')).toBeVisible();
-    expect(screen.getByRole('searchbox', { name: 'Search cards' })).toHaveValue('');
+    expect(screen.getByRole('button', { name: 'Search cards' })).toBeInTheDocument();
     expect(router.state.location.search).toBe('?sort=created-newest');
     expect(within(intake).queryByRole('button', { name: 'Clear filters' })).not.toBeInTheDocument();
   });
@@ -141,6 +142,7 @@ describe('Board empty-state actions', () => {
     await user.click(screen.getByRole('menuitem', { name: 'Save as view' }));
     await user.click(await screen.findByRole('button', { name: 'Save view' }));
     await screen.findByRole('button', { name: 'Untitled view', pressed: true });
+    await user.click(screen.getByRole('button', { name: 'Search cards' }));
     await user.type(screen.getByRole('searchbox', { name: 'Search cards' }), 'missing');
 
     const intake = screen.getByTestId('board-column-intake');
@@ -148,7 +150,7 @@ describe('Board empty-state actions', () => {
 
     expect(await screen.findByText('Moved recently')).toBeVisible();
     expect(screen.getByText('Created later')).toBeVisible();
-    expect(screen.getByRole('searchbox', { name: 'Search cards' })).toHaveValue('');
+    expect(screen.getByRole('button', { name: 'Search cards' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Save changes' })).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Reset' }));
     await waitFor(() => expect(screen.queryByText('Moved recently')).not.toBeInTheDocument());
