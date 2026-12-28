@@ -962,19 +962,14 @@ function getPromptSuggestionModel({ requestContext }: { requestContext: RequestC
   return resolveModel(suggestionModelId, { thinkingLevel: 'off', remapForCodexOAuth: true, requestContext });
 }
 
-/**
- * A run's `suggestNextPrompt`: on only when the host shows suggestions (`promptSuggestions`) and
- * `/settings` has them on. The setting is read on every run so turning suggestions on or off
- * applies to the next message. Off, the run makes no suggestion model call at all.
- */
-export function getSuggestNextPrompt({
-  promptSuggestions,
-  settingsPath,
-}: {
-  promptSuggestions?: boolean;
-  settingsPath?: string;
-}): PromptSuggestionsConfig | false {
-  return promptSuggestions && loadSettings(settingsPath).preferences.promptSuggestions
-    ? { model: withCredentialTenantPreparation(getPromptSuggestionModel) }
-    : false;
+/** Whether runs suggest the user's next message: for all of them, or decided for each from its request context. */
+export type PromptSuggestionsOption = boolean | ((args: { requestContext: RequestContext }) => boolean);
+
+/** A run's `suggestNextPrompt`. Off, the run makes no suggestion model call at all. */
+export function getSuggestNextPrompt(
+  promptSuggestions: PromptSuggestionsOption | undefined,
+  requestContext: RequestContext,
+): PromptSuggestionsConfig | false {
+  const enabled = typeof promptSuggestions === 'function' ? promptSuggestions({ requestContext }) : promptSuggestions;
+  return enabled ? { model: withCredentialTenantPreparation(getPromptSuggestionModel) } : false;
 }

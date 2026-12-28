@@ -132,6 +132,14 @@ const { controller } = await mountAgentControllerOnMastra({ mastra })
       defaultValue: 'false',
     },
     {
+      name: 'promptSuggestions',
+      type: 'boolean | ((args: { requestContext: RequestContext }) => boolean)',
+      description:
+        "Experimental. Predicts the user's next message after each reply, with one low-cost model call, for hosts that show it. Pass a function to decide for each run, for example to skip runs nobody watches. See [Prompt suggestions](/docs/agents/prompt-suggestions).",
+      isOptional: true,
+      defaultValue: 'false',
+    },
+    {
       name: 'disabledTools',
       type: 'string[]',
       description: 'Tools removed from the dynamic tool set before exposure to the model.',

@@ -294,6 +294,7 @@ import {
 import type { FactoryReporting, FactoryRunEndInput } from './tools/reports.js';
 import { observeSessionRunReports, reportsTellingOfWaits } from './tools/run-watch.js';
 import { createFactorySandboxTools } from './tools/sandbox-tools.js';
+import { isWebTurn } from './tools/scope.js';
 import { FactorySessionsStateProcessor } from './tools/sessions-state-processor.js';
 import { createUserDirectory, createUserProfileRecorder } from './user-profiles.js';
 import { backfillUntilDone } from './work-items/split-backfill.js';
@@ -358,6 +359,12 @@ export interface MastraFactoryConfig {
    * Default: false.
    */
   experimentalCodeMode?: boolean;
+  /**
+   * Experimental. After each reply to a person's turn in the web app, predict their next message and
+   * offer it in the composer. Each prediction is one low-cost model call. Runs started by automation,
+   * webhooks or Slack never make one. Default: false.
+   */
+  experimentalPromptSuggestions?: boolean;
   /**
    * Vector store instance for recall search — `PgVector` (`@mastra/pg`) on
    * the same database as `storage`. Omitted → the SDK mount's default vector
@@ -2230,8 +2237,10 @@ export class MastraFactory {
         coAuthor: this.#config.coAuthor ?? { name: 'mastra-platform[bot]' },
         ...(this.#config.disableBuiltinTools?.length ? { disableBuiltinTools: this.#config.disableBuiltinTools } : {}),
         modes: false,
-        // The web composer shows the guessed next prompt.
-        promptSuggestions: true,
+        // Only the web composer shows the guessed next prompt.
+        promptSuggestions: this.#config.experimentalPromptSuggestions
+          ? ({ requestContext }) => isWebTurn(requestContext)
+          : false,
         // User sessions carry no `factoryProjectId` to select this per session.
         plansDir: FACTORY_PLANS_DIR,
         // Subagents are disabled, matching the Mastra Code TUI default.

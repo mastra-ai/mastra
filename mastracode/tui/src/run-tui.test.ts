@@ -1,9 +1,11 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { RequestContext } from '@mastra/core/request-context';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const createMastraCode = vi.hoisted(() => vi.fn());
+const preferences = vi.hoisted(() => ({ theme: 'dark', promptSuggestions: false }));
 
 vi.mock('@mastra/code-sdk', async importOriginal => ({
   ...(await importOriginal<typeof import('@mastra/code-sdk')>()),
@@ -11,7 +13,7 @@ vi.mock('@mastra/code-sdk', async importOriginal => ({
 }));
 vi.mock('@mastra/code-sdk/onboarding/settings', async importOriginal => ({
   ...(await importOriginal<typeof import('@mastra/code-sdk/onboarding/settings')>()),
-  loadSettings: () => ({ preferences: { theme: 'dark' }, browser: undefined, factory: undefined }),
+  loadSettings: () => ({ preferences, browser: undefined, factory: undefined }),
 }));
 vi.mock('@mastra/code-sdk/analytics', () => ({ createMastraCodeAnalytics: () => undefined }));
 vi.mock('@mastra/code-sdk/utils/debug-log', () => ({ setupDebugLogging: () => {}, truncateLogFile: () => {} }));
@@ -80,6 +82,7 @@ describe('runTui', () => {
     process.argv = originalArgv;
     Object.defineProperty(process.stdin, 'isTTY', { value: originalIsTTY, configurable: true });
     vi.unstubAllEnvs();
+    preferences.promptSuggestions = false;
   });
 
   it('passes a launcher’s knowledge and scopes through to createMastraCode', async () => {
@@ -114,6 +117,16 @@ describe('runTui', () => {
       ].sort(),
     );
     expect(config.trustWorkspace).toBeTypeOf('function');
+  });
+
+  it('follows a prompt suggestions change in /settings on the next run', async () => {
+    const { promptSuggestions } = await bootConfig();
+    if (typeof promptSuggestions !== 'function') throw new Error('Expected a decision per run');
+    const requestContext = new RequestContext();
+
+    expect(promptSuggestions({ requestContext })).toBe(false);
+    preferences.promptSuggestions = true;
+    expect(promptSuggestions({ requestContext })).toBe(true);
   });
 
   it('starts the session without the latest thread for --new', async () => {

@@ -478,7 +478,7 @@ async function startMastraCodeApp(
     trustWorkspace: true,
     createInitialThread: false,
     // Same as run-tui.ts. The seeded settings keep suggestions off unless a scenario enables them.
-    promptSuggestions: true,
+    promptSuggestions: () => loadSettings().preferences.promptSuggestions,
     unixSocketPubSub: !isTruthyEnv('MASTRACODE_DISABLE_UNIX_SOCKET_PUBSUB'),
     disableMcp: isTruthyEnv('MASTRACODE_DISABLE_MCP'),
     disableHooks: isTruthyEnv('MASTRACODE_DISABLE_HOOKS'),

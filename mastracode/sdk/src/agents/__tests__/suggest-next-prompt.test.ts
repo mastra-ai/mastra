@@ -1,56 +1,31 @@
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { RequestContext } from '@mastra/core/request-context';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { loadSettings, saveSettings } from '../../onboarding/settings.js';
 import { advanceHostModelRoute, getSuggestNextPrompt, setHostModelRoute } from '../model.js';
 
-let dir: string | undefined;
 afterEach(() => {
-  if (dir) rmSync(dir, { recursive: true, force: true });
-  dir = undefined;
   vi.unstubAllEnvs();
 });
 
-function settingsFile(): string {
-  dir = mkdtempSync(join(tmpdir(), 'mc-suggest-next-prompt-'));
-  return join(dir, 'settings.json');
-}
-
-function setPromptSuggestions(filePath: string, enabled: boolean): void {
-  const settings = loadSettings(filePath);
-  settings.preferences.promptSuggestions = enabled;
-  saveSettings(settings, filePath);
-}
-
 describe("a run's prompt suggestion setting", () => {
-  it('asks for a suggestion with the low-cost model and follows a change in /settings on the next run', () => {
-    const settingsPath = settingsFile();
-    setPromptSuggestions(settingsPath, true);
-    expect(getSuggestNextPrompt({ promptSuggestions: true, settingsPath })).toEqual({ model: expect.any(Function) });
-
-    setPromptSuggestions(settingsPath, false);
-    expect(getSuggestNextPrompt({ promptSuggestions: true, settingsPath })).toBe(false);
-
-    setPromptSuggestions(settingsPath, true);
-    expect(getSuggestNextPrompt({ promptSuggestions: true, settingsPath })).toEqual({ model: expect.any(Function) });
+  it.each([
+    ['is off when the host says nothing', undefined],
+    ['is off when the host turns it off', false],
+    ['is off when the host declines this run', () => false],
+  ])('%s', (_name, promptSuggestions) => {
+    expect(getSuggestNextPrompt(promptSuggestions, new RequestContext())).toBe(false);
   });
 
-  it('asks for no suggestion when the host does not show them, even with /settings on', () => {
-    const settingsPath = settingsFile();
-    setPromptSuggestions(settingsPath, true);
-
-    expect(getSuggestNextPrompt({ settingsPath })).toBe(false);
-    expect(getSuggestNextPrompt({ promptSuggestions: false, settingsPath })).toBe(false);
+  it.each([
+    ['suggests on every run when the host turns it on', true],
+    ['suggests when the host accepts this run', () => true],
+  ])('%s', (_name, promptSuggestions) => {
+    expect(getSuggestNextPrompt(promptSuggestions, new RequestContext())).toEqual({ model: expect.any(Function) });
   });
 });
 
 describe('the model that writes the suggestion', () => {
   async function suggestionModelId(requestContext: RequestContext) {
-    const settingsPath = settingsFile();
-    setPromptSuggestions(settingsPath, true);
-    const config = getSuggestNextPrompt({ promptSuggestions: true, settingsPath });
+    const config = getSuggestNextPrompt(true, requestContext);
     if (!config || typeof config.model !== 'function') throw new Error('Expected a model function');
     const model = await config.model({ requestContext });
     return typeof model === 'object' && 'modelId' in model ? model.modelId : model;

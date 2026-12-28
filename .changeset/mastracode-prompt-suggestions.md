@@ -7,4 +7,10 @@ Added experimental prompt suggestions, off by default. Open `/settings` and set 
 
 A low-cost model from your signed-in providers writes the suggestion, the same one the automatic memory roles pick, with thinking turned off. The choice is saved as `preferences.promptSuggestions` and applies from your next message. While it's off, no extra model call is made. Resuming a thread offers the suggestion saved on it.
 
-Only hosts that show the suggestion make one: the TUI and Factory pass `promptSuggestions: true` to `createMastraCode()`. Headless and ACP runs make no suggestion call. Factory follows the setting of the server it runs on, so it's off there too.
+Headless and ACP runs make no suggestion call. A host built on `createMastraCode()` that shows suggestions can turn them on with `promptSuggestions`, for every run or for the runs it picks:
+
+```ts
+await createMastraCode({
+  promptSuggestions: ({ requestContext }) => requestContext.get('channel') === undefined,
+});
+```

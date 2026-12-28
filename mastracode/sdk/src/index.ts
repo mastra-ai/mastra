@@ -79,6 +79,7 @@ import {
   resolveRunHostModelRoute,
   runStartThinkingState,
 } from './agents/model.js';
+import type { PromptSuggestionsOption } from './agents/model.js';
 import { buildMode } from './agents/modes/build.js';
 import { fastMode } from './agents/modes/explore.js';
 import { createPlanMode } from './agents/modes/plan.js';
@@ -424,11 +425,11 @@ export interface MastraCodeConfig {
   /** Path to a custom settings.json file. Default: global settings */
   settingsPath?: string;
   /**
-   * Set by a host that shows prompt suggestions (a guess at the user's next message after each
-   * reply). Each run then makes one low-cost model call for the guess while the `/settings`
-   * preference `promptSuggestions` is on. Default: off, so hosts that never show one don't pay for it.
+   * Experimental. Predict the user's next message after each reply, with one low-cost model call.
+   * For hosts that show the prediction. A function is called for each run, so a host can follow a
+   * setting or skip the runs nobody watches. Default: off.
    */
-  promptSuggestions?: boolean;
+  promptSuggestions?: PromptSuggestionsOption;
   /** Initial state overrides (yolo, thinkingLevel, etc.) */
   initialState?: Partial<MastraCodeState>;
   /**
@@ -1731,12 +1732,8 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
       ...(agentConnectionsSignalProvider ? [agentConnectionsSignalProvider] : []),
       ...(githubSignals ? [githubSignals] : []),
     ],
-    // Read per run so a /settings change applies to the next message.
-    defaultOptions: () => ({
-      suggestNextPrompt: getSuggestNextPrompt({
-        promptSuggestions: config?.promptSuggestions,
-        settingsPath: config?.settingsPath,
-      }),
+    defaultOptions: ({ requestContext }) => ({
+      suggestNextPrompt: getSuggestNextPrompt(config?.promptSuggestions, requestContext),
     }),
     // Native goal mechanism: the in-loop goal step judges the thread's active
     // objective each qualifying iteration. The judge model is required for any
