@@ -762,6 +762,7 @@ type ThreadControlSubscription = {
 };
 
 type PreparedThreadRun = {
+  isResumed?: boolean;
   threadKey?: string;
   abortController: AbortController;
   cleanup: () => void;
@@ -3570,7 +3571,9 @@ export class AgentThreadStreamRuntime {
   /** @internal Starts a resumed plain run. Code it calls may start a turn on its thread, as before the run counted as active. */
   startResumed<T>(runSignal: AbortSignal | undefined, start: () => Promise<T>): Promise<T> {
     const run = runSignal && this.#preparedRunsByAbortSignal.get(runSignal);
-    return run ? resumedCallers.run([...(resumedCallers.getStore() ?? []), run], start) : start();
+    if (!run) return start();
+    run.isResumed = true;
+    return resumedCallers.run([...(resumedCallers.getStore() ?? []), run], start);
   }
 
   /** @internal Runs the output processors of a plain run, which save its reply. `runSignal` is the run's own signal. */
@@ -5488,7 +5491,10 @@ export class AgentThreadStreamRuntime {
     state.abortedRunIds.add(runId);
     // Only a suspension that already existed is fenced. One that parks after the
     // abort (the loop finishing its in-flight tools) stays answerable (#26871).
-    if (fenceResume && preparedRun.output?.deref()?.status === 'suspended') this.#fenceResume(state, runId);
+    // A running resume can still have unanswered approvals in its saved snapshot.
+    if (fenceResume && (preparedRun.isResumed || preparedRun.output?.deref()?.status === 'suspended')) {
+      this.#fenceResume(state, runId);
+    }
 
     const key = state.threadKeysByRunId.get(runId);
     if (key) {
