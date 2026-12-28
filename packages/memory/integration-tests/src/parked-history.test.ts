@@ -8,84 +8,115 @@ import { MockLanguageModelV2, convertArrayToReadableStream } from 'ai-v5/test';
 import { expect, it } from 'vitest';
 import { z } from 'zod';
 
-it.each(['memory', 'libsql'])('parking a turn keeps another turn’s newer tool result on %s', async backend => {
-  const storage = backend === 'memory' ? new InMemoryStore() : new LibSQLStore({ id: 'store', url: ':memory:' });
-  await storage.init();
-  const store = (await storage.getStore('memory'))!;
-  const threadId = 'thread';
-  const resourceId = 'user';
-  const createdAt = new Date(Date.now() - 1000);
-  const call = { toolName: 'guarded', toolCallId: 'a', args: {} };
-  const previous = { id: 'previous', threadId, resourceId, createdAt, role: 'assistant' as const };
-  await store.saveThread({ thread: { id: threadId, title: 'Test', resourceId, createdAt, updatedAt: createdAt } });
-  await store.saveMessages({
-    messages: [
-      {
-        ...previous,
-        content: { format: 2, parts: [{ type: 'tool-invocation', toolInvocation: { ...call, state: 'call' } }] },
-      },
-    ],
-  });
-  const model = new MockLanguageModelV2({
-    doStream: async () => {
-      // The first turn finishes after this turn read history but before it parks.
+for (const backend of ['memory', 'libsql']) {
+  it.each(['call', 'approval-requested', 'background'] as const)(
+    `parking a turn keeps another turn’s newer result for %s on ${backend}`,
+    async state => {
+      const storage = backend === 'memory' ? new InMemoryStore() : new LibSQLStore({ id: 'store', url: ':memory:' });
+      await storage.init();
+      const store = (await storage.getStore('memory'))!;
+      const threadId = 'thread';
+      const resourceId = 'user';
+      const createdAt = new Date(Date.now() - 1000);
+      const call = { toolName: 'guarded', toolCallId: 'a', args: {} };
+      const task = (status: 'running' | 'completed') => ({ mastra: { backgroundTask: { taskId: 't1', status } } });
+      const pending =
+        state === 'background'
+          ? { ...call, state: 'result' as const, result: 'placeholder' }
+          : state === 'approval-requested'
+            ? { ...call, state, approval: { id: 'ap' } }
+            : { ...call, state };
+      const previous = { id: 'previous', threadId, resourceId, createdAt, role: 'assistant' as const };
+      await store.saveThread({ thread: { id: threadId, title: 'Test', resourceId, createdAt, updatedAt: createdAt } });
       await store.saveMessages({
         messages: [
           {
             ...previous,
             content: {
               format: 2,
-              parts: [{ type: 'tool-invocation', toolInvocation: { ...call, state: 'result', result: 'done' } }],
+              parts: [
+                {
+                  type: 'tool-invocation',
+                  toolInvocation: pending,
+                  ...(state === 'background' && { providerMetadata: task('running') }),
+                },
+              ],
             },
           },
         ],
       });
-      return {
-        stream: convertArrayToReadableStream([
-          { type: 'stream-start', warnings: [] },
-          { type: 'tool-call', toolCallId: 'b', toolName: 'guarded', input: '{}' },
-          { type: 'finish', finishReason: 'tool-calls', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } },
-        ]),
-      };
-    },
-  });
-  const guarded = createTool({
-    id: 'guarded',
-    description: 'Needs approval',
-    inputSchema: z.object({}),
-    requireApproval: true,
-    execute: async () => ({ ok: true }),
-  });
-  const agent = new Agent({
-    id: 'agent',
-    name: 'agent',
-    instructions: 'Test',
-    model,
-    memory: new Memory({ storage }),
-    tools: { guarded },
-    inputProcessors: [
-      {
-        id: 'resave-history',
-        processInputStep: ({ messageList }) => {
-          const history = messageList.get.remembered.db().find(m => m.id === previous.id)!;
-          messageList.markForResave(history);
+      const model = new MockLanguageModelV2({
+        doStream: async () => {
+          // The first turn finishes after this turn read history but before it parks.
+          await store.saveMessages({
+            messages: [
+              {
+                ...previous,
+                content: {
+                  format: 2,
+                  parts: [
+                    {
+                      type: 'tool-invocation',
+                      toolInvocation: { ...call, state: 'result', result: 'done' },
+                      ...(state === 'background' && { providerMetadata: task('completed') }),
+                    },
+                  ],
+                },
+              },
+            ],
+          });
+          return {
+            stream: convertArrayToReadableStream([
+              { type: 'stream-start', warnings: [] },
+              { type: 'tool-call', toolCallId: 'b', toolName: 'guarded', input: '{}' },
+              {
+                type: 'finish',
+                finishReason: 'tool-calls',
+                usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+              },
+            ]),
+          };
         },
-      },
-    ],
-  });
-  new Mastra({ agents: { agent }, storage, logger: false });
-  try {
-    const output = await agent.stream('Next', { memory: { thread: threadId, resource: resourceId } });
-    await output.consumeStream();
-    expect(await output.finishReason).toBe('suspended');
-    const { messages } = await store.listMessages({ threadId, perPage: false });
-    expect(
-      messages.flatMap(m => m.content.parts.flatMap(p => (p.type === 'tool-invocation' ? [p.toolInvocation] : []))),
-    ).toEqual([
-      expect.objectContaining({ toolCallId: 'a', state: 'result', result: 'done' }),
-      expect.objectContaining({ toolCallId: 'b', state: 'call' }),
-    ]);
-  } finally {
-    await storage.close();
-  }
-});
+      });
+      const guarded = createTool({
+        id: 'guarded',
+        description: 'Needs approval',
+        inputSchema: z.object({}),
+        requireApproval: true,
+        execute: async () => ({ ok: true }),
+      });
+      const agent = new Agent({
+        id: 'agent',
+        name: 'agent',
+        instructions: 'Test',
+        model,
+        memory: new Memory({ storage }),
+        tools: { guarded },
+        inputProcessors: [
+          {
+            id: 'resave-history',
+            processInputStep: ({ messageList }) => {
+              const history = messageList.get.remembered.db().find(m => m.id === previous.id)!;
+              messageList.markForResave(history);
+            },
+          },
+        ],
+      });
+      new Mastra({ agents: { agent }, storage, logger: false });
+      try {
+        const output = await agent.stream('Next', { memory: { thread: threadId, resource: resourceId } });
+        await output.consumeStream();
+        expect(await output.finishReason).toBe('suspended');
+        const { messages } = await store.listMessages({ threadId, perPage: false });
+        expect(
+          messages.flatMap(m => m.content.parts.flatMap(p => (p.type === 'tool-invocation' ? [p.toolInvocation] : []))),
+        ).toEqual([
+          expect.objectContaining({ toolCallId: 'a', state: 'result', result: 'done' }),
+          expect.objectContaining({ toolCallId: 'b', state: 'call' }),
+        ]);
+      } finally {
+        await storage.close();
+      }
+    },
+  );
+}
