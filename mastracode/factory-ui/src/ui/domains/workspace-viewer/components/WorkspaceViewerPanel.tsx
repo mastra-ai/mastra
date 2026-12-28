@@ -8,7 +8,8 @@ import type { WorkspaceChanges, WorkspaceChangesScope } from '@internal/factory-
 import { useWorkspaceChanges, useWorkspaceFile } from '@mastra/react/hooks/factory';
 import { useFactoryQuery } from '../../../../hooks/useFactories';
 import { useUserSessionQuery } from '../../../../hooks/useWorkspaces';
-import type { WorkspacePanelPage, WorkspaceSectionSlots } from '../context/WorkspacePanelContext';
+import type { WorkspacePanelPage, WorkspaceSectionSlots, WorkspaceSlot } from '../context/WorkspacePanelContext';
+import type { WorkspaceChangesSummary } from '@mastra/playground-ui/domains/factory';
 import { overviewClass } from '@mastra/playground-ui/domains/factory/session/thread/workspace-viewer/layout';
 import type { WorkspacePanelSize } from '@mastra/playground-ui/domains/factory/session/thread/workspace-viewer/layout';
 import type { RepositoryProviders } from './changes/tree/change-tree';
@@ -19,7 +20,6 @@ import { WorkspaceChangesPanel } from './WorkspaceChangesPanel';
 import { WorkspaceFileBrowser } from './WorkspaceFileBrowser';
 import { WorkspaceFileViewer } from './WorkspaceFileViewer';
 import { WorkspaceBranchSkeleton, WorkspaceSection } from './WorkspaceSection';
-import type { WorkspaceChangesSummary } from './WorkspaceChangesCard';
 import { selectWorkspaceFilePreview } from './workspace-file-preview';
 import { unreadableRepositories } from './changes/unreadable-repositories';
 import { IconChevronLeftMedium } from '@mastra/playground-ui/icons/central/IconChevronLeftMedium';
@@ -122,7 +122,7 @@ export const WorkspaceViewerPanel = memo(function WorkspaceViewerPanel({
       <IconChevronLeftMedium />
     </Button>
   ) : undefined;
-  const workspace = ({ changeRequest, repository }: WorkspaceSectionSlots = {}) => (
+  const workspace = ({ repository }: WorkspaceSectionSlots = {}) => (
     <WorkspaceSection
       branchPlaceholder={session.isLoading ? <WorkspaceBranchSkeleton /> : undefined}
       workspace={
@@ -130,13 +130,11 @@ export const WorkspaceViewerPanel = memo(function WorkspaceViewerPanel({
           ? {
               branch: session.data.branch,
               baseBranch: session.data.baseBranch,
-              repository: repository?.slug,
-              provider: repository?.provider,
+              repository,
             }
           : undefined
       }
       changes={changesState}
-      changeRequest={changeRequest}
       onOpen={() => {
         if (changesState.state === 'unread') {
           setWokeSandbox(true);
@@ -159,12 +157,16 @@ export const WorkspaceViewerPanel = memo(function WorkspaceViewerPanel({
       }
     />
   );
+  // The other views take the panel's whole height. The page's cards stay mounted behind them, so they come back
+  // as they were left; the workspace remounts, which hands focus back to the button that opened the view.
+  const workspaceSlot: WorkspaceSlot = view.type === 'overview' ? workspace : () => null;
 
   return (
-    <PanelFrame subject={page ? page.subject(back) : <PanelSubject lead={back} />}>
-      {view.type === 'overview' ? (
-        <div className={overviewClass}>{page ? page.overview(workspace) : workspace()}</div>
-      ) : null}
+    <PanelFrame
+      subject={page ? page.subject(back) : <PanelSubject lead={back} />}
+      panels={page?.panels ? page.panels(workspaceSlot) : workspaceSlot()}
+    >
+      {view.type === 'overview' && page ? <div className={overviewClass}>{page.overview()}</div> : null}
       {view.type === 'changes' || view.type === 'files' ? (
         <Tabs
           defaultTab={view.type}
