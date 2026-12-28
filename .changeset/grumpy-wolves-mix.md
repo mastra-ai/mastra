@@ -16,3 +16,5 @@ await client.createStoredAgent({
   ],
 });
 ```
+
+The same applies to a code-defined agent that lets the editor own its list with `editor: { model: true }`. The level is merged into the `providerOptions` the entry has in code, and it wins where both set how much the model thinks. An entry without a level, or with `off`, keeps the options from code.
