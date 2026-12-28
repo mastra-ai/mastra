@@ -18,13 +18,24 @@ function unwrapQuotes(text: string): string {
   return text;
 }
 
+// Reasoning some models write into their answer. The opening tag can be missing when their chat template adds it,
+// and the closing one when the reply was cut off.
+const THINKING = /^[\s\S]*<\/think>|<think>[\s\S]*$/g;
+// A terminal escape sequence: CSI (colors, cursor moves), OSC (titles, links), or two characters.
+const ESCAPE_SEQUENCE = /(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b\n]*(?:\x07|\x1b\\)?|\x1b[ -/]*[0-~]/g;
+// Characters a composer can't show, or that make text read differently from what it says.
+const UNSAFE = /(?![\n\t])[\p{Cc}\p{Bidi_Control}]/gu;
+
 /**
- * The suggestion in a model's reply, or `null` when the reply holds none: the model answered
- * `NONE` or ran past `maxLength`. A long reply is dropped, not cut, since
- * half a message is a worse shortcut than none.
+ * The suggestion in a model's reply, or `null` when the reply holds none: the model answered `NONE`
+ * or ran past `maxLength`. A long reply is dropped, not cut, since half a message is a worse
+ * shortcut than none.
  */
 export function sanitizePromptSuggestion(raw: string, maxLength: number): string | null {
   const firstLine = raw
+    .replace(THINKING, '')
+    .replace(ESCAPE_SEQUENCE, '')
+    .replace(UNSAFE, '')
     .split('\n')
     .map(line => line.trim())
     .find(Boolean);
