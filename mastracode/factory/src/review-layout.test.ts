@@ -14,8 +14,12 @@ const github = (
   notice?: string,
 ) => layOutReview({ body, verdict, mergeRisk, reviewedHead, notice, provider: 'github', assetsBaseUrl });
 
-/** What a reader sees under the pictures: the body from its heading on, without markup for the meter. */
-const visible = (body: string) => body.slice(body.indexOf('### ')).replace(/<picture>.*<\/picture> /, '');
+/** The body from its heading on, without the markup for the pictures and the centering. */
+const visible = (body: string) =>
+  body
+    .slice(body.indexOf('### '))
+    .replace(/<picture>.*<\/picture>(\n\n|<br>)/g, '')
+    .replace('\n\n</div>', '');
 
 describe('layOutReview on GitHub', () => {
   it('shows an approval of a risky change with the same picture as any approval', () => {
@@ -25,13 +29,17 @@ describe('layOutReview on GitHub', () => {
         '<!-- Verdict: approve -->',
         `<!-- Reviewed head: ${head} -->`,
         '<!-- Merge risk: high (2/5, 5 is safest) -->',
-        '<picture><source media="(prefers-color-scheme: dark)" srcset="https://assets.test/review-approved-dark.png"><img src="https://assets.test/review-approved-light.png" alt="" width="204"></picture>',
+        '<div align="center">',
         '',
         '### Approved',
         '',
-        'Merge risk <picture><source media="(prefers-color-scheme: dark)" srcset="https://assets.test/merge-risk-2-dark.png"><img src="https://assets.test/merge-risk-2-light.png" alt="" width="73" height="10"></picture> high',
+        '<picture><source media="(prefers-color-scheme: dark)" srcset="https://assets.test/review-approved-dark.png"><img src="https://assets.test/review-approved-light.png" alt="" width="204"></picture>',
+        '',
+        '<picture><source media="(prefers-color-scheme: dark)" srcset="https://assets.test/merge-risk-2-dark.png"><img src="https://assets.test/merge-risk-2-light.png" alt="" width="204" height="8"></picture><br>Merge risk **high**',
         '',
         'Adds a migration.',
+        '',
+        '</div>',
         '',
         'Safe to merge.',
         '',
@@ -46,7 +54,7 @@ describe('layOutReview on GitHub', () => {
   it('names requested changes in the picture and the heading', () => {
     const laidOut = github('Verdict: request changes\n\nFix it.', 'request-changes');
     expect(laidOut).toContain('/review-changes-light.png"');
-    expect(visible(laidOut)).toBe('### Changes requested\n\nMerge risk high\n\nAdds a migration.\n\nFix it.');
+    expect(visible(laidOut)).toBe('### Changes requested\n\nMerge risk **high**\n\nAdds a migration.\n\nFix it.');
   });
 
   it.each([
@@ -64,7 +72,7 @@ describe('layOutReview on GitHub', () => {
     ],
     ['Windows line endings', '## Verdict: approve\r\n\r\nDone.\r\n', '\n\nDone.'],
   ])('keeps everything else the review says: %s', (_, body, rest) => {
-    expect(visible(github(body))).toBe(`### Approved\n\nMerge risk high\n\nAdds a migration.${rest}`);
+    expect(visible(github(body))).toBe(`### Approved\n\nMerge risk **high**\n\nAdds a migration.${rest}`);
   });
 
   it.each([
@@ -72,14 +80,14 @@ describe('layOutReview on GitHub', () => {
     `**Verdict: approve**\n\n**Reviewed head:** \`${head}\` (rebased on main)\n\nDone.`,
   ])('keeps what follows the head, and shows the head once', body => {
     expect(visible(github(body, 'approve', head))).toBe(
-      '### Approved\n\nMerge risk high\n\nAdds a migration.\n\n(rebased on main)\n\nDone.\n\n<h6 align="right">Reviewed head <code>cd1e590</code></h6>',
+      '### Approved\n\nMerge risk **high**\n\nAdds a migration.\n\n(rebased on main)\n\nDone.\n\n<h6 align="right">Reviewed head <code>cd1e590</code></h6>',
     );
   });
 
   it("shows Factory's own notice above the findings", () => {
     const laidOut = github(`## Verdict: approve\n\nReviewed head: ${head}\n\nDone.`, 'approve', head, '> ⚠️ Notice');
     expect(visible(laidOut)).toBe(
-      '### Approved\n\nMerge risk high\n\nAdds a migration.\n\n> ⚠️ Notice\n\nDone.\n\n<h6 align="right">Reviewed head <code>cd1e590</code></h6>',
+      '### Approved\n\nMerge risk **high**\n\nAdds a migration.\n\n> ⚠️ Notice\n\nDone.\n\n<h6 align="right">Reviewed head <code>cd1e590</code></h6>',
     );
   });
 
@@ -92,7 +100,7 @@ describe('layOutReview on GitHub', () => {
     expect(laidOut.startsWith('> Opened by @someone\n\n<!-- Verdict: approve -->\n')).toBe(true);
     expect(isFactoryApproveVerdict(laidOut)).toBe(true);
     expect(visible(laidOut)).toBe(
-      '### Approved\n\nMerge risk high\n\nAdds a migration.\n\nDone.\n\n<h6 align="right">Reviewed head <code>cd1e590</code></h6>',
+      '### Approved\n\nMerge risk **high**\n\nAdds a migration.\n\nDone.\n\n<h6 align="right">Reviewed head <code>cd1e590</code></h6>',
     );
   });
 

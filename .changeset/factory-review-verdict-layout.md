@@ -2,7 +2,7 @@
 '@mastra/factory': minor
 ---
 
-Factory reviews on GitHub now show the verdict and the merge risk at a glance. A small animated drawing and a heading say **Approved** or **Changes requested**, and a line under them says how risky the change is to merge, from minimal to critical. The two are separate: an approved change can still be risky to merge.
+Factory reviews on GitHub now show the verdict and the merge risk at a glance. A heading and a small animated drawing say **Approved** or **Changes requested**. Five lines below them show how risky the change is to merge, from minimal to critical. The two are separate: an approved change can still be risky to merge.
 
 The reviewer rates the change itself, from 1 (critical) to 5 (minimal), and passes the rating to `source_control_review_change_request` as `mergeRisk`. The tool refuses a verdict without one.
 

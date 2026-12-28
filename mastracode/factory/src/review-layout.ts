@@ -55,11 +55,11 @@ function themedImage(baseUrl: string, name: string, attributes: string): string 
  * The body a review verdict is published with. The model writes plain lines (`## Verdict: approve`, then
  * `Reviewed head: <sha>`), which Factory reads and checks first.
  *
- * GitHub shows them as a picture, a heading and a merge-risk line, with the head as a small note at the end. The verdict,
- * the head and the merge risk also stay on top as hidden lines in the same words, for Factory, agents and anything else
- * that reads the comment without seeing the pictures. The heading says what the picture shows, so the picture has no alt
- * text of its own and a screen reader says the verdict once. The picture shows the verdict only: an approved change can be
- * risky to merge, and a blocked one safe.
+ * GitHub shows them centered: a heading, a picture, then the merge risk as five lines with its words below. The head is a
+ * small note at the end. The verdict, the head and the merge risk also stay on top as hidden lines in the same words, for
+ * Factory, agents and anything else that reads the comment without seeing the pictures. The heading says what the picture
+ * shows, so the picture has no alt text of its own and a screen reader says the verdict once. The picture shows the
+ * verdict only: an approved change can be risky to merge, and a blocked one safe.
  *
  * Other providers keep the lines as written and get the merge risk as one line of text after them.
  */
@@ -111,13 +111,13 @@ export function layOutReview({
   );
   return blocks(
     attribution,
-    [
-      ...hidden.filter(Boolean).map(text => `<!-- ${text} -->`),
-      themedImage(assetsBaseUrl, picture, `alt="" width="${REVIEW_PICTURE_WIDTH}"`),
-    ].join('\n'),
+    // GitHub centers what is inside the div, and the blank lines keep the markdown in it working.
+    [...hidden.filter(Boolean).map(text => `<!-- ${text} -->`), '<div align="center">'].join('\n'),
     `### ${heading}`,
-    `Merge risk ${meter} ${label}`,
+    themedImage(assetsBaseUrl, picture, `alt="" width="${REVIEW_PICTURE_WIDTH}"`),
+    `${meter}<br>Merge risk **${label}**`,
     reason,
+    '</div>',
     notice,
     written,
     rest,
