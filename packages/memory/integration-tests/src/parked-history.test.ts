@@ -11,7 +11,7 @@ import { z } from 'zod';
 for (const backend of ['memory', 'libsql']) {
   for (const phase of ['park', 'end'] as const) {
     it.each(['before', 'during'] as const)(
-      `keeps a promoted history result committed %s the ${phase} save on ${backend}`,
+      `keeps a history result after rotation when it is committed %s the ${phase} save on ${backend}`,
       timing => checkHistory(backend, 'call', phase, timing),
     );
   }
@@ -146,9 +146,9 @@ async function checkHistory(
           const history = messageList.get.remembered.db().find(m => m.id === previous.id)!;
           messageList.markForResave(history);
           if (promoted) {
-            // Before any reply exists, rotation marks the last assistant row as a response.
+            // Rotate before the first reply, while the last assistant row belongs to another turn.
             rotateResponseMessageId?.();
-            expect(messageList.get.response.db().map(m => m.id)).toContain(history.id);
+            expect(history.content.metadata?.mastra).toMatchObject({ responseBoundary: true });
           }
         },
       },

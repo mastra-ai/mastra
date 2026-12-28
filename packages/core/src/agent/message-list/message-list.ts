@@ -2654,6 +2654,15 @@ export class MessageList {
       },
     };
 
+    // Rotation can fall back to another turn's last reply before this turn has one.
+    // Keep the boundary for merging, but don't turn recalled history into new output.
+    if (
+      this.memoryMessages.has(message) &&
+      !Array.from(this.newResponseMessagesPersisted).some(m => m.id === message.id)
+    ) {
+      return true;
+    }
+
     if (!this.stateManager.isResponseMessage(message)) {
       this.stateManager.removeMessage(message);
       this.stateManager.addToSource(message, 'response');
