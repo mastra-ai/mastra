@@ -9,6 +9,12 @@ import { expect, it } from 'vitest';
 import { z } from 'zod';
 
 for (const backend of ['memory', 'libsql']) {
+  for (const phase of ['park', 'end'] as const) {
+    it.each(['before', 'during'] as const)(
+      `keeps a promoted history result committed %s the ${phase} save on ${backend}`,
+      timing => checkHistory(backend, 'call', phase, timing),
+    );
+  }
   it.each(['call', 'approval-requested', 'background'] as const)(
     `parking a turn keeps another turn’s newer result for %s on ${backend}`,
     state => checkHistory(backend, state, 'park'),
@@ -22,6 +28,7 @@ async function checkHistory(
   backend: string,
   state: 'call' | 'approval-requested' | 'background',
   when: 'park' | 'race' | 'end',
+  promoted?: 'before' | 'during',
 ) {
   const storage = backend === 'memory' ? new InMemoryStore() : new LibSQLStore({ id: 'store', url: ':memory:' });
   await storage.init();
@@ -77,12 +84,16 @@ async function checkHistory(
             },
           ],
         });
-      if (when === 'race') {
+      if (when === 'race' || promoted === 'during') {
         // Commit after any history lookup, just before the write that saves this turn's call.
         store.saveMessages = async args => {
           if (
             args.messages.some(m =>
-              m.content.parts.some(p => p.type === 'tool-invocation' && p.toolInvocation.toolCallId === 'b'),
+              m.content.parts.some(
+                p =>
+                  (p.type === 'tool-invocation' && p.toolInvocation.toolCallId === 'b') ||
+                  (p.type === 'text' && p.text === 'reply'),
+              ),
             )
           )
             await finishPrevious();
@@ -131,9 +142,14 @@ async function checkHistory(
     inputProcessors: [
       {
         id: 'resave-history',
-        processInputStep: ({ messageList }) => {
+        processInputStep: ({ messageList, rotateResponseMessageId }) => {
           const history = messageList.get.remembered.db().find(m => m.id === previous.id)!;
           messageList.markForResave(history);
+          if (promoted) {
+            // Before any reply exists, rotation marks the last assistant row as a response.
+            rotateResponseMessageId?.();
+            expect(messageList.get.response.db().map(m => m.id)).toContain(history.id);
+          }
         },
       },
     ],
@@ -144,6 +160,9 @@ async function checkHistory(
     await output.consumeStream();
     expect(await output.finishReason).toBe(when === 'end' ? 'stop' : 'suspended');
     const { messages } = await store.listMessages({ threadId, perPage: false });
+    expect(
+      messages.some(m => m.role === 'user' && m.content.parts.some(p => p.type === 'text' && p.text === 'Next')),
+    ).toBe(true);
     if (when === 'end')
       expect(messages.some(m => m.content.parts.some(p => p.type === 'text' && p.text === 'reply'))).toBe(true);
     expect(
