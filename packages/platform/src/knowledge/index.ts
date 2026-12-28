@@ -1,3 +1,4 @@
+import { ErrorCategory, ErrorDomain, MastraError } from '@mastra/core/error';
 import { Knowledge } from '@mastra/core/knowledge';
 import * as coreKnowledge from '@mastra/core/knowledge';
 import type { KnowledgeConfig, KnowledgeScopeDeclarations } from '@mastra/core/knowledge';
@@ -271,6 +272,27 @@ function mapResult(value: unknown): Map<unknown, unknown> {
   return new Map(entries as [unknown, unknown][]);
 }
 
+const KNOWLEDGE_ERROR_ID = /^KNOWLEDGE_[A-Z][A-Z_]*$/;
+
+/** Input the service refused under a stable ID. Its message may quote page text, so logs get the ID instead. */
+class HostedKnowledgeInputError extends MastraError {
+  constructor(
+    id: Uppercase<string>,
+    text: string,
+    readonly status: number,
+  ) {
+    super({ id, domain: ErrorDomain.TOOL, category: ErrorCategory.USER, text });
+  }
+
+  override toJSON() {
+    return { ...super.toJSON(), message: this.id };
+  }
+
+  override toJSONDetails() {
+    return { ...super.toJSONDetails(), message: this.id };
+  }
+}
+
 function sequencePropertiesError({
   name,
   message,
@@ -367,6 +389,9 @@ class RemoteKnowledgeSequences extends KnowledgeSequencesStorage {
 type PageWrite = 'createPage' | 'updatePage' | 'movePage';
 
 class RemoteKnowledgeStorage extends KnowledgeStorage {
+  override pinnedMaxTokens: number | undefined = undefined;
+  /** Whether the instance makes agents name the page version they edit. Unset until it says, or on an older service. */
+  requireExpectedVersion: boolean | undefined = undefined;
   readonly #unsupported = new Set<BatchOperation | ItemLinkOperation | 'getSchemas'>();
   readonly #sequences = new RemoteKnowledgeSequences(this);
   // Sequence operations an older service answered as unknown. Each is turned off on its own, so one
@@ -461,6 +486,7 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
     if (!response.ok) {
       let body: {
         name?: string;
+        code?: unknown;
         detail?: string;
         title?: string;
         error?: { name?: string; message?: string };
@@ -562,10 +588,34 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
         error.message = message;
         throw Object.assign(error, { status: response.status });
       }
+      if (typeof body.code === 'string' && KNOWLEDGE_ERROR_ID.test(body.code)) {
+        throw new HostedKnowledgeInputError(body.code as Uppercase<string>, message, response.status);
+      }
       throw Object.assign(new Error(message), { status: response.status });
     }
     if (pageResults.has(operation)) return decodePages(text);
-    return decode<{ result?: unknown }>(text).result;
+    const { result, pinnedMaxTokens, requireExpectedVersion } = decode<{
+      result?: unknown;
+      pinnedMaxTokens?: unknown;
+      requireExpectedVersion?: unknown;
+    }>(text);
+    if (operation === 'getScopeDeclarations' && typeof requireExpectedVersion === 'boolean') {
+      this.requireExpectedVersion = requireExpectedVersion;
+    }
+    // Older services omit the setting. Never replace a good cached budget with a malformed refresh.
+    if (
+      operation === 'getScopeDeclarations' &&
+      result &&
+      typeof result === 'object' &&
+      !Array.isArray(result) &&
+      typeof pinnedMaxTokens === 'number' &&
+      Number.isInteger(pinnedMaxTokens) &&
+      pinnedMaxTokens >= 500 &&
+      pinnedMaxTokens <= 8000
+    ) {
+      this.pinnedMaxTokens = pinnedMaxTokens;
+    }
+    return result;
   }
 
   async sequenceRequest(operation: SequenceOperation, input: unknown): Promise<unknown> {
@@ -625,6 +675,7 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
   }
 
   async #listPageActivity(input: Parameters<KnowledgeStorage['listPageActivity']>[0]) {
+    if (input.folderId !== undefined) throw new KnowledgeUnsupportedCapabilityError('listPageActivity folderId');
     if (!input.since && !input.until && !input.before && input.order !== 'asc' && input.after === undefined) {
       return this.request('listPageActivity', input);
     }
@@ -821,20 +872,46 @@ export class PlatformKnowledge extends Knowledge {
   readonly listPageActivity: KnowledgeStorage['listPageActivity'];
   override createTools(options?: Parameters<Knowledge['createTools']>[0]): ReturnType<Knowledge['createTools']> {
     const app = this.#app;
-    if (!app) return super.createTools(options);
+    if (!app) return this.#versionedTools(options);
     const tools = super.createTools({
       read: options?.read,
       write: options?.write,
       pinnedContext: false,
+      // The service decides, and asks for the version unless the instance turned that off.
+      requireExpectedVersion: true,
     });
     for (const [name, tool] of Object.entries(tools))
       own(tool, 'execute', (input: unknown) => app.request(`tool.${name}`, input));
     return tools;
   }
 
+  /**
+   * These tools run here and send the version they just read when the agent leaves it out, so the
+   * service can't tell. Apply the instance's setting here, at each call: tools are built before the
+   * first request says what it is.
+   */
+  #versionedTools(options?: Parameters<Knowledge['createTools']>[0]): ReturnType<Knowledge['createTools']> {
+    const required = super.createTools({ ...options, requireExpectedVersion: true });
+    if (options?.requireExpectedVersion) return required;
+    const optional = super.createTools(options);
+    const remote = this.#remote;
+    const tools = remote.requireExpectedVersion === false ? optional : required;
+    const page = tools.knowledge_page;
+    if (!page) return tools;
+    const refuse = required.knowledge_page!.execute!;
+    const allow = optional.knowledge_page!.execute!;
+    own(page, 'execute', async (...args: Parameters<typeof allow>) => {
+      // A failed load must fail the call: without the setting, an edit could skip the check.
+      await this.resolveScopeDeclarations();
+      return (remote.requireExpectedVersion ? refuse : allow)(...args);
+    });
+    return tools;
+  }
+
   override getInstructions(options?: Parameters<Knowledge['getInstructions']>[0]) {
     return super.getInstructions(this.#app ? { ...options, pinnedContext: false } : options);
   }
+  readonly #remote: RemoteKnowledgeStorage;
   readonly #importerClasses: readonly PlatformKnowledgeImporterClass[];
   readonly #deniedCredentialEnv: readonly string[];
   #importerWarnings: string[] = [];
@@ -900,6 +977,7 @@ export class PlatformKnowledge extends Knowledge {
       scopes: {},
       storage,
     });
+    this.#remote = remote;
     const sequences = new RemoteKnowledgeSequences(remote);
     this.sequences = {
       getSequence: sequences.getSequence,

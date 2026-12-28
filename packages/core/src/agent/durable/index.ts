@@ -113,6 +113,7 @@ export {
   ExtendedRunRegistry,
   globalRunRegistry,
   getRunRegistryEntry,
+  getLiveRunRequestContext,
   setRunRegistryEntry,
   deleteRunRegistryEntry,
   takeRunScorerInstances,
@@ -224,11 +225,20 @@ export {
   resolveModel,
   resolveInternalState,
   resolveTool,
+  restoreRequestContext,
   toolRequiresApproval,
   type ResolvedRuntimeDependencies,
   type ResolveRuntimeOptions,
   type RebuiltRunTools,
 } from './utils/resolve-runtime';
+export {
+  fireDurableAbortHooks,
+  fireDurableErrorHooks,
+  fireDurableFinishHooks,
+  fireDurableStepFinishHooks,
+  recordCompletedStepsUsage,
+} from './utils/fire-run-hooks';
+export { loadCheckpointScopeGrant } from './utils/checkpoint-scope-grant';
 
 // Workflow creation
 export {

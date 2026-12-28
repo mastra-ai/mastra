@@ -108,4 +108,77 @@ describeForAllEngines('Support agent refund that waits for human approval', engi
       expect(systemPrefix(1)).toEqual(systemPrefix(0));
     });
   }
+
+  it('each request after an approval carries only its own step note (#30925)', async () => {
+    let step = 0;
+    const stepNotes: Processor = {
+      id: 'step-notes',
+      processInput: async ({ messages, systemMessages }) => ({
+        messages,
+        systemMessages: [...systemMessages, { role: 'system', content: POLICY_NOTE }],
+      }),
+      processInputStep: async ({ systemMessages }) => ({
+        systemMessages: [...systemMessages, { role: 'system', content: `Step note ${++step}` }],
+      }),
+    };
+    const issueRefund = createTool({
+      id: 'issueRefund',
+      description: 'Refund an order.',
+      inputSchema: z.object({ orderId: z.string() }),
+      requireApproval: true,
+      execute: async ({ orderId }) => ({ orderId, status: 'refunded' }),
+    });
+
+    const memory = new MockMemory();
+    const shared = await createSharedAgent(getMock(), {
+      engine,
+      tools: { issueRefund },
+      memory,
+      inputProcessors: [stepNotes],
+    });
+    const toolResults = (req: { messages: { role: string }[] }) => req.messages.filter(m => m.role === 'tool').length;
+
+    const { output, chunks } = await runLoopScenario({
+      engine,
+      llm: getMock(),
+      sharedAgent: shared,
+      prompt: 'Please refund orders #1 and #2.',
+      memory,
+      threadId: 'thread-30925',
+      resourceId: 'customer-30925',
+      stopWhen: stepCountIs(5),
+      collectChunks: true,
+      fixtures: llm => {
+        for (const n of [0, 1]) {
+          llm.on(
+            { endpoint: 'chat', predicate: req => toolResults(req as any) === n },
+            { toolCalls: [{ id: `call-${n}`, name: 'issueRefund', arguments: { orderId: String(n + 1) } }] },
+          );
+        }
+        llm.on({ endpoint: 'chat', predicate: req => toolResults(req as any) === 2 }, { content: 'Both refunded.' });
+      },
+    });
+
+    let approval: any = chunks!.find(c => c.type === 'tool-call-approval');
+    for (let i = 0; i < 2; i++) {
+      expect(approval).toBeDefined();
+      const resumed = await shared.agent.approveToolCall({
+        runId: output.runId,
+        toolCallId: approval.payload.toolCallId,
+      });
+      approval = undefined;
+      for await (const chunk of resumed.fullStream) {
+        if (chunk.type === 'tool-call-approval') approval = chunk;
+      }
+    }
+
+    const systemTexts = getMock()
+      .getRequests()
+      .map(r => (r.body as any).messages.filter((m: any) => m.role === 'system').map((m: any) => m.content));
+    expect(systemTexts).toHaveLength(3);
+    systemTexts.forEach((texts, i) => {
+      expect(texts.filter((t: string) => t === POLICY_NOTE)).toHaveLength(1);
+      expect(texts.filter((t: string) => t.startsWith('Step note'))).toEqual([`Step note ${i + 1}`]);
+    });
+  });
 });

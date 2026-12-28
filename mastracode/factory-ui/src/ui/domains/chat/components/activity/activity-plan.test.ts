@@ -7,8 +7,11 @@ import type {
 } from '@mastra/playground-ui/domains/factory/session/thread/chat/services/transcript';
 import type { MessagePart } from '@mastra/playground-ui/domains/factory/session/thread/chat/components/transcript-parts';
 import { drawsRoutingSwitch } from '@mastra/playground-ui/domains/factory/session/thread/chat/services/routingSwitch';
-import { planTurnActivity, sameEntryActivity } from './activity-plan';
-import type { EntryActivity } from './activity-plan';
+import {
+  planTurnActivity,
+  sameEntryActivity,
+} from '@mastra/playground-ui/domains/chat/transcript/components/activity/activity-plan';
+import type { EntryActivity } from '@mastra/playground-ui/domains/chat/transcript/components/activity/activity-plan';
 
 const NO_SUSPENSIONS: ReadonlyMap<string, SuspensionPrompt> = new Map();
 

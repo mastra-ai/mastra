@@ -15,6 +15,7 @@ import {
   AgentStreamEventTypes,
   DURABLE_CONTEXT_SEGMENT_KEY,
   DURABLE_STOP_WHEN_ERROR_ID,
+  DurableStepIds,
   agentThreadStreamRuntime,
   createDurableAgentStream,
   globalRunRegistry,
@@ -32,7 +33,7 @@ import { Inngest } from 'inngest';
 import { describe, it, expect, vi } from 'vitest';
 import { z } from 'zod';
 
-import { InngestDurableStepIds } from '../durable-agent/create-inngest-agentic-workflow';
+import { InngestDurableStepIds, resumeClaimKey } from '../durable-agent/create-inngest-agentic-workflow';
 import { InngestExecutionEngine } from '../execution-engine';
 import { createInngestAgent, isInngestAgent } from '../index';
 
@@ -2753,6 +2754,315 @@ describe('InngestAgent parity surface', () => {
     // durable replacement is the function defined on the inngestAgent object
     // itself, so it should NOT be the agent's bound generate.
     expect(durableAgent.generate).not.toBe((durableAgent.agent as any).generate);
+  });
+
+  it("reports a run whose start event can't be sent to the Agent's and Mastra's run hooks", async () => {
+    // The run never reaches a worker, so the calling process is the only one that can report it.
+    const reports: { level: string; event: any }[] = [];
+    const agent = new Agent({
+      id: 'dispatch-failure-hooks',
+      name: 'dispatch-failure-hooks',
+      instructions: 'Test',
+      model: createMockModel() as any,
+      runHooks: { onError: event => void reports.push({ level: 'agent', event }) },
+    });
+    const durableAgent = createInngestAgent({ agent, inngest });
+    (durableAgent.pubsub as any).inner = new EventEmitterPubSub();
+    (durableAgent as any).__setMastra({
+      __getRunHooks: () => ({ onError: (event: any) => void reports.push({ level: 'mastra', event }) }),
+    });
+    const sendSpy = vi.spyOn(inngest as any, 'send').mockRejectedValue(new Error('inngest unavailable'));
+
+    const result = await durableAgent.stream([{ role: 'user', content: 'hi' }], {
+      memory: { thread: 'thread-dispatch', resource: 'user-1' },
+      requestContext: new RequestContext([['tenant', 'acme']]),
+    });
+    try {
+      await vi.waitFor(() => expect(reports).toHaveLength(2));
+      expect(reports.map(report => report.level)).toEqual(['mastra', 'agent']);
+      for (const { event } of reports) {
+        expect(event).toMatchObject({
+          eventId: `${result.runId}:error`,
+          agentId: 'dispatch-failure-hooks',
+          runId: result.runId,
+          threadId: 'thread-dispatch',
+          resourceId: 'user-1',
+          error: { message: 'inngest unavailable' },
+        });
+        expect(event.requestContext.get('tenant')).toBe('acme');
+      }
+    } finally {
+      result.cleanup();
+      sendSpy.mockRestore();
+    }
+  });
+
+  it("fails the caller's stream without waiting for a run hook that hasn't settled", async () => {
+    let releaseHook = () => {};
+    const hookStarted = vi.fn();
+    const agent = new Agent({
+      id: 'dispatch-failure-slow-hook',
+      name: 'dispatch-failure-slow-hook',
+      instructions: 'Test',
+      model: createMockModel() as any,
+      runHooks: {
+        onError: () => {
+          hookStarted();
+          return new Promise<void>(resolve => (releaseHook = resolve));
+        },
+      },
+    });
+    const durableAgent = createInngestAgent({ agent, inngest });
+    (durableAgent.pubsub as any).inner = new EventEmitterPubSub();
+    const sendSpy = vi.spyOn(inngest as any, 'send').mockRejectedValue(new Error('inngest unavailable'));
+    const onError = vi.fn();
+
+    const result = await durableAgent.stream([{ role: 'user', content: 'hi' }], { onError });
+    try {
+      await vi.waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
+      expect(onError.mock.calls[0][0].error).toMatchObject({ message: 'inngest unavailable' });
+      await vi.waitFor(() => expect(hookStarted).toHaveBeenCalledTimes(1));
+    } finally {
+      releaseHook();
+      result.cleanup();
+      sendSpy.mockRestore();
+    }
+  });
+
+  it("runs the run hooks without waiting for a caller's onError that hasn't settled", async () => {
+    let releaseOnError = () => {};
+    const hookCalled = vi.fn((_event: { error: unknown }) => {});
+    const agent = new Agent({
+      id: 'dispatch-failure-slow-on-error',
+      name: 'dispatch-failure-slow-on-error',
+      instructions: 'Test',
+      model: createMockModel() as any,
+      runHooks: { onError: hookCalled },
+    });
+    const durableAgent = createInngestAgent({ agent, inngest });
+    (durableAgent.pubsub as any).inner = new EventEmitterPubSub();
+    const sendSpy = vi.spyOn(inngest as any, 'send').mockRejectedValue(new Error('inngest unavailable'));
+    const onError = vi.fn(() => new Promise<void>(resolve => (releaseOnError = resolve)));
+
+    const result = await durableAgent.stream([{ role: 'user', content: 'hi' }], { onError });
+    try {
+      await vi.waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
+      await vi.waitFor(() => expect(hookCalled).toHaveBeenCalledTimes(1));
+      expect(hookCalled.mock.calls[0][0].error).toMatchObject({ message: 'inngest unavailable' });
+    } finally {
+      releaseOnError();
+      result.cleanup();
+      sendSpy.mockRestore();
+    }
+  });
+
+  describe('a resumed run Inngest cancels or fails', () => {
+    // Inngest ends the resumed segment without reaching finalize, so the release function is the only one that
+    // reports it. It runs on whichever worker Inngest picks, which knows the run only from its snapshot.
+    async function parkResumedSegment(
+      id: string,
+      { scopes, hold }: { scopes?: { started: string[]; parked: string[] }; hold?: Promise<void> } = {},
+    ) {
+      const reports: { hook: string; event: any }[] = [];
+      const storage = new InMemoryStore();
+      const durableAgent = createInngestAgent({
+        agent: new Agent({
+          id,
+          name: id,
+          instructions: 'Test',
+          model: createMockModel() as any,
+          runHooks: {
+            onAbort: async event => {
+              reports.push({ hook: 'onAbort', event });
+              await hold;
+            },
+            onError: async event => {
+              reports.push({ hook: 'onError', event });
+              await hold;
+            },
+          },
+        }),
+        inngest,
+      });
+      (durableAgent.pubsub as any).inner = new EventEmitterPubSub();
+      new Mastra({ agents: { [id]: durableAgent as any }, storage, logger: false });
+
+      const runId = `${id}-run`;
+      const store = (await storage.getStore('workflows'))!;
+      const nestedRunId = `${id}-iteration`;
+      const started = scopes && { version: 1, scopes: scopes.started };
+      if (scopes) {
+        // The iteration's tool call parked with the scopes it narrowed the run to.
+        await store.persistWorkflowSnapshot({
+          workflowName: InngestDurableStepIds.AGENTIC_EXECUTION,
+          runId: nestedRunId,
+          snapshot: {
+            runId: nestedRunId,
+            status: 'suspended',
+            value: {},
+            context: {
+              input: { state: { scopeGrant: started } },
+              [DurableStepIds.TOOL_CALL]: {
+                status: 'suspended',
+                suspendPayload: { scopeGrant: { version: 1, scopes: scopes.parked } },
+              },
+            },
+            activePaths: [],
+            activeStepsPath: {},
+            serializedStepGraph: [],
+            suspendedPaths: {},
+            resumeLabels: {},
+            waitingPaths: {},
+            timestamp: Date.now(),
+          } as any,
+        });
+      }
+      await store.persistWorkflowSnapshot({
+        workflowName: InngestDurableStepIds.AGENTIC_LOOP,
+        runId,
+        snapshot: {
+          runId,
+          status: 'running',
+          value: {},
+          context: {
+            input: {
+              __workflowKind: 'durable-agent',
+              runId,
+              agentId: id,
+              requestContextEntries: { tenant: 'acme', mastra__user: { id: 'starter' } },
+              state: { threadId: `${id}-thread`, resourceId: 'user-1', ...(started ? { scopeGrant: started } : {}) },
+            },
+            ...(scopes
+              ? {
+                  [InngestDurableStepIds.AGENTIC_EXECUTION]: {
+                    status: 'suspended',
+                    suspendPayload: { __workflow_meta: { runId: nestedRunId } },
+                  },
+                }
+              : {}),
+          },
+          activePaths: [],
+          activeStepsPath: {},
+          serializedStepGraph: [],
+          suspendedPaths: {},
+          resumeLabels: {},
+          waitingPaths: {},
+          timestamp: Date.now(),
+        } as any,
+      });
+      const claimed = await store.claimRunOwnership({
+        runId: resumeClaimKey(runId),
+        ownerId: 'resume',
+        leaseMs: 60_000,
+      });
+      if (!claimed.acquired) throw new Error('could not claim the resume');
+      const claim = { runId: resumeClaimKey(runId), generation: claimed.record.generation, ownerId: 'resume' };
+
+      const [loop] = durableAgent.getDurableWorkflows() as any[];
+      const release = loop.getFunctions().find((fn: any) => fn.id().endsWith('.resume-claim-release'));
+      // The resume event carries the request context of the caller that resumed the run.
+      const end = (eventName: 'inngest/function.cancelled' | 'inngest/function.failed') =>
+        release.fn({
+          event: {
+            name: eventName,
+            data: {
+              event: {
+                name: `workflow.${InngestDurableStepIds.AGENTIC_LOOP}`,
+                data: { runId, resume: { claim }, requestContext: { mastra__user: { id: 'resumer' } } },
+              },
+              error: { message: 'step timed out' },
+            },
+          },
+        });
+      return { reports, runId, id, store, claim, end, durableAgent };
+    }
+
+    async function endResumedSegment(
+      id: string,
+      eventName: 'inngest/function.cancelled' | 'inngest/function.failed',
+      options?: Parameters<typeof parkResumedSegment>[1],
+    ) {
+      const segment = await parkResumedSegment(id, options);
+      await segment.end(eventName);
+      return segment;
+    }
+
+    it('reports a cancelled one to onAbort', async () => {
+      const { reports, runId, id } = await endResumedSegment('release-cancelled', 'inngest/function.cancelled');
+      expect(reports.map(report => report.hook)).toEqual(['onAbort']);
+      expect(reports[0]!.event).toMatchObject({
+        eventId: `${runId}:abort`,
+        agentId: id,
+        runId,
+        threadId: `${id}-thread`,
+        resourceId: 'user-1',
+      });
+      expect(reports[0]!.event.requestContext.get('tenant')).toBe('acme');
+      expect(reports[0]!.event.requestContext.get('mastra__user')).toEqual({ id: 'resumer' });
+    });
+
+    it.each(['inngest/function.cancelled', 'inngest/function.failed'] as const)(
+      'reports %s with the scopes its checkpoints narrowed the run to',
+      async eventName => {
+        const { reports } = await endResumedSegment(`release-scopes-${eventName.split('.')[1]}`, eventName, {
+          scopes: { started: ['org:a', 'org:b'], parked: ['org:a'] },
+        });
+        expect(reports).toHaveLength(1);
+        expect(reports[0]!.event.requestContext.get('mastra__scopes')).toEqual(['org:a']);
+      },
+    );
+
+    it('reports it once its snapshot can be read, keeping its claim until then', async () => {
+      const { reports, runId, store, claim, end } = await parkResumedSegment('release-unreadable');
+      const load = vi.spyOn(store, 'loadWorkflowSnapshot').mockRejectedValueOnce(new Error('storage unavailable'));
+
+      await expect(end('inngest/function.cancelled')).rejects.toThrow('storage unavailable');
+      expect(reports).toEqual([]);
+      expect((await store.getRunOwnership({ runId: claim.runId }))?.ownerId).toBe('resume');
+
+      // Inngest runs the function again.
+      await end('inngest/function.cancelled');
+      expect(load).toHaveBeenCalledTimes(2);
+      expect(reports.map(report => report.hook)).toEqual(['onAbort']);
+      expect(reports[0]!.event).toMatchObject({ eventId: `${runId}:abort`, runId });
+    });
+
+    it.each([
+      ['inngest/function.cancelled', 'onAbort'],
+      ['inngest/function.failed', 'onError'],
+    ] as const)('publishes the end of a run %s before its slow %s hook settles', async (eventName, hook) => {
+      let settleHook!: () => void;
+      const hold = new Promise<void>(resolve => (settleHook = resolve));
+      const { reports, runId, store, claim, end, durableAgent } = await parkResumedSegment(`release-slow-${hook}`, {
+        hold,
+      });
+      const publish = vi.spyOn(durableAgent.pubsub, 'publish');
+      let ended = false;
+      const ending = end(eventName).then(() => (ended = true));
+      try {
+        await vi.waitFor(() => expect(publish.mock.calls.some(([topic]) => topic.includes(runId))).toBe(true));
+        expect(reports.map(report => report.hook)).toEqual([hook]);
+        await new Promise(resolve => setTimeout(resolve, 50));
+        // The claim stays held while the hook runs, so a later resume can't start before it settles.
+        expect(ended).toBe(false);
+        expect((await store.getRunOwnership({ runId: claim.runId }))?.ownerId).toBe('resume');
+      } finally {
+        settleHook();
+        publish.mockRestore();
+      }
+      await ending;
+    });
+
+    it('reports a failed one to onError', async () => {
+      const { reports, runId, id } = await endResumedSegment('release-failed', 'inngest/function.failed');
+      expect(reports.map(report => report.hook)).toEqual(['onError']);
+      expect(reports[0]!.event).toMatchObject({
+        eventId: `${runId}:error`,
+        agentId: id,
+        threadId: `${id}-thread`,
+        error: { message: 'step timed out' },
+      });
+    });
   });
 
   describe('structuredOutput (issue #25148)', () => {

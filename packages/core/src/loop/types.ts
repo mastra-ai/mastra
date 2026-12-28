@@ -229,6 +229,8 @@ export type LoopConfig<OUTPUT = undefined> = {
   beforeDeadlineSave?: () => Promise<boolean | void>;
   /** @internal Runs when an output processor trips during the total-deadline pass. */
   onDeadlineTripwire?: (turn: MessageList) => Promise<void>;
+  /** @internal Wraps the output processors that run once the model is done. They also save the reply. */
+  whileSavingReply?: <T>(save: () => Promise<T>) => Promise<T>;
 };
 
 /**
@@ -388,6 +390,8 @@ export type LoopRun<Tools extends ToolSet = ToolSet, OUTPUT = undefined> = LoopO
     /** Pass a suspension chunk the step just emitted so the state reflects it. */
     serialize: (pendingSuspension?: { usage?: LanguageModelUsage }) => any;
     deserialize: (state: any) => void;
+    /** Untagged system messages every step starts from, before `processInputStep` adds its own. */
+    initialUntaggedSystemMessages?: ReturnType<MessageList['getSystemMessages']>;
   };
   methodType: ModelMethodType;
 };

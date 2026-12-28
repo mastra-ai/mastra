@@ -1,4 +1,4 @@
-import { ApplicationFailure } from '@temporalio/client';
+import { ApplicationFailure, TimeoutFailure } from '@temporalio/client';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const executeChild = vi.fn();
@@ -21,6 +21,7 @@ vi.mock('@temporalio/workflow', async importOriginal => {
   return {
     ApplicationFailure,
     TemporalFailure,
+    CancellationScope: { nonCancellable: (fn: () => Promise<unknown>) => fn() },
     isCancellation: () => false,
     condition,
     defineQuery,
@@ -258,6 +259,69 @@ describe('temporal workflow runtime helper module', () => {
     expect(review).toHaveBeenNthCalledWith(2, expect.objectContaining({ resumeData: { reviewed: true } }));
   });
 
+  // A client waits for this status: `start()` and `resume()` return when the run is suspended.
+  it('is suspended while a parallel step waits for its resume and none next to it runs', async () => {
+    const suspension = { __temporalSuspension: true, suspendPayload: { reason: 'approval' } };
+    const approval = vi.fn().mockResolvedValueOnce(suspension).mockResolvedValueOnce({ approved: true });
+    const review = vi.fn().mockResolvedValueOnce(suspension).mockResolvedValueOnce({ reviewed: true });
+    let statusWhileCheckRuns: unknown;
+    const check = vi.fn(async () => {
+      await vi.waitFor(() => expect(condition).toHaveBeenCalledTimes(2));
+      statusWhileCheckRuns = signalHandlers.get('mastra.status')?.().status;
+      return { checked: true };
+    });
+    proxyActivities.mockReturnValue({ approval, review, check });
+
+    const { createWorkflow } = await import('./temporal-workflow-runtime.mjs');
+    const workflow = createWorkflow('approval-workflow')
+      .parallel([
+        { type: 'step', step: { id: 'approval' } },
+        { type: 'step', step: { id: 'review' } },
+        { type: 'step', step: { id: 'check' } },
+      ])
+      .commit();
+    const run = workflow({ inputData: {} });
+    const status = () => signalHandlers.get('mastra.status')?.();
+
+    await vi.waitFor(() =>
+      expect(status()).toMatchObject({ status: 'suspended', suspended: [['approval'], ['review']] }),
+    );
+    expect(statusWhileCheckRuns).toBe('running');
+
+    signalHandlers.get('mastra.resume')?.({ step: 'approval', resumeData: { approved: true } });
+    await vi.waitFor(() => expect(status()).toMatchObject({ steps: { approval: { status: 'success' } } }));
+    await vi.waitFor(() => expect(status()).toMatchObject({ status: 'suspended', suspended: [['review']] }));
+
+    signalHandlers.get('mastra.resume')?.({ step: 'review', resumeData: { reviewed: true } });
+    await expect(run).resolves.toMatchObject({ status: 'success' });
+  });
+
+  it('is not suspended after a resumed parallel step fails', async () => {
+    const suspension = { __temporalSuspension: true, suspendPayload: { reason: 'approval' } };
+    const approval = vi
+      .fn()
+      .mockResolvedValueOnce(suspension)
+      .mockRejectedValueOnce(ApplicationFailure.nonRetryable('approval failed'));
+    const review = vi.fn().mockResolvedValue(suspension);
+    proxyActivities.mockReturnValue({ approval, review });
+
+    const { createWorkflow } = await import('./temporal-workflow-runtime.mjs');
+    const workflow = createWorkflow('approval-workflow')
+      .parallel([
+        { type: 'step', step: { id: 'approval' } },
+        { type: 'step', step: { id: 'review' } },
+      ])
+      .commit();
+    const run = workflow({ inputData: {} });
+    const status = () => signalHandlers.get('mastra.status')?.();
+
+    await vi.waitFor(() => expect(status()).toMatchObject({ status: 'suspended' }));
+    signalHandlers.get('mastra.resume')?.({ step: 'approval', resumeData: { approved: true } });
+
+    await expect(run).rejects.toMatchObject({ message: 'approval failed' });
+    expect(status()).toMatchObject({ status: 'running', steps: { approval: { status: 'failed' } } });
+  });
+
   // A local run fails a `.parallel()` with a failed branch even when another branch suspended.
   // Waiting for every branch must not keep the run open until someone resumes the suspended one.
   it('fails a parallel run whose sibling branch is suspended without waiting for a resume', async () => {
@@ -370,6 +434,28 @@ describe('temporal workflow runtime helper module', () => {
     await workflow({ inputData: { city: 'SF' } });
 
     expect(proxyActivities).toHaveBeenCalledWith({ startToCloseTimeout: '5 minutes' });
+  });
+
+  it('gives span Activities their own time limit and finishes a run when one times out', async () => {
+    const fetchWeather = vi.fn(async ({ inputData }) => inputData);
+    proxyActivities.mockReturnValue({
+      'fetch-weather': fetchWeather,
+      'mastra.span.start': async () => {
+        throw new TimeoutFailure(undefined, undefined, 'SCHEDULE_TO_CLOSE');
+      },
+    });
+
+    const { createWorkflow } = await import('./temporal-workflow-runtime.mjs');
+    const workflow = createWorkflow('weather-workflow', { startToCloseTimeout: '5 minutes' })
+      .then('fetch-weather')
+      .commit();
+
+    await expect(workflow({ inputData: { city: 'SF' }, tracing: {} })).resolves.toMatchObject({ status: 'success' });
+    expect(fetchWeather).toHaveBeenCalledTimes(1);
+    expect(proxyActivities).toHaveBeenCalledWith({
+      startToCloseTimeout: '10 seconds',
+      scheduleToCloseTimeout: '30 seconds',
+    });
   });
 
   it('executes child workflow entries through executeChild', async () => {
@@ -567,6 +653,61 @@ describe('temporal workflow runtime helper module', () => {
         childWorkflow: succeeded({ value: 'child-output' }),
       },
     });
+  });
+
+  it('runs a nested workflow in a branch as a child workflow', async () => {
+    const yes = vi.fn(async () => true);
+    const activity = vi.fn(async ({ inputData }) => ({ value: `${inputData.value}-activity` }));
+    proxyActivities.mockReturnValue({ yes, activity });
+    executeChild.mockResolvedValue({ result: { value: 'child-output' } });
+
+    const { createWorkflow } = await import('./temporal-workflow-runtime.mjs');
+    const workflow = createWorkflow('parent')
+      .branch([
+        ['yes', { type: 'childWorkflow', workflowType: 'childWorkflow', id: 'child' }],
+        ['yes', 'activity'],
+      ])
+      .commit();
+    const result = await workflow({ inputData: { value: 'in' } });
+
+    expect(executeChild).toHaveBeenCalledExactlyOnceWith('childWorkflow', {
+      args: [{ inputData: { value: 'in' }, validateInputs: true, workflowId: 'parent' }],
+    });
+    expect(result).toMatchObject({
+      result: { child: { value: 'child-output' }, activity: { value: 'in-activity' } },
+      steps: { child: succeeded({ value: 'child-output' }), activity: succeeded({ value: 'in-activity' }) },
+    });
+  });
+
+  it.each(['dowhile', 'dountil'] as const)('runs a nested workflow in %s as a child workflow', async loop => {
+    const check = vi.fn(async ({ inputData }) => (loop === 'dowhile' ? inputData.value < 2 : inputData.value >= 2));
+    proxyActivities.mockReturnValue({ check });
+    executeChild.mockImplementation(async (_type, { args }) => ({ result: { value: args[0].inputData.value + 1 } }));
+
+    const { createWorkflow } = await import('./temporal-workflow-runtime.mjs');
+    const child = { type: 'childWorkflow' as const, workflowType: 'childWorkflow', id: 'child' };
+    const workflow = createWorkflow('parent')[loop](child, 'check').commit();
+    const result = await workflow({ inputData: { value: 0 } });
+
+    expect(executeChild.mock.calls.map(([type, { args }]) => [type, args[0].inputData])).toEqual([
+      ['childWorkflow', { value: 0 }],
+      ['childWorkflow', { value: 1 }],
+    ]);
+    expect(result).toMatchObject({ result: { value: 2 }, steps: { child: succeeded({ value: 2 }) } });
+  });
+
+  it('runs a nested workflow in foreach as one child workflow per item', async () => {
+    proxyActivities.mockReturnValue({});
+    executeChild.mockImplementation(async (_type, { args }) => ({ result: args[0].inputData + 10 }));
+
+    const { createWorkflow } = await import('./temporal-workflow-runtime.mjs');
+    const workflow = createWorkflow('parent')
+      .foreach({ type: 'childWorkflow', workflowType: 'childWorkflow' }, { concurrency: 2 })
+      .commit();
+    const result = await workflow({ inputData: [1, 2, 3] });
+
+    expect(executeChild).toHaveBeenCalledTimes(3);
+    expect(result).toMatchObject({ result: [11, 12, 13], steps: { childWorkflow: succeeded([11, 12, 13]) } });
   });
 
   it('executes foreach entries with configured concurrency', async () => {
@@ -839,6 +980,36 @@ describe('temporal workflow runtime helper module', () => {
     expect(activity).not.toHaveBeenCalled();
     // Every id here resolves to a deadline in the past, the timer the pre-fix runtime started.
     expect(sleep).toHaveBeenCalledWith(0);
+  });
+
+  // A run that recorded a trace before control-flow spans existed has none of their span Activities
+  // in its history. `patched` returning false for their patch id stands in for that history.
+  it('replays a traced run from before control-flow spans without their span Activities', async () => {
+    patched.mockImplementation(patchId => patchId === 'mastra.tracing');
+    const startSpan = vi.fn(async () => ({
+      snapshot: { id: 'span-1', traceId: 'trace-1' },
+      context: { traceId: 'trace-1', spanId: 'span-1' },
+    }));
+    const endSpan = vi.fn(async () => {});
+    proxyActivities.mockReturnValue({
+      pack: async () => ({}),
+      ship: async () => ({}),
+      'mastra.span.start': startSpan,
+      'mastra.span.end': endSpan,
+    });
+
+    const { createWorkflow } = await import('./temporal-workflow-runtime.mjs');
+    const workflow = createWorkflow('parent')
+      .parallel([
+        { type: 'step', step: { id: 'pack' } },
+        { type: 'step', step: { id: 'ship' } },
+      ])
+      .sleep(10)
+      .commit();
+
+    await expect(workflow({ inputData: {}, tracing: {} })).resolves.toMatchObject({ status: 'success' });
+    expect(startSpan).toHaveBeenCalledTimes(1);
+    expect(endSpan).toHaveBeenCalledTimes(1);
   });
 
   it('invokes a non-date-like activity id without asking for a version marker', async () => {

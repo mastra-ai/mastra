@@ -1,5 +1,6 @@
+import { modelFamilyKey, newestFirst } from '@mastra/core/llm/model-order';
 import type { ModelPickerFeatured, ModelPickerModel, ModelPickerProvider } from './model-picker-types';
-import { compareModelReleaseDates, formatProviderName } from '@/utils/model';
+import { formatProviderName } from '@/utils/model';
 
 /**
  * Each lab's headline families, in the order people reach for them; the picker lists the newest version of each, labs
@@ -24,6 +25,7 @@ const LAB_ALIASES: Record<string, string> = {
   mistralai: 'mistral',
   'z-ai': 'zai',
   'openai-codex': 'openai',
+  alibaba: 'qwen',
 };
 
 /** The lab behind a bare model id, for providers that resell several labs without a prefix (GitHub Copilot). */
@@ -38,8 +40,6 @@ const LAB_BY_NAME: [RegExp, string][] = [
   [/^glm-/, 'zai'],
   [/^(mistral|magistral|codestral|devstral)-/, 'mistral'],
 ];
-
-const DATE_SUFFIX = /(-\d{8}|-\d{4}-\d{2}-\d{2})$/;
 
 /** A `~lab/family-latest` alias: it follows its family's newest version. */
 export const isModelAlias = (modelId: string) => /(^|\/)~/.test(modelId);
@@ -61,10 +61,6 @@ export function modelLab(providerId: string, modelId: string) {
 
 export const labName = (lab: string) => formatProviderName(lab);
 
-/** A model's id as its lab's families are matched against: no lab, no `~`, no date, `.` as `-`. */
-const familyKey = (modelId: string) =>
-  (modelId.split('/').pop() ?? modelId).replace(/^~/, '').toLowerCase().replace(DATE_SUFFIX, '').replace(/\./g, '-');
-
 export interface ModelPickerEntry {
   model: ModelPickerModel;
   lab: string;
@@ -76,11 +72,7 @@ export interface ModelPickerLab {
   entries: ModelPickerEntry[];
 }
 
-/** Newest first; undated models follow, by id. */
-export const byNewest = (a: ModelPickerEntry, b: ModelPickerEntry) =>
-  compareModelReleaseDates(a.model.releaseDate, b.model.releaseDate) || a.model.id.localeCompare(b.model.id);
-
-/** Entries by lab, each newest first: featured labs in their order, then the rest by size and name. */
+/** Entries by lab, each in the order given: featured labs in their order, then the rest by size and name. */
 export function groupByLab(entries: ModelPickerEntry[], featured: ModelPickerFeatured): ModelPickerLab[] {
   const byLab = new Map<string, ModelPickerEntry[]>();
   for (const entry of entries) {
@@ -91,7 +83,7 @@ export function groupByLab(entries: ModelPickerEntry[], featured: ModelPickerFea
   const order = Object.keys(featured);
   const rank = (lab: string) => (order.includes(lab) ? order.indexOf(lab) : order.length);
   return [...byLab]
-    .map(([id, list]) => ({ id, name: labName(id), entries: list.toSorted(byNewest) }))
+    .map(([id, list]) => ({ id, name: labName(id), entries: list }))
     .sort((a, b) => rank(a.id) - rank(b.id) || b.entries.length - a.entries.length || a.name.localeCompare(b.name));
 }
 
@@ -108,12 +100,18 @@ export function featuredEntries(lab: ModelPickerLab, featured: ModelPickerFeatur
   const models = lab.entries.filter(entry => !isModelAlias(entry.model.id));
   const picks: ModelPickerEntry[] = [];
   for (const family of families) {
-    const newest = models.find(entry => {
+    const members = models.filter(entry => {
       // A host's `g` or `y` pattern keeps its place between tests: each test starts from the top.
       family.lastIndex = 0;
-      return family.test(familyKey(entry.model.id));
+      return family.test(modelFamilyKey(entry.model.id));
     });
-    if (newest && !picks.includes(newest)) picks.push(newest);
+    // The pattern is the family, whatever the names: Kimi K3 and K3.1 Pro compete for one place.
+    const [newest] = newestFirst(
+      members.map(entry => entry.model),
+      () => family.source,
+    );
+    const pick = members.find(entry => entry.model === newest);
+    if (pick && !picks.includes(pick)) picks.push(pick);
   }
   return picks.length ? picks : models.slice(0, FALLBACK_FEATURED_COUNT);
 }

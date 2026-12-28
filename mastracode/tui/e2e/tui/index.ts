@@ -126,6 +126,7 @@ import { mcpHttpToolCallScenario } from './mcp-http-tool-call.js';
 import { mcpLongRunningToolScenario } from './mcp-long-running-tool.js';
 import { mcpOauthAuthenticateScenario } from './mcp-oauth-authenticate.js';
 import { mcpOauthCancelScenario } from './mcp-oauth-cancel.js';
+import { mcpOauthRegistrationScenario } from './mcp-oauth-registration.js';
 import { mcpReloadConfigScenario } from './mcp-reload-config.js';
 import { mcpSelectorReconnectScenario } from './mcp-selector-reconnect.js';
 import { mcpServerConfigScenario } from './mcp-server-config.js';
@@ -133,6 +134,7 @@ import { mcpSkippedValidationScenario } from './mcp-skipped-validation.js';
 import { missingEmbedderHeadlessScenario, missingEmbedderTuiScenario } from './missing-embedder.js';
 import { modalAndShellScenario } from './modal-and-shell.js';
 import { modeSwitchAppliesPackModelScenario } from './mode-switch-applies-pack-model.js';
+import { modelPickerOrderScenario } from './model-picker-order.js';
 import { modelSearchScenario } from './model-search.js';
 import { modelSelectionApiKeyPromptScenario } from './model-selection-api-key-prompt.js';
 import { modelSelectionCancelEnvScenario } from './model-selection-cancel-env.js';
@@ -341,6 +343,7 @@ export const scenarios: Record<ScenarioName, McE2eScenario> = {
   'connect-command': connectCommandScenario,
   'commit-attribution-prompt': commitAttributionPromptScenario,
   'codex-fast-model-picker': codexFastModelPickerScenario,
+  'model-picker-order': modelPickerOrderScenario,
   'custom-config-dir': customConfigDirScenario,
   'custom-pack-import-overwrite': customPackImportOverwriteScenario,
   'custom-pack-import-rename': customPackImportRenameScenario,
@@ -402,6 +405,7 @@ export const scenarios: Record<ScenarioName, McE2eScenario> = {
   'mcp-long-running-tool': mcpLongRunningToolScenario,
   'mcp-oauth-authenticate': mcpOauthAuthenticateScenario,
   'mcp-oauth-cancel': mcpOauthCancelScenario,
+  'mcp-oauth-registration': mcpOauthRegistrationScenario,
   'mcp-reload-config': mcpReloadConfigScenario,
   'mcp-selector-reconnect': mcpSelectorReconnectScenario,
   'mcp-server-config': mcpServerConfigScenario,

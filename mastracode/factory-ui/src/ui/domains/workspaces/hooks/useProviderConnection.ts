@@ -10,7 +10,7 @@ import {
 } from '../../../../hooks/use-providers';
 import { useFactoryAuth } from '../../../../hooks/useFactoryAuth';
 import { providerDisplayName } from '@mastra/factory/provider-display-name';
-import { credentialAt, signInRequest } from '../../settings/components/provider-credential';
+import { credentialAt, signInExpiredAt, signInRequest } from '../../settings/components/provider-credential';
 
 export type ProviderCredentialScope = 'org' | 'user';
 export type ProviderConnectionMethod = 'api_key' | 'oauth';
@@ -54,6 +54,8 @@ export interface ProviderConnection {
   activeOAuth?: ActiveProviderOAuth;
   isConfigured: (provider: ProviderInfo, method?: ProviderConnectionMethod) => boolean;
   canConfigure: (provider: ProviderInfo, method?: ProviderConnectionMethod) => boolean;
+  /** The saved sign-in can't be renewed, so requests fail until someone signs in again. */
+  isSignInExpired: (provider: ProviderInfo) => boolean;
   retry: () => void;
   clear: () => void;
   /** Drops a connect error once the user has moved on from the action that failed. */
@@ -159,6 +161,8 @@ export function useProviderConnection({
   const hidesDeploymentKeys = authEnabled && scope === 'user';
   const isConfigured = (provider: ProviderInfo, method?: ProviderConnectionMethod) =>
     isProviderConnected(provider, credentialScope, method);
+  const isSignInExpired = (provider: ProviderInfo) =>
+    credentialScope !== undefined && signInExpiredAt(provider, credentialScope);
   const byConfiguredThenName = (left: ProviderInfo, right: ProviderInfo): number => {
     if (isConfigured(left) !== isConfigured(right)) return isConfigured(left) ? -1 : 1;
     return providerDisplayName(left.provider).localeCompare(providerDisplayName(right.provider));
@@ -238,6 +242,7 @@ export function useProviderConnection({
     activeOAuth,
     isConfigured,
     canConfigure,
+    isSignInExpired,
     retry: () => {
       void providersQuery.refetch();
       if (scope !== undefined) void authQuery.refetch();
@@ -246,8 +251,11 @@ export function useProviderConnection({
     clearError: () => setError(undefined),
     chooseSignInProvider: (chosen, onFailedToStart) => {
       if (!canConfigure(chosen, 'oauth')) return;
-      if (isConfigured(chosen, 'oauth')) select({ providerId: chosen.provider, method: 'oauth' });
-      else void startOAuth(chosen, onFailedToStart);
+      if (isConfigured(chosen, 'oauth') && !isSignInExpired(chosen)) {
+        select({ providerId: chosen.provider, method: 'oauth' });
+        return;
+      }
+      void startOAuth(chosen, onFailedToStart);
     },
     chooseKeyProvider: chosen => {
       if (!canConfigure(chosen, 'api_key')) return;

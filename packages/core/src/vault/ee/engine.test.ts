@@ -153,7 +153,7 @@ it.each(['gzip', 'x-custom', 'gzip, x-custom'])(
       } else {
         const encoded = gzipSync('done');
         expect(result.headers.get('content-encoding')).toBe(encoding);
-        expect(result.headers.get('content-length')).toBe(String(encoded.length));
+        expect(result.headers.has('content-length')).toBe(false);
         expect(Buffer.from(await result.arrayBuffer())).toEqual(encoded);
       }
       expect(result.headers.has('set-cookie')).toBe(false);

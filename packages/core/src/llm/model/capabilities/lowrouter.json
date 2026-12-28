@@ -136,16 +136,28 @@
         "values": ["minimal", "low", "medium", "high"]
       }
     ],
-    "auto/google/gemini-3.8-flash": [
+    "auto/google/gemini-4-hydrogen": [
       {
         "type": "effort",
         "values": ["low", "medium", "high"]
       }
     ],
-    "auto/google/gemini-2.5-flash-lite": [
+    "auto/google/gemini-3.6-flash": [
       {
         "type": "effort",
         "values": ["minimal", "low", "medium", "high"]
+      }
+    ],
+    "auto/google/gemini-3.5-flash-lite": [
+      {
+        "type": "effort",
+        "values": ["minimal", "low", "medium", "high"]
+      }
+    ],
+    "auto/google/gemini-3.8-flash": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high"]
       }
     ],
     "auto/google/gemini-3.1-pro-preview": [
@@ -160,13 +172,7 @@
         "values": ["low", "medium", "high"]
       }
     ],
-    "auto/google/gemini-4-hydrogen": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high"]
-      }
-    ],
-    "auto/google/gemini-3.6-flash": [
+    "auto/google/gemini-2.5-flash-lite": [
       {
         "type": "effort",
         "values": ["minimal", "low", "medium", "high"]
@@ -178,31 +184,13 @@
         "values": ["low", "medium", "high"]
       }
     ],
-    "auto/google/gemini-3.5-flash-lite": [
-      {
-        "type": "effort",
-        "values": ["minimal", "low", "medium", "high"]
-      }
-    ],
-    "auto/anthropic/claude-sonnet-5": [
+    "auto/anthropic/claude-fable-5": [
       {
         "type": "effort",
         "values": ["low", "medium", "high", "xhigh"]
       }
     ],
-    "auto/anthropic/claude-sonnet-4.6": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high"]
-      }
-    ],
-    "auto/anthropic/claude-opus-4.5": [
-      {
-        "type": "effort",
-        "values": ["minimal", "low", "medium", "high", "xhigh"]
-      }
-    ],
-    "auto/anthropic/claude-haiku-5.5": [
+    "auto/anthropic/claude-fable-5.1": [
       {
         "type": "effort",
         "values": ["low", "medium", "high", "xhigh"]
@@ -214,7 +202,13 @@
         "values": ["low", "medium", "high", "xhigh"]
       }
     ],
-    "auto/anthropic/claude-sonnet-5.5": [
+    "auto/anthropic/claude-sonnet-4.6": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high"]
+      }
+    ],
+    "auto/anthropic/claude-opus-4.7": [
       {
         "type": "effort",
         "values": ["low", "medium", "high", "xhigh"]
@@ -232,25 +226,25 @@
         "values": ["low", "medium", "high"]
       }
     ],
+    "auto/anthropic/claude-haiku-5.5": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high", "xhigh"]
+      }
+    ],
     "auto/anthropic/claude-opus-4.8": [
       {
         "type": "effort",
         "values": ["low", "medium", "high", "xhigh"]
       }
     ],
-    "auto/anthropic/claude-fable-5": [
+    "auto/anthropic/claude-opus-4.5": [
       {
         "type": "effort",
-        "values": ["low", "medium", "high", "xhigh"]
+        "values": ["minimal", "low", "medium", "high", "xhigh"]
       }
     ],
-    "auto/anthropic/claude-fable-5.1": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high", "xhigh"]
-      }
-    ],
-    "auto/anthropic/claude-opus-4.7": [
+    "auto/anthropic/claude-sonnet-5": [
       {
         "type": "effort",
         "values": ["low", "medium", "high", "xhigh"]
@@ -262,22 +256,10 @@
         "values": ["minimal", "low", "medium", "high", "xhigh"]
       }
     ],
-    "auto/openai/gpt-5": [
+    "auto/anthropic/claude-sonnet-5.5": [
       {
         "type": "effort",
-        "values": ["minimal", "low", "medium", "high"]
-      }
-    ],
-    "auto/openai/gpt-5.4": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "medium", "high", "xhigh"]
-      }
-    ],
-    "auto/openai/gpt-5.6-luna": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "medium", "high", "xhigh"]
+        "values": ["low", "medium", "high", "xhigh"]
       }
     ],
     "auto/openai/gpt-5-nano": [
@@ -286,19 +268,13 @@
         "values": ["minimal", "low", "medium", "high"]
       }
     ],
-    "auto/openai/gpt-5.6-terra": [
+    "auto/openai/gpt-5-mini": [
       {
         "type": "effort",
-        "values": ["none", "low", "medium", "high", "xhigh"]
+        "values": ["minimal", "low", "medium", "high"]
       }
     ],
-    "auto/openai/gpt-oss-20b": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high"]
-      }
-    ],
-    "auto/openai/gpt-6.1-terra": [
+    "auto/openai/gpt-6-luna": [
       {
         "type": "effort",
         "values": ["none", "low", "medium", "high", "xhigh"]
@@ -316,40 +292,34 @@
         "values": ["none", "low", "medium", "high", "xhigh"]
       }
     ],
-    "auto/openai/gpt-6-luna": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "medium", "high", "xhigh"]
-      }
-    ],
-    "auto/openai/gpt-5-mini": [
-      {
-        "type": "effort",
-        "values": ["minimal", "low", "medium", "high"]
-      }
-    ],
     "auto/openai/gpt-6.1-sol": [
       {
         "type": "effort",
         "values": ["low", "medium", "high", "xhigh"]
       }
     ],
-    "auto/openai/gpt-6-astra": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high", "xhigh"]
-      }
-    ],
-    "auto/openai/gpt-5.4-mini": [
+    "auto/openai/gpt-5.6-luna": [
       {
         "type": "effort",
         "values": ["none", "low", "medium", "high", "xhigh"]
       }
     ],
-    "auto/openai/gpt-oss-120b": [
+    "auto/openai/gpt-5": [
       {
         "type": "effort",
-        "values": ["low", "medium", "high"]
+        "values": ["minimal", "low", "medium", "high"]
+      }
+    ],
+    "auto/openai/gpt-6.1-terra": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "medium", "high", "xhigh"]
+      }
+    ],
+    "auto/openai/gpt-5.4": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "medium", "high", "xhigh"]
       }
     ],
     "auto/openai/gpt-6-sol": [
@@ -358,7 +328,7 @@
         "values": ["none", "low", "medium", "high", "xhigh"]
       }
     ],
-    "auto/openai/gpt-5.6-sol": [
+    "auto/openai/gpt-5.6-terra": [
       {
         "type": "effort",
         "values": ["none", "low", "medium", "high", "xhigh"]
@@ -370,7 +340,37 @@
         "values": ["low", "medium", "high"]
       }
     ],
-    "auto/mistralai/mistral-large-4": [
+    "auto/openai/gpt-oss-20b": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high"]
+      }
+    ],
+    "auto/openai/gpt-5.4-mini": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "medium", "high", "xhigh"]
+      }
+    ],
+    "auto/openai/gpt-5.6-sol": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "medium", "high", "xhigh"]
+      }
+    ],
+    "auto/openai/gpt-6-astra": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high", "xhigh"]
+      }
+    ],
+    "auto/openai/gpt-oss-120b": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high"]
+      }
+    ],
+    "auto/mistralai/mistral-small-2603": [
       {
         "type": "effort",
         "values": ["none", "high"]
@@ -382,7 +382,7 @@
         "values": ["none", "high"]
       }
     ],
-    "auto/mistralai/mistral-small-2603": [
+    "auto/mistralai/mistral-large-4": [
       {
         "type": "effort",
         "values": ["none", "high"]

@@ -74,6 +74,7 @@ patchedDependencies:
   zod-to-ts@2.1.0: patches/zod-to-ts@2.1.0.patch
   docusaurus-theme-openapi-docs@5.3.0: patches/docusaurus-theme-openapi-docs@5.3.0.patch
   '@changesets/get-dependents-graph@3.0.1': patches/@changesets__get-dependents-graph@3.0.1.patch
+  json-schema-to-zod@2.8.1: patches/json-schema-to-zod@2.8.1.patch
 
 packageExtensions:
   # platform-express 12.2 imports rxjs (multer utils) without declaring it; the
@@ -327,6 +328,8 @@ minimumReleaseAgeExclude:
   - basic-ftp@6.2.4
   # Renovate security update: papaparse@5.7.1
   - papaparse@5.7.1
+  # Renovate security update: koa@3.3.1
+  - koa@3.3.1
 trustPolicyExclude:
   # Vanta 2026-10-02: 7.4.6 fixes GHSA-g84c-rxfj-3j2c; earlier 7.4.x had trusted publisher
   # but 7.4.6 lacks that evidence (pnpm trustPolicy no-downgrade).
@@ -640,6 +643,11 @@ overrides:
   '@opentelemetry/configuration>yaml': 2.9.1
   'strnum@<2.4.2': 2.4.2
   'inline-style-parser@<0.2.9': 0.2.9
+  # Remaining transitive dependency security floors (Node 22+/24 supports require(esm)).
+  '@browserbasehq/stagehand>openai': 7.80.0
+  'dom-serializer@<3.2.0': 3.2.0
+  'formidable>@paralleldrive/cuid2': 3.3.0
+  'selfsigned>pkijs': 4.0.1
 allowBuilds:
   '@clerk/shared': false
   '@datadog/native-appsec': false

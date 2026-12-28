@@ -1,0 +1,10 @@
+services:
+  sqld:
+    image: ghcr.io/tursodatabase/libsql-server:v0.24.33
+    ports:
+      - '8087:8080'
+    healthcheck:
+      test: ['CMD', 'bash', '-c', 'exec 3<>/dev/tcp/127.0.0.1/8080']
+      interval: 1s
+      timeout: 5s
+      retries: 30

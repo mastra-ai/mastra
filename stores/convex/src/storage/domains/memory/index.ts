@@ -351,6 +351,65 @@ export class MemoryConvex extends MemoryStorage {
     return thread;
   }
 
+  #metadataComparisonUnsupported = false;
+
+  override async updateThreadMetadata(
+    args: Parameters<MemoryStorage['updateThreadMetadata']>[0],
+  ): Promise<StorageThreadType | null> {
+    if (this.#metadataComparisonUnsupported) return super.updateThreadMetadata(args);
+    const { id, resourceId, update, fence } = args;
+    let callbackFailed = false;
+    try {
+      const db = this.#dbFor(fence, 'updateThreadMetadata');
+      const attempts = 100;
+      for (let attempt = 0; attempt < attempts; attempt++) {
+        const thread = await this.getThreadById({ threadId: id, resourceId });
+        if (!thread) return null;
+        // The callback can mutate the object it receives.
+        const expected = structuredClone(thread.metadata ?? {});
+        let metadata: Record<string, unknown> | undefined;
+        try {
+          metadata = update(thread);
+        } catch (error) {
+          callbackFailed = true;
+          throw error;
+        }
+        if (!metadata) return thread;
+        try {
+          const result = await db.compareAndSetThreadMetadata({ id, resourceId, expected, metadata });
+          if (result.status === 'written') return parseStoredThread(result.thread);
+          if (result.status === 'missing') return null;
+          if (result.status !== 'changed') throw new Error('Unexpected Convex metadata update response');
+        } catch (error) {
+          if (!(error instanceof Error && error.message === 'Unsupported operation compareAndSetThreadMetadata'))
+            throw error;
+          if (!this.#metadataComparisonUnsupported) {
+            this.#metadataComparisonUnsupported = true;
+            this.logger.warn(
+              'The deployed Convex functions cannot update thread metadata atomically across processes. Concurrent changes can be lost. Redeploy your Convex functions, then restart this process.',
+            );
+          }
+          return super.updateThreadMetadata(args);
+        }
+        if (attempt + 1 < attempts)
+          await new Promise(resolve => setTimeout(resolve, Math.random() * Math.min(2 ** attempt, 50)));
+      }
+      throw new Error(`Thread ${id} metadata kept changing after ${attempts} attempts`);
+    } catch (error) {
+      if (callbackFailed || error instanceof MastraError) throw error;
+      throw new MastraError(
+        {
+          id: createStorageErrorId('CONVEX', 'UPDATE_THREAD_METADATA', 'FAILED'),
+          domain: ErrorDomain.STORAGE,
+          category: ErrorCategory.THIRD_PARTY,
+          details: { threadId: id },
+          text: error instanceof Error ? error.message : `Failed to update metadata of thread ${id}`,
+        },
+        error,
+      );
+    }
+  }
+
   async updateThread({
     id,
     title,

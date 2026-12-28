@@ -2,7 +2,7 @@ import { Knowledge, KnowledgeImporter, knowledgeImporterFlushDigest } from '@mas
 import type { KnowledgeImporterContext, KnowledgeImporterOp, KnowledgeImportItem } from '@mastra/core/knowledge';
 import { Pool } from 'pg';
 import type { PoolClient } from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { PostgresStore } from '../../index';
 import { connectionString as defaultConnectionString } from '../../test-utils';
@@ -87,8 +87,13 @@ async function setup(bindings: { id: string; target: string }[]) {
     await ready.opened;
     return { pid, release: release.open, done };
   };
+  const setDeadline = (runId: string, deadline: number) =>
+    pool.query(`UPDATE "${schemaName}".mastra_knowledge_importer_runs SET deadline_at = $2 WHERE id = $1`, [
+      runId,
+      new Date(deadline),
+    ]);
   const drop = () => pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
-  return { knowledge, run, page, hold, schemaName, drop };
+  return { knowledge, run, page, hold, setDeadline, schemaName, drop };
 }
 
 describe('PG importer sink fences (r347 O3)', () => {
@@ -215,7 +220,7 @@ describe('PG importer sink fences (r347 O3)', () => {
     const t = await setup([{ id: 'b1', target: 'docs:acme#notion' }]);
     try {
       const host = t.knowledge.importers!.host;
-      const started = await host.startRun('b1', { deadline: Date.now() + 1000 });
+      const started = await host.startRun('b1', { deadline: Date.now() + 3_600_000 });
       if (started.status !== 'started') throw new Error('not started');
       const flush = async (seq: number, ops: KnowledgeImporterOp[]) =>
         host.flush({
@@ -229,7 +234,7 @@ describe('PG importer sink fences (r347 O3)', () => {
       const receipt = await flush(1, committedOps);
       expect(receipt).toMatchObject({ seq: 1, created: 1 });
 
-      await new Promise(resolve => setTimeout(resolve, 1100));
+      await t.setDeadline(started.runId, Date.now() - 1000);
       // Past the run's deadline: the lost ack can still be recovered, and only that.
       expect(await flush(1, committedOps)).toEqual(receipt);
       await expect(flush(1, [upsert({ sourceId: 'p1', body: 'changed' })])).rejects.toMatchObject({
@@ -268,12 +273,20 @@ describe('PG importer sink fences (r347 O3)', () => {
     let guardHolder: PoolClient | undefined;
     try {
       const host = t.knowledge.importers!.host;
-      const started = await host.startRun('b1', { deadline: Date.now() + 1500 });
+      const started = await host.startRun('b1', { deadline: Date.now() + 3_600_000 });
       if (started.status !== 'started') throw new Error('not started');
 
       guardHolder = await otherPool.connect();
       await guardHolder.query('BEGIN');
       await guardHolder.query(`SELECT * FROM "${t.schemaName}".mastra_knowledge_importer_writer_guard FOR UPDATE`);
+
+      // The deadline starts when the flush reads its run, so a slow runner still reaches the lock before it.
+      const importers = (await t.knowledge.getStorage()).importers!;
+      const getRun = importers.getRun.bind(importers);
+      vi.spyOn(importers, 'getRun').mockImplementationOnce(async runId => {
+        await t.setDeadline(runId, Date.now() + 1500);
+        return getRun(runId);
+      });
 
       const ops = [upsert({ sourceId: 'p1' })];
       const digest = await knowledgeImporterFlushDigest({ ops });

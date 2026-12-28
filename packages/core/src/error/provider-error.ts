@@ -11,7 +11,8 @@ export function singleLineLogText(value: string, limit = 1000): string {
   return text.length > limit ? `${text.slice(0, limit - 1)}…` : text;
 }
 
-export function summarizeProviderErrorForLog(error: Error): { summary: string; requestId?: string } {
+// The provider's explanation can quote submitted text, so it stays out of the message where a logger can't redact it.
+export function summarizeProviderErrorForLog(error: Error): { summary: string; reason: string; requestId?: string } {
   const { statusCode, requestId } = readProviderErrorDetails(error);
   const code = providerErrorFacts(error).codes?.[0];
   const body = readField(error, 'responseBody');
@@ -22,14 +23,19 @@ export function summarizeProviderErrorForLog(error: Error): { summary: string; r
     .filter(Boolean)
     .join(' ');
   return {
-    summary: `${context ? `${context}: ` : ''}${singleLineLogText(reason)}`,
+    summary: context || 'Model API request failed',
+    reason: singleLineLogText(reason),
     requestId: requestId && singleLineLogText(requestId, 100),
   };
 }
 
-export function providerErrorLogLine(prefix: string, error: Error, runId?: string): string {
-  const { summary, requestId } = summarizeProviderErrorForLog(error);
-  return `${prefix}: ${summary}${requestId ? ` (request id ${requestId})` : ''}${runId ? ` (run id ${singleLineLogText(runId, 100)})` : ''}`;
+/** Logger arguments: a concise message without provider prose, then the explanation as a redactable field. */
+export function providerErrorLogArgs(prefix: string, error: Error, runId?: string): [string, { reason: string }] {
+  const { summary, reason, requestId } = summarizeProviderErrorForLog(error);
+  return [
+    `${prefix}: ${summary}${requestId ? ` (request id ${requestId})` : ''}${runId ? ` (run id ${singleLineLogText(runId, 100)})` : ''}`,
+    { reason },
+  ];
 }
 
 export const PROVIDER_FAILURE_KINDS = [

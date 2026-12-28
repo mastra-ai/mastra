@@ -11,7 +11,7 @@ const toolArguments = { path: 'src/agent.ts', content: 'export const agent = cre
 type ToolApprovalStoryArgs = ToolApprovalProps & Pick<ToolApprovalStatusProps, 'status'>;
 
 const meta = {
-  title: 'AI/Tool Approval',
+  title: 'AI/Tools/Approval',
   component: ToolApproval,
   args: {
     toolName: 'write_file',
@@ -59,6 +59,7 @@ export const Pending: Story = {
   },
 };
 
+/** The decision is on its way, so both buttons are off. */
 export const Submitting: Story = {
   args: { disabled: true },
   play: async ({ canvasElement, args }) => {
@@ -68,6 +69,7 @@ export const Submitting: Story = {
   },
 };
 
+/** Approve takes focus, and Tab moves on to Decline. */
 export const Keyboard: Story = {
   args: { autoFocus: true },
   play: async ({ canvasElement, args }) => {
@@ -85,6 +87,7 @@ export const LongToolName: Story = {
   args: { toolName: 'workspace_production_database_migration_apply_pending_schema_changes' },
 };
 
+/** A call without arguments shows only the decision. */
 export const WithoutDetails: Story = { args: { args: undefined } };
 
 const expectDecided = (status: 'Approved' | 'Declined'): NonNullable<Story['play']> =>
@@ -132,6 +135,7 @@ function StudioApproval({
   );
 }
 
+/** Studio: the request sits inside the tool's own row. */
 export const EmbeddedInToolDetails: Story = {
   name: 'Embedded in tool details (Studio)',
   render: args => <StudioApproval {...args} />,
@@ -143,11 +147,13 @@ export const EmbeddedInToolDetails: Story = {
   },
 };
 
+/** The same request for a reply that doesn't stream. */
 export const StudioGenerate: Story = {
   render: args => <StudioApproval {...args} mode="generate" />,
   play: Pending.play,
 };
 
+/** The same request from an agent network. */
 export const StudioNetwork: Story = {
   render: args => <StudioApproval {...args} mode="network" />,
   play: async ({ canvasElement, args }) => {
@@ -163,6 +169,7 @@ export const StudioSubmitting: Story = {
   play: Submitting.play,
 };
 
+/** Once approved, the buttons go and the row says so. */
 export const StudioApproved: Story = {
   args: { status: 'approved' },
   render: EmbeddedInToolDetails.render,
@@ -175,6 +182,7 @@ export const StudioApproved: Story = {
   },
 };
 
+/** Once declined, the buttons go and the row says so. */
 export const StudioNetworkDeclined: Story = {
   args: { status: 'declined' },
   render: StudioNetwork.render,

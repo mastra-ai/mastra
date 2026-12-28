@@ -2927,6 +2927,8 @@ async function handleAgentMessageRoute({
       ...(effectiveResourceId ? { resourceId: effectiveResourceId } : {}),
       ...(effectiveThreadId ? { threadId: effectiveThreadId } : {}),
       ...(ifActive ? { ifActive } : {}),
+      // Queued input never joins the run it names. It gets a turn of its own, which runs as this caller.
+      ...(methodName === 'sendMessage' ? {} : ifIdleWithContext),
     } as SendAgentSignalOptions);
     const settled = await result.accepted;
     rejectBlockedSignal(settled);
@@ -3295,6 +3297,7 @@ export const ABORT_AGENT_THREAD_ROUTE = createRoute({
         threadId: effectiveThreadId,
         ...(clearPendingSignals === undefined ? {} : { clearPendingSignals }),
         expectedRunId,
+        requestContext: serverRequestContext,
       };
       // The run may execute on another server, which only the async variant can reach and report on.
       const aborted =
@@ -3612,8 +3615,11 @@ export const SUBSCRIBE_AGENT_THREAD_ROUTE = createRoute({
       const subscription = await agent.subscribeToThread({
         resourceId: effectiveResourceId,
         threadId: effectiveThreadId,
-        ...(withInitialHistory ? { withInitialHistory, requestContext: serverRequestContext } : {}),
+        // A memory function needs it to find the thread's run on another server.
+        requestContext: serverRequestContext,
+        ...(withInitialHistory ? { withInitialHistory } : {}),
         ...(withRunStatus ? { withRunStatus } : {}),
+        abortSignal,
       });
 
       let cleanedUp = false;
@@ -3653,6 +3659,11 @@ export const SUBSCRIBE_AGENT_THREAD_ROUTE = createRoute({
               scheduleHeartbeat();
             }, 25_000);
           };
+          // The client may have disconnected while subscribeToThread was loading history.
+          if (abortSignal?.aborted) {
+            cleanup(controller);
+            return;
+          }
           const abortCleanup = () => cleanup(controller);
           abortSignal?.addEventListener('abort', abortCleanup, { once: true });
           scheduleHeartbeat();
@@ -3676,6 +3687,8 @@ export const SUBSCRIBE_AGENT_THREAD_ROUTE = createRoute({
         },
       });
     } catch (error) {
+      // The client disconnected during setup, so there is nobody to report an error to.
+      if (abortSignal?.aborted) return new ReadableStream({ start: controller => controller.close() });
       return handleError(error, 'error subscribing to agent thread');
     }
   },

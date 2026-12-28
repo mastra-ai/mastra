@@ -69,6 +69,9 @@ declare module 'fastify' {
 }
 
 export class MastraServer extends MastraServerBase<FastifyInstance, FastifyRequest, FastifyReply> {
+  // Fastify parses JSON before the route handler runs, so the route's error handler answers these.
+  #jsonParseErrors = new WeakSet<Error>();
+
   createContextMiddleware(): preHandlerHookHandler {
     return async (request: FastifyRequest, reply: FastifyReply) => {
       // Parse request context from request body and add to context
@@ -701,11 +704,15 @@ export class MastraServer extends MastraServerBase<FastifyInstance, FastifyReque
     // not `config` (which is arbitrary metadata exposed as request.routeOptions.config
     // and is never read by Fastify's body-parsing pipeline).
     const bodyLimit = isBodyMethod ? maxSize : undefined;
-    const bodyLimitErrorHandler =
-      route.maxBodySize !== undefined
+    const bodyErrorHandler =
+      route.maxBodySize !== undefined || route.onBodyParseError
         ? (error: Error & { code?: string }, _request: FastifyRequest, reply: FastifyReply) => {
-            if (error.code === 'FST_ERR_CTP_BODY_TOO_LARGE') {
+            if (route.maxBodySize !== undefined && error.code === 'FST_ERR_CTP_BODY_TOO_LARGE') {
               return reply.status(413).send({ error: 'Request body too large' });
+            }
+            if (route.onBodyParseError && this.#jsonParseErrors.has(error)) {
+              const { status, body } = this.resolveBodyParseError(route, error);
+              return reply.status(status).send(body);
             }
             throw error;
           }
@@ -728,7 +735,7 @@ export class MastraServer extends MastraServerBase<FastifyInstance, FastifyReque
             url: fastifyPath,
             handler,
             bodyLimit,
-            errorHandler: bodyLimitErrorHandler,
+            errorHandler: bodyErrorHandler,
           });
         } catch (err) {
           // Skip duplicate route errors - can happen if route is registered multiple times
@@ -744,7 +751,7 @@ export class MastraServer extends MastraServerBase<FastifyInstance, FastifyReque
         url: fastifyPath,
         handler,
         bodyLimit,
-        errorHandler: bodyLimitErrorHandler,
+        errorHandler: bodyErrorHandler,
       });
     }
   }
@@ -884,7 +891,10 @@ export class MastraServer extends MastraServerBase<FastifyInstance, FastifyReque
         const parsed = JSON.parse(body as string);
         done(null, parsed);
       } catch (err) {
-        done(err as Error, undefined);
+        // Fastify answers 500 for parser errors without a status code.
+        const error = Object.assign(err as Error, { statusCode: 400 });
+        this.#jsonParseErrors.add(error);
+        done(error, undefined);
       }
     });
 

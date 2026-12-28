@@ -15,6 +15,7 @@ export default defineConfig({
     'src/frontmatter/index.ts',
     'src/fs-routing/index.ts',
     'src/stored-agents/index.ts',
+    'src/tool-args-order/index.ts',
   ],
   format: ['esm', 'cjs'],
   fixedExtension: false,

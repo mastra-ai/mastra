@@ -39,7 +39,7 @@
     "@mastra/memory": "latest",
     "@mastra/observability": "latest",
     "echarts": "6.1.0",
-    "next": "16.5.2",
+    "next": "16.5.3",
     "react": "19.3.0",
     "react-dom": "19.3.0",
     "rxjs": "7.8.1",
@@ -63,6 +63,7 @@
     "@copilotkit/mcp-apps-renderer": "1.93.0",
     "@graphql-tools/utils@<12.0.1": "12.0.3",
     "@hono/node-server": "2.1.13",
+    "@remix-run/node-fetch-server": "1.2.0",
     "@segment/analytics-node": {
       "jose": "6.2.12"
     },

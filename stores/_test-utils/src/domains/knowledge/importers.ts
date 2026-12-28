@@ -872,6 +872,207 @@ export function createKnowledgeImportersStorageTests(createFixture: () => Promis
       });
     });
 
+    describe('pages saved before their text', () => {
+      const queue = { owner: 'core', bindingId: 'b1' };
+      const waiting = async (sourceId = 'src-1', body = '') => {
+        const { scope } = await fixture.store.materializeScope({
+          address: 'org:acme',
+          declaration: 'org:$orgId',
+          name: 'Acme',
+          provenance: who,
+        });
+        const token = `ticket-${sourceId}`;
+        const page = await fixture.store.transaction(async tx => {
+          const created = await tx.createPage({ parentId: scope.id, name: sourceId, body, provenance: who });
+          await importersOf(tx).declarePageFill!({ ...queue, pageId: created.id, sourceId, token });
+          return created;
+        });
+        return { page, ticket: { pageId: page.id, token }, scope };
+      };
+      const fill = (ticket: { pageId: string; token: string }, body = 'From the source.') =>
+        fixture.store.transaction(tx => importersOf(tx).fillPage!({ ...queue, ...ticket, body, provenance: who }));
+      const listed = async () => (await importers.listPageFills!(queue)).items.map(item => item.sourceId);
+      const read = async (id: string) => (await fixture.reader.getPage({ id, read: 'all' }))!;
+      const person = { author: 'user:ada' };
+
+      it('fills a page nobody saved, once', async () => {
+        const { page, ticket } = await waiting();
+        expect(await listed()).toEqual(['src-1']);
+        expect(await fill(ticket)).toMatchObject({ status: 'filled' });
+        expect((await read(page.id)).body).toBe('From the source.');
+        expect(await listed()).toEqual([]);
+        expect(await fill(ticket, 'Again.')).toEqual({ status: 'stale' });
+        expect((await read(page.id)).body).toBe('From the source.');
+      });
+
+      it.each([
+        ['new text', 'Written by Ada.'],
+        ['the same empty text', ''],
+      ])('keeps a page a person saved with %s, and reports it once', async (_, body) => {
+        const { page, ticket } = await waiting();
+        await fixture.store.updatePage({ id: page.id, expectedVersion: page.version, body, provenance: person });
+        expect(await listed()).toEqual([]);
+        expect(await fill(ticket)).toEqual({ status: 'edited' });
+        expect((await read(page.id)).body ?? '').toBe(body);
+        expect(await fill(ticket)).toEqual({ status: 'stale' });
+      });
+
+      it('keeps text saved in a batch, even when a later write in it only renames the page', async () => {
+        const { page, ticket } = await waiting();
+        await fixture.store.applyPageWrites!({
+          writes: [
+            {
+              op: 'update',
+              id: page.id,
+              scopeId: page.scopeId,
+              expectedVersion: page.version,
+              body: 'Batched.',
+              provenance: person,
+            },
+            {
+              op: 'update',
+              id: page.id,
+              scopeId: page.scopeId,
+              expectedVersion: page.version + 1,
+              name: 'Renamed',
+              provenance: person,
+            },
+          ],
+        });
+        expect(await fill(ticket)).toEqual({ status: 'edited' });
+        expect((await read(page.id)).body).toBe('Batched.');
+      });
+
+      it('still fills a page someone only renamed or moved', async () => {
+        const { page, ticket, scope } = await waiting();
+        const folder = await fixture.store.createPage({ parentId: scope.id, name: 'Folder', provenance: person });
+        const renamed = await fixture.store.updatePage({
+          id: page.id,
+          expectedVersion: page.version,
+          name: 'Better name',
+          provenance: person,
+        });
+        await fixture.store.movePage({
+          id: page.id,
+          expectedVersion: renamed.version,
+          parentId: folder.id,
+          provenance: person,
+        });
+        expect(await fill(ticket)).toMatchObject({ status: 'filled' });
+        expect(await read(page.id)).toMatchObject({
+          name: 'Better name',
+          parentId: folder.id,
+          body: 'From the source.',
+        });
+      });
+
+      it('never fills or lists a deleted page', async () => {
+        const { page, ticket } = await waiting();
+        await fixture.store.deletePage({ id: page.id, expectedVersion: page.version, deletedBy: 'user:ada' });
+        expect(await listed()).toEqual([]);
+        expect(await fill(ticket)).toEqual({ status: 'stale' });
+      });
+
+      it('rolls a fill back with its transaction, and leaves the page waiting', async () => {
+        const { page, ticket } = await waiting();
+        await expect(
+          fixture.store.transaction(async tx => {
+            await importersOf(tx).fillPage!({ ...queue, ...ticket, body: 'Lost.', provenance: who });
+            throw new Error('crash before commit');
+          }),
+        ).rejects.toThrow('crash before commit');
+        expect((await read(page.id)).body ?? '').toBe('');
+        expect(await listed()).toEqual(['src-1']);
+      });
+
+      it.each(['person', 'fill'] as const)('loses nothing when the %s commits first', async first => {
+        const { page, ticket } = await waiting();
+        const save = (store: KnowledgeStorage) =>
+          store.updatePage({ id: page.id, expectedVersion: page.version, body: 'Written by Ada.', provenance: person });
+        const work: Record<'person' | 'fill', (tx: KnowledgeStorage) => Promise<unknown>> = {
+          person: (tx: KnowledgeStorage) => save(tx),
+          fill: (tx: KnowledgeStorage) =>
+            importersOf(tx).fillPage!({ ...queue, ...ticket, body: 'From the source.', provenance: who }),
+        };
+        let release!: () => void;
+        const hold = new Promise<void>(resolve => (release = resolve));
+        let wrote!: () => void;
+        const written = new Promise<void>(resolve => (wrote = resolve));
+        const leading = fixture.store.transaction(async tx => {
+          const result = await work[first](tx);
+          wrote();
+          await hold;
+          return result;
+        });
+        await Promise.race([written, leading]);
+        // The other writer starts while the first is still open, then waits for it.
+        const other = fixture.store.transaction(tx => work[first === 'person' ? 'fill' : 'person'](tx));
+        const settled = Promise.allSettled([other]);
+        await new Promise(resolve => setTimeout(resolve, 200));
+        release();
+        await leading;
+        const [outcome] = await settled;
+        if (first === 'person') {
+          expect(outcome).toMatchObject({ status: 'fulfilled', value: { status: 'edited' } });
+          expect((await read(page.id)).body).toBe('Written by Ada.');
+        } else {
+          // The person's save conflicts instead of overwriting, so they keep their draft and can retry.
+          expect(outcome).toMatchObject({ status: 'rejected', reason: { name: 'KnowledgeConflictError' } });
+          expect((await read(page.id)).body).toBe('From the source.');
+        }
+      });
+
+      it('lists waiting pages in source order, a page at a time', async () => {
+        for (const id of ['c', 'a', 'b']) await waiting(id);
+        const page = await importers.listPageFills!({ ...queue, limit: 2 });
+        expect(page.items.map(item => item.sourceId)).toEqual(['a', 'b']);
+        const rest = await importers.listPageFills!({ ...queue, limit: 2, after: page.next! });
+        expect(rest).toMatchObject({ items: [{ sourceId: 'c' }] });
+        expect(rest.next).toBeNull();
+      });
+
+      it('lets a source item wait again after its page was deleted', async () => {
+        const { page, ticket } = await waiting();
+        await fixture.store.deletePage({ id: page.id, expectedVersion: page.version, deletedBy: 'user:ada' });
+        const again = await waiting();
+        expect(await fill(ticket)).toEqual({ status: 'stale' });
+        expect(await fill({ ...again.ticket, token: 'ticket-other' })).toEqual({ status: 'stale' });
+        expect(await fill(again.ticket)).toMatchObject({ status: 'filled', page: { id: again.page.id } });
+      });
+
+      it('drops a page merged away, and still fills the page it merged into', async () => {
+        const source = await waiting('src-1');
+        const target = await waiting('src-2');
+        await fixture.store.mergePages({
+          sourceId: source.page.id,
+          sourceVersion: source.page.version,
+          targetId: target.page.id,
+          provenance: person,
+        });
+        expect(await listed()).toEqual(['src-2']);
+        expect(await fill(source.ticket)).toEqual({ status: 'stale' });
+        expect(await fill(target.ticket)).toMatchObject({ status: 'filled' });
+      });
+
+      it('stops waiting for the pages of a retired binding', async () => {
+        const { ticket } = await waiting();
+        await importers.retireBinding('b1');
+        expect(await listed()).toEqual([]);
+        expect(await fill(ticket)).toEqual({ status: 'stale' });
+      });
+
+      it('fills and declares only inside a transaction', async ctx => {
+        if (!fixture.concurrentTransactions) ctx.skip();
+        const { page, ticket } = await waiting();
+        await expect(importers.fillPage!({ ...queue, ...ticket, body: 'x', provenance: who })).rejects.toThrow(
+          'inside a transaction',
+        );
+        await expect(
+          importers.declarePageFill!({ ...queue, pageId: page.id, sourceId: 'src-2', token: 't' }),
+        ).rejects.toThrow('inside a transaction');
+      });
+    });
+
     describe('namespace and provisioning', () => {
       it('keeps another namespace on the same database apart', async ctx => {
         if (!fixture.otherNamespace) ctx.skip();

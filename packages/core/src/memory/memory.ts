@@ -1324,7 +1324,7 @@ https://mastra.ai/en/docs/memory/overview`,
                   persistMessages: (input, generatedMessageIds) =>
                     persistMessagesWithThreadCreation(
                       this,
-                      { ...input, skipVectors: semanticRecallWritesVectors },
+                      { ...input, skipVectors: semanticRecallWritesVectors, generatedTimestampSource: 'message-list' },
                       generatedMessageIds,
                     ),
                   persistMessagesCreatesThread: true,
