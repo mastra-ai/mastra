@@ -39,6 +39,8 @@ describe('leadingVerdict', () => {
     ['Verdict: approve (approval not recorded)', 'approve'],
     ['**Verdict**: request changes', 'request-changes'],
     ['Verdict : changes requested', 'request-changes'],
+    ['## Verdict: request-changes', 'request-changes'],
+    ['Verdict: `request_changes`', 'request-changes'],
     ['<!-- Verdict: request changes -->', 'request-changes'],
     ['Verdict: approval pending', undefined],
     ['Verdict: needs work', undefined],

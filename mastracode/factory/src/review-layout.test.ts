@@ -62,6 +62,13 @@ describe('layOutReview on GitHub', () => {
     ['no verdict line', 'Looks good.', '\n\nLooks good.'],
     ['a bold verdict line', '**Verdict:** approve\nLooks good.', '\n\nLooks good.'],
     ['text after the verdict', '**Verdict: approve** — safe to merge.\n\nDone.', '\n\nsafe to merge.\n\nDone.'],
+    ['a space before the colon', '**Verdict :** approve\n\nDone.', '\n\nDone.'],
+    ['a verdict in backticks', '**Verdict:** `approve`\n\nDone.', '\n\nDone.'],
+    ['underscores around the line', '__Verdict: approve__\n\nDone.', '\n\nDone.'],
+    ['code after the verdict', 'Verdict: approve `foo` is safe', '\n\n`foo` is safe'],
+    ['emphasis after the verdict', '**Verdict:** approve, _nitpick_ only', '\n\n_nitpick_ only'],
+    ['a name with an underscore', '_Verdict: approve. Renames create_tool only._', '\n\nRenames create_tool only.'],
+    ['a glob in emphasis', '**Verdict: approve, `src/**/*.ts` is safe**', '\n\n`src/**/*.ts` is safe'],
     ['emphasis around the whole line', '**Verdict: approve, safe to merge**\n\nDone.', '\n\nsafe to merge\n\nDone.'],
     ['a verdict it does not recognize', 'Verdict: needs work\nFix it.', '\n\nVerdict: needs work\n\nFix it.'],
     ['a warning under the verdict', '## Verdict: approve\n> ⚠️ Warning\n\nDone.', '\n\n> ⚠️ Warning\n\nDone.'],
@@ -73,6 +80,35 @@ describe('layOutReview on GitHub', () => {
     ['Windows line endings', '## Verdict: approve\r\n\r\nDone.\r\n', '\n\nDone.'],
   ])('keeps everything else the review says: %s', (_, body, rest) => {
     expect(visible(github(body))).toBe(`### Approved\n\nMerge risk **high**\n\nAdds a migration.${rest}`);
+  });
+
+  it.each(['request-changes', 'request_changes', '`changes requested`'])(
+    'shows a verdict spelled %s once',
+    spelling => {
+      expect(visible(github(`Verdict: ${spelling}\n\nFix it.`, 'request-changes'))).toBe(
+        '### Changes requested\n\nMerge risk **high**\n\nAdds a migration.\n\nFix it.',
+      );
+    },
+  );
+
+  it.each([
+    [`Reviewed head: \`${head}\` \`feat/foo\` rebased on \`main\``, '`feat/foo` rebased on `main`'],
+    [`* Reviewed head: ${head} (covers *all* files)`, '(covers *all* files)'],
+  ])('keeps the marks that belong to what follows the head: %s', (line, kept) => {
+    expect(visible(github(`Verdict: approve\n${line}`))).toBe(
+      `### Approved\n\nMerge risk **high**\n\nAdds a migration.\n\n${kept}`,
+    );
+  });
+
+  it('escapes an ampersand in a configured pictures URL', () => {
+    const laidOut = layOutReview({
+      verdict: 'approve',
+      mergeRisk,
+      provider: 'github',
+      assetsBaseUrl: 'https://assets.test/review&copy;',
+    });
+    expect(laidOut).toContain('src="https://assets.test/review&amp;copy;/review-approved-light.png"');
+    expect(laidOut).not.toContain('review&copy;');
   });
 
   it.each([

@@ -1102,7 +1102,7 @@ export async function createSourceControlTools({
                 verdict,
                 mergeRisk,
                 notice,
-                reviewedHead: reviewedHead ?? undefined,
+                reviewedHead: reviewedHead ?? pullRequest?.headSha,
                 provider: target.provider.id,
                 assetsBaseUrl: reviewAssetsBaseUrl(process.env),
               })

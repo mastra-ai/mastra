@@ -40,9 +40,19 @@ describe('plainMarkdownLine', () => {
     );
   });
 
+  it.each([
+    ['See <https://a.test/pull/1> first', 'See \\<https://a.test/pull/1<!-- -->\\> first'],
+    ['Parses https://a.test/<owner>', 'Parses https://a.test/<!-- -->\\<owner\\>'],
+    ['Allows https://a.test/*, then *all*', 'Allows https://a.test/<!-- -->\\*, then \\*all\\*'],
+    ['Allows https://*.a.test', 'Allows https://\\*.a.test'],
+    ['Reads (https://a.test/x_y).', 'Reads (https://a.test/x_y).'],
+  ])('ends a URL before the text after it: %s', (reason, expected) => {
+    expect(plainMarkdownLine(reason)).toBe(expected);
+  });
+
   it('mentions nobody and links no issue', () => {
-    expect(plainMarkdownLine('Asked by @octocat and @org/team in #123 and o/r#7')).toBe(
-      'Asked by @\u200Boctocat and @\u200Borg/team in \\#\u200B123 and o/r\\#\u200B7',
+    expect(plainMarkdownLine('Asked by @octocat and @org/team in #123, o/r#7 and GH-9')).toBe(
+      'Asked by @\u200Boctocat and @\u200Borg/team in \\#\u200B123, o/r\\#\u200B7 and GH-\u200B9',
     );
   });
 

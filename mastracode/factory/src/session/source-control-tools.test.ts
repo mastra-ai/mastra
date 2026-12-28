@@ -1520,7 +1520,7 @@ describe('createSourceControlTools', () => {
       await expect(run).resolves.toMatchObject({ publishedAs: 'comment', outcome: 'approve' });
       expect(setup.createReview).toHaveBeenLastCalledWith(
         expect.objectContaining({
-          body: laidOut('approve', 'Looks good.', undefined, OWN_CHANGE_REQUEST_WARNING),
+          body: laidOut('approve', 'Looks good.', head, OWN_CHANGE_REQUEST_WARNING),
         }),
       );
     });
@@ -1533,7 +1533,7 @@ describe('createSourceControlTools', () => {
       await expect(run).resolves.toMatchObject({ publishedAs: 'comment', outcome: 'author-changes' });
       expect(setup.createReview).toHaveBeenLastCalledWith(
         expect.objectContaining({
-          body: laidOut('request-changes', 'Verdict: needs work\nFix it.', undefined, OWN_CHANGE_REQUEST_WARNING),
+          body: laidOut('request-changes', 'Verdict: needs work\nFix it.', head, OWN_CHANGE_REQUEST_WARNING),
         }),
       );
     });
@@ -1604,6 +1604,7 @@ describe('createSourceControlTools', () => {
 
     it.each([
       ['approve', '**Verdict**: request changes\n\nThe retry loop never stops.'],
+      ['approve', '## Verdict: request-changes\n\nThe retry loop never stops.'],
       ['request-changes', '## Verdict: approved\n\nLooks good.'],
       ['comment', '## Verdict: approved\n\nLooks good.'],
     ])('refuses a %s review whose body names the other verdict', async (event, contradicting) => {
@@ -1670,7 +1671,7 @@ describe('createSourceControlTools', () => {
     it('lays out an approval submitted without a body', async () => {
       const { setup, execute } = await reviewTools('github');
       await execute({ changeRequestId: 17, event: 'approve', mergeRisk: MERGE_RISK });
-      expect(setup.createReview).toHaveBeenCalledWith(expect.objectContaining({ body: laidOut('approve', '') }));
+      expect(setup.createReview).toHaveBeenCalledWith(expect.objectContaining({ body: laidOut('approve', '', head) }));
     });
 
     it('refuses a body copied from a review Factory already published', async () => {

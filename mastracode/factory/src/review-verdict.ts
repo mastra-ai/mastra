@@ -27,7 +27,8 @@ export function normalizedVerdictLine(body: string | undefined): string | undefi
     .replaceAll(/[*_`#>\s]+/g, ' ')
     .trim()
     .toLowerCase()
-    .replace(/^verdict :/, 'verdict:');
+    .replace(/^verdict :/, 'verdict:')
+    .replace(/^(verdict: ?(?:request|changes))-/, '$1 ');
 }
 
 /** The verdict a body's leading `Verdict:` line names, if it has one. */

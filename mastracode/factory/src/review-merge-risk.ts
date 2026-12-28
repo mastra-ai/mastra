@@ -36,20 +36,26 @@ export const mergeRiskSchema = z.object({
 
 export type MergeRisk = z.infer<typeof mergeRiskSchema>;
 
-/** Inline code and bare URLs, which render as written: a backslash would show up in them. */
-const VERBATIM = /((?<!`)`[^`]+`(?!`)|(?:https?:\/\/|www\.)[^\s<>]+)/;
+/**
+ * Inline code and the bare URLs GitHub links, which render as written: a backslash would show up in them. GitHub leaves
+ * closing punctuation out of a link, and `https://*.example.com` is not one.
+ */
+const VERBATIM = /((?<!`)`[^`]+`(?!`)|(?:https?:\/\/(?=[a-z0-9])|www\.)[^\s<>]*[^\s<>*_~?!.,:;'"])/i;
 
 /**
  * Escapes the characters that would let a one-line reason turn into markup: emphasis, links, HTML, tables, headings,
- * entities, and a leading list or quote marker. Inline code and bare URLs stay as they are. A zero-width space after
- * `@` and `#` keeps the reason from mentioning people or linking issues.
+ * entities, and a leading list or quote marker. Inline code and bare URLs stay as they are; an empty comment ends a URL
+ * before a backslash, which would become part of the link. A zero-width space after `@`, `#` and `GH-` keeps the reason
+ * from mentioning people or linking issues.
  */
 export function plainMarkdownLine(text: string): string {
   return text
     .split(VERBATIM)
-    .map((part, i) =>
-      i % 2 === 1 ? part : part.replace(/[\\`*_[\]<>|~#&]/g, '\\$&').replace(/@(?=\w)|#(?=\d)/g, '$&\u200B'),
-    )
+    .map((part, i, parts) => {
+      if (i % 2 === 1) return part;
+      const escaped = part.replace(/[\\`*_[\]<>|~#&]/g, '\\$&').replace(/@(?=\w)|#(?=\d)|\bGH-(?=\d)/gi, '$&\u200B');
+      return escaped.startsWith('\\') && i > 0 && !parts[i - 1]!.startsWith('`') ? `<!-- -->${escaped}` : escaped;
+    })
     .join('')
     .replace(/^([-+=])/, '\\$1')
     .replace(/^(\d+)([.)])/, '$1\\$2');
