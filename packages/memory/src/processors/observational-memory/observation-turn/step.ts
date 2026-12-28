@@ -202,7 +202,10 @@ export class ObservationStep {
     // applies at turn end (see selectSafeBufferPrefix).
     if (statusSnapshot.shouldBuffer && !activateBeforeBuffering) {
       const allMessages = getObservableMessages(messageList);
-      const unobservedMessages = om.getUnobservedMessages(allMessages, statusSnapshot.record);
+      const boundaryCursor = await om.getBoundaryCursor(statusSnapshot.record, allMessages);
+      const unobservedMessages = om.getUnobservedMessages(allMessages, statusSnapshot.record, {
+        fallbackCursor: boundaryCursor,
+      });
 
       // Seal, rotate, and persist candidates SYNCHRONOUSLY before the fire-and-forget
       // buffer call. The beforeBuffer callback inside buffer() only runs deep in its
@@ -213,6 +216,7 @@ export class ObservationStep {
       const generatedResponseIds = new Set(messageList.get.response.db().map(message => message.id));
       const candidates = om.getUnobservedMessages(unobservedMessages, statusSnapshot.record, {
         excludeBuffered: true,
+        fallbackCursor: boundaryCursor,
       });
       const safeCandidates = selectSafeBufferPrefix(candidates);
       // Deferred = there were candidates but none can be buffered yet. Skip buffer()

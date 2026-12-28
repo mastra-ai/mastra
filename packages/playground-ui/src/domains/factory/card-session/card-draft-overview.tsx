@@ -15,7 +15,7 @@ export interface CardDraftOverviewProps {
   repository: CardPanelRepository | undefined;
   /** The card's body: `CardPanelDescription`, or its `Skeleton` while the host reads the source. */
   description: ReactNode;
-  /** Drawn in place of the phases when the host couldn't read the boards: `<CardPanelBoardsError />`. */
+  /** Set when the host couldn't read the boards: `<CardPanelBoardsError />`. */
   boardsError?: ReactNode;
 }
 

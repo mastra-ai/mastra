@@ -1,3 +1,4 @@
+import type { IconAppearance } from '@internal/icons';
 import type {
   BoardCatalogResponse,
   FactoryDecisionSummary,
@@ -81,6 +82,8 @@ export interface BoardContentActions extends BoardComposerWrites {
   retryDecision: (decisionId: string) => Promise<unknown>;
   /** Lists `stage` deeper than the `listed` cards it shows; answers once those cards are on the board. */
   loadMore: (stage: string, listed: number) => Promise<unknown>;
+  /** Renames a phase or gives it another icon, from its header; absent for someone who can't edit the board. */
+  editPhase?: (phaseId: string, edit: { name?: string; icon?: IconAppearance | null }) => Promise<unknown>;
 }
 
 /** What `BoardContent.Skeleton` shows while the board's first view loads: everything but the cards. */

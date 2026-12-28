@@ -36,6 +36,7 @@ import {
  * versions that don't export TABLE_OBSERVATIONAL_MEMORY.
  */
 const OM_TABLE = 'mastra_observational_memory' as const;
+const MAX_METADATA_CAS_ATTEMPTS = 100;
 import type {
   PruneOptions,
   PruneResult,
@@ -64,6 +65,7 @@ import type {
   UpdateObservationalMemoryConfigInput,
   RunFence,
 } from '@mastra/core/storage';
+import { BSON } from 'mongodb';
 import type { ClientSession, Collection } from 'mongodb';
 import type { MongoDBConnector } from '../../connectors/MongoDBConnector';
 import { resolveMongoDBConfig } from '../../db';
@@ -1491,6 +1493,40 @@ export class MemoryStorageMongoDB extends MemoryStorage {
       };
     }
 
+    // Merge on the server in one update, so concurrent metadata merges from
+    // other processes can't overwrite each other's keys.
+    try {
+      const collection = await this.getCollection(TABLE_THREADS);
+      const merged = await withRunFence(this.#connector, check, session =>
+        collection.findOneAndUpdate(
+          { id, $or: [{ metadata: { $type: 'object' } }, { metadata: null }] },
+          [
+            {
+              $set: {
+                ...(title != null ? { title: { $literal: title } } : {}),
+                metadata: { $mergeObjects: [{ $ifNull: ['$metadata', {}] }, { $literal: metadata }] },
+                updatedAt: now,
+              },
+            },
+          ],
+          { returnDocument: 'after', session },
+        ),
+      );
+      if (merged) return merged as unknown as StorageThreadType;
+    } catch (error) {
+      if (isRunFenceConflictError(error)) throw error;
+      throw new MastraError(
+        {
+          id: createStorageErrorId('MONGODB', 'UPDATE_THREAD', 'FAILED'),
+          domain: ErrorDomain.STORAGE,
+          category: ErrorCategory.THIRD_PARTY,
+          details: { threadId: id },
+        },
+        error,
+      );
+    }
+
+    // Missing thread, or legacy metadata stored as a JSON string.
     const thread = await this.getThreadById({ threadId: id });
     if (!thread) throw notFound();
 
@@ -1533,6 +1569,69 @@ export class MemoryStorageMongoDB extends MemoryStorage {
     }
 
     return updatedThread;
+  }
+
+  /**
+   * Cross-process atomic metadata read-modify-write. Compare-and-swap rather than a
+   * transaction, because standalone MongoDB servers have no transactions: the write only
+   * applies if the metadata is still what `update` saw, otherwise it re-reads and retries.
+   * `update` can therefore run more than once.
+   */
+  override async updateThreadMetadata({
+    id,
+    resourceId,
+    update,
+    fence,
+  }: {
+    id: string;
+    resourceId?: string;
+    update: (thread: StorageThreadType) => Record<string, unknown> | undefined;
+    fence?: RunFence;
+  }): Promise<StorageThreadType | null> {
+    const check = this.#runFenceCheck(fence, 'updateThreadMetadata');
+    try {
+      const collection = await this.getCollection(TABLE_THREADS);
+      for (let attempt = 0; attempt < MAX_METADATA_CAS_ATTEMPTS; attempt++) {
+        // A lagging secondary would keep returning metadata that can't match.
+        const row = await collection.findOne<any>({ id }, { readPreference: 'primary' });
+        if (!row || (resourceId !== undefined && row.resourceId !== resourceId)) return null;
+        const thread: StorageThreadType = {
+          ...row,
+          // Copied so an `update` that edits metadata in place can't change the filter below.
+          // Goes through BSON because structuredClone turns values like ObjectId into plain objects.
+          metadata:
+            typeof row.metadata === 'string'
+              ? safelyParseJSON(row.metadata)
+              : BSON.deserialize(BSON.serialize({ metadata: row.metadata })).metadata,
+        };
+        const metadata = update(thread);
+        if (!metadata) return thread;
+
+        const merged = { ...thread.metadata, ...metadata };
+        const updatedAt = new Date();
+        const result = await withRunFence(this.#connector, check, session =>
+          collection.updateOne(
+            { id, metadata: { $eq: row.metadata ?? null } },
+            { $set: { metadata: merged, updatedAt } },
+            { session },
+          ),
+        );
+        if (result.matchedCount > 0) return { ...thread, metadata: merged, updatedAt };
+        await new Promise(resolve => setTimeout(resolve, Math.random() * Math.min(2 ** attempt, 50)));
+      }
+      throw new Error(`Thread ${id} metadata kept changing after ${MAX_METADATA_CAS_ATTEMPTS} attempts`);
+    } catch (error) {
+      if (error instanceof MastraError || isRunFenceConflictError(error)) throw error;
+      throw new MastraError(
+        {
+          id: createStorageErrorId('MONGODB', 'UPDATE_THREAD_METADATA', 'FAILED'),
+          domain: ErrorDomain.STORAGE,
+          category: ErrorCategory.THIRD_PARTY,
+          details: { threadId: id },
+        },
+        error,
+      );
+    }
   }
 
   async deleteThread({ threadId }: { threadId: string }): Promise<void> {

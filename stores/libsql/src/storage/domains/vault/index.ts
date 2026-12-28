@@ -29,7 +29,14 @@ function rowToSession(row: Record<string, unknown>): VaultSession {
 }
 
 function parseOwnerKind(kind: unknown): VaultSubject['kind'] {
-  if (kind === 'user' || kind === 'agent' || kind === 'environment' || kind === 'sandbox' || kind === 'server')
+  if (
+    kind === 'user' ||
+    kind === 'agent' ||
+    kind === 'workload' ||
+    kind === 'environment' ||
+    kind === 'sandbox' ||
+    kind === 'server'
+  )
     return kind;
   throw new Error('Invalid Vault owner kind');
 }

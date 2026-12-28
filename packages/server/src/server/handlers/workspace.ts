@@ -63,13 +63,19 @@ import { createRoute } from '../server-adapter/routes/route-builder';
 import { assertStoredAgentAccess, listAgentsVisibleTo } from './agent-access';
 import { assertReadAccess } from './authorship';
 import { handleError } from './error';
+import {
+  SKILLS_SH_DIR,
+  assertSafeFilePath,
+  assertSafeSkillName,
+  fetchSkillFiles,
+  getPopularSkillsSh,
+  previewSkillsSh,
+  searchSkillsSh,
+} from './skills-sh-shared';
 
 // =============================================================================
 // Constants
 // =============================================================================
-
-/** Directory path for skills installed via skills.sh */
-const SKILLS_SH_DIR = '.agents/skills';
 
 // =============================================================================
 // Helper Functions
@@ -1232,8 +1238,6 @@ export const WORKSPACE_SEARCH_SKILLS_ROUTE = createRoute({
 // skills.sh Proxy Routes
 // =============================================================================
 
-const SKILLS_SH_API_URL = 'https://skills-api-production.up.railway.app';
-
 export const WORKSPACE_SKILLS_SH_SEARCH_ROUTE = createRoute({
   method: 'GET',
   path: '/workspaces/:workspaceId/skills-sh/search',
@@ -1246,41 +1250,7 @@ export const WORKSPACE_SKILLS_SH_SEARCH_ROUTE = createRoute({
   tags: ['Workspace', 'Skills'],
   handler: async ({ q, limit }) => {
     try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 10000);
-
-      const url = `${SKILLS_SH_API_URL}/api/skills?query=${encodeURIComponent(q)}&pageSize=${limit}`;
-      const response = await fetch(url, { signal: controller.signal });
-      clearTimeout(timeoutId);
-
-      if (!response.ok) {
-        throw new HTTPException(502, {
-          message: `Skills API error: ${response.status} ${response.statusText}`,
-        });
-      }
-
-      const data = (await response.json()) as {
-        skills: Array<{
-          skillId: string;
-          name: string;
-          installs: number;
-          source: string;
-          owner: string;
-          repo: string;
-          githubUrl: string;
-          displayName: string;
-        }>;
-        total: number;
-        page: number;
-        pageSize: number;
-        totalPages: number;
-      };
-      return {
-        query: q,
-        searchType: 'query',
-        skills: data.skills.map(s => ({ id: s.skillId, name: s.name, installs: s.installs, topSource: s.source })),
-        count: data.total,
-      };
+      return await searchSkillsSh({ q, limit });
     } catch (error) {
       if (error instanceof HTTPException) {
         throw error;
@@ -1302,39 +1272,7 @@ export const WORKSPACE_SKILLS_SH_POPULAR_ROUTE = createRoute({
   tags: ['Workspace', 'Skills'],
   handler: async ({ limit, offset }) => {
     try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 10000);
-
-      const page = offset > 0 ? Math.floor(offset / limit) + 1 : 1;
-      const url = `${SKILLS_SH_API_URL}/api/skills/top?pageSize=${limit}&page=${page}`;
-      const response = await fetch(url, { signal: controller.signal });
-      clearTimeout(timeoutId);
-
-      if (!response.ok) {
-        throw new HTTPException(502, {
-          message: `Skills API error: ${response.status} ${response.statusText}`,
-        });
-      }
-
-      const data = (await response.json()) as {
-        skills: Array<{
-          skillId: string;
-          name: string;
-          installs: number;
-          source: string;
-          owner: string;
-          repo: string;
-          githubUrl: string;
-          displayName: string;
-        }>;
-        total: number;
-      };
-      return {
-        skills: data.skills.map(s => ({ id: s.skillId, name: s.name, installs: s.installs, topSource: s.source })),
-        count: data.total,
-        limit,
-        offset,
-      };
+      return await getPopularSkillsSh({ limit, offset });
     } catch (error) {
       if (error instanceof HTTPException) {
         throw error;
@@ -1343,84 +1281,6 @@ export const WORKSPACE_SKILLS_SH_POPULAR_ROUTE = createRoute({
     }
   },
 });
-
-// =============================================================================
-// Skills API helpers
-// =============================================================================
-
-/**
- * Validate skill name to prevent path traversal attacks.
- * Only allows alphanumeric characters, hyphens, and underscores.
- */
-const SKILL_NAME_REGEX = /^[a-z0-9][a-z0-9-_]*$/i;
-
-function assertSafeSkillName(name: string): string {
-  if (!SKILL_NAME_REGEX.test(name)) {
-    throw new HTTPException(400, {
-      message: `Invalid skill name "${name}". Names must start with alphanumeric and contain only letters, numbers, hyphens, and underscores.`,
-    });
-  }
-  return name;
-}
-
-/**
- * Validate that a file path is safe (no traversal, no absolute paths).
- * Prevents malicious API responses from writing files outside the skill directory.
- */
-function assertSafeFilePath(filePath: string): string {
-  // Reject absolute paths
-  if (filePath.startsWith('/') || /^[a-zA-Z]:/.test(filePath)) {
-    throw new HTTPException(400, {
-      message: `Invalid file path "${filePath}". Absolute paths are not allowed.`,
-    });
-  }
-  // Reject path traversal attempts
-  const segments = filePath.split('/');
-  for (const segment of segments) {
-    if (segment === '..' || segment === '.') {
-      throw new HTTPException(400, {
-        message: `Invalid file path "${filePath}". Path traversal is not allowed.`,
-      });
-    }
-  }
-  return filePath;
-}
-
-interface SkillFileEntry {
-  path: string;
-  content: string;
-  encoding: 'utf-8' | 'base64';
-}
-
-interface SkillFilesResponse {
-  skillId: string;
-  owner: string;
-  repo: string;
-  branch: string;
-  files: SkillFileEntry[];
-}
-
-/**
- * Fetch skill files from the Skills API.
- * Returns all files for a skill with their content.
- */
-async function fetchSkillFiles(owner: string, repo: string, skillName: string): Promise<SkillFilesResponse | null> {
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 30000); // 30s for file downloads
-
-  const url = `${SKILLS_SH_API_URL}/api/skills/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${encodeURIComponent(skillName)}/files`;
-  const response = await fetch(url, { signal: controller.signal });
-  clearTimeout(timeoutId);
-
-  if (!response.ok) {
-    if (response.status === 404) {
-      return null;
-    }
-    throw new Error(`Skills API error: ${response.status} ${response.statusText}`);
-  }
-
-  return (await response.json()) as SkillFilesResponse;
-}
 
 // =============================================================================
 // skills.sh Preview Route
@@ -1438,29 +1298,7 @@ export const WORKSPACE_SKILLS_SH_PREVIEW_ROUTE = createRoute({
   tags: ['Workspace', 'Skills'],
   handler: async ({ owner, repo, path: skillName }) => {
     try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 10000);
-
-      const url = `${SKILLS_SH_API_URL}/api/skills/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${encodeURIComponent(skillName)}/content`;
-      const response = await fetch(url, { signal: controller.signal });
-      clearTimeout(timeoutId);
-
-      if (!response.ok) {
-        throw new HTTPException(404, {
-          message: `Could not find skill "${skillName}" for ${owner}/${repo}`,
-        });
-      }
-
-      const data = (await response.json()) as { instructions: string; raw: string };
-      const content = data.instructions || data.raw || '';
-
-      if (!content) {
-        throw new HTTPException(404, {
-          message: `No content available for skill "${skillName}"`,
-        });
-      }
-
-      return { content };
+      return await previewSkillsSh({ owner, repo, skillName });
     } catch (error) {
       if (error instanceof HTTPException) {
         throw error;
@@ -1537,8 +1375,7 @@ export const WORKSPACE_SKILLS_SH_INSTALL_ROUTE = createRoute({
           }
         }
 
-        const content = file.encoding === 'base64' ? Buffer.from(file.content, 'base64') : file.content;
-        await workspace.filesystem.writeFile(filePath, content);
+        await workspace.filesystem.writeFile(filePath, file.content);
         filesWritten++;
       }
 
@@ -1547,7 +1384,6 @@ export const WORKSPACE_SKILLS_SH_INSTALL_ROUTE = createRoute({
         skillName: result.skillId,
         owner: result.owner,
         repo: result.repo,
-        branch: result.branch,
         installedAt: new Date().toISOString(),
       };
       await workspace.filesystem.writeFile(`${installPath}/.meta.json`, JSON.stringify(metadata, null, 2));
@@ -1586,7 +1422,6 @@ interface SkillMetaFile {
   skillName: string;
   owner: string;
   repo: string;
-  branch: string;
   installedAt: string;
 }
 
@@ -1794,15 +1629,13 @@ export const WORKSPACE_SKILLS_SH_UPDATE_ROUTE = createRoute({
               }
             }
 
-            const content = file.encoding === 'base64' ? Buffer.from(file.content, 'base64') : file.content;
-            await workspace.filesystem.writeFile(filePath, content);
+            await workspace.filesystem.writeFile(filePath, file.content);
             filesWritten++;
           }
 
           // Update metadata with new install time and branch
           const updatedMeta: SkillMetaFile = {
             ...meta,
-            branch: fetchResult.branch,
             installedAt: new Date().toISOString(),
           };
           await workspace.filesystem.writeFile(metaPath, JSON.stringify(updatedMeta, null, 2));

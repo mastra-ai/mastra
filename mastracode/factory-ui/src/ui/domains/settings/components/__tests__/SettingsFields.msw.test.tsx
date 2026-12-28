@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { describe, expect, it } from 'vitest';
 
 import type { DoneSound } from '../../services/doneSound';
-import { SoundPicker } from '../SettingsFields';
+import { SoundPicker } from '@mastra/playground-ui/domains/factory';
 
 function SoundHarness() {
   const [sound, setSound] = useState<DoneSound>('fanfare');

@@ -619,7 +619,7 @@ describe('IntakeSection linear', () => {
       mode: 'platform',
       workspaces: [],
       migration: { required: false, pending: [], skipped: [] },
-      requiresFreshConnect: [],
+      requiresReconnect: [],
       ...overrides,
     });
 
@@ -667,7 +667,9 @@ describe('IntakeSection linear', () => {
       const minted = linearConnectSessions();
       useIntakeHandlers({
         status: platformStatus({
-          requiresFreshConnect: [{ connectionId: 'conn-1', accountLabel: 'Acme', linearWorkspaceId: 'acme' }],
+          requiresReconnect: [
+            { connectionId: 'conn-1', accountLabel: 'Acme', linearWorkspaceId: 'acme', reconnectable: false },
+          ],
         }),
       });
       renderIntakeSection();

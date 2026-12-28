@@ -413,12 +413,16 @@ export class MessageHistory implements Processor {
         { messages: filtered, thread: threadToCreate, observabilityContext },
         persistedGeneratedIds,
       );
+      // A resolved hook means the messages are stored. Notify the thread's streams
+      // like the direct write below, so the parts this save now holds are trimmed mid-run.
+      noteThreadMessagesSaved({ threadId, resourceId, savedAt });
       return;
     }
 
     if (threadToCreate) await this.storage.saveThread({ thread: threadToCreate });
     if (this.persistMessagesHook) {
       await this.persistMessagesHook({ messages: filtered, observabilityContext }, persistedGeneratedIds);
+      noteThreadMessagesSaved({ threadId, resourceId, savedAt });
       return;
     }
     await this.storage.saveMessages({ messages: filtered });

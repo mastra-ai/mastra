@@ -588,7 +588,12 @@ export class DefaultExecutionEngine extends ExecutionEngine {
         }
 
         // A canceled run starts no more attempts: a retry would repeat the step's side effects.
-        if (!willRetry || params.abortSignal?.aborted) {
+        const remoteCanceled =
+          willRetry &&
+          !params.abortSignal?.aborted &&
+          this.honorsStoredCancellation(params.runId) &&
+          (await isWorkflowRunCanceled(this, params.workflowId, params.runId));
+        if (!willRetry || params.abortSignal?.aborted || remoteCanceled) {
           // Use getErrorFromUnknown directly on the original error to preserve custom properties
           const errorInstance = getErrorFromUnknown(e, {
             serializeStack: false,
@@ -982,7 +987,8 @@ export class DefaultExecutionEngine extends ExecutionEngine {
 
     // Time travel and a fresh start() both own the runId, so a stored `canceled` is where they begin.
     const startsFromStoredStatus = !!timeTravel || (!resume && !restart);
-    const replayingCanceled = startsFromStoredStatus && (await isWorkflowRunCanceled(this, workflowId, runId));
+    const replayingCanceled =
+      startsFromStoredStatus && (await isWorkflowRunCanceled(this, workflowId, runId, params.storageVersion ?? 1));
     const tracked = this.lastPersistedStatusByRun.get(runId);
     if (tracked || replayingCanceled) {
       this.lastPersistedStatusByRun.set(runId, { status: tracked?.status, replayingCanceled });
@@ -1272,7 +1278,8 @@ export class DefaultExecutionEngine extends ExecutionEngine {
         // process stops here. A step write the store rejected already recorded it.
         if (
           this.honorsStoredCancellation(runId) &&
-          (this.getLastPersistedStatus(runId) === 'canceled' || (await isWorkflowRunCanceled(this, workflowId, runId)))
+          (this.getLastPersistedStatus(runId) === 'canceled' ||
+            (await isWorkflowRunCanceled(this, workflowId, runId, params.storageVersion ?? 1)))
         ) {
           lastOutput.result = { status: 'canceled' };
         }

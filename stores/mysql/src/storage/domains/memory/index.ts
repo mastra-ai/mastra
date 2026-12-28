@@ -809,7 +809,12 @@ export class MemoryMySQL extends MemoryStorage {
     await q.execute(statement.sql, statement.args);
   }
 
-  async #readThread(q: Queryable, threadId: string, resourceId?: string): Promise<StorageThreadType | null> {
+  async #readThread(
+    q: Queryable,
+    threadId: string,
+    resourceId?: string,
+    forUpdate = false,
+  ): Promise<StorageThreadType | null> {
     let sql = `SELECT * FROM ${formatTableName(TABLE_THREADS)} WHERE ${quoteIdentifier('id', 'column name')} = ?`;
     const params: any[] = [threadId];
 
@@ -817,6 +822,7 @@ export class MemoryMySQL extends MemoryStorage {
       sql += ` AND ${quoteIdentifier('resourceId', 'column name')} = ?`;
       params.push(resourceId);
     }
+    if (forUpdate) sql += ' FOR UPDATE';
 
     const [rows] = await q.execute<RowDataPacket[]>(sql, params);
     const row = rows[0];
@@ -1042,17 +1048,17 @@ export class MemoryMySQL extends MemoryStorage {
     fence?: RunFence;
   }): Promise<StorageThreadType> {
     try {
-      return await this.#fenced(fence, 'updateThread', async q => {
-        const notFound = () =>
-          new MastraError({
-            id: createStorageErrorId('MYSQL', 'UPDATE_THREAD', 'NOT_FOUND'),
-            domain: ErrorDomain.STORAGE,
-            category: ErrorCategory.USER,
-            text: `Thread ${id} not found`,
-            details: { threadId: id },
-          });
+      const notFound = () =>
+        new MastraError({
+          id: createStorageErrorId('MYSQL', 'UPDATE_THREAD', 'NOT_FOUND'),
+          domain: ErrorDomain.STORAGE,
+          category: ErrorCategory.USER,
+          text: `Thread ${id} not found`,
+          details: { threadId: id },
+        });
 
-        if (metadata === undefined) {
+      if (metadata === undefined) {
+        return await this.#fenced(fence, 'updateThread', async q => {
           // Leave metadata alone: rewriting it from an earlier read would drop a
           // metadata write that landed in between.
           const statement = prepareUpdateStatement({
@@ -1064,9 +1070,14 @@ export class MemoryMySQL extends MemoryStorage {
           const thread = await this.#readThread(q, id);
           if (!thread) throw notFound();
           return thread;
-        }
+        });
+      }
 
-        const existing = await this.#readThread(q, id);
+      // Merge under a row lock in one transaction, so concurrent metadata merges
+      // from other processes serialize instead of overwriting each other.
+      return await inTransaction(this.pool, async q => {
+        await this.#assertFence(q, fence, 'updateThread');
+        const existing = await this.#readThread(q, id, undefined, true);
         if (!existing) throw notFound();
 
         const mergedMetadata = {
@@ -1100,6 +1111,53 @@ export class MemoryMySQL extends MemoryStorage {
       throw new MastraError(
         {
           id: 'MYSQL_MEMORY_UPDATE_THREAD_FAILED',
+          domain: ErrorDomain.STORAGE,
+          category: ErrorCategory.THIRD_PARTY,
+          details: { threadId: id },
+        },
+        error,
+      );
+    }
+  }
+
+  /**
+   * Cross-process atomic metadata read-modify-write: the thread row stays locked from the
+   * read through the write, so writers from any process serialize.
+   */
+  override async updateThreadMetadata({
+    id,
+    resourceId,
+    update,
+    fence,
+  }: {
+    id: string;
+    resourceId?: string;
+    update: (thread: StorageThreadType) => Record<string, unknown> | undefined;
+    fence?: RunFence;
+  }): Promise<StorageThreadType | null> {
+    try {
+      return await inTransaction(this.pool, async q => {
+        await this.#assertFence(q, fence, 'updateThreadMetadata');
+        const thread = await this.#readThread(q, id, resourceId, true);
+        if (!thread) return null;
+        const metadata = update(thread);
+        if (!metadata) return thread;
+
+        const merged = { ...(thread.metadata ?? {}), ...metadata };
+        const updatedAt = new Date();
+        const statement = prepareUpdateStatement({
+          tableName: TABLE_THREADS,
+          keys: { id },
+          updates: { metadata: JSON.stringify(merged), updatedAt },
+        });
+        await q.execute(statement.sql, statement.args);
+        return { ...thread, metadata: merged, updatedAt };
+      });
+    } catch (error) {
+      if (error instanceof MastraError || isRunFenceConflictError(error)) throw error;
+      throw new MastraError(
+        {
+          id: createStorageErrorId('MYSQL', 'UPDATE_THREAD_METADATA', 'FAILED'),
           domain: ErrorDomain.STORAGE,
           category: ErrorCategory.THIRD_PARTY,
           details: { threadId: id },

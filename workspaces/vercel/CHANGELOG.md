@@ -1,5 +1,21 @@
 # @mastra/vercel
 
+## 1.6.6-alpha.2
+
+### Patch Changes
+
+- Fixed `kill()` and spawn timeouts in `VercelSandbox` leaving child processes running. Stopping a command such as `sleep 30 | cat` now also stops the processes it started. ([#34434](https://github.com/mastra-ai/mastra/pull/34434))
+- Updated dependencies [[`b499534`](https://github.com/mastra-ai/mastra/commit/b499534f9cf2b7e192fb0fc267ee7336d02bb225), [`21bc8fb`](https://github.com/mastra-ai/mastra/commit/21bc8fb3dcf11ff5c8d06990cad08f9ed4fbd45e), [`f3ec86c`](https://github.com/mastra-ai/mastra/commit/f3ec86ca8183704e44e2e25b8e8c19a942a6eb7c), [`bf34c71`](https://github.com/mastra-ai/mastra/commit/bf34c718777118786b5e986248c79f62d002d183), [`605c621`](https://github.com/mastra-ai/mastra/commit/605c6214a6959206a4be782abb7eb93db489294c), [`8bd3046`](https://github.com/mastra-ai/mastra/commit/8bd3046aa893ef801dbe00097c1021ba551f9ec6), [`b006b9a`](https://github.com/mastra-ai/mastra/commit/b006b9a7ed0a2cee14c387f14bbec1e0d01b2e4a)]:
+  - @mastra/core@1.92.0-alpha.16
+
+## 1.6.6-alpha.1
+
+### Patch Changes
+
+- Fixed `handle.wait()` hanging after a timeout or `handle.kill()` when a child process (for example `sleep 30 | cat`) still held stdout/stderr open. `wait()` now returns within about a second of the kill with the output collected so far. ([#34100](https://github.com/mastra-ai/mastra/pull/34100))
+- Updated dependencies [[`0476b34`](https://github.com/mastra-ai/mastra/commit/0476b34f2a02e878ca9bffefc0a2e587c3da07cb), [`89c1c35`](https://github.com/mastra-ai/mastra/commit/89c1c35f175a77e782af0bb13e9117bc188637d5), [`1191a39`](https://github.com/mastra-ai/mastra/commit/1191a39690676e4fd0df9c2179a7f13a02a822ed), [`73b5127`](https://github.com/mastra-ai/mastra/commit/73b5127192192bbd847324955e8a755f911eaedd), [`cdbed79`](https://github.com/mastra-ai/mastra/commit/cdbed79a244648988a10184dec4b88b34883a284)]:
+  - @mastra/core@1.92.0-alpha.9
+
 ## 1.6.6-alpha.0
 
 ### Patch Changes

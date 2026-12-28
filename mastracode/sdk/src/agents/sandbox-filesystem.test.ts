@@ -395,6 +395,29 @@ describe('SandboxFilesystem', () => {
       expect(resolves).toBe(1);
     });
 
+    it('keeps its instructions the same before and after the root is known, without resolving it (#32249)', async () => {
+      let resolves = 0;
+      const fs = new SandboxFilesystem({
+        sandbox: new FakeSandbox(),
+        workdir: async () => {
+          resolves += 1;
+          return WORKDIR;
+        },
+      });
+
+      const before = fs.getInstructions();
+      expect(resolves).toBe(0);
+      expect(before).toContain('Files are stored in a remote sandbox. ');
+      expect(before).toContain('(/tmp/x resolves to tmp/x under the workspace root)');
+      expect(before).toContain('file tools cannot reach files outside the workspace root.');
+      expect(before).toContain('worktrees under .worktrees/ in the workspace root,');
+
+      await fs.exists('/a.txt');
+      expect(resolves).toBe(1);
+      expect(fs.basePath).toBe(WORKDIR);
+      expect(fs.getInstructions()).toBe(before);
+    });
+
     it('rejects when a lazy workdir resolves to an empty path', async () => {
       const fs = new SandboxFilesystem({ sandbox: new FakeSandbox(), workdir: async () => '' });
       await expect(fs.getCommandCwd()).rejects.toThrow('Sandbox workspace root resolution returned an empty path');

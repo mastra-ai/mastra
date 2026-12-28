@@ -847,16 +847,19 @@ export async function resolveKnowledgeBodyKeyRefs(
     const ref = refOf(match[1]!);
     const to = target.get(ref);
     if (!to) continue;
-    body += `${input.body.slice(at, match.index)}[[${to.replace(/\|/g, '\\|')}${linkLabel(match[1]!)}]]`;
+    const escaped = to.replace(/\|/g, '\\|');
+    const label = linkLabel(match[1]!);
+    // A ref ending in "\" would escape the label's "|"; the ref is trimmed, so a space keeps them apart.
+    body += `${input.body.slice(at, match.index)}[[${escaped}${label && escaped.endsWith('\\') ? ' ' : ''}${label}]]`;
     at = match.index! + match[0].length;
   }
   return { body: body + input.body.slice(at), rewritten, unresolved };
 }
 
 /**
- * A batched link repair that would stop at a cap the op-by-op refreshes enforce one write at a time
- * (namesakes, subtree size): the caller saves op by op instead, so the caps apply exactly as they do
- * there.
+ * A batched link repair that can't keep to a cap the op-by-op refreshes enforce one write at a time:
+ * a subtree past the move limit, or more pages of one name in the batch than a lookup returns. The
+ * caller saves op by op instead, so the caps apply exactly as they do there.
  */
 export class KnowledgeLinkRepairUnsupportedError extends Error {
   constructor(readonly reason: string) {
@@ -890,7 +893,7 @@ export interface KnowledgeLinkRepair {
  * calls run one after another after the writes. Linking pages past `limit` (default
  * {@link MAX_KNOWLEDGE_LINK_REPAIR_SOURCES}), in page id order, keep their links and come back in
  * `deferred`; the synced pages are always written. Throws {@link KnowledgeLinkRepairUnsupportedError},
- * having written nothing, when a namesake or subtree cap could bite.
+ * having written nothing, when a moved subtree passes its cap or the batch's own pages fill a name's lookup.
  */
 export async function repairKnowledgeLinks(
   storage: KnowledgeStorage,
@@ -925,17 +928,39 @@ export async function repairKnowledgeLinks(
   }
   const namesakes = new Set<string>();
   if (names.size) {
-    const byName = await storage.findPagesByNames!({
-      names: [...names],
-      read: 'all',
-      limit: MAX_KNOWLEDGE_LINK_REFRESH_NAMESAKES + 1,
-    });
-    for (const found of Object.values(byName)) {
-      if (found.length > MAX_KNOWLEDGE_LINK_REFRESH_NAMESAKES) {
-        throw new KnowledgeLinkRepairUnsupportedError('a name past the namesake limit');
+    // Past the limit the newest namesakes are checked, and links to the rest keep their targets, as
+    // in a refresh. A batch whose own pages fill a lookup is refused: the one other page a link by
+    // that name could reach would be hidden behind them.
+    const own = new Set(affected.map(page => page.id));
+    const lookup = async (names: string[], scopeId?: string) => {
+      const crowded: string[] = [];
+      const byName = await storage.findPagesByNames!({
+        names,
+        read: 'all',
+        ...(scopeId !== undefined && { scopeId }),
+        limit: MAX_KNOWLEDGE_LINK_REFRESH_NAMESAKES + 1,
+      });
+      for (const [name, found] of Object.entries(byName)) {
+        if (found.length > MAX_KNOWLEDGE_LINK_REFRESH_NAMESAKES) {
+          if (found.every(page => own.has(page.id))) {
+            throw new KnowledgeLinkRepairUnsupportedError('a name past the namesake limit');
+          }
+          crowded.push(name);
+        }
+        for (const namesake of found) namesakes.add(namesake.id);
       }
-      for (const namesake of found) namesakes.add(namesake.id);
+      return crowded;
+    };
+    // A name resolves in the linking page's scope first, so a page there can hold a link while newer
+    // pages elsewhere fill the lookup: names it couldn't return whole are looked up per scope too.
+    const crowded = new Set(await lookup([...names]));
+    const crowdedByScope = new Map<string, Set<string>>();
+    for (const page of affected) {
+      if (page.deletedAt || !crowded.has(page.name)) continue;
+      if (!crowdedByScope.has(page.scopeId)) crowdedByScope.set(page.scopeId, new Set());
+      crowdedByScope.get(page.scopeId)!.add(page.name);
     }
+    for (const [scopeId, inScope] of crowdedByScope) await lookup([...inScope], scopeId);
   }
   const limit = options.limit ?? MAX_KNOWLEDGE_LINK_REPAIR_SOURCES;
   const found = affected.length

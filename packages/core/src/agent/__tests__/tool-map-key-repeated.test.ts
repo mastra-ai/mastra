@@ -83,7 +83,6 @@ function scriptedOpenAIModel(steps: Step[], prompts: unknown[] = []) {
   });
 }
 
-/** A strict tool makes every AI SDK v5 OpenAI request strict. */
 const lookup = createTool({
   id: 'lookup',
   description: 'Look up an item',
@@ -132,6 +131,7 @@ describe('a repeated key in a map sent as entries', () => {
           ],
           prompts,
         ),
+        defaultOptions: { providerOptions: { openai: { strictJsonSchema: true } } },
         tools: { set_flags: setFlagsTool(execute, { inputSchema }), lookup },
       });
       if (method === 'generate') await agent.generate('Set n.', { maxSteps: 3 });
@@ -154,6 +154,7 @@ describe('a repeated key in a map sent as entries', () => {
           [{ toolName: 'set_flags', input: repeated }, { toolName: 'set_flags', input: fixed }, 'text'],
           prompts,
         ),
+        defaultOptions: { providerOptions: { openai: { strictJsonSchema: true } } },
         tools: { set_flags: setFlagsTool(execute), lookup },
       });
 
@@ -179,6 +180,7 @@ describe('a repeated key in a map sent as entries', () => {
       name: 'flags',
       instructions: 'Set flags.',
       model: scriptedOpenAIModel([{ toolName: 'set_flags', input: repeated }, 'text'], prompts),
+      defaultOptions: { providerOptions: { openai: { strictJsonSchema: true } } },
       tools: { set_flags: setFlagsTool(execute), lookup },
     });
     await (await agent.stream('Set color.', { maxSteps: 2, eagerToolExecution: false })).consumeStream();
@@ -193,6 +195,7 @@ describe('a repeated key in a map sent as entries', () => {
       name: 'flags',
       instructions: 'Set flags.',
       model: scriptedOpenAIModel([{ toolName: 'set_flags', input: repeated }, 'text'], prompts),
+      defaultOptions: { providerOptions: { openai: { strictJsonSchema: true } } },
       tools: { set_flags: setFlagsTool(execute, { requireApproval: true }), lookup },
     });
     const stream = await agent.stream('Set color.', { maxSteps: 2 });
@@ -211,6 +214,7 @@ describe('a repeated key in a map sent as entries', () => {
       name: 'flags',
       instructions: 'Set flags.',
       model: scriptedOpenAIModel([{ toolName: 'set_flags', input: { entries: [{ key: 'color' }] } }, 'text'], prompts),
+      defaultOptions: { providerOptions: { openai: { strictJsonSchema: true } } },
       tools: { set_flags: setFlagsTool(execute), lookup },
     });
     await agent.generate('Set color.', { maxSteps: 2 });
@@ -240,6 +244,7 @@ describe('a repeated key in a map sent as entries', () => {
         ],
         prompts,
       ),
+      defaultOptions: { providerOptions: { openai: { strictJsonSchema: true } } },
       tools: { set_flags: setFlagsTool(execute), lookup },
     });
     await agent.generate('Set flags.', { maxSteps: 2 });
@@ -270,6 +275,7 @@ describe('a repeated key in a map sent as entries', () => {
         { toolName: 'set_flags', input: { entries: [{ key: 'entries', value: [1] }] } },
         'text',
       ]),
+      defaultOptions: { providerOptions: { openai: { strictJsonSchema: true } } },
       tools: { set_flags: setFlagsTool(execute), lookup },
     });
     await agent.generate('Set entries.', { maxSteps: 2 });
@@ -301,6 +307,7 @@ describe('a repeated key in a map sent as entries, in durable agents', () => {
         [{ toolName: 'set_flags', input: repeated }, { toolName: 'set_flags', input: fixed }, 'text'],
         prompts,
       ),
+      defaultOptions: { providerOptions: { openai: { strictJsonSchema: true } } },
       tools: { set_flags: setFlagsTool(execute), lookup },
     });
     const agent = create({ agent: baseAgent, pubsub });
@@ -328,6 +335,7 @@ describe('a repeated key in a map sent as entries, in durable agents', () => {
       name: `${kind}-approval-flags`,
       instructions: 'Set flags.',
       model: scriptedOpenAIModel([{ toolName: 'set_flags', input: repeated }, 'text'], prompts),
+      defaultOptions: { providerOptions: { openai: { strictJsonSchema: true } } },
       tools: { set_flags: setFlagsTool(execute, { requireApproval: true }), lookup },
     });
     const agent = create({ agent: baseAgent, pubsub });

@@ -1,5 +1,11 @@
 # @mastra/auth-workos
 
+## 1.9.0-alpha.1
+
+### Patch Changes
+
+- Fixed `getUser()` returning a user without their organization memberships. FGA checks need them, for example when a queued message runs after its sender's request ended. ([#34449](https://github.com/mastra-ai/mastra/pull/34449))
+
 ## 1.9.0-alpha.0
 
 ### Minor Changes

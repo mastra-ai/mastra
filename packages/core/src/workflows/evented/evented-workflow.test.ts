@@ -187,6 +187,236 @@ describe('Workflow (Evented Engine Specific)', () => {
       expect((result as any).state).toEqual({ first: 1, second: 1 });
     });
 
+    describe('when a branch spreads the state into setState (#34091)', () => {
+      const looseState = z.record(z.string(), z.any());
+      const branch = (id: string, delayMs: number, execute: (context: any) => Promise<unknown>) =>
+        createStep({
+          id,
+          inputSchema: z.any(),
+          outputSchema: z.any(),
+          stateSchema: looseState,
+          execute: async context => {
+            await new Promise(resolve => setTimeout(resolve, delayMs));
+            return execute(context);
+          },
+        });
+      const flagger = (delayMs: number) =>
+        branch('flagger', delayMs, async ({ state, setState }) => {
+          await setState({ ...state, flagged: true });
+          return {};
+        });
+      const runBranches = async (
+        id: string,
+        branches: any[],
+        initialState: Record<string, unknown>,
+        resume?: { step: string },
+      ) => {
+        const workflow = createWorkflow({
+          id,
+          inputSchema: z.any(),
+          outputSchema: z.any(),
+          stateSchema: looseState,
+        });
+        (workflow as any).parallel(branches).commit();
+        const mastra = new Mastra({
+          workflows: { [id]: workflow },
+          storage: testStorage,
+          pubsub: new EventEmitterPubSub(),
+          logger: false,
+        });
+        await mastra.startWorkers();
+        try {
+          const run = await workflow.createRun();
+          const outputOptions = { includeState: true };
+          let result: any = await run.start({ inputData: {}, initialState, outputOptions });
+          if (resume) {
+            expect(result.status).toBe('suspended');
+            result = await run.resume({ step: resume.step, resumeData: { ok: true }, outputOptions } as any);
+          }
+          expect(result.status).toBe('success');
+          return result.state;
+        } finally {
+          await mastra.stopWorkers();
+        }
+      };
+
+      it.for([
+        ['spreading branch last', 5, 40],
+        ['spreading branch first', 40, 5],
+      ] as const)("keeps a sibling's changes (%s)", async ([name, counterDelay, flaggerDelay]) => {
+        const counter = branch('counter', counterDelay, async ({ state, setState }) => {
+          await setState({ ...state, count: state.count + 1, tags: [...state.tags, 'counted'] });
+          return {};
+        });
+        const state = await runBranches(`spread-${name.replaceAll(' ', '-')}`, [counter, flagger(flaggerDelay)], {
+          count: 0,
+          tags: [],
+        });
+        expect(state).toEqual({ count: 1, tags: ['counted'], flagged: true });
+      });
+
+      it('keeps a value the branch changed in place', async () => {
+        const mutator = branch('mutator', 5, async ({ state, setState }) => {
+          state.nested.items.push('added');
+          await setState({ ...state });
+          return {};
+        });
+        const other = branch('other', 40, async ({ setState }) => {
+          await setState({ flagged: true });
+          return {};
+        });
+        const state = await runBranches('spread-in-place', [mutator, other], { nested: { items: [] } });
+        expect(state).toEqual({ nested: { items: ['added'] }, flagged: true });
+      });
+
+      it('keeps a value the branch changed and then set back', async () => {
+        const setter = branch('setter', 40, async ({ state, setState }) => {
+          await setState({ ...state, count: 5 });
+          await setState({ ...state, count: 0 });
+          return {};
+        });
+        const state = await runBranches('spread-set-back', [setter, flagger(5)], { count: 0 });
+        expect(state).toEqual({ count: 0, flagged: true });
+      });
+
+      it('keeps what the branch set before it suspended', async () => {
+        const approver = branch('approver', 5, async ({ state, setState, resumeData, suspend }) => {
+          if (!resumeData) {
+            await setState({ ...state, asked: true });
+            return suspend({});
+          }
+          await setState({ ...state, approved: true });
+          return {};
+        });
+        const state = await runBranches('spread-resume', [approver, flagger(20)], { count: 0 }, { step: 'approver' });
+        expect(state).toEqual({ count: 0, asked: true, approved: true, flagged: true });
+      });
+    });
+
+    describe.each([1, 2] as const)('when a branch is a nested workflow, on storage v%i (#29732)', storageVersion => {
+      const looseState = z.record(z.string(), z.any());
+      const io = { inputSchema: z.any(), outputSchema: z.any(), stateSchema: looseState };
+      const step = (id: string, delayMs: number, execute: (context: any) => Promise<unknown>) =>
+        createStep({
+          id,
+          ...io,
+          execute: async context => {
+            await new Promise(resolve => setTimeout(resolve, delayMs));
+            return execute(context);
+          },
+        });
+      const setter = (id: string, delayMs: number, update: Record<string, unknown>) =>
+        step(id, delayMs, async ({ setState }) => {
+          await setState(update);
+          return {};
+        });
+      const nest = (id: string, inner: any) =>
+        createWorkflow({ id, ...io })
+          .then(inner)
+          .commit();
+      const run = async (id: string, build: (workflow: any) => any, initialState: Record<string, unknown>) => {
+        const workflow = build(createWorkflow({ id, ...io, options: { storageVersion } })).commit();
+        const mastra = new Mastra({
+          workflows: { [id]: workflow },
+          storage: testStorage,
+          pubsub: new EventEmitterPubSub(),
+          logger: false,
+        });
+        await mastra.startWorkers();
+        try {
+          const outputOptions = { includeState: true };
+          const workflowRun = await workflow.createRun();
+          let result: any = await workflowRun.start({ inputData: {}, initialState, outputOptions });
+          if (result.status === 'suspended') {
+            result = await workflowRun.resume({ step: result.suspended[0], resumeData: { ok: true }, outputOptions });
+          }
+          expect(result.status).toBe('success');
+          expect(JSON.stringify(result)).not.toContain('__stateDelta');
+          return result.state;
+        } finally {
+          await mastra.stopWorkers();
+        }
+      };
+
+      it.for([
+        ['nested-first', 5, 60],
+        ['nested-last', 60, 5],
+      ] as const)("keeps both branches' updates (%s)", async ([name, nestedDelay, siblingDelay]) => {
+        const nested = nest('nested', setter('write', nestedDelay, { approved: true }));
+        const state = await run(
+          `nested-parallel-${name}`,
+          workflow => workflow.parallel([nested, setter('sibling', siblingDelay, { count: 1 })]),
+          { count: 0, kept: 'yes' },
+        );
+        expect(state).toEqual({ approved: true, count: 1, kept: 'yes' });
+      });
+
+      it('does not overwrite a sibling with state the nested workflow only read', async () => {
+        const nested = nest('nested', setter('write', 60, { approved: true }));
+        const state = await run(
+          'nested-parallel-after-sibling',
+          workflow => workflow.parallel([setter('sibling', 5, { count: 1 }), nested]),
+          { count: 0 },
+        );
+        expect(state).toEqual({ approved: true, count: 1 });
+      });
+
+      it('keeps a list the nested workflow changed in place', async () => {
+        const push = step('push', 5, async ({ getState, setState }) => {
+          const state = await getState();
+          state.items.push('added');
+          await setState({ items: state.items });
+          return {};
+        });
+        const state = await run(
+          'nested-parallel-in-place',
+          workflow => workflow.parallel([nest('nested', push), setter('sibling', 60, { count: 1 })]),
+          { items: [], count: 0 },
+        );
+        expect(state).toEqual({ items: ['added'], count: 1 });
+      });
+
+      it('keeps an update from a workflow nested two levels down', async () => {
+        const nested = nest('outer', nest('inner', setter('write', 5, { approved: true })));
+        const state = await run(
+          'nested-parallel-deep',
+          workflow => workflow.parallel([nested, step('sibling', 60, async () => ({}))]),
+          {},
+        );
+        expect(state).toEqual({ approved: true });
+      });
+
+      it('keeps updates from nested workflows in a multi-match branch', async () => {
+        const state = await run(
+          'nested-branch',
+          workflow =>
+            workflow.branch([
+              [async () => true, nest('nested-a', setter('write-a', 5, { a: 1 }))],
+              [async () => true, nest('nested-b', setter('write-b', 60, { b: 1 }))],
+            ]),
+          { a: 0, b: 0 },
+        );
+        expect(state).toEqual({ a: 1, b: 1 });
+      });
+
+      it('keeps updates made before and after the nested workflow suspends', async () => {
+        const approve = step('approve', 5, async ({ setState, resumeData, suspend }) => {
+          if (!resumeData) {
+            await setState({ asked: true });
+            return suspend({});
+          }
+          await setState({ approved: true });
+          return {};
+        });
+        const state = await run(
+          'nested-parallel-suspend',
+          workflow => workflow.parallel([nest('nested', approve), setter('sibling', 60, { count: 1 })]),
+          { count: 0 },
+        );
+        expect(state).toEqual({ asked: true, approved: true, count: 1 });
+      });
+    });
+
     it('merges setState updates from multiple executed conditional branches', async () => {
       const id = 'conditional-set-state-merge';
       const step1 = makeBranchStep('branch1', 30, { first: 1 });

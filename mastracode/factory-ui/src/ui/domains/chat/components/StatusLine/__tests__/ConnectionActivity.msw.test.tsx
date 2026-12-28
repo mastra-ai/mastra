@@ -16,7 +16,7 @@ import {
   useComposerConnectionNotice,
 } from '@mastra/playground-ui/domains/factory/session/thread/chat/hooks/useComposerConnectionNotice';
 import { initialTranscript } from '@mastra/playground-ui/domains/factory/session/thread/chat/services/transcript';
-import { ComposerConnectionNotice } from '../../ComposerConnectionNotice';
+import { ComposerConnectionNotice } from '@mastra/playground-ui/domains/chat/transcript';
 import { ConnectionActivity } from '@mastra/playground-ui/domains/factory/session/thread/chat/components/StatusLine/ConnectionActivity';
 
 const session: ChatSessionContextApi = {

@@ -51,6 +51,28 @@ describe('createKnowledgeImporterHost', () => {
     vi.useRealTimers();
   });
 
+  it('reports a deferred binding lookup timeout as preparation, not locked checks', async () => {
+    class LoggedKnowledge extends Knowledge {
+      readonly warn = vi.spyOn(this.logger, 'warn');
+    }
+    const knowledge = new LoggedKnowledge({ storage: new InMemoryStore(), scopes: { 'docs:$orgId': {} } });
+    const bindings = vi.fn(async () => [binding('b1', 'docs:acme#notion')]);
+    const host = createKnowledgeImporterHost(knowledge, { bindings });
+    const started = await host.startRun('b1');
+    if (started.status !== 'started') throw new Error('not started');
+    bindings.mockRejectedValueOnce(Object.assign(new Error('timeout'), { code: '57014' }));
+    await expect(
+      host.flush({
+        runId: started.runId,
+        generation: started.generation,
+        seq: 1,
+        digest: await knowledgeImporterFlushDigest({ ops: [] }),
+        ops: [],
+      }),
+    ).rejects.toThrow();
+    expect(knowledge.warn).toHaveBeenCalledWith(expect.stringContaining('seq=1 stage=begin'));
+  });
+
   it('applies flushes for a Knowledge with no importers of its own, returning the binding it ran', async () => {
     const { knowledge } = setup();
     expect(knowledge.importers).toBeUndefined();

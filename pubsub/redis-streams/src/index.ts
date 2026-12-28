@@ -37,6 +37,9 @@ const PUBLISH_RETRY_DELAY_MS = 250;
 const MAX_TIMER_MS = 2_147_483_647;
 const TRANSIENT_SOCKET_CODES = new Set(['ECONNRESET', 'EPIPE', 'ETIMEDOUT', 'ECONNREFUSED']);
 
+const TRANSIENT_FAILOVER_REPLY =
+  /^(MOVED|ASK|READONLY|TRYAGAIN|CLUSTERDOWN|MASTERDOWN)\b|^ERR server closed connection\b/;
+
 function isLoadingError(error: unknown): boolean {
   return error instanceof Error && error.message.startsWith('LOADING');
 }
@@ -48,6 +51,9 @@ function isLoadingError(error: unknown): boolean {
  */
 function isTransientPublishError(error: unknown): boolean {
   if (isLoadingError(error)) return true;
+  // Replies seen while a cluster or proxy fails over: the write can land once
+  // the new primary takes over.
+  if (error instanceof Error && TRANSIENT_FAILOVER_REPLY.test(error.message)) return true;
   if (
     error instanceof SocketClosedUnexpectedlyError ||
     error instanceof ClientOfflineError ||

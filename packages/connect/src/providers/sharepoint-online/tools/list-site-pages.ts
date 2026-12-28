@@ -118,11 +118,23 @@ export const listSitePagesOutputSchema = z.object({
   nextCursor: z.string().optional(),
 });
 
+/** Values the tool follows as a raw endpoint are pinned to the endpoint it lists. */
+export const listSitePagesInputSchemaChecked = listSitePagesInputSchema.extend({
+  cursor: listSitePagesInputSchema.shape['cursor']
+    .unwrap()
+    .regex(
+      /^(?:https:\/\/graph\.microsoft\.com)?\/v1\.0\/sites(?:\/\.*(?:[^/?#\\\s%.]|%(?:[013-9A-Fa-f][0-9A-Fa-f]|2[0-9A-DFa-df]))(?:[^/?#\\\s%]|%(?:[013-9A-Fa-f][0-9A-Fa-f]|2[0-9A-DFa-df]))*|\((?:[^/?#\\\s%]|%(?:[013-9A-Fa-f][0-9A-Fa-f]|2[0-9A-DFa-df]))+\))\/pages\/microsoft\.graph\.sitePage\?/,
+      'cursor must be the nextCursor returned by a previous list_site_pages call',
+    )
+    .optional()
+    .describe(listSitePagesInputSchema.shape['cursor'].description ?? ''),
+});
+
 export function listSitePagesTool(proxy: PlatformProxy) {
   return createTool({
     id: 'sharepoint_online_list_site_pages',
     description: 'List modern site pages on a site.',
-    inputSchema: listSitePagesInputSchema,
+    inputSchema: listSitePagesInputSchemaChecked,
     outputSchema: listSitePagesOutputSchema,
     execute: async (input, { requestContext }): Promise<z.infer<typeof listSitePagesOutputSchema>> => {
       const platformProxy = proxy.withRequestContext(requestContext);

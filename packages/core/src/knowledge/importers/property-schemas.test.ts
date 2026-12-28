@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { InMemoryStore } from '../../storage';
 import {
   checkKnowledgeSchemaRef,
@@ -278,15 +278,10 @@ describe('reviewed importer registrations', () => {
     const importer = 'feedback';
     await store.saveImporterSchemas({ importer, propertySchemas: { feedback: reviewed, legacy: feedback } });
     const original = await store.getSchemas();
-    for (const change of [
-      { feedback },
-      { feedback: { ...reviewed, revision: 'r2' } },
-      { feedback: { ...reviewed, description: 'Changed' } },
-      { legacy: reviewed },
-    ]) {
+    for (const change of [{ feedback: { ...reviewed, strict: false } }, { legacy: { ...feedback, strict: true } }]) {
       await expect(
         store.saveImporterSchemas({ importer, propertySchemas: { extra: other, ...change } }),
-      ).rejects.toThrow(/pinned/);
+      ).rejects.toThrow(/strict/);
       expect(await store.getSchemas()).toEqual(original);
     }
   });
@@ -310,5 +305,172 @@ describe('reviewed importer registrations', () => {
         store.saveImporterSchemas({ importer: 'feedback', propertySchemas: { feedback: reviewed } }),
       ).rejects.toThrow(/version or invalid/);
     }
+  });
+});
+
+describe('changes to a saved importer schema', () => {
+  type Schema = Parameters<typeof planKnowledgeImporterSchemas>[0]['declared'][string];
+  type Fields = NonNullable<Schema['propertiesSchema']>;
+  const fields: Fields = {
+    type: 'object',
+    properties: { env: { type: 'string', enum: ['prod', 'dev'] }, note: { type: 'string' } },
+    required: ['env'],
+  };
+  const added: Fields = { ...fields, properties: { ...fields.properties, region: { type: 'string' } } };
+  const optional: Fields = { type: 'object', properties: { note: { type: 'string' } } };
+  const at = {
+    type: (propertiesSchema?: Fields): Schema => ({
+      types: { deploy: { ...(propertiesSchema && { propertiesSchema }) } },
+    }),
+    'untyped items': (propertiesSchema?: Fields): Schema => ({ ...(propertiesSchema && { propertiesSchema }) }),
+  };
+  const flags = { flexible: {}, strict: { strict: true }, revisioned: { strict: true, revision: 'r1' } };
+
+  it('checks revision history after another writer switches away and back between passes', async () => {
+    const store = await new Knowledge({ storage: new InMemoryStore(), scopes: {} }).getStorage();
+    const save = (revision: string, propertiesSchema: Fields) =>
+      store.saveImporterSchemas({
+        importer: 'feed',
+        propertySchemas: { slack: { strict: true, revision, propertiesSchema } },
+      });
+    await save('r1', fields);
+    const original = await store.getSchemas();
+    const sequences = store.sequences!;
+    const locked = sequences.saveImporterSchemas.bind(sequences);
+    let passes = 0;
+    const spy = vi.spyOn(sequences, 'saveImporterSchemas').mockImplementation(async input => {
+      if (++passes === 2) {
+        spy.mockRestore();
+        await save('r2', optional);
+        await save('r1', fields);
+        expect(await store.getSchemas()).toEqual(original);
+      }
+      return locked(input);
+    });
+    await expect(save('r2', fields)).rejects.toThrow(/"r2" already names another definition/);
+    expect(passes).toBe(2);
+    expect(await store.getSchemas()).toEqual(original);
+  });
+
+  describe.each(Object.keys(flags) as (keyof typeof flags)[])('%s', flag => {
+    const schema = (place: keyof typeof at, value?: Fields): Schema => ({ ...at[place](value), ...flags[flag] });
+    /** Saves `from`, then declares `to`; returns the definition stored after it. */
+    async function save(from: Schema, to: Schema) {
+      const store = await new Knowledge({ storage: new InMemoryStore(), scopes: {} }).getStorage();
+      await store.saveImporterSchemas({ importer: 'feed', propertySchemas: { slack: from } });
+      const original = await store.getSchemas();
+      const result = store.saveImporterSchemas({ importer: 'feed', propertySchemas: { slack: to } });
+      const runtime = () =>
+        new KnowledgeSchemaRuntime(
+          {},
+          async () => store,
+          () => {},
+        );
+      return {
+        result,
+        original,
+        stored: () => store.getSchemas(),
+        resolved: () => runtime().schema('feed/slack'),
+        sensitive: () => runtime().sensitiveItemTypes(),
+      };
+    }
+
+    it.each(['type', 'untyped items'] as const)('adds optional fields: %s', async place => {
+      for (const [from, to] of [
+        [fields, added],
+        [undefined, optional],
+      ]) {
+        const saved = await save(schema(place, from), schema(place, to));
+        expect((await saved.result).saved).toEqual(['feed/slack']);
+        expect(await saved.resolved()).toEqual(schema(place, to));
+      }
+    });
+
+    it.each(['type', 'untyped items'] as const)(
+      'keeps optional fields that a later declaration leaves out: %s',
+      async place => {
+        for (const [from, to] of [
+          [added, fields],
+          [optional, undefined],
+        ]) {
+          const saved = await save(schema(place, from), schema(place, to));
+          expect((await saved.result).saved).toEqual([]);
+          expect(await saved.stored()).toEqual(saved.original);
+        }
+      },
+    );
+
+    it('keeps a type sensitive when a later declaration leaves the mark out', async () => {
+      const deploy = (sensitive: boolean, propertiesSchema: Fields): Schema => ({
+        types: { deploy: { propertiesSchema, ...(sensitive && { sensitive: true }) } },
+        ...flags[flag],
+      });
+      const older = await save(deploy(true, fields), deploy(false, fields));
+      await older.result;
+      expect(await older.stored()).toEqual(older.original);
+      expect(await older.sensitive()).toEqual(['deploy']);
+
+      const grown = await save(deploy(true, fields), deploy(false, added));
+      await grown.result;
+      expect(await grown.resolved()).toEqual(deploy(true, added));
+      expect(await grown.sensitive()).toEqual(['deploy']);
+
+      const marked = await save(deploy(false, fields), deploy(true, fields));
+      await marked.result;
+      expect(await marked.sensitive()).toEqual(['deploy']);
+    });
+
+    it('keeps a type sensitive under another revision, also when the revision drops the type', async () => {
+      const deploy = { deploy: { propertiesSchema: fields, sensitive: true } } satisfies Schema['types'];
+      const required = { ...added, required: ['env', 'region'] };
+      const unmarked = await save(
+        { types: deploy, ...flags[flag] },
+        { types: { deploy: { propertiesSchema: required } }, ...flags[flag], revision: 'r2' },
+      );
+      await unmarked.result;
+      expect((await unmarked.resolved())?.types).toEqual({ deploy: { propertiesSchema: required, sensitive: true } });
+      expect(await unmarked.sensitive()).toEqual(['deploy']);
+
+      const dropped = await save(
+        { types: deploy, ...flags[flag] },
+        { types: { note: { propertiesSchema: fields } }, ...flags[flag], revision: 'r2' },
+      );
+      await dropped.result;
+      expect(await dropped.sensitive()).toEqual(['deploy']);
+    });
+
+    it('keeps the mark of a type without properties that a strict revision drops', async () => {
+      if (flags[flag].strict) return;
+      const { result, resolved, sensitive } = await save(
+        { types: { deploy: { propertiesSchema: fields }, secret: { sensitive: true } }, ...flags[flag] },
+        { types: { deploy: { propertiesSchema: fields } }, strict: true, revision: 'r2' },
+      );
+      await result;
+      expect((await resolved())?.types?.secret).toEqual({ sensitive: true });
+      expect(await sensitive()).toEqual(['secret']);
+    });
+
+    it.each(['type', 'untyped items'] as const)('refuses any other change and saves nothing: %s', async place => {
+      const { env, note } = fields.properties;
+      const changes: Record<string, Fields | undefined> = {
+        'a required field added': { ...added, required: ['env', 'region'] },
+        'a field made required': { ...fields, required: ['env', 'note'] },
+        'a field made optional': { ...fields, required: [] },
+        'a field given another type': { ...fields, properties: { env: env!, note: { type: 'number' } } },
+        'an allowed value added': {
+          ...fields,
+          properties: { env: { type: 'string', enum: ['prod', 'dev', 'qa'] }, note: note! },
+        },
+        'a required field left out': optional,
+        'every field left out': undefined,
+      };
+      for (const [change, to] of Object.entries(changes)) {
+        const saved = await save(schema(place, fields), schema(place, to));
+        await expect(saved.result, change).rejects.toThrow(KnowledgeSequenceSchemaInvalidError);
+        expect(await saved.stored(), change).toEqual(saved.original);
+      }
+      const first = await save(schema(place), schema(place, fields));
+      await expect(first.result).rejects.toThrow(KnowledgeSequenceSchemaInvalidError);
+    });
   });
 });

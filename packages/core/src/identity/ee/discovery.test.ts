@@ -25,6 +25,18 @@ describe('agent auth discovery metadata', () => {
     expect(() => authorizationServerMetadataPath('https://auth.example.com/?q=1')).toThrow(/query/);
   });
 
+  it('trims trailing slashes from the issuer path in linear time', () => {
+    expect(authorizationServerMetadataPath('https://auth.example.com/tenant///')).toBe(
+      '/.well-known/oauth-authorization-server/tenant',
+    );
+    const path = `${'/'.repeat(100_000)}x`;
+    const start = performance.now();
+    expect(authorizationServerMetadataPath(`https://auth.example.com${path}`)).toBe(
+      `/.well-known/oauth-authorization-server${path}`,
+    );
+    expect(performance.now() - start).toBeLessThan(1000);
+  });
+
   it('always advertises response_types_supported', () => {
     const metadata = buildAuthorizationServerMetadata({
       ...options,

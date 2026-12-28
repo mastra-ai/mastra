@@ -1163,6 +1163,8 @@ export const mastra = new Mastra({
 
 Custom middleware functions to intercept requests before or after route handlers. Middleware can be used for authentication, logging, injecting request-specific context, or adding headers. Each middleware receives the Hono `Context` and a `next` function. Return a `Response` to short-circuit the request, or call `next()` to continue processing.
 
+Middleware skips routes declared with `requiresAuth: false` unless its entry sets `runOnPublicRoutes: true`.
+
 Visit the [Middleware documentation](/docs/server/middleware) to learn more.
 
 ```typescript title="src/mastra/index.ts"

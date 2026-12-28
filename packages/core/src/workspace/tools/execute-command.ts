@@ -224,9 +224,10 @@ function scanSimpleWord(src: string, from: number): number | undefined {
  * supported final pipelines by collecting upstream statuses on fd 9 and forwarding stdout on fd 8.
  * Only simple commands and static redirections are eligible. Compound syntax, runtime shell
  * interpretation, substitutions, and ambiguous or reserved file descriptors run unchanged after the
- * guard. Unknown launchers use an inline in-shell dispatch only when both branches fit.
- * Launchers known to lack pipefail need only one copy. If the generated script exceeds the
- * byte budget, leave the command unchanged after the native guard. Windows cmd.exe is unaffected.
+ * guard. Unknown launchers use an inline in-shell dispatch that holds both branches, or shares
+ * the stages between them through functions when both do not fit. Launchers known to lack pipefail
+ * need only the emulation. If the generated script still exceeds the byte budget, leave the command
+ * unchanged after the native guard. Windows cmd.exe is unaffected.
  */
 function reportUpstreamPipelineFailure(command: string, sandbox: WorkspaceSandbox): string {
   if (sandbox.provider === 'local' && process.platform === 'win32') return command;
@@ -239,23 +240,51 @@ function reportUpstreamPipelineFailure(command: string, sandbox: WorkspaceSandbo
 
   const before = trimmed.slice(0, stages[0]!.start);
   const after = command.slice(trimmed.length);
-  const emulated = emulatePipefail(stages.map(({ start, end }) => trimmed.slice(start, end)));
+  const stageSources = stages.map(({ start, end }) => trimmed.slice(start, end));
+  const emulated = emulatePipefail(stageSources);
   const separator = /^$|\s$/.test(before) ? '' : ' ';
+  const fits = (script: string) => Buffer.byteLength(script) <= MAX_PIPEFAIL_DISPATCH_BYTES;
   // Share the prefix so list operators, the previous status and source lines stay intact.
-  const script =
-    sandbox.nativePipefail === false
-      ? guard + before + separator + emulated + after
-      : 'if (set -o pipefail) 2>/dev/null; then __mastra_pf_probe=0; set -o pipefail; ' +
-        'else __mastra_pf_probe=$?; (exit "$__mastra_pf_probe") && :; fi; ' +
-        before +
-        separator +
-        'case "$__mastra_pf_probe" in 0) ' +
-        trimmed.slice(before.length) +
-        ' ;; *) ' +
-        emulated +
-        ' ;; esac' +
-        after;
-  return Buffer.byteLength(script) <= MAX_PIPEFAIL_DISPATCH_BYTES ? script : guard + command;
+  const emulatedOnly = guard + before + separator + emulated + after;
+  if (sandbox.nativePipefail === false) return fits(emulatedOnly) ? emulatedOnly : guard + command;
+
+  const probe =
+    'if (set -o pipefail) 2>/dev/null; then __mastra_pf_probe=0; set -o pipefail; ' +
+    'else __mastra_pf_probe=$?; (exit "$__mastra_pf_probe") && :; fi; ' +
+    before +
+    separator;
+  const inline =
+    probe +
+    'case "$__mastra_pf_probe" in 0) ' +
+    trimmed.slice(before.length) +
+    ' ;; *) ' +
+    emulated +
+    ' ;; esac' +
+    after;
+  if (fits(inline)) return inline;
+
+  // Too long to repeat: define each stage once as a function that both branches call. These builtins and
+  // Bash variables behave differently inside a function, so leave commands that mention them alone. Quotes
+  // and backslashes are dropped first because the shell also ignores them in a command name.
+  if (
+    /BASH_(?:SUBSHELL|SOURCE|LINENO|ARGV|ARGC)|FUNCNAME|(?:^|[\s|&;!])(?:return|caller|local)(?=[\s|&;<>]|$)/.test(
+      command.replace(/\\\n|["'\\]/g, ''),
+    )
+  ) {
+    return guard + command;
+  }
+  const calls = stageSources.map((_, index) => `__mastra_pf_stage${index} "$@"`);
+  const shared =
+    probe +
+    '{ __mastra_pf_previous=$?; ' +
+    stageSources.map((stage, index) => `__mastra_pf_stage${index}() { ${stage}; }; `).join('') +
+    '(exit "$__mastra_pf_previous") && :; case "$__mastra_pf_probe" in 0) ' +
+    calls.join(' | ') +
+    ' ;; *) ' +
+    emulatePipefail(calls) +
+    ' ;; esac; }' +
+    after;
+  return fits(shared) ? shared : guard + command;
 }
 
 function emulatePipefail(stages: string[]): string {
@@ -426,6 +455,20 @@ async function executeCommand(input: Record<string, any>, context: any) {
     attributes: { sandboxProvider: sandbox.provider },
   });
 
+  // Lets hosts route exit notices to the run and thread that started the process,
+  // and lets sandbox providers recognize a tool call that recovery runs again.
+  // Empty ids count as missing: the tool builder passes `agentId: ''` when
+  // there is no agent id. Direct `execute()` calls pass the thread and
+  // resource at the top level instead of under `agent`.
+  const owner = {
+    agentId: context?.agent?.agentId || undefined,
+    threadId: context?.agent?.threadId || context?.threadId || undefined,
+    resourceId: context?.agent?.resourceId || context?.resourceId || undefined,
+    runId: context?.runId || undefined,
+  };
+
+  const invocation = toolCallId ? { toolCallId, ...owner } : undefined;
+
   // Background mode: spawn via process manager and return immediately
   if (background) {
     if (!sandbox.processes) {
@@ -440,17 +483,6 @@ async function executeCommand(input: Record<string, any>, context: any) {
     const bgAbortSignal =
       bgConfig?.abortSignal === undefined ? context?.abortSignal : bgConfig.abortSignal || undefined;
 
-    // Lets hosts route exit notices to the run and thread that started the process.
-    // Empty ids count as missing: the tool builder passes `agentId: ''` when
-    // there is no agent id. Direct `execute()` calls pass the thread and
-    // resource at the top level instead of under `agent`.
-    const owner = {
-      agentId: context?.agent?.agentId || undefined,
-      threadId: context?.agent?.threadId || context?.threadId || undefined,
-      resourceId: context?.agent?.resourceId || context?.resourceId || undefined,
-      runId: context?.runId || undefined,
-    };
-
     // Use `let` so callbacks can reference handle.pid via closure.
     // spawn() resolves before any data events fire (Node event loop guarantees this).
     let handle: Awaited<ReturnType<typeof sandbox.processes.spawn>>;
@@ -458,6 +490,7 @@ async function executeCommand(input: Record<string, any>, context: any) {
       cwd: effectiveCwd,
       timeout: timeout ?? undefined,
       abortSignal: bgAbortSignal,
+      invocation,
       // A background process collects output rather than being driven over stdin,
       // so close stdin at spawn. Otherwise `rg`/`grep`/`cat` with no path argument
       // reads stdin and never exits.
@@ -538,6 +571,7 @@ async function executeCommand(input: Record<string, any>, context: any) {
         timeout: timeout ?? undefined,
         cwd: effectiveCwd,
         abortSignal: context?.abortSignal, // foreground processes use agent's abort signal
+        invocation,
         onStdout: async (data: string) => {
           stdout.append(data);
           await context?.writer?.custom({

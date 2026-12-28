@@ -22,6 +22,7 @@ import {
 import type { KnowledgeRole } from './declarations';
 import { knowledgePageRefs } from './page-refs';
 import type { KnowledgeScopeRuntime } from './scope-runtime';
+import { KnowledgeToolInputError } from './tool-input-error';
 
 /** What tools receive as their second argument. */
 export type KnowledgeRunContext = {
@@ -30,9 +31,13 @@ export type KnowledgeRunContext = {
 };
 
 /** A page reference the run can't resolve; identical for missing and unreadable pages. */
-export class KnowledgeNotFoundError extends Error {
+export class KnowledgeNotFoundError extends KnowledgeToolInputError {
+  // Read-enabled tools append a recovery hint before rethrowing this same error.
+  declare message: string;
+
   constructor(ref: string, closeMatches: string[] = []) {
     super(
+      'KNOWLEDGE_PAGE_NOT_FOUND',
       `Knowledge page "${ref}" not found or not readable. ` +
         'Check the reference and your held scopes and access.' +
         (closeMatches.length ? ` Close matches: ${closeMatches.join('; ')}.` : ''),
@@ -174,7 +179,11 @@ export class KnowledgeRun {
    */
   async targetScope(address: string, min: KnowledgeRole, action: string): Promise<KnowledgePage> {
     const match = this.runtime.compiled.match(address);
-    if (!match) throw new Error(`Knowledge scope "${address}" does not match a declared scope type.`);
+    if (!match)
+      throw new KnowledgeToolInputError(
+        'KNOWLEDGE_UNDECLARED_SCOPE',
+        `Knowledge scope "${address}" does not match a declared scope type.`,
+      );
     let [scope] = await this.storage.getScopesByAddress([address]);
     if (!scope) {
       const role = knowledgeRoleOn(this.runtime.compiled, this.principals, { address });

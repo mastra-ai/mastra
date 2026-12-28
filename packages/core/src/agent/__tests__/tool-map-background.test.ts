@@ -12,7 +12,7 @@ import { globalRunRegistry } from '../durable/run-registry';
 
 /**
  * Story: a background-enabled tool gets a framework-injected `_background` field. When its whole input is a map, a
- * strict AI SDK v5 OpenAI request (another tool asked for strict) cannot express a map beside fixed keys, so the
+ * strict AI SDK v5 OpenAI request cannot express a map beside fixed keys, so the
  * request failed. The tool is now sent as `{ _background, entries }`: the map travels as entries, `_background` stays
  * a separate control field, and both are read back so background routing works as it does without strict mode.
  */
@@ -57,7 +57,6 @@ function scriptedOpenAIModel(steps: Step[], prompts: unknown[], tools: unknown[]
   });
 }
 
-/** A strict tool makes every AI SDK v5 OpenAI request strict. */
 const lookup = createTool({
   id: 'lookup',
   description: 'Look up an item',
@@ -104,6 +103,7 @@ describe('a background tool whose whole input is a map, in a strict AI SDK v5 Op
       name: 'bg-map',
       instructions: 'Set flags.',
       model: scriptedOpenAIModel(steps, prompts, tools),
+      defaultOptions: strictRequest ? { providerOptions: { openai: { strictJsonSchema: true } } } : {},
       tools: strictRequest ? { set_flags: setFlags, lookup } : { set_flags: setFlags },
       memory: new MockMemory(),
     });
@@ -235,6 +235,7 @@ describe('a background tool whose whole input is a map, in a durable agent', () 
       name: id,
       instructions: 'Set flags.',
       model: scriptedOpenAIModel(steps, prompts, []),
+      defaultOptions: { providerOptions: { openai: { strictJsonSchema: true } } },
       tools: { set_flags: setFlags, lookup },
     });
     const agent = createDurableAgent({ agent: baseAgent, pubsub });

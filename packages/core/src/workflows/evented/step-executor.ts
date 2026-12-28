@@ -22,6 +22,7 @@ import type { StepExecutionParentWorkflow } from '../../worker/types';
 import { PUBSUB_SYMBOL, STREAM_FORMAT_SYMBOL } from '../constants';
 import { runAgentEntry, runClassifierEntry, runMappingEntry, runToolEntry } from '../entry-executors';
 import { workflowTermination, completeWorkflowSpan } from '../execution-outcome';
+import { copyState, equalsStateCopy } from '../nested-state';
 import { getHydratedStepResult, hydrateStepResults, storageV2StepResultAccessors } from '../run-journal';
 import { getStepResult, getStepResultAsync } from '../step';
 import type { InnerOutput, LoopConditionFunction, SuspendOptions } from '../step';
@@ -260,6 +261,8 @@ export class StepExecutor extends MastraBase {
     // aggregation can merge sibling updates key-by-key instead of clobbering
     // each other with full snapshots (#22319)
     let stateDelta: Record<string, any> | undefined;
+    // Copied before the step runs, since a step may change `state` in place and then pass it to setState().
+    const startState: Record<string, unknown> = copyState(params.state ?? {});
 
     // The evented engine, unlike the default engine, has no per-step span.
     // Emit the WORKFLOW_STEP span here so the step's child spans nest under it
@@ -311,7 +314,14 @@ export class StepExecutor extends MastraBase {
                     // This matches default engine behavior where state changes
                     // are applied AFTER the step completes, not during execution
                     stateUpdate = { ...(stateUpdate ?? params.state), ...newState };
-                    stateDelta = { ...stateDelta, ...newState };
+                    // `setState({ ...state, key })` also passes the keys it only copied. Leave those out, so
+                    // they don't overwrite what a parallel branch wrote to them meanwhile.
+                    const written = { ...stateDelta };
+                    for (const [key, value] of Object.entries(newState ?? {})) {
+                      const unchanged = Object.hasOwn(startState, key) && equalsStateCopy(startState[key], value);
+                      if (Object.hasOwn(written, key) || !unchanged) written[key] = value;
+                    }
+                    stateDelta = written;
                   },
                   updateState: async (changes: Record<string, any>) => {
                     // Merge into the state the step sees, validate the merged state, then record only

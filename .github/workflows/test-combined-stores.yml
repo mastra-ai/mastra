@@ -237,6 +237,7 @@ jobs:
         run: pnpm test
         working-directory: stores/mssql
         env:
+          ENABLE_TESTS: 'true'
           NODE_OPTIONS: '--max_old_space_size=8192'
 
       # A failed run skips the store's posttest, so its containers would hold the ports.

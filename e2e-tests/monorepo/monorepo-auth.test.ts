@@ -40,7 +40,12 @@ describe.for([['pnpm'] as const])(`%s monorepo`, { concurrent: false }, ([pkgMan
             )
             .replace(
               'server: {',
-              "server: {\n    auth: new SimpleAuth({ tokens: { 'test-token': { sub: 'test-user' } } }),",
+              `server: {
+    auth: new SimpleAuth({ tokens: { 'test-token': { sub: 'test-user' } } }),
+    middleware: [
+      { path: '*', runOnPublicRoutes: true, handler: async (c, next) => { c.header('x-opted-in', '1'); await next(); } },
+      { path: '*', handler: async (c, next) => { c.header('x-default', '1'); await next(); } },
+    ],`,
             );
           await writeFile(mastraConfigPath, authenticatedMastraConfig);
 
@@ -70,6 +75,20 @@ describe.for([['pnpm'] as const])(`%s monorepo`, { concurrent: false }, ([pkgMan
               }
             });
           });
+
+          // Middleware skips public routes unless it sets `runOnPublicRoutes`.
+          for (const [path, defaultHeader] of [
+            ['/api/auth/capabilities', null],
+            ['/api/agents', '1'],
+          ] as const) {
+            const response = await fetch(`http://localhost:${port}${path}`, {
+              headers: { Authorization: 'Bearer test-token' },
+            });
+            expect(response.status, path).toBe(200);
+            expect(response.headers.get('x-opted-in'), path).toBe('1');
+            expect(response.headers.get('x-default'), path).toBe(defaultHeader);
+            await response.body?.cancel();
+          }
 
           for (const [path, method] of [
             ['/refresh-events', 'GET'],

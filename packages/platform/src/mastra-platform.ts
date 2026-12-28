@@ -5,6 +5,7 @@ import { PlatformClient, PlatformFilesystem, PlatformSandbox } from '@mastra/pla
 import type { PlatformFilesystemOptions, PlatformSandboxOptions } from '@mastra/platform-workspace';
 import { PlatformAgent, toAgentBody } from './agents/platform-agent';
 import type { CreatePlatformAgentInput, PlatformAgentRecord } from './agents/platform-agent';
+import { PlatformAgentTeamClient } from './agents/team';
 import { PlatformBrowsers } from './browser/browsers';
 import { PlatformBrowser } from './browser/index';
 import type { PlatformBrowserOptions } from './browser/index';
@@ -15,6 +16,8 @@ import { PlatformKnowledge } from './knowledge/index';
 import type { PlatformKnowledgeOptions } from './knowledge/index';
 import { PlatformMemory } from './memory/platform-memory';
 import type { PlatformMemoryOptions } from './memory/platform-memory';
+import { createObservabilityReader } from './observability/reader';
+import type { PlatformObservabilityReader } from './observability/reader';
 import {
   MastraPlatformError,
   PlatformApi,
@@ -133,6 +136,7 @@ export class MastraProject {
   readonly #projectId: string | undefined;
   #project: ProjectServices | undefined;
   #datasets: PlatformDatasets | undefined;
+  #agentTeam: PlatformAgentTeamClient | undefined;
 
   constructor(options: MastraProjectOptions = {}) {
     const { accessToken, apiUrl, organizationId, api } = resolveOptions(options, new.target.name);
@@ -260,6 +264,16 @@ export class MastraProject {
     return this.#datasets;
   }
 
+  /**
+   * The project's agent team. A project has one, and its guidance applies to the whole team.
+   * Within it, agents form groups by who they may message, and keep notes about each other. Needs
+   * managed agents set up; writing notes or guidance also needs Knowledge.
+   */
+  get agentTeam(): PlatformAgentTeamClient {
+    this.#agentTeam ??= new PlatformAgentTeamClient(this.#api, this.projectId);
+    return this.#agentTeam;
+  }
+
   /** Whether the project is set up to run managed agents. */
   async agentsSetupStatus(): Promise<ManagedAgentsSetupStatus> {
     return (await this.#api.request<{ status: ManagedAgentsSetupStatus }>('GET', `${this.#agentsPath}/setup`)).status;
@@ -383,6 +397,7 @@ export class MastraProject {
    *
    * Platform failures throw `PlatformDatasetsStorageError`. A large `batchInsertItems` is sent in
    * chunks of up to 500 items or 4 MiB, each creating one dataset version.
+   * A read of every row (`perPage: false`, `getItemsByVersion`) is sent as requests of 500 rows.
    *
    * @example
    * ```ts
@@ -407,6 +422,52 @@ export class MastraProject {
    */
   getExperimentsStorage(): ExperimentsStorage {
     return new ExperimentsPlatform(this.#storageDomainOptions());
+  }
+
+  /**
+   * Answers your app's observability reads (Studio's traces, scores, metrics, logs and feedback pages)
+   * from this project on Mastra Platform. Pass it as `reader` to `Observability` and send
+   * observability with `MastraPlatformExporter`.
+   *
+   * The reader only reads. Scores and feedback added in Studio are written to the app's
+   * observability store and reach the project through `MastraPlatformExporter`, so they show up after
+   * the exporter's next flush (up to about 5 seconds). Without a `storage` config Mastra uses an
+   * in-memory store, which is enough; a `storage` without an observability domain makes those writes
+   * fail. With `contextMode: 'resolve'`, adding them answers 404 `TRACE_NOT_FOUND` for traces only the
+   * project has; the default `'provided'` works. Deleting scores, feedback or traces, scoring traces,
+   * replacing feedback and updating its review status answer 501. Feedback read from the project has
+   * no `author`.
+   *
+   * The server calls it from its observability routes after `server.auth` and permission checks
+   * (`observability:read`). With auth configured it only answers signed-in users. Without auth
+   * (neither `server.auth` nor `studio.auth`) it answers every caller, so anyone who can reach the
+   * app can read the whole project.
+   * It's for self-hosted apps; apps deployed on Mastra Platform already show the project's
+   * observability in Studio. Requests go to `MASTRA_CLOUD_TRACES_ENDPOINT`, then `MASTRA_PLATFORM_OBSERVABILITY_ENDPOINT`,
+   * else `https://observability.mastra.ai` (an `endpoint` passed to `new MastraPlatformExporter()` isn't
+   * used), with the `MASTRA_PLATFORM_ACCESS_TOKEN` API key and this project's ID, and default to the
+   * app's environment; that is a default filter, not a boundary, so anyone who may read observability
+   * can read every environment in the project.
+   *
+   * @example
+   * ```ts
+   * const project = new MastraProject();
+   * export const mastra = new Mastra({
+   *   observability: new Observability({
+   *     configs: { default: { serviceName: 'mastra', exporters: [new MastraPlatformExporter()] } },
+   *     reader: project.getObservabilityReader(),
+   *   }),
+   *   server: { auth: myAuthProvider },
+   * });
+   * ```
+   */
+  getObservabilityReader(): PlatformObservabilityReader {
+    return createObservabilityReader({
+      accessToken: this.#accessToken,
+      projectId: () => this.#projectId,
+      organizationId: this.#organizationId,
+      fetch: this.#options.fetch,
+    });
   }
 
   #storageDomainOptions() {

@@ -61,7 +61,8 @@ export { MASTRA_FRAMEWORK_PUBLIC_KEY } from '@mastra/server/server-adapter';
  *
  * Adapters that expose user-provided middleware — for example `serverMiddleware`
  * on the Mastra instance or `server.middleware` in Mastra config — MUST wrap
- * those handlers with this before registering them. This is the framework's
+ * those handlers with this before registering them, unless the entry sets
+ * `runOnPublicRoutes: true`. This is the framework's
  * guarantee that user middleware cannot accidentally (or intentionally) 401
  * routes the framework needs to keep reachable (e.g. Studio sign-in endpoints).
  *
@@ -932,7 +933,7 @@ export class MastraServer extends MastraServerBase<HonoApp, HonoRequest, Context
     // Middleware added at runtime via `mastra.setServerMiddleware()` — already
     // normalized to `{ path, handler }` entries by core.
     for (const m of this.mastra.getServerMiddleware?.() ?? []) {
-      this.app.use(m.path, skipIfFrameworkPublic(m.handler));
+      this.app.use(m.path, m.runOnPublicRoutes ? m.handler : skipIfFrameworkPublic(m.handler));
     }
 
     const configMiddleware = this.mastra.getServer()?.middleware;
@@ -942,11 +943,14 @@ export class MastraServer extends MastraServerBase<HonoApp, HonoRequest, Context
 
     const normalizedMiddlewares = Array.isArray(configMiddleware) ? configMiddleware : [configMiddleware];
     for (const middleware of normalizedMiddlewares) {
-      const { path, handler } = typeof middleware === 'function' ? { path: '*', handler: middleware } : middleware;
+      const { path, handler, runOnPublicRoutes } =
+        typeof middleware === 'function' ? { path: '*', handler: middleware, runOnPublicRoutes: false } : middleware;
+      const honoHandler = handler as unknown as MiddlewareHandler;
       // Wrap with skipIfFrameworkPublic so user middleware cannot 401 routes
       // the framework declared public via `requiresAuth: false`
-      // (e.g. Studio sign-in endpoints like /api/auth/capabilities).
-      this.app.use(path, skipIfFrameworkPublic(handler as unknown as MiddlewareHandler));
+      // (e.g. Studio sign-in endpoints like /api/auth/capabilities),
+      // unless the entry opts in with `runOnPublicRoutes`.
+      this.app.use(path, runOnPublicRoutes ? honoHandler : skipIfFrameworkPublic(honoHandler));
     }
   }
 

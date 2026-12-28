@@ -26,6 +26,7 @@ import {
 } from '@internal/core/knowledge-compat';
 import { estimateTokenCount } from 'tokenx';
 import type { KnowledgeRecordBinding } from '../../../knowledge/schema-runtime';
+import type { SearchKnowledgeSequenceItemsInput } from './sequences';
 
 /**
  * Who changed something, recorded on every page and note change.
@@ -851,6 +852,8 @@ export type KnowledgePageWrite =
       depth: number;
       occurredAt?: Date;
       provenance: KnowledgeProvenance;
+      /** @internal As the single write takes it. Sent only to stores that report `supportsBatchedPageRecords`. */
+      record?: KnowledgePageFacts;
     }
   | {
       op: 'update';
@@ -864,6 +867,8 @@ export type KnowledgePageWrite =
       /** Null clears it. */
       occurredAt?: Date | null;
       provenance: KnowledgeProvenance;
+      /** @internal As the single write takes it. Sent only to stores that report `supportsBatchedPageRecords`. */
+      record?: KnowledgePageFacts;
     }
   | {
       /**
@@ -881,6 +886,8 @@ export type KnowledgePageWrite =
       /** A new key, as {@link MoveKnowledgePageInput.key}. */
       key?: string;
       provenance: KnowledgeProvenance;
+      /** @internal As the single write takes it. Sent only to stores that report `supportsBatchedPageRecords`. */
+      record?: KnowledgePageFacts;
     }
   | { op: 'delete'; id: string; scopeId: string; expectedVersion: number; deletedBy: string }
   | {
@@ -907,6 +914,8 @@ export type KnowledgePageWrite =
 
 /** @experimental */
 export interface SearchKnowledgePagesInput {
+  /** Match every named top-level page property exactly, including JSON type. */
+  properties?: SearchKnowledgeSequenceItemsInput['properties'];
   query: string;
   read: KnowledgeReadScope;
   /** Narrows to pages (and notes on pages) whose home scope is one of these scope page ids. */
@@ -927,6 +936,7 @@ export type KnowledgePageActivityAction =
   | 'page-moved'
   | 'page-merged'
   | 'page-deleted'
+  | 'page-restored'
   | 'note-added'
   | 'note-restamped'
   | 'note-removed'
@@ -973,6 +983,25 @@ export interface KnowledgePageActivityInput {
   order?: 'desc' | 'asc';
   /** Events after this `position` from an earlier oldest-first read. Only with `order: 'asc'`. */
   after?: string;
+  /**
+   * Only events of this page and descendants in its scope, by where they are now.
+   * Check `supportsActivityFolder` first: older stores can ignore this field. Only with
+   * `order: 'asc'`. A page moved in brings its earlier events, at their original positions; a page
+   * moved out takes its events with it, including the move. A deleted page keeps its place.
+   */
+  folderId?: string;
+}
+
+/** @experimental */
+export interface KnowledgePageActivityPage {
+  events: KnowledgePageActivityEvent[];
+  nextCursor?: string;
+  /**
+   * Oldest first without `until`, when no more events match: the last position the store checked.
+   * Every event from `after` up to it that isn't in `events` doesn't match the read and filters, so a
+   * reader can continue `after` it instead of checking those events again.
+   */
+  scannedTo?: string;
 }
 
 /** @experimental */
@@ -1150,6 +1179,8 @@ export interface KnowledgePageStore {
     read: KnowledgeReadScope;
     scopeId?: string;
     namePrefix?: string;
+    /** Match every named top-level page property exactly, including JSON type. */
+    properties?: SearchKnowledgeSequenceItemsInput['properties'];
     cursor?: string;
     limit?: number;
   }): Promise<KnowledgePageListOutput>;
@@ -1243,7 +1274,7 @@ export interface KnowledgePageStore {
    * its write committed after later-stamped ones. Each event carries a `position`; `after` returns
    * only events past that position, so a reader can store the last position it handled and continue
    * from it later without missing or repeating events. One exception: events of a page or note that
-   * becomes readable later (a page moved into the read scope, a note restamped or restored into view)
+   * becomes readable later (a page moved into the read scope or folder, a note restamped or restored into view)
    * keep their original positions, so they can sit behind a position the reader already holds and
    * aren't returned after it. The move, restamp or restore itself is logged as a new event past that
    * position (for a subtree move, one event for the moved root), so a reader sees it and can read
@@ -1256,9 +1287,7 @@ export interface KnowledgePageStore {
    * capability. A store can also refuse a position it no longer recognises (for example after its
    * feed was rebuilt by a database restore) with a `RangeError`; restart from `since` then.
    */
-  listPageActivity(
-    input: KnowledgePageActivityInput,
-  ): Promise<{ events: KnowledgePageActivityEvent[]; nextCursor?: string }>;
+  listPageActivity(input: KnowledgePageActivityInput): Promise<KnowledgePageActivityPage>;
   /**
    * @experimental Last visible position of `listPageActivity({ read, order: 'asc' })`, or
    * `undefined` for an empty feed. Pass the opaque position as `after` on the same feed.
