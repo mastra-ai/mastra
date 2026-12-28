@@ -92,10 +92,13 @@ export class Schedules extends BrowseScreen {
     return row ? this.#schedules.get(row.id) : undefined;
   }
 
+  protected override get rootEscape(): string {
+    return 'Esc back to chat';
+  }
+
   protected note(): string {
     return (
-      this.#notice ||
-      `Runs start a conversation for the maker, or go to a pinned thread; repeats end after ${DEFAULT_DAYS} days unless set longer.`
+      this.#notice || 'Each run starts a new thread of yours, or posts to the thread the agent pinned the schedule to.'
     );
   }
 
@@ -179,13 +182,13 @@ export class Schedules extends BrowseScreen {
   #create() {
     const close = this.handlers.openDialog({
       title: `Schedule ${clean(this.agent.name)}`,
-      note: `On this cadence the agent starts a new conversation of yours with the prompt, for ${DEFAULT_DAYS} days unless you set up to ${MAX_DAYS}.`,
+      note: `Each run starts a new thread of yours with the prompt. It stops repeating after ${DEFAULT_DAYS} days unless Runs for says otherwise.`,
       fields: [
         { id: 'name', label: 'Name', required: true, placeholder: 'nightly-triage' },
         { id: 'cron', label: 'Cadence (cron)', required: true, placeholder: '0 6 * * 1-5' },
         { id: 'prompt', label: 'Prompt', required: true, placeholder: 'Triage the issues opened since the last run' },
         { id: 'timezone', label: 'Time zone (optional)', placeholder: 'UTC, or an IANA zone like Europe/Berlin' },
-        { id: 'days', label: 'Runs for (days, optional)', placeholder: `${DEFAULT_DAYS}, up to ${MAX_DAYS}` },
+        { id: 'days', label: 'Runs for (days, optional)', placeholder: `1–${MAX_DAYS}` },
       ],
       submitLabel: 'Schedule',
       onSubmit: async ({ values }) => {
@@ -230,7 +233,7 @@ export class Schedules extends BrowseScreen {
     const name = clean(schedule.name ?? schedule.id);
     this.#confirm(
       `Delete ${name}?`,
-      'The schedule is removed for good, for everyone in the project; the conversations it started stay.',
+      'The schedule is removed for everyone in the project; threads it started stay.',
       'Delete',
       async () => {
         await this.project.schedules.delete(schedule.id);

@@ -17,7 +17,7 @@ async function openAgent(name: string) {
   server = await startTestPlatform();
   const app = track(renderApp({ platform: server.platform, resourceId }));
   // Opens on the Workstation section of the first project; Ctrl+A moves to Agents.
-  await vi.waitFor(() => expect(app.lastFrame()).toContain('Ask in plain language'));
+  await vi.waitFor(() => expect(app.lastFrame()).toContain("doesn't say how to start Mastra Code"));
   app.stdin.write('\x01');
   await vi.waitFor(() => expect(app.lastFrame()).toContain('Support'));
   app.stdin.write(name);
@@ -51,9 +51,9 @@ describe('Managed agent workspace', () => {
       expect(app.lastFrame()).not.toContain(reply);
     });
     app.stdin.write('\t');
-    await vi.waitFor(() => expect(app.lastFrame()).toContain('▸ + New conversation'));
+    await vi.waitFor(() => expect(app.lastFrame()).toContain('▸ + New thread'));
     app.stdin.write('\x1b[B');
-    await vi.waitFor(() => expect(app.lastFrame()).not.toContain('▸ + New conversation'));
+    await vi.waitFor(() => expect(app.lastFrame()).not.toContain('▸ + New thread'));
     app.stdin.write('\r');
     await vi.waitFor(() => expect(app.lastFrame()).toContain(reply));
     expect(app.lastFrame()?.match(/Hello from the terminal/g)).toHaveLength(1);
@@ -89,6 +89,8 @@ describe('Managed agent workspace', () => {
     { answer: '/decline approve-publish', executions: 0 },
     { answer: 'y', executions: 1 },
     { answer: 'n', executions: 0 },
+    { answer: 'click Approve', executions: 1 },
+    { answer: 'click Decline', executions: 0 },
   ])(
     'recovers pending approvals and honors $answer without executing unapproved tools',
     async ({ answer, executions }) => {
@@ -100,7 +102,14 @@ describe('Managed agent workspace', () => {
       await vi.waitFor(() => pendingApproval(app));
       expect(server!.approved()).toBe(0);
       if (answer.startsWith('/')) await submit(app, answer);
-      else app.stdin.write(answer);
+      else if (answer.startsWith('click ')) {
+        // The pending tool's buttons lead the row under the conversation.
+        const label = answer.slice('click '.length);
+        const lines = app.lastFrame().split('\n');
+        const row = lines.findIndex(line => /Approve y {3}Decline n/.test(line));
+        const col = lines[row]!.indexOf(` ${label}`) + 1;
+        app.stdin.write(`\x1b[<0;${col + 1};${row + 1}M\x1b[<0;${col + 1};${row + 1}m`);
+      } else app.stdin.write(answer);
       await vi.waitFor(() => expect(app.lastFrame()).toContain(reply));
       expect(server!.approved()).toBe(executions);
       expect(app.lastFrame()).not.toContain('Allow?');

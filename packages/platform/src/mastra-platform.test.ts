@@ -163,6 +163,14 @@ async function startPlatform() {
     updated.push(body);
     return c.json({ id: c.req.param('agentId'), name: body.name ?? 'Support' });
   });
+  // Only the thread's owner reads its sandbox; it is absent until the agent has run a command.
+  const threadSandboxes = new Map<string, { id: string; environmentId: string; status: string; createdAt: string }>();
+  app.get(`${prefix}/agents/:agentId/threads/:threadId/sandbox`, c => {
+    const { agentId, threadId } = c.req.param();
+    const resourceId = c.req.query('resourceId');
+    if (resourceId === 'reader') return c.json({ error: "Only the thread's owner can open its sandbox" }, 403);
+    return c.json({ sandbox: threadSandboxes.get(`${agentId}/${resourceId}/${threadId}`) ?? null });
+  });
   app.delete(`${prefix}/agents/:agentId`, c => {
     if (!mastra.removeAgent(c.req.param('agentId'))) return c.json({ error: 'agent_not_found' }, 404);
     return c.body(null, 204);
@@ -186,6 +194,7 @@ async function startPlatform() {
     apiUrl: `http://127.0.0.1:${port}`,
     storage,
     setup,
+    threadSandboxes,
     prompts,
     created,
     updated,
@@ -310,6 +319,20 @@ describe('MastraPlatform managed agents', () => {
     const { messages } = await agent.listMessages('thread-2', { resourceId: 'user-2' });
     expect(messages.map(message => message.role)).toEqual(['user', 'assistant']);
     expect(JSON.stringify(messages)).toContain(REPLY);
+  });
+
+  it('finds the sandbox the agent works in for a thread, without starting one', async () => {
+    const agent = await platform().createAgent({ name: 'Support', instructions: 'Answer billing questions.' });
+    expect(await agent.getThreadSandbox('thread 9', { resourceId: 'user-9' })).toBeNull();
+
+    const sandbox = { id: 'sbx_1', environmentId: 'env_1', status: 'ready', createdAt: '2026-12-17T00:00:00.000Z' };
+    platformApi.threadSandboxes.set(`${agent.id}/user-9/thread 9`, sandbox);
+    expect(await agent.getThreadSandbox('thread 9', { resourceId: 'user-9' })).toEqual(sandbox);
+    expect(await agent.getThreadSandbox('thread 9', { resourceId: 'user-8' })).toBeNull();
+    await expect(agent.getThreadSandbox('thread 9', { resourceId: 'reader' })).rejects.toThrow(/owner/);
+    await expect(
+      agent.getThreadSandbox('thread 9', { resourceId: 'user-9' }, { signal: AbortSignal.abort() }),
+    ).rejects.toThrow(/abort/i);
   });
 
   it('cancels agent, thread and message reads through their signal', async () => {
@@ -1160,6 +1183,24 @@ describe('MastraPlatform organizations', () => {
       orgsSeen.push(c.req.header('x-organization-id'));
       return c.json({ projects: [] });
     });
+    // The hosted MCP server: answers tools/list as an event stream, with who asked.
+    app.post('/v1/mcp', async c => {
+      const message = (await c.req.json()) as { id: number; method: string };
+      return c.body(
+        `event: message\ndata: ${JSON.stringify({
+          jsonrpc: '2.0',
+          id: message.id,
+          result: {
+            method: message.method,
+            authorization: c.req.header('authorization'),
+            organization: c.req.header('x-organization-id'),
+            session: c.req.header('mcp-session-id'),
+          },
+        })}\n\n`,
+        200,
+        { 'content-type': 'text/event-stream' },
+      );
+    });
     server = await new Promise<ServerType>(resolve => {
       const s = serve({ fetch: app.fetch, port: 0, hostname: '127.0.0.1' }, () => resolve(s));
     });
@@ -1168,6 +1209,36 @@ describe('MastraPlatform organizations', () => {
   });
 
   afterAll(() => server.close());
+
+  it('relays a request to the hosted MCP server with its credentials, keeping the caller’s MCP headers', async () => {
+    const client = new MastraPlatform({ accessToken: ACCESS_TOKEN, organizationId: 'org_2', apiUrl });
+
+    const response = await client.requestMcp({
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+        'mcp-session-id': 'session-1',
+        // A caller can't choose the credential or the organization.
+        authorization: 'Bearer someone-else',
+        'x-organization-id': 'org_9',
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'tools/list' }),
+    });
+
+    expect(response.headers.get('content-type')).toContain('text/event-stream');
+    const data = (await response.text()).match(/^data: (.*)$/m)![1]!;
+    expect(JSON.parse(data)).toEqual({
+      jsonrpc: '2.0',
+      id: 7,
+      result: {
+        method: 'tools/list',
+        authorization: `Bearer ${ACCESS_TOKEN}`,
+        organization: 'org_2',
+        session: 'session-1',
+      },
+    });
+  });
 
   it('lists the organizations the session belongs to', async () => {
     const client = new MastraPlatform({ accessToken: ACCESS_TOKEN, organizationId: 'org_1', apiUrl });

@@ -6,8 +6,7 @@ export const domains = [
   { id: 'memory', label: 'Memory' },
   { id: 'connections', label: 'Connect' },
   { id: 'development', label: 'Datasets' },
-  { id: 'assistant', label: 'Workstation' },
-  { id: 'fleet', label: 'Fleet' },
+  { id: 'mastra-code', label: 'Mastra Code' },
 ] as const;
 
 export type DomainId = (typeof domains)[number]['id'];
@@ -19,14 +18,15 @@ export type InfrastructureCategory =
   | 'databases'
   | 'filesystems'
   | 'sandboxes'
-  | 'browsers'
-  | 'memory'
-  | 'knowledge';
+  | 'browsers';
+
+/** Which list the Traces section opens on: traces, the project's logs, or its scores. */
+export type ObservabilityView = 'traces' | 'logs' | 'scores';
 
 /**
  * The sidebar, grouped and named like the Platform app's project sidebar: Agents, then
  * Observability, Evaluation and Infrastructure groups. Entries that share the Infrastructure
- * section open it on their category.
+ * section open it on their category; entries that share Traces open it on their view.
  */
 export interface RailEntry {
   domain: DomainId;
@@ -34,14 +34,16 @@ export interface RailEntry {
   /** A muted group heading rendered above this entry. */
   group?: string;
   category?: InfrastructureCategory;
+  view?: ObservabilityView;
 }
 
 export const railEntries: readonly RailEntry[] = [
-  { domain: 'assistant', label: 'Workstation' },
+  { domain: 'mastra-code', label: 'Mastra Code' },
   { domain: 'agents', label: 'Agents' },
-  { domain: 'fleet', label: 'Fleet' },
-  { domain: 'traces', label: 'Traces', group: 'Observability' },
+  { domain: 'traces', label: 'Traces', group: 'Observability', view: 'traces' },
+  { domain: 'traces', label: 'Logs', view: 'logs' },
   { domain: 'development', label: 'Datasets', group: 'Evaluation' },
+  { domain: 'traces', label: 'Scores', view: 'scores' },
   { domain: 'infrastructure', label: 'Deploys', group: 'Infrastructure', category: 'deploys' },
   { domain: 'memory', label: 'Memory' },
   { domain: 'knowledge', label: 'Knowledge' },
@@ -63,21 +65,26 @@ export function scopeLabel(scope: WorkspaceScope): string {
 }
 
 /** How the selected environment applies to a section, so nothing implies a filter it doesn't have. */
-export function scopeNote(domain: DomainId, scope: WorkspaceScope): string {
+/** `tab` is the Agents section's open tab. */
+export function scopeNote(domain: DomainId, scope: WorkspaceScope, tab?: 'list' | 'fleet'): string {
   const environment = scope.environmentName ?? scope.environmentId;
   switch (domain) {
     case 'agents':
+      if (tab === 'fleet')
+        return 'Managed agents are project-wide; requests and activity come from your threads with them.';
       return environment
         ? `Managed agents are project-wide; ${environment} does not filter them.`
         : 'Managed agents are project-wide.';
     case 'traces':
-      return environment ? `Traces filtered to ${environment}.` : 'All project traces, including managed agents.';
+      return environment
+        ? `Traces, logs and scores filtered to ${environment}.`
+        : 'All project traces, logs and scores, including managed agents.';
     case 'development':
       return 'Datasets and experiments are project-wide.';
     case 'infrastructure':
       return environment
         ? `Environment resources from ${environment}; project resources are always shown.`
-        : 'Project resources; choose an environment for environment resources.';
+        : 'Project resources only.';
     case 'knowledge':
       return environment
         ? `Knowledge instances are project-wide; ${environment} does not filter them.`
@@ -88,10 +95,8 @@ export function scopeNote(domain: DomainId, scope: WorkspaceScope): string {
         : 'Memory instances are listed project-wide with their environment.';
     case 'connections':
       return 'Project, personal and agent-owned; environments do not filter them.';
-    case 'fleet':
-      return 'Managed agents are project-wide; requests and activity come from your threads with them.';
-    case 'assistant':
-      return 'Reads and changes this project with your credentials; every change asks first.';
+    case 'mastra-code':
+      return 'Mastra Code on this machine, with this project’s Platform tools.';
   }
 }
 

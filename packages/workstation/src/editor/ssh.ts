@@ -152,6 +152,8 @@ export interface SshConnectOptions {
   hostAlias: string;
   /** Run instead of a login shell, through the sandbox user's shell. */
   command?: string;
+  /** False runs without a terminal (`-T`), for a command that reads data on stdin; true by default. */
+  tty?: boolean;
   signal?: AbortSignal;
 }
 
@@ -261,7 +263,7 @@ export async function connectSsh(options: SshConnectOptions): Promise<SshConnect
     'ServerAliveCountMax=3',
     '-p',
     String(port),
-    '-t',
+    options.tty === false ? '-T' : '-t',
     `${user}@127.0.0.1`,
     ...(options.command ? [options.command] : []),
   ];
@@ -283,13 +285,14 @@ export function sshEditorConnect(options: {
   dir: string;
   lease(sandboxId: string, publicKey: string, signal?: AbortSignal): Promise<SshLease>;
 }): EditorConnect {
-  return async ({ sandboxId, command, signal }) =>
+  return async ({ sandboxId, command, tty, signal }) =>
     connectSsh({
       key: await ensureSshKey(options.dir),
       lease: (publicKey, leaseSignal) => options.lease(sandboxId, publicKey, leaseSignal),
       knownHosts: join(options.dir, 'known_hosts'),
       hostAlias: `mastra-sandbox-${sandboxId}`,
       command,
+      ...(tty === false ? { tty } : {}),
       ...(signal ? { signal } : {}),
     });
 }

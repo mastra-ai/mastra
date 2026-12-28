@@ -57,7 +57,8 @@ export function formatAgo(iso: string | null, now = Date.now()): string {
   const elapsed = now - then;
   if (elapsed < 1000) return 'just now';
   if (elapsed > 14 * 24 * 60 * 60 * 1000) return iso.slice(0, 10);
-  return `${formatDurationShared(elapsed)} ago`;
+  // Seconds stop mattering past the first minute.
+  return `${formatDurationShared(elapsed, { precision: elapsed < 60_000 ? 's' : 'm' })} ago`;
 }
 
 /** A stored timestamp with how long ago it was, for detail panes: "2026-12-02 09:00:00 (12d ago)". */

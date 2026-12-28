@@ -6,12 +6,20 @@ import { Screen } from '../components/screen.js';
 import type { Env } from '../components/screen.js';
 import { block, columns, fitLine, paint } from '../components/style.js';
 import { formatAgo, formatDuration, formatTime, payloadText, wrapLines } from '../format.js';
+import {
+  elapsed,
+  experimentGauge,
+  experimentHero,
+  experimentsPanel,
+  resultGauge,
+  resultHero,
+  resultsPanel,
+} from './development-charts.js';
+import type { Experiment, ExperimentResult } from './development-charts.js';
 import { clean, itemList, listWindowStart, orDash } from './infrastructure.js';
 import type { Item } from './infrastructure.js';
 
 type DatasetRecord = Awaited<ReturnType<MastraProject['datasets']['list']>>['datasets'][number];
-type Experiment = Awaited<ReturnType<PlatformDataset['listExperiments']>>['experiments'][number];
-type ExperimentResult = Awaited<ReturnType<PlatformDataset['listExperimentResults']>>['results'][number];
 
 const PAGE_SIZE = 20;
 
@@ -27,6 +35,8 @@ interface Row extends Item {
   /** Breadcrumb name when the row is opened. */
   name: string;
   payload?: Payload;
+  experiment?: Experiment;
+  result?: ExperimentResult;
 }
 
 /** One step of the drill-down: every dataset, one dataset's experiments, or one experiment's results. */
@@ -68,6 +78,12 @@ const headers: Record<Level['kind'], string[]> = {
   results: ['result', 'item', 'took'],
 };
 
+/** The bar column after the cells: each experiment's item split, each result's time. */
+const gauges: Partial<Record<Level['kind'], { width: number; label: string }>> = {
+  experiments: { width: 12, label: 'passed' },
+  results: { width: 10, label: '' },
+};
+
 /** Colours experiment states with the shared status palette. */
 const tone = (status: string) =>
   status === 'completed' ? 'success' : status === 'failed' ? 'failed' : unfinished.has(status) ? 'queued' : 'stopped';
@@ -87,6 +103,8 @@ export class Development extends Screen {
   #payload?: string;
   #detailScroll = 0;
   #height = 24;
+  /** Charts over experiments and results; `g` hides them for more rows. */
+  #graphs = true;
   /** Where the last render put the visible list rows, so clicks can land on them. */
   #listLayout?: { top: number; start: number; count: number; listWidth: number };
 
@@ -241,6 +259,7 @@ export class Development extends Screen {
       current.fallback = 0;
       this.#payload = undefined;
     } else if (data === 'r') this.#reload();
+    else if (data === 'g' && current.kind !== 'datasets') this.#graphs = !this.#graphs;
     else return isKey(data, 'tab') || /^[0-9]$/.test(data) ? false : /^[\x20-\x7e]$/.test(data);
     this.changed();
     return true;
@@ -279,14 +298,19 @@ export class Development extends Screen {
     const current = this.#level();
     const cursor = this.#cursor();
     const rows = current.rows;
-    const crumbs = ['datasets', ...current.path].map(clean).join(' › ');
+    const crumbs = ['Datasets', ...current.path].map(clean).join(' › ');
     const pages =
       current.page > 0 || current.hasMore ? ` · page ${current.page + 1}${current.hasMore ? ', more' : ''}` : '';
     const count = current.total != null ? ` · ${current.total} ${nouns[current.kind]}` : '';
     const updated = current.loadedAt ? ` · updated ${formatAgo(current.loadedAt)}` : '';
     const loading = current.pending && rows.length ? ' · refreshing…' : '';
     const status = fitLine(paint(`${crumbs}${count}${pages}${updated}${loading}`, { color: theme.muted }), width);
-    const note = fitLine(paint('Deploy history and logs: Infrastructure › Deploys.', { color: theme.muted }), width);
+    const note = fitLine(
+      paint('Read-only. Experiments run a dataset version; results hold each item and its scores.', {
+        color: theme.muted,
+      }),
+      width,
+    );
     const stale = current.staleReason
       ? wrapLines(`● Stale: refresh failed — ${current.staleReason}`, width - 1)
           .slice(0, 2)
@@ -298,26 +322,50 @@ export class Development extends Screen {
     this.#listLayout = undefined;
     if (current.state && !rows.length) body = stateView(theme, width, current.state);
     else {
-      const listWidth = Math.max(28, Math.min(56, Math.floor(width * 0.45)));
+      // A result's data needs the room, so the charts step aside while it's open.
+      const chart =
+        this.#graphs && !this.#payload && bodyHeight >= 16
+          ? this.#panel(current, width).slice(0, Math.floor(bodyHeight / 3))
+          : [];
+      const top = chart.length ? [...chart, ''] : [];
+      const listHeight = bodyHeight - top.length;
+      const gauge = gauges[current.kind];
+      const listWidth = Math.max(
+        28,
+        Math.min(56 + (gauge ? gauge.width + 1 : 0), Math.floor(width * (gauge ? 0.55 : 0.45))),
+      );
       const detailWidth = Math.max(1, width - listWidth - 3);
-      const start = listWindowStart(cursor, rows.length, bodyHeight, true);
+      const start = listWindowStart(cursor, rows.length, listHeight, true);
       this.#listLayout = {
-        top: 4 + stale.length,
+        top: 4 + stale.length + top.length,
         start,
-        count: Math.max(0, Math.min(Math.max(1, bodyHeight - 1), rows.length - start)),
+        count: Math.max(0, Math.min(Math.max(1, listHeight - 1), rows.length - start)),
         listWidth,
       };
-      body = columns(
-        [
-          {
-            lines: itemList(theme, rows, cursor, widths[current.kind], listWidth, bodyHeight, headers[current.kind]),
-            width: listWidth,
-          },
-          { lines: Array.from({ length: bodyHeight }, () => paint(' │ ', { color: theme.borderMuted })), width: 3 },
-          { lines: this.#detail(rows[cursor], detailWidth, bodyHeight), width: detailWidth },
-        ],
-        bodyHeight,
-      );
+      body = [
+        ...top.map(line => fitLine(line, width)),
+        ...columns(
+          [
+            {
+              lines: itemList(
+                theme,
+                rows,
+                cursor,
+                widths[current.kind],
+                listWidth,
+                listHeight,
+                gauge ? [...headers[current.kind], gauge.label] : headers[current.kind],
+                false,
+                gauge?.width ?? 0,
+              ),
+              width: listWidth,
+            },
+            { lines: Array.from({ length: listHeight }, () => paint(' │ ', { color: theme.borderMuted })), width: 3 },
+            { lines: this.#detail(rows[cursor], detailWidth, listHeight), width: detailWidth },
+          ],
+          listHeight,
+        ),
+      ];
     }
     const row = rows[cursor];
     const hints = [
@@ -327,8 +375,8 @@ export class Development extends Screen {
       row && current.kind === 'results' ? (this.#payload === row.id ? 'Enter hide data' : 'Enter input/output') : '',
       current.hasMore ? 'n next page' : '',
       current.page > 0 ? 'p previous page' : '',
+      current.kind !== 'datasets' && rows.length ? (this.#graphs ? 'g hide graphs' : 'g graphs') : '',
       'PgUp/PgDn scroll',
-      'r refresh',
       this.#payload || this.#stack.length > 1 ? 'Esc back' : 'Esc navigation',
     ]
       .filter(Boolean)
@@ -339,10 +387,49 @@ export class Development extends Screen {
     );
   }
 
+  /** Charts drawn from the loaded page: pass rates across experiments, or one experiment's results. */
+  #panel(current: Level, width: number): string[] {
+    const { theme } = this.env;
+    if (current.kind === 'experiments')
+      return experimentsPanel(
+        current.rows.flatMap(row => (row.experiment ? [row.experiment] : [])),
+        width,
+        theme,
+      );
+    if (current.kind === 'results')
+      return resultsPanel(
+        current.rows.flatMap(row => (row.result ? [row.result] : [])),
+        width,
+        theme,
+      );
+    return [];
+  }
+
   #detail(row: Row | undefined, width: number, height: number): string[] {
     const { theme } = this.env;
     if (!row) return [];
-    const lines: string[] = [];
+    const siblings = this.#level().rows;
+    const lines: string[] = row.experiment
+      ? [
+          ...experimentHero(
+            row.experiment,
+            siblings.flatMap(other => (other.experiment ? [other.experiment] : [])),
+            width,
+            theme,
+          ),
+          '',
+        ]
+      : row.result
+        ? [
+            ...resultHero(
+              row.result,
+              siblings.flatMap(other => (other.result ? [other.result] : [])),
+              width,
+              theme,
+            ),
+            '',
+          ]
+        : [];
     const labelWidth = Math.min(16, Math.max(...row.details.map(([label]) => label.length)) + 1);
     for (const [label, value] of row.details) {
       wrapLines(value, Math.max(1, width - labelWidth)).forEach((part, index) => {
@@ -438,6 +525,8 @@ function experimentRow(experiment: Experiment): Row {
   return {
     id: experiment.id,
     name,
+    experiment,
+    gauge: experimentGauge(experiment),
     status: tone(experiment.status),
     cells: [name, clean(experiment.status), `${experiment.succeededCount}✓ ${experiment.failedCount}✗`],
     details: [
@@ -465,12 +554,14 @@ function experimentRow(experiment: Experiment): Row {
 
 function resultRow(result: ExperimentResult): Row {
   const failed = Boolean(result.error);
-  const elapsed = new Date(result.completedAt).getTime() - new Date(result.startedAt).getTime();
+  const took = elapsed(result);
   return {
     id: result.id,
     name: clean(result.itemId),
+    result,
+    gauge: resultGauge(result),
     status: failed ? 'error' : 'success',
-    cells: [failed ? 'error' : 'ok', clean(result.itemId), Number.isFinite(elapsed) ? formatDuration(elapsed) : '—'],
+    cells: [failed ? 'error' : 'ok', clean(result.itemId), took !== undefined ? formatDuration(took) : '—'],
     details: [
       ['Item', clean(result.itemId)],
       ['Result ID', clean(result.id)],

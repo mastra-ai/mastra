@@ -1,9 +1,12 @@
+import { MastraPlatformError } from '@mastra/platform';
 import type { MastraProject, PlatformConnectLaunch, PlatformOwnedConnections } from '@mastra/platform';
 import type { Env } from '../components/screen.js';
 import { paint } from '../components/style.js';
 import { TextField } from '../components/text-field.js';
-import { describeError, safeText } from '../conversation.js';
+import { describeError, safeText, statusOf } from '../conversation.js';
 import { formatTime, wrapLines } from '../format.js';
+import { accountsPanel } from './browse-charts.js';
+import type { Linked } from './browse-charts.js';
 import { BrowseScreen } from './browse.js';
 import type { BrowseRow, Level } from './browse.js';
 import { clean, orDash } from './infrastructure.js';
@@ -27,6 +30,20 @@ interface Launch {
   expiresAt?: string;
   replaces?: string;
 }
+
+/** How an account's status reads on the accounts panel. */
+const linked = (account: Account): Linked => ({
+  app: clean(account.integrationId),
+  health:
+    account.status === 'active'
+      ? 'good'
+      : account.status === 'pending'
+        ? 'waiting'
+        : account.status === 'needs_reauth'
+          ? 'attention'
+          : 'broken',
+  connectedAt: account.connectedAt,
+});
 
 const scopeName = (scope: Scope) =>
   scope.kind === 'project' ? 'Project' : scope.kind === 'me' ? 'Me' : `Agent · ${clean(scope.agentName)}`;
@@ -67,6 +84,12 @@ function webLink(url: string | null | undefined): string | null {
   }
 }
 
+/**
+ * The Platform asks for a recent sign-in before a connection changes, however fresh the session's
+ * token; a CLI login from days ago is refused with a 403 that says so.
+ */
+const needsRecentSignIn = (error: unknown) => statusOf(error) === 403 && /sign in again/i.test(describeError(error));
+
 /** Splits a link into whole rows so it can be read and copied at any width. */
 function linkLines(url: string, width: number): string[] {
   const size = Math.max(10, width);
@@ -77,9 +100,11 @@ function linkLines(url: string, width: number): string[] {
 
 /**
  * Connections in three scopes: the project's shared connections, the signed-in user's own accounts,
- * and each managed agent's own accounts. Reads never ask for credentials. Connecting, reconnecting and
- * disconnecting happen only on an explicit key, show the sign-in link as text for the user to open,
- * and never repeat a write on their own.
+ * and each managed agent's own accounts. Reads never ask for credentials. Connecting starts from a
+ * provider search; for the project, an account the organization already has can be linked instead of
+ * signing in again. Connecting, reconnecting, linking and disconnecting happen only on an explicit key,
+ * open the sign-in in the browser when the launcher can (the link is shown too), and never repeat a
+ * write on their own.
  */
 export class Connections extends BrowseScreen {
   #busy = false;
@@ -89,6 +114,8 @@ export class Connections extends BrowseScreen {
   constructor(
     env: Env,
     private readonly project: MastraProject,
+    /** Opens a sign-in link in the user's browser; without it the link is only shown. */
+    private readonly openUrl?: (url: string) => void,
   ) {
     super(env, {
       crumb: 'Connect',
@@ -100,7 +127,12 @@ export class Connections extends BrowseScreen {
   }
 
   protected note(): string {
-    return this.#notice || 'Credentials are never read. Sign-in links are shown, never opened.';
+    return (
+      this.#notice ||
+      (this.openUrl
+        ? 'Credentials are never read. Sign-in opens in your browser; its link is shown too.'
+        : 'Credentials are never read. Sign-in links are shown, never opened.')
+    );
   }
 
   override handleKey(data: string): boolean {
@@ -197,29 +229,18 @@ export class Connections extends BrowseScreen {
       details: [['Scope', scopeName(scope)]],
       more: width =>
         wrapLines(
-          paint('Pick a provider; you get a link to open in your browser to sign in.', { color: this.env.theme.muted }),
+          paint(
+            scope.kind === 'project'
+              ? 'Search the providers, then link an account the organization already has or sign in to a new one.'
+              : 'Search the providers, then sign in to a new account in your browser.',
+            { color: this.env.theme.muted },
+          ),
           width,
         ),
       open: () => this.#providers(scope),
       openLabel: 'Enter choose provider',
     };
-    const link: BrowseRow = {
-      id: '+link',
-      name: 'Link connection',
-      status: 'idle',
-      cells: ['+ Link connection'],
-      details: [['Scope', scopeName(scope)]],
-      more: width =>
-        wrapLines(
-          paint('Makes an existing organization connection usable in this project. You type its ID.', {
-            color: this.env.theme.muted,
-          }),
-          width,
-        ),
-      open: () => this.#askLink(),
-      openLabel: 'Enter link by ID',
-    };
-    const actions = scope.kind === 'project' ? [connect, link] : [connect];
+    let shown: Account[] = [];
     return {
       crumb: scopeName(scope),
       noun: 'accounts',
@@ -228,10 +249,12 @@ export class Connections extends BrowseScreen {
       rereadOnReturn: true,
       widths: [18, 7, 11],
       header: ['account', 'app', 'status'],
+      panel: (_rows, width, theme) => accountsPanel(shown.map(linked), width, theme),
       load: async (_cursor, signal) => {
         const accounts = await this.#list(scope, signal);
+        shown = accounts;
         return {
-          rows: [...accounts.map(account => this.#accountRow(scope, account)), ...actions],
+          rows: [...accounts.map(account => this.#accountRow(scope, account)), connect],
           total: accounts.length,
           ...(scope.kind === 'agent' && {
             note: 'The agent’s own accounts. Project connections it uses are attached in its configuration (Ctrl+E on the agent).',
@@ -281,39 +304,149 @@ export class Connections extends BrowseScreen {
     };
   }
 
+  /**
+   * The providers to connect, filtered as you type. For the project, each names how many of the
+   * organization's accounts for it are not linked here yet; choosing one with such accounts offers
+   * them before a new sign-in, as Mastra Platform does.
+   */
   #providers(scope: Scope): Level {
+    const project = scope.kind === 'project';
     return {
       crumb: 'Connect account',
       noun: 'providers',
       empty: 'No providers can be connected here.',
-      widths: [16, 8],
-      header: ['app', 'sign-in'],
+      search: 'providers',
+      widths: project ? [16, 8, 9] : [16, 8],
+      header: project ? ['app', 'sign-in', 'existing'] : ['app', 'sign-in'],
       load: async (_cursor, signal) => {
-        const providers =
-          scope.kind === 'project'
-            ? (await this.project.connect.listIntegrations()).map(entry => ({
-                id: entry.id,
-                displayName: entry.displayName ?? null,
-                authType: entry.authType ?? null,
-              }))
-            : await this.#ownedFor(scope).listProviders({ signal });
+        const [providers, linkable] = await Promise.all([
+          project
+            ? this.project.connect.listIntegrations().then(entries =>
+                entries.map(entry => ({
+                  id: entry.id,
+                  displayName: entry.displayName ?? null,
+                  authType: entry.authType ?? null,
+                })),
+              )
+            : this.#ownedFor(scope).listProviders({ signal }),
+          project ? this.#linkable() : Promise.resolve(new Map<string, Account[]>()),
+        ]);
         return {
-          rows: providers.map(provider => ({
-            id: provider.id,
-            name: clean(provider.displayName ?? provider.id),
-            status: 'idle',
-            cells: [clean(provider.displayName ?? provider.id), orDash(provider.authType)],
-            details: [
-              ['Provider', clean(provider.id)],
-              ['Sign-in', orDash(provider.authType)],
-              ['For', scopeName(scope)],
-            ],
-            open: () => void this.#connect(scope, provider.id),
-            openLabel: 'Enter start connecting',
-          })),
+          rows: providers.map(provider => {
+            const name = clean(provider.displayName ?? provider.id);
+            const accounts = linkable.get(provider.id) ?? [];
+            return {
+              id: provider.id,
+              name,
+              status: 'idle',
+              cells: [
+                name,
+                orDash(provider.authType),
+                ...(project ? [accounts.length ? `${accounts.length} to link` : ''] : []),
+              ],
+              details: [
+                ['Provider', clean(provider.id)],
+                ['Sign-in', orDash(provider.authType)],
+                ['For', scopeName(scope)],
+                ...(project
+                  ? ([['Existing', accounts.length ? `${accounts.length} not linked yet` : 'none']] as [
+                      string,
+                      string,
+                    ][])
+                  : []),
+              ],
+              ...(accounts.length
+                ? {
+                    open: () => this.#provider(scope, { id: provider.id, name }, accounts),
+                    openLabel: 'Enter link or connect',
+                  }
+                : {
+                    open: () => void this.#connect(scope, provider.id),
+                    openLabel: this.openUrl ? 'Enter sign in (opens browser)' : 'Enter start connecting',
+                  }),
+            };
+          }),
         };
       },
     };
+  }
+
+  /** The organization's usable shared accounts not linked to the project, by provider. */
+  async #linkable(): Promise<Map<string, Account[]>> {
+    const [organization, project] = await Promise.all([
+      this.project.connect.listOrganizationConnections(),
+      this.project.connect.listConnections(),
+    ]);
+    const linked = new Set(project.map(row => row.id));
+    const byProvider = new Map<string, Account[]>();
+    for (const row of organization) {
+      if (linked.has(row.id) || row.status !== 'active') continue;
+      const accounts = byProvider.get(row.integrationId) ?? [];
+      accounts.push({
+        id: row.id,
+        integrationId: row.integrationId,
+        status: row.status,
+        label: row.accountLabel ?? null,
+        connectedAt: row.connectedAt ?? null,
+      });
+      byProvider.set(row.integrationId, accounts);
+    }
+    return byProvider;
+  }
+
+  /** One provider for the project: link an account the organization already has, or sign in to a new one. */
+  #provider(scope: Scope, provider: { id: string; name: string }, accounts: Account[]): Level {
+    return {
+      crumb: provider.name,
+      noun: 'accounts',
+      empty: '',
+      widths: [24, 8],
+      header: ['account', 'status'],
+      load: async () => ({
+        note: `The organization already has ${accounts.length === 1 ? 'this account' : 'these accounts'}; linking one shares it with the project.`,
+        total: accounts.length,
+        rows: [
+          ...accounts.map(
+            (account): BrowseRow => ({
+              id: account.id,
+              name: clean(account.label ?? account.id),
+              status: tone(account.status),
+              cells: [clean(account.label ?? account.id), shortStatus(account.status)],
+              details: [
+                ['ID', clean(account.id)],
+                ['Provider', clean(account.integrationId)],
+                ['Status', statusText(account.status)],
+                ['Account', orDash(account.label)],
+                ...(account.connectedAt
+                  ? ([['Connected', `${formatTime(account.connectedAt)} UTC`]] as [string, string][])
+                  : []),
+              ],
+              open: () => void this.#link(scope, account),
+              openLabel: 'Enter link to project',
+            }),
+          ),
+          {
+            id: '+new',
+            name: `New ${provider.name} account`,
+            status: 'idle',
+            cells: [`+ New ${provider.name} account`],
+            details: [['Provider', clean(provider.id)]],
+            open: () => void this.#connect(scope, provider.id),
+            openLabel: this.openUrl ? 'Enter sign in (opens browser)' : 'Enter start connecting',
+          },
+        ],
+      }),
+    };
+  }
+
+  async #link(scope: Scope, account: Account) {
+    const name = clean(account.label ?? account.id);
+    await this.#once(`Linking ${name} to the project…`, async () => {
+      await this.project.connect.linkConnection(account.id);
+      if (this.disposed) return;
+      this.reset([this.#accounts(scope)]);
+      this.#say(`Linked ${name} (${clean(account.integrationId)}); it is now a project connection.`);
+    });
   }
 
   /** Runs one write at a time; keys this section would handle do nothing until it finishes. */
@@ -324,7 +457,12 @@ export class Connections extends BrowseScreen {
     try {
       await write();
     } catch (error) {
-      if (!this.disposed) this.#say(`Failed: ${describeError(error)}`);
+      if (this.disposed) return;
+      this.#say(
+        needsRecentSignIn(error)
+          ? 'The Platform wants a recent sign-in before connections change: Ctrl+K › Sign in, then try again.'
+          : `Failed: ${describeError(error)}`,
+      );
     } finally {
       this.#busy = false;
     }
@@ -369,26 +507,65 @@ export class Connections extends BrowseScreen {
     };
   }
 
+  /** Opens the link in the browser; the outcome is shown on the sign-in page. */
+  #openLink(url: string): { opened: true } | { opened: false; error?: string } {
+    if (!this.openUrl) return { opened: false };
+    try {
+      this.openUrl(url);
+      return { opened: true };
+    } catch (error) {
+      return { opened: false, error: describeError(error) };
+    }
+  }
+
   #showLaunch(scope: Scope, launch: Launch) {
     this.#notice = '';
+    let browser = launch.url ? this.#openLink(launch.url) : ({ opened: false } as const);
+    const url = launch.url;
     this.push({
       crumb: `sign in · ${clean(launch.integrationId)}`,
       noun: 'lines',
       empty: '',
+      keys:
+        url && this.openUrl
+          ? [
+              {
+                key: 'o',
+                label: 'o open in browser',
+                always: true,
+                run: () => {
+                  browser = this.#openLink(url);
+                  this.refreshCurrent();
+                },
+              },
+            ]
+          : [],
       // Reads only the connection's status; the session is never started again from here.
       load: async (_cursor, signal) => {
         const status = await this.#status(scope, launch.connectionId, signal);
         const { theme } = this.env;
         return {
-          poll: status === 'pending',
+          // A new connection may not be listed until the provider handshake lands; keep checking.
+          poll: status === 'pending' || status === undefined,
           lines: width => [
             paint(`Connect ${clean(launch.integrationId)} for ${scopeName(scope)}`, { bold: true }),
             '',
             ...(launch.url
               ? [
-                  paint('Open this link in your browser and sign in. Nothing is opened for you.', {
-                    color: theme.muted,
-                  }),
+                  ...wrapLines(
+                    browser.opened
+                      ? paint('Opened in your browser; finish signing in there. If it did not open, use this link:', {
+                          color: theme.muted,
+                        })
+                      : 'error' in browser && browser.error
+                        ? paint(`Could not open a browser (${clean(browser.error)}). Open this link and sign in:`, {
+                            color: theme.warning,
+                          })
+                        : paint('Open this link in your browser and sign in. Nothing is opened for you.', {
+                            color: theme.muted,
+                          }),
+                    width,
+                  ),
                   '',
                   ...linkLines(launch.url, width).map(line => paint(line, { color: theme.accent })),
                   '',
@@ -409,10 +586,10 @@ export class Connections extends BrowseScreen {
                 status === 'active'
                   ? 'Connected. Esc goes back to the accounts.'
                   : status === 'pending'
-                    ? 'Waiting for you to finish in the browser; this view checks again every few seconds, or press r.'
+                    ? 'Waiting for you to finish in the browser; checked every few seconds, or Ctrl+R now.'
                     : status
                       ? 'Not connected. Start again from the provider list if the link expired.'
-                      : 'The connection is not listed (yet). Press r after signing in.',
+                      : 'The connection is not listed yet; checked every few seconds, or Ctrl+R now.',
                 { color: status === 'active' ? theme.success : theme.muted },
               ),
               width,
@@ -438,7 +615,13 @@ export class Connections extends BrowseScreen {
   async #status(scope: Scope, connectionId: string, signal: AbortSignal): Promise<string | undefined> {
     if (scope.kind === 'project')
       return (await this.project.connect.listConnections()).find(row => row.id === connectionId)?.status;
-    return (await this.#ownedFor(scope).getStatus(connectionId, { signal })).status;
+    try {
+      return (await this.#ownedFor(scope).getStatus(connectionId, { signal })).status;
+    } catch (error) {
+      // The Platform answers 404 for a connection it doesn't list yet, as well as an unknown one.
+      if (error instanceof MastraPlatformError && error.status === 404) return undefined;
+      throw error;
+    }
   }
 
   #confirmDisconnect(scope: Scope, connectionId: string) {
@@ -462,34 +645,6 @@ export class Connections extends BrowseScreen {
         scope.kind === 'project'
           ? 'Removes this shared account for every agent and deployment in the project'
           : `Removes this account from ${scopeName(scope)}`,
-    };
-    this.changed();
-  }
-
-  #askLink() {
-    if (this.#busy) return;
-    const field = new TextField({
-      placeholder: 'connection ID',
-      onSubmit: value => {
-        this.editor = undefined;
-        const id = value.trim();
-        if (!id) {
-          this.#say('Not linked: no connection ID was typed.');
-          return;
-        }
-        void this.#once(`Linking ${clean(id)} to the project…`, async () => {
-          await this.project.connect.linkConnection(id);
-          if (this.disposed) return;
-          this.#say(`Linked ${clean(id)}; it is now a project connection.`);
-          this.refreshCurrent();
-        });
-      },
-    });
-    this.editor = {
-      label: 'organization connection ID to link',
-      field,
-      action: 'link',
-      help: 'Every agent and deployment in the project can then attach it',
     };
     this.changed();
   }

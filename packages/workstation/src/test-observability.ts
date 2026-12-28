@@ -179,7 +179,35 @@ function local() {
       environment: 'staging',
     },
   ];
-  return { spans, logs };
+  const scores: ObservabilityRow[] = [
+    {
+      scoreId: 'score-support',
+      timestamp: at(20, 3),
+      traceId: 'trace-support',
+      spanId: 'support-root',
+      scorerId: 'answer-relevancy',
+      scorerName: 'Answer relevancy',
+      score: 0.92,
+      reason: 'Answered with the order status. Authorization: Bearer sk-score-secret',
+      entityType: 'agent',
+      entityName: 'Support',
+      environment: 'production',
+    },
+    {
+      scoreId: 'score-staging',
+      timestamp: at(55, 2),
+      traceId: 'trace-staging',
+      spanId: 'staging-root',
+      scorerId: 'toxicity',
+      scorerName: 'Toxicity',
+      score: 0.05,
+      reason: 'No toxic language.',
+      entityType: 'agent',
+      entityName: 'Publisher',
+      environment: 'staging',
+    },
+  ];
+  return { spans, logs, scores };
 }
 
 function second() {

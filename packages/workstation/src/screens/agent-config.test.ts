@@ -69,7 +69,7 @@ async function openConfig(name: string) {
   const app = renderApp({ platform: server.platform, resourceId }, { columns: 120, rows: 40 });
   apps.push(app);
   // Opens on the Workstation section of the first project; Ctrl+A moves to Agents.
-  await press(app, '', 'Ask in plain language');
+  await press(app, '', "doesn't say how to start Mastra Code");
   await press(app, '\x01', 'Managed agents');
   await see(app, () => expect(frame(app)).toContain(name));
   app.stdin.write(name.slice(0, 3));
@@ -86,9 +86,10 @@ describe('Agent configuration', () => {
     expect(frame(app)).toMatch(/Instructions\s+│/);
     expect(frame(app)).toContain('3 blocks');
     await see(app, () => expect(frame(app)).toContain('2 attached · 1 unavailable'));
-    expect(frame(app)).toContain('2 attached · 1 gone');
+    // A skill named by its own id is still a stored skill, not a gone one.
+    await see(app, () => expect(frame(app)).toContain('3 attached · 1 gone'));
     expect(frame(app)).toContain('Esc back to chat');
-    expect(frame(app)).not.toContain('Enter send');
+    expect(frame(app)).not.toContain('Tab threads · Ctrl+N new thread');
 
     await field(app, 'Instructions');
     const instructions = pane(app).join('\n');
@@ -417,7 +418,7 @@ describe('Agent configuration', () => {
     await press(app, 'y', /Not saved: .*/);
     expect(frame(app)).toContain('1 unsaved change');
     expect((await read(sdk, 'publisher')).codeMode).toBe(false);
-    expect(frame(app)).not.toContain('mastra auth login');
+    expect(frame(app)).not.toContain('missing or expired');
 
     // A refused credential says how to sign in again rather than looking like a permission refusal.
     config.failNextPatch(401);
@@ -426,7 +427,7 @@ describe('Agent configuration', () => {
     await press(
       app,
       'y',
-      /Update failed \(401\) · The Platform session is missing[\s\S]*Run mastra auth[\s\S]*login, then restart mastra workstation\./,
+      /Update failed \(401\) · The Platform session is missing[\s\S]*Ctrl\+K › Sign in[\s\S]*starts a new one\./,
     );
     expect(frame(app)).toContain('1 unsaved change');
   });

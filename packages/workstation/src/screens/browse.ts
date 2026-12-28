@@ -4,7 +4,9 @@ import { isKey } from '../components/keys.js';
 import { Screen } from '../components/screen.js';
 import { block, columns, fitLine, paint, rule } from '../components/style.js';
 import type { TextField } from '../components/text-field.js';
+import { safeText } from '../conversation.js';
 import { formatAgo, wrapLines } from '../format.js';
+import type { Theme } from '../theme.js';
 import { clean, itemList, listWindowStart } from './infrastructure.js';
 import type { Item } from './infrastructure.js';
 
@@ -19,6 +21,8 @@ export interface BrowseRow extends Item {
   reveal?: (width: number) => string[];
   /** Extra detail lines, after the label/value pairs. */
   more?: (width: number) => string[];
+  /** A picture of the row drawn over its details, such as a pass-rate meter. */
+  hero?: (width: number) => string[];
 }
 
 /** What one read of a level returns: rows for a list, or lines for a document. */
@@ -59,6 +63,18 @@ export interface Level {
   keys?: LevelKey[];
   /** Read again when a deeper level closes, because what happened there can change this one. */
   rereadOnReturn?: boolean;
+  /**
+   * Typing filters the loaded rows by name and ID as you go, under a search line naming what it
+   * searches (such as `providers`). Letters then go to the search, not to level keys.
+   */
+  search?: string;
+  /**
+   * Charts over the list, drawn from the loaded rows when the terminal is tall enough; `g` hides
+   * and shows them. Kept short: the list keeps most of the room.
+   */
+  panel?: (rows: BrowseRow[], width: number, theme: Theme) => string[];
+  /** A gauge column after the cells, drawing each row's `gauge`, with its column label. */
+  gauge?: { width: number; label: string };
 }
 
 interface LevelState {
@@ -76,10 +92,22 @@ interface LevelState {
   selectedId?: string;
   fallback: number;
   scroll: number;
+  /** What the search line holds, on a level with `search`. */
+  query: string;
 }
 
 function stateOf(spec: Level): LevelState {
-  return { spec, cursors: [undefined], page: 0, reloads: 0, fallback: 0, scroll: 0 };
+  return { spec, cursors: [undefined], page: 0, reloads: 0, fallback: 0, scroll: 0, query: '' };
+}
+
+/** Every word of the query appears in the row's name or ID, ignoring case. */
+function matches(row: BrowseRow, query: string): boolean {
+  const text = `${row.name} ${row.id}`.toLowerCase();
+  return query
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean)
+    .every(word => text.includes(word));
 }
 
 /**
@@ -97,6 +125,8 @@ export abstract class BrowseScreen extends Screen {
   #height = 24;
   /** Where the last render put the visible list rows, so clicks can land on them. */
   #listLayout?: { top: number; start: number; count: number; listWidth: number };
+  /** Charts over lists that draw them; `g` hides them for more rows. */
+  #graphs = true;
   /** A text prompt owned by the section, such as a search. */
   protected editor?: { label: string; field: TextField; help: string; action?: string };
   /** Replaces the body, for example while a link from a conversation is resolved. */
@@ -119,6 +149,11 @@ export abstract class BrowseScreen extends Screen {
 
   /** The line under the status: what this section reads and what it never does. */
   protected abstract note(): string;
+
+  /** What Esc does at the top level, where the section gives it back to the workspace. */
+  protected get rootEscape(): string {
+    return 'Esc navigation';
+  }
 
   protected override onRefresh(): void {
     if (this.#visible) this.#current().reloads++;
@@ -180,7 +215,7 @@ export abstract class BrowseScreen extends Screen {
         })
         .catch(error => {
           if (current.pending !== token) return;
-          const failure = errorState(error);
+          const failure = this.failureState(error);
           Object.assign(current, { pending: undefined, loaded: token });
           if (kept && !current.state) current.staleReason = failure.message;
           else current.state = failure;
@@ -208,7 +243,29 @@ export abstract class BrowseScreen extends Screen {
   }
 
   #rows(): BrowseRow[] {
-    return this.#current().data?.rows ?? [];
+    const current = this.#current();
+    const rows = current.data?.rows ?? [];
+    return current.spec.search && current.query.trim() ? rows.filter(row => matches(row, current.query)) : rows;
+  }
+
+  /** Edits the search line of a searchable level; anything else is left to the list. */
+  #searchKey(data: string): boolean {
+    const current = this.#current();
+    if (!current.spec.search) return false;
+    let next: string | undefined;
+    if (isKey(data, 'backspace')) next = current.query.slice(0, -1);
+    else if (isKey(data, 'escape') && current.query) next = '';
+    else if (data === '/') return true;
+    // An empty search lets a lone digit through, so the workspace's section keys still work.
+    else if (/^[\x20-\x7e]+$/.test(data) && !(current.query === '' && /^[ 0-9]$/.test(data)))
+      next = current.query + data;
+    if (next === undefined) return false;
+    current.query = next;
+    current.selectedId = undefined;
+    current.fallback = 0;
+    current.scroll = 0;
+    this.#revealed = undefined;
+    return true;
   }
 
   #cursor(): number {
@@ -260,6 +317,11 @@ export abstract class BrowseScreen extends Screen {
     this.changed();
   }
 
+  /** How a failed read shows; a section can explain a refusal it knows more about. */
+  protected failureState(error: unknown): ViewState {
+    return errorState(error);
+  }
+
   /** Keys a section handles before the drill-down, such as `/` for search. */
   protected sectionKey(_data: string): boolean {
     return false;
@@ -272,7 +334,7 @@ export abstract class BrowseScreen extends Screen {
       this.changed();
       return true;
     }
-    const consumed = this.#key(data);
+    const consumed = this.#searchKey(data) || this.#key(data);
     if (consumed) this.changed();
     return consumed;
   }
@@ -281,6 +343,13 @@ export abstract class BrowseScreen extends Screen {
     const current = this.#current();
     const row = this.selected();
     const document = Boolean(current.data?.lines);
+    // A level can claim ← for a row (a tree collapsing), before it means back.
+    const own = isKey(data, 'left') ? this.#levelKey(data, row) : undefined;
+    if (own) {
+      const next = own.run(row);
+      if (next) this.push(next);
+      return true;
+    }
     if (isKey(data, 'escape') || isKey(data, 'left')) {
       if (this.#revealed) this.#revealed = undefined;
       else if (this.#stack.length > 1) {
@@ -309,11 +378,9 @@ export abstract class BrowseScreen extends Screen {
     } else if (data === 'n') this.#page(1);
     else if (data === 'p') this.#page(-1);
     else if (data === 'r') current.reloads++;
+    else if (data === 'g' && current.spec.panel && !document) this.#graphs = !this.#graphs;
     else {
-      const extra = current.spec.keys?.find(
-        item =>
-          (item.key.length === 1 ? data === item.key : isKey(data, item.key as never)) && this.#applies(item, row),
-      );
+      const extra = this.#levelKey(data, row);
       if (extra) {
         const next = extra.run(row);
         if (next) this.push(next);
@@ -322,6 +389,18 @@ export abstract class BrowseScreen extends Screen {
       return isKey(data, 'tab') || isKey(data, 'right') || /^[0-9]$/.test(data) ? false : /^[\x20-\x7e]$/.test(data);
     }
     return true;
+  }
+
+  #levelKey(data: string, row: BrowseRow | undefined): LevelKey | undefined {
+    return this.#current().spec.keys?.find(
+      item => (item.key.length === 1 ? data === item.key : isKey(data, item.key as never)) && this.#applies(item, row),
+    );
+  }
+
+  /** Selects the row with this ID on the top level, once it is loaded if it isn't yet. */
+  protected selectRow(id: string): void {
+    this.#current().selectedId = id;
+    this.changed();
   }
 
   #applies(item: LevelKey, row: BrowseRow | undefined): boolean {
@@ -362,16 +441,20 @@ export abstract class BrowseScreen extends Screen {
     this.#height = height;
     const current = this.#current();
     const data = current.data;
-    const rows = data?.rows ?? [];
+    const rows = this.#rows();
+    const filtering = Boolean(current.spec.search && current.query.trim());
     const cursor = this.#cursor();
     const row = rows[cursor];
     // Nouns are regular plurals; exactly one drops the final s.
     const noun = (n: number, more = false) =>
       n === 1 && !more && current.spec.noun.endsWith('s') ? current.spec.noun.slice(0, -1) : current.spec.noun;
-    const count = data?.rows
-      ? data.total != null
-        ? ` · ${data.total} ${noun(data.total)}`
-        : ` · ${rows.length}${data.next ? '+' : ''} ${noun(rows.length, !!data.next)}`
+    // An empty list says so in its empty state, so no count of zero is shown beside it.
+    const count = data?.rows?.length
+      ? filtering
+        ? ` · ${rows.length} of ${data.rows.length} ${current.spec.noun}`
+        : data.total != null
+          ? ` · ${data.total} ${noun(data.total)}`
+          : ` · ${rows.length}${data.next ? '+' : ''} ${noun(rows.length, !!data.next)}`
       : '';
     const pages = current.page > 0 || data?.next ? ` · page ${current.page + 1}${data?.next ? ', more' : ''}` : '';
     const updated = current.loadedAt ? ` · updated ${formatAgo(current.loadedAt)}` : '';
@@ -384,9 +467,22 @@ export abstract class BrowseScreen extends Screen {
       full.length + tail.length + updated.length <= width
         ? `${full}${tail}${updated}`
         : `${breadcrumbs(trail, width - tail.length)}${tail}`;
+    const search = current.spec.search;
     const header = [
       fitLine(paint(status, { color: theme.muted }), width),
       fitLine(paint(this.note(), { color: theme.muted }), width),
+      ...(search
+        ? [
+            fitLine(
+              ` ${paint('search › ', { color: theme.accent })}${
+                current.query
+                  ? `${safeText(current.query)}${focused && !this.editor ? paint(' ', { inverse: true }) : ''}`
+                  : paint(`type to filter ${search}`, { color: theme.muted })
+              }`,
+              width,
+            ),
+          ]
+        : []),
     ];
     const notes = [
       ...(current.staleReason
@@ -413,39 +509,61 @@ export abstract class BrowseScreen extends Screen {
     this.#listLayout = undefined;
     if (this.banner) body = stateView(theme, width, this.banner);
     else if (current.state && !(data?.rows?.length || data?.lines)) body = stateView(theme, width, current.state);
+    else if (filtering && !rows.length)
+      body = stateView(theme, width, {
+        kind: 'empty',
+        message: `No ${current.spec.noun} match “${safeText(current.query.trim())}”; Backspace or Esc widens the search.`,
+      });
     else if (data?.lines) {
       const lines = data.lines(width);
       current.scroll = Math.min(current.scroll, Math.max(0, lines.length - bodyHeight));
       body = lines.slice(current.scroll, current.scroll + bodyHeight).map(line => fitLine(line, width));
     } else {
-      const listWidth = Math.max(28, Math.min(56, Math.floor(width * 0.45)));
+      const chart =
+        this.#graphs && current.spec.panel && rows.length && bodyHeight >= 16
+          ? current.spec.panel(rows, width, theme).slice(0, Math.floor(bodyHeight / 3))
+          : [];
+      const top = chart.length ? [...chart, ''] : [];
+      const listHeight = bodyHeight - top.length;
+      const gauge = current.spec.gauge;
+      const widths = current.spec.widths ?? [24, 10, 19];
+      const gaugeWidth = gauge ? gauge.width : 0;
+      const listWidth = Math.max(
+        28,
+        Math.min(56 + (gauge ? gaugeWidth + 1 : 0), Math.floor(width * (gauge ? 0.55 : 0.45))),
+      );
       const detailWidth = Math.max(1, width - listWidth - 3);
       const hasHeader = Boolean(current.spec.header);
-      const start = listWindowStart(cursor, rows.length, bodyHeight, hasHeader);
+      const start = listWindowStart(cursor, rows.length, listHeight, hasHeader);
       this.#listLayout = {
-        top: header.length + notes.length + 1 + (hasHeader ? 1 : 0),
+        top: header.length + notes.length + 1 + top.length + (hasHeader ? 1 : 0),
         start,
-        count: Math.max(0, Math.min(Math.max(1, bodyHeight - (hasHeader ? 1 : 0)), rows.length - start)),
+        count: Math.max(0, Math.min(Math.max(1, listHeight - (hasHeader ? 1 : 0)), rows.length - start)),
         listWidth,
       };
-      body = columns(
-        [
-          {
-            lines: itemList(
-              theme,
-              rows,
-              cursor,
-              current.spec.widths ?? [24, 10, 19],
-              listWidth,
-              bodyHeight,
-              current.spec.header,
-            ),
-            width: listWidth,
-          },
-          { lines: Array.from({ length: bodyHeight }, () => paint(' │ ', { color: theme.borderMuted })), width: 3 },
-          { lines: this.#detail(row, detailWidth, bodyHeight), width: detailWidth },
-        ],
-        bodyHeight,
+      body = top.map(line => fitLine(line, width));
+      body.push(
+        ...columns(
+          [
+            {
+              lines: itemList(
+                theme,
+                rows,
+                cursor,
+                widths,
+                listWidth,
+                listHeight,
+                current.spec.header && gauge ? [...current.spec.header, gauge.label] : current.spec.header,
+                false,
+                gaugeWidth,
+              ),
+              width: listWidth,
+            },
+            { lines: Array.from({ length: listHeight }, () => paint(' │ ', { color: theme.borderMuted })), width: 3 },
+            { lines: this.#detail(row, detailWidth, listHeight), width: detailWidth },
+          ],
+          listHeight,
+        ),
       );
     }
 
@@ -456,11 +574,12 @@ export abstract class BrowseScreen extends Screen {
       !document && row?.open ? (row.openLabel ?? 'Enter open') : '',
       !document && row?.reveal && !row.open ? (this.#revealed === row.id ? 'Enter hide data' : 'Enter show data') : '',
       ...keys,
+      !document && current.spec.panel && !search && rows.length ? (this.#graphs ? 'g hide graphs' : 'g graphs') : '',
+      search ? (current.query ? 'Esc clear search' : 'type to search') : '',
       data?.next ? 'n next page' : '',
       current.page > 0 ? 'p previous page' : '',
       'PgUp/PgDn scroll',
-      'r refresh',
-      this.#revealed || this.#stack.length > 1 ? 'Esc back' : 'Esc navigation',
+      search && current.query ? '' : this.#revealed || this.#stack.length > 1 ? 'Esc back' : this.rootEscape,
     ]
       .filter(Boolean)
       .join(' · ');
@@ -480,7 +599,7 @@ export abstract class BrowseScreen extends Screen {
   #detail(row: BrowseRow | undefined, width: number, height: number): string[] {
     const { theme } = this.env;
     if (!row) return [];
-    const lines: string[] = [];
+    const lines: string[] = row.hero ? [...row.hero(width), ''] : [];
     const labelWidth = Math.min(16, Math.max(0, ...row.details.map(([label]) => label.length)) + 1);
     for (const [label, value] of row.details) {
       wrapLines(value, Math.max(1, width - labelWidth)).forEach((part, index) => {

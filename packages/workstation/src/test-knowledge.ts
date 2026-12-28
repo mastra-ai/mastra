@@ -17,6 +17,13 @@ export interface KnowledgeControls {
   fail: (read: KnowledgeRead, status: number | undefined) => void;
   /** Delays reads of one kind that arrive from now on until the returned function is called. */
   hold: (read: KnowledgeRead) => () => void;
+  /**
+   * Acts like the hosted service: the Platform sign-in is refused, and only this organization API key
+   * is accepted. `undefined` accepts the sign-in again.
+   */
+  requireApiKey: (apiKey: string | undefined) => void;
+  /** The bearer credentials Knowledge requests carried, in order. */
+  credentials: () => string[];
   close: () => void;
 }
 
@@ -78,10 +85,24 @@ async function docs(): Promise<Instance> {
     provenance: host,
   });
   for (let i = 1; i <= 30; i++) {
-    await pages.createPage({
+    const section = await pages.createPage({
       parentId: handbook.id,
       name: `Section ${String(i).padStart(2, '0')}`,
       body: `Handbook section ${i}.`,
+      provenance: host,
+    });
+    if (i !== 1) continue;
+    // Pages nest as deep as their source does, as Notion's do.
+    const escalations = await pages.createPage({
+      parentId: section.id,
+      name: 'Escalations',
+      body: 'When to hand a refund to a person.',
+      provenance: host,
+    });
+    await pages.createPage({
+      parentId: escalations.id,
+      name: 'Chargebacks',
+      body: 'A chargeback always goes to a person.',
       provenance: host,
     });
   }
@@ -233,6 +254,8 @@ export async function mountKnowledge(app: Hono, base: string, token: string): Pr
     ['kn-other', await other()],
   ]);
   const requests: string[] = [];
+  const credentials: string[] = [];
+  let apiKey: string | undefined;
   const failures = new Map<KnowledgeRead, number>();
   const holds = new Map<KnowledgeRead, Promise<void>>();
   const pending = new Set<() => void>();
@@ -242,7 +265,9 @@ export async function mountKnowledge(app: Hono, base: string, token: string): Pr
   const handle = async (c: Context) => {
     const url = new URL(c.req.url);
     requests.push(`${c.req.method} ${url.pathname.slice(base.length)}${url.search}`);
-    if (c.req.header('authorization') !== `Bearer ${token}`) return problem(c, 401, 'Unauthorized');
+    const bearer = c.req.header('authorization')?.replace(/^Bearer /, '') ?? '';
+    credentials.push(bearer);
+    if (bearer !== (apiKey ?? token)) return problem(c, 401, 'Missing or invalid credentials');
     if (c.req.method !== 'GET') return problem(c, 405, 'Method not allowed');
     const instanceId = c.req.param('instanceId') ?? '';
     const instance = instances.get(instanceId);
@@ -356,6 +381,10 @@ export async function mountKnowledge(app: Hono, base: string, token: string): Pr
 
   return {
     requests: () => [...requests],
+    credentials: () => [...credentials],
+    requireApiKey: key => {
+      apiKey = key;
+    },
     fail: (kind, status) => {
       if (status) failures.set(kind, status);
       else failures.delete(kind);

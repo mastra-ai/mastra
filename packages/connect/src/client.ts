@@ -427,6 +427,30 @@ export async function listProjectConnections(client: ResolvedClient, projectId: 
   return parsed.data.connections;
 }
 
+/**
+ * The organization's shared (non end-user) connections, linked to a project
+ * or not. The platform leaves end-user rows out unless asked for them.
+ */
+export async function listOrganizationConnections(
+  client: ResolvedClient,
+  providerKey?: string,
+): Promise<ProjectConnection[]> {
+  const query = providerKey ? `?${new URLSearchParams({ providerKey })}` : '';
+  const response = await platformFetch(client, `/v2/connections${query}`);
+  if (!response.ok) {
+    await throwPlatformError(response, 'listing organization connections', client.accessToken);
+  }
+  const parsed = connectionListSchema.safeParse(await parsePlatformJson(response, 'listing organization connections'));
+  if (!parsed.success) {
+    throw new MastraConnectError(
+      'platform_error',
+      'Platform returned an unexpected organization connection list shape.',
+      platformMeta(response),
+    );
+  }
+  return parsed.data.connections.filter(connection => !connection.resourceId);
+}
+
 export async function listIntegrations(client: ResolvedClient): Promise<IntegrationCatalogEntry[]> {
   const response = await platformFetch(client, '/v2/integrations');
   if (!response.ok) {

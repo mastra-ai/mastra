@@ -80,11 +80,26 @@ export function parseObservabilityEndpoints(value: unknown): Record<string, stri
   );
 }
 
-/** Reads `MASTRA_PLATFORM_OBSERVABILITY_ENDPOINTS` (a JSON object) when no map was passed. */
-export function resolveObservabilityEndpoints(option: ObservabilityEndpoints | undefined): Record<string, string> {
+/** The production Platform's observability query endpoints, used when it is the API and none are configured. */
+export const PRODUCTION_OBSERVABILITY_ENDPOINTS: Readonly<Record<string, string>> = Object.freeze({
+  us: 'https://observability.mastra.ai',
+  eu: 'https://observability.eu.mastra.ai',
+});
+
+const PRODUCTION_API_ORIGIN = 'https://platform.mastra.ai';
+
+/**
+ * The endpoint map passed, else `MASTRA_PLATFORM_OBSERVABILITY_ENDPOINTS` (a JSON object), else the
+ * production Platform's endpoints when `apiUrl` is the production Platform. Any other API (staging, a
+ * local Platform) has no default: its traces live elsewhere.
+ */
+export function resolveObservabilityEndpoints(
+  option: ObservabilityEndpoints | undefined,
+  apiUrl?: string,
+): Record<string, string> {
   if (option) return parseObservabilityEndpoints(option);
   const raw = process.env.MASTRA_PLATFORM_OBSERVABILITY_ENDPOINTS?.trim();
-  if (!raw) return {};
+  if (!raw) return isProductionApi(apiUrl) ? { ...PRODUCTION_OBSERVABILITY_ENDPOINTS } : {};
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
@@ -95,6 +110,15 @@ export function resolveObservabilityEndpoints(option: ObservabilityEndpoints | u
     );
   }
   return parseObservabilityEndpoints(parsed);
+}
+
+function isProductionApi(apiUrl: string | undefined): boolean {
+  if (!apiUrl) return false;
+  try {
+    return new URL(apiUrl).origin === PRODUCTION_API_ORIGIN;
+  } catch {
+    return false;
+  }
 }
 
 const SHORTHAND_REGIONS = new Set(['us', 'eu', 'apac']);
@@ -169,6 +193,8 @@ export interface ObservabilityContext {
   projectId: string;
   organizationId: string | undefined;
   accessToken: string;
+  /** The Platform API the project is on; the production one has default endpoints. */
+  apiUrl: string;
   endpoints: ObservabilityEndpoints | undefined;
   fetch: typeof fetch | undefined;
 }
@@ -178,7 +204,7 @@ export async function openObservability(
   context: ObservabilityContext,
   { environmentId, signal }: GetObservabilityOptions = {},
 ): Promise<PlatformObservability> {
-  const endpoints = resolveObservabilityEndpoints(context.endpoints);
+  const endpoints = resolveObservabilityEndpoints(context.endpoints, context.apiUrl);
   if (Object.keys(endpoints).length === 0) {
     throw new PlatformObservabilitySetupError(
       'No observability endpoints are configured. Pass observabilityEndpoints or set MASTRA_PLATFORM_OBSERVABILITY_ENDPOINTS',

@@ -109,12 +109,14 @@ const id = z.string().trim().min(1).max(200);
 const INSTRUCTIONS = `You are Operator, the Mastra Workstation's agent for one Platform project.
 You answer questions about the project's agents, traces, infrastructure, knowledge, memory and
 connections using your tools, and you make the changes the person asks for.
-Rules:
-- Use tools for facts; never invent IDs, statuses or counts.
+Keep answers short and concrete; name the IDs you acted on.`;
+
+const PROJECT_TOOLS_INSTRUCTIONS = `Platform project tools read and change one Mastra Platform project: its agents, traces,
+infrastructure, knowledge, memory and connections.
+- Use them for facts about the project; never invent IDs, statuses or counts.
 - Changes always go through their tool, which asks the person to approve first. If a change is
   declined, accept that and say so; never retry a declined change.
-- Connection sign-in links must be shown to the person as text; you cannot open them.
-- Keep answers short and concrete; name the IDs you acted on.`;
+- Connection sign-in links must be shown to the person as text; you cannot open them.`;
 
 const CODING_INSTRUCTIONS = `Coding: start_coding_task runs Mastra Code in this project's coding sandbox. It returns once
 the run starts; the run shows its own progress and asks the person before each edit or command.
@@ -123,9 +125,10 @@ run to proceed without asking. Use list_coding_runs to report how a run went.`;
 
 const FLEET_INSTRUCTIONS = `Fleet: delegate_task hands a managed agent a task as a new turn in one of the person's threads
 with it (a new thread unless the person names one) and returns the thread id; the agent works on
-the Platform, so report the thread and don't wait for an answer. signal_agent sends a note into a
-thread the agent already has: it reaches a run in progress, or waits for the next turn unless the
-person asked to wake the agent.`;
+the Platform, so report the thread and don't wait for an answer. signal_agent sends a signal into a
+thread the agent has with the person, or into one of its runs: a user-message by default, or
+context (reactive with a tagName, notification, system-reminder). It reaches a run in progress, and
+on an idle thread waits for the next turn unless the person asked to wake the agent.`;
 
 const DIAGNOSIS_INSTRUCTIONS = `Debugging: to find out why an agent or workflow fails, list_failing_runs finds failed and
 low-scored runs, inspect_failure reads one trace's evidence (failing spans and their errors, the
@@ -164,518 +167,12 @@ export class WorkstationAssistant {
     );
     this.modelId = options.model ?? DEFAULT_MODEL;
     this.gatewayUrl = gatewayUrl;
-    const confirm = options.confirm;
-
-    const guard = async (
-      action: WorkstationAssistantAction,
-      run: () => Promise<Record<string, unknown>>,
-    ): Promise<Record<string, unknown>> => {
-      let approved = false;
-      try {
-        approved = (await confirm(action)) === true;
-      } catch {
-        approved = false;
-      }
-      if (!approved) return { declined: true, message: 'The person declined this change. Do not retry it.' };
-      try {
-        return await run();
-      } catch (error) {
-        return failure(error);
-      }
-    };
-
-    const owned = (scope: 'me' | 'agent', agentId: string | undefined) => {
-      if (scope === 'agent') {
-        if (!agentId) throw new Error('agentId is required when scope is "agent"');
-        return project.getAgentConnections(agentId);
-      }
-      return project.getUserConnections();
-    };
-
-    const tools = {
-      list_agents: createTool({
-        id: 'list_agents',
-        description: "The project's managed agents: id, name, model and description.",
-        inputSchema: z.object({}),
-        execute: async () => {
-          try {
-            const agents = await project.listAgents();
-            return page(
-              Object.entries(agents).map(([agentId, agent]) => ({
-                id: agentId,
-                name: agent.name,
-                description: agent.description ?? null,
-              })),
-            );
-          } catch (error) {
-            return failure(error);
-          }
-        },
-      }),
-      read_agent_config: createTool({
-        id: 'read_agent_config',
-        description:
-          "One agent's stored configuration: name, description, instruction shape, model, attached connections, skills, built-in tools and code mode.",
-        inputSchema: z.object({ agentId: id }),
-        execute: async input => {
-          try {
-            const agent = await project.getAgent(input.agentId);
-            const config = await agent.configuration.read();
-            const instructions =
-              typeof config.instructions === 'string'
-                ? String(redactForModel(config.instructions))
-                : `${config.instructions.length} stored blocks (edited block by block in the configuration editor)`;
-            // Text masked or cut on its way here can't be rewritten without losing what was hidden.
-            const whole = typeof config.instructions === 'string' && instructions === config.instructions;
-            return {
-              ...(redactForModel({
-                name: config.name,
-                description: config.description ?? null,
-                model: config.model ?? null,
-                connectionIds: config.connectionIds,
-                usableConnectionIds: config.usableConnectionIds,
-                skills: config.skills,
-                builtinTools: config.builtinTools ?? null,
-                codeMode: config.codeMode ?? null,
-              }) as Record<string, unknown>),
-              instructions,
-              instructionsReadOnly: config.instructionsReadOnly === true,
-              ...(typeof config.instructions === 'string' && !whole
-                ? {
-                    instructionsEditable: false,
-                    instructionsNote: `Secrets in them are masked or they run past ${MAX_TEXT} characters, so update_agent_config won't rewrite them; the person edits them in the configuration editor.`,
-                  }
-                : {}),
-            };
-          } catch (error) {
-            return failure(error);
-          }
-        },
-      }),
-      update_agent_config: createTool({
-        id: 'update_agent_config',
-        description:
-          'Change stored fields of a managed agent. The person must approve first. Plain-text instructions only: block instructions are edited in the configuration editor.',
-        inputSchema: z.object({
-          agentId: id,
-          changes: z
-            .object({
-              name: z.string().trim().min(1).max(200).optional(),
-              description: z.string().max(4000).optional(),
-              instructions: z.string().max(20000).optional(),
-              model: z.string().trim().min(1).max(200).optional(),
-              connectionIds: z.array(id).max(100).optional(),
-              skillIds: z.array(id).max(100).optional(),
-              builtinTools: z.array(id).max(100).optional(),
-              codeMode: z.boolean().optional(),
-            })
-            .refine(changes => Object.keys(changes).length > 0, 'changes must name at least one field'),
-        }),
-        execute: async input => {
-          let agent;
-          let baseline;
-          try {
-            agent = await project.getAgent(input.agentId);
-            baseline = await agent.configuration.read();
-          } catch (error) {
-            return failure(error);
-          }
-          if (input.changes.instructions !== undefined && typeof baseline.instructions !== 'string') {
-            return failure(
-              new Error(
-                `${baseline.name}'s instructions are stored as blocks; replacing them with plain text would lose prompt references. Edit them in the configuration editor.`,
-              ),
-            );
-          }
-          const stored = String(baseline.instructions);
-          if (input.changes.instructions !== undefined && redactForModel(stored) !== stored) {
-            // The model only ever saw these masked or cut short, so a rewrite would drop what it never read.
-            return failure(
-              new Error(
-                `${baseline.name}'s instructions reach you with secrets masked or cut at ${MAX_TEXT} characters, so a rewrite would lose what was masked or cut. Leave instructions out of the change, or have the person edit them in the configuration editor.`,
-              ),
-            );
-          }
-          if (input.changes.instructions?.includes(REDACTED)) {
-            return failure(
-              new Error(
-                `These instructions carry ${REDACTED}, the marker read tools leave where they masked a secret. Write the instructions without it, or have the person edit them in the configuration editor.`,
-              ),
-            );
-          }
-          const fields = Object.keys(input.changes).join(', ');
-          return guard(
-            {
-              tool: 'update_agent_config',
-              summary: `Change ${fields} of agent "${baseline.name}" (${input.agentId})`,
-              details: redactForModel(input.changes) as Record<string, unknown>,
-            },
-            async () => {
-              const result = await agent.configuration.update(baseline, input.changes);
-              return { saved: result.changed, ...(result.runtimeWarning ? { warning: result.runtimeWarning } : {}) };
-            },
-          );
-        },
-      }),
-      list_traces: createTool({
-        id: 'list_traces',
-        description: "The project's recent traces, optionally filtered to one deployment environment.",
-        inputSchema: z.object({ environmentId: id.optional(), page: pageInput }),
-        execute: async input => {
-          try {
-            const observability = await project.getObservability(
-              input.environmentId ? { environmentId: input.environmentId } : {},
-            );
-            const result = await observability.listTraces({ page: input.page, perPage: MAX_ROWS });
-            return {
-              rows: result.items.map(trace =>
-                redactForModel({
-                  traceId: trace.traceId,
-                  name: trace.name,
-                  status: trace.status,
-                  startedAt: trace.startedAt,
-                  durationMs: trace.durationMs ?? null,
-                }),
-              ),
-              hasMore: result.hasMore,
-              page: input.page,
-            };
-          } catch (error) {
-            return failure(error);
-          }
-        },
-      }),
-      get_trace: createTool({
-        id: 'get_trace',
-        description: "One trace's spans: names, parents, timing, status and errors.",
-        inputSchema: z.object({ traceId: id }),
-        execute: async input => {
-          try {
-            const observability = await project.getObservability();
-            const timeline = await observability.getTrace(input.traceId);
-            return page(
-              timeline.spans.map(span =>
-                redactForModel({
-                  spanId: span.spanId,
-                  parentSpanId: span.parentSpanId ?? null,
-                  name: span.name,
-                  status: span.status,
-                  durationMs: span.durationMs ?? null,
-                  error: span.error ?? null,
-                }),
-              ),
-            );
-          } catch (error) {
-            return failure(error);
-          }
-        },
-      }),
-      list_resources: createTool({
-        id: 'list_resources',
-        description:
-          "The project's hosted resources by category. deploys, filesystems, sandboxes and browsers are environment-scoped and need environmentId.",
-        inputSchema: z.object({
-          category: z.enum([
-            'environments',
-            'deploys',
-            'databases',
-            'filesystems',
-            'sandboxes',
-            'browsers',
-            'memory',
-            'knowledge',
-          ]),
-          environmentId: id.optional(),
-          page: pageInput,
-        }),
-        execute: async input => {
-          const environment = (need: string) => {
-            if (!input.environmentId) throw new Error(`environmentId is required to list ${need}`);
-            return input.environmentId;
-          };
-          try {
-            switch (input.category) {
-              case 'environments':
-                return page(
-                  (await project.environments.list()).map(row => ({ id: row.id, name: row.name, kind: row.kind })),
-                  input.page,
-                );
-              case 'deploys':
-                return page(
-                  (await project.environments.listDeploys(environment('deploys'))).map(row => ({
-                    id: row.id,
-                    status: row.status,
-                    createdAt: row.createdAt,
-                  })),
-                  input.page,
-                );
-              case 'databases':
-                // Names and status only: connection details stay out of model context entirely.
-                return page(
-                  (await project.databases.list()).map(row => ({
-                    id: row.id,
-                    name: row.name,
-                    status: row.status,
-                    environmentId: row.environmentId ?? null,
-                  })),
-                  input.page,
-                );
-              case 'filesystems':
-                return page(
-                  (await project.filesystems.list(environment('filesystems'))).map(row => ({
-                    id: row.id,
-                    status: row.status,
-                  })),
-                  input.page,
-                );
-              case 'sandboxes': {
-                const result = await project.sandboxes.listPage(environment('sandboxes'), { page: input.page + 1 });
-                return {
-                  rows: result.sandboxes.map(row => redactForModel({ id: row.id, status: row.status })),
-                  hasMore: result.hasMore,
-                  page: input.page,
-                };
-              }
-              case 'browsers': {
-                const result = await project.browsers.listPage(environment('browsers'), { page: input.page + 1 });
-                return {
-                  rows: result.browserSessions.map(row => redactForModel({ id: row.id, status: row.status })),
-                  hasMore: result.hasMore,
-                  page: input.page,
-                };
-              }
-              case 'memory':
-                return page(
-                  (await project.memoryInstances.list()).map(row => ({
-                    id: row.id,
-                    status: row.status,
-                    environmentId: row.environmentId ?? null,
-                  })),
-                  input.page,
-                );
-              case 'knowledge':
-                return page(
-                  (await project.knowledgeInstances.list()).map(row => ({ id: row.id, status: row.status })),
-                  input.page,
-                );
-            }
-          } catch (error) {
-            return failure(error);
-          }
-        },
-      }),
-      search_knowledge: createTool({
-        id: 'search_knowledge',
-        description:
-          'Word search over a Knowledge instance\u2019s pages and notes, with provenance. Lexical only: no model or embedding calls.',
-        inputSchema: z.object({ instanceId: id, query: z.string().trim().min(1).max(500) }),
-        execute: async input => {
-          try {
-            const hits = await project
-              .getKnowledgeInspection({ instanceId: input.instanceId })
-              .search(input.query, { limit: MAX_ROWS });
-            return page(hits);
-          } catch (error) {
-            return failure(error);
-          }
-        },
-      }),
-      list_memory_threads: createTool({
-        id: 'list_memory_threads',
-        description: "A Memory instance's conversation threads, optionally one resource's.",
-        inputSchema: z.object({ instanceId: id, resourceId: id.optional(), page: pageInput }),
-        execute: async input => {
-          try {
-            const result = await project.inspectMemory(input.instanceId).listThreads({
-              resourceId: input.resourceId,
-              page: input.page,
-              perPage: MAX_ROWS,
-            });
-            return {
-              rows: result.threads.map(thread =>
-                redactForModel({
-                  id: thread.id,
-                  title: thread.title ?? null,
-                  resourceId: thread.resourceId,
-                  updatedAt: thread.updatedAt,
-                }),
-              ),
-              hasMore: result.hasMore,
-              page: input.page,
-            };
-          } catch (error) {
-            return failure(error);
-          }
-        },
-      }),
-      list_memory_messages: createTool({
-        id: 'list_memory_messages',
-        description: "One memory thread's messages: role, time and a bounded text preview.",
-        inputSchema: z.object({ instanceId: id, threadId: id, page: pageInput }),
-        execute: async input => {
-          try {
-            const result = await project.inspectMemory(input.instanceId).listMessages(input.threadId, {
-              page: input.page,
-              perPage: MAX_ROWS,
-            });
-            return {
-              rows: result.messages.map(message =>
-                redactForModel({
-                  id: message.id,
-                  role: message.role,
-                  createdAt: message.createdAt,
-                  text: message.content,
-                }),
-              ),
-              hasMore: result.hasMore,
-              page: input.page,
-            };
-          } catch (error) {
-            return failure(error);
-          }
-        },
-      }),
-      list_datasets: createTool({
-        id: 'list_datasets',
-        description: "The project's datasets, with each one's experiments when asked for one dataset.",
-        inputSchema: z.object({ datasetId: id.optional(), page: pageInput }),
-        execute: async input => {
-          try {
-            if (input.datasetId) {
-              const dataset = await project.datasets.get({ id: input.datasetId });
-              const { experiments, pagination } = await dataset.listExperiments({
-                page: input.page,
-                perPage: MAX_ROWS,
-              });
-              return {
-                rows: experiments.map(row =>
-                  redactForModel({ id: row.id, status: row.status, createdAt: row.createdAt }),
-                ),
-                hasMore: pagination.hasMore,
-                page: input.page,
-              };
-            }
-            const { datasets, pagination } = await project.datasets.list({ page: input.page, perPage: MAX_ROWS });
-            return {
-              rows: datasets.map(row => redactForModel({ id: row.id, name: row.name })),
-              hasMore: pagination.hasMore,
-              page: input.page,
-            };
-          } catch (error) {
-            return failure(error);
-          }
-        },
-      }),
-      list_connections: createTool({
-        id: 'list_connections',
-        description:
-          'Connected accounts by owner: the whole project, the signed-in person (me), or one agent\u2019s own accounts.',
-        inputSchema: z.object({ scope: z.enum(['project', 'me', 'agent']), agentId: id.optional() }),
-        execute: async input => {
-          try {
-            if (input.scope === 'project') {
-              const rows = (await project.connect.listConnections()).filter(row => !row.resourceId);
-              return page(
-                rows.map(row => ({
-                  id: row.id,
-                  integrationId: row.integrationId,
-                  status: row.status,
-                  account: row.accountLabel ?? null,
-                })),
-              );
-            }
-            const rows = await owned(input.scope, input.agentId).listConnections();
-            return page(
-              rows.map(row => ({
-                id: row.id,
-                integrationId: row.integrationId,
-                status: row.status,
-                account: row.accountLabel ?? null,
-              })),
-            );
-          } catch (error) {
-            return failure(error);
-          }
-        },
-      }),
-      connect_account: createTool({
-        id: 'connect_account',
-        description:
-          'Start connecting a provider account for the project, the signed-in person, or one agent. Returns a sign-in link to show as text; the person finishes consent in their browser.',
-        inputSchema: z.object({ scope: z.enum(['project', 'me', 'agent']), agentId: id.optional(), provider: id }),
-        execute: async input =>
-          guard(
-            {
-              tool: 'connect_account',
-              summary: `Start a ${input.provider} connection for ${
-                input.scope === 'agent'
-                  ? `agent ${input.agentId}`
-                  : input.scope === 'me'
-                    ? 'the signed-in user'
-                    : 'the whole project'
-              }`,
-              details: {
-                scope: input.scope,
-                provider: input.provider,
-                ...(input.agentId ? { agentId: input.agentId } : {}),
-              },
-            },
-            async () => {
-              if (input.scope === 'project') {
-                const session = await project.connect.createConnectSession(input.provider);
-                return {
-                  launchUrl: session.connectUrl ?? null,
-                  note: 'Show this link as text for the person to open.',
-                };
-              }
-              const launch = await owned(input.scope, input.agentId).connect(input.provider);
-              return { launchUrl: launch.launchUrl, note: 'Show this link as text for the person to open.' };
-            },
-          ),
-      }),
-      disconnect_account: createTool({
-        id: 'disconnect_account',
-        description:
-          'Disconnect a connected account. Project accounts are shared: every agent and deployment using one loses it.',
-        inputSchema: z.object({ scope: z.enum(['project', 'me', 'agent']), agentId: id.optional(), connectionId: id }),
-        execute: async input =>
-          guard(
-            {
-              tool: 'disconnect_account',
-              summary: `Disconnect ${input.connectionId} (${
-                input.scope === 'project'
-                  ? 'a project-wide account; everything using it loses access'
-                  : input.scope === 'agent'
-                    ? `agent ${input.agentId}'s account`
-                    : 'your account'
-              })`,
-              details: {
-                scope: input.scope,
-                connectionId: input.connectionId,
-                ...(input.agentId ? { agentId: input.agentId } : {}),
-              },
-            },
-            async () => {
-              if (input.scope === 'project') {
-                await project.connect.disconnect(input.connectionId);
-              } else {
-                await owned(input.scope, input.agentId).disconnect(input.connectionId);
-              }
-              return { disconnected: input.connectionId };
-            },
-          ),
-      }),
-    };
+    const { tools, instructions } = createWorkstationTools(project, options);
 
     this.agent = new Agent({
       id: 'workstation-assistant',
       name: 'Operator',
-      instructions: [
-        INSTRUCTIONS,
-        DIAGNOSIS_INSTRUCTIONS,
-        ...(options.coding ? [CODING_INSTRUCTIONS] : []),
-        ...(options.resourceId ? [FLEET_INSTRUCTIONS] : []),
-      ].join('\n\n'),
+      instructions: [INSTRUCTIONS, instructions].join('\n\n'),
       // Not 'mastra': with MASTRA_GATEWAY_API_KEY in the environment the model router would match
       // that id to its built-in Gateway and drop the provider prefix (`openai/gpt-5-mini` would be
       // sent as `gpt-5-mini`). The explicit URL and key already point at the Gateway.
@@ -685,14 +182,571 @@ export class WorkstationAssistant {
         url: `${gatewayUrl}/v1`,
         apiKey: gatewayApiKey,
       },
-      tools: {
-        ...tools,
-        ...diagnosisTools(project),
-        ...(options.coding ? codingTools(options.coding, guard) : {}),
-        ...(options.resourceId ? fleetTools(project, options.resourceId, guard) : {}),
-      },
+      tools,
     });
   }
+}
+
+/** What {@link createWorkstationTools} needs: who approves changes, and which tool groups to add. */
+export type WorkstationToolsOptions = Pick<WorkstationAssistantOptions, 'confirm' | 'coding' | 'resourceId'>;
+
+/**
+ * Operator's tools over one project, for another agent to carry: reads (paginated and redacted),
+ * changes that ask through `confirm` first, diagnosis, and, with their options, coding and fleet
+ * tools. `instructions` says how to use them, for the carrying agent's prompt.
+ */
+export function createWorkstationTools(
+  project: MastraProject,
+  options: WorkstationToolsOptions,
+): { tools: Record<string, ReturnType<typeof createTool>>; instructions: string } {
+  const confirm = options.confirm;
+  const guard: Guard = async (action, run) => {
+    let approved = false;
+    try {
+      approved = (await confirm(action)) === true;
+    } catch {
+      approved = false;
+    }
+    if (!approved) return { declined: true, message: 'The person declined this change. Do not retry it.' };
+    try {
+      return await run();
+    } catch (error) {
+      return failure(error);
+    }
+  };
+
+  const owned = (scope: 'me' | 'agent', agentId: string | undefined) => {
+    if (scope === 'agent') {
+      if (!agentId) throw new Error('agentId is required when scope is "agent"');
+      return project.getAgentConnections(agentId);
+    }
+    return project.getUserConnections();
+  };
+
+  const tools = {
+    list_agents: createTool({
+      id: 'list_agents',
+      description: "The project's managed agents: id, name, model and description.",
+      inputSchema: z.object({}),
+      execute: async () => {
+        try {
+          const agents = await project.listAgents();
+          return page(
+            Object.entries(agents).map(([agentId, agent]) => ({
+              id: agentId,
+              name: agent.name,
+              description: agent.description ?? null,
+            })),
+          );
+        } catch (error) {
+          return failure(error);
+        }
+      },
+    }),
+    read_agent_config: createTool({
+      id: 'read_agent_config',
+      description:
+        "One agent's stored configuration: name, description, instruction shape, model, attached connections, skills, built-in tools and code mode.",
+      inputSchema: z.object({ agentId: id }),
+      execute: async input => {
+        try {
+          const agent = await project.getAgent(input.agentId);
+          const config = await agent.configuration.read();
+          const instructions =
+            typeof config.instructions === 'string'
+              ? String(redactForModel(config.instructions))
+              : `${config.instructions.length} stored blocks (edited block by block in the configuration editor)`;
+          // Text masked or cut on its way here can't be rewritten without losing what was hidden.
+          const whole = typeof config.instructions === 'string' && instructions === config.instructions;
+          return {
+            ...(redactForModel({
+              name: config.name,
+              description: config.description ?? null,
+              model: config.model ?? null,
+              connectionIds: config.connectionIds,
+              usableConnectionIds: config.usableConnectionIds,
+              skills: config.skills,
+              builtinTools: config.builtinTools ?? null,
+              codeMode: config.codeMode ?? null,
+            }) as Record<string, unknown>),
+            instructions,
+            instructionsReadOnly: config.instructionsReadOnly === true,
+            ...(typeof config.instructions === 'string' && !whole
+              ? {
+                  instructionsEditable: false,
+                  instructionsNote: `Secrets in them are masked or they run past ${MAX_TEXT} characters, so update_agent_config won't rewrite them; the person edits them in the configuration editor.`,
+                }
+              : {}),
+          };
+        } catch (error) {
+          return failure(error);
+        }
+      },
+    }),
+    update_agent_config: createTool({
+      id: 'update_agent_config',
+      description:
+        'Change stored fields of a managed agent. The person must approve first. Plain-text instructions only: block instructions are edited in the configuration editor.',
+      inputSchema: z.object({
+        agentId: id,
+        changes: z
+          .object({
+            name: z.string().trim().min(1).max(200).optional(),
+            description: z.string().max(4000).optional(),
+            instructions: z.string().max(20000).optional(),
+            model: z.string().trim().min(1).max(200).optional(),
+            connectionIds: z.array(id).max(100).optional(),
+            skillIds: z.array(id).max(100).optional(),
+            builtinTools: z.array(id).max(100).optional(),
+            codeMode: z.boolean().optional(),
+          })
+          .refine(changes => Object.keys(changes).length > 0, 'changes must name at least one field'),
+      }),
+      execute: async input => {
+        let agent;
+        let baseline;
+        try {
+          agent = await project.getAgent(input.agentId);
+          baseline = await agent.configuration.read();
+        } catch (error) {
+          return failure(error);
+        }
+        if (input.changes.instructions !== undefined && typeof baseline.instructions !== 'string') {
+          return failure(
+            new Error(
+              `${baseline.name}'s instructions are stored as blocks; replacing them with plain text would lose prompt references. Edit them in the configuration editor.`,
+            ),
+          );
+        }
+        const stored = String(baseline.instructions);
+        if (input.changes.instructions !== undefined && redactForModel(stored) !== stored) {
+          // The model only ever saw these masked or cut short, so a rewrite would drop what it never read.
+          return failure(
+            new Error(
+              `${baseline.name}'s instructions reach you with secrets masked or cut at ${MAX_TEXT} characters, so a rewrite would lose what was masked or cut. Leave instructions out of the change, or have the person edit them in the configuration editor.`,
+            ),
+          );
+        }
+        if (input.changes.instructions?.includes(REDACTED)) {
+          return failure(
+            new Error(
+              `These instructions carry ${REDACTED}, the marker read tools leave where they masked a secret. Write the instructions without it, or have the person edit them in the configuration editor.`,
+            ),
+          );
+        }
+        const fields = Object.keys(input.changes).join(', ');
+        return guard(
+          {
+            tool: 'update_agent_config',
+            summary: `Change ${fields} of agent "${baseline.name}" (${input.agentId})`,
+            details: redactForModel(input.changes) as Record<string, unknown>,
+          },
+          async () => {
+            const result = await agent.configuration.update(baseline, input.changes);
+            return { saved: result.changed, ...(result.runtimeWarning ? { warning: result.runtimeWarning } : {}) };
+          },
+        );
+      },
+    }),
+    create_agent: createTool({
+      id: 'create_agent',
+      description:
+        "Create a managed agent in this project. The person must approve first. Instructions are plain text; the model is a Gateway model as provider/model and defaults to the Platform's. Returns the new agent's id.",
+      inputSchema: z.object({
+        name: z.string().trim().min(1).max(200),
+        instructions: z.string().trim().min(1).max(20000),
+        description: z.string().max(4000).optional(),
+        model: z.string().trim().min(1).max(200).optional(),
+        connectionIds: z.array(id).max(100).optional(),
+        skillIds: z.array(id).max(100).optional(),
+        builtinTools: z.array(id).max(100).optional(),
+        codeMode: z.boolean().optional(),
+      }),
+      execute: async input => {
+        if (input.instructions.includes(REDACTED)) {
+          return failure(
+            new Error(
+              `These instructions carry ${REDACTED}, the marker read tools leave where they masked a secret. Write the instructions without it.`,
+            ),
+          );
+        }
+        return guard(
+          {
+            tool: 'create_agent',
+            summary: `Create agent "${input.name}"${input.model ? ` on ${input.model}` : ''} in this project`,
+            details: redactForModel(input) as Record<string, unknown>,
+          },
+          async () => {
+            const agent = await project.createAgent(input);
+            return { created: true, agentId: agent.id, name: agent.name };
+          },
+        );
+      },
+    }),
+    list_traces: createTool({
+      id: 'list_traces',
+      description: "The project's recent traces, optionally filtered to one deployment environment.",
+      inputSchema: z.object({ environmentId: id.optional(), page: pageInput }),
+      execute: async input => {
+        try {
+          const observability = await project.getObservability(
+            input.environmentId ? { environmentId: input.environmentId } : {},
+          );
+          const result = await observability.listTraces({ page: input.page, perPage: MAX_ROWS });
+          return {
+            rows: result.items.map(trace =>
+              redactForModel({
+                traceId: trace.traceId,
+                name: trace.name,
+                status: trace.status,
+                startedAt: trace.startedAt,
+                durationMs: trace.durationMs ?? null,
+              }),
+            ),
+            hasMore: result.hasMore,
+            page: input.page,
+          };
+        } catch (error) {
+          return failure(error);
+        }
+      },
+    }),
+    get_trace: createTool({
+      id: 'get_trace',
+      description: "One trace's spans: names, parents, timing, status and errors.",
+      inputSchema: z.object({ traceId: id }),
+      execute: async input => {
+        try {
+          const observability = await project.getObservability();
+          const timeline = await observability.getTrace(input.traceId);
+          return page(
+            timeline.spans.map(span =>
+              redactForModel({
+                spanId: span.spanId,
+                parentSpanId: span.parentSpanId ?? null,
+                name: span.name,
+                status: span.status,
+                durationMs: span.durationMs ?? null,
+                error: span.error ?? null,
+              }),
+            ),
+          );
+        } catch (error) {
+          return failure(error);
+        }
+      },
+    }),
+    list_resources: createTool({
+      id: 'list_resources',
+      description:
+        "The project's hosted resources by category. deploys, filesystems, sandboxes and browsers are environment-scoped and need environmentId.",
+      inputSchema: z.object({
+        category: z.enum([
+          'environments',
+          'deploys',
+          'databases',
+          'filesystems',
+          'sandboxes',
+          'browsers',
+          'memory',
+          'knowledge',
+        ]),
+        environmentId: id.optional(),
+        page: pageInput,
+      }),
+      execute: async input => {
+        const environment = (need: string) => {
+          if (!input.environmentId) throw new Error(`environmentId is required to list ${need}`);
+          return input.environmentId;
+        };
+        try {
+          switch (input.category) {
+            case 'environments':
+              return page(
+                (await project.environments.list()).map(row => ({ id: row.id, name: row.name, kind: row.kind })),
+                input.page,
+              );
+            case 'deploys':
+              return page(
+                (await project.environments.listDeploys(environment('deploys'))).map(row => ({
+                  id: row.id,
+                  status: row.status,
+                  createdAt: row.createdAt,
+                })),
+                input.page,
+              );
+            case 'databases':
+              // Names and status only: connection details stay out of model context entirely.
+              return page(
+                (await project.databases.list()).map(row => ({
+                  id: row.id,
+                  name: row.name,
+                  status: row.status,
+                  environmentId: row.environmentId ?? null,
+                })),
+                input.page,
+              );
+            case 'filesystems':
+              return page(
+                (await project.filesystems.list(environment('filesystems'))).map(row => ({
+                  id: row.id,
+                  status: row.status,
+                })),
+                input.page,
+              );
+            case 'sandboxes': {
+              const result = await project.sandboxes.listPage(environment('sandboxes'), { page: input.page + 1 });
+              return {
+                rows: result.sandboxes.map(row => redactForModel({ id: row.id, status: row.status })),
+                hasMore: result.hasMore,
+                page: input.page,
+              };
+            }
+            case 'browsers': {
+              const result = await project.browsers.listPage(environment('browsers'), { page: input.page + 1 });
+              return {
+                rows: result.browserSessions.map(row => redactForModel({ id: row.id, status: row.status })),
+                hasMore: result.hasMore,
+                page: input.page,
+              };
+            }
+            case 'memory':
+              return page(
+                (await project.memoryInstances.list()).map(row => ({
+                  id: row.id,
+                  status: row.status,
+                  environmentId: row.environmentId ?? null,
+                })),
+                input.page,
+              );
+            case 'knowledge':
+              return page(
+                (await project.knowledgeInstances.list()).map(row => ({ id: row.id, status: row.status })),
+                input.page,
+              );
+          }
+        } catch (error) {
+          return failure(error);
+        }
+      },
+    }),
+    search_knowledge: createTool({
+      id: 'search_knowledge',
+      description:
+        'Word search over a Knowledge instance\u2019s pages and notes, with provenance. Lexical only: no model or embedding calls.',
+      inputSchema: z.object({ instanceId: id, query: z.string().trim().min(1).max(500) }),
+      execute: async input => {
+        try {
+          const hits = await project
+            .getKnowledgeInspection({ instanceId: input.instanceId })
+            .search(input.query, { limit: MAX_ROWS });
+          return page(hits);
+        } catch (error) {
+          return failure(error);
+        }
+      },
+    }),
+    list_memory_threads: createTool({
+      id: 'list_memory_threads',
+      description: "A Memory instance's conversation threads, optionally one resource's.",
+      inputSchema: z.object({ instanceId: id, resourceId: id.optional(), page: pageInput }),
+      execute: async input => {
+        try {
+          const result = await project.inspectMemory(input.instanceId).listThreads({
+            resourceId: input.resourceId,
+            page: input.page,
+            perPage: MAX_ROWS,
+          });
+          return {
+            rows: result.threads.map(thread =>
+              redactForModel({
+                id: thread.id,
+                title: thread.title ?? null,
+                resourceId: thread.resourceId,
+                updatedAt: thread.updatedAt,
+              }),
+            ),
+            hasMore: result.hasMore,
+            page: input.page,
+          };
+        } catch (error) {
+          return failure(error);
+        }
+      },
+    }),
+    list_memory_messages: createTool({
+      id: 'list_memory_messages',
+      description: "One memory thread's messages: role, time and a bounded text preview.",
+      inputSchema: z.object({ instanceId: id, threadId: id, page: pageInput }),
+      execute: async input => {
+        try {
+          const result = await project.inspectMemory(input.instanceId).listMessages(input.threadId, {
+            page: input.page,
+            perPage: MAX_ROWS,
+          });
+          return {
+            rows: result.messages.map(message =>
+              redactForModel({
+                id: message.id,
+                role: message.role,
+                createdAt: message.createdAt,
+                text: message.content,
+              }),
+            ),
+            hasMore: result.hasMore,
+            page: input.page,
+          };
+        } catch (error) {
+          return failure(error);
+        }
+      },
+    }),
+    list_datasets: createTool({
+      id: 'list_datasets',
+      description: "The project's datasets, with each one's experiments when asked for one dataset.",
+      inputSchema: z.object({ datasetId: id.optional(), page: pageInput }),
+      execute: async input => {
+        try {
+          if (input.datasetId) {
+            const dataset = await project.datasets.get({ id: input.datasetId });
+            const { experiments, pagination } = await dataset.listExperiments({
+              page: input.page,
+              perPage: MAX_ROWS,
+            });
+            return {
+              rows: experiments.map(row =>
+                redactForModel({ id: row.id, status: row.status, createdAt: row.createdAt }),
+              ),
+              hasMore: pagination.hasMore,
+              page: input.page,
+            };
+          }
+          const { datasets, pagination } = await project.datasets.list({ page: input.page, perPage: MAX_ROWS });
+          return {
+            rows: datasets.map(row => redactForModel({ id: row.id, name: row.name })),
+            hasMore: pagination.hasMore,
+            page: input.page,
+          };
+        } catch (error) {
+          return failure(error);
+        }
+      },
+    }),
+    list_connections: createTool({
+      id: 'list_connections',
+      description:
+        'Connected accounts by owner: the whole project, the signed-in person (me), or one agent\u2019s own accounts.',
+      inputSchema: z.object({ scope: z.enum(['project', 'me', 'agent']), agentId: id.optional() }),
+      execute: async input => {
+        try {
+          if (input.scope === 'project') {
+            const rows = (await project.connect.listConnections()).filter(row => !row.resourceId);
+            return page(
+              rows.map(row => ({
+                id: row.id,
+                integrationId: row.integrationId,
+                status: row.status,
+                account: row.accountLabel ?? null,
+              })),
+            );
+          }
+          const rows = await owned(input.scope, input.agentId).listConnections();
+          return page(
+            rows.map(row => ({
+              id: row.id,
+              integrationId: row.integrationId,
+              status: row.status,
+              account: row.accountLabel ?? null,
+            })),
+          );
+        } catch (error) {
+          return failure(error);
+        }
+      },
+    }),
+    connect_account: createTool({
+      id: 'connect_account',
+      description:
+        'Start connecting a provider account for the project, the signed-in person, or one agent. Returns a sign-in link to show as text; the person finishes consent in their browser.',
+      inputSchema: z.object({ scope: z.enum(['project', 'me', 'agent']), agentId: id.optional(), provider: id }),
+      execute: async input =>
+        guard(
+          {
+            tool: 'connect_account',
+            summary: `Start a ${input.provider} connection for ${
+              input.scope === 'agent'
+                ? `agent ${input.agentId}`
+                : input.scope === 'me'
+                  ? 'the signed-in user'
+                  : 'the whole project'
+            }`,
+            details: {
+              scope: input.scope,
+              provider: input.provider,
+              ...(input.agentId ? { agentId: input.agentId } : {}),
+            },
+          },
+          async () => {
+            if (input.scope === 'project') {
+              const session = await project.connect.createConnectSession(input.provider);
+              return {
+                launchUrl: session.connectUrl ?? null,
+                note: 'Show this link as text for the person to open.',
+              };
+            }
+            const launch = await owned(input.scope, input.agentId).connect(input.provider);
+            return { launchUrl: launch.launchUrl, note: 'Show this link as text for the person to open.' };
+          },
+        ),
+    }),
+    disconnect_account: createTool({
+      id: 'disconnect_account',
+      description:
+        'Disconnect a connected account. Project accounts are shared: every agent and deployment using one loses it.',
+      inputSchema: z.object({ scope: z.enum(['project', 'me', 'agent']), agentId: id.optional(), connectionId: id }),
+      execute: async input =>
+        guard(
+          {
+            tool: 'disconnect_account',
+            summary: `Disconnect ${input.connectionId} (${
+              input.scope === 'project'
+                ? 'a project-wide account; everything using it loses access'
+                : input.scope === 'agent'
+                  ? `agent ${input.agentId}'s account`
+                  : 'your account'
+            })`,
+            details: {
+              scope: input.scope,
+              connectionId: input.connectionId,
+              ...(input.agentId ? { agentId: input.agentId } : {}),
+            },
+          },
+          async () => {
+            if (input.scope === 'project') {
+              await project.connect.disconnect(input.connectionId);
+            } else {
+              await owned(input.scope, input.agentId).disconnect(input.connectionId);
+            }
+            return { disconnected: input.connectionId };
+          },
+        ),
+    }),
+  };
+
+  return {
+    tools: {
+      ...tools,
+      ...diagnosisTools(project),
+      ...(options.coding ? codingTools(options.coding, guard) : {}),
+      ...(options.resourceId ? fleetTools(project, options.resourceId, guard) : {}),
+    },
+    instructions: [
+      PROJECT_TOOLS_INSTRUCTIONS,
+      DIAGNOSIS_INSTRUCTIONS,
+      ...(options.coding ? [CODING_INSTRUCTIONS] : []),
+      ...(options.resourceId ? [FLEET_INSTRUCTIONS] : []),
+    ].join('\n\n'),
+  };
 }
 
 type Guard = (
@@ -745,13 +799,32 @@ function fleetTools(project: MastraProject, resourceId: string, guard: Guard) {
     signal_agent: createTool({
       id: 'signal_agent',
       description:
-        "Send a note into a thread a managed agent already has with the person: it reaches the run in progress; on an idle thread it waits for the agent's next turn, or starts one when wake is true.",
-      inputSchema: z.object({
-        agentId: id,
-        threadId: id,
-        text: z.string().trim().min(1).max(4000),
-        wake: z.boolean().default(false),
-      }),
+        'Send a signal to a managed agent, into a thread it has with the person (threadId) or into one of its runs (runId). type user-message reads as the person speaking; reactive adds context from a system (tagName names it, e.g. ci-result, and defaults to system-reminder); notification reports an external event; system-reminder is guidance. A run in progress gets it on its next model request unless ifActive says otherwise; an idle thread keeps it for the next turn unless ifIdle is wake, which starts one. transient applies it to the current request only, never stored.',
+      inputSchema: z
+        .object({
+          agentId: id,
+          threadId: id.optional(),
+          runId: id.optional(),
+          type: z.enum(['user-message', 'reactive', 'notification', 'system-reminder']).default('user-message'),
+          text: z.string().trim().min(1).max(4000),
+          tagName: z
+            .string()
+            .regex(/^[A-Za-z_][\w.-]{0,63}$/, 'an XML-safe tag: a letter or _, then letters, digits, _, . or -')
+            .optional(),
+          attributes: z
+            .record(
+              z.string().regex(/^[A-Za-z_][\w.-]{0,63}$/, 'XML-safe attribute names'),
+              z.union([z.string().max(500), z.number(), z.boolean()]),
+            )
+            .refine(attributes => Object.keys(attributes).length <= 20, 'at most 20 attributes')
+            .optional(),
+          transient: z.boolean().optional(),
+          ifActive: z.enum(['deliver', 'persist', 'discard']).default('deliver'),
+          ifIdle: z.enum(['wake', 'persist', 'discard']).default('persist'),
+        })
+        .refine(input => (input.threadId === undefined) !== (input.runId === undefined), {
+          message: 'name exactly one of threadId or runId',
+        }),
       execute: async input => {
         let agent;
         try {
@@ -759,22 +832,40 @@ function fleetTools(project: MastraProject, resourceId: string, guard: Guard) {
         } catch (error) {
           return failure(error);
         }
+        const target = input.threadId ? `thread ${input.threadId}` : `run ${input.runId}`;
+        const idle = input.threadId
+          ? input.ifIdle === 'wake'
+            ? '; an idle thread starts a turn'
+            : input.ifIdle === 'persist'
+              ? '; an idle thread keeps it for the next turn'
+              : '; an idle thread drops it'
+          : '';
+        const signal = {
+          type: input.type,
+          contents: input.text,
+          ...(input.tagName ? { tagName: input.tagName } : {}),
+          ...(input.attributes ? { attributes: input.attributes } : {}),
+          ...(input.transient !== undefined ? { transient: input.transient } : {}),
+        };
         return guard(
           {
             tool: 'signal_agent',
-            summary: `Signal agent "${agent.name}" (${agent.id}) in thread ${input.threadId}; ${
-              input.wake ? 'an idle thread starts a turn' : 'an idle thread keeps it for the next turn'
-            }`,
+            summary: `Send a ${input.type} signal to agent "${agent.name}" (${agent.id}) in ${target}${idle}`,
             details: redactForModel(input) as Record<string, unknown>,
           },
           async () => {
-            const response = await agent.conversation.sendSignal({
-              resourceId,
-              threadId: input.threadId,
-              signal: { type: 'user-message', contents: input.text },
-              ifIdle: { behavior: input.wake ? 'wake' : 'persist' },
-            });
-            return { signalled: true, agentId: agent.id, threadId: input.threadId, runId: response.runId };
+            const ifActive = { behavior: input.ifActive };
+            const response = await agent.conversation.sendSignal(
+              input.threadId
+                ? { resourceId, threadId: input.threadId, signal, ifActive, ifIdle: { behavior: input.ifIdle } }
+                : { runId: input.runId!, signal, ifActive },
+            );
+            return {
+              signalled: true,
+              agentId: agent.id,
+              ...(input.threadId ? { threadId: input.threadId } : {}),
+              runId: response.runId,
+            };
           },
         );
       },
@@ -806,7 +897,7 @@ function codingTools(host: WorkstationCodingHost, guard: Guard) {
             tool: 'start_coding_task',
             summary: `Run Mastra Code in ${host.describe()}${input.repoUrl ? ` on ${input.repoUrl}` : ''}, ${
               input.autonomous
-                ? 'approving every tool itself (inside the sandbox only)'
+                ? 'approving every tool itself (inside the sandbox only; what it changes there persists for later runs)'
                 : 'asking before each edit and command'
             }`,
             details: redactForModel({

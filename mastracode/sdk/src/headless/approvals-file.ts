@@ -7,7 +7,8 @@
  *   {"toolCallId":"call-1","decision":"approve"}
  *
  * The tool stays parked until its line appears. Only `"approve"` approves; `"deny"` declines;
- * any other line is ignored, so a malformed answer never runs a tool. Suspensions are settled by
+ * any other line is ignored, so a malformed answer never runs a tool. Each line answers one request,
+ * so a tool call id the run reuses later waits for a new line. Suspensions are settled by
  * the base policy.
  */
 import { open } from 'node:fs/promises';
@@ -43,6 +44,8 @@ export function approvalsFilePolicy(path: string, options: ApprovalsFilePolicyOp
     for (const [toolCallId, resolve] of waiting) {
       const answer = answers.get(toolCallId);
       if (!answer) continue;
+      // An answer settles one request: a later call reusing the id waits for its own line.
+      answers.delete(toolCallId);
       waiting.delete(toolCallId);
       resolve(answer);
     }

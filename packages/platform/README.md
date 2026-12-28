@@ -111,6 +111,12 @@ Inference runs on the Mastra Gateway: `gatewayUrl` and `gatewayApiKey` fall back
 
 Pass `coding`, a `WorkstationCodingHost`, to let Operator take coding tasks. It adds three tools: `start_coding_task` (guarded by `confirm`, with the task, an optional repository URL and whether the run may proceed without asking), `list_coding_runs` (read-only) and `stop_coding_task` (guarded). The host decides where and how the work runs; its results pass through the same redaction before reaching the model, and a host that throws reaches the model as a failure carrying the error's message. `assistant.gatewayUrl` and `assistant.modelId` expose the resolved Gateway so a host can run on the same one.
 
+`create_agent` creates a managed agent (name, plain-text instructions, and optionally a description, Gateway model, connections, skills, built-in tools and code mode) after `confirm`, and returns its id. It refuses instructions that carry the `[redacted]` marker read tools leave in place of a secret.
+
+Pass `resourceId`, the person the assistant acts for, to add fleet tools: `delegate_task` posts a task as a new turn in one of that person's threads with an agent (creating the thread when none is named) and `signal_agent` sends a signal through the agent's signals API, into one of that person's threads or into a run by `runId`. The signal is a `user-message` unless the model picks `reactive` (with a `tagName` such as `ci-result`), `notification` or `system-reminder`; it can carry attributes and be `transient`. `ifActive` (default `deliver`) and `ifIdle` (default `persist`; `wake` starts a turn) say what happens to a running or idle thread. Both go through `confirm` first.
+
+Three read-only diagnosis tools are always on: `list_failing_runs` (failed traces and low-scored runs, optionally for one agent, in the last 24 hours unless widened), `inspect_failure` (one trace's failure path from the cause up, its slowest leaf spans, model calls, error logs and scores) and `compare_runs` (where a failing run first diverges from a passing one). Results are capped, and error text, logs and payloads pass through redaction before clipping, so a cut can't leave a credential half-masked. `read_agent_config` reports `instructionsEditable: false` when redaction or clipping altered the instructions the model saw, and `update_agent_config` refuses to write instructions back in that case.
+
 ### Background conversations
 
 Use `agent.conversation` for remote background turns and thread subscriptions. These methods are separate from the inherited `Agent` execution APIs. Platform subscriptions require a signed user session; a project token alone isn't sufficient.
@@ -154,6 +160,13 @@ await platform.deleteAgent('agent_123');
 const agent = await platform.getAgent('planner');
 const { open, due } = await agent.listOpenRequests('thread-1', { resourceId: 'user-1' });
 const events = await agent.listSignalActivity('thread-1', { resourceId: 'user-1' });
+// Send a signal into a thread (the managed-agent client's signal API, scoped to this agent).
+await agent.conversation.sendSignal({
+  threadId: 'thread-1',
+  resourceId: 'user-1',
+  signal: { type: 'user-message', contents: 'Status?' },
+  ifIdle: { behavior: 'persist' }, // 'wake' starts a run if the agent is idle
+});
 
 // Schedules: long-running participants. No public update route exists —
 // lifecycle is pause/resume or delete-and-recreate.
@@ -183,7 +196,7 @@ Signal reads parse the thread's stored messages with the same semantics the Mana
 
 ### Traces and logs
 
-`getObservability()` returns a read-only client for the project's traces, spans, and logs. Traces are stored in the project's region: its production environment's region, otherwise its oldest environment's, and the US for a project without environments. The query service places projects in `us` or `eu`; if your endpoint map has an entry for the project's exact region (for example `apac`), that endpoint is used instead, as deploys with that region's endpoint export there; add it only when they do. A region code the Platform doesn't list is refused rather than placed in `us`. Map each region to its query service URL with `observabilityEndpoints` or the `MASTRA_PLATFORM_OBSERVABILITY_ENDPOINTS` environment variable (a JSON object). The SDK doesn't guess hostnames or fall back to another region: a region without an endpoint throws `PlatformObservabilitySetupError` before any trace is requested.
+`getObservability()` returns a read-only client for the project's traces, spans, and logs. Traces are stored in the project's region: its production environment's region, otherwise its oldest environment's, and the US for a project without environments. The query service places projects in `us` or `eu`; if your endpoint map has an entry for the project's exact region (for example `apac`), that endpoint is used instead, as deploys with that region's endpoint export there; add it only when they do. A region code the Platform doesn't list is refused rather than placed in `us`. On the production Platform (`https://platform.mastra.ai`, the default API URL) the SDK uses the Platform's own query services, so no setup is needed. Against any other API, such as staging or a local Platform, map each region to its query service URL with `observabilityEndpoints` or the `MASTRA_PLATFORM_OBSERVABILITY_ENDPOINTS` environment variable (a JSON object); either one also overrides the production defaults. The SDK never falls back to another region: a region without an endpoint throws `PlatformObservabilitySetupError` before any trace is requested.
 
 ```ts
 import { MastraPlatform } from '@mastra/platform';
@@ -199,9 +212,10 @@ const { items, hasMore } = await observability.listTraces({ status: 'error', per
 const trace = await observability.getTrace(items[0]!.traceId);
 const span = await observability.getSpan(trace.traceId, trace.spans[0]!.spanId);
 const logs = await observability.listLogs({ traceId: trace.traceId });
+const scores = await observability.listScores({ traceId: trace.traceId });
 ```
 
-Every request carries the project and organization scope. `environmentId` only filters results by that environment; it never changes which region is queried. Pass `allEnvironments: true` to `listTraces()` or `listLogs()` to include every environment and managed-agent runs with no environment, for example when looking up a run by `runId` or `threadId`. Endpoints must use HTTPS (plain HTTP is accepted only for loopback addresses), and redirects are rejected so credentials aren't sent elsewhere. Span inputs and outputs are application data and can contain sensitive values.
+Every request carries the project and organization scope. `environmentId` only filters results by that environment; it never changes which region is queried. `listScores()` filters by `traceId`, `scorerId`, `entityName` (the scored agent's or workflow's name) and an `after`/`before` range, newest first. Pass `allEnvironments: true` to `listTraces()`, `listLogs()` or `listScores()` to include every environment and managed-agent runs with no environment, for example when looking up a run by `runId` or `threadId`. Endpoints must use HTTPS (plain HTTP is accepted only for loopback addresses), and redirects are rejected so credentials aren't sent elsewhere. Span inputs and outputs are application data and can contain sensitive values.
 
 ### Memory, knowledge, connected accounts, and sandboxes
 
@@ -269,6 +283,23 @@ With a user-session token, `platform.listOrganizations()` lists the organization
 const organizations = await platform.listOrganizations();
 const eu = platform.withOrganization(organizations.find(org => org.name === 'Acme EU')!.id);
 const projects = await eu.projects.list();
+```
+
+Knowledge, file systems, sandboxes and browser sessions accept organization API keys and project tokens, but not a person's CLI sign-in. `project.withAccessToken(key)` returns the same project and organization reading with another credential, so a tool signed in as a person can read them with an organization API key. The original handle is unchanged.
+
+```ts
+const keyed = project.withAccessToken(process.env.MASTRA_ORG_API_KEY!);
+const files = await keyed.inspectFilesystem('fs_123');
+```
+
+`project.requestMcp(init)` sends one request to the Platform's hosted MCP server (`/v1/mcp`) with the client's credentials and organization, and returns the response unread, JSON or an event stream. A host can relay it to an MCP client that holds no credentials of its own; any `authorization` or `x-organization-id` header in `init` is replaced.
+
+```ts
+const response = await project.requestMcp({
+  method: 'POST',
+  headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+  body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+});
 ```
 
 ### Environments

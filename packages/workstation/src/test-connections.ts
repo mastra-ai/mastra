@@ -21,6 +21,10 @@ export interface ConnectionControls {
   complete(connectionId: string, accountLabel: string): void;
   /** Delays session creation until the returned function is called. */
   holdSessions(): () => void;
+  /** Leaves pending connections unlisted until they finish, as the Platform can before the provider handshake lands. */
+  hidePending(): void;
+  /** Refuses changes through the integrations API until a recent sign-in, as the Platform does for an old CLI login. */
+  requireRecentSignIn(required: boolean): void;
 }
 
 const catalog = [
@@ -54,10 +58,17 @@ export function mountConnections(
   const rows = new Map(options.rows.map(row => [row.id, { ...row }]));
   let requests: string[] = [];
   let sessionHold: Promise<void> | undefined;
+  let pendingHidden = false;
+  let signInRequired = false;
   const expiresAt = () => new Date(Date.now() + 30 * 60_000).toISOString();
   const vendorLink = (id: string) => `https://connect.example.test/oauth?session_token=tok_${id}`;
   const visible = (resource: string | null) =>
-    [...rows.values()].filter(row => !row.unlinked && (row.resourceId === null || row.resourceId === resource));
+    [...rows.values()].filter(
+      row =>
+        !row.unlinked &&
+        !(pendingHidden && row.status === 'pending') &&
+        (row.resourceId === null || row.resourceId === resource),
+    );
   const create = async (integrationId: string, resourceId: string | null) => {
     await sessionHold;
     const id = `conn-${integrationId}-${randomUUID().slice(0, 6)}`;
@@ -69,9 +80,29 @@ export function mountConnections(
     requests.push(`${c.req.method} ${c.req.path}${new URL(c.req.url).search}`);
     const token = c.req.header('authorization')?.replace(/^Bearer /, '') ?? '';
     if (!options.tokens.includes(token)) return c.json({ error: 'Unauthorized' }, 401);
+    if (signInRequired && c.req.method !== 'GET')
+      return c.json(
+        {
+          type: 'authorization_error',
+          title: 'Forbidden',
+          status: 403,
+          code: 'confirmation_required',
+          detail: 'Sign in again to continue: log in with the CLI again, or reconnect your MCP client.',
+        },
+        403,
+      );
     return next();
   });
   app.get('/v2/integrations', c => c.json({ integrations: catalog }));
+  // The organization's shared connections, linked to this project or not; end-user rows only on request.
+  app.get('/v2/connections', c => {
+    const provider = c.req.query('providerKey');
+    return c.json({
+      connections: [...rows.values()].filter(
+        row => row.resourceId === null && (!provider || row.integrationId === provider),
+      ),
+    });
+  });
   app.get('/v2/projects/:projectId/connections', c => {
     if (c.req.param('projectId') !== options.projectId) return c.json({ connections: [] });
     const resourceId = c.req.query('resourceId');
@@ -212,6 +243,12 @@ export function mountConnections(
     complete(connectionId, accountLabel) {
       const row = rows.get(connectionId);
       if (row) Object.assign(row, { status: 'active', accountLabel });
+    },
+    hidePending() {
+      pendingHidden = true;
+    },
+    requireRecentSignIn(required) {
+      signInRequired = required;
     },
     holdSessions() {
       let resume = () => {};

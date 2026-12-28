@@ -15,6 +15,8 @@ export class TextField {
   constructor(
     private readonly options: {
       placeholder?: string;
+      /** Shows a dot for every character, for a secret. */
+      mask?: boolean;
       onChange?: (value: string) => void;
       onSubmit: (value: string) => void;
     },
@@ -65,7 +67,7 @@ export class TextField {
   /** One line, scrolled horizontally so the cursor stays visible. */
   render(width: number, focused: boolean, theme: Theme): string {
     if (width <= 0) return '';
-    const chars = [...this.#value];
+    const chars = this.options.mask ? [...this.#value].map(() => '•') : [...this.#value];
     if (!chars.length) {
       const caret = focused ? paint(' ', { inverse: true }) : '';
       const placeholder = this.options.placeholder ?? '';

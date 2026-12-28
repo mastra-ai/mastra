@@ -25,12 +25,27 @@ export class Agents extends Screen {
     private readonly onNew: () => void,
   ) {
     super(env);
-    this.#picker = new Picker('Managed agents', 'Enter chat · Ctrl+N new agent · Ctrl+E configure · /refresh', {
-      onSelect: choice => onSelect(choice.id),
-      onCommand: value => void this.#command(value),
-    });
+    this.#picker = new Picker(
+      'Managed agents',
+      '↑↓ select · Enter open · type to filter · Ctrl+N new agent · Ctrl+E configure',
+      '',
+      {
+        onSelect: choice => onSelect(choice.id),
+        onCommand: value => void this.#command(value),
+      },
+    );
     this.#picker.state = { kind: 'loading', message: 'Loading agents…' };
     this.changed();
+  }
+
+  /** True while something is typed in the list's filter. */
+  get filtering(): boolean {
+    return this.#picker.filtering;
+  }
+
+  /** The agents from the last load that answered. */
+  get agents(): readonly Choice[] {
+    return this.#picker.items;
   }
 
   protected override effects(): void {
@@ -88,15 +103,12 @@ export class Agents extends Screen {
       this.changed();
     };
     try {
-      if (value === '/refresh') {
-        this.#revision++;
-        this.changed();
-      } else if (value === '/setup yes') {
+      if (value === '/setup yes') {
         notice('Provisioning managed agents…');
         await this.project.setupAgents();
         this.#revision++;
         this.changed();
-      } else notice('Ctrl+N new agent · /setup yes · /refresh');
+      } else notice(`${value} is not a command here; /setup yes enables managed agents.`);
     } catch (error) {
       notice(describeError(error));
     } finally {

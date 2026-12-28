@@ -4,7 +4,9 @@ import { describeError, messageText, redactText, safeText, SIGN_IN_AGAIN } from 
 
 describe('Terminal conversation text', () => {
   it('removes screen, title, hyperlink, and control commands from remote text', () => {
-    expect(safeText('\x1b[2JHello\x1b]0;Untrusted title\x07\r\x00\x08\x9b world\n\t你好')).toBe('Hello world\n\t你好');
+    expect(safeText('\x1b[2JHello\x1b]0;Untrusted title\x07\r\x00\x08\x9b world\n你好')).toBe('Hello world\n你好');
+    // Tabs become spaces at 8-column stops from each line's start, so a line is as wide as it's measured.
+    expect(safeText('a\tbc\td\n\tx')).toBe('a       bc      d\n        x');
     expect(safeText('\x1b]8;;https://example.com\x07label\x1b]8;;\x07')).toBe('label');
   });
 

@@ -62,6 +62,10 @@ program
   .option('--project <id>', 'Project to show first (defaults to the first listed)')
   .option('--resource-id <id>', 'Signed-in user ID (defaults to the CLI login)')
   .option('--api-url <url>', 'Platform API URL (defaults to MASTRA_PLATFORM_API_URL)')
+  .option(
+    '--nvim-config [dir]',
+    "Run your own Neovim config in sandbox editors instead of the Workstation's (defaults to ~/.config/nvim; or set MASTRA_WORKSTATION_NVIM_CONFIG)",
+  )
   .action(lazyAction(() => import('./commands/studio/workstation.js').then(m => m.workstationAction)));
 
 configureCreateCommand(program.command('create')).action(

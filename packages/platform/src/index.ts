@@ -69,6 +69,7 @@ export type {
   PlatformAgentRecord,
   PlatformAgentRunOptions,
   PlatformAgentConfig,
+  PlatformThreadSandbox,
 } from './agents/platform-agent';
 export {
   isKnownInstructionBlock,
@@ -103,12 +104,18 @@ export { signalActivityIn, signalRequestsIn } from './agents/signals';
 export type { PlatformSignalEvent, PlatformSignalRequest, PlatformSignalRequests } from './agents/signals';
 export { PlatformOwnedConnections } from './connections';
 export type { PlatformConnectLaunch, PlatformConnectProvider, PlatformOwnedConnection } from './connections';
-export { WorkstationAssistant, PlatformAssistantSetupError, redactForModel } from './assistant/index';
+export {
+  WorkstationAssistant,
+  PlatformAssistantSetupError,
+  createWorkstationTools,
+  redactForModel,
+} from './assistant/index';
 export type {
   WorkstationAssistantOptions,
   WorkstationAssistantAction,
   WorkstationCodingHost,
   WorkstationCodingTask,
+  WorkstationToolsOptions,
 } from './assistant/index';
 export type {
   PlatformThreadChunk,
