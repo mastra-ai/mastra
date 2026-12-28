@@ -350,6 +350,12 @@ export interface ThreadHistoryPayload {
    * Durable agents that hold threads through memory storage read it from there instead.
    */
   activeRunId: string | null;
+  /**
+   * The thread's saved prompt suggestion, when it has one. Offer it while the message it follows
+   * is still the thread's last one.
+   * @experimental
+   */
+  promptSuggestion?: { text: string; afterMessageId: string };
 }
 
 interface StartPayload {
@@ -947,7 +953,7 @@ export type UserMessageCancelledChunk = BaseChunkType & {
  * Also saved as `thread.metadata.mastra.promptSuggestion`.
  * @experimental
  */
-export type PromptSuggestionChunk = {
+export type PromptSuggestionChunk = BaseChunkType & {
   type: 'data-prompt-suggestion';
   transient: true;
   data: { threadId: string; text: string; afterMessageId: string };

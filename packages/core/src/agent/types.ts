@@ -34,6 +34,7 @@ import type {
 } from '../llm/model/base.types';
 import type { ModelConfigModelSettings } from '../llm/model/model-settings';
 import type { ProviderOptions } from '../llm/model/provider-options';
+import type { MastraLanguageModel } from '../llm/model/shared.types';
 import type { IMastraLogger } from '../logger';
 import type { ReasoningLevel } from '../loop/types';
 import type { Mastra } from '../mastra';
@@ -1374,7 +1375,8 @@ export type AgentExecuteOnFinishOptions = {
   waitUntil?: WaitUntilFn;
   /** The run's `suggestNextPrompt`. Already unset for runs that were aborted or tripwired. */
   suggestNextPrompt?: AgentExecutionOptions['suggestNextPrompt'];
-  onPromptSuggestion?: AgentExecutionOptions['onPromptSuggestion'];
+  /** Model the run used. */
+  model?: MastraLanguageModel;
 };
 
 export type AgentMethodType = 'generate' | 'stream' | 'generateLegacy' | 'streamLegacy';

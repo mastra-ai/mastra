@@ -5,14 +5,15 @@ import type { DynamicArgument } from '../../types';
 /**
  * Settings for predicting the user's next message, the text a chat composer can offer as a
  * one-key shortcut once the agent has replied. Pass `true` on the `suggestNextPrompt` run option
- * for the defaults.
+ * for the defaults. Settings passed on a run itself don't reach another process or a resume after a
+ * tool approval: those use the settings in the agent's `defaultOptions`.
  */
 export interface PromptSuggestionsConfig<TRequestContext extends Record<string, any> | unknown = unknown> {
   /**
    * Model that writes the suggestion. `'auto'`, the default, picks a low-cost model from the
-   * provider of the agent's model, such as `anthropic/claude-haiku-5-5` for an Anthropic agent,
-   * and falls back to the agent's own model when no such model is known or the agent's model was
-   * built with its own client or credentials.
+   * provider of the run's model, such as `anthropic/claude-haiku-5-5` for an Anthropic one, and calls
+   * it with the same credentials. It uses the run's own model when no such model is known, or when
+   * that model is an AI SDK instance or has a custom endpoint, which may not serve another one.
    */
   model?: DynamicArgument<'auto' | MastraModelConfig, TRequestContext>;
   /** System prompt for the suggestion call. Replaces the built-in prompt. */
@@ -23,7 +24,7 @@ export interface PromptSuggestionsConfig<TRequestContext extends Record<string, 
    */
   providerOptions?: ProviderOptions;
   /** Most recent conversation turns (a user message or an agent reply) the model reads. Defaults to 12. */
-  maxTurns?: number;
+  lastTurns?: number;
   /** Longest suggestion, in characters, that is returned. Longer ones are discarded. Defaults to 200. */
   maxLength?: number;
 }
@@ -37,15 +38,22 @@ export interface PromptSuggestion {
 }
 
 /**
- * The settings a run suggests with, from its `suggestNextPrompt` over the agent's default, or
- * `undefined` for no suggestion. Settings are one unit: `true` keeps the default's settings (or
- * the built-in ones), `false` turns suggestions off, an object replaces the default and unset keeps it.
+ * A run's `suggestNextPrompt` over the agent's default: settings the run passes win and the others
+ * keep the default's, `true` keeps them all, `false` turns suggestions off and unset keeps the
+ * default. One level deep, so a run's `model` never picks up the key of the default's.
  */
-export function suggestNextPromptForRun(
+export function mergeSuggestNextPrompt(
   callValue: boolean | PromptSuggestionsConfig | undefined,
-  defaultValue?: boolean | PromptSuggestionsConfig,
+  defaultValue: boolean | PromptSuggestionsConfig | undefined,
+): boolean | PromptSuggestionsConfig | undefined {
+  if (callValue === undefined) return defaultValue;
+  if (callValue === false || typeof defaultValue !== 'object') return callValue;
+  return callValue === true ? defaultValue : { ...defaultValue, ...callValue };
+}
+
+/** The settings a merged `suggestNextPrompt` suggests with, or `undefined` when suggestions are off. */
+export function resolveSuggestNextPrompt(
+  value: boolean | PromptSuggestionsConfig | undefined,
 ): PromptSuggestionsConfig | undefined {
-  const value = callValue ?? defaultValue;
-  if (value === true) return typeof defaultValue === 'object' ? defaultValue : {};
-  return value || undefined;
+  return value === true ? {} : value || undefined;
 }

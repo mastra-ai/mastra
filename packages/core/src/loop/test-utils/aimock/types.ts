@@ -418,8 +418,6 @@ export interface RunLoopScenarioOptions {
   memoryOptions?: Pick<MemoryConfigInternal, 'lastMessages' | 'semanticRecall' | 'observationalMemory' | 'readOnly'>;
   /** Forwarded to `agent.stream({ memory: { onTitleGenerated } })`. */
   onTitleGenerated?: (title: string) => void | Promise<void>;
-  /** Forwarded to `agent.stream({ onPromptSuggestion })`. */
-  onPromptSuggestion?: (suggestion: { text: string; afterMessageId: string }) => void | Promise<void>;
   /** Forwarded to `agent.stream({ tracingOptions })`. */
   tracingOptions?: TracingOptions;
   /**

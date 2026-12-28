@@ -221,6 +221,8 @@ export type LoopConfig<OUTPUT = undefined> = {
    * it and the runtime never asks about those, so they must not stand in for it.
    */
   stepOwner?: object;
+  /** @internal Whether the run suggests the user's next prompt, saved with a suspension so its resume does too. */
+  suggestNextPrompt?: boolean;
   returnScorerData?: boolean;
   prepareStep?: PrepareStepFunction;
   /**

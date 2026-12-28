@@ -1,7 +1,8 @@
 import { MastraLLMVNext } from '../../llm/model/model.loop';
-import type { WidenedMastraModelConfig } from '../../llm/model/shared.types';
+import type { MastraLanguageModel, WidenedMastraModelConfig } from '../../llm/model/shared.types';
 import type { MastraMemory } from '../../memory/memory';
 import { resolveObservabilityContext } from '../../observability/context-factory';
+import type { TracingContext } from '../../observability/types';
 import type { RequestContext } from '../../request-context';
 import { resolveDynamicArgument } from '../../utils/dynamic-argument';
 import type { Agent } from '../agent';
@@ -14,7 +15,7 @@ import { buildPromptSuggestionTranscript } from './transcript';
 import type { PromptSuggestionTranscript } from './transcript';
 import type { PromptSuggestion, PromptSuggestionsConfig } from './types';
 
-const DEFAULT_MAX_TURNS = 12;
+const DEFAULT_LAST_TURNS = 12;
 const DEFAULT_MAX_LENGTH = 200;
 // Room for the few models whose thinking can't be switched off, plus a one-line answer.
 const MAX_OUTPUT_TOKENS = 1_024;
@@ -27,10 +28,13 @@ export interface SuggestNextPromptAfterRunOptions {
   threadId: string;
   resourceId: string;
   requestContext: RequestContext;
+  /** Model the run used, which `'auto'` picks from. Defaults to the agent's own. */
+  runModel?: MastraLanguageModel;
+  /** Parents the suggestion's model call to the run's span, so its usage is counted with the run's. */
+  tracingContext?: TracingContext;
   /** Aborted when a new run starts on the thread. */
   abortSignal: AbortSignal;
   publish: (suggestion: PromptSuggestion) => Promise<void>;
-  onPromptSuggestion?: (suggestion: PromptSuggestion) => void | Promise<void>;
 }
 
 /** What a suggestion reads from its agent. A `Pick`, so an agent of any generics fits. */
@@ -41,7 +45,7 @@ type SuggestingAgent = Pick<
 
 type GenerateOptions = Pick<
   SuggestNextPromptAfterRunOptions,
-  'config' | 'memory' | 'threadId' | 'resourceId' | 'requestContext' | 'abortSignal'
+  'config' | 'memory' | 'threadId' | 'resourceId' | 'requestContext' | 'runModel' | 'tracingContext' | 'abortSignal'
 >;
 
 function isAuto(model: 'auto' | WidenedMastraModelConfig): model is 'auto' {
@@ -52,20 +56,22 @@ async function resolveModel(
   agent: SuggestingAgent,
   { model }: PromptSuggestionsConfig,
   requestContext: RequestContext,
+  runModel: MastraLanguageModel | undefined,
 ): Promise<ResolvedPromptSuggestionModel> {
   const configured: 'auto' | WidenedMastraModelConfig | undefined =
     model && (await resolveDynamicArgument(model, { requestContext, mastra: agent.getMastraInstance() }));
-  if (!configured || isAuto(configured))
-    return resolveAutoPromptSuggestionModel(await agent.getModel({ requestContext }));
+  if (!configured || isAuto(configured)) {
+    return resolveAutoPromptSuggestionModel(runModel ?? (await agent.getModel({ requestContext })));
+  }
   return { model: configured, lookupId: lookupIdOf(configured) };
 }
 
 async function callModel(
   agent: SuggestingAgent,
-  { config, requestContext, abortSignal }: GenerateOptions,
+  { config, requestContext, runModel, tracingContext, abortSignal }: GenerateOptions,
   transcript: PromptSuggestionTranscript,
 ): Promise<PromptSuggestion | null> {
-  const resolved = await resolveModel(agent, config, requestContext);
+  const resolved = await resolveModel(agent, config, requestContext, runModel);
   const llm = await agent.getLLM({ requestContext, model: resolved.model });
   // `getLLM` builds a `MastraLLMVNext` exactly when the model is AI SDK v5 or later.
   if (!(llm instanceof MastraLLMVNext)) {
@@ -92,7 +98,7 @@ async function callModel(
   const result = llm.stream({
     methodType: 'generate',
     requestContext,
-    ...resolveObservabilityContext({}),
+    ...resolveObservabilityContext({ tracingContext }),
     messageList,
     agentId: agent.id,
     agentName: agent.name,
@@ -121,9 +127,9 @@ async function generatePromptSuggestion(
     const thread = await memory.getThreadById({ threadId });
     if (!thread || thread.resourceId !== resourceId) return null;
 
-    const maxTurns = Math.max(config.maxTurns ?? DEFAULT_MAX_TURNS, 1);
-    // A turn with tool calls is stored as several messages, so read more than `maxTurns`.
-    const perPage = Math.min(maxTurns * 4, 100);
+    const lastTurns = Math.max(config.lastTurns ?? DEFAULT_LAST_TURNS, 1);
+    // A turn with tool calls is stored as several messages, so read more than `lastTurns`.
+    const perPage = Math.min(lastTurns * 4, 100);
     const { messages } = await memory.recall({
       threadId,
       resourceId,
@@ -135,7 +141,7 @@ async function generatePromptSuggestion(
     });
     // `Memory` returns a page in time order whichever way it read it; a plain store returns it as asked.
     const oldestFirst = [...messages].sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
-    const transcript = buildPromptSuggestionTranscript(oldestFirst, maxTurns, {
+    const transcript = buildPromptSuggestionTranscript(oldestFirst, lastTurns, {
       // A full page may start mid-thread, after the user's message of a long turn.
       startsThread: messages.length < perPage,
     });
@@ -176,14 +182,14 @@ export function setThreadPromptSuggestion(
 
 /**
  * Predicts the user's next message once a run has ended, saves it as
- * `thread.metadata.mastra.promptSuggestion`, pushes it to thread subscribers and calls the run's
- * `onPromptSuggestion`. Never throws: every failure is logged. Shared by `Agent` and `DurableAgent`.
+ * `thread.metadata.mastra.promptSuggestion` and pushes it to thread subscribers. Never throws: every
+ * failure is logged. Shared by `Agent` and `DurableAgent`.
  */
 export async function suggestNextPromptAfterRun(
   agent: SuggestingAgent,
   options: SuggestNextPromptAfterRunOptions,
 ): Promise<void> {
-  const { memory, threadId, resourceId, publish, onPromptSuggestion } = options;
+  const { memory, threadId, resourceId, publish } = options;
   const suggestion = await generatePromptSuggestion(agent, options);
   if (!suggestion) return;
 
@@ -204,11 +210,5 @@ export async function suggestNextPromptAfterRun(
     await publish(suggestion);
   } catch (error) {
     agent.__getLogger().warn('Failed to publish the prompt suggestion', { agent: agent.name, threadId, error });
-  }
-
-  try {
-    await onPromptSuggestion?.(suggestion);
-  } catch (error) {
-    agent.__getLogger().warn('Error in onPromptSuggestion callback', { agent: agent.name, threadId, error });
   }
 }

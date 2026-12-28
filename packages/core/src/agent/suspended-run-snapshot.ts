@@ -172,13 +172,14 @@ export function getSnapshotScopes(
   return undefined;
 }
 
-/** The run-level `returnScorerData` a suspended run started with, persisted beside its stream state. */
-export function getSnapshotReturnScorerData(
+/** A run-level flag a suspended run started with, persisted beside its stream state. */
+export function getSnapshotRunFlag(
   existingSnapshot: WorkflowRunState | null | undefined,
+  flag: 'returnScorerData' | 'suggestNextPrompt',
 ): boolean | undefined {
   for (const key in existingSnapshot?.context) {
     const step = existingSnapshot?.context[key];
-    const persisted = step?.status === 'suspended' ? step.suspendPayload?.__returnScorerData : undefined;
+    const persisted = step?.status === 'suspended' ? step.suspendPayload?.[`__${flag}`] : undefined;
     if (typeof persisted === 'boolean') return persisted;
   }
   return undefined;

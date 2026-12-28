@@ -450,7 +450,6 @@ export async function runLoopScenario(opts: RunLoopScenarioOptions): Promise<Loo
     resourceId,
     memoryOptions,
     onTitleGenerated,
-    onPromptSuggestion,
     workspace,
     agents,
     workflows,
@@ -627,7 +626,6 @@ export async function runLoopScenario(opts: RunLoopScenarioOptions): Promise<Loo
     ...(clientTools ? { clientTools } : {}),
     ...(toolChoice ? { toolChoice } : {}),
     ...(suggestNextPrompt !== undefined ? { suggestNextPrompt } : {}),
-    ...(onPromptSuggestion ? { onPromptSuggestion } : {}),
     ...memoryOption,
   };
 

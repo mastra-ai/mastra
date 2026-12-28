@@ -652,8 +652,10 @@ export function createMapResultsStep<OUTPUT = undefined>({
                 waitUntil: options.serverless?.waitUntil,
                 // Aborted, suspended and failed runs returned above; a tripwire rejects the answer.
                 suggestNextPrompt:
-                  (context?.outputResultTripwire ?? payload.tripwire) ? undefined : options.suggestNextPrompt,
-                onPromptSuggestion: options.onPromptSuggestion,
+                  (context?.outputResultTripwire ?? payload.tripwire) || payload.finishReason === 'tripwire'
+                    ? undefined
+                    : options.suggestNextPrompt,
+                model: capabilities.llm.getModel(),
               });
             } catch (e) {
               capabilities.logger.error('Error saving memory on finish', {
@@ -721,6 +723,7 @@ export function createMapResultsStep<OUTPUT = undefined>({
         },
         abortSignal: options.abortSignal,
         stepOwner: options.stepOwner,
+        suggestNextPrompt: options.suggestNextPrompt === undefined ? undefined : !!options.suggestNextPrompt,
         whileSavingReply: <T>(save: () => Promise<T>) =>
           agentThreadStreamRuntime.whileSavingReply(options.stepOwner as AbortSignal | undefined, save),
       },
