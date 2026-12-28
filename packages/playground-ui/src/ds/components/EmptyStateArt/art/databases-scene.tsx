@@ -1,5 +1,6 @@
 import { s } from './scene-style';
 import type { SceneProps } from './scene-style';
+import './databases-scene.css';
 
 export function DatabasesScene({ id }: SceneProps) {
   return (

@@ -12,6 +12,7 @@ import type { UseMutationResult, UseQueryOptions, UseQueryResult } from '@tansta
 
 import { useFactory } from './context';
 import { factoryKeys } from './keys';
+import { usePendingBoardEdits, withBoardEdits } from './pending-board-edits';
 import { FEED_STALE_TIME } from './stale-time';
 
 /** The read behind `useBoardCatalog`, also used to load the catalog ahead of a page. */
@@ -27,10 +28,14 @@ export function boardCatalogQueryOptions(
   });
 }
 
-/** The project's boards, each with its phases and the phase that plays each part of the pull request loop. */
+/**
+ * The project's boards, each with its phases and the phase that plays each part of the pull request loop. An edit made
+ * with `useEditBoardMutation` shows here while it saves.
+ */
 export function useBoardCatalog(factoryProjectId: string | undefined): UseQueryResult<InstalledBoardInfo[]> {
   const factory = useFactory(factoryProjectId);
-  return useQuery({ ...boardCatalogQueryOptions(factory), select: data => data.boards });
+  const edits = usePendingBoardEdits(factoryProjectId);
+  return useQuery({ ...boardCatalogQueryOptions(factory), select: data => withBoardEdits(data.boards, edits) });
 }
 
 /**

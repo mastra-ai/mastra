@@ -18,6 +18,8 @@ export interface CardDraftFrameCard {
 export interface CardDraftFrameValues {
   /** The draft panel's body: `CardDraftOverview`, or `CardDraftOverview.Skeleton` while the host reads. */
   overview?: ReactNode;
+  /** The cards under it: `CardPhasesPanel`. */
+  panels?: ReactNode;
   /** Who holds the card, and the moves the host sends: `useCardControls` from `@mastra/react`. Without it the header shows no stage bar. */
   controls?: CardControls;
 }
@@ -25,7 +27,7 @@ export interface CardDraftFrameValues {
 /** The header and panel of `draft`'s page: the card's stage bar, and the card. Undefined without a draft. */
 export function useCardDraftFrame(
   draft: CardDraftFrameCard | undefined,
-  { overview, controls }: CardDraftFrameValues = {},
+  { overview, panels, controls }: CardDraftFrameValues = {},
 ): SessionFrameSlots | undefined {
   const { factoryProjectId } = useSessionHost();
   if (!draft || !factoryProjectId) return undefined;
@@ -36,6 +38,7 @@ export function useCardDraftFrame(
       ? {
           subject: lead => <PanelSubject lead={lead} title={item.title} />,
           overview: () => overview,
+          panels: () => panels,
         }
       : undefined,
     headerCenter:

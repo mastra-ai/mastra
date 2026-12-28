@@ -1,4 +1,6 @@
 import type { CSSProperties } from 'react';
+import { overlaySurfaceStyle } from '@/ds/primitives/raised-surface';
+import { cn } from '@/lib/utils';
 import './panel-reveal.css';
 
 const COLUMN_REM = 44;
@@ -49,22 +51,36 @@ export const cardHeightClass = {
   full: 'h-full',
 };
 
+/** One card of the panel's stack. */
+export const panelCardClass = cn('pointer-events-auto shrink-0', overlaySurfaceStyle, cardRadiusClass);
+
+/** The panel's cards in one column no taller than `--panel-room`, whatever grows inside them. The gaps between
+ * them stay out of the way of what is behind. */
+const panelStackClass = 'flex flex-col gap-3';
+
 /** `cqh` of the page header's layer, which spans the page. The host sets `--chat-header-top` on
  * that layer; without a header there is no inset to leave. */
-export const cardTrackClass = 'h-[calc(100cqh-2*var(--chat-header-top,0px))]';
+export const cardTrackClass = `${panelStackClass} [--panel-room:calc(100cqh-2*var(--chat-header-top,0px))] h-(--panel-room)`;
+
+/** The cards under the first one: they keep their height while the first gives way and scrolls, until it is
+ * down to 10rem. Only then do they give way too, never below their header rows. */
+export const sidePanelsClass =
+  'flex min-h-0 shrink-0 flex-col gap-3 empty:hidden max-h-[max(6.25rem,calc(var(--panel-room)-10rem))]';
 
 export type WorkspacePanelSize = keyof typeof cardHeightClass;
 
-const popoverBoundsClass = '[--popover-room:min(40rem,80vh)] w-[min(var(--workspace-card-max),calc(100vw-1.5rem))]';
+/** Base UI sets `--available-height` on the popup's positioner: the room between the trigger and the window's edge. */
+export const popoverTrackClass = `${panelStackClass} [--panel-room:min(40rem,80vh,var(--available-height,80vh))] max-h-(--panel-room) w-[min(var(--workspace-card-max),calc(100vw-1.5rem))]`;
 
-export const popoverSizeClass: Record<WorkspacePanelSize, string> = {
-  compact: `h-auto min-h-0 max-h-(--popover-room) ${popoverBoundsClass}`,
-  full: `h-(--popover-room) ${popoverBoundsClass}`,
+/** A length where the dock takes a percentage: the popup is as tall as its cards, so it has no height to share. */
+export const popoverCardHeightClass: Record<WorkspacePanelSize, string> = {
+  compact: 'h-auto',
+  full: 'h-(--panel-room)',
 };
 
 export const treeRowContainmentClass = '[content-visibility:auto] [contain-intrinsic-size:auto_1.75rem]';
 
-export { overviewClass } from '@/domains/factory';
+export { overviewClass } from '../../session-layout';
 
 /** Read through descendant selectors: a variable or `group-*` variant on this box would restyle the whole transcript. */
 export const panelStateAttributes = (docked: boolean, moved: boolean) => ({

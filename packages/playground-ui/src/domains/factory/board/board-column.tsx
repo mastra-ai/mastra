@@ -1,6 +1,8 @@
 import type { DragPayload } from './board-drag';
 import { PhaseIcon } from './board-icons';
 import type { BoardStageId, PhaseLook } from './board-icons';
+import { PhaseHeadingIcon, PhaseHeadingName } from './phase-heading';
+import type { PhaseHeadingEdits } from './phase-heading';
 
 import { useBoardDropZone } from './use-board-drop-zone';
 import { Badge } from '@/ds/components/Badge';
@@ -52,6 +54,7 @@ export function BoardColumnHeader({
   phase,
   stage,
   label,
+  edits,
   taskCount,
   badge,
   collapsed,
@@ -61,6 +64,8 @@ export function BoardColumnHeader({
 }: {
   stage: BoardStageId;
   label: string;
+  /** Makes the phase's icon and name editable; absent for someone who can't edit the board. */
+  edits?: PhaseHeadingEdits;
   taskCount: number;
   /** What the phase's icon is drawn from: its stored icon and its kind. */
   phase?: PhaseLook;
@@ -86,9 +91,9 @@ export function BoardColumnHeader({
         </Txt>
         <div className="absolute top-full left-1/2 flex -translate-x-1/2 flex-col items-center gap-2 py-1">
           {/* The collapsed column reads its name top to bottom; the wrapper turns the line, the Txt keeps its role. */}
-          <div className="pointer-events-none [writing-mode:vertical-rl]">
+          <div className={cn('[writing-mode:vertical-rl]', !edits && 'pointer-events-none')}>
             <Txt tone="muted" as="h2" variant="label" wrap="nowrap" className="m-0">
-              {label}
+              {edits ? <PhaseHeadingName label={label} edits={edits} side="right" /> : label}
             </Txt>
           </div>
           {headerExtras}
@@ -104,10 +109,21 @@ export function BoardColumnHeader({
       className={cn(columnWidthClass(false), 'flex min-h-8 items-start justify-between gap-2')}
     >
       <div className="flex h-8 min-w-0 items-center gap-2">
-        <PhaseIcon kind={phase?.kind} icon={phase?.icon} />
-        <Txt tone="muted" as="h2" variant="label" truncate className="m-0">
-          {label}
-        </Txt>
+        {edits ? (
+          <>
+            <PhaseHeadingIcon label={label} phase={phase} edits={edits} />
+            <Txt tone="muted" as="h2" variant="label" className="m-0 min-w-0">
+              <PhaseHeadingName label={label} edits={edits} />
+            </Txt>
+          </>
+        ) : (
+          <>
+            <PhaseIcon kind={phase?.kind} icon={phase?.icon} />
+            <Txt tone="muted" as="h2" variant="label" truncate className="m-0">
+              {label}
+            </Txt>
+          </>
+        )}
         {badge}
       </div>
       {headerExtras && <div className="flex h-8 shrink-0 items-center gap-1">{headerExtras}</div>}

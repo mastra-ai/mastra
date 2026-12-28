@@ -6,11 +6,11 @@ import type { ReactNode } from 'react';
 import { phaseLookOf } from '../card/board-flow';
 import { currentItemStage, phaseLabel } from '../card/board-stages';
 import type { CardControls } from '../card-panel/card-controls';
-import type { CardWorkspaceSlot } from '../card-panel/card-panel-host';
 import { CardPanelStageBar } from '../card-panel/card-panel-stage-bar';
 import { NO_SESSION_CARD } from '../card-panel/session-card-context';
 import type { SessionCardState } from '../card-panel/session-card-context';
 import { CardStageSummary } from '../session/card-stage-bar';
+import type { WorkspacePanelPage } from '../session/frame/workspace-panel-context';
 import { useSessionHost } from '../session/thread/chat/context/SessionHostContext';
 import type { SessionFrameSlots } from './session-frame';
 import { Button } from '@/ds/components/Button';
@@ -37,8 +37,10 @@ export interface CardSessionFrameOptions {
   sessionTitle?: string;
   /** The side panel's heading: `SessionPanelSubject`, or its `Skeleton` while the host reads. */
   panelSubject?: (lead: ReactNode) => ReactNode;
-  /** The side panel's body: `SessionPanelOverview`, or its `Skeleton` while the host reads. */
-  panelOverview?: (workspace: CardWorkspaceSlot | undefined) => ReactNode;
+  /** The body of the side panel's first card: `SessionPanelOverview`, or its `Skeleton` while the host reads. */
+  panelOverview?: WorkspacePanelPage['overview'];
+  /** The cards under it: the host's `workspace`, then `CardPhasesPanel`. */
+  sidePanels?: WorkspacePanelPage['panels'];
   /** A menu switching between the card's sessions; the frame adds a link to the one at work. */
   contextMenu?: (sessions: readonly CardSession[], openSessionId: string) => ReactNode;
   /** The title menu of a session whose card holds no other, e.g. sharing it. */
@@ -86,6 +88,7 @@ export function useCardSessionFrame({
   sessionTitle,
   panelSubject,
   panelOverview,
+  sidePanels,
   contextMenu,
   sessionMenu,
 }: CardSessionFrameOptions = {}): SessionFrameSlots {
@@ -100,7 +103,9 @@ export function useCardSessionFrame({
 
   return {
     panel:
-      workspacePath && panelSubject && panelOverview ? { subject: panelSubject, overview: panelOverview } : undefined,
+      workspacePath && panelSubject && panelOverview
+        ? { subject: panelSubject, overview: panelOverview, panels: sidePanels }
+        : undefined,
     title,
     titleMenu:
       switchable && sessionId ? (
