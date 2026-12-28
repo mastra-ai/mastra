@@ -13,6 +13,7 @@ import { PanelSubject } from '../session-panel';
 import type { RepositoryProviders } from './changes/tree/change-tree';
 import { unreadableRepositories } from './changes/unreadable-repositories';
 import { Explorer } from './explorer';
+import { useAgentBusy } from './live-edit/use-agent-edit';
 import type { UnavailableRenderer } from './unavailable-renderer';
 import type { WorkspaceViewerState } from './use-workspace-viewer-state';
 
@@ -57,7 +58,7 @@ const hasNoChanges = (summary: WorkspaceChangesSummary) =>
 
 /**
  * A session's workspace in the side panel: the page's own cards with the branch under them, then the files and
- * what changed in them. It reads nothing itself, so any host that serves the workspace
+ * what changed in them, live as the agent edits. It reads nothing itself, so any host that serves the workspace
  * routes can draw it; what differs between hosts (their sandbox) comes in as `unavailable` and `sandboxAction`.
  */
 export function WorkspaceViewer({
@@ -71,13 +72,15 @@ export function WorkspaceViewer({
   sandboxAction,
 }: WorkspaceViewerProps) {
   const { view, returned, actions } = state;
+  const busy = useAgentBusy();
   const inOverview = view === 'overview';
   const subject = page?.subject ?? (lead => <PanelSubject lead={lead} />);
   const summary = changesSummary(data.changes);
 
   const open = () => {
     if (summary.state === 'unread') return actions.readChanges();
-    actions.openWorkspace(hasNoChanges(summary) ? 'files' : 'changes');
+    // An agent at work is worth watching; otherwise what it did is, if anything.
+    actions.openWorkspace(busy || hasNoChanges(summary) ? 'files' : 'changes');
   };
   const workspace: WorkspaceSlot = ({ repository } = {}) => (
     <WorkspaceSection
@@ -104,6 +107,7 @@ export function WorkspaceViewer({
           state={state}
           data={data}
           subject={subject}
+          agentName={page?.agentName}
           repositoryProviders={repositoryProviders}
           unavailable={unavailable}
         />

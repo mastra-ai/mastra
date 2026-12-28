@@ -14,6 +14,8 @@ export interface WorkspacePanelPage {
   subject: (lead: ReactNode | undefined) => ReactNode;
   /** The body of the panel's first card. */
   overview: () => ReactNode;
+  /** Who works in the thread, e.g. "Code agent". */
+  agentName?: string;
   /** The cards under it. `workspace` draws the thread's branch and changes, where the host shows workspaces. */
   panels?: (workspace: WorkspaceSlot | undefined) => ReactNode;
 }

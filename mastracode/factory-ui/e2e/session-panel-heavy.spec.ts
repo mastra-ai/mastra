@@ -1,9 +1,10 @@
 import { expect, test } from '@playwright/test';
-import type { BrowserContext, Locator, Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 import { http, HttpResponse } from 'msw';
 
 import { HEAVY, heavySessionHandlers } from './ui/heavy-session';
 import { server } from './ui/msw-server';
+import { relayToFixture } from './ui/relay-to-fixture';
 
 const CHANGES = /^Changes(,|$)/;
 
@@ -90,23 +91,6 @@ function pauseAtMidpoint(page: Page) {
       glide.currentTime = Number(glide.effect?.getComputedTiming().duration) / 2;
     }
   });
-}
-
-function relayToFixture(context: BrowserContext, baseURL: string | undefined) {
-  return context.route(
-    url => url.origin === baseURL && /^\/(web|auth|api)\//.test(url.pathname),
-    async route => {
-      const request = route.request();
-      const response = await fetch(request.url(), { method: request.method() });
-      // The fixture's streams never end; left pending, they stay open and idle as in the app.
-      if (response.headers.get('content-type')?.startsWith('text/event-stream')) return response.body?.cancel();
-      await route.fulfill({
-        status: response.status,
-        headers: Object.fromEntries(response.headers),
-        body: await response.text(),
-      });
-    },
-  );
 }
 
 test.describe('Session panel with a heavy session', () => {

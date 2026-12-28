@@ -1,4 +1,5 @@
 import { memo } from 'react';
+import type { Ref } from 'react';
 
 import type { CodeLine, CodeLineTone } from './code-lines';
 import type { HighlightToken } from '@/ds/components/CodeEditor';
@@ -12,22 +13,38 @@ export interface ColoredLine extends CodeLine {
 
 const rowClass = cn(
   'relative me-6 block h-5 ps-16 whitespace-pre',
-  // Drawn, not written, so copied code carries no numbers.
+  // Number and sign are drawn, not written, so copied code carries neither.
   'before:absolute before:start-0 before:w-10 before:text-end before:text-subtle-foreground before:tabular-nums before:content-[attr(data-number)]',
   'after:absolute after:inset-y-0 after:start-12',
 );
 
+const signClass = 'after:content-[attr(data-sign)]';
+
 const toneClass: Record<CodeLineTone, string> = {
   plain: '',
   added: 'bg-success-subtle after:w-[3px] after:bg-success-indicator',
+  typed: cn(signClass, 'bg-success-subtle after:text-success-indicator'),
+  removed: cn(signClass, 'bg-destructive-subtle after:text-destructive-foreground'),
 };
 
-function CodeRow({ line }: { line: ColoredLine }) {
+const TONE_SIGNS: Record<CodeLineTone, string | undefined> = {
+  plain: undefined,
+  added: undefined,
+  removed: '-',
+  typed: '+',
+};
+
+const cursor = (
+  <span aria-hidden data-testid="agent-cursor" className="inline-block h-4 w-2 bg-foreground align-middle" />
+);
+
+function CodeRow({ line, typing }: { line: ColoredLine; typing: boolean }) {
   let offset = 0;
   return (
     <span
       data-line={line.tone}
-      data-number={line.index + 1}
+      data-number={line.number ?? ''}
+      data-sign={TONE_SIGNS[line.tone]}
       className={cn(rowClass, toneClass[line.tone], line.opens && 'rounded-t-lg', line.closes && 'rounded-b-lg')}
     >
       {line.tokens.map(token => {
@@ -39,6 +56,7 @@ function CodeRow({ line }: { line: ColoredLine }) {
           </span>
         );
       })}
+      {typing ? cursor : null}
       {'\n'}
     </span>
   );
@@ -57,7 +75,7 @@ function sameLine(a: ColoredLine, b: ColoredLine | undefined) {
     a === b ||
     (b !== undefined &&
       a.tone === b.tone &&
-      a.index === b.index &&
+      a.number === b.number &&
       a.opens === b.opens &&
       a.closes === b.closes &&
       sameTokens(a.tokens, b.tokens))
@@ -69,24 +87,45 @@ function sameLine(a: ColoredLine, b: ColoredLine | undefined) {
  * it does. The browser lays out only the runs on screen.
  */
 const CodeChunk = memo(
-  function CodeChunk({ lines }: { lines: readonly ColoredLine[] }) {
+  function CodeChunk({ lines, typing }: { lines: readonly ColoredLine[]; typing: boolean }) {
     return (
       <span
         className="block [content-visibility:auto]"
         style={{ containIntrinsicBlockSize: `auto ${lines.length * 1.25}rem` }}
       >
         {lines.map((line, at) => (
-          <CodeRow key={at} line={line} />
+          <CodeRow key={at} line={line} typing={typing && at === lines.length - 1} />
         ))}
       </span>
     );
   },
   (previous, next) =>
-    previous.lines.length === next.lines.length && previous.lines.every((line, at) => sameLine(line, next.lines[at])),
+    previous.typing === next.typing &&
+    previous.lines.length === next.lines.length &&
+    previous.lines.every((line, at) => sameLine(line, next.lines[at])),
 );
 
-/** Lines of code in chunks. */
-export const CodeRows = memo(function CodeRows({ lines }: { lines: readonly ColoredLine[] }) {
+/** Lines of code in chunks; `typing` draws the agent's cursor at their end, and `endRef` marks it. */
+export const CodeRows = memo(function CodeRows({
+  lines,
+  typing = false,
+  endRef,
+}: {
+  lines: readonly ColoredLine[];
+  typing?: boolean;
+  endRef?: Ref<HTMLSpanElement>;
+}) {
   const chunks = Array.from({ length: Math.ceil(lines.length / CHUNK_LINES) }, (_, at) => at);
-  return chunks.map(at => <CodeChunk key={at} lines={lines.slice(at * CHUNK_LINES, (at + 1) * CHUNK_LINES)} />);
+  return (
+    <>
+      {chunks.map(at => (
+        <CodeChunk
+          key={at}
+          lines={lines.slice(at * CHUNK_LINES, (at + 1) * CHUNK_LINES)}
+          typing={typing && at === chunks.length - 1}
+        />
+      ))}
+      {endRef ? <span ref={endRef} aria-hidden className="block" /> : null}
+    </>
+  );
 });

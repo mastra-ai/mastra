@@ -1,5 +1,5 @@
 import type { WorkspaceViewerData } from '@mastra/react/hooks/factory';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 
 import { PanelFrame } from '../panel-frame';
@@ -15,6 +15,7 @@ import { ExplorerSummary } from './explorer-summary';
 import { ChangesTitle, FileTitle } from './explorer-title';
 import { FilePane } from './file/file-pane';
 import { FilesPane } from './files/files-pane';
+import { useAgentEdit } from './live-edit/use-agent-edit';
 import type { UnavailableRenderer } from './unavailable-renderer';
 import type { WorkspaceViewerState } from './use-workspace-viewer-state';
 import { Button } from '@/ds/components/Button';
@@ -32,19 +33,27 @@ export interface ExplorerProps {
   data: WorkspaceViewerData;
   /** The panel's heading, with a way back in front. */
   subject: (lead: ReactNode) => ReactNode;
+  agentName?: string;
   repositoryProviders?: RepositoryProviders;
   unavailable: UnavailableRenderer;
 }
 
 /** The workspace in the whole panel: what is in it on one side, the file or the diffs on the other. */
-export function Explorer({ state, data, subject, repositoryProviders, unavailable }: ExplorerProps) {
-  const { scope, filePath, fileInFront, actions } = state;
-  const { patches } = data;
+export function Explorer({ state, data, subject, agentName, repositoryProviders, unavailable }: ExplorerProps) {
+  const { scope, filePath, fileInFront, following, actions } = state;
+  const { patches, root } = data;
   const inChanges = state.view === 'changes';
 
   const boxRef = useRef<HTMLDivElement>(null);
   const { wider: twoPanes } = useWiderThan(boxRef, TWO_PANES_MIN_REM);
   const fileCoversTree = !twoPanes && !inChanges && fileInFront && filePath !== undefined;
+
+  const agent = useAgentEdit(root.status === 'ready' ? root.value.rootPath : undefined);
+  const editedPath = agent.busy ? agent.path : undefined;
+  const followedPath = following && !inChanges ? editedPath : undefined;
+  useEffect(() => {
+    if (followedPath !== undefined) actions.followTo(followedPath);
+  }, [followedPath, actions]);
 
   const diffLayout = useDiffLayout();
   const diffsRef = useRef<StackedDiffsHandle>(null);
@@ -98,7 +107,13 @@ export function Explorer({ state, data, subject, repositoryProviders, unavailabl
       </ScrollArea>
     ) : null
   ) : (
-    <FilesPane state={state} data={data} repositoryProviders={repositoryProviders} unavailable={unavailable} />
+    <FilesPane
+      state={state}
+      data={data}
+      editedPath={editedPath}
+      repositoryProviders={repositoryProviders}
+      unavailable={unavailable}
+    />
   );
   const content = inChanges ? (
     <section
@@ -109,7 +124,7 @@ export function Explorer({ state, data, subject, repositoryProviders, unavailabl
       <ChangesBody patches={patches} layout={diffLayout} diffsRef={diffsRef} unavailable={unavailable} />
     </section>
   ) : (
-    <FilePane state={state} data={data} />
+    <FilePane state={state} data={data} agent={agent} agentName={agentName} />
   );
 
   // One shape for both layouts: a panel resized across the two keeps its panes, and what has focus, in place.

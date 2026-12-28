@@ -9,6 +9,7 @@ import type { CardControls } from '../card-panel/card-controls';
 import { CardPanelStageBar } from '../card-panel/card-panel-stage-bar';
 import { NO_SESSION_CARD } from '../card-panel/session-card-context';
 import type { SessionCardState } from '../card-panel/session-card-context';
+import { agentAtWork } from '../rules/phase-summary';
 import { CardStageSummary } from '../session/card-stage-bar';
 import type { WorkspacePanelPage } from '../session/frame/workspace-panel-context';
 import { useSessionHost } from '../session/thread/chat/context/SessionHostContext';
@@ -100,11 +101,17 @@ export function useCardSessionFrame({
   const title = item ? switchable && `${switchable.label} session` : sessionTitle;
   const note = (boards !== undefined && board === undefined ? 'Board not installed' : undefined) ?? stageNote;
   const stage = item && currentItemStage(item, board);
+  const phase = board?.phases.find(candidate => candidate.id === stage);
 
   return {
     panel:
       workspacePath && panelSubject && panelOverview
-        ? { subject: panelSubject, overview: panelOverview, panels: sidePanels }
+        ? {
+            subject: panelSubject,
+            agentName: phase && agentAtWork(phase, controls?.data.agents),
+            overview: panelOverview,
+            panels: sidePanels,
+          }
         : undefined,
     title,
     titleMenu:

@@ -1,25 +1,61 @@
+import type { PlacedEdit } from '../live-edit/place-edit';
 import type { Highlighted } from '@/ds/components/Code';
 import type { HighlightToken } from '@/ds/components/CodeEditor';
 
-/** `added` is a line the branch added. */
-export type CodeLineTone = 'plain' | 'added';
+/** `added` is on the branch already; `removed` and `typed` are the edit being made. */
+export type CodeLineTone = 'plain' | 'added' | 'removed' | 'typed';
 
 export interface CodeLine {
   text: string;
   tone: CodeLineTone;
-  /** The line's place in the file, counting from 0. */
+  /** Absent for a line that isn't in the file yet. */
+  number?: number;
+  /** The line's place in the code its colors come from. */
   index: number;
   /** It opens or closes the tinted block it is in. */
   opens?: boolean;
   closes?: boolean;
 }
 
-/** The file's lines, those in `added` tinted. */
-export function fileLines(lines: readonly string[], added: ReadonlySet<number>): CodeLine[] {
-  return lines.map((text, index) => {
-    if (!added.has(index)) return { text, tone: 'plain', index };
-    return { text, tone: 'added', index, opens: !added.has(index - 1), closes: !added.has(index + 1) };
+/** The file's own lines from `from` up to `to`, those in `added` tinted. */
+export function fileLines(lines: readonly string[], from: number, to: number, added: ReadonlySet<number>): CodeLine[] {
+  const isAdded = (at: number) => at >= from && at < to && added.has(at);
+  return lines.slice(from, to).map((text, offset) => {
+    const index = from + offset;
+    if (!isAdded(index)) return { text, tone: 'plain', number: index + 1, index };
+    return {
+      text,
+      tone: 'added',
+      number: index + 1,
+      index,
+      opens: !isAdded(index - 1),
+      closes: !isAdded(index + 1),
+    };
   });
+}
+
+/** The lines an edit takes out keep their numbers; the ones it types have none until they are in the file. */
+export function editLines(lines: readonly string[], edit: PlacedEdit): { removed: CodeLine[]; typed: CodeLine[] } {
+  const { kind, start, end, typed } = edit;
+  const removed = kind === 'write' ? [] : lines.slice(start, end);
+  return {
+    removed: removed.map((text, at) => ({
+      text,
+      tone: 'removed',
+      number: start + at + 1,
+      index: start + at,
+      opens: at === 0,
+      closes: at === removed.length - 1 && typed.length === 0,
+    })),
+    typed: typed.map((text, at) => ({
+      text,
+      tone: 'typed',
+      number: kind === 'write' ? at + 1 : undefined,
+      index: start + at,
+      opens: at === 0 && removed.length === 0,
+      closes: at === typed.length - 1,
+    })),
+  };
 }
 
 /** One pass of the highlighter, looked up by line. A pass lands a moment after the code it is for. */
@@ -36,11 +72,20 @@ export function colorPass({ code, tokens }: Highlighted): ColorPass {
 
 /**
  * A line's colors: from its own place in the pass, else from a line that reads the same, so nothing flashes
- * uncolored while the next pass is on its way.
+ * uncolored while the next pass is on its way. A line still being typed keeps the colors of what it had.
  */
-export function lineTokens(line: CodeLine, pass: ColorPass | undefined): readonly HighlightToken[] {
-  const own = pass?.texts[line.index] === line.text ? line.index : pass?.byText.get(line.text);
-  const tokens = own === undefined ? undefined : pass?.tokens[own];
-  if (tokens) return tokens;
+export function lineTokens(line: CodeLine, passes: readonly (ColorPass | undefined)[]): readonly HighlightToken[] {
+  const [own] = passes;
+  const tokens = own?.tokens[line.index];
+  const colored = own?.texts[line.index];
+  if (tokens && colored === line.text) return tokens;
+  if (tokens && colored && line.tone === 'typed' && line.text.startsWith(colored)) {
+    return [...tokens, { content: line.text.slice(colored.length) }];
+  }
+  for (const pass of passes) {
+    const same = pass?.byText.get(line.text);
+    const found = same === undefined ? undefined : pass?.tokens[same];
+    if (found) return found;
+  }
   return line.text ? [{ content: line.text }] : [];
 }
