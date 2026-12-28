@@ -201,7 +201,7 @@ export function getBranchingTests(name: string, createContext: () => Promise<Bra
       'data-tool-call-suspended',
       'data-tool-call-approval',
       'running',
-    ] as const)('splits only for background tasks waiting for input: %s', async shape => {
+    ] as const)('isolates running background tasks: %s', async shape => {
       const { memory } = context;
       await memory.createThread({ threadId: 'root', resourceId: 'r' });
       const row = message('b', 'root', 'r', 1);
@@ -234,13 +234,8 @@ export function getBranchingTests(name: string, createContext: () => Promise<Bra
       expect(parent).toEqual(before);
       const messages = await read(child.thread.id);
       expect(extractSuspendedToolsFromMessages(messages)).toEqual([]);
-      if (shape === 'running') {
-        expect(child.branch.branchPointMessageId).toBe('c');
-        expect(messages.map(m => m.id)).toEqual(['a', 'b', 'c']);
-        return;
-      }
       expect(child.branch.branchPointMessageId).toBe('a');
-      expect(extractSuspendedToolsFromMessages(parent)).toMatchObject([{ toolCallId: 'x' }]);
+      if (shape !== 'running') expect(extractSuspendedToolsFromMessages(parent)).toMatchObject([{ toolCallId: 'x' }]);
       const copied = messages.find(m => m.role === 'assistant')!;
       expect(copied.content.parts).toEqual([done]);
       expect(copied.content.metadata?.backgroundTasks).toEqual({ done: finished });
@@ -251,6 +246,442 @@ export function getBranchingTests(name: string, createContext: () => Promise<Bra
       expect((await read('root')).find(m => m.id === 'b')?.content.parts).toEqual(settled.content.parts);
       expect(await read(child.thread.id)).toEqual(messages);
     });
+
+    it('saves a new turn with an activation marker but refuses edits to the shared reply', async () => {
+      const { memory } = context;
+      await memory.createThread({ threadId: 'root', resourceId: 'r' });
+      const reply = message('b', 'root', 'r', 1);
+      reply.role = 'assistant';
+      const app = { type: 'data-app' as const, data: { parts: [] } };
+      reply.content.parts.push(app);
+      await memory.saveMessages({ messages: [message('a', 'root', 'r'), reply] });
+      await memory.branchThread({ threadId: 'root', branchPointMessageId: 'b' });
+      const store = (await memory.storage.getStore('memory'))!;
+      const read = async () => (await store.listMessages({ threadId: 'root', perPage: false })).messages;
+      const before = structuredClone(await read());
+      const marker = { type: 'data-om-activation' as const, data: { cycleId: 'cycle' } };
+      const marked = structuredClone(before[1]!);
+      marked.content.parts.push(marker);
+      const changed = structuredClone(marked);
+      changed.content.parts[0] = { type: 'text', text: 'changed' };
+      const added = structuredClone(marked);
+      added.content.parts.push({ type: 'text', text: 'more' });
+      const nested = structuredClone(before[1]!);
+      nested.content.parts[1] = { ...app, data: { parts: [marker] } };
+      for (const edit of [changed, added, nested]) {
+        await expect(memory.saveMessages({ messages: [edit, message('c', 'root', 'r', 2)] })).rejects.toThrow(
+          /referenced branch prefix/,
+        );
+        expect(await read()).toStrictEqual(before);
+      }
+      await memory.saveMessages({ messages: [marked, message('c', 'root', 'r', 2)] });
+      const after = await read();
+      expect(after.map(row => row.id)).toEqual(['a', 'b', 'c']);
+      expect(after.slice(0, 2)).toStrictEqual(before);
+    });
+
+    it('keeps shared rows unchanged when the first seal arrives with a new row', async () => {
+      const { memory } = context;
+      await memory.createThread({ threadId: 'root', resourceId: 'r' });
+      const reply = message('b', 'root', 'r', 1);
+      reply.role = 'assistant';
+      await memory.saveMessages({ messages: [message('a', 'root', 'r'), reply] });
+      await memory.branchThread({ threadId: 'root', branchPointMessageId: 'b' });
+      const store = (await memory.storage.getStore('memory'))!;
+      const read = async () => (await store.listMessages({ threadId: 'root', perPage: false })).messages;
+      const before = structuredClone(await read());
+      const sealed = structuredClone(before);
+      for (const row of sealed) {
+        row.content.metadata = { mastra: { sealed: true, responseBoundary: true } };
+        Object.assign(row.content.parts[0], { metadata: { mastra: { sealedAt: 3 } } });
+        const edit = structuredClone(row);
+        edit.content.metadata = { ...edit.content.metadata, app: { sealed: true } };
+        await expect(memory.saveMessages({ messages: [edit] })).rejects.toThrow(/referenced branch prefix/);
+      }
+      await memory.saveMessages({ messages: [...sealed, message('c', 'root', 'r', 2)] });
+      const after = await read();
+      expect(after.map(row => row.id)).toEqual(['a', 'b', 'c']);
+      expect(after.slice(0, 2)).toStrictEqual(before);
+    });
+
+    it.each([false, true])(
+      'keeps the first turn that triggers buffering after a branch (background: %s)',
+      async background => {
+        const storage = context.memory.storage;
+        const usage = { inputTokens: 1, outputTokens: 1, totalTokens: 2 };
+        const observer = new MockLanguageModelV2({
+          doStream: async () => ({
+            stream: convertArrayToReadableStream([
+              { type: 'stream-start', warnings: [] },
+              { type: 'text-start', id: 'o' },
+              { type: 'text-delta', id: 'o', delta: '<observations>\n- Discussed the coast trip.\n</observations>' },
+              { type: 'text-end', id: 'o' },
+              { type: 'finish', finishReason: 'stop', usage },
+            ]),
+          }),
+        });
+        // Branching clones the OM record. Keep the mock's functions off its own enumerable properties.
+        const memory = new Memory({ storage, options: { observationalMemory: { model: Object.create(observer) } } });
+        let release!: () => void;
+        const gate = new Promise<void>(resolve => {
+          release = resolve;
+        });
+        let calls = 0;
+        const agent = new Agent({
+          id: 'parent',
+          name: 'Parent',
+          instructions: 'Help.',
+          memory,
+          model: new MockLanguageModelV2({
+            doStream: async () => ({
+              stream:
+                background && ++calls === 3
+                  ? convertArrayToReadableStream([
+                      { type: 'stream-start', warnings: [] },
+                      { type: 'tool-call', toolCallId: 'x', toolName: 'job', input: '{}' },
+                      { type: 'finish', finishReason: 'tool-calls', usage },
+                    ])
+                  : convertArrayToReadableStream([
+                      { type: 'stream-start', warnings: [] },
+                      { type: 'text-start', id: 't' },
+                      { type: 'text-delta', id: 't', delta: 'Acknowledged' },
+                      { type: 'text-end', id: 't' },
+                      { type: 'finish', finishReason: 'stop', usage },
+                    ]),
+            }),
+          }),
+          tools: background
+            ? {
+                job: createTool({
+                  id: 'job',
+                  description: 'Job',
+                  inputSchema: z.object({}),
+                  background: { enabled: true },
+                  execute: async () => {
+                    await gate;
+                    return 'job-finished';
+                  },
+                }),
+              }
+            : {},
+        });
+        const mastra = new Mastra({
+          storage,
+          agents: { parent: agent },
+          backgroundTasks: { enabled: true },
+          logger: false,
+        });
+        const threadId = crypto.randomUUID();
+        const ask = async (text: string) => {
+          const stream = await agent.stream(text, { memory: { thread: threadId, resource: 'r' } });
+          await stream.consumeStream();
+          await memory.settled();
+        };
+        const read = async () =>
+          (await new Memory({ storage }).recall({ threadId, resourceId: 'r', perPage: false })).messages;
+        try {
+          await ask('small one');
+          await ask('small two');
+          await memory.branchThread({ threadId, branchPointMessageId: (await read()).at(-1)!.id });
+          const long = 'Fact about the coast trip. '.repeat(1400).trim();
+          await ask(long);
+          release();
+          await vi.waitFor(
+            async () => {
+              const rows = await read();
+              expect(
+                rows.some(
+                  row =>
+                    row.role === 'user' && row.content.parts.some(part => part.type === 'text' && part.text === long),
+                ),
+              ).toBe(true);
+              if (background)
+                expect(
+                  rows.some(row =>
+                    row.content.parts.some(
+                      part =>
+                        part.type === 'tool-invocation' &&
+                        part.toolInvocation.state === 'result' &&
+                        part.toolInvocation.result === 'job-finished',
+                    ),
+                  ),
+                ).toBe(true);
+            },
+            { timeout: 5000 },
+          );
+          expect(observer.doStreamCalls.length).toBeGreaterThan(0);
+        } finally {
+          release();
+          await mastra.backgroundTaskManager!.shutdown();
+          await memory.settled();
+        }
+      },
+      20000,
+    );
+
+    it.each(['seal', 'estimate', 'undefined', 'assistant'])(
+      'keeps the original shared row on a repeated flush: %s',
+      async mode => {
+        const { memory } = context;
+        await memory.createThread({ threadId: 'root', resourceId: 'r' });
+        const first = message('a', 'root', 'r');
+        first.type = 'text';
+        if (mode === 'assistant') first.role = 'assistant';
+        first.content.metadata = { label: 'keep' };
+        Object.assign(first.content.parts[0], { metadata: { mastra: { sealedAt: 1 } } });
+        await memory.saveMessages({ messages: [first, message('b', 'root', 'r', 1)] });
+        await memory.branchThread({ threadId: 'root', branchPointMessageId: 'b' });
+        const store = (await memory.storage.getStore('memory'))!;
+        const read = async () => (await store.listMessages({ threadId: 'root', perPage: false })).messages;
+        const before = structuredClone(await read());
+        const input = structuredClone(before[0]!);
+        if (mode === 'assistant') delete input.type;
+        if (mode === 'undefined') input.content.metadata = { label: 'keep', optional: undefined };
+        if (mode === 'seal') Object.assign(input.content.parts[0], { metadata: { mastra: { sealedAt: 3 } } });
+        if (mode === 'estimate')
+          Object.assign(input.content.parts[0], { providerMetadata: { mastra: { tokenEstimate: { tokens: 3 } } } });
+        await memory.saveMessages({ messages: [input] });
+        expect(await read()).toStrictEqual(before);
+        input.content.metadata = { label: 'keep', app: { mastra: { sealedAt: 3 } } };
+        await expect(memory.saveMessages({ messages: [input] })).rejects.toThrow(/referenced branch prefix/);
+      },
+    );
+
+    it('accepts a repeated shared input but refuses real changes atomically', async () => {
+      const { memory } = context;
+      await memory.createThread({ threadId: 'root', resourceId: 'r' });
+      const first = message('a', 'root', 'r');
+      first.type = 'text';
+      first.content.parts.push({ type: 'text', text: 'tail' });
+      const second = message('b', 'root', 'r', 1);
+      await memory.saveMessages({ messages: [first, second] });
+      await memory.branchThread({ threadId: 'root', branchPointMessageId: 'b' });
+      const store = (await memory.storage.getStore('memory'))!;
+      const read = async () => (await store.listMessages({ threadId: 'root', perPage: false })).messages;
+      const before = structuredClone(await read());
+      const input = structuredClone(first);
+      delete input.type;
+      Object.assign(input.content, {
+        metadata: undefined,
+        reasoning: undefined,
+        experimental_attachments: undefined,
+        toolInvocations: undefined,
+      });
+      await memory.saveMessages({ messages: [input] });
+      expect(await read()).toStrictEqual(before);
+      const changes: ((row: MastraDBMessage) => void)[] = [
+        row => {
+          row.content.parts[0] = { type: 'text', text: 'changed' };
+        },
+        row => {
+          row.content.metadata = { label: 'changed' };
+        },
+        row => {
+          row.createdAt = new Date(baseTime.getTime() + 200);
+        },
+        row => {
+          row.role = 'assistant';
+        },
+        row => {
+          row.content.parts.push({ type: 'text', text: 'extra' });
+        },
+        row => {
+          row.content.parts.pop();
+        },
+        row => {
+          row.content.toolInvocations = [];
+        },
+        row => {
+          row.type = '';
+        },
+        row => {
+          row.type = 'tool-call';
+        },
+        row => {
+          Object.assign(row, { type: null });
+        },
+      ];
+      for (const change of changes) {
+        const row = structuredClone(input);
+        change(row);
+        await expect(memory.saveMessages({ messages: [row] })).rejects.toThrow(/referenced branch prefix/);
+      }
+      await expect(
+        memory.saveMessages({ messages: [input, message('new', 'root', 'r', 2), { ...second, type: 'other' }] }),
+      ).rejects.toThrow(/referenced branch prefix/);
+      expect(await read()).toStrictEqual(before);
+    });
+
+    it('shares only the unavoidable first running row and isolates the next task', async () => {
+      const { memory } = context;
+      await memory.createThread({ threadId: 'root', resourceId: 'r' });
+      function task(id: string, offset: number, status = 'running') {
+        const row = message(id, 'root', 'r', offset);
+        row.role = 'assistant';
+        row.content.parts = [
+          {
+            type: 'tool-invocation',
+            toolInvocation: { state: 'result', toolName: 'job', toolCallId: id, args: {}, result: status },
+            providerMetadata: { mastra: { backgroundTask: { taskId: id, status } } },
+          },
+        ];
+        return row;
+      }
+      await memory.saveMessages({ messages: [task('a', 0), task('b', 1), message('c', 'root', 'r', 2)] });
+      const child = await memory.branchThread({ threadId: 'root', branchPointMessageId: 'c' });
+      expect(child.branch.branchPointMessageId).toBe('a');
+      expect(Object.keys(child.copiedMessageIds!)).toEqual(['c']);
+      await expect(memory.saveMessages({ messages: [task('a', 0, 'completed')] })).rejects.toThrow(
+        /referenced branch prefix/,
+      );
+      await memory.saveMessages({ messages: [task('b', 1, 'completed')] });
+    });
+
+    it.each(['completed', 'failed', 'cancelled', 'before', 'during', 'pair'] as const)(
+      'keeps background work on the parent: %s',
+      async mode => {
+        // The completion turn does not inherit per-call memory options, so recent history must come from the instance.
+        const memory = new Memory({
+          storage: context.memory.storage,
+          options: { lastMessages: 20, generateTitle: false },
+        });
+        let release!: () => void;
+        const gate = new Promise<void>(r => {
+          release = r;
+        });
+        const tool = createTool({
+          id: 'job',
+          description: 'Job',
+          inputSchema: z.object({}),
+          background: { enabled: true },
+          execute: async () => {
+            await gate;
+            if (mode === 'failed') throw new Error('job-failure');
+            return 'job-finished';
+          },
+        });
+        const prompts: string[] = [];
+        const usage = { inputTokens: 1, outputTokens: 1, totalTokens: 2 };
+        const model = new MockLanguageModelV2({
+          doStream: async ({ prompt }) => {
+            prompts.push(JSON.stringify(prompt));
+            const call = prompts.length === 1;
+            return {
+              stream: call
+                ? convertArrayToReadableStream([
+                    { type: 'stream-start', warnings: [] },
+                    ...(mode === 'pair' ? ['x', 'y'] : ['x']).map(toolCallId => ({
+                      type: 'tool-call' as const,
+                      toolCallId,
+                      toolName: 'job',
+                      input: '{}',
+                    })),
+                    { type: 'finish', finishReason: 'tool-calls', usage },
+                  ])
+                : convertArrayToReadableStream([
+                    { type: 'stream-start', warnings: [] },
+                    { type: 'text-start', id: 't' },
+                    { type: 'text-delta', id: 't', delta: 'Acknowledged' },
+                    { type: 'text-end', id: 't' },
+                    { type: 'finish', finishReason: 'stop', usage },
+                  ]),
+            };
+          },
+        });
+        const agent = new Agent({
+          id: 'parent',
+          name: 'Parent',
+          instructions: 'Help.',
+          memory,
+          model,
+          tools: { job: tool },
+        });
+        const mastra = new Mastra({
+          storage: memory.storage,
+          agents: { parent: agent },
+          backgroundTasks: { enabled: true },
+          logger: false,
+        });
+        const manager = mastra.backgroundTaskManager!;
+        const read = async (threadId: string) =>
+          (await memory.recall({ threadId, resourceId: 'r', perPage: false })).messages;
+        const ask = async (text: string) => {
+          const stream = await agent.stream(text, {
+            memory: { thread: 'root', resource: 'r', options: { lastMessages: 20 } },
+          });
+          await stream.consumeStream();
+          await memory.settled();
+        };
+        try {
+          await ask('start');
+          await ask('later question');
+          const last = (await read('root')).at(-1)!;
+          const fork = () => memory.branchThread({ threadId: 'root', branchPointMessageId: last.id });
+          const tasks = (await manager.listTasks({})).tasks;
+          expect(tasks).toHaveLength(mode === 'pair' ? 2 : 1);
+          if (mode === 'before') {
+            release();
+            await vi.waitFor(async () => expect(JSON.stringify(await read('root'))).toContain('job-finished'));
+            await vi.waitFor(() =>
+              expect(
+                prompts.some(p => p.includes('placeholder has now been replaced') && p.includes('job-finished')),
+              ).toBe(true),
+            );
+            await memory.settled();
+            expect((await fork()).copiedMessageIds).toBeUndefined();
+            return;
+          }
+          let child;
+          if (mode === 'during') {
+            const store = (await memory.storage.getStore('memory'))!;
+            const save = store.saveMessages.bind(store);
+            const spy = vi.spyOn(store, 'saveMessages').mockImplementationOnce(async args => {
+              release();
+              return save(args);
+            });
+            try {
+              child = await fork();
+              expect(spy).toHaveBeenCalled();
+            } finally {
+              spy.mockRestore();
+            }
+          }
+          child ??= await fork();
+          const rows = structuredClone(await read(child.thread.id));
+          const nested = await memory.branchThread({
+            threadId: child.thread.id,
+            branchPointMessageId: rows.at(-1)!.id,
+          });
+          if (mode === 'cancelled' || mode === 'pair') await manager.cancel(tasks[0]!.id);
+          release();
+          if (mode === 'cancelled') expect((await manager.listTasks({})).tasks[0]?.status).toBe('cancelled');
+          else {
+            const expected = mode === 'failed' ? 'job-failure' : 'job-finished';
+            await vi.waitFor(async () => expect(JSON.stringify(await read('root'))).toContain(expected), {
+              timeout: 5000,
+            });
+            await vi.waitFor(
+              () =>
+                expect(prompts.some(p => p.includes('placeholder has now been replaced') && p.includes(expected))).toBe(
+                  true,
+                ),
+              { timeout: 5000 },
+            );
+          }
+          expect(await read(child.thread.id)).toEqual(rows);
+          for (const id of [child.thread.id, nested.thread.id]) {
+            const text = JSON.stringify(await read(id));
+            expect(text).toContain('later question');
+            expect(text).not.toMatch(/backgroundTask|job-finished|job-failure/);
+            for (const task of tasks) expect(text).not.toContain(task.id);
+          }
+        } finally {
+          release();
+          await manager.shutdown();
+        }
+      },
+      20000,
+    );
 
     it.each(['result', 'output-denied'] as const)(
       'allows parent %s after branching at a waiting approval',
@@ -306,21 +737,20 @@ export function getBranchingTests(name: string, createContext: () => Promise<Bra
       const usage = { inputTokens: 1, outputTokens: 1, totalTokens: 2 };
       const model = new MockLanguageModelV2({
         doStream: async () => ({
-          stream: convertArrayToReadableStream(
+          stream:
             calls++ === 0
-              ? [
+              ? convertArrayToReadableStream([
                   { type: 'stream-start', warnings: [] },
                   { type: 'tool-call', toolCallId: 'wait', toolName: 'ask', input: '{}' },
                   { type: 'finish', finishReason: 'tool-calls', usage },
-                ]
-              : [
+                ])
+              : convertArrayToReadableStream([
                   { type: 'stream-start', warnings: [] },
                   { type: 'text-start', id: 't' },
                   { type: 'text-delta', id: 't', delta: 'Done' },
                   { type: 'text-end', id: 't' },
                   { type: 'finish', finishReason: 'stop', usage },
-                ],
-          ),
+                ]),
         }),
       });
       const parent = new Agent({ id: 'parent', name: 'Parent', instructions: 'Ask.', memory, model, tools: { ask } });

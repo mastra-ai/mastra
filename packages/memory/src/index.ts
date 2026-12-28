@@ -273,6 +273,42 @@ function threadListComparator(
   };
 }
 
+// A flush can repeat shared rows alongside the result. Stores fill in the default type and
+// drop undefined fields, and Observational Memory adds seals, response boundaries and token counts.
+function comparableBranchInput(message: MastraDBMessage, storedType?: string) {
+  // Match only OM's own metadata paths, never same-named keys in app data or tool payloads.
+  const clean = (value: unknown, path: (string | null)[] = []): unknown => {
+    if (Array.isArray(value)) {
+      const items = isDeepStrictEqual(path, ['content', 'parts'])
+        ? value.filter(part => !(typeof part?.type === 'string' && part.type.startsWith('data-om-')))
+        : value;
+      return items.map(item => clean(item, [...path, null]));
+    }
+    if (!value || typeof value !== 'object' || Object.getPrototypeOf(value) !== Object.prototype) return value;
+    const entries = Object.entries(value).filter(([, item]) => item !== undefined);
+    const kept = [];
+    for (const [key, item] of entries) {
+      if (
+        (key === 'sealed' || key === 'responseBoundary') &&
+        isDeepStrictEqual(path, ['content', 'metadata', 'mastra'])
+      )
+        continue;
+      if (key === 'sealedAt' && isDeepStrictEqual(path, ['content', 'parts', null, 'metadata', 'mastra'])) continue;
+      if (
+        key === 'tokenEstimate' &&
+        (isDeepStrictEqual(path, ['metadata', 'mastra']) ||
+          isDeepStrictEqual(path, ['content', 'metadata', 'mastra']) ||
+          isDeepStrictEqual(path, ['content', 'parts', null, 'providerMetadata', 'mastra']))
+      )
+        continue;
+      const normalized = clean(item, [...path, key]);
+      if (normalized !== undefined) kept.push([key, normalized]);
+    }
+    return kept.length || !entries.length ? Object.fromEntries(kept) : undefined;
+  };
+  return clean({ ...message, type: message.type === undefined && storedType === 'text' ? 'text' : message.type });
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
@@ -1829,6 +1865,13 @@ export class Memory extends MastraMemory {
         };
         const existingWasReferenced = existing ? compareMessageTuples(existing, cutoff) <= 0 : false;
         const resultWouldBeReferenced = compareMessageTuples(message, cutoff) <= 0;
+        if (
+          existingWasReferenced &&
+          existing &&
+          isDeepStrictEqual(comparableBranchInput(existing), comparableBranchInput(message, existing.type))
+        ) {
+          message = existing;
+        }
         if (
           (existingWasReferenced && !isDeepStrictEqual(existing, message)) ||
           (!existingWasReferenced && resultWouldBeReferenced)
