@@ -25,13 +25,35 @@ jobs:
         id: pr
         env:
           GH_TOKEN: ${{ github.token }}
+          COMMIT_SUBJECT: ${{ github.event.head_commit.message }}
         run: |
           set -euo pipefail
-          PR_NUMBER=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/pulls" \
-            | jq -r --arg sha "$GITHUB_SHA" \
-              '[.[] | select(.merged_at != null and .base.ref == "main" and .merge_commit_sha == $sha)][0].number // empty')
+          merged_as_this_commit='select(.merged_at != null and .base.ref == "main" and .merge_commit_sha == $sha)'
+
+          # GitHub links a merge commit to its PR shortly after the push, so
+          # this lookup can come back empty for the first few seconds.
+          PR_NUMBER=''
+          for attempt in 1 2 3 4 5; do
+            PR_NUMBER=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/pulls" \
+              | jq -r --arg sha "$GITHUB_SHA" "[.[] | ${merged_as_this_commit}][0].number // empty")
+            if [ -n "$PR_NUMBER" ]; then break; fi
+            if [ "$attempt" -lt 5 ]; then sleep 10; fi
+          done
+
+          # Squash merges end their subject with "(#1234)". Use that number only
+          # if GitHub confirms that PR was merged as this commit, so the commit
+          # message cannot point the job at a different PR.
           if [ -z "$PR_NUMBER" ]; then
-            echo "No pull request was merged as ${GITHUB_SHA}; nothing to label."
+            CANDIDATE=$(printf '%s\n' "${COMMIT_SUBJECT%%$'\n'*}" | sed -nE 's/.*\(#([0-9]+)\)$/\1/p')
+            if [ -n "$CANDIDATE" ]; then
+              # A "(#N)" that is an issue, not a PR, returns 404: treat it as no match.
+              PR_NUMBER=$({ gh api "repos/${GITHUB_REPOSITORY}/pulls/${CANDIDATE}" 2>/dev/null || true; } \
+                | jq -r --arg sha "$GITHUB_SHA" "${merged_as_this_commit} | .number")
+            fi
+          fi
+
+          if [ -z "$PR_NUMBER" ]; then
+            echo "::warning::No pull request was found merged as ${GITHUB_SHA}, so no linked issues were labeled. Expected for a direct push to main; otherwise re-run this job."
           fi
           echo "number=$PR_NUMBER" >> "$GITHUB_OUTPUT"
 
