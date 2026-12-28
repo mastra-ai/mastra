@@ -158,7 +158,7 @@ const isFailureKind = (value: string): value is ProviderFailureKind =>
 
 #### `initialStateEvents()`
 
-Return what a subscriber joining mid-run is missing, as ordinary events the session never emits itself. The list holds a `message_start` for the reply in flight, the latest `om_status` for the active thread, and a `usage_update` whose `total` is the thread's token total. Deliver them to the joining subscriber right before calling `subscribe()`, in the same synchronous block, so no live event lands between the two.
+Return what a subscriber joining mid-run is missing, as ordinary events the session never emits itself. The list holds a `message_start` for the reply in flight, the latest `om_status` for the active thread, and a `usage_update` whose `total` is the thread's token total. For each tool call the agent is still writing, it also holds a `tool_input_start`, then one `tool_input_delta` with the arguments written so far. Deliver them to the joining subscriber right before calling `subscribe()`, in the same synchronous block, so no live event lands between the two.
 
 ```typescript
 for (const event of session.initialStateEvents()) send(event)
