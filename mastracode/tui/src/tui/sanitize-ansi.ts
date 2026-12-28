@@ -63,7 +63,7 @@ export function sanitizeAnsiForRendering(text: string): string {
  * printable leftovers such as `[2J`, then any other control character.
  */
 export function toPlainLine(text: string): string {
-  return stripControlChars(stripVTControlCharacters(text));
+  return stripControlChars(stripVTControlCharacters(text)).replace(/\s+/g, ' ');
 }
 
 /**
