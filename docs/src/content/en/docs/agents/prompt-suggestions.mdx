@@ -147,21 +147,20 @@ An [agent controller](/docs/harness/agent-controller) session emits each suggest
 
 Show a suggestion only while no run is going and no newer message from the user or the agent follows its `afterMessageId`. Ignore [signals](/docs/signals/overview) stored after it, such as a goal's reminder. A composer also hides the suggestion while the user has a draft.
 
-`useChat()` from `@mastra/react/chat` applies that rule and returns the suggestion to show as `promptSuggestion`. It never asks a run for one. Suggestions arrive on the thread subscription, so they need `enableThreadSignals`. Pass the suggestion saved on the thread as `initialPromptSuggestion` to offer it when the conversation opens:
+`useChat()` from `@mastra/react/chat` applies that rule and returns the suggestion to show as `promptSuggestion`. It never asks a run for one. Suggestions arrive on the thread subscription, so they need `enableThreadSignals`. With `withInitialHistory`, the saved suggestion comes with the stored messages when the conversation opens:
 
 ```tsx title="src/components/chat.tsx"
 import { useState } from 'react'
-import { threadPromptSuggestion, useChat } from '@mastra/react/chat'
-import type { StorageThreadType } from '@mastra/core/memory'
+import { useChat } from '@mastra/react/chat'
 
-export function Chat({ thread }: { thread: StorageThreadType }) {
+export function Chat({ threadId, resourceId }: { threadId: string; resourceId: string }) {
   const [draft, setDraft] = useState('')
   const { sendMessage, promptSuggestion } = useChat({
     agentId: 'support-agent',
-    threadId: thread.id,
-    resourceId: thread.resourceId,
+    threadId,
+    resourceId,
     enableThreadSignals: true,
-    initialPromptSuggestion: threadPromptSuggestion(thread.metadata),
+    withInitialHistory: true,
   })
 
   return (
@@ -176,7 +175,7 @@ export function Chat({ thread }: { thread: StorageThreadType }) {
         }
         if (event.key === 'Enter' && !event.shiftKey && draft) {
           event.preventDefault()
-          void sendMessage({ message: draft, threadId: thread.id })
+          void sendMessage({ message: draft, threadId })
           setDraft('')
         }
       }}
@@ -185,7 +184,7 @@ export function Chat({ thread }: { thread: StorageThreadType }) {
 }
 ```
 
-`threadPromptSuggestion()` reads the same metadata as `getThreadPromptSuggestion()`.
+If you load the messages yourself as `initialMessages`, pass `initialPromptSuggestion: threadPromptSuggestion(thread.metadata)` instead. `threadPromptSuggestion()` also comes from `@mastra/react/chat` and reads the same metadata as `getThreadPromptSuggestion()`.
 
 ## Related
 
