@@ -737,21 +737,20 @@ export function getBranchingTests(name: string, createContext: () => Promise<Bra
       const usage = { inputTokens: 1, outputTokens: 1, totalTokens: 2 };
       const model = new MockLanguageModelV2({
         doStream: async () => ({
-          stream: convertArrayToReadableStream(
+          stream:
             calls++ === 0
-              ? [
+              ? convertArrayToReadableStream([
                   { type: 'stream-start', warnings: [] },
                   { type: 'tool-call', toolCallId: 'wait', toolName: 'ask', input: '{}' },
                   { type: 'finish', finishReason: 'tool-calls', usage },
-                ]
-              : [
+                ])
+              : convertArrayToReadableStream([
                   { type: 'stream-start', warnings: [] },
                   { type: 'text-start', id: 't' },
                   { type: 'text-delta', id: 't', delta: 'Done' },
                   { type: 'text-end', id: 't' },
                   { type: 'finish', finishReason: 'stop', usage },
-                ],
-          ),
+                ]),
         }),
       });
       const parent = new Agent({ id: 'parent', name: 'Parent', instructions: 'Ask.', memory, model, tools: { ask } });
