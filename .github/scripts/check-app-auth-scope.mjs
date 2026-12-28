@@ -1,9 +1,16 @@
-// Every workflow step that mints a Dane installation token through
-// ./.github/actions/app-auth declares its own scope. Two scopes are easy to
-// copy-paste by accident and reach far beyond one job:
-// - `owner:` without `repositories:` mints a token for every repository in the org.
-// - `permission-administration` can create and reconfigure repositories org-wide.
-import { readdirSync, readFileSync } from 'node:fs';
+// Every workflow step that mints a Dane installation token goes through
+// ./.github/actions/app-auth and declares its own scope. This check fails when:
+// - `owner:` is set without `repositories:`, which mints a token for every
+//   repository in the org.
+// - `permission-administration` is requested, which can create and reconfigure
+//   repositories org-wide.
+// - a permission outside ALLOWED_PERMISSIONS is requested, such as
+//   `permission-members: write` or `permission-organization-administration`.
+// - no permission is requested, which gets every permission the app has.
+// - a token is minted any other way: a GitHub App token action used directly,
+//   or an app private key referenced anywhere but an app-auth step. Those
+//   would bypass every rule above.
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
@@ -27,12 +34,118 @@ export const SCOPE_EXCEPTIONS = new Map([
   ],
 ]);
 
+// Permissions an app-auth step may request, and the levels allowed for each.
+// Anything else fails until it is added here in review. `administration` is not
+// here: it goes through SCOPE_EXCEPTIONS per job.
+export const ALLOWED_PERMISSIONS = new Map([
+  ['contents', ['read', 'write']],
+  ['issues', ['read', 'write']],
+  ['pull-requests', ['read', 'write']],
+  ['checks', ['read', 'write']],
+  ['statuses', ['read', 'write']],
+  ['members', ['read']],
+]);
+
 const APP_AUTH = './.github/actions/app-auth';
+// Actions that mint a GitHub App token, such as actions/create-github-app-token
+// or tibdex/github-app-token. Only app-auth may use one.
+const TOKEN_ACTION = /(^|\/)[\w.-]*app-token(@|$)/i;
+// A secret holding an app private key, e.g. `secrets.DANE_APP_PRIVATE_KEY`.
+const PRIVATE_KEY_SECRET = /secrets\s*(\.\s*|\[\s*['"])[\w-]*private[_-]?key/i;
 
 const isBlank = value => value === undefined || value === null || String(value).trim() === '';
 
 // `file` may be a path or a bare name; exceptions are keyed by the file's name.
 const exceptionKey = (file, jobId) => `${path.basename(file)}:${jobId}`;
+
+const usesAppAuth = step => String(step?.uses ?? '').replace(/\/+$/, '') === APP_AUTH;
+
+// Yields every string in `value` with the path of keys that leads to it.
+function* strings(value, keys = []) {
+  if (typeof value === 'string') yield [value, keys];
+  else if (value && typeof value === 'object') {
+    for (const [key, child] of Object.entries(value)) yield* strings(child, [...keys, key]);
+  }
+}
+
+function checkAppAuthStep(where, inputs, excepted) {
+  const problems = [];
+  const orgWide = !isBlank(inputs.owner) && isBlank(inputs.repositories);
+  const administration = 'permission-administration' in inputs;
+  if (orgWide && !excepted) {
+    problems.push(
+      `${where}: \`owner: ${inputs.owner}\` without \`repositories:\` mints a token for every repository in the org. ` +
+        'Add `repositories:` listing only the repositories this job writes to, or add this job to ' +
+        'SCOPE_EXCEPTIONS in .github/scripts/check-app-auth-scope.mjs after a security review.',
+    );
+  }
+  if (administration && !excepted) {
+    problems.push(
+      `${where}: \`permission-administration: ${inputs['permission-administration']}\` lets the token create and reconfigure repositories. ` +
+        'Remove it, or add this job to SCOPE_EXCEPTIONS in .github/scripts/check-app-auth-scope.mjs after a security review.',
+    );
+  }
+  const permissions = Object.keys(inputs).filter(name => name.startsWith('permission-'));
+  if (permissions.length === 0) {
+    problems.push(
+      `${where}: requests no \`permission-*\`, so the token gets every permission the app has. ` +
+        'List only the permissions this job uses.',
+    );
+  }
+  for (const name of permissions) {
+    if (name === 'permission-administration') continue;
+    const level = String(inputs[name]).trim();
+    const allowed = ALLOWED_PERMISSIONS.get(name.slice('permission-'.length));
+    if (!allowed?.includes(level)) {
+      problems.push(
+        `${where}: \`${name}: ${level}\` is not allowed. App-auth steps may request ` +
+          [...ALLOWED_PERMISSIONS].map(([permission, levels]) => `${permission} (${levels.join('/')})`).join(', ') +
+          '. Anything wider needs a security review and an entry in ALLOWED_PERMISSIONS in .github/scripts/check-app-auth-scope.mjs.',
+      );
+    }
+  }
+  return { problems, used: excepted && (orgWide || administration) };
+}
+
+// A step that mints a token with its own action is never checked by the rules
+// above.
+function checkTokenActions(where, steps) {
+  const problems = [];
+  for (const [index, step] of (steps ?? []).entries()) {
+    const uses = String(step?.uses ?? '');
+    if (TOKEN_ACTION.test(uses)) {
+      problems.push(
+        `${where(step, index)}: \`uses: ${uses}\` mints an app token outside ${APP_AUTH}, so its scope is never checked. ` +
+          `Use ${APP_AUTH} instead.`,
+      );
+    }
+  }
+  return problems;
+}
+
+// An app private key read anywhere but app-auth's `private-key` input (an env
+// var, a script, another action) can mint a token this check never sees.
+function checkPrivateKeys(file, workflow) {
+  const problems = [];
+  for (const [value, keys] of strings(workflow)) {
+    if (!PRIVATE_KEY_SECRET.test(value)) continue;
+    const [jobsKey, jobId, stepsKey, index, withKey, input] = keys;
+    const allowed =
+      keys.length === 6 &&
+      jobsKey === 'jobs' &&
+      stepsKey === 'steps' &&
+      withKey === 'with' &&
+      input === 'private-key' &&
+      usesAppAuth(workflow.jobs[jobId].steps[index]);
+    if (!allowed) {
+      problems.push(
+        `${file}: \`${keys.join('.')}\` reads an app private key outside ${APP_AUTH}'s \`private-key\` input. ` +
+          `Mint the token with ${APP_AUTH} instead, so its scope is checked.`,
+      );
+    }
+  }
+  return problems;
+}
 
 export function checkWorkflow(file, text, exceptions = SCOPE_EXCEPTIONS) {
   let workflow;
@@ -44,31 +157,52 @@ export function checkWorkflow(file, text, exceptions = SCOPE_EXCEPTIONS) {
   const problems = [];
   const used = [];
   for (const [jobId, job] of Object.entries(workflow?.jobs ?? {})) {
+    const where = (step, index) => `${file}: job "${jobId}", step "${step?.name ?? step?.id ?? `#${index + 1}`}"`;
     for (const [index, step] of (job?.steps ?? []).entries()) {
-      if (String(step?.uses ?? '').replace(/\/+$/, '') !== APP_AUTH) continue;
-      const inputs = step.with ?? {};
+      if (!usesAppAuth(step)) continue;
       const key = exceptionKey(file, jobId);
-      const excepted = exceptions.has(key);
-      const where = `${file}: job "${jobId}", step "${step.name ?? step.id ?? `#${index + 1}`}"`;
-      const orgWide = !isBlank(inputs.owner) && isBlank(inputs.repositories);
-      const administration = 'permission-administration' in inputs;
-      if (excepted && (orgWide || administration)) used.push(key);
-      if (orgWide && !excepted) {
-        problems.push(
-          `${where}: \`owner: ${inputs.owner}\` without \`repositories:\` mints a token for every repository in the org. ` +
-            'Add `repositories:` listing only the repositories this job writes to, or add this job to ' +
-            'SCOPE_EXCEPTIONS in .github/scripts/check-app-auth-scope.mjs after a security review.',
-        );
-      }
-      if (administration && !excepted) {
-        problems.push(
-          `${where}: \`permission-administration: ${inputs['permission-administration']}\` lets the token create and reconfigure repositories. ` +
-            'Remove it, or add this job to SCOPE_EXCEPTIONS in .github/scripts/check-app-auth-scope.mjs after a security review.',
-        );
-      }
+      const result = checkAppAuthStep(where(step, index), step.with ?? {}, exceptions.has(key));
+      problems.push(...result.problems);
+      if (result.used) used.push(key);
+    }
+    problems.push(...checkTokenActions(where, job?.steps));
+  }
+  problems.push(...checkPrivateKeys(file, workflow));
+  return { problems, used };
+}
+
+// Composite actions under .github/actions can mint tokens too. Only app-auth
+// itself may use a token action or take a private key.
+export function checkAction(file, text) {
+  if (path.basename(path.dirname(file)) === path.basename(APP_AUTH)) return [];
+  let action;
+  try {
+    action = parse(text, { merge: true });
+  } catch (error) {
+    return [`${file}: could not parse YAML: ${error.message.split('\n')[0]}`];
+  }
+  const where = (step, index) => `${file}: step "${step?.name ?? step?.id ?? `#${index + 1}`}"`;
+  const problems = checkTokenActions(where, action?.runs?.steps);
+  for (const [index, step] of (action?.runs?.steps ?? []).entries()) {
+    if (usesAppAuth(step)) {
+      problems.push(
+        `${where(step, index)}: composite actions cannot use ${APP_AUTH}, because the scope check reads it per workflow job. ` +
+          'Mint the token in the workflow and pass it in.',
+      );
     }
   }
-  return { problems, used };
+  return problems;
+}
+
+export function checkActions(directory) {
+  const problems = [];
+  if (!existsSync(directory)) return problems;
+  for (const name of readdirSync(directory).sort()) {
+    for (const file of ['action.yml', 'action.yaml'].map(f => path.join(directory, name, f))) {
+      if (existsSync(file)) problems.push(...checkAction(file, readFileSync(file, 'utf8')));
+    }
+  }
+  return problems;
 }
 
 export function checkWorkflows(directory, exceptions = SCOPE_EXCEPTIONS) {
@@ -102,15 +236,19 @@ export function checkWorkflows(directory, exceptions = SCOPE_EXCEPTIONS) {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const directory = process.argv[2] ?? '.github/workflows';
+  // Actions are checked when named, or by default when no workflow directory is.
+  const actions = process.argv[3] ?? (process.argv[2] ? undefined : '.github/actions');
   const { problems, used } = checkWorkflows(directory);
+  if (actions) problems.push(...checkActions(actions));
   if (problems.length > 0) {
-    console.error(
-      [`Found ${problems.length} over-scoped app-auth token request(s):`, ...problems.map(p => `  ${p}`)].join('\n'),
-    );
+    console.error([`Found ${problems.length} app token problem(s):`, ...problems.map(p => `  ${p}`)].join('\n'));
     process.exit(1);
   }
   // Print the exceptions every run, so a reviewer reading a green check still
   // sees which jobs hold a wide token and why.
   for (const key of used) console.log(`::notice::Allowed by SCOPE_EXCEPTIONS: ${key} — ${SCOPE_EXCEPTIONS.get(key)}`);
-  console.log(`Every app-auth step in ${directory} is scoped to named repositories without administration.`);
+  console.log(
+    `Every app token in ${directory}${actions ? ` and ${actions}` : ''} is minted by app-auth, ` +
+      'scoped to named repositories and limited to ALLOWED_PERMISSIONS.',
+  );
 }

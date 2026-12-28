@@ -1,8 +1,10 @@
 name: Check app-auth token scope
 
 # Fails when a workflow mints a Dane token for every repository in the org
-# (`owner:` without `repositories:`) or requests `permission-administration`,
-# for any job outside SCOPE_EXCEPTIONS in .github/scripts/check-app-auth-scope.mjs.
+# (`owner:` without `repositories:`) or requests `permission-administration`
+# outside SCOPE_EXCEPTIONS, requests a permission outside ALLOWED_PERMISSIONS or
+# none at all, or mints an app token without ./.github/actions/app-auth. Rules
+# are in .github/scripts/check-app-auth-scope.mjs.
 on:
   # No base-branch filter, so stacked PRs are checked too.
   pull_request:
@@ -38,4 +40,4 @@ jobs:
         run: node --test .github/scripts/check-app-auth-scope.test.mjs
 
       - name: Check app-auth token scope
-        run: node .github/scripts/check-app-auth-scope.mjs .github/workflows
+        run: node .github/scripts/check-app-auth-scope.mjs .github/workflows .github/actions

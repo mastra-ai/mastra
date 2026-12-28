@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { checkWorkflow, checkWorkflows, SCOPE_EXCEPTIONS } from './check-app-auth-scope.mjs';
+import { checkAction, checkWorkflow, checkWorkflows, SCOPE_EXCEPTIONS } from './check-app-auth-scope.mjs';
 
 const script = fileURLToPath(new URL('./check-app-auth-scope.mjs', import.meta.url));
 
@@ -152,16 +152,135 @@ test('reports both problems on one step and every offending file', t => {
     'c.yml': repositoriesOnly,
   });
   assert.equal(result.status, 1);
-  assert.match(result.stderr, /Found 3 over-scoped/);
+  assert.match(result.stderr, /Found 3 app token problem/);
   assert.match(result.stderr, /a\.yml: .*without `repositories:`/);
   assert.match(result.stderr, /a\.yml: .*permission-administration/);
   assert.match(result.stderr, /b\.yml: .*without `repositories:`/);
   assert.doesNotMatch(result.stderr, /c\.yml/);
 });
 
-test('ignores steps that do not use app-auth', () => {
-  const text = ownerOnly.replace('./.github/actions/app-auth', 'actions/create-github-app-token@v2');
-  assert.deepEqual(checkWorkflow('other.yml', text, new Map()).problems, []);
+test('accepts every allowed permission level', () => {
+  const text = workflow([
+    'repositories: mastra',
+    'permission-contents: write',
+    'permission-issues: read',
+    'permission-pull-requests: write',
+    'permission-checks: write',
+    'permission-statuses: read',
+    'permission-members: read',
+  ]);
+  assert.deepEqual(checkWorkflow('ok.yml', text, new Map()).problems, []);
+});
+
+for (const input of [
+  'permission-members: write',
+  'permission-organization-administration: write',
+  'permission-organization-administration: read',
+  'permission-workflows: write',
+  'permission-secrets: write',
+  'permission-contents: admin',
+  'permission-contents: ${{ inputs.level }}',
+]) {
+  test(`rejects \`${input}\``, () => {
+    const { problems } = checkWorkflow('wide.yml', workflow(['repositories: mastra', input]), new Map());
+    assert.equal(problems.length, 1, JSON.stringify(problems));
+    assert.match(problems[0], /wide\.yml: job "sync", step "Dane App Auth": `permission-[\w-]+: .*` is not allowed/);
+  });
+}
+
+test('an administration exception does not allow other permissions', () => {
+  const exceptions = new Map([['admin.yml:sync', 'fixture']]);
+  const text = workflow(['repositories: mastra', 'permission-administration: write', 'permission-members: write']);
+  const { problems } = checkWorkflow('admin.yml', text, exceptions);
+  assert.equal(problems.length, 1);
+  assert.match(problems[0], /permission-members: write` is not allowed/);
+});
+
+test('rejects a step that requests no permissions', () => {
+  const { problems } = checkWorkflow('none.yml', workflow(['repositories: mastra']), new Map());
+  assert.equal(problems.length, 1);
+  assert.match(problems[0], /none\.yml: .*requests no `permission-\*`/);
+});
+
+for (const uses of [
+  'actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1',
+  'actions/create-github-app-token@v2',
+  'tibdex/github-app-token@v2',
+]) {
+  test(`rejects a token minted with ${uses}`, () => {
+    const text = repositoriesOnly.replace('./.github/actions/app-auth', uses);
+    const { problems } = checkWorkflow('direct.yml', text, new Map());
+    assert.ok(
+      problems.some(problem =>
+        /direct\.yml: job "sync", step "Dane App Auth": `uses: .*` mints an app token outside/.test(problem),
+      ),
+      JSON.stringify(problems),
+    );
+  });
+}
+
+test('rejects an app private key read outside app-auth', () => {
+  const inEnv = `name: Fixture
+on: push
+env:
+  KEY: \${{ secrets.DANE_APP_PRIVATE_KEY }}
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - run: ./mint-token.sh
+        env:
+          OTHER_KEY: \${{ secrets['REILLY_PRIVATE_KEY'] }}
+`;
+  const { problems } = checkWorkflow('key.yml', inEnv, new Map());
+  assert.equal(problems.length, 2, JSON.stringify(problems));
+  assert.match(problems[0], /key\.yml: `env\.KEY` reads an app private key/);
+  assert.match(problems[1], /key\.yml: `jobs\.sync\.steps\.0\.env\.OTHER_KEY` reads an app private key/);
+});
+
+test("allows the private key only as app-auth's private-key input", () => {
+  assert.deepEqual(checkWorkflow('ok.yml', repositoriesOnly, new Map()).problems, []);
+  const otherInput = repositoriesOnly.replace(
+    'repositories: mastra',
+    'repositories: mastra\n          owner: ${{ secrets.DANE_APP_PRIVATE_KEY }}',
+  );
+  assert.match(
+    checkWorkflow('ok.yml', otherInput, new Map()).problems.join('\n'),
+    /with\.owner` reads an app private key/,
+  );
+});
+
+test('rejects token actions and app-auth inside other composite actions', () => {
+  const action = `name: Other
+runs:
+  using: composite
+  steps:
+    - uses: actions/create-github-app-token@v2
+    - name: Nested
+      uses: ./.github/actions/app-auth
+`;
+  const problems = checkAction('.github/actions/other/action.yml', action);
+  assert.equal(problems.length, 2, JSON.stringify(problems));
+  assert.match(problems[0], /other\/action\.yml: step "#1": `uses: actions\/create-github-app-token@v2` mints/);
+  assert.match(problems[1], /other\/action\.yml: step "Nested": composite actions cannot use/);
+  assert.deepEqual(checkAction('.github/actions/app-auth/action.yml', action), []);
+});
+
+test('the CLI checks the actions directory when given one', t => {
+  const root = mkdtempSync(path.join(tmpdir(), 'check-app-auth-scope-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(path.join(root, 'workflows'));
+  mkdirSync(path.join(root, 'actions', 'other'), { recursive: true });
+  writeFileSync(path.join(root, 'workflows', 'ok.yml'), repositoriesOnly);
+  writeFileSync(
+    path.join(root, 'actions', 'other', 'action.yml'),
+    'runs:\n  using: composite\n  steps:\n    - uses: actions/create-github-app-token@v2\n',
+  );
+  const result = spawnSync(process.execPath, [script, path.join(root, 'workflows'), path.join(root, 'actions')], {
+    encoding: 'utf8',
+  });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /other\/action\.yml: .*mints an app token outside/);
 });
 
 test('fails on unparseable YAML', () => {
