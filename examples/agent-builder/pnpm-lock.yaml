@@ -28,7 +28,7 @@ overrides:
   '@opentelemetry/propagator-jaeger@<2.11.0': 2.11.0
   brace-expansion@>=2.0.0 <2.1.8: 2.1.8
   jose@>=4.14.0 <6.2.12: 6.2.12
-  hono@<4.13.27: 4.13.27
+  hono@<4.13.28: 4.13.28
   '@hono/node-server@>=2.0.0 <2.1.13': 2.1.13
   better-auth: ^1.6.26
   ioredis@>=5.0.0 <6.0.0: 6.0.0
@@ -54,10 +54,10 @@ importers:
         version: 3.0.19
       '@hono/node-server':
         specifier: 2.1.13
-        version: 2.1.13(hono@4.13.27)
+        version: 2.1.13(hono@4.13.28)
       '@hono/node-ws':
         specifier: ^1.1.1
-        version: 1.3.2(@hono/node-server@2.1.13(hono@4.13.27))(hono@4.13.27)
+        version: 1.3.2(@hono/node-server@2.1.13(hono@4.13.28))(hono@4.13.28)
       '@mastra/ai-sdk':
         specifier: link:../../client-sdks/ai-sdk
         version: link:../../client-sdks/ai-sdk
@@ -107,8 +107,8 @@ importers:
         specifier: ^6.0.1
         version: 6.0.347(zod@4.6.7)
       hono:
-        specifier: 4.13.27
-        version: 4.13.27
+        specifier: 4.13.28
+        version: 4.13.28
       typescript:
         specifier: ^5.9.3
         version: 5.9.3
@@ -154,14 +154,14 @@ packages:
     resolution: {integrity: sha512-/GunSCimhJKMmv3jREzs5qk1DlWxjETtyxlqsQBSEsG7LUUeVpD2VEwrDsCqU4jdedRodnhJpOHW/64iugnQiw==}
     engines: {node: '>=20'}
     peerDependencies:
-      hono: 4.13.27
+      hono: 4.13.28
 
   '@hono/node-ws@1.3.2':
     resolution: {integrity: sha512-+AmbA68lcspwOTzqTTZlehv0uT5Uc0CPKzTjEOa57LFDz2uyj77Tof1DKu1Eiri2WO1ig4WA1vayExdYDtu5Lg==}
     engines: {node: '>=18.14.1'}
     peerDependencies:
       '@hono/node-server': 2.1.13
-      hono: 4.13.27
+      hono: 4.13.28
 
   '@inquirer/ansi@2.1.2':
     resolution: {integrity: sha512-gs91nc/KlpNAEWKdSrxZ+Sqwv/IxWMXvGkORdr0gmAz1eDre1o9Y7RCusRMS78TvUyNGiy+nPjQpIsMk2FDZfg==}
@@ -295,8 +295,8 @@ packages:
   headers-polyfill@5.0.1:
     resolution: {integrity: sha512-1TJ6Fih/b8h5TIcv+1+Hw0PDQWJTKDKzFZzcKOiW1wJza3XoAQlkCuXLbymPYB8+ZQyw8mHvdw560e8zVFIWyA==}
 
-  hono@4.13.27:
-    resolution: {integrity: sha512-5C6wX4P3eIpQpE7bLNu5ED904q9OrKPP4DkXBlu/PAW20332ttTi/bbZF9j5PC60g7jkSxe6BOzkB6XLciq2mQ==}
+  hono@4.13.28:
+    resolution: {integrity: sha512-LasKPaq2ZPkVTAOZj374th7lD1UXJx3Pl6dBmGzMi1KAoLd9JIiRABP8mlA3oKKF5JQmVD3EtBMUjVY6CtCwtw==}
     engines: {node: '>=16.9.0'}
 
   is-node-process@1.2.0:
@@ -449,14 +449,14 @@ snapshots:
     dependencies:
       json-schema: 0.4.0
 
-  '@hono/node-server@2.1.13(hono@4.13.27)':
+  '@hono/node-server@2.1.13(hono@4.13.28)':
     dependencies:
-      hono: 4.13.27
+      hono: 4.13.28
 
-  '@hono/node-ws@1.3.2(@hono/node-server@2.1.13(hono@4.13.27))(hono@4.13.27)':
+  '@hono/node-ws@1.3.2(@hono/node-server@2.1.13(hono@4.13.28))(hono@4.13.28)':
     dependencies:
-      '@hono/node-server': 2.1.13(hono@4.13.27)
-      hono: 4.13.27
+      '@hono/node-server': 2.1.13(hono@4.13.28)
+      hono: 4.13.28
       ws: 8.23.2
     transitivePeerDependencies:
       - bufferutil
@@ -575,7 +575,7 @@ snapshots:
       '@types/set-cookie-parser': 2.4.10
       set-cookie-parser: 3.2.3
 
-  hono@4.13.27: {}
+  hono@4.13.28: {}
 
   is-node-process@1.2.0: {}
 

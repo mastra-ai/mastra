@@ -22,7 +22,7 @@ overrides:
   brace-expansion@>=1.0.0 <1.1.21: 1.1.21
   brace-expansion@>=4.0.0 <5.0.12: 5.0.12
   jose@>=4.14.0 <6.2.12: 6.2.12
-  hono@<4.13.27: 4.13.27
+  hono@<4.13.28: 4.13.28
   better-auth: ^1.7.22
   '@better-auth/drizzle-adapter@<1.7.7': 1.7.22
   '@modelcontextprotocol/sdk@>=1.0.0 <1.32.0': 1.32.1
@@ -78,7 +78,7 @@ importers:
         version: 7.2.0
       mastra:
         specifier: '*'
-        version: 1.43.0(@hono/node-server@2.1.13(hono@4.13.27))(@mastra/core@..+core)(@mastra/mcp@+)(@opentelemetry/api@1.10.0)(bare-buffer@3.7.4)(debug@4.4.3)(zod@4.6.7)
+        version: 1.43.0(@hono/node-server@2.1.13(hono@4.13.28))(@mastra/core@..+core)(@mastra/mcp@+)(@opentelemetry/api@1.10.0)(bare-buffer@3.7.4)(debug@4.4.3)(zod@4.6.7)
       typescript:
         specifier: ^7.0.2
         version: 7.0.2
@@ -503,14 +503,14 @@ packages:
     resolution: {integrity: sha512-/GunSCimhJKMmv3jREzs5qk1DlWxjETtyxlqsQBSEsG7LUUeVpD2VEwrDsCqU4jdedRodnhJpOHW/64iugnQiw==}
     engines: {node: '>=20'}
     peerDependencies:
-      hono: 4.13.27
+      hono: 4.13.28
 
   '@hono/node-ws@1.3.2':
     resolution: {integrity: sha512-+AmbA68lcspwOTzqTTZlehv0uT5Uc0CPKzTjEOa57LFDz2uyj77Tof1DKu1Eiri2WO1ig4WA1vayExdYDtu5Lg==}
     engines: {node: '>=18.14.1'}
     peerDependencies:
       '@hono/node-server': 2.1.13
-      hono: 4.13.27
+      hono: 4.13.28
 
   '@isaacs/fs-minipass@4.0.1':
     resolution: {integrity: sha512-wgm9Ehl2jpeqP3zw/7mo3kRHFp5MEDhqAdwy1fTGkHAwnkGOVsgpvQhL8B5n1qlb01jV3n/bI0ZfZp5lWA1k4w==}
@@ -1880,8 +1880,8 @@ packages:
   help-me@5.0.0:
     resolution: {integrity: sha512-7xgomUX6ADmcYzFik0HzAxh/73YlKR9bmFzf51CZwR+b6YtzU2m0u49hQCqV6SvlqIqsaxovfwdvbnsw3b/zpg==}
 
-  hono@4.13.27:
-    resolution: {integrity: sha512-5C6wX4P3eIpQpE7bLNu5ED904q9OrKPP4DkXBlu/PAW20332ttTi/bbZF9j5PC60g7jkSxe6BOzkB6XLciq2mQ==}
+  hono@4.13.28:
+    resolution: {integrity: sha512-LasKPaq2ZPkVTAOZj374th7lD1UXJx3Pl6dBmGzMi1KAoLd9JIiRABP8mlA3oKKF5JQmVD3EtBMUjVY6CtCwtw==}
     engines: {node: '>=16.9.0'}
 
   http-errors@2.0.1:
@@ -3525,14 +3525,14 @@ snapshots:
 
   '@expo/sudo-prompt@9.3.2': {}
 
-  '@hono/node-server@2.1.13(hono@4.13.27)':
+  '@hono/node-server@2.1.13(hono@4.13.28)':
     dependencies:
-      hono: 4.13.27
+      hono: 4.13.28
 
-  '@hono/node-ws@1.3.2(@hono/node-server@2.1.13(hono@4.13.27))(hono@4.13.27)':
+  '@hono/node-ws@1.3.2(@hono/node-server@2.1.13(hono@4.13.28))(hono@4.13.28)':
     dependencies:
-      '@hono/node-server': 2.1.13(hono@4.13.27)
-      hono: 4.13.27
+      '@hono/node-server': 2.1.13(hono@4.13.28)
+      hono: 4.13.28
       ws: 8.23.2
     transitivePeerDependencies:
       - bufferutil
@@ -3599,11 +3599,11 @@ snapshots:
       - utf-8-validate
       - workflow
 
-  '@mastra/deployer@1.89.0(@hono/node-server@2.1.13(hono@4.13.27))(@mastra/core@..+core)(@mastra/mcp@+)(zod@4.6.7)':
+  '@mastra/deployer@1.89.0(@hono/node-server@2.1.13(hono@4.13.28))(@mastra/core@..+core)(@mastra/mcp@+)(zod@4.6.7)':
     dependencies:
       '@babel/core': 8.1.7
       '@babel/preset-typescript': 8.1.5(@babel/core@8.1.7)
-      '@hono/node-ws': 1.3.2(@hono/node-server@2.1.13(hono@4.13.27))(hono@4.13.27)
+      '@hono/node-ws': 1.3.2(@hono/node-server@2.1.13(hono@4.13.28))(hono@4.13.28)
       '@mastra/core': link:../../core
       '@mastra/schema-compat': 1.4.3(zod@4.6.7)
       '@mastra/server': 1.89.0(@mastra/core@..+core)(@mastra/mcp@+)(zod@4.6.7)
@@ -3621,7 +3621,7 @@ snapshots:
       esbuild: 0.28.2
       fs-extra: 11.4.1
       get-tsconfig: 4.14.7
-      hono: 4.13.27
+      hono: 4.13.28
       local-pkg: 1.2.1
       resolve.exports: 2.0.4
       rollup: 4.70.2
@@ -3690,7 +3690,7 @@ snapshots:
     dependencies:
       '@mastra/core': link:../../core
       '@mastra/schema-compat': 1.4.3(zod@4.6.7)
-      hono: 4.13.27
+      hono: 4.13.28
       zod: 4.6.7
     optionalDependencies:
       '@mastra/mcp': link:..
@@ -4850,7 +4850,7 @@ snapshots:
 
   help-me@5.0.0: {}
 
-  hono@4.13.27: {}
+  hono@4.13.28: {}
 
   http-errors@2.0.1:
     dependencies:
@@ -5068,14 +5068,14 @@ snapshots:
 
   markdown-table@3.1.0: {}
 
-  mastra@1.43.0(@hono/node-server@2.1.13(hono@4.13.27))(@mastra/core@..+core)(@mastra/mcp@+)(@opentelemetry/api@1.10.0)(bare-buffer@3.7.4)(debug@4.4.3)(zod@4.6.7):
+  mastra@1.43.0(@hono/node-server@2.1.13(hono@4.13.28))(@mastra/core@..+core)(@mastra/mcp@+)(@opentelemetry/api@1.10.0)(bare-buffer@3.7.4)(debug@4.4.3)(zod@4.6.7):
     dependencies:
       '@babel/parser': 8.1.7
       '@babel/types': 8.1.6
       '@clack/prompts': 1.9.0
       '@expo/devcert': 1.2.2
       '@mastra/core': link:../../core
-      '@mastra/deployer': 1.89.0(@hono/node-server@2.1.13(hono@4.13.27))(@mastra/core@..+core)(@mastra/mcp@+)(zod@4.6.7)
+      '@mastra/deployer': 1.89.0(@hono/node-server@2.1.13(hono@4.13.28))(@mastra/core@..+core)(@mastra/mcp@+)(zod@4.6.7)
       '@mastra/loggers': 1.3.12(@mastra/core@..+core)
       '@mastra/platform': 0.4.1(@mastra/core@..+core)(debug@4.4.3)(zod@4.6.7)
       archiver: 8.0.0(bare-buffer@3.7.4)
