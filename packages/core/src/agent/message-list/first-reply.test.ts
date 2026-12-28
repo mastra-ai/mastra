@@ -69,3 +69,22 @@ it.each(['user', 'reactive'] as const)('separates the first reply to a %s signal
   list.add(message('answer', 'assistant', time + 2), 'response');
   expect(list.get.response.db().map(m => m.id)).toEqual(['answer']);
 });
+
+it.each(['tool', 'assistant'] as const)('keeps a reply to client %s input out of a later stored row', role => {
+  const list = new MessageList({ threadId: 't' });
+  if (role === 'assistant') list.add(message('input', 'assistant', 99), 'input');
+  else
+    list.add(
+      {
+        role: 'tool',
+        content: [
+          { type: 'tool-result', toolName: 'client', toolCallId: 'client1', output: { type: 'text', value: 'result' } },
+        ],
+      },
+      'input',
+    );
+  const time = list.drainUnsavedMessages()[0]!.createdAt.getTime();
+  list.add(message('other', 'assistant', time + 1), 'memory');
+  list.add(message('answer', 'assistant', time + 2), 'response');
+  expect(list.get.response.db().map(m => m.id)).toEqual(['answer']);
+});

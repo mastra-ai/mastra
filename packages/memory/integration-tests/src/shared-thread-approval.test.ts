@@ -130,3 +130,67 @@ for (const store of ['memory', 'libsql']) {
     );
   }
 }
+
+for (const backend of ['memory', 'libsql']) {
+  it.each(['tool', 'assistant'] as const)(
+    `keeps replies to client %s input out of a later stored answer on ${backend}`,
+    async role => {
+      const t = start(backend === 'libsql' ? url : undefined, [{ text: 'Answer' }]);
+      await t.storage.init();
+      const store = (await t.storage.getStore('memory'))!;
+      const now = Date.now();
+      await store.saveThread({
+        thread: {
+          id: 'thread',
+          title: 'Thread',
+          resourceId: 'user',
+          createdAt: new Date(now),
+          updatedAt: new Date(now),
+        },
+      });
+      const row = { threadId: 'thread', resourceId: 'user', role: 'assistant' as const };
+      await store.saveMessages({
+        messages: [
+          {
+            ...row,
+            id: 'call',
+            createdAt: new Date(now - 2000),
+            content: {
+              format: 2,
+              parts: [
+                {
+                  type: 'tool-invocation',
+                  toolInvocation: { toolName: 'client', toolCallId: 'client1', args: {}, state: 'call' },
+                },
+              ],
+            },
+          },
+          {
+            ...row,
+            id: 'other',
+            createdAt: new Date(now + 60000),
+            content: { format: 2, parts: [{ type: 'text', text: 'Other' }] },
+          },
+        ],
+      });
+      const stream = await t.agent.stream(
+        role === 'tool'
+          ? {
+              role: 'tool',
+              content: [
+                {
+                  type: 'tool-result',
+                  toolName: 'client',
+                  toolCallId: 'client1',
+                  output: { type: 'text', value: 'result' },
+                },
+              ],
+            }
+          : { role: 'assistant', content: 'incoming' },
+        { memory: { thread: 'thread', resource: 'user' } },
+      );
+      await stream.consumeStream();
+      expect(await t.stored()).toEqual(expect.arrayContaining(['Other', 'Answer']));
+    },
+  );
+}
