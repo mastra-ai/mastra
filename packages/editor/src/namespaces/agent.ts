@@ -1,3 +1,4 @@
+import { alignStoredAgentModelList } from '@internal/core/stored-agents';
 import { Memory } from '@mastra/memory';
 import { Agent } from '@mastra/core/agent';
 import type { AgentInstructions, ToolsInput } from '@mastra/core/agent';
@@ -32,7 +33,6 @@ import type {
   StorageBrowserRef,
   StorageMemoryRef,
 } from '@mastra/core/storage';
-import { alignStoredAgentModelList } from '@mastra/core/storage';
 import { convertSchemaToZod } from '@mastra/schema-compat';
 
 import type { AgentVersion, CreateVersionInput } from '@mastra/core/storage/domains/agents';

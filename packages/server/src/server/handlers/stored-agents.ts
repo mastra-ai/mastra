@@ -1,5 +1,5 @@
+import { alignStoredAgentModelList } from '@internal/core/stored-agents';
 import type { StorageCreateAgentInput, StorageUpdateAgentInput } from '@mastra/core/storage';
-import { alignStoredAgentModelList } from '@mastra/core/storage';
 import type { z } from 'zod/v4';
 
 import { HTTPException } from '../http-exception';

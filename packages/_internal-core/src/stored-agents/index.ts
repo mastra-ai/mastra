@@ -1,28 +1,42 @@
-import type { StorageModelConfig, StorageModelListEntry, StorageUpdateAgentInput } from './types';
-
-type SavedModelFields = Pick<StorageUpdateAgentInput, 'model' | 'modelList'>;
-
-const modelListEntryRef = (entry: StorageModelListEntry) => `${entry.provider}/${entry.modelId}`;
-
-function staticModel(model: SavedModelFields['model']): StorageModelConfig | undefined {
-  return model && !Array.isArray(model) ? model : undefined;
+interface SavedModel {
+  provider: string;
+  name: string;
 }
+
+interface SavedModelListEntry {
+  id: string;
+  provider: string;
+  modelId: string;
+  enabled: boolean;
+  maxRetries: number;
+}
+
+/** `Variant` is one rule of a conditional model, which has no single model to line up with the list. */
+interface SavedModelFields<Model extends SavedModel, Variant> {
+  model?: Model | Variant[];
+  modelList?: SavedModelListEntry[];
+}
+
+const modelListEntryRef = (entry: SavedModelListEntry) => `${entry.provider}/${entry.modelId}`;
 
 /**
  * A record-only agent runs its saved list, so its saved model and the list's first entry must name the same model.
  * Studio sends both on every save; whichever one this update changed wins. A reorder moves the model, and a model
  * edit moves that model to the front of the list and turns its entry on, since entries that are off never run.
  */
-export function alignStoredAgentModelList(update: SavedModelFields, saved: SavedModelFields): SavedModelFields {
+export function alignStoredAgentModelList<Model extends SavedModel, Variant>(
+  update: SavedModelFields<Model, Variant>,
+  saved: SavedModelFields<Model, Variant>,
+): SavedModelFields<Model, Variant> {
   if (update.model === undefined && update.modelList === undefined) return update;
-  const model = staticModel(update.model ?? saved.model);
-  const list = update.modelList === undefined ? saved.modelList : update.modelList;
+  const model = update.model ?? saved.model;
+  const list = update.modelList ?? saved.modelList;
   const head = list?.[0];
-  if (!model || !list || !head) return update;
+  if (!model || Array.isArray(model) || !list || !head) return update;
   const modelRef = `${model.provider}/${model.name}`;
 
   const savedHead = saved.modelList?.[0];
-  const savedModel = staticModel(saved.model);
+  const savedModel = Array.isArray(saved.model) ? undefined : saved.model;
   const listHeadChanged =
     update.modelList !== undefined && (!savedHead || modelListEntryRef(head) !== modelListEntryRef(savedHead));
   const modelChanged =
@@ -34,7 +48,7 @@ export function alignStoredAgentModelList(update: SavedModelFields, saved: Saved
 
   if (modelRef === modelListEntryRef(head) && head.enabled) return update;
   const entry = list.find(candidate => modelListEntryRef(candidate) === modelRef);
-  const lead: StorageModelListEntry = entry
+  const lead: SavedModelListEntry = entry
     ? { ...entry, enabled: true }
     : {
         id: crypto.randomUUID(),
