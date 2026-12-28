@@ -221,7 +221,7 @@ for (const backend of ['memory', 'libsql']) {
 
 for (const backend of ['memory', 'libsql']) {
   it.each(['question', 'user', 'reactive', 'sendMessage'] as const)(
-    `starts a separate reply after a retained result followed by %s on ${backend}`,
+    `uses the last input to decide whether to continue a retained call with %s on ${backend}`,
     async via => {
       const t = start(backend === 'libsql' ? url : undefined, [{ text: 'Answer' }]);
       await t.storage.init();
@@ -266,7 +266,7 @@ for (const backend of ['memory', 'libsql']) {
       };
       const memory = { thread: thread.id, resource: thread.resourceId, options: { retainFullInput: true } };
       if (via === 'sendMessage') {
-        // sendMessage takes one signal. Restore the earlier input through the processor.
+        // sendMessage takes one signal. The processor adds the result after that signal.
         const sent = await t.agent.sendMessage('New question', {
           threadId: thread.id,
           resourceId: thread.resourceId,
@@ -286,7 +286,98 @@ for (const backend of ['memory', 'libsql']) {
         const stream = await t.agent.stream([result, question], { memory });
         await stream.consumeStream();
       }
-      expect(await t.stored()).toEqual(expect.arrayContaining(['client1:call', 'Answer']));
+      const expected = via === 'sendMessage' ? ['client1:call + Answer', 'client1:result'] : ['client1:call', 'Answer'];
+      expect(await t.stored()).toEqual(expect.arrayContaining(expected));
+    },
+  );
+}
+for (const backend of ['memory', 'libsql']) {
+  it.each([
+    { result: 'new ID', retainFullInput: true, newQuestion: false },
+    { result: 'tool message', retainFullInput: true, newQuestion: false },
+    { result: 'stored ID', retainFullInput: true, newQuestion: true },
+    { result: 'stored ID', retainFullInput: false, newQuestion: true },
+  ])(
+    `uses send order for an echoed question and $result on ${backend} (retain: $retainFullInput)`,
+    async ({ result, retainFullInput, newQuestion }) => {
+      const t = start(backend === 'libsql' ? url : undefined, [{ text: 'Answer' }]);
+      await t.storage.init();
+      const store = (await t.storage.getStore('memory'))!;
+      const now = Date.now();
+      const row = { threadId: 'thread', resourceId: 'user' };
+      const question = { id: 'old', role: 'user' as const, parts: [{ type: 'text' as const, text: 'Old question' }] };
+      await store.saveThread({
+        thread: {
+          id: row.threadId,
+          resourceId: row.resourceId,
+          title: 'Thread',
+          createdAt: new Date(now),
+          updatedAt: new Date(now),
+        },
+      });
+      // Recalled IDs take their stored timestamps, which put them after newly sent input.
+      await store.saveMessages({
+        messages: [
+          {
+            ...row,
+            id: question.id,
+            role: 'user',
+            createdAt: new Date(now + 59000),
+            content: { format: 2, parts: question.parts },
+          },
+          {
+            ...row,
+            id: 'stored',
+            role: 'assistant',
+            createdAt: new Date(now + 60000),
+            content: {
+              format: 2,
+              parts: [
+                {
+                  type: 'tool-invocation',
+                  toolInvocation: { toolCallId: 'client1', toolName: 'client', args: {}, state: 'call' },
+                },
+              ],
+            },
+          },
+        ],
+      });
+      const outcome =
+        result === 'tool message'
+          ? {
+              role: 'tool' as const,
+              content: [
+                {
+                  type: 'tool-result' as const,
+                  toolCallId: 'client1',
+                  toolName: 'client',
+                  output: { type: 'text' as const, value: 'done' },
+                },
+              ],
+            }
+          : {
+              id: result === 'stored ID' ? 'stored' : 'other',
+              role: 'assistant' as const,
+              parts: [
+                {
+                  type: 'tool-client' as const,
+                  toolCallId: 'client1',
+                  state: 'output-available' as const,
+                  input: {},
+                  output: 'done',
+                },
+              ],
+            };
+      const next = { id: 'new', role: 'user' as const, parts: [{ type: 'text' as const, text: 'New question' }] };
+      const output = await t.agent.stream(newQuestion ? [question, outcome, next] : [question, outcome], {
+        memory: { thread: row.threadId, resource: row.resourceId, options: { retainFullInput } },
+      });
+      await output.consumeStream();
+      const { messages } = await store.listMessages({ threadId: row.threadId, perPage: false });
+      const answers = messages.filter(m => m.content.parts.some(p => p.type === 'text' && p.text === 'Answer'));
+      expect(answers).toHaveLength(1);
+      if (newQuestion) expect(answers[0]!.id).not.toBe('stored');
+      else expect(answers[0]!.id).toBe('stored');
     },
   );
 }
