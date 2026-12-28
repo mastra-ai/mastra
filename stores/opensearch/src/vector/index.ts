@@ -15,7 +15,7 @@ import type {
 import { MastraVector, validateUpsert, validateTopK } from '@mastra/core/vector';
 import { Client as OpenSearchClient } from '@opensearch-project/opensearch';
 import type { ClientOptions } from '@opensearch-project/opensearch';
-import { OpenSearchFilterTranslator } from './filter';
+import { matchesEveryDocument, OpenSearchFilterTranslator } from './filter';
 import type { OpenSearchVectorFilter } from './filter';
 
 /**
@@ -517,6 +517,15 @@ export class OpenSearchVector extends MastraVector<OpenSearchVectorFilter> {
     try {
       const translator = new OpenSearchFilterTranslator();
       const translatedFilter = translator.translate(filter);
+      if (matchesEveryDocument(translatedFilter)) {
+        throw new MastraError({
+          id: createVectorErrorId('OPENSEARCH', 'UPDATE_VECTOR_BY_FILTER', 'MATCH_ALL_FILTER'),
+          text: 'Cannot update with a filter that matches every vector',
+          domain: ErrorDomain.STORAGE,
+          category: ErrorCategory.USER,
+          details: { indexName, filter: JSON.stringify(filter) },
+        });
+      }
 
       // Build the update script
       const scriptSource: string[] = [];
@@ -536,7 +545,7 @@ export class OpenSearchVector extends MastraVector<OpenSearchVectorFilter> {
       await this.client.updateByQuery({
         index: indexName,
         body: {
-          query: (translatedFilter as any) || { match_all: {} },
+          query: translatedFilter as any,
           script: {
             source: scriptSource.join('; '),
             params: scriptParams,
@@ -546,6 +555,7 @@ export class OpenSearchVector extends MastraVector<OpenSearchVectorFilter> {
         refresh: true,
       });
     } catch (error) {
+      if (error instanceof MastraError) throw error;
       throw new MastraError(
         {
           id: createVectorErrorId('OPENSEARCH', 'UPDATE_VECTOR_BY_FILTER', 'FAILED'),
@@ -651,11 +661,20 @@ export class OpenSearchVector extends MastraVector<OpenSearchVectorFilter> {
         // Delete by filter using delete_by_query
         const translator = new OpenSearchFilterTranslator();
         const translatedFilter = translator.translate(filter);
+        if (matchesEveryDocument(translatedFilter)) {
+          throw new MastraError({
+            id: createVectorErrorId('OPENSEARCH', 'DELETE_VECTORS', 'MATCH_ALL_FILTER'),
+            text: 'Cannot delete with a filter that matches every vector',
+            domain: ErrorDomain.STORAGE,
+            category: ErrorCategory.USER,
+            details: { indexName, filter: JSON.stringify(filter) },
+          });
+        }
 
         await this.client.deleteByQuery({
           index: indexName,
           body: {
-            query: (translatedFilter as any) || { match_all: {} },
+            query: translatedFilter as any,
           },
           refresh: true,
         });

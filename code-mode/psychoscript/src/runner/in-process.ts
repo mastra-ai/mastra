@@ -3,7 +3,7 @@ import { Host, Runtime, toBytes } from 'psychoscript';
 import type { Json, Run } from 'psychoscript';
 import { narrowCatalog, searchCatalog, suggestNames, toolPath } from '../catalog';
 import type { CatalogItem } from '../catalog';
-import type { CallData, ProgramRunner, RunnerHost, RunnerOptions, RunOutcome, SuspendOutcome } from '.';
+import type { CallData, ProgramRunner, RunnerHost, RunnerOptions, RunOutcome, SuspendOutcome } from './index';
 
 /** Rejects when `signal` aborts; psychoscript aborts a call's signal when it suspends or ends the run. */
 function untilAborted(signal: AbortSignal): Promise<never> {

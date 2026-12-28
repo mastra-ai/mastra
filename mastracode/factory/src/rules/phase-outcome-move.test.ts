@@ -37,7 +37,7 @@ async function planningCard(storage: WorkItemsStorage) {
   return prepared;
 }
 
-/** What Factory stamps once `submit_plan` comes back approved. */
+/** A legacy approval stamp with no report tying it to a binding. */
 async function planApproved(storage: WorkItemsStorage, id: string) {
   await storage.update({
     orgId: 'org-1',
@@ -115,6 +115,8 @@ describe('applying the outcome of a phase', () => {
       boardEngine: new DispatcherBoardEngine({ transitionService, workItems: storage, boards }),
     };
 
+    // Only the session and its dispatcher can use an approval without a bound report.
+    expect(await applyPhaseOutcome(deps, binding, { phase: 'planning' })).toBe(false);
     const [first, second] = await Promise.all([applyPhaseOutcome(deps, binding), applyPhaseOutcome(deps, binding)]);
 
     expect([first, second]).toEqual([true, true]);

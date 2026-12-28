@@ -94,7 +94,7 @@ const { text } = await generateText({
 
 ### With processors & Memory
 
-You can combine processors and memory together. Input processors run after memory loads historical messages, and output processors run before memory saves the response.
+You can combine processors and memory together. Input processors run before memory loads historical messages, and output processors run before memory saves the response.
 
 ```typescript title="src/combined-example.ts"
 import { openai } from '@ai-sdk/openai'

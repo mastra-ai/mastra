@@ -17,6 +17,11 @@ export function clearRunLeaseFence(runId: string, fence: () => Promise<void>): v
   if (fences.get(runId) === fence) fences.delete(runId);
 }
 
+/** The run's current check, for a registration that clears what an earlier shutdown left. */
+export function getRunLeaseFence(runId: string): (() => Promise<void>) | undefined {
+  return fences.get(runId);
+}
+
 /** Drop every registered check. Tests only: a worker that runs files without isolation reuses run ids. */
 export function __resetRunLeaseFencesForTests(): void {
   fences.clear();

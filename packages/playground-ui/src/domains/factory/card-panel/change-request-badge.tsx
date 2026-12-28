@@ -1,6 +1,11 @@
 import type { PullRequestStatus } from '@mastra/client-js';
-import { changeRequestLinkLabel, changeRequestNumberLabel, changeRequestReference, PullRequestStatusIcon } from '..';
-import type { SessionChangeRequest } from '..';
+import {
+  changeRequestLinkLabel,
+  changeRequestNumberLabel,
+  changeRequestReference,
+  PullRequestStatusIcon,
+} from '../index';
+import type { SessionChangeRequest } from '../index';
 import { textStyle } from '@/ds/primitives/text';
 
 import { focusRing } from '@/ds/primitives/transitions';

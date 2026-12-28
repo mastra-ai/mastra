@@ -1,0 +1,50 @@
+// @vitest-environment jsdom
+
+import { cleanup, render, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it } from 'vitest';
+
+import { SidebarNavFoldAround } from './sidebar-nav-fold-around';
+import type { SidebarNavFoldAroundProps, SidebarNavFoldRow } from './sidebar-nav-fold-around';
+import { SidebarNavLink } from './sidebar-nav-link';
+
+afterEach(() => cleanup());
+
+const agents = ['Researcher', 'Planner', 'Writer'];
+
+function Agents({ open, current }: Pick<SidebarNavFoldAroundProps, 'open'> & { current?: SidebarNavFoldRow['key'] }) {
+  return (
+    <SidebarNavFoldAround
+      open={open}
+      rows={agents.map(name => ({
+        key: name,
+        isActive: name === current,
+        row: <SidebarNavLink link={{ name, url: `/${name}` }} isActive={name === current} />,
+      }))}
+    />
+  );
+}
+
+const isFolded = (name: string) => screen.getByRole('link', { name }).closest('[inert]') !== null;
+
+describe('SidebarNavFoldAround', () => {
+  it('keeps the current row in sight while the rest fold', () => {
+    render(<Agents open={false} current="Planner" />);
+
+    expect(isFolded('Planner')).toBe(false);
+    expect(isFolded('Researcher')).toBe(true);
+    expect(isFolded('Writer')).toBe(true);
+  });
+
+  it('folds every row when none is current', () => {
+    render(<Agents open={false} />);
+
+    expect(agents.map(isFolded)).toEqual([true, true, true]);
+  });
+
+  it('shows every row in order when open', () => {
+    render(<Agents open current="Planner" />);
+
+    expect(screen.getAllByRole('link').map(link => link.textContent)).toEqual(agents);
+    expect(agents.map(isFolded)).toEqual([false, false, false]);
+  });
+});

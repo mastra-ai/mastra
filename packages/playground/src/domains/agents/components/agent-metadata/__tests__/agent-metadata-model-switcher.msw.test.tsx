@@ -41,8 +41,11 @@ function renderSwitcher({ fail = false } = {}) {
   return { saved, resets: () => resets, refetched };
 }
 
+/** Opens the field, switches to Mastra Gateway under the list, and picks the model by its id. */
 async function pick(modelId: string) {
   fireEvent.click(await modelTrigger());
+  fireEvent.click(await screen.findByRole('button', { name: /^Provider/ }));
+  fireEvent.click(await screen.findByRole('menuitem', { name: /Mastra Gateway/ }));
   fireEvent.change(screen.getByPlaceholderText('Search models'), { target: { value: modelId } });
   const options = await screen.findAllByRole('option');
   const option = options.find(candidate => candidate.getAttribute('title') === modelId);

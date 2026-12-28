@@ -295,6 +295,63 @@ describe('formatTraceThreadMessages', () => {
     });
   });
 
+  describe('when the user input carries AI SDK UI parts instead of content', () => {
+    const withRootInput = (input: unknown) =>
+      basicAgentTrace.spans.map(span => (span.spanType === SpanType.AGENT_RUN ? { ...span, input } : span));
+
+    it('renders a text-only UI message that has no content field', () => {
+      const messages = formatTraceThreadMessages(
+        withRootInput({ messages: [{ id: 'u1', role: 'user', parts: [{ type: 'text', text: 'Hello' }] }] }),
+      );
+
+      expect(messages.map(message => message.role)).toEqual(['user', 'assistant']);
+      expect(messages[0]?.content.parts).toEqual([{ type: 'text', text: 'Hello' }]);
+      expect(messages[1]?.content.parts).toEqual([{ type: 'text', text: 'Your Paris itinerary is ready.' }]);
+    });
+
+    it('renders mixed text and file parts, normalizing the AI SDK UI file fields', () => {
+      const messages = formatTraceThreadMessages(
+        withRootInput({
+          messages: [
+            {
+              id: 'u1',
+              role: 'user',
+              parts: [
+                { type: 'text', text: 'Inspect this map' },
+                { type: 'file', mediaType: 'image/png', url: 'https://example.com/map.png' },
+              ],
+            },
+          ],
+        }),
+      );
+
+      expect(messages.map(message => message.role)).toEqual(['user', 'assistant']);
+      expect(messages[0]?.content.parts).toEqual([
+        { type: 'text', text: 'Inspect this map' },
+        { type: 'file', mimeType: 'image/png', data: 'https://example.com/map.png' },
+      ]);
+    });
+
+    it('renders a file-only UI message instead of omitting the user bubble', () => {
+      const messages = formatTraceThreadMessages(
+        withRootInput({
+          messages: [
+            {
+              id: 'u1',
+              role: 'user',
+              parts: [{ type: 'file', mediaType: 'application/pdf', url: 'https://example.com/report.pdf' }],
+            },
+          ],
+        }),
+      );
+
+      expect(messages.map(message => message.role)).toEqual(['user', 'assistant']);
+      expect(messages[0]?.content.parts).toEqual([
+        { type: 'file', mimeType: 'application/pdf', data: 'https://example.com/report.pdf' },
+      ]);
+    });
+  });
+
   describe('when a thread signal triggered the agent trace', () => {
     it('renders the signal contents as the user message', () => {
       const spans = basicAgentTrace.spans.map(span => ({

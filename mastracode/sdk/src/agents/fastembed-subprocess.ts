@@ -329,6 +329,12 @@ export async function embedInSubprocess(options: DoEmbedOptions): Promise<DoEmbe
   }
 }
 
+/** Stops the shared worker. The next embed resolves `@mastra/fastembed` again and starts a new one. */
+export function closeDefaultFastembedWorker(): void {
+  defaultWorker?.close();
+  defaultWorker = undefined;
+}
+
 function resolveFastembedEntry(): string {
   try {
     return import.meta.resolve('@mastra/fastembed');

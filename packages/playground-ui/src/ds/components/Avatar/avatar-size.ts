@@ -1,5 +1,7 @@
 import { createContext } from 'react';
 
+import type { TextRole } from '@/ds/tokens';
+
 // `inline` sits next to caption or body text, e.g. in a table row. `xl` (64px) is a profile's hero avatar.
 export type AvatarSize = 'xs' | 'inline' | 'sm' | 'md' | 'lg' | 'xl' | 'control';
 
@@ -21,6 +23,16 @@ export const avatarTextClasses: Record<AvatarSize, string> = {
   lg: 'text-body',
   xl: 'text-display',
   control: 'text-body-sm',
+};
+
+export const avatarInitialVariants: Record<AvatarSize, TextRole> = {
+  xs: 'meta',
+  inline: 'meta',
+  sm: 'column',
+  md: 'heading',
+  lg: 'title',
+  xl: 'display-lg',
+  control: 'subheading',
 };
 
 export const avatarIconClasses: Record<AvatarSize, string> = {

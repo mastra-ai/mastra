@@ -55,40 +55,26 @@ jobs:
       - name: Setup pnpm and Node.js
         uses: ./.github/actions/setup-pnpm-node
 
-      - name: Determine prerelease tag
-        id: determine-tag
-        run: |
-          echo "tag=alpha" >> $GITHUB_OUTPUT
-
-      - name: Bump mcp-docs-server prerelease version
-        env:
-          GITHUB_TOKEN: ${{ steps.app-auth.outputs.token }}
-          # husky precommit runs linting and typechecking - those are handled by other GH actions already
-          HUSKY: 0
-        run: |
-          cd packages/mcp-docs-server
-          pnpm version prerelease --preid ${{ steps.determine-tag.outputs.tag }} --no-git-tag-version
-          cd ../..
-          git add packages/mcp-docs-server/package.json
-          git commit -m "chore: bump @mastra/mcp-docs-server prerelease version"
-
       - name: Create Release Pull Request
         id: changesets
-        uses: changesets/action@a45c4d594aa4e2c509dc14a9f2b3b67ba3780d0d # v1
+        uses: changesets/action@8e7ff653316c02f4d48119ea3c54515d9625d65a # v2.2.0
         env:
-          GITHUB_TOKEN: ${{ steps.app-auth.outputs.token }}
           # husky precommit runs linting and typechecking - those are handled by other GH actions already
           HUSKY: 0
         with:
-          title: 'chore: version packages'
-          commit: 'chore: version packages'
-          version: pnpm changeset-cli version
+          github-token: ${{ steps.app-auth.outputs.token }}
+          pr-title: 'chore: version packages'
+          commit-message: 'chore: version packages'
+          version-script: bash .github/scripts/version-prerelease.sh
+          # The default GitHub API push uploads every changed file through GraphQL; the version
+          # commit rewrites multi-MB CHANGELOGs (core alone is ~5MB), so push with git instead.
+          push-with-git-cli: true
 
       # Cron Alpha Version versions changesets directly on main. Afterwards no changesets are
       # left to release, so changesets/action leaves the old release PR alone, and it conflicts
       # with main. Deleting the branch closes that PR; the next push with a changeset reopens it.
       - name: Close stale release PR
-        if: steps.changesets.outputs.hasChangesets == 'false'
+        if: steps.changesets.outputs.has-changesets == 'false'
         env:
           RELEASE_BRANCH: changeset-release/${{ github.ref_name }}
         run: |

@@ -3,7 +3,7 @@ import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { MemoryRouter, Route, Routes } from 'react-router';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 
 import { workBoardCatalog } from '../../../../../../e2e/ui/board-catalog';
 import { server } from '../../../../../../e2e/ui/msw-server';
@@ -102,7 +102,6 @@ beforeEach(() => {
   phaseSessionOwner = OWNER;
   answers = [];
   // The viewer is signed in as `user-1`, so sessions of other people read as teammates'.
-  window.__MASTRACODE_CONFIG__ = { authEnabled: true };
   stubSessionsFactory(factoryId, [projectRepositoryId]);
   server.use(
     http.get(`${TEST_BASE_URL}/auth/me`, () =>
@@ -141,10 +140,6 @@ beforeEach(() => {
       return HttpResponse.json({ answered: 'approve', sessionId: params.sessionId, toolCallId: 'call_release' });
     }),
   );
-});
-
-afterEach(() => {
-  delete window.__MASTRACODE_CONFIG__;
 });
 
 function renderSection() {

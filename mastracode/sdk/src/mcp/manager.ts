@@ -59,7 +59,7 @@ export interface McpManager {
   /** Start init in the background. Returns a promise that resolves with status when done. */
   initInBackground(): Promise<McpInitResult>;
   /** Disconnect all servers, reload config from disk, reconnect. */
-  reload(): Promise<void>;
+  reload(trusted?: boolean): Promise<void>;
   /** Reconnect a single server by name. Returns updated status. */
   reconnectServer(name: string): Promise<McpServerStatus>;
   /**
@@ -236,7 +236,7 @@ export function createMcpManager(
   configDirName = DEFAULT_CONFIG_DIR,
   extraServers?: Record<string, McpServerConfig>,
   externalDiscovery?: ExternalMcpDiscoveryOptions,
-  options?: { discoveryTimeoutMs?: number; registerProcessHooks?: boolean },
+  options?: { discoveryTimeoutMs?: number; registerProcessHooks?: boolean; trustWorkspace?: boolean },
 ): McpManager {
   const discoveryTimeoutMs = options?.discoveryTimeoutMs ?? DEFAULT_MCP_DISCOVERY_TIMEOUT_MS;
   /** Merge programmatic servers into a base config (highest priority). */
@@ -245,7 +245,10 @@ export function createMcpManager(
     return { ...base, mcpServers: { ...base.mcpServers, ...extraServers } };
   };
 
-  let config = applyExtraServers(loadMcpConfig(projectDir, configDirName, externalDiscovery));
+  let trustWorkspace = options?.trustWorkspace === true;
+  const readConfig = () =>
+    applyExtraServers(loadMcpConfig(projectDir, configDirName, externalDiscovery, trustWorkspace));
+  let config = readConfig();
   let projectServerOverrides = new Map<string, McpProjectServerOverride>(
     Object.entries(loadProjectServerOverrides(projectDir)),
   );
@@ -368,9 +371,7 @@ export function createMcpManager(
     // a concrete URL.
     const redirectUrl = resolveOAuthRedirectUrl(oauth);
 
-    // Without a pre-registered clientId the client is identified by Mastra
-    // Code's Client ID Metadata Document: the document URL is the client_id and
-    // the authorization server fetches it, so nothing is registered per server.
+    // Prefer the hosted document when supported; otherwise register a public client.
     const clientInformation = oauth.clientId
       ? ({
           client_id: oauth.clientId,
@@ -379,12 +380,14 @@ export function createMcpManager(
       : undefined;
     const clientMetadataUrl = clientInformation ? undefined : MASTRA_CODE_CLIENT_METADATA_URL;
 
-    const { MCPOAuthClientProvider } = loadedMcpModule();
+    const { MCPOAuthClientProvider, getCallbackUrlCandidates } = loadedMcpModule();
     return new MCPOAuthClientProvider({
       redirectUrl,
       clientMetadata: {
-        ...(clientMetadataUrl ? { client_id: clientMetadataUrl } : {}),
-        redirect_uris: [redirectUrl],
+        ...(clientMetadataUrl ? { client_id: clientMetadataUrl, token_endpoint_auth_method: 'none' } : {}),
+        // The callback server may bind a fallback port, and registration only
+        // accepts the URLs listed here.
+        redirect_uris: getCallbackUrlCandidates(redirectUrl).map(String),
         client_name: oauth.clientName ?? (clientMetadataUrl ? 'Mastra Code' : `Mastra Code MCP ${name}`),
         grant_types: ['authorization_code', 'refresh_token'],
         response_types: ['code'],
@@ -516,7 +519,10 @@ export function createMcpManager(
       });
     }
 
+    const attemptsAtStart = connectAttempts;
     const { MCPClient } = await loadMcpModule();
+    // A reload during the import retired this configuration before a client existed.
+    if (attemptsAtStart !== connectAttempts) return;
     serverDefs = buildServerDefs(servers);
     const attemptClient = new MCPClient({
       id: 'mastra-code-mcp',
@@ -678,8 +684,8 @@ export function createMcpManager(
 
   /** Tear down all connections and reconnect every enabled server. */
   async function rebuildConnections(): Promise<void> {
-    await disconnect();
     tools = {};
+    await disconnect();
     serverStatuses = new Map();
     stderrLogs = new Map();
     initialized = false;
@@ -741,8 +747,9 @@ export function createMcpManager(
       };
     },
 
-    async reload() {
-      config = applyExtraServers(loadMcpConfig(projectDir, configDirName, externalDiscovery));
+    async reload(trusted = trustWorkspace) {
+      trustWorkspace = trusted;
+      config = readConfig();
       projectServerOverrides = new Map(Object.entries(loadProjectServerOverrides(projectDir)));
       globalDisableState = loadGlobalDisableState();
       globallyDisabledServers = new Set(globalDisableState.disabledServers);

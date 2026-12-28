@@ -14,6 +14,7 @@ import { workSeedWithSelfReview } from '../../boards/work-migrations.js';
 import { assembleFactoryApiRoutes } from '../../routes/surface.js';
 import { fakeRouteAuth, mountApiRoutes } from '../../routes/test-utils.js';
 import { FactoryDecisionDispatcher } from '../../rules/dispatcher.js';
+import { exitOutcome } from '../../rules/exit-result.js';
 import { ingestToolResult } from '../../rules/test-utils.js';
 import { createFactoryOutcomeTools } from '../../rules/tools.js';
 import { FactoryTransitionService } from '../../rules/transition-service.js';
@@ -341,7 +342,12 @@ async function harness(
     // Merges and closes move a card only where a route sends it: Ship's own settle its cards.
     await seeded.boards.createIntakeRoute(
       scope,
-      { name: 'Merged pull requests ship', on: ['pull_request.merged'], when: null, target: { boardKey: 'ship', phaseKey: 'shipped' } },
+      {
+        name: 'Merged pull requests ship',
+        on: ['pull_request.merged'],
+        when: null,
+        target: { boardKey: 'ship', phaseKey: 'shipped' },
+      },
       'admin',
     );
     await seeded.boards.createIntakeRoute(
@@ -517,17 +523,60 @@ async function harness(
         });
         return result;
       },
-      /** A reviewer ends its pass the way the review skills do: with the review phase's outcome. */
-      verdict: ({ verdict, findings }: { verdict: 'approve' | 'request changes'; findings?: string }) =>
-        report.execute(
-          {
-            outcome: verdict === 'approve' ? 'approve' : 'request-changes',
+      /**
+       * A reviewer ends its pass the way the review skills do. A review phase that ends with the
+       * review it publishes (Work's Review) gets approve from source_control_review_change_request,
+       * request-changes on a pull request Factory opened (`author`, Factory's app by default), or
+       * author-changes on anyone else's, and the session's processor records it. Other review
+       * phases report their outcome with factory_report_outcome.
+       */
+      verdict: async ({
+        verdict,
+        findings,
+        author = 'factory-app[bot]',
+      }: {
+        verdict: 'approve' | 'request changes';
+        findings?: string;
+        author?: string;
+      }) => {
+        const toolCallId = `verdict-${sessions}-${tick++}`;
+        const exitTool = (await boards.load(scope)).get(loop.board)?.phases[loop.review]?.exitTool;
+        if (exitTool?.id !== 'source_control_review_change_request') {
+          return report.execute(
+            {
+              outcome: verdict === 'approve' ? 'approve' : 'request-changes',
+              reason: `Review: ${verdict}.`,
+              ...(findings ? { details: findings } : {}),
+              headSha: SHA,
+            },
+            { requestContext, agent: { toolCallId } },
+          );
+        }
+        const outcome =
+          verdict === 'approve'
+            ? 'approve'
+            : author.toLowerCase() === 'factory-app[bot]'
+              ? 'request-changes'
+              : 'author-changes';
+        const result = {
+          id: 'review-1',
+          ...exitOutcome({
+            outcome,
             reason: `Review: ${verdict}.`,
             ...(findings ? { details: findings } : {}),
             headSha: SHA,
-          },
-          { requestContext, agent: { toolCallId: `verdict-${sessions}` } },
-        ),
+          }),
+        };
+        await ingestToolResult({
+          storage: workItems,
+          boards,
+          requestContext,
+          toolCallId,
+          toolName: 'source_control_review_change_request',
+          result,
+        });
+        return result;
+      },
     };
   };
   /** What `source_control_create_change_request` leaves behind: the pull request names the card that opened it. */
@@ -691,7 +740,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('the pull reques
       h.liveThreads.add(reviewer.threadId);
       await h.deliver(factoryReviewRequestingChanges('delivery-review'));
       expect(await h.card(id)).toMatchObject({ stages: [loop.review] });
-      await expect(reviewer.verdict({ verdict: 'request changes' })).resolves.toMatchObject({ status: 'reported' });
+      await reviewer.verdict({ verdict: 'request changes' });
       expect(await h.card(id)).toMatchObject({
         stages: [loop.review],
         metadata: expect.objectContaining({
@@ -743,10 +792,52 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('the pull reques
       const id = await cardInReview(h);
       const reviewer = await h.agent(id, 'review');
       await reviewer.verdict({ verdict: 'request changes' });
-      await expect(reviewer.verdict({ verdict: 'approve' })).resolves.toMatchObject({ status: 'reported' });
+      await reviewer.verdict({ verdict: 'approve' });
       await reviewer.runEnds();
       expect(await h.card(id)).toMatchObject({ stages: [loop.review] });
     });
+
+    // Factory's builder works only on pull requests Factory's app opened: on Work, the reviewer's
+    // requested changes on a maintainer's pull request that closes the issue leave the card in review.
+    it.runIf(loop.board === 'work' && !loop.storedWithSelfReview)(
+      "keeps the card in review when the reviewer requests changes on a maintainer's pull request",
+      async () => {
+        const h = await harness(backend, loop);
+        const id = await cardInBuild(h);
+        const opened = pullRequest('opened', 'delivery-opened');
+        await h.deliver({
+          ...opened,
+          payload: {
+            ...opened.payload,
+            pull_request: {
+              ...opened.payload.pull_request,
+              head: { ref: 'maintainer/fix-42', sha: SHA },
+              body: 'Fixes #42',
+              user: { login: 'maintainer', type: 'User' },
+            },
+          },
+        });
+        expect(await h.cards()).toHaveLength(1);
+        // A board that routes the maintainer's pull request into review has it there already;
+        // otherwise a person sends the card on to review it.
+        if ((await h.card(id)).stages[0] !== loop.review) {
+          await expect(h.move(id, loop.review)).resolves.toMatchObject({ status: 'accepted' });
+        }
+
+        const reviewer = await h.agent(id, 'review');
+        await reviewer.verdict({ verdict: 'request changes', author: 'maintainer' });
+        expect(await h.card(id)).toMatchObject({
+          metadata: expect.objectContaining({
+            outcomeRecords: expect.objectContaining({
+              [loop.review]: expect.objectContaining({ outcome: 'author-changes', headSha: SHA }),
+            }),
+          }),
+        });
+        await reviewer.runEnds();
+        await h.settle();
+        expect(await h.card(id)).toMatchObject({ stages: [loop.review] });
+      },
+    );
 
     it('sends the card back to Building at once when a person requests changes with no run in flight', async () => {
       const h = await harness(backend, loop);
@@ -762,7 +853,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('the pull reques
       h.liveThreads.add(reviewer.threadId);
       await h.deliver(personRequestingChanges('delivery-person'));
       expect(await h.card(id)).toMatchObject({ stages: [loop.review] });
-      await expect(reviewer.verdict({ verdict: 'approve' })).resolves.toMatchObject({ status: 'reported' });
+      await reviewer.verdict({ verdict: 'approve' });
       h.liveThreads.delete(reviewer.threadId);
       await h.settle();
       await h.settle();

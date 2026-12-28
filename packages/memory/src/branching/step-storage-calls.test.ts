@@ -389,14 +389,15 @@ describe('storage calls of one model step after the first', () => {
 });
 
 // A step on a worker that has not run the earlier steps, and every resume of a suspended or approval-gated
-// tool, begins a new observational memory turn: the turn start reads the record, loads unobserved history
-// and looks up the thread's branch participation (`getThreadById` and `listThreads` of its ready branches)
-// before the step's own save. Before: 4 calls more (19 on durable and evented, 18 on the default engine, whose
-// turn start reads the record once less). The turn start's branch lookup is unchanged: it decides how a parent
-// of a branch loads its history.
+// tool, begins a new observational memory turn: the turn start reads the record once, loads unobserved
+// history and looks up the thread's branch participation (`getThreadById` and `listThreads` of its ready
+// branches) before the step's own save. The history load reuses the record the turn start read. Before: the
+// record was read again to load the context and again to load the history (15 calls on durable and evented,
+// 14 on the default engine), and earlier still 4 calls more. The turn start's branch lookup is unchanged: it
+// decides how a parent of a branch loads its history.
 describe('storage calls of a step on an instance that has never seen the run', () => {
   for (const engine of ENGINES) {
-    const recordReads = engine === 'normal' ? 2 : 3;
+    const recordReads = 1;
     it(`${engine}: the turn start and the step make ${recordReads + 12} calls, and the step after it 7`, async () => {
       const { coldStep, nextStep } = await stepsOnAnotherInstance(engine);
 

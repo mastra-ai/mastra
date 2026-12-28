@@ -27,6 +27,7 @@ import {
   gitDiffFiles,
   inspectRuns,
   jobKeysFor,
+  jobLog,
   listRunsByDay,
   moveOut,
   nextGreenRun,
@@ -1226,6 +1227,50 @@ test('a deadline inside the retries leaves the deferred runs and the unread ones
   );
   assert.deepEqual(fetched, [3, 2, 1, 2]);
   assert.equal(result.left, 2);
+});
+
+test('a missing job log skips the whole run but keeps inspecting others and blocks move-out', t => {
+  const file = 'packages/core/src/a.test.ts';
+  const state = tiers({ [file]: clean() });
+  const logged = [];
+  t.mock.method(console, 'error', line => logged.push(line));
+  const inspect = r => {
+    if (r.id === 1) return [];
+    const failures = [{ file, jobId: '41', date: '2026-11-11', verdict: 'catch' }];
+    jobLog(42, (...args) => {
+      if (args.length > 1 && r.id === 3) throw Object.assign(new Error(), { stderr: 'unknown flag' });
+      throw Object.assign(new Error('gh failed'), {
+        stderr: 'gh: HTTP 404\n',
+        stdout: '<Error><Code>BlobNotFound</Code><Message>The specified blob does not exist.</Message></Error>',
+      });
+    });
+    return failures;
+  };
+  const result = inspectRuns(state, [run(3, 12), run(2, 11), run(1, 10)], inspect, { deadline: Infinity });
+  assert.deepEqual(result.failures, []);
+  assert.deepEqual(result.settled, [run(1, 10)]);
+  assert.equal(result.left, 2);
+  for (const id of [2, 3])
+    assert.equal(logged.filter(line => line.includes(`run ${id}`) && line.includes('job 42')).length, 1);
+  const day = settleDay(state, result, '2026-11-16', 14, [file]);
+  assert.deepEqual(day.out, []);
+  assert.deepEqual(state.files[file], clean());
+  assert.deepEqual(Object.keys(state.inspected_runs), ['1']);
+
+  const denied = Object.assign(new Error('forbidden'), { stderr: 'gh: HTTP 403' });
+  assert.throws(
+    () =>
+      inspectRuns(
+        state,
+        [run(4, 13)],
+        () =>
+          jobLog(43, () => {
+            throw denied;
+          }),
+        { deadline: Infinity },
+      ),
+    denied,
+  );
 });
 
 test('a non-transient GitHub error still fails the day', () => {

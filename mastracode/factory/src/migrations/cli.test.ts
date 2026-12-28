@@ -74,21 +74,14 @@ describe('runFactoryMigrateCommand', () => {
     expect(await storage.collectionExists!(FACTORY_MIGRATIONS_SCHEMA.name)).toBe(false);
   });
 
-  it('names what each dry-run estimate counts', async () => {
+  it('prints what each dry-run estimate has left', async () => {
     const { storage } = await seededStore();
     const migrations = testMigrations();
     await runMigrations({ storage, migrations: migrations.slice(0, 1), mode: 'apply', owner: 'cli-test' });
-    const perProject = migrations.map(migration =>
-      migration.kind === 'data' && migration.scope === 'project'
-        ? { ...migration, estimates: 'projects' as const }
-        : migration,
-    );
 
-    const rows = await run(target(storage, migrations).factory, ['--dry-run']);
-    const projects = await run(target(storage, perProject).factory, ['--dry-run']);
+    const result = await run(target(storage, migrations).factory, ['--dry-run']);
 
-    expect(rows.stdout).toMatch(/^ {2}0002_test_backfill .*\n {4}about \d+ rows left to change$/m);
-    expect(projects.stdout).toMatch(/^ {2}0002_test_backfill .*\n {4}about \d+ projects left to change$/m);
+    expect(result.stdout).toMatch(/^ {2}0002_test_backfill .*\n {4}about \d+ left to change$/m);
   });
 
   it('prints the full report as JSON with --json', async () => {

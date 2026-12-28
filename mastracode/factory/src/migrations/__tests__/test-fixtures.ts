@@ -88,7 +88,6 @@ export function testMigrations(hooks: TestMigrationHooks = {}): FactoryMigration
       id: '0001_test_schema',
       kind: 'schema',
       scope: 'global',
-      rollout: { stage: 'expand' },
       collections: [TEST_SETTINGS_SCHEMA, TEST_MARKERS_SCHEMA],
     }),
     defineMigration({
@@ -96,7 +95,6 @@ export function testMigrations(hooks: TestMigrationHooks = {}): FactoryMigration
       kind: 'data',
       scope: 'project',
       prerequisites: ['0001_test_schema'],
-      rollout: { stage: 'expand' },
       uses: [TEST_CARDS_SCHEMA, TEST_SETTINGS_SCHEMA],
       async batch(ctx) {
         await hooks.beforeBackfillBatch?.(ctx);
@@ -134,7 +132,6 @@ export function testMigrations(hooks: TestMigrationHooks = {}): FactoryMigration
       kind: 'data',
       scope: 'global',
       prerequisites: ['0002_test_backfill'],
-      rollout: { stage: 'expand' },
       uses: [TEST_MARKERS_SCHEMA],
       async batch(ctx) {
         await hooks.beforeGlobalBatch?.(ctx);

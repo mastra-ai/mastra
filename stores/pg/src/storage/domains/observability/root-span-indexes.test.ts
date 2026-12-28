@@ -41,6 +41,30 @@ describe('root span indexes on an upgraded database', () => {
     await pool.end();
   });
 
+  it('keeps the legacy index while an old snapshot blocks its replacements', async () => {
+    const reader = await pool.connect();
+    const store = newStore();
+    try {
+      // Blocks concurrent index builds without locking the spans table, so the legacy DROP could go through.
+      await reader.query('BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1');
+      await store.init();
+    } finally {
+      reader.release(true);
+      await store.close();
+    }
+    const { rows } = await pool.query(
+      `SELECT c.relname FROM pg_index i
+         JOIN pg_class c ON c.oid = i.indexrelid
+         JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = $1 AND c.relname LIKE '%spans_root%' AND i.indisvalid`,
+      [schema],
+    );
+    // Drop the invalid leftovers so the next test starts from the same index set.
+    await pool.query(`DROP INDEX IF EXISTS "${schema}"."${schema}_mastra_ai_spans_root_startedatz_idx"`);
+    await pool.query(`DROP INDEX IF EXISTS "${schema}"."${schema}_mastra_ai_spans_root_thread_startedatz_idx"`);
+    expect(rows).toEqual([{ relname: `${schema}_mastra_ai_spans_root_spans_idx` }]);
+  }, 60000);
+
   it('adds the new indexes on init, keeps results, and serves the list queries from them', async () => {
     const list = async (store: PostgresStore) => {
       const obs = (await store.getStore('observability'))!;

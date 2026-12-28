@@ -17,9 +17,18 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "gemma-4-e4b": [
+    "qwen3-vl": [
       {
         "type": "toggle"
+      }
+    ],
+    "qwen3.8-27b": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "medium", "xhigh"]
       }
     ],
     "gpt-oss-120b": [
@@ -28,7 +37,7 @@
         "values": ["low", "medium", "high"]
       }
     ],
-    "qwen3-vl": [
+    "gemma-4-e4b": [
       {
         "type": "toggle"
       }
@@ -40,15 +49,6 @@
       {
         "type": "effort",
         "values": ["low", "high", "max"]
-      }
-    ],
-    "qwen3.8-27b": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["low", "medium", "xhigh"]
       }
     ]
   }

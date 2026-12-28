@@ -250,13 +250,23 @@ export const AllAppUsages: Story = {
           A very long current label that should truncate at twenty rem and keep its ellipsis visible
         </Crumb>
       </Usage>
+
+      <Usage title="9. Name and chevron as one button — the whole crumb opens a menu (an organization switcher)">
+        <Crumb as="button" chevron>
+          Acme Organization
+        </Crumb>
+        <Crumb as="span" isCurrent>
+          Overview
+        </Crumb>
+      </Usage>
     </div>
   ),
 };
 
 /**
  * A span crumb, a link crumb, a link + switcher, a ghost/sm `Button` and a ghost
- * icon-sm `Button` side by side: same height, radius, padding and hover colors.
+ * icon-sm `Button` side by side: crumbs are 24px and squarish, centered on the 28px controls' row,
+ * with the same hover colors.
  */
 export const ControlAlignment: Story = {
   render: () => (

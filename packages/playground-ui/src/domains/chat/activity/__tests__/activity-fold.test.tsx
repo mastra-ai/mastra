@@ -38,37 +38,21 @@ const glyphBefore = (label: string) => {
 };
 
 describe('ActivityFold', () => {
-  it('starts the line with a glyph unless told to leave it out', () => {
-    const { unmount } = renderFold({});
-    expect(glyphBefore('Read files')).toBe(true);
-    unmount();
-
-    renderFold({ glyph: false });
-    expect(glyphBefore('Read files')).toBe(false);
-  });
-
-  it('says "Thinking" between calls unless told to keep naming the latest call', () => {
-    const { unmount } = renderFold({ live: true });
+  it('starts the line with a glyph and says "Thinking" between calls', () => {
+    renderFold({ live: true });
+    expect(glyphBefore('Thinking')).toBe(true);
     expect(screen.getByRole('group', { name: 'Thinking' })).toBeTruthy();
-    unmount();
-
-    renderFold({ live: true, betweenCalls: 'latest-call' });
-    expect(screen.getByRole('group', { name: 'Reading b.ts' })).toBeTruthy();
   });
 
-  it('says the same words whichever way they roll', () => {
-    renderFold({ live: true, rollChangedPart: true, calls: [read('a.ts', 'running')] });
+  it('says the same words when only the changed part rolls', () => {
+    renderFold({ live: true, calm: true, calls: [read('a.ts', 'running')] });
     expect(screen.getByRole('group', { name: 'Reading a.ts' })).toBeTruthy();
     expect(screen.getByText('a.ts')).toBeTruthy();
   });
 
-  it('is calm with one prop, and lets any part of calm be set back on its own', () => {
-    const { unmount } = renderFold({ live: true, calm: true });
+  it('leaves the glyph out and keeps naming the latest call when calm', () => {
+    renderFold({ live: true, calm: true });
     expect(glyphBefore('Reading')).toBe(false);
     expect(screen.getByRole('group', { name: 'Reading b.ts' })).toBeTruthy();
-    unmount();
-
-    renderFold({ live: true, calm: true, glyph: true, betweenCalls: 'thinking' });
-    expect(glyphBefore('Thinking')).toBe(true);
   });
 });

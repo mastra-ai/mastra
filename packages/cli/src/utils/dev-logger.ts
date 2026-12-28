@@ -1,6 +1,6 @@
 import path from 'node:path';
 import pc from 'picocolors';
-import { version } from '..';
+import { version } from '../index';
 interface DevLoggerOptions {
   timestamp?: boolean;
   colors?: boolean;

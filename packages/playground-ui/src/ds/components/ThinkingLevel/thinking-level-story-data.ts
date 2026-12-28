@@ -12,7 +12,3 @@ export const ALL_LEVELS: ThinkingLevelOption<Level>[] = [
 ];
 
 export const LOW_HIGH_LEVELS = ALL_LEVELS.filter(level => ['off', 'low', 'high'].includes(level.value));
-export const UP_TO_HIGH_LEVELS = ALL_LEVELS.filter(level => level.emphasis !== 'warning');
-export const SONNET_LEVELS = ALL_LEVELS.filter(level => level.value !== 'xhigh');
-
-export const DESCRIPTION = 'More thinking answers harder problems, slower and at a higher cost.';

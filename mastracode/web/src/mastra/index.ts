@@ -34,8 +34,8 @@ import { getDatabasePath } from '@mastra/code-sdk/utils/project';
 import { DEFAULT_RETENTION } from '@mastra/code-sdk/utils/storage-maintenance';
 import { MastraAuthWorkos } from '@mastra/auth-workos';
 import {
+  createDispatcherBoardEngine,
   createFactorySecretEncryption,
-  createWorkflowBoardEngine,
   LocalFactorySandbox,
   MastraFactory,
 } from '@mastra/factory';
@@ -465,11 +465,12 @@ const sandbox =
 const browser =
   process.env.FACTORY_BROWSER?.trim() === 'local' ? new AgentBrowser({ headless: true, scope: 'thread' }) : undefined;
 
-// Which engine moves cards between phases. Unset (or `dispatcher`) keeps the
-// default; `workflow` gives each card a durable board run, adopting open cards
-// on boot. Unsetting it again switches back: cards keep their stage, queued
-// runs and waiting approvals; only the board runs' own records are set aside.
-const boardEngineName = process.env.FACTORY_BOARD_ENGINE?.trim() || 'dispatcher';
+// Which engine moves cards between phases. Unset (or `workflow`) keeps the
+// default, which gives each card a durable board run and adopts open cards on
+// boot; `dispatcher` selects the deprecated dispatcher engine (it warns once).
+// Switching either way keeps cards' stage, queued runs and waiting approvals;
+// only the board runs' own records are set aside.
+const boardEngineName = process.env.FACTORY_BOARD_ENGINE?.trim() || 'workflow';
 if (boardEngineName !== 'dispatcher' && boardEngineName !== 'workflow') {
   throw new Error(`FACTORY_BOARD_ENGINE must be "dispatcher" or "workflow", got "${boardEngineName}".`);
 }
@@ -485,7 +486,7 @@ export const factory = new MastraFactory({
   deploymentModelProviders: process.env.FACTORY_DEPLOYMENT_MODEL_PROVIDERS?.split(','),
   sandbox,
   browser,
-  ...(boardEngineName === 'workflow' ? { boardEngine: createWorkflowBoardEngine } : {}),
+  ...(boardEngineName === 'dispatcher' ? { boardEngine: createDispatcherBoardEngine } : {}),
   // Per-replica caps on concurrent Factory background dispatches, and the
   // reserve for people's replies on top of it. Unset means the dispatcher
   // default; invalid values are ignored (and a non-positive run cap too).

@@ -1,7 +1,6 @@
 import type { MastraDBMessage, MessageList } from '@mastra/core/agent';
 import { classifyProviderError } from '@mastra/core/error';
-import { parseMemoryRequestContext } from '@mastra/core/memory';
-import type { MemoryRunState } from '@mastra/core/memory';
+import { MemoryRunState, parseMemoryRequestContext } from '@mastra/core/memory';
 import type { MemoryOperationAttributes, ObservabilityContext } from '@mastra/core/observability';
 import { SpanType } from '@mastra/core/observability';
 import type {
@@ -436,7 +435,11 @@ export class ObservationalMemoryProcessor implements Processor<'observational-me
           this.turn.agent = args.agent;
           this.turn.requestContext = requestContext;
           const startingTurn = this.turn;
-          await timed('turnStart', () => startingTurn.start(this.memory, runState));
+          // Without a run's state (hosted memory rebuilds the processor per step), share reads
+          // within this start only: the context load reuses the record the turn just read.
+          const startState =
+            runState ?? (this.memory ? new MemoryRunState({ memory: this.memory, threadId, resourceId }) : undefined);
+          await timed('turnStart', () => startingTurn.start(this.memory, startState));
           if (stepNumber > 0) {
             // A background result may have landed in storage after the durable snapshot was saved.
             // Reconcile those response messages before the unread-part scan; the snapshot's part

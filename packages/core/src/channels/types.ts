@@ -10,6 +10,7 @@ import type {
   Thread,
 } from 'chat';
 
+import type { Agent } from '../agent/agent';
 import type { Mastra } from '../mastra';
 import type { RequestContext } from '../request-context';
 import type { ApiRoute, CorsOptions } from '../server/types';
@@ -159,8 +160,31 @@ export interface ChannelAdapterBaseConfig {
    */
   approvalButtons?: boolean;
 
-  /** Who may approve or deny a tool call in a shared channel. Defaults to the requester. */
+  /**
+   * Who may approve or deny a tool call in a shared channel: anyone who can
+   * see the card (default), or only the person whose message led to the call.
+   * For anything else, gate approvals in an `onAction` handler.
+   *
+   * @default 'anyone'
+   */
   toolApprovers?: 'requester' | 'anyone';
+
+  /**
+   * What a new message does while a run in its thread waits on a tool approval.
+   * Unset, the message waits with the run until someone answers the card.
+   *
+   * Set, the person who asked moves on by writing again: their pending approval
+   * is declined and their new message is answered. Anyone else is told, privately,
+   * that the run waits on the person who asked, until `ms` has passed since the
+   * card was posted; after that, their message declines the approval too.
+   * Checked when a message arrives, so nothing happens in a thread nobody writes in.
+   *
+   * Even unset, a `visibility: 'requester'` card keeps the thread moving: the
+   * person who asked moves on from a private one by writing again (Slack drops
+   * ephemeral messages when they reload), and anyone else who writes or presses
+   * its buttons is told privately who the run waits on.
+   */
+  approvalHold?: { ms: number };
 
   /**
    * Show platform typing indicators (and adaptive status text where supported,
@@ -278,6 +302,11 @@ export type ToolDisplayEvent =
   | {
       kind: 'approval';
       toolCallId: string;
+      /**
+       * The sub-agent's own tool call, when the approval came from one. `toolCallId` is then the
+       * delegation, which stays the same for every approval that sub-agent asks for.
+       */
+      delegatedToolCallId?: string;
       toolName: string;
       displayName: string;
       argsSummary: string;
@@ -324,7 +353,24 @@ export interface ToolDisplayContext {
 
 /** Return value from a {@link ToolDisplayFn}. */
 export type ToolDisplayResult =
-  | { kind: 'post'; message: PostableMessage }
+  | {
+      kind: 'post';
+      message: PostableMessage;
+      /**
+       * Who sees the message. `'requester'` shows it only to the person whose
+       * message started the run, as an ephemeral message. It posts to everyone in
+       * a DM, when the run has no requester (schedules, Studio), and on platforms
+       * without ephemeral messages, where a card sent anywhere else could never
+       * resume the run. Wherever it posts, only the requester's Approve or Deny
+       * counts on the instance that posted it; set `toolApprovers: 'requester'`
+       * to hold that on every instance.
+       * Ephemeral messages are new posts: they can't replace a card posted to
+       * everyone, and only a button click can edit them afterwards.
+       *
+       * @default 'everyone'
+       */
+      visibility?: 'everyone' | 'requester';
+    }
   | {
       kind: 'stream';
       chunk: StreamChunk;
@@ -593,6 +639,24 @@ export interface ResolveThreadIdContext {
  */
 export type ResolveThreadId = (ctx: ResolveThreadIdContext) => string | Promise<string>;
 
+/** Context passed to {@link ChannelConfig.dispatchAgent}. */
+export interface ResolveDispatchAgentContext {
+  /** The mapped Mastra thread id. */
+  threadId: string;
+  /** The mapped thread's resourceId. */
+  resourceId: string;
+  /** The per-event request context. */
+  requestContext: RequestContext;
+}
+
+/**
+ * Pick the agent that runs a channel thread. Return `undefined` to use the
+ * channel's default execution target.
+ */
+export type ResolveDispatchAgent = (
+  ctx: ResolveDispatchAgentContext,
+) => Agent<any, any, any, any> | undefined | Promise<Agent<any, any, any, any> | undefined>;
+
 /** Handler overrides for built-in channel event handlers. */
 export interface ChannelHandlers {
   /**
@@ -836,6 +900,35 @@ export interface ChannelConfig {
    * ```
    */
   resolveThreadId?: ResolveThreadId;
+
+  /**
+   * Pick the agent that runs each channel thread, after the chat thread is
+   * mapped to a Mastra thread. Inbound messages, tool approval and decline
+   * clicks, attachment saving, and thread history all go through the agent it
+   * returns, so a host can run different threads on different agents (for
+   * example a default and an evented durable agent) behind one bot.
+   *
+   * Return `undefined` to use the channel's default target. Channel ownership
+   * (webhook routes, stored-thread ownership) is unchanged, and the returned
+   * agent's own channels are never rebound. The returned agent needs channel
+   * processors equivalent to this channel's: wrap the agent that owns it, or
+   * give it its own channels on the same adapters and storage.
+   * Errors propagate as dispatch errors.
+   *
+   * Return an equivalent agent (same execution engine and configuration) for
+   * a thread every time, based on stored thread state rather than the event.
+   * It needn't be the same instance. The hook runs once per inbound message and
+   * again on each approval click (possibly on another worker, with that
+   * click's request context); a different answer there resumes the paused run
+   * on the wrong agent. Not set: behavior is unchanged.
+   *
+   * @example
+   * ```ts
+   * dispatchAgent: async ({ threadId }) =>
+   *   (await isEventedThread(threadId)) ? eventedAgent : undefined
+   * ```
+   */
+  dispatchAgent?: ResolveDispatchAgent;
 
   /**
    * Keep the serverless invocation alive while background work (agent stream → platform)

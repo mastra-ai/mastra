@@ -28,6 +28,12 @@ export type McpOAuthFixtureOptions = {
    * issued. Call `releaseAuthorize()` to let a held request complete.
    */
   holdAuthorize?: boolean;
+  /**
+   * When true, the server doesn't support Client ID Metadata Documents and
+   * offers dynamic registration instead. It only accepts registered clients,
+   * on the exact redirect URIs they registered.
+   */
+  dynamicRegistration?: boolean;
 };
 
 function readBody(req: IncomingMessage): Promise<string> {
@@ -48,7 +54,7 @@ function sendJson(res: ServerResponse, statusCode: number, payload: unknown, hea
  * OAuth-protected MCP fixture server for e2e scenarios.
  *
  * A single `node:http` server acts as both the OAuth 2.1 authorization server
- * (RFC 8414 metadata, URL-based client IDs via Client ID Metadata Documents,
+ * (RFC 8414 metadata, Client ID Metadata Documents or dynamic registration,
  * authorization code grant with PKCE S256) and the protected MCP resource (RFC 9728 metadata,
  * Bearer-gated streamable HTTP endpoint). The authorize endpoint immediately
  * redirects back with a code — no login page — so the e2e harness can act as
@@ -76,7 +82,8 @@ export async function startMcpOAuthFixtureServer(options: McpOAuthFixtureOptions
   const { McpServer, StreamableHTTPServerTransport } = await loadMcpSdk();
   const activeServers = new Set<McpFixtureServer>();
 
-  const pendingCodes = new Map<string, { codeChallenge: string; redirectUri: string }>();
+  const pendingCodes = new Map<string, { clientId: string; codeChallenge: string; redirectUri: string }>();
+  const registeredClients = new Map<string, string[]>();
   const refreshTokens = new Set<string>();
   const validTokens = new Set<string>();
 
@@ -122,7 +129,9 @@ export async function startMcpOAuthFixtureServer(options: McpOAuthFixtureOptions
           issuer: baseUrl,
           authorization_endpoint: `${baseUrl}/authorize`,
           token_endpoint: `${baseUrl}/token`,
-          client_id_metadata_document_supported: true,
+          ...(options.dynamicRegistration
+            ? { registration_endpoint: `${baseUrl}/register` }
+            : { client_id_metadata_document_supported: true }),
           response_types_supported: ['code'],
           grant_types_supported: ['authorization_code', 'refresh_token'],
           code_challenge_methods_supported: ['S256'],
@@ -131,9 +140,14 @@ export async function startMcpOAuthFixtureServer(options: McpOAuthFixtureOptions
         return;
       }
 
-      // Dynamic client registration is not offered: the client identifies
-      // itself with a Client ID Metadata Document URL instead.
       if (requestUrl.pathname === '/register') {
+        if (options.dynamicRegistration) {
+          const metadata = JSON.parse(await readBody(req)) as { redirect_uris: string[] };
+          const clientId = `mc-e2e-client-${randomUUID()}`;
+          registeredClients.set(clientId, metadata.redirect_uris);
+          sendJson(res, 201, { ...metadata, client_id: clientId });
+          return;
+        }
         sendJson(res, 404, {
           error: 'invalid_request',
           error_description: 'Dynamic client registration is not supported',
@@ -149,7 +163,10 @@ export async function startMcpOAuthFixtureServer(options: McpOAuthFixtureOptions
         // real authorization server fetches the document to check the redirect
         // URI; here the fixture only accepts loopback redirects on any port, as
         // RFC 8252 §7.3 prescribes for native apps.
-        if (!isClientMetadataUrl(clientId) || !isLoopbackRedirect(redirectUri)) {
+        const accepted = options.dynamicRegistration
+          ? registeredClients.get(clientId)?.includes(redirectUri)
+          : isClientMetadataUrl(clientId) && isLoopbackRedirect(redirectUri);
+        if (!accepted) {
           sendJson(res, 400, { error: 'invalid_request', error_description: 'Unknown client or redirect_uri' });
           return;
         }
@@ -159,7 +176,11 @@ export async function startMcpOAuthFixtureServer(options: McpOAuthFixtureOptions
           await authorizeGate;
         }
         const code = `code-${randomUUID()}`;
-        pendingCodes.set(code, { codeChallenge: requestUrl.searchParams.get('code_challenge') ?? '', redirectUri });
+        pendingCodes.set(code, {
+          clientId,
+          codeChallenge: requestUrl.searchParams.get('code_challenge') ?? '',
+          redirectUri,
+        });
         const location = new URL(redirectUri);
         location.searchParams.set('code', code);
         location.searchParams.set('state', requestUrl.searchParams.get('state') ?? '');
@@ -177,7 +198,12 @@ export async function startMcpOAuthFixtureServer(options: McpOAuthFixtureOptions
           const challenge = createHash('sha256')
             .update(params.get('code_verifier') ?? '')
             .digest('base64url');
-          if (!pending || pending.codeChallenge !== challenge) {
+          if (
+            !pending ||
+            pending.codeChallenge !== challenge ||
+            pending.clientId !== params.get('client_id') ||
+            pending.redirectUri !== params.get('redirect_uri')
+          ) {
             sendJson(res, 400, { error: 'invalid_grant' });
             return;
           }

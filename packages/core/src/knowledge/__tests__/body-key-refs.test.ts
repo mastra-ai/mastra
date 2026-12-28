@@ -396,12 +396,21 @@ describe('knowledge_page write: [[key]] links', () => {
   });
 
   it('leaves a key whose only match has a full ref longer than the index keeps as written, listing the match', async () => {
-    const { call, create, body } = setup();
-    const long = 'x'.repeat(500);
-    await create('Long', long);
+    const { call, create, body, storage } = setup();
+    const limit = (await storage.getStore('knowledge'))!.knowledgeLimits!.linkRefLength;
+    // Leave one unit too little for the child's /topic suffix.
+    const length = limit - 'org:acme#/topic'.length + 1;
+    const long = `${'x'.repeat(255)}/`.repeat(Math.floor(length / 256)) + 'x'.repeat(length % 256);
+    const folder = await call({ scope: 'org:acme', name: long });
     await create('Long topic', 'topic', `org:acme#${long}`);
 
-    const result = await call({ scope: 'org:acme', key: 'w', name: 'W', body: 'See [[topic]].' });
+    const result = await call({
+      scope: 'org:acme',
+      parent: folder.page.id,
+      key: 'w',
+      name: 'W',
+      body: 'See [[topic]].',
+    });
 
     expect(await body(result.page.id)).toBe('See [[topic]].');
     expect(result.unresolvedLinks).toEqual([{ ref: 'topic', candidates: [`org:acme#${long}/topic`] }]);

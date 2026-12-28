@@ -38,32 +38,32 @@ const versionedItems = await dataset.listItems({ version: 2 })
 
 <PropertiesTable
   content={[
-  {
-    name: 'version',
-    type: 'number',
-    isOptional: true,
-    description:
-      'Dataset version to list items at. When passed on its own, returns every item at that version as a bare `DatasetItem[]` snapshot. Passing `search` / `page` / `perPage` alongside `version` switches to the paginated shape.',
-  },
-  {
-    name: 'page',
-    type: 'number',
-    isOptional: true,
-    description: 'Page number for pagination. Defaults to `0`.',
-  },
-  {
-    name: 'perPage',
-    type: 'number',
-    isOptional: true,
-    description: 'Number of items per page. Defaults to `20`.',
-  },
-  {
-    name: 'search',
-    type: 'string',
-    isOptional: true,
-    description: 'Search string to filter items.',
-  },
-]}
+    {
+      name: 'version',
+      type: 'number',
+      isOptional: true,
+      description:
+        'Dataset version to list items at. When passed on its own, returns every item at that version as a bare `DatasetItem[]` snapshot. Passing `search` / `page` / `perPage` alongside `version` switches to the paginated shape.',
+    },
+    {
+      name: 'page',
+      type: 'number',
+      isOptional: true,
+      description: 'Page number for pagination. Defaults to `0`.',
+    },
+    {
+      name: 'perPage',
+      type: 'number',
+      isOptional: true,
+      description: 'Number of items per page. Defaults to `20`.',
+    },
+    {
+      name: 'search',
+      type: 'string',
+      isOptional: true,
+      description: 'Search string to filter items.',
+    },
+  ]}
 />
 
 ## Returns
@@ -72,13 +72,13 @@ When only `version` is provided (no `search`, `page`, or `perPage`):
 
 <PropertiesTable
   content={[
-  {
-    name: 'result',
-    type: 'Promise<DatasetItem[]>',
-    description:
-      'Bare array of every item at the specified dataset version. This shape is retained for backwards compatibility and is deprecated — pass `page` / `perPage` (or `search`) to always receive the paginated shape below.',
-  },
-]}
+    {
+      name: 'result',
+      type: 'Promise<DatasetItem[]>',
+      description:
+        'Bare array of every item at the specified dataset version. This shape is retained for backwards compatibility and is deprecated — pass `page` / `perPage` (or `search`) to always receive the paginated shape below.',
+    },
+  ]}
 />
 
 <br />
@@ -87,54 +87,54 @@ In all other cases (no arguments, or `search` / `page` / `perPage` provided with
 
 <PropertiesTable
   content={[
-  {
-    name: 'result',
-    type: 'Promise<object>',
-    description: 'Paginated response.',
-    properties: [
-      {
-        type: 'object',
-        parameters: [
-          {
-            name: 'items',
-            type: 'DatasetItem[]',
-            description: 'Array of items for the current page.',
-          },
-          {
-            name: 'pagination',
-            type: 'object',
-            description: 'Pagination metadata.',
-            properties: [
-              {
-                type: 'object',
-                parameters: [
-                  {
-                    name: 'total',
-                    type: 'number',
-                    description: 'Total number of items.',
-                  },
-                  {
-                    name: 'page',
-                    type: 'number',
-                    description: 'Current page number.',
-                  },
-                  {
-                    name: 'perPage',
-                    type: 'number | false',
-                    description: 'Items per page, or `false` if unpaginated.',
-                  },
-                  {
-                    name: 'hasMore',
-                    type: 'boolean',
-                    description: 'Whether more pages are available.',
-                  },
-                ],
-              },
-            ],
-          },
-        ],
-      },
-    ],
-  },
-]}
+    {
+      name: 'result',
+      type: 'Promise<object>',
+      description: 'Paginated response.',
+      properties: [
+        {
+          type: 'object',
+          parameters: [
+            {
+              name: 'items',
+              type: 'DatasetItem[]',
+              description: 'Array of items for the current page.',
+            },
+            {
+              name: 'pagination',
+              type: 'object',
+              description: 'Pagination metadata.',
+              properties: [
+                {
+                  type: 'object',
+                  parameters: [
+                    {
+                      name: 'total',
+                      type: 'number',
+                      description: 'Total number of items.',
+                    },
+                    {
+                      name: 'page',
+                      type: 'number',
+                      description: 'Current page number.',
+                    },
+                    {
+                      name: 'perPage',
+                      type: 'number | false',
+                      description: 'Items per page, or `false` if unpaginated.',
+                    },
+                    {
+                      name: 'hasMore',
+                      type: 'boolean',
+                      description: 'Whether more pages are available.',
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+  ]}
 />

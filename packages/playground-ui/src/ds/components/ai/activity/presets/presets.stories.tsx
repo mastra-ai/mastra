@@ -35,6 +35,7 @@ type Story = StoryObj<typeof meta>;
 
 export const Signal: Story = {};
 
+/** The whole message fits the line, so there is nothing to open. */
 export const SignalThatFitsItsLine: Story = {
   args: { kind: 'reactive', label: 'files-changed', mode: undefined, message: 'src/chat/composer.tsx was updated.' },
   play: async ({ canvasElement }) => {
@@ -113,20 +114,19 @@ export const InlineNotification: Story = {
     docs: {
       description: {
         story:
-          'Inline, as a transcript draws them, a notification reads at the size of the signal and thought lines around it.',
+          'As a transcript draws them, a notification reads at the size of the signal and thought lines around it.',
       },
     },
   },
   render: () => (
     <div className="flex flex-col items-start">
-      <SignalActivity kind="reactive" label="factory-phase" message="snapshot" appearance="inline" />
+      <SignalActivity kind="reactive" label="factory-phase" message="snapshot" />
       <NotificationActivity
-        appearance="inline"
         label="github"
         message="A reviewer submitted a review on the pull request."
         link={{ href: 'https://github.com/mastra-ai/mastra/pull/24263', label: 'Open on GitHub' }}
       />
-      <SignalActivity kind="reactive" label="factory-work-item" message="snapshot" appearance="inline" />
+      <SignalActivity kind="reactive" label="factory-work-item" message="snapshot" />
     </div>
   ),
   play: async ({ canvasElement }) => {
@@ -165,6 +165,7 @@ export const CopyableSignal: Story = {
 const deploymentMessage = 'The production deployment failed. Please check the logs.';
 const buildFailureMessage = `Build failed:\n  packages/core: type error\n  Logs: https://example.com/${'a'.repeat(180)}`;
 
+/** In a narrow column, long messages wrap instead of widening the line. */
 export const NarrowNotifications: Story = {
   render: () => (
     <div className="flex w-80 max-w-full flex-col gap-3">

@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+import { blockKitBlocksSchema } from './block-kit';
+
 /**
  * Zod schemas for Slack channel data stored in ChannelsStorage.
  * These define the shape of the `data` JSON blob in ChannelInstallation records.
@@ -38,6 +40,8 @@ export const SlackInstallationDataSchema = z.object({
   name: z.string().optional(),
   description: z.string().optional(),
   slashCommands: z.array(SlashCommandSchema).optional(),
+  /** The approval card saved with `setApprovalCard`. A stored card that no longer parses is dropped, not the installation. */
+  approvalCard: blockKitBlocksSchema.optional().catch(undefined),
 });
 
 export type SlackInstallationData = z.infer<typeof SlackInstallationDataSchema>;
@@ -102,6 +106,8 @@ export interface SlackInstallation {
   /** Explicit description passed to connect(), takes priority over agent.getDescription() */
   description?: string;
   slashCommands?: StoredSlashCommand[];
+  /** Approval card saved with `setApprovalCard`, shown for every approval this app posts. */
+  approvalCard?: SlackInstallationData['approvalCard'];
 }
 
 export interface SlackPendingInstallation {

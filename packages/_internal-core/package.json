@@ -128,6 +128,16 @@
         "default": "./dist/fs-routing/index.cjs"
       }
     },
+    "./tool-args-order": {
+      "import": {
+        "types": "./dist/tool-args-order/index.d.ts",
+        "default": "./dist/tool-args-order/index.js"
+      },
+      "require": {
+        "types": "./dist/tool-args-order/index.d.cts",
+        "default": "./dist/tool-args-order/index.cjs"
+      }
+    },
     "./package.json": "./package.json"
   },
   "sideEffects": false,
@@ -145,8 +155,8 @@
   },
   "devDependencies": {
     "@internal/lint": "workspace:*",
-    "@types/node": "22.19.15",
-    "tsdown": "0.23.1",
+    "@types/node": "22.20.8",
+    "tsdown": "0.23.10",
     "typescript": "catalog:",
     "zod": "catalog:"
   },

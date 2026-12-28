@@ -1,6 +1,8 @@
 import { Hono } from 'hono';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { operationOf } from '../api/http.js';
+import { createOperationTools } from '../api/mcp.js';
 import type { Intake } from '../capabilities/intake.js';
 import { PlatformAlertsIntegration } from '../integrations/platform/alerts/integration.js';
 import { PlatformGithubIntegration } from '../integrations/platform/github/integration.js';
@@ -288,6 +290,68 @@ describe('intake configuration', () => {
     });
   });
 
+  describe('changes by a member who is not an organization admin', () => {
+    const admin = { workosId: 'admin', organizationId: 'org1' };
+    const app = (user: typeof orgUser) =>
+      buildApp(
+        user,
+        integrations,
+        undefined,
+        fakeRouteAuth({ isOrganizationAdmin: async (_org, userId) => userId === admin.workosId }),
+      );
+    const send = (user: typeof orgUser, method: 'PUT' | 'DELETE', path: string, body?: unknown) =>
+      app(user).request(path, {
+        method,
+        headers: { 'content-type': 'application/json' },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+
+    it('are refused, leaving intake as it was, while the member still reads it', async () => {
+      const project = await seed.projects.create({ orgId: 'org1', userId: 'u1', input: { name: 'app' } });
+      const binding = { integrationId: 'linear', sourceId: 'team-1', factoryProjectId: project.id };
+      expect((await send(admin, 'PUT', '/web/intake/bindings', binding)).status).toBe(200);
+      const config = await (await app(orgUser).request('/web/intake/config')).json();
+      auditEvents.length = 0;
+
+      const writes = [
+        send(orgUser, 'PUT', '/web/intake/config', { github: { enabled: true, sourceIds: ['repo-1'] } }),
+        send(orgUser, 'PUT', '/web/intake/bindings', { ...binding, sourceId: 'team-2' }),
+        send(orgUser, 'PUT', '/web/intake/bindings', { ...binding, factoryProjectId: null }),
+        send(orgUser, 'DELETE', `/web/intake/bindings?${new URLSearchParams(binding)}`),
+      ];
+      for (const response of await Promise.all(writes)) {
+        expect(response.status).toBe(403);
+        expect(await response.json()).toEqual({
+          error: 'organization_admin_required',
+          message: 'Only organization admins can change intake settings.',
+        });
+      }
+      expect(auditEvents).toEqual([]);
+
+      expect(await (await app(orgUser).request('/web/intake/config')).json()).toEqual(config);
+      const listed = await app(orgUser).request('/web/intake/bindings');
+      expect(listed.status).toBe(200);
+      expect(
+        ((await listed.json()) as { bindings: Array<{ sourceId: string }> }).bindings.map(b => b.sourceId),
+      ).toEqual(['team-1']);
+      expect((await app(orgUser).request('/web/intake/sources')).status).toBe(200);
+    });
+
+    it('go through for an organization admin', async () => {
+      const project = await seed.projects.create({ orgId: 'org1', userId: 'u1', input: { name: 'app' } });
+      const binding = { integrationId: 'linear', sourceId: 'team-1', factoryProjectId: project.id };
+
+      expect(
+        (await send(admin, 'PUT', '/web/intake/config', { github: { enabled: true, sourceIds: ['repo-1'] } })).status,
+      ).toBe(200);
+      expect((await send(admin, 'PUT', '/web/intake/bindings', binding)).status).toBe(200);
+      expect((await send(admin, 'PUT', '/web/intake/bindings', { ...binding, factoryProjectId: null })).status).toBe(
+        200,
+      );
+      expect(await seed.intake.listBindings({ orgId: 'org1' })).toEqual([]);
+    });
+  });
+
   describe("bindings that change the project's boards", () => {
     const alerts: Pick<Intake, 'listSources' | 'listItems' | 'bindingRequiresAdmin'> = {
       bindingRequiresAdmin: true,
@@ -313,16 +377,9 @@ describe('intake configuration', () => {
       expect(await refused.json()).toMatchObject({ error: 'organization_admin_required' });
       expect(await seed.intake.listBindings({ orgId: 'org1' })).toEqual([]);
       expect(auditEvents).toEqual([]);
-      // A member still binds sources that leave the boards alone.
-      expect(
-        (await put(orgUser, { integrationId: 'linear', sourceId: 'team-1', factoryProjectId: project.id })).status,
-      ).toBe(200);
 
       expect((await put(admin, binding)).status).toBe(200);
-      expect((await seed.intake.listBindings({ orgId: 'org1' })).map(b => b.integrationId).sort()).toEqual([
-        'linear',
-        'mastra-alerts',
-      ]);
+      expect((await seed.intake.listBindings({ orgId: 'org1' })).map(b => b.integrationId)).toEqual(['mastra-alerts']);
     });
 
     it('reports a stored binding no admin saved as unapproved, and approves it when an admin saves it', async () => {
@@ -701,6 +758,101 @@ describe('intake configuration', () => {
     });
 
     expect(response.status).toBe(400);
+    expect(auditEvents).toEqual([]);
+  });
+});
+
+describe('intake settings over MCP', () => {
+  const admin = { workosId: 'admin', organizationId: 'org1' };
+  const auth = fakeRouteAuth({ isOrganizationAdmin: async (_org, userId) => userId === admin.workosId });
+  /** The intake routes as tools on the Factory MCP server, for a caller with `access`. */
+  const toolsFor = (userId: string, access: 'read' | 'write' | 'admin') =>
+    createOperationTools({
+      operations: new IntakeRoutes({ auth, audit, intake: seed.intake, projects: seed.projects, integrations })
+        .routes()
+        .flatMap(route => operationOf(route) ?? []),
+      access,
+      admin: access === 'admin',
+      context: () => ({
+        tenant: { orgId: 'org1', userId },
+        authEnabled: true,
+        surface: 'mcp',
+        isAdmin: async () => userId === admin.workosId,
+        audit: (emitter, input) => emitter.emit({ context: {} as never, input }),
+        origin: () => ({ context: {} }),
+      }),
+    });
+  const call = async (tools: ReturnType<typeof toolsFor>, name: string, args: object = {}) =>
+    JSON.parse(JSON.stringify(await tools[name]!.execute!(args, {} as never)));
+  const served = async (user: typeof orgUser, path: string) =>
+    (await buildApp(user, integrations, undefined, auth).request(path)).json();
+
+  it('lets anyone read intake, and only an admin pick sources and bind them, as the routes do', async () => {
+    const reads = [
+      'factory_intake_config_get',
+      'factory_intake_binding_list',
+      'factory_intake_source_list',
+      'factory_intake_item_list',
+    ];
+    const writes = ['factory_intake_config_update', 'factory_intake_binding_set', 'factory_intake_binding_delete'];
+    const viewer = toolsFor('u1', 'read');
+    expect(Object.keys(viewer)).toEqual(expect.arrayContaining(reads));
+    for (const name of reads) expect(viewer[name]!.mcp?.annotations, name).toMatchObject({ readOnlyHint: true });
+    for (const tools of [viewer, toolsFor('u1', 'write')]) {
+      for (const name of writes) expect(tools[name], name).toBeUndefined();
+    }
+    const tools = toolsFor(admin.workosId, 'admin');
+    for (const name of writes) {
+      expect(tools[name]!.mcp?.annotations, name).toMatchObject({ readOnlyHint: false, destructiveHint: true });
+    }
+
+    // Set up a source from chat: find it, sync it, then point it at this Factory.
+    const project = await seed.projects.create({ orgId: 'org1', userId: 'u1', input: { name: 'app' } });
+    const sources = await call(tools, 'factory_intake_source_list', { query: { integrationId: 'linear' } });
+    expect(sources).toEqual({
+      sources: [{ integrationId: 'linear', id: 'team-1', name: 'Platform', type: 'project' }],
+      failures: [],
+    });
+    const synced = await call(tools, 'factory_intake_config_update', {
+      body: { linear: { enabled: true, sourceIds: ['team-1'] } },
+    });
+    expect(synced.config.linear).toEqual({ enabled: true, sourceIds: ['team-1'] });
+    const bound = await call(tools, 'factory_intake_binding_set', {
+      body: { integrationId: 'linear', sourceId: 'team-1', factoryProjectId: project.id },
+    });
+    expect(bound.bindings).toEqual([expect.objectContaining({ sourceId: 'team-1', factoryProjectId: project.id })]);
+    expect(auditEvents.map(event => event.action)).toEqual([
+      'factory.intake.config_updated',
+      'factory.intake.binding_updated',
+    ]);
+
+    // A member reads over MCP what the routes serve them.
+    const member = toolsFor('u1', 'read');
+    expect(await call(member, 'factory_intake_config_get')).toEqual(await served(orgUser, '/web/intake/config'));
+    expect(await call(member, 'factory_intake_binding_list')).toEqual(await served(orgUser, '/web/intake/bindings'));
+    const items = await call(member, 'factory_intake_item_list');
+    expect(items.items.map((item: { title: string }) => item.title)).toEqual(['Ship project model']);
+    expect(items).toEqual(await served(orgUser, '/web/intake/items'));
+
+    const unbound = await call(tools, 'factory_intake_binding_delete', {
+      query: { integrationId: 'linear', sourceId: 'team-1', factoryProjectId: project.id },
+    });
+    expect(unbound).toEqual({ bindings: [] });
+  });
+
+  it('takes a selection without sourceIds over MCP, as the route does', async () => {
+    const tools = toolsFor(admin.workosId, 'admin');
+    const synced = await call(tools, 'factory_intake_config_update', { body: { linear: { enabled: true } } });
+    expect(synced.config.linear).toEqual({ enabled: true, sourceIds: null });
+    expect(synced).toEqual(await served(orgUser, '/web/intake/config'));
+  });
+
+  it('refuses an admin tool for a caller who is no longer an admin', async () => {
+    // Offered while they were an admin; the handler checks again when called.
+    const tools = toolsFor('u1', 'admin');
+    await expect(
+      tools.factory_intake_config_update!.execute!({ body: { linear: { enabled: true, sourceIds: [] } } }, {} as never),
+    ).rejects.toThrow('Only organization admins can change intake settings.');
     expect(auditEvents).toEqual([]);
   });
 });

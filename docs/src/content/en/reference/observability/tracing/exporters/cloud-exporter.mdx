@@ -27,13 +27,13 @@ new CloudExporter(config?: CloudExporterConfig)
 
 <PropertiesTable
   props={[
-  {
-    name: 'config',
-    type: 'CloudExporterConfig',
-    description: 'Configuration options',
-    required: false,
-  },
-]}
+    {
+      name: 'config',
+      type: 'CloudExporterConfig',
+      description: 'Configuration options',
+      required: false,
+    },
+  ]}
 />
 
 ## `CloudExporterConfig`
@@ -110,13 +110,13 @@ Only `SPAN_ENDED` tracing events are exported. `SPAN_STARTED` and `SPAN_UPDATED`
 
 <PropertiesTable
   props={[
-  {
-    name: 'event',
-    type: 'TracingEvent',
-    description: 'The tracing event to export',
-    required: true,
-  },
-]}
+    {
+      name: 'event',
+      type: 'TracingEvent',
+      description: 'The tracing event to export',
+      required: true,
+    },
+  ]}
 />
 
 **Returns:** `Promise<void>` after the tracing event has been accepted for buffering or ignored.
@@ -133,13 +133,13 @@ Every `LogEvent` passed to this handler is buffered and exported to the Cloud lo
 
 <PropertiesTable
   props={[
-  {
-    name: 'event',
-    type: 'LogEvent',
-    description: 'The log event to export',
-    required: true,
-  },
-]}
+    {
+      name: 'event',
+      type: 'LogEvent',
+      description: 'The log event to export',
+      required: true,
+    },
+  ]}
 />
 
 **Returns:** `Promise<void>` after the log event has been accepted for buffering.
@@ -156,13 +156,13 @@ Every `MetricEvent` passed to this handler is buffered and exported to the Cloud
 
 <PropertiesTable
   props={[
-  {
-    name: 'event',
-    type: 'MetricEvent',
-    description: 'The metric event to export',
-    required: true,
-  },
-]}
+    {
+      name: 'event',
+      type: 'MetricEvent',
+      description: 'The metric event to export',
+      required: true,
+    },
+  ]}
 />
 
 **Returns:** `Promise<void>` after the metric event has been accepted for buffering.
@@ -179,13 +179,13 @@ Every `ScoreEvent` passed to this handler is buffered and exported to the Cloud 
 
 <PropertiesTable
   props={[
-  {
-    name: 'event',
-    type: 'ScoreEvent',
-    description: 'The score event to export',
-    required: true,
-  },
-]}
+    {
+      name: 'event',
+      type: 'ScoreEvent',
+      description: 'The score event to export',
+      required: true,
+    },
+  ]}
 />
 
 **Returns:** `Promise<void>` after the score event has been accepted for buffering.
@@ -202,13 +202,13 @@ Every `FeedbackEvent` passed to this handler is buffered and exported to the Clo
 
 <PropertiesTable
   props={[
-  {
-    name: 'event',
-    type: 'FeedbackEvent',
-    description: 'The feedback event to export',
-    required: true,
-  },
-]}
+    {
+      name: 'event',
+      type: 'FeedbackEvent',
+      description: 'The feedback event to export',
+      required: true,
+    },
+  ]}
 />
 
 **Returns:** `Promise<void>` after the feedback event has been accepted for buffering.

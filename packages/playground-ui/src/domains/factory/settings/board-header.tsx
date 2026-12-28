@@ -1,6 +1,5 @@
-import type { StoredBoardInfo, BoardDraft } from '..';
-
 import { BoardHeader as SharedBoardHeader } from '../canvas';
+import type { StoredBoardInfo, BoardDraft } from '../index';
 import type { BoardActionWrites } from './board-actions';
 
 interface BoardHeaderProps {

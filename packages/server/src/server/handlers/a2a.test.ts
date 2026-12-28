@@ -559,7 +559,7 @@ describe('A2A Handler', () => {
             agentId: 'test-agent',
             requestContext: new RequestContext(),
           }),
-        ).rejects.toMatchObject({ code: -32600 });
+        ).rejects.toMatchObject({ code: -32004 });
         expect((await mockTaskStore.load({ agentId: 'test-agent', taskId }))?.status.state).toBe(state);
         expect(mockAgent.generate).not.toHaveBeenCalled();
       },
@@ -3093,6 +3093,112 @@ describe('A2A Handler', () => {
     });
   });
 
+  describe('historyLength on message/send and tasks/get (#33695)', () => {
+    const message = (messageId: string, role: 'user' | 'agent' = 'user') => ({
+      kind: 'message' as const,
+      messageId,
+      role,
+      parts: [{ kind: 'text' as const, text: messageId }],
+    });
+
+    it('trims the history returned by tasks/get without changing the stored task', async () => {
+      const taskStore = new InMemoryTaskStore();
+      await taskStore.save({
+        agentId: 'test-agent',
+        data: {
+          id: 'task-1',
+          contextId: 'context-1',
+          kind: 'task',
+          status: { state: 'completed' },
+          history: [message('m1'), message('m2'), message('m3')],
+        },
+      });
+      const get = async (historyLength?: number) =>
+        (
+          (await handleTaskGet({
+            requestId: 1,
+            taskStore,
+            agentId: 'test-agent',
+            taskId: 'task-1',
+            historyLength,
+          })) as any
+        ).result.history.map((m: any) => m.messageId);
+
+      expect(await get(2)).toEqual(['m2', 'm3']);
+      expect(await get(0)).toEqual([]);
+      expect(await get()).toEqual(['m1', 'm2', 'm3']);
+    });
+
+    it('trims the history returned by message/send', async () => {
+      const reply = vi.fn().mockResolvedValue({ text: 'reply' });
+      const agent = { generate: reply, resumeGenerate: reply } as unknown as Agent;
+      const send = async (historyLength: number) => {
+        const taskStore = new InMemoryTaskStore();
+        await taskStore.save({
+          agentId: 'test-agent',
+          data: {
+            id: 'task-1',
+            contextId: 'context-1',
+            kind: 'task',
+            status: { state: 'input-required' },
+            history: [message('m1'), message('m2', 'agent')],
+          },
+        });
+        return (
+          (await handleMessageSend({
+            requestId: 1,
+            params: {
+              message: { ...message('m3'), taskId: 'task-1', contextId: 'context-1' },
+              configuration: { historyLength },
+            },
+            taskStore,
+            agent,
+            agentId: 'test-agent',
+            requestContext: new RequestContext(),
+          })) as any
+        ).result.history;
+      };
+
+      expect((await send(10)).length).toBeGreaterThan(1);
+      expect(await send(1)).toHaveLength(1);
+      expect(await send(0)).toEqual([]);
+    });
+
+    it('trims the history when a non-blocking send returns a task that is already working', async () => {
+      const agent = { generate: vi.fn() } as unknown as Agent;
+      const send = async (historyLength: number) => {
+        const taskStore = new InMemoryTaskStore();
+        await taskStore.save({
+          agentId: 'test-agent',
+          data: {
+            id: 'task-1',
+            contextId: 'context-1',
+            kind: 'task',
+            status: { state: 'working' },
+            history: [message('m1'), message('m2', 'agent'), message('m3')],
+          },
+        });
+        return (
+          (await handleMessageSend({
+            requestId: 1,
+            params: {
+              message: { ...message('m4'), taskId: 'task-1', contextId: 'context-1' },
+              configuration: { historyLength, blocking: false },
+            },
+            taskStore,
+            agent,
+            agentId: 'test-agent',
+            requestContext: new RequestContext(),
+          })) as any
+        ).result.history.map((m: any) => m.messageId);
+      };
+
+      expect(await send(2)).toEqual(['m2', 'm3']);
+      expect(await send(0)).toEqual([]);
+      expect(agent.generate).not.toHaveBeenCalled();
+    });
+  });
+
   describe('handleTaskGet', () => {
     it('should return the task', async () => {
       const requestId = 'test-request-id';
@@ -3561,6 +3667,27 @@ describe('A2A Handler', () => {
         protocolVersion: '1.0',
       });
       expect(deleteResult).toEqual({ id: 'delete-push-2', jsonrpc: '2.0', result: null });
+
+      const callMissing = (method: 'tasks/pushNotificationConfig/get' | 'tasks/pushNotificationConfig/delete') =>
+        getAgentExecutionHandler({
+          requestId: 'missing-push',
+          mastra: mockMastra,
+          agentId: 'test-agent',
+          requestContext: new RequestContext(),
+          method,
+          params: { taskId: 'task-1', id: 'push-2' },
+          taskStore: mockTaskStore,
+          pushNotificationStore,
+          protocolVersion: '1.0',
+        });
+      // #33694: reading an unknown config id is TaskNotFoundError (-32001), not InvalidParams.
+      expect(await callMissing('tasks/pushNotificationConfig/get')).toMatchObject({ error: { code: -32001 } });
+      // Deleting an already-deleted config on an existing task is idempotent.
+      expect(await callMissing('tasks/pushNotificationConfig/delete')).toEqual({
+        id: 'missing-push',
+        jsonrpc: '2.0',
+        result: null,
+      });
     });
 
     it('returns task not found when configuring push notifications for an unknown task', async () => {
@@ -3585,7 +3712,7 @@ describe('A2A Handler', () => {
       });
     });
 
-    it('returns authenticated extended card not configured for agent/getAuthenticatedExtendedCard', async () => {
+    it('returns unsupported operation for agent/getAuthenticatedExtendedCard, since the card does not declare one (#33694)', async () => {
       const result = await getAgentExecutionHandler({
         requestId: 'test-request-id',
         mastra: mockMastra,
@@ -3598,15 +3725,14 @@ describe('A2A Handler', () => {
 
       expect(result).toMatchObject({
         error: {
-          code: -32007,
-          message: 'Extended agent card is not configured',
+          code: -32004,
         },
         id: 'test-request-id',
         jsonrpc: '2.0',
       });
     });
 
-    it('resubscribes to an existing terminal task by returning the current task snapshot and closing', async () => {
+    it('rejects resubscribing to a terminal task as an unsupported operation (#33694)', async () => {
       const task: Task = {
         id: 'task-1',
         contextId: 'context-1',
@@ -3637,15 +3763,7 @@ describe('A2A Handler', () => {
         taskStore: mockTaskStore,
       });
 
-      const first = await result.next();
-      expect(first.value).toEqual({
-        id: 'test-request-id',
-        jsonrpc: '2.0',
-        result: task,
-      });
-
-      const done = await result.next();
-      expect(done.done).toBe(true);
+      expect(result).toMatchObject({ id: 'test-request-id', jsonrpc: '2.0', error: { code: -32004 } });
     });
 
     it('returns the current task snapshot first, then streams live artifact and status updates', async () => {

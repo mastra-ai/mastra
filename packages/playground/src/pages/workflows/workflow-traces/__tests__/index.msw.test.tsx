@@ -3,7 +3,7 @@ import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { Route, Routes, useLocation } from 'react-router';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import WorkflowTraces from '..';
+import WorkflowTraces from '../index';
 import { buildListDatasetsResponse } from '@/domains/datasets/components/__tests__/fixtures/datasets';
 import { WORKFLOW_ID, weatherWorkflow } from '@/domains/workflows/__tests__/fixtures/workflow';
 import {

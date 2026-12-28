@@ -63,6 +63,8 @@ export type {
   ChannelsResolverContext,
   InlineLinkEntry,
   PostableMessage,
+  ResolveDispatchAgent,
+  ResolveDispatchAgentContext,
   ResolveResourceId,
   ResolveResourceIdContext,
   ResolveThreadId,

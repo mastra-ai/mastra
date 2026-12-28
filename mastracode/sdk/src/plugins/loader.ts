@@ -19,7 +19,7 @@ import type {
 } from '../plugin.js';
 import { getPluginRoot } from './paths.js';
 import type { PluginPathOptions } from './paths.js';
-import { loadPluginRegistry, mergePluginRegistries } from './registry.js';
+import { EMPTY_PLUGIN_REGISTRY, loadPluginRegistry, mergePluginRegistries } from './registry.js';
 import type { LoadedPlugin, LoadedPluginProcessors, PluginRegistry, ScopedInstalledPluginRecord } from './types.js';
 
 export type LoadPluginRecordOptions = PluginPathOptions & {
@@ -28,6 +28,7 @@ export type LoadPluginRecordOptions = PluginPathOptions & {
 };
 
 export type LoadPluginsOptions = LoadPluginRecordOptions & {
+  trustWorkspace?: boolean;
   globalRegistry?: PluginRegistry;
   projectRegistry?: PluginRegistry;
   /**
@@ -42,7 +43,10 @@ export async function loadPlugins(options: LoadPluginsOptions): Promise<LoadedPl
   const globalRegistry =
     options.globalRegistry ?? loadPluginRegistry(path.join(getPluginRoot('global', options), 'plugins.json'));
   const projectRegistry =
-    options.projectRegistry ?? loadPluginRegistry(path.join(getPluginRoot('project', options), 'plugins.json'));
+    options.projectRegistry ??
+    (options.trustWorkspace === true
+      ? loadPluginRegistry(path.join(getPluginRoot('project', options), 'plugins.json'))
+      : EMPTY_PLUGIN_REGISTRY);
   const records = mergePluginRegistries(globalRegistry, projectRegistry);
   const loaded: LoadedPlugin[] = [];
 

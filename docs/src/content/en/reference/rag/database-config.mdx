@@ -34,40 +34,40 @@ Configuration options specific to Pinecone vector store.
 
 <PropertiesTable
   content={[
-  {
-    name: 'namespace',
-    type: 'string',
-    description:
-      'Pinecone namespace for organizing and isolating vectors within the same index. Useful for multi-tenancy or environment separation.',
-    isOptional: true,
-  },
-  {
-    name: 'sparseVector',
-    type: '{ indices: number[]; values: number[]; }',
-    description:
-      'Sparse vector for hybrid search combining dense and sparse embeddings. Enables better search quality for keyword-based queries.  The indices and values arrays must be the same length.',
-    isOptional: true,
-    properties: [
-      {
-        type: 'object',
-        parameters: [
-          {
-            name: 'indices',
-            description: 'Array of indices for sparse vector components',
-            isOptional: false,
-            type: 'number[]',
-          },
-          {
-            name: 'values',
-            description: 'Array of values corresponding to the indices',
-            isOptional: false,
-            type: 'number[]',
-          },
-        ],
-      },
-    ],
-  },
-]}
+    {
+      name: 'namespace',
+      type: 'string',
+      description:
+        'Pinecone namespace for organizing and isolating vectors within the same index. Useful for multi-tenancy or environment separation.',
+      isOptional: true,
+    },
+    {
+      name: 'sparseVector',
+      type: '{ indices: number[]; values: number[]; }',
+      description:
+        'Sparse vector for hybrid search combining dense and sparse embeddings. Enables better search quality for keyword-based queries.  The indices and values arrays must be the same length.',
+      isOptional: true,
+      properties: [
+        {
+          type: 'object',
+          parameters: [
+            {
+              name: 'indices',
+              description: 'Array of indices for sparse vector components',
+              isOptional: false,
+              type: 'number[]',
+            },
+            {
+              name: 'values',
+              description: 'Array of values corresponding to the indices',
+              isOptional: false,
+              type: 'number[]',
+            },
+          ],
+        },
+      ],
+    },
+  ]}
 />
 
 **Use Cases:**
@@ -82,28 +82,28 @@ Configuration options specific to PostgreSQL with pgvector extension.
 
 <PropertiesTable
   content={[
-  {
-    name: 'minScore',
-    type: 'number',
-    description:
-      'Minimum similarity score threshold for results. Only vectors with similarity scores above this value will be returned.',
-    isOptional: true,
-  },
-  {
-    name: 'ef',
-    type: 'number',
-    description:
-      'HNSW search parameter that controls the size of the dynamic candidate list during search. Higher values improve accuracy at the cost of speed. Typically set between topK and 200.',
-    isOptional: true,
-  },
-  {
-    name: 'probes',
-    type: 'number',
-    description:
-      'IVFFlat probe parameter that specifies the number of index cells to visit during search. Higher values improve recall at the cost of speed.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'minScore',
+      type: 'number',
+      description:
+        'Minimum similarity score threshold for results. Only vectors with similarity scores above this value will be returned.',
+      isOptional: true,
+    },
+    {
+      name: 'ef',
+      type: 'number',
+      description:
+        'HNSW search parameter that controls the size of the dynamic candidate list during search. Higher values improve accuracy at the cost of speed. Typically set between topK and 200.',
+      isOptional: true,
+    },
+    {
+      name: 'probes',
+      type: 'number',
+      description:
+        'IVFFlat probe parameter that specifies the number of index cells to visit during search. Higher values improve recall at the cost of speed.',
+      isOptional: true,
+    },
+  ]}
 />
 
 **Performance Guidelines:**
@@ -124,21 +124,21 @@ Configuration options specific to Chroma vector store.
 
 <PropertiesTable
   content={[
-  {
-    name: 'where',
-    type: 'Where',
-    description:
-      'Metadata filtering conditions. Each field maps to a literal value or an operator expression (`$gt`, `$gte`, `$lt`, `$lte`, `$ne`, `$eq`, `$in`, `$nin`). Combine conditions with `$and` and `$or`.',
-    isOptional: true,
-  },
-  {
-    name: 'whereDocument',
-    type: 'WhereDocument',
-    description:
-      'Document content filtering conditions using `$contains` and `$not_contains`. Combine conditions with `$and` and `$or`.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'where',
+      type: 'Where',
+      description:
+        'Metadata filtering conditions. Each field maps to a literal value or an operator expression (`$gt`, `$gte`, `$lt`, `$lte`, `$ne`, `$eq`, `$in`, `$nin`). Combine conditions with `$and` and `$or`.',
+      isOptional: true,
+    },
+    {
+      name: 'whereDocument',
+      type: 'WhereDocument',
+      description:
+        'Document content filtering conditions using `$contains` and `$not_contains`. Combine conditions with `$and` and `$or`.',
+      isOptional: true,
+    },
+  ]}
 />
 
 **Filter Syntax Examples:**
@@ -172,14 +172,14 @@ Configuration options specific to MongoDB Atlas Vector Search.
 
 <PropertiesTable
   content={[
-  {
-    name: 'numCandidates',
-    type: 'number',
-    description:
-      'Number of candidates the HNSW graph considers before selecting the top-K results. Higher values improve recall at the cost of query latency. Must be greater than or equal to `topK`. Defaults to 20 × `topK`, capped at 10,000.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'numCandidates',
+      type: 'number',
+      description:
+        'Number of candidates the HNSW graph considers before selecting the top-K results. Higher values improve recall at the cost of query latency. Must be greater than or equal to `topK`. Defaults to 20 × `topK`, capped at 10,000.',
+      isOptional: true,
+    },
+  ]}
 />
 
 **Use Cases:**
@@ -193,14 +193,14 @@ Configuration options specific to Turbopuffer vector store.
 
 <PropertiesTable
   content={[
-  {
-    name: 'consistency',
-    type: "'strong' | 'eventual'",
-    description:
-      'The consistency level for queries. "strong" (default) guarantees queries see all data written before the query started, at the cost of higher latency. "eventual" offers lower latency, but recently written data may not be visible yet.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'consistency',
+      type: "'strong' | 'eventual'",
+      description:
+        'The consistency level for queries. "strong" (default) guarantees queries see all data written before the query started, at the cost of higher latency. "eventual" offers lower latency, but recently written data may not be visible yet.',
+      isOptional: true,
+    },
+  ]}
 />
 
 **Use Cases:**

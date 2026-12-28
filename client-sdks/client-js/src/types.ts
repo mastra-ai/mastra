@@ -98,6 +98,8 @@ type RequestContextOptions = {
 type GeneratedRequest<T> = OptionalizeUndefined<T>;
 type GeneratedResponse<T extends RouteKey> = Serialized<RouteResponse<T>>;
 export type SerializedRouteResponse<T extends RouteKey> = GeneratedResponse<T>;
+export type SubmitVaultCredentialRequestResponse = GeneratedResponse<'POST /vault/requests/submit'>;
+export type SubmitVaultCredentialRequestParams = Body<'POST /vault/requests/submit'>;
 type WithoutIndexSignatures<T> = {
   [K in keyof T as string extends K ? never : number extends K ? never : symbol extends K ? never : K]: T[K];
 };
@@ -778,6 +780,13 @@ export type ClientScoreRowData = Omit<ScoreRowData, 'createdAt' | 'updatedAt'> &
 export type ListScoresResponse = {
   pagination: PaginationInfo;
   scores: ClientScoreRowData[];
+};
+
+/**
+ * Response for one of a trace's scores: `null` when the trace has no score with that ID (client version with serialized dates)
+ */
+export type GetTraceScoreResponse = {
+  score: ClientScoreRowData | null;
 };
 
 // Scores-related types

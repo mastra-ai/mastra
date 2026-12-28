@@ -19,7 +19,7 @@ describe('plain Agent durable migration', () => {
 
     expect(mastra.getAgentById(agent.id)).toBe(agent);
     expect(agent.hasResumableStreams()).toBe(true);
-    await expect(agent.recover('existing-checkpoint')).rejects.toThrow('createDurableAgent');
+    await expect(agent.recover('existing-checkpoint')).rejects.toThrow('durable.executionEngine');
   });
 
   it('exports a nameable configuration type for Agent.durable', () => {
@@ -41,7 +41,7 @@ describe('plain Agent durable migration', () => {
         const message = warn.mock.calls[0]?.[0];
         for (const key of Object.keys(legacy)) expect(message).toContain(key);
         expect(message).not.toContain('maxSteps');
-        expect(message).toContain('createDurableAgent');
+        expect(message).toContain('Set id and name on the Agent config');
         expect(message).toContain('streams');
         expect(message).toContain('durable');
         expect(agent.durable).toEqual(durable);

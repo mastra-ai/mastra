@@ -2,7 +2,13 @@ import { createHash } from 'node:crypto';
 
 import { SANDBOX_TIMEOUT_GRACE_MS } from '@internal/workspace';
 
-import { supportsNetworking } from '@mastra/core/workspace';
+import {
+  createWorkspaceTools,
+  supportsComputer,
+  supportsComputerAccessibility,
+  supportsNetworking,
+  Workspace,
+} from '@mastra/core/workspace';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { E2BCommandsFactory, E2BExecLease } from './e2b-exec.js';
 import { PlatformFactorySandbox } from './factory-sandbox.js';
@@ -638,6 +644,245 @@ describe('PlatformSandbox', () => {
     });
 
     await expect(sandbox._start()).rejects.toThrow('not_found');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  const building = () =>
+    json(
+      { error: { message: 'still building', type: 'sandbox_template_building', templateId: 'tpl_1' } },
+      { status: 503, headers: { 'retry-after': '20' } },
+    );
+  const newSandbox = (fetchMock: typeof fetch) =>
+    new PlatformSandbox({ accessToken: 'sk_test', projectId: 'proj_123', environmentId: 'env_123', fetch: fetchMock });
+
+  it('waits out a required template build using Retry-After, beyond the transient attempt budget', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
+      const fetchMock = vi.fn();
+      for (let i = 0; i < 5; i++) fetchMock.mockResolvedValueOnce(building());
+      fetchMock.mockResolvedValueOnce(json({ id: 'sbx_built', createdAt: '2026-06-26T00:00:00.000Z' }));
+      const sandbox = newSandbox(fetchMock);
+
+      const started = sandbox._start();
+      await vi.advanceTimersByTimeAsync(19_000);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(5 * 20_000);
+      await started;
+
+      expect(fetchMock).toHaveBeenCalledTimes(6);
+      expect(sandbox.templatePending).toBeUndefined();
+      expect(String(fetchMock.mock.calls[5]![0])).toBe('https://proxy.test/v1/e2b/projects/proj_123/sandbox');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('gives up waiting for a template build after the wait deadline', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
+      const fetchMock = vi.fn().mockImplementation(async () => building());
+      const started = newSandbox(fetchMock)._start();
+      const assertion = expect(started).rejects.toThrow('sandbox_template_building');
+      await vi.advanceTimersByTimeAsync(16 * 60_000);
+      await assertion;
+      expect(fetchMock.mock.calls.length).toBeGreaterThan(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('starts no provisioning request once the template wait deadline is reached', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
+      const fetchMock = vi.fn().mockImplementation(async () => building());
+      const sandbox = new PlatformSandbox({
+        accessToken: 'sk_test',
+        projectId: 'proj_123',
+        environmentId: 'env_123',
+        fetch: fetchMock,
+        templateBuildTimeoutMs: 25_000,
+      });
+      const assertion = expect(sandbox._start()).rejects.toThrow('sandbox_template_building');
+      // 0s: first 503 (Retry-After 20s). 20s: second 503, only 5s left, so the wait is capped at 5s.
+      await vi.advanceTimersByTimeAsync(60_000);
+      await assertion;
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('caps a poll that hangs past the template wait deadline', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(building())
+        .mockImplementation(
+          (_url: string, init: RequestInit) =>
+            new Promise((_, reject) => init.signal!.addEventListener('abort', () => reject(init.signal!.reason))),
+        );
+      const sandbox = new PlatformSandbox({
+        accessToken: 'sk_test',
+        projectId: 'proj_123',
+        environmentId: 'env_123',
+        fetch: fetchMock,
+        templateBuildTimeoutMs: 30_000,
+      });
+      const assertion = expect(sandbox._start()).rejects.toThrow('sandbox_template_building');
+      await vi.advanceTimersByTimeAsync(31_000);
+      await assertion;
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('caps a stalled create response body at the template wait deadline', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(building())
+        .mockImplementation(async (_url: string, init: RequestInit) => {
+          const body = new ReadableStream({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode('{"id":'));
+              init.signal!.addEventListener('abort', () => controller.error(init.signal!.reason));
+            },
+          });
+          return new Response(body, { status: 201, headers: { 'content-type': 'application/json' } });
+        });
+      const sandbox = new PlatformSandbox({
+        accessToken: 'sk_test',
+        projectId: 'proj_123',
+        environmentId: 'env_123',
+        fetch: fetchMock,
+        templateBuildTimeoutMs: 30_000,
+      });
+      const assertion = expect(sandbox._start()).rejects.toThrow('sandbox_template_building');
+      await vi.advanceTimersByTimeAsync(31_000);
+      await assertion;
+      // The successful create is never replayed.
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('caps transient backoff at the template wait deadline', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(building())
+        .mockImplementation(async () => json({ error: { message: 'boom', type: 'internal' } }, { status: 500 }));
+      const sandbox = new PlatformSandbox({
+        accessToken: 'sk_test',
+        projectId: 'proj_123',
+        environmentId: 'env_123',
+        fetch: fetchMock,
+        templateBuildTimeoutMs: 21_000,
+      });
+      let settled = false;
+      const started = sandbox._start().catch(error => {
+        settled = true;
+        return error;
+      });
+      // 0s: 503 building (Retry-After 20s). 20s: 500, 1s left, so the 2s backoff is cut to 1s.
+      await vi.advanceTimersByTimeAsync(21_000);
+      expect(settled).toBe(true);
+      expect(String(await started)).toContain('sandbox_template_building');
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['abc', '1.5', '-3', '1e3', 'Wed, 21 Oct 2026 07:28:00 GMT', ''])(
+    'ignores malformed Retry-After %j and polls on the default interval',
+    async value => {
+      vi.useFakeTimers();
+      try {
+        vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
+        const fetchMock = vi
+          .fn()
+          .mockResolvedValueOnce(
+            json(
+              { error: { message: 'still building', type: 'sandbox_template_building' } },
+              { status: 503, headers: { 'retry-after': value } },
+            ),
+          )
+          .mockResolvedValueOnce(json({ id: 'sbx_built', createdAt: '2026-06-26T00:00:00.000Z' }));
+        const started = newSandbox(fetchMock)._start();
+        await vi.advanceTimersByTimeAsync(4_900);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(200);
+        await started;
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it('honours a custom templateBuildTimeoutMs', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
+      const fetchMock = vi.fn().mockImplementation(async () => building());
+      const sandbox = new PlatformSandbox({
+        accessToken: 'sk_test',
+        projectId: 'proj_123',
+        environmentId: 'env_123',
+        fetch: fetchMock,
+        templateBuildTimeoutMs: 30_000,
+      });
+      const assertion = expect(sandbox._start()).rejects.toThrow('sandbox_template_building');
+      await vi.advanceTimersByTimeAsync(31_000);
+      await assertion;
+      // 0s and 20s; the deadline at 30s ends the wait without another request.
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('fails immediately on a building template when templateBuildTimeoutMs is 0', async () => {
+    vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
+    const fetchMock = vi.fn().mockImplementation(async () => building());
+    const sandbox = new PlatformSandbox({
+      accessToken: 'sk_test',
+      projectId: 'proj_123',
+      environmentId: 'env_123',
+      fetch: fetchMock,
+      templateBuildTimeoutMs: 0,
+    });
+    await expect(sandbox._start()).rejects.toThrow('sandbox_template_building');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects a negative templateBuildTimeoutMs', () => {
+    expect(
+      () =>
+        new PlatformSandbox({ accessToken: 'sk_test', projectId: 'p', environmentId: 'e', templateBuildTimeoutMs: -1 }),
+    ).toThrow('templateBuildTimeoutMs');
+  });
+
+  it('does not retry when the required template build failed', async () => {
+    vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
+    const fetchMock = vi
+      .fn()
+      .mockImplementation(async () =>
+        json({ error: { message: 'failed', type: 'sandbox_template_failed' } }, { status: 502 }),
+      );
+    await expect(newSandbox(fetchMock)._start()).rejects.toThrow('sandbox_template_failed');
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
@@ -2530,5 +2775,265 @@ describe('PlatformSandbox networking', () => {
     await sandbox._start();
 
     await expect(sandbox.networking!.getPortUrl(3000)).rejects.toThrow();
+  });
+});
+
+describe('PlatformSandbox keeps the sandbox awake for long commands', () => {
+  const leaseBodies = (fetchMock: ReturnType<typeof vi.fn>) =>
+    fetchMock.mock.calls.filter(call => String(call[0]).endsWith('/exec-lease')).map(call => call[1]?.body);
+
+  function makeSandbox(fetchMock: ReturnType<typeof vi.fn>, idleTimeoutMinutes?: number) {
+    const { runner, calls } = fakeExecRunner({ exitCode: 0 });
+    const sandbox = new PlatformSandbox({
+      accessToken: 'sk_test',
+      projectId: 'proj_123',
+      environmentId: 'env_123',
+      fetch: fetchMock,
+      e2bCommandsFactory: runner,
+      ...(idleTimeoutMinutes !== undefined && { idleTimeoutMinutes }),
+    });
+    return { sandbox, calls };
+  }
+
+  it('asks for the command limit plus the idle timeout when the limit outlasts the idle timeout', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(json({ id: 'sbx_1', createdAt: '2026-06-26T00:00:00.000Z' }))
+      .mockResolvedValue(leaseResponse());
+    const { sandbox, calls } = makeSandbox(fetchMock, 10);
+
+    await sandbox.executeCommand('pnpm', ['build'], { timeout: 30 * 60_000 });
+
+    expect(leaseBodies(fetchMock)).toContain(JSON.stringify({ timeoutMs: 40 * 60_000 }));
+    expect(calls).toHaveLength(1);
+  });
+
+  it("asks for nothing extra when the command's limit fits in the idle timeout, or it has none", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(json({ id: 'sbx_1', createdAt: '2026-06-26T00:00:00.000Z' }))
+      .mockResolvedValue(leaseResponse());
+    const { sandbox } = makeSandbox(fetchMock);
+
+    await sandbox.executeCommand('ls', [], { timeout: 60_000 });
+    await sandbox.executeCommand('ls');
+
+    expect(leaseBodies(fetchMock).filter(Boolean)).toEqual([]);
+  });
+
+  it('asks once for a run of commands that an earlier keep-awake already covers', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(json({ id: 'sbx_1', createdAt: '2026-06-26T00:00:00.000Z' }))
+      .mockResolvedValue(leaseResponse());
+    const { sandbox, calls } = makeSandbox(fetchMock);
+
+    await sandbox.executeCommand('pnpm', ['build'], { timeout: 30 * 60_000 });
+    await sandbox.executeCommand('ls', [], { timeout: 30 * 60_000 });
+
+    expect(leaseBodies(fetchMock).filter(Boolean)).toEqual([JSON.stringify({ timeoutMs: 35 * 60_000 })]);
+    expect(calls).toHaveLength(2);
+  });
+
+  it('keeps a replacement sandbox awake after the first one is destroyed', async () => {
+    let created = 0;
+    let firstGone = false;
+    const fetchMock = vi.fn(async (input: unknown) => {
+      const url = String(input);
+      if (url.endsWith('/sandbox')) {
+        created += 1;
+        return json({ id: `sbx_${created}`, createdAt: '2026-06-26T00:00:00.000Z' });
+      }
+      if (url.includes('/sandbox/sbx_1/exec-lease') && firstGone) {
+        return json({ error: { message: 'Sandbox has been destroyed', type: 'sandbox_destroyed' } }, { status: 410 });
+      }
+      return leaseResponse({ expiresAt: null });
+    });
+    const { sandbox } = makeSandbox(fetchMock);
+
+    await sandbox.executeCommand('pnpm', ['build'], { timeout: 30 * 60_000 });
+    firstGone = true;
+    await sandbox.executeCommand('ls').catch(() => {});
+    await sandbox.executeCommand('pnpm', ['build'], { timeout: 30 * 60_000 });
+
+    expect(created).toBe(2);
+    const keepAwakes = fetchMock.mock.calls
+      .filter(call => String(call[0]).endsWith('/exec-lease') && call[1]?.body)
+      .map(call => String(call[0]).match(/sandbox\/(sbx_\d)/)![1]);
+    expect(keepAwakes).toEqual(['sbx_1', 'sbx_2']);
+  });
+
+  it('keeps the sandbox awake again after a restart, which resets its deadline', async () => {
+    const fetchMock = vi.fn(async (input: unknown) => {
+      const url = String(input);
+      if (url.endsWith('/sandbox')) return json({ id: 'sbx_1', createdAt: '2026-06-26T00:00:00.000Z' });
+      if (url.endsWith('/restart')) return new Response(null, { status: 204 });
+      return leaseResponse({ expiresAt: null });
+    });
+    const { sandbox } = makeSandbox(fetchMock);
+
+    await sandbox.executeCommand('pnpm', ['build'], { timeout: 30 * 60_000 });
+    await sandbox.restart!();
+    await sandbox.executeCommand('pnpm', ['build'], { timeout: 30 * 60_000 });
+
+    expect(leaseBodies(fetchMock).filter(Boolean)).toHaveLength(2);
+  });
+
+  it('still runs the command when keeping the sandbox awake fails', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(json({ id: 'sbx_1', createdAt: '2026-06-26T00:00:00.000Z' }))
+      .mockResolvedValueOnce(json({ error: { message: 'boom', type: 'internal' } }, { status: 500 }))
+      .mockResolvedValue(leaseResponse());
+    const { sandbox, calls } = makeSandbox(fetchMock);
+
+    const result = await sandbox.executeCommand('pnpm', ['build'], { timeout: 20 * 60_000 });
+
+    expect(result.exitCode).toBe(0);
+    expect(calls).toHaveLength(1);
+  });
+});
+
+describe('PlatformSandbox computer', () => {
+  beforeEach(() => {
+    vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
+  const base = { accessToken: 'sk_test', projectId: 'proj_123', environmentId: 'env_123' };
+  const desktopTemplate = () => Template().desktop();
+  const computerToolNames = async (sandbox: PlatformSandbox) =>
+    Object.keys(await createWorkspaceTools(new Workspace({ sandbox })))
+      .filter(k => k.startsWith('mastra_workspace_computer_'))
+      .sort();
+
+  type RunnerResult = { exitCode: number | null; stdout?: string; stderr?: string; timedOut?: boolean };
+
+  /** An E2B sandbox whose exec runner answers the desktop readiness execs, then `respond` for the rest. */
+  function makeComputerSandbox(respond: (command: string) => RunnerResult = () => ({ exitCode: 0 })) {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(json({ id: 'sbx_1', createdAt: '2026-06-26T00:00:00.000Z' }))
+      .mockImplementation(async () => e2bLeaseResponse());
+    const isReadiness = (c: string) =>
+      c.includes('systemctl show -p LoadState') ||
+      c.startsWith('sha256sum') ||
+      c.includes('probe=') ||
+      c.includes('base64 -d');
+    const e2bExecRunner = vi.fn<ExecRunner>(async (_lease, { command }) => {
+      const r = c(command);
+      return { stdout: '', stderr: '', ...r, exitCode: r.exitCode ?? 0 };
+    });
+    function c(command: string): RunnerResult {
+      if (command.includes('probe='))
+        return { exitCode: 0, stdout: '{"ok": true, "generation": "0123456789abcdef"}\n' };
+      if (isReadiness(command)) return { exitCode: 0 };
+      return respond(command);
+    }
+    const sandbox = new PlatformSandbox({
+      ...base,
+      fetch: fetchMock,
+      e2bCommandsFactory: execCommands(e2bExecRunner),
+      template: desktopTemplate(),
+      computer: true,
+    });
+    const work = () => e2bExecRunner.mock.calls.map(([, o]) => o).filter(o => !isReadiness(o.command));
+    return { sandbox, e2bExecRunner, fetchMock, work };
+  }
+
+  describe('without MASTRA_EXPERIMENTAL_COMPUTER=true', () => {
+    it.each([undefined, '', 'false', '1'])('is inert with the flag %s, even where it would throw', async flag => {
+      if (flag !== undefined) vi.stubEnv('MASTRA_EXPERIMENTAL_COMPUTER', flag);
+      const e2bExecRunner = vi.fn<ExecRunner>();
+      for (const options of [
+        { ...base, computer: true, e2bCommandsFactory: execCommands(e2bExecRunner) },
+        { ...base, computer: true, template: Template() },
+      ]) {
+        const sandbox = new PlatformSandbox(options);
+        expect(sandbox.computer).toBeUndefined();
+        expect(supportsComputer(sandbox)).toBe(false);
+        expect(await computerToolNames(sandbox)).toEqual([]);
+        expect(await computerToolNames(sandbox.clone())).toEqual([]);
+      }
+      expect(e2bExecRunner).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('with MASTRA_EXPERIMENTAL_COMPUTER=true', () => {
+    beforeEach(() => vi.stubEnv('MASTRA_EXPERIMENTAL_COMPUTER', 'true'));
+
+    it('adds the 11 pixel tools and the 3 accessibility tools, without exec or fetch at construction', async () => {
+      const { sandbox, e2bExecRunner, fetchMock } = makeComputerSandbox();
+      expect(supportsComputerAccessibility(sandbox)).toBe(true);
+      expect(await computerToolNames(sandbox)).toHaveLength(14);
+      expect(await computerToolNames(sandbox)).toContain('mastra_workspace_computer_accessibility_tree');
+      expect(e2bExecRunner).not.toHaveBeenCalled();
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('requires a template, naming .desktop()', () => {
+      expect(() => new PlatformSandbox({ ...base, computer: true })).toThrow(/Template\(\)\.desktop\(\)/);
+      expect(() => new PlatformSandbox({ ...base, computer: true, template: Template().docker() })).toThrow(
+        /add \.desktop\(\) to the template/,
+      );
+      // A checkpoint alone carries no desktop op, so the create-time desktop env would be missing.
+      expect(() => new PlatformSandbox({ ...base, computer: true, seedCheckpointName: 'ckpt' })).toThrow(
+        /Template\(\)\.desktop\(\)/,
+      );
+      expect(
+        new PlatformSandbox({ ...base, computer: true, seedCheckpointName: 'ckpt', template: desktopTemplate() })
+          .computer,
+      ).toBeDefined();
+      expect(
+        new PlatformSandbox({ ...base, computer: true, template: async () => desktopTemplate() }).computer,
+      ).toBeDefined();
+    });
+
+    it('keeps the computer across clone()', () => {
+      const { sandbox } = makeComputerSandbox();
+      expect(supportsComputer(sandbox.clone())).toBe(true);
+    });
+
+    it('drives the desktop with xdotool argv on display :1, after its readiness check', async () => {
+      const { sandbox, e2bExecRunner, work } = makeComputerSandbox();
+      await sandbox._start();
+      await sandbox.computer!.leftClick(10, 20);
+      expect(e2bExecRunner.mock.calls[0]![1].command).toContain('systemctl show -p LoadState');
+      expect(work().map(o => o.command)).toEqual(['xdotool mousemove 10 20 click 1']);
+      expect(work()[0]).toMatchObject({ env: { DISPLAY: ':1' } });
+    });
+
+    it('checks the desktop again after stop() and start()', async () => {
+      const { sandbox, e2bExecRunner } = makeComputerSandbox();
+      const capabilities = () =>
+        e2bExecRunner.mock.calls.filter(([, o]) => o.command.includes('systemctl show -p LoadState')).length;
+      await sandbox._start();
+      await sandbox.computer!.moveMouse(1, 1);
+      await sandbox.computer!.moveMouse(2, 2);
+      expect(capabilities()).toBe(1);
+      await sandbox.stop();
+      await sandbox._start();
+      await sandbox.computer!.moveMouse(3, 3);
+      expect(capabilities()).toBe(2);
+    });
+
+    it('checks the desktop again after restart()', async () => {
+      const { sandbox, e2bExecRunner } = makeComputerSandbox();
+      const capabilities = () =>
+        e2bExecRunner.mock.calls.filter(([, o]) => o.command.includes('systemctl show -p LoadState')).length;
+      await sandbox._start();
+      await sandbox.computer!.moveMouse(1, 1);
+      expect(capabilities()).toBe(1);
+      await sandbox.restart();
+      await sandbox.computer!.moveMouse(2, 2);
+      expect(capabilities()).toBe(2);
+    });
+
+    it('adds no desktop env to ordinary exec: the image provides it', async () => {
+      const { sandbox, work } = makeComputerSandbox();
+      await sandbox._start();
+      await sandbox.executeCommand('echo', ['hi'], { env: { FOO: 'bar' } });
+      expect(work().at(-1)!.env).toEqual({ FOO: 'bar' });
+    });
   });
 });

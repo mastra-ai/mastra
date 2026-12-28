@@ -47,45 +47,45 @@ threadLink: {
 
 <PropertiesTable
   content={[
-  {
-    name: 'threadLink',
-    type: '((target: ChannelThreadLinkTarget) => string | undefined) | { link: (target: ChannelThreadLinkTarget) => string | undefined; label?: string }',
-    description:
-      "Builds the URL for the run's thread. Return `undefined` to post no link. Pass an object to set the link text.",
-    isOptional: true,
-  },
-  {
-    name: 'label',
-    type: 'string',
-    description: 'Link text.',
-    isOptional: true,
-    default: "'Open thread ↗'",
-  },
-]}
+    {
+      name: 'threadLink',
+      type: '((target: ChannelThreadLinkTarget) => string | undefined) | { link: (target: ChannelThreadLinkTarget) => string | undefined; label?: string }',
+      description:
+        "Builds the URL for the run's thread. Return `undefined` to post no link. Pass an object to set the link text.",
+      isOptional: true,
+    },
+    {
+      name: 'label',
+      type: 'string',
+      description: 'Link text.',
+      isOptional: true,
+      default: "'Open thread ↗'",
+    },
+  ]}
 />
 
 ### ChannelThreadLinkTarget
 
 <PropertiesTable
   content={[
-  {
-    name: 'requestContext',
-    type: 'RequestContext',
-    description: "The run's request context. Read your own ids from it, such as a project or tenant.",
-  },
-  {
-    name: 'threadId',
-    type: 'string',
-    description: "The run's memory thread id.",
-    isOptional: true,
-  },
-  {
-    name: 'resourceId',
-    type: 'string',
-    description: "The run's memory resource id.",
-    isOptional: true,
-  },
-]}
+    {
+      name: 'requestContext',
+      type: 'RequestContext',
+      description: "The run's request context. Read your own ids from it, such as a project or tenant.",
+    },
+    {
+      name: 'threadId',
+      type: 'string',
+      description: "The run's memory thread id.",
+      isOptional: true,
+    },
+    {
+      name: 'resourceId',
+      type: 'string',
+      description: "The run's memory resource id.",
+      isOptional: true,
+    },
+  ]}
 />
 
 ## Behavior

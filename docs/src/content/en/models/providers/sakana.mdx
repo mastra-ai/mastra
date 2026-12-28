@@ -7,7 +7,7 @@ description: "Browse Sakana AI model IDs, capabilities, context windows, and pri
 
 # <img src="https://models.dev/logos/sakana.svg" alt="Sakana AI logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Sakana AI
 
-Access 4 Sakana AI models through Mastra's model router. Authentication is handled automatically using the `SAKANA_API_KEY` environment variable.
+Access 6 Sakana AI models through Mastra's model router. Authentication is handled automatically using the `SAKANA_API_KEY` environment variable.
 
 Learn more in the [Sakana AI documentation](https://console.sakana.ai/models).
 
@@ -56,6 +56,30 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 1000000,
     "inputCost": null,
     "outputCost": null
+  },
+  {
+    "model": "sakana/fugu-max",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 1000000,
+    "inputCost": 1,
+    "outputCost": 4.5
+  },
+  {
+    "model": "sakana/fugu-max-v2.0",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 1000000,
+    "inputCost": 1,
+    "outputCost": 4.5
   },
   {
     "model": "sakana/fugu-ultra",

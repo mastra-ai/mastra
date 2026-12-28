@@ -29,6 +29,7 @@ import { DatasetsPG } from './domains/datasets';
 import { ExperimentsPG } from './domains/experiments';
 import { FavoritesPG } from './domains/favorites';
 import { getPgKnowledgeIsolationKey, KnowledgePG, pgKnowledgeTransactionClient } from './domains/knowledge';
+import { admitLegacyLayout, KnowledgeCompatibilityError } from './domains/knowledge/link-indexes';
 import { MCPClientsPG } from './domains/mcp-clients';
 import { MCPServersPG } from './domains/mcp-servers';
 import { MemoryPG } from './domains/memory';
@@ -43,6 +44,7 @@ import { ScoresPG } from './domains/scores';
 import { SkillsPG } from './domains/skills';
 import { ThreadStatePG } from './domains/thread-state';
 import { ToolProviderConnectionsPG } from './domains/tool-provider-connections';
+import { VaultPG } from './domains/vault';
 import { WorkflowDefinitionsPG } from './domains/workflow-definitions';
 import { WorkflowsPG } from './domains/workflows';
 import { WorkspacesPG } from './domains/workspaces';
@@ -116,6 +118,7 @@ const ALL_DOMAINS = [
   SkillsPG,
   BlobsPG,
   ToolProviderConnectionsPG,
+  VaultPG,
   WorkflowsPG,
   WorkflowDefinitionsPG,
   DatasetsPG,
@@ -148,7 +151,8 @@ export function exportSchemas(schemaName?: string): string {
   return statements.join('\n');
 }
 // Export domain classes for direct use with MastraStorage composition
-export { pgKnowledgeTransactionClient };
+export { PgKnowledgeSetupLockTimeoutError } from './domains/knowledge/setup';
+export { pgKnowledgeTransactionClient, KnowledgeCompatibilityError };
 export type { TxClient as PgKnowledgeTransactionClient } from './client';
 export {
   AgentsPG,
@@ -172,6 +176,7 @@ export {
   FavoritesPG,
   ThreadStatePG,
   ToolProviderConnectionsPG,
+  VaultPG,
   WorkflowsPG,
   WorkflowDefinitionsPG,
   WorkspacesPG,
@@ -228,6 +233,7 @@ export class PostgresStore extends MastraCompositeStore {
   // Caches the in-flight init() so concurrent callers share one initialization
   // instead of each acquiring + pinning a client. See init() / issue #18282.
   #initPromise: Promise<void> | null = null;
+  #knowledgeSetupLockTimeoutMs?: number;
 
   stores: StorageDomains;
 
@@ -266,12 +272,16 @@ export class PostgresStore extends MastraCompositeStore {
         indexes: config.indexes,
       };
 
+      this.#knowledgeSetupLockTimeoutMs = config.knowledgeSetupLockTimeoutMs;
       this.stores = {
         scores: new ScoresPG(domainConfig),
         workflows: new WorkflowsPG(domainConfig),
         workflowDefinitions: new WorkflowDefinitionsPG(domainConfig),
         memory: new MemoryPG(domainConfig),
         knowledge: new KnowledgePG({
+          knowledgeSetupLockTimeoutMs: config.knowledgeSetupLockTimeoutMs,
+          knowledgeLinkIndexBuild: config.knowledgeLinkIndexBuild,
+          autoMigrateKnowledgeLinkIndexes: config.autoMigrateKnowledgeLinkIndexes,
           ...domainConfig,
           storageIsolationKey: config.storageIsolationKey ?? getPgKnowledgeIsolationKey(config),
         }),
@@ -293,6 +303,7 @@ export class PostgresStore extends MastraCompositeStore {
         channels: new ChannelsPG(domainConfig),
         schedules: new SchedulesPG(domainConfig),
         threadState: new ThreadStatePG(domainConfig),
+        vault: new VaultPG(domainConfig),
       };
     } catch (e) {
       throw new MastraError(
@@ -304,6 +315,12 @@ export class PostgresStore extends MastraCompositeStore {
         e,
       );
     }
+  }
+
+  override async initKnowledge(): Promise<void> {
+    // Core runs general store DDL before domain initialization.
+    await admitLegacyLayout(this.#db, this.schema, this.#knowledgeSetupLockTimeoutMs);
+    await super.initKnowledge();
   }
 
   private createPool(config: PostgresStoreConfig): Pool {

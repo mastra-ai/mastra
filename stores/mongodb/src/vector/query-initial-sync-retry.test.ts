@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MongoDBVector } from './';
+import { MongoDBVector } from './index';
 
 /**
  * While a new vector search index is first built, Atlas answers `$vectorSearch` with an empty

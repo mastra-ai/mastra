@@ -7,6 +7,9 @@ import { WORKSPACE_TOOLS } from '../../constants';
 import { LocalFilesystem } from '../../filesystem';
 import { LocalSandbox } from '../../sandbox';
 import { Workspace } from '../../workspace';
+import { executeCommandTool, executeCommandWithBackgroundTool } from '../execute-command';
+import { listFilesTool } from '../list-files';
+import { readFileTool } from '../read-file';
 import { createWorkspaceTools } from '../tools';
 
 describe('createWorkspaceTools', () => {
@@ -142,6 +145,66 @@ describe('createWorkspaceTools', () => {
     });
     expect(present.issues).toBeUndefined();
     expect(present.value).toMatchObject({ description: 'Saying hi', command: 'echo hi' });
+  });
+
+  it('should keep the built-in description when no description override is set', async () => {
+    const tools = await createWorkspaceTools(new Workspace({ filesystem: new LocalFilesystem({ basePath: tempDir }) }));
+    expect(tools[WORKSPACE_TOOLS.FILESYSTEM.LIST_FILES].description).toBe(listFilesTool.description);
+  });
+
+  it('should replace a tool description with a static override, alongside a custom name', async () => {
+    const workspace = new Workspace({
+      filesystem: new LocalFilesystem({ basePath: tempDir }),
+      tools: { [WORKSPACE_TOOLS.FILESYSTEM.READ_FILE]: { name: 'view', description: 'Read a document.' } },
+    });
+    const tools = await createWorkspaceTools(workspace);
+    expect(tools[WORKSPACE_TOOLS.FILESYSTEM.READ_FILE]).toBeUndefined();
+    expect(tools.view.description).toBe('Read a document.');
+    expect(tools.view.id).toBe('view');
+    expect(typeof tools.view.execute).toBe('function');
+    expect(readFileTool.description).not.toBe('Read a document.');
+  });
+
+  it('should pass the selected variant description and listing context to a description function', async () => {
+    const calls: Array<{ defaultDescription: string; requestContext: Record<string, unknown>; workspace: object }> = [];
+    const description = vi.fn(async ctx => {
+      calls.push(ctx);
+      return `${ctx.defaultDescription}\nNo network.`;
+    });
+    const make = (sandbox: LocalSandbox) =>
+      new Workspace({ sandbox, tools: { [WORKSPACE_TOOLS.SANDBOX.EXECUTE_COMMAND]: { description } } });
+
+    const fgSandbox = new LocalSandbox({ workingDirectory: tempDir });
+    Object.defineProperty(fgSandbox, 'processes', { value: undefined });
+    const foreground = await createWorkspaceTools(make(fgSandbox));
+    const bgWorkspace = make(new LocalSandbox({ workingDirectory: tempDir }));
+    const background = await createWorkspaceTools(bgWorkspace, {
+      workspace: bgWorkspace,
+      requestContext: { tier: 'pro' },
+    });
+
+    expect(calls[0]!.defaultDescription).toBe(executeCommandTool.description);
+    expect(calls[1]!.defaultDescription).toBe(executeCommandWithBackgroundTool.description);
+    expect(calls[1]!.requestContext).toEqual({ tier: 'pro' });
+    expect(calls[1]!.workspace).toBe(bgWorkspace);
+    expect(foreground[WORKSPACE_TOOLS.SANDBOX.EXECUTE_COMMAND].description).toBe(
+      `${executeCommandTool.description}\nNo network.`,
+    );
+    expect(background[WORKSPACE_TOOLS.SANDBOX.EXECUTE_COMMAND].description).toBe(
+      `${executeCommandWithBackgroundTool.description}\nNo network.`,
+    );
+  });
+
+  it('should not evaluate a description function for a disabled tool', async () => {
+    const description = vi.fn(() => 'unused');
+    const tools = await createWorkspaceTools(
+      new Workspace({
+        filesystem: new LocalFilesystem({ basePath: tempDir }),
+        tools: { [WORKSPACE_TOOLS.FILESYSTEM.GREP]: { enabled: false, description } },
+      }),
+    );
+    expect(tools[WORKSPACE_TOOLS.FILESYSTEM.GREP]).toBeUndefined();
+    expect(description).not.toHaveBeenCalled();
   });
 
   it('should apply background eligibility without mutating the shared tool', async () => {

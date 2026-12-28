@@ -33,39 +33,39 @@ Use when running evaluations against curated test sets:
 
 <PropertiesTable
   content={[
-  {
-    name: 'model',
-    type: 'MastraModelConfig',
-    description: 'The language model to use for evaluating claim attribution',
-    required: true,
-  },
-  {
-    name: 'options',
-    type: 'ContextRecallMetricOptions',
-    description: 'Configuration options for the scorer',
-    required: true,
-    children: [
-      {
-        name: 'context',
-        type: 'string[]',
-        description: 'Array of retrieved context pieces to check claims against',
-        required: false,
-      },
-      {
-        name: 'contextExtractor',
-        type: '(input, output) => string[]',
-        description: 'Function to dynamically extract context from the run input and output',
-        required: false,
-      },
-      {
-        name: 'scale',
-        type: 'number',
-        description: 'Scale factor to multiply the final score (default: 1)',
-        required: false,
-      },
-    ],
-  },
-]}
+    {
+      name: 'model',
+      type: 'MastraModelConfig',
+      description: 'The language model to use for evaluating claim attribution',
+      required: true,
+    },
+    {
+      name: 'options',
+      type: 'ContextRecallMetricOptions',
+      description: 'Configuration options for the scorer',
+      required: true,
+      children: [
+        {
+          name: 'context',
+          type: 'string[]',
+          description: 'Array of retrieved context pieces to check claims against',
+          required: false,
+        },
+        {
+          name: 'contextExtractor',
+          type: '(input, output) => string[]',
+          description: 'Function to dynamically extract context from the run input and output',
+          required: false,
+        },
+        {
+          name: 'scale',
+          type: 'number',
+          description: 'Scale factor to multiply the final score (default: 1)',
+          required: false,
+        },
+      ],
+    },
+  ]}
 />
 
 Either `context` or `contextExtractor` must be provided. When both are provided, `contextExtractor` is used only if the run input and output are agent-shaped: the input must be an agent run-input object (`{ inputMessages, rememberedMessages, systemMessages, taggedSystemMessages }`) and the output must be a `MastraDBMessage[]`. Otherwise the scorer falls back to `context`.
@@ -74,18 +74,18 @@ Either `context` or `contextExtractor` must be provided. When both are provided,
 
 <PropertiesTable
   content={[
-  {
-    name: 'score',
-    type: 'number',
-    description:
-      'Recall score between 0 and scale (default 0-1), representing the fraction of ground-truth claims covered by the context',
-  },
-  {
-    name: 'reason',
-    type: 'string',
-    description: 'Human-readable explanation of which ground-truth claims were and were not found in the context',
-  },
-]}
+    {
+      name: 'score',
+      type: 'number',
+      description:
+        'Recall score between 0 and scale (default 0-1), representing the fraction of ground-truth claims covered by the context',
+    },
+    {
+      name: 'reason',
+      type: 'string',
+      description: 'Human-readable explanation of which ground-truth claims were and were not found in the context',
+    },
+  ]}
 />
 
 ## Scoring details

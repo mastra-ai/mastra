@@ -13,7 +13,7 @@ import { createScoresTest } from '../../../_test-utils/src/domains/scores';
 import { createWorkflowsTests } from '../../../_test-utils/src/domains/workflows';
 import { OraclePoolManager } from '../shared/connection';
 import type { OracleMigration } from './migrations';
-import { MemoryOracle, OracleStore, ScoresOracle, WorkflowsOracle } from '.';
+import { MemoryOracle, OracleStore, ScoresOracle, WorkflowsOracle } from './index';
 
 vi.setConfig({ testTimeout: 120_000, hookTimeout: 120_000 });
 

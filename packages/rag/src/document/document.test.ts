@@ -2237,6 +2237,24 @@ describe('MDocument', () => {
     });
 
     describe('long field names and escaped values (#30405)', () => {
+      it.each(['root', 'config', '\u0000root'])('keeps a top-level %j key in every chunk (#33732)', async key => {
+        const value = { a: 'x'.repeat(40), b: 'y'.repeat(40) };
+        const doc = MDocument.fromJSON(JSON.stringify({ [key]: value }));
+
+        await doc.chunk({ strategy: 'json', maxSize: 60, minSize: 1 });
+
+        const chunks = doc.getText().map(chunk => JSON.parse(chunk));
+        expect(chunks).toEqual([{ [key]: { a: value.a } }, { [key]: { b: value.b } }]);
+      });
+
+      it.each(['root', '\u0000root'])('keeps a top-level %j key whose value is an empty object (#33732)', async key => {
+        const doc = MDocument.fromJSON(JSON.stringify({ [key]: {} }));
+
+        await doc.chunk({ strategy: 'json', maxSize: 60, minSize: 1 });
+
+        expect(doc.getText().map(chunk => JSON.parse(chunk))).toEqual([{ [key]: {} }]);
+      });
+
       it('keeps string content when the field name exceeds the fixed split overhead', async () => {
         const key = 'a_long_document_field_name_that_exceeds_the_fixed_overhead';
         const value = 'ordinary'.repeat(10);
@@ -3486,6 +3504,67 @@ Book flights through the travel portal.`;
         .forEach(doc => {
           expect(doc.metadata?.['Header 1']).toBe('Title');
         });
+    });
+
+    describe('returnEachLine with buffered blocks', () => {
+      const text = [
+        '# Pricing',
+        '',
+        '| Plan | Price |',
+        '| --- | --- |',
+        '| Pro | $10 |',
+        '',
+        'Billed monthly.',
+        '',
+        '~~~bash',
+        '# not a heading | still code',
+        'npm install',
+        '~~~',
+        '',
+        '# Notes',
+        '',
+        'Use A | B wisely.',
+        'Next line.',
+      ].join('\n');
+
+      const pricingLines = [
+        '| Plan | Price |',
+        '| --- | --- |',
+        '| Pro | $10 |',
+        'Billed monthly.',
+        '~~~bash',
+        '# not a heading | still code',
+        'npm install',
+        '~~~',
+      ];
+      const notesLines = ['Use A | B wisely.', 'Next line.'];
+
+      const chunkLines = async (stripHeaders: boolean) => {
+        const doc = MDocument.fromMarkdown(text);
+        await doc.chunk({
+          strategy: 'markdown',
+          headers: [['#', 'Header 1']],
+          returnEachLine: true,
+          stripHeaders,
+        });
+        return doc.getDocs().map(d => ({ text: d.text, section: d.metadata['Header 1'] }));
+      };
+
+      it('keeps every table row, fenced code line, and prose pipe line when stripping headers', async () => {
+        expect(await chunkLines(true)).toEqual([
+          ...pricingLines.map(line => ({ text: line, section: 'Pricing' })),
+          ...notesLines.map(line => ({ text: line, section: 'Notes' })),
+        ]);
+      });
+
+      it('keeps every table row, fenced code line, and prose pipe line when keeping headers', async () => {
+        expect(await chunkLines(false)).toEqual([
+          { text: '# Pricing', section: 'Pricing' },
+          ...pricingLines.map(line => ({ text: line, section: 'Pricing' })),
+          { text: '# Notes', section: 'Notes' },
+          ...notesLines.map(line => ({ text: line, section: 'Notes' })),
+        ]);
+      });
     });
 
     it('should handle stripHeaders option', async () => {
@@ -4803,6 +4882,204 @@ With some additional content to test the hierarchy.`;
       expect(secondChunk).toContain('### A Real Subsection');
       expect(secondChunk).not.toContain('# Real Header');
       expect(secondChunk).not.toContain('# This is not a real header');
+    });
+
+    // Regression coverage for code-fence state tracking in the semantic
+    // strategy: the opening fence's character and length must be respected so
+    // that headers inside nested, longer-opening, indented or line-leading
+    // inline code fences are not treated as section boundaries.
+    it('should not treat a header inside nested mixed-character code fences as a header', async () => {
+      const text = `# Intro
+
+Introductory text before the example.
+
+~~~markdown
+\`\`\`bash
+# not a heading
+npm install mastra
+\`\`\`
+~~~
+
+## Usage
+Usage content after the example.`;
+
+      const doc = MDocument.fromMarkdown(text);
+
+      await doc.chunk({
+        strategy: 'semantic-markdown',
+        joinThreshold: 1, // No merging: one chunk per real section boundary
+      });
+
+      const chunks = doc.getText();
+
+      expect(chunks.length).toBe(2);
+
+      const introChunk = chunks[0];
+      const usageChunk = chunks[1];
+
+      expect(introChunk).toContain('# Intro');
+      expect(introChunk).toContain('~~~markdown');
+      expect(introChunk).toContain('```bash');
+      expect(introChunk).toContain('# not a heading');
+      expect(introChunk).not.toContain('## Usage');
+
+      expect(usageChunk).toContain('## Usage');
+      expect(usageChunk).not.toContain('# not a heading');
+    });
+
+    it('should not close an outer fence when an inner fence uses fewer markers', async () => {
+      const text = `# Intro
+
+Introductory text before the example.
+
+\`\`\`\`markdown
+\`\`\`bash
+# not a heading
+npm install mastra
+\`\`\`
+
+Some more text inside the outer block.
+\`\`\`\`
+
+## Usage
+Usage content after the example.`;
+
+      const doc = MDocument.fromMarkdown(text);
+
+      await doc.chunk({
+        strategy: 'semantic-markdown',
+        joinThreshold: 1,
+      });
+
+      const chunks = doc.getText();
+
+      expect(chunks.length).toBe(2);
+
+      const introChunk = chunks[0];
+      const usageChunk = chunks[1];
+
+      expect(introChunk).toContain('````markdown');
+      expect(introChunk).toContain('# not a heading');
+      expect(introChunk).toContain('Some more text inside the outer block');
+      expect(introChunk).not.toContain('## Usage');
+
+      expect(usageChunk).toContain('## Usage');
+      expect(usageChunk).not.toContain('# not a heading');
+    });
+
+    it.each([0, 1, 2, 3])(
+      'should recognize a code fence indented by %i spaces and not split on a header inside it',
+      async indent => {
+        const pad = ' '.repeat(indent);
+
+        // Only the fences are indented; the fake header stays at the start of
+        // its line, so a fence-state bug turns it into a real section.
+        const text = `# Intro
+
+Introductory text before the example.
+
+${pad}\`\`\`markdown
+# not a heading
+npm install mastra
+${pad}\`\`\`
+
+## Usage
+Usage content after the example.`;
+
+        const doc = MDocument.fromMarkdown(text);
+
+        await doc.chunk({
+          strategy: 'semantic-markdown',
+          joinThreshold: 1,
+        });
+
+        const chunks = doc.getText();
+
+        expect(chunks.length).toBe(2);
+
+        const introChunk = chunks[0];
+        const usageChunk = chunks[1];
+
+        expect(introChunk).toContain('# Intro');
+        expect(introChunk).toContain('# not a heading');
+        expect(introChunk).not.toContain('## Usage');
+
+        expect(usageChunk).toContain('## Usage');
+        expect(usageChunk).not.toContain('# not a heading');
+      },
+    );
+
+    it('should not treat a line-leading inline code span as a fence opening', async () => {
+      const text = `# Intro
+
+Run the following command:
+
+\`\`\`npm install mastra\`\`\`
+
+## Usage
+Usage content after the example.
+
+## Config
+Config content after the example.`;
+
+      const doc = MDocument.fromMarkdown(text);
+
+      await doc.chunk({
+        strategy: 'semantic-markdown',
+        joinThreshold: 1,
+      });
+
+      const chunks = doc.getText();
+
+      expect(chunks.length).toBe(3);
+
+      const introChunk = chunks[0];
+      const usageChunk = chunks[1];
+      const configChunk = chunks[2];
+
+      expect(introChunk).toContain('# Intro');
+      expect(introChunk).toContain('```npm install mastra```');
+      expect(introChunk).not.toContain('## Usage');
+
+      expect(usageChunk).toContain('## Usage');
+      expect(usageChunk).not.toContain('## Config');
+
+      expect(configChunk).toContain('## Config');
+    });
+
+    it('should keep nested code block content intact when sections are merged at the default threshold', async () => {
+      const text = `# Intro
+
+Introductory text before the example.
+
+~~~markdown
+\`\`\`bash
+# not a heading
+npm install mastra
+\`\`\`
+~~~
+
+## Usage
+Usage content after the example.`;
+
+      const doc = MDocument.fromMarkdown(text);
+
+      await doc.chunk({ strategy: 'semantic-markdown' });
+
+      const chunks = doc.getText();
+
+      // The whole document fits in a single merged chunk.
+      expect(chunks.length).toBe(1);
+
+      const chunk = chunks[0];
+
+      // The fake header must stay part of the code block, with no blank line
+      // inserted before it by semantic merging.
+      expect(chunk).toContain('```bash\n# not a heading');
+      expect(chunk).not.toContain('```bash\n\n# not a heading');
+      expect(chunk).toContain('npm install mastra');
+      // The real section is still merged in after the block.
+      expect(chunk).toContain('## Usage');
     });
 
     it('should preserve a heading-only final section at EOF', async () => {

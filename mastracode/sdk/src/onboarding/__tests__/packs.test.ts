@@ -27,7 +27,7 @@ afterEach(() => {
 });
 
 describe('getAvailableModePacks', () => {
-  it('uses GPT-6.1 Sol for OpenAI plan and build and GPT-6 Luna for fast', () => {
+  it('uses GPT-6.3 Astra for OpenAI build, GPT-6.1 Sol for plan and GPT-6 Luna for fast', () => {
     const packs = getAvailableModePacks({
       anthropic: false,
       openai: 'oauth',
@@ -39,7 +39,7 @@ describe('getAvailableModePacks', () => {
 
     expect(packs.find(pack => pack.id === 'openai')?.models).toEqual({
       plan: 'openai/gpt-6.1-sol',
-      build: 'openai/gpt-6.1-sol',
+      build: 'openai/gpt-6.3-astra',
       fast: 'openai/gpt-6-luna',
     });
   });
@@ -55,6 +55,7 @@ describe('getAvailableModePacks', () => {
     });
 
     expect(PROVIDER_DEFAULT_MODELS['openai-codex']).toBe(packs.find(pack => pack.id === 'openai')?.models.build);
+    expect(PROVIDER_DEFAULT_MODELS['openai-codex']).toBe('openai/gpt-6.3-astra');
   });
 
   it('exposes a GitHub Copilot pack with defaults for build, plan, and fast modes', () => {

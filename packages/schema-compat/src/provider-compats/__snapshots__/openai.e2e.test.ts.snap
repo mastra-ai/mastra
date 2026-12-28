@@ -6,44 +6,40 @@ exports[`OpenAI e2e test > should be successful with structured_output 1`] = `
   "additionalProperties": false,
   "properties": {
     "actualData": {
-      "description": "a valid sample date
-constraints: a valid date-time",
+      "description": "a valid sample date",
+      "format": "date-time",
       "type": "string",
-      "x-date": true,
     },
     "arrayMax": {
-      "description": "any valid sample array of strings with a maximum of 5 strings
-constraints: maximum length 5",
+      "description": "any valid sample array of strings with a maximum of 5 strings",
       "items": {
         "type": "string",
       },
+      "maxItems": 5,
       "type": "array",
     },
     "arrayMin": {
-      "description": "any valid sample array of strings with a minimum of 1 string
-constraints: minimum length 1",
+      "description": "any valid sample array of strings with a minimum of 1 string",
       "items": {
         "type": "string",
       },
+      "minItems": 1,
       "type": "array",
     },
     "date": {
-      "description": "a valid sample date
-constraints: a valid date-time",
+      "description": "a valid sample date",
+      "format": "date-time",
       "type": "string",
-      "x-date": false,
     },
     "dateAfter": {
-      "description": "a valid sample date after 2024-01-01
-constraints: a valid date-time",
+      "description": "a valid sample date after 2024-01-01",
+      "format": "date-time",
       "type": "string",
-      "x-date": false,
     },
     "dateBefore": {
-      "description": "a valid sample date before today
-constraints: a valid date-time",
+      "description": "a valid sample date before today",
+      "format": "date-time",
       "type": "string",
-      "x-date": false,
     },
     "default": {
       "default": "test",
@@ -87,32 +83,34 @@ constraints: a valid date-time",
       "type": "number",
     },
     "numberGt": {
-      "description": "any valid sample number greater than 3
-constraints: greater than 3",
+      "description": "any valid sample number greater than 3",
+      "exclusiveMinimum": 3,
       "type": "number",
     },
     "numberGte": {
-      "description": "any valid sample number greater than or equal to 1
-constraints: greater than or equal to 1",
+      "description": "any valid sample number greater than or equal to 1",
+      "minimum": 1,
       "type": "number",
     },
     "numberInt": {
       "description": "any valid sample number that is an integer",
+      "maximum": 9007199254740991,
+      "minimum": -9007199254740991,
       "type": "integer",
     },
     "numberLt": {
-      "description": "any valid sample number less than 6
-constraints: lower than 6",
+      "description": "any valid sample number less than 6",
+      "exclusiveMaximum": 6,
       "type": "number",
     },
     "numberLte": {
-      "description": "any valid sample number less than or equal to 1
-constraints: lower than or equal to 1",
+      "description": "any valid sample number less than or equal to 1",
+      "maximum": 1,
       "type": "number",
     },
     "numberMultipleOf": {
-      "description": "any valid sample number that is a multiple of 2
-constraints: multiple of 2",
+      "description": "any valid sample number that is a multiple of 2",
+      "multipleOf": 2,
       "type": "number",
     },
     "object": {
@@ -133,11 +131,22 @@ constraints: multiple of 2",
       "type": "object",
     },
     "objectLoose": {
-      "additionalProperties": false,
       "description": "any sample object with example keys and data",
-      "properties": {},
-      "required": [],
-      "type": "object",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "type": "string",
+          },
+          "value": true,
+        },
+        "required": [
+          "key",
+          "value",
+        ],
+        "type": "object",
+      },
+      "type": "array",
     },
     "objectNested": {
       "additionalProperties": false,
@@ -147,11 +156,11 @@ constraints: multiple of 2",
           "additionalProperties": false,
           "properties": {
             "age": {
-              "description": "constraints: greater than or equal to 18",
+              "minimum": 18,
               "type": "number",
             },
             "name": {
-              "description": "constraints: minimum length 2",
+              "minLength": 2,
               "type": "string",
             },
           },
@@ -168,63 +177,72 @@ constraints: multiple of 2",
       "type": "object",
     },
     "objectPassthrough": {
-      "additionalProperties": false,
       "description": "any sample object with example keys and data",
-      "properties": {},
-      "required": [],
-      "type": "object",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "type": "string",
+          },
+          "value": true,
+        },
+        "required": [
+          "key",
+          "value",
+        ],
+        "type": "object",
+      },
+      "type": "array",
     },
     "optional": {
-      "anyOf": [
-        {
-          "description": "leave this field empty as an example of an optional field",
-          "type": "string",
-        },
-        {
-          "type": "null",
-        },
-      ],
       "description": "leave this field empty as an example of an optional field",
+      "type": [
+        "string",
+        "null",
+      ],
     },
     "string": {
       "description": "Sample text",
       "type": "string",
     },
     "stringCuid": {
-      "description": "a valid sample cuid",
+      "description": "a valid sample cuid Must be a valid cuid.",
+      "pattern": "^[cC][0-9a-z]{6,}$",
       "type": "string",
     },
     "stringEmail": {
-      "description": "a sample email address
-constraints: a valid email",
+      "description": "a sample email address",
+      "format": "email",
+      "pattern": "^(?:[A-Za-z0-9_'+\\-]+\\.)*[A-Za-z0-9_'+\\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\\-]*\\.)+[A-Za-z]{2,}$",
       "type": "string",
     },
     "stringEmoji": {
-      "description": "a valid sample emoji",
+      "description": "a valid sample emoji Must match the regular expression ^(?=[\\s\\S]*[\\p{Extended_Pictographic}\\p{Regional_Indicator}\\u20E3])[\\p{Extended_Pictographic}\\p{Emoji_Component}]+$. Must be a valid emoji.",
       "type": "string",
     },
     "stringMax": {
-      "description": "sample text with a maximum of 10 characters
-constraints: maximum length 10",
+      "description": "sample text with a maximum of 10 characters",
+      "maxLength": 10,
       "type": "string",
     },
     "stringMin": {
-      "description": "sample text with a minimum of 5 characters
-constraints: minimum length 5",
+      "description": "sample text with a minimum of 5 characters",
+      "minLength": 5,
       "type": "string",
     },
     "stringRegex": {
-      "description": "a valid sample string that satisfies the regex
-constraints: input must match this regex ^test-",
+      "description": "a valid sample string that satisfies the regex",
+      "pattern": "^test-",
       "type": "string",
     },
     "stringUrl": {
-      "description": "a valid sample url",
+      "description": "a valid sample url Must be a URI, for example https://example.com/page.",
       "type": "string",
     },
     "stringUuid": {
-      "description": "a valid sample uuid
-constraints: a valid uuid",
+      "description": "a valid sample uuid",
+      "format": "uuid",
+      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
       "type": "string",
     },
     "unionObjects": {
@@ -303,78 +321,83 @@ constraints: a valid uuid",
     "objectNested",
     "objectPassthrough",
     "objectLoose",
+    "optional",
     "nullable",
     "enum",
     "nativeEnum",
     "unionPrimitives",
     "unionObjects",
     "default",
-    "optional",
   ],
   "type": "object",
-  "x-optional": [
-    "optional",
-  ],
 }
 `;
 
 exports[`OpenAI e2e test > should be successful with structured_output 2`] = `
 {
   "value": {
-    "actualData": 2024-06-18T14:23:45.000Z,
+    "actualData": 2024-04-15T00:00:00.000Z,
     "arrayMax": [
       "one",
       "two",
       "three",
+      "four",
+      "five",
     ],
     "arrayMin": [
-      "one",
+      "first",
     ],
-    "date": 2024-06-18T12:00:00.000Z,
-    "dateAfter": 2024-02-01T00:00:00.000Z,
-    "dateBefore": 2024-06-15T00:00:00.000Z,
+    "date": 2023-12-31T00:00:00.000Z,
+    "dateAfter": 2024-04-21T00:00:00.000Z,
+    "dateBefore": 2024-06-20T00:00:00.000Z,
     "default": "",
-    "enum": "A",
+    "enum": "B",
     "exampleArray": [
-      "example",
-      "text",
+      "apple",
+      "banana",
+      "pear",
     ],
-    "nativeEnum": "B",
+    "nativeEnum": "A",
     "nullable": null,
-    "number": 42,
+    "number": 25.5,
     "numberGt": 4,
     "numberGte": 1,
-    "numberInt": 10,
+    "numberInt": 7,
     "numberLt": 5,
     "numberLte": 1,
-    "numberMultipleOf": 6,
+    "numberMultipleOf": 8,
     "object": {
-      "bar": 123,
+      "bar": 10,
       "foo": "bar",
     },
-    "objectLoose": {},
+    "objectLoose": {
+      "extra1": true,
+    },
     "objectNested": {
       "user": {
-        "age": 21,
-        "name": "John",
+        "age": 30,
+        "name": "John Doe",
       },
     },
-    "objectPassthrough": {},
+    "objectPassthrough": {
+      "item1": "data1",
+      "item2": 2,
+    },
     "optional": undefined,
-    "string": "sample text",
-    "stringCuid": "cjnf3n5dz0000qamex7k5k3d5",
-    "stringEmail": "test@example.com",
+    "string": "Sample text",
+    "stringCuid": "cjld2cjxh0000qzrmn831i7rn",
+    "stringEmail": "sample@email.com",
     "stringEmoji": "😀",
-    "stringMax": "short",
-    "stringMin": "hello",
-    "stringRegex": "test-example",
-    "stringUrl": "https://example.com",
+    "stringMax": "ShortText",
+    "stringMin": "Hello",
+    "stringRegex": "test-string",
+    "stringUrl": "https://example.com/page",
     "stringUuid": "123e4567-e89b-12d3-a456-426614174000",
     "unionObjects": {
-      "amount": 50,
-      "inventoryItemName": "Widget",
+      "amount": 42,
+      "inventoryItemName": "Gizmo",
     },
-    "unionPrimitives": "union",
+    "unionPrimitives": "mixed-type text",
   },
 }
 `;
@@ -382,103 +405,105 @@ exports[`OpenAI e2e test > should be successful with structured_output 2`] = `
 exports[`OpenAI e2e test > should handle tool call with manySchemas input 1`] = `
 {
   "value": {
-    "actualData": 2024-06-19T10:30:00.000Z,
+    "actualData": 2024-05-01T10:30:00.000Z,
     "arrayMax": [
-      "one",
-      "two",
-      "three",
+      "a",
+      "b",
+      "c",
     ],
     "arrayMin": [
-      "first",
+      "one",
     ],
-    "date": 2024-06-15T12:00:00.000Z,
-    "dateAfter": 2024-06-20T12:00:00.000Z,
-    "dateBefore": 2024-06-10T12:00:00.000Z,
+    "date": 2023-12-24T14:00:00.000Z,
+    "dateAfter": 2024-03-15T09:00:00.000Z,
+    "dateBefore": 2024-06-01T12:00:00.000Z,
     "default": "test",
     "enum": "A",
     "exampleArray": [
       "apple",
       "banana",
-      "cherry",
+      "orange",
     ],
     "nativeEnum": "B",
     "nullable": null,
-    "number": 42,
-    "numberGt": 5,
-    "numberGte": 10,
-    "numberInt": 8,
-    "numberLt": 3,
+    "number": 42.5,
+    "numberGt": 4,
+    "numberGte": 1,
+    "numberInt": 10,
+    "numberLt": 5,
     "numberLte": 1,
     "numberMultipleOf": 4,
     "object": {
-      "bar": 99,
+      "bar": 23,
       "foo": "bar",
     },
-    "objectLoose": {},
+    "objectLoose": {
+      "test": "val",
+    },
     "objectNested": {
       "user": {
-        "age": 25,
-        "name": "Jay",
+        "age": 33,
+        "name": "Anna",
       },
     },
-    "objectPassthrough": {},
+    "objectPassthrough": {
+      "alpha": 123,
+    },
     "optional": undefined,
-    "string": "Hello, world!",
-    "stringCuid": "cklv5u0ht000001lbz41l7h9r",
-    "stringEmail": "example@test.com",
+    "string": "Sample text",
+    "stringCuid": "c123abcde",
+    "stringEmail": "sample@example.com",
     "stringEmoji": "😊",
-    "stringMax": "Short txt",
-    "stringMin": "More than five",
-    "stringRegex": "test-data",
-    "stringUrl": "https://www.example.com",
+    "stringMax": "ShortText",
+    "stringMin": "Hello!",
+    "stringRegex": "test-value",
+    "stringUrl": "https://example.com/page",
     "stringUuid": "123e4567-e89b-12d3-a456-426614174000",
     "unionObjects": {
-      "amount": 100,
-      "inventoryItemName": "Widget",
+      "amount": 50,
+      "inventoryItemName": "Pen",
     },
-    "unionPrimitives": "Text value",
+    "unionPrimitives": 7,
   },
 }
 `;
 
 exports[`OpenAI e2e test > should handle tool call with manySchemas input and output 1`] = `
-"Here is the validated output from the manySchemasTool tool using valid sample data:
+"Here is the validated tool output from manySchemasTool with valid sample data:
 
 {
   "string": "Sample text",
   "stringMin": "Hello!",
   "stringMax": "ShortText",
-  "stringEmail": "email@example.com",
-  "stringEmoji": "😀",
-  "stringUrl": "https://example.com",
+  "stringEmail": "user@example.com",
+  "stringEmoji": "😊",
+  "stringUrl": "https://example.com/page",
   "stringUuid": "123e4567-e89b-12d3-a456-426614174000",
-  "stringCuid": "cjn5u5z1p0000nnhdf8t8qz3v",
-  "stringRegex": "test-regex",
+  "stringCuid": "c123abcde",
+  "stringRegex": "test-string",
   "number": 42,
-  "numberGt": 5,
-  "numberLt": 3,
+  "numberGt": 4,
+  "numberLt": 5,
   "numberGte": 1,
   "numberLte": 1,
   "numberMultipleOf": 4,
-  "numberInt": 10,
-  "exampleArray": ["one", "two", "three"],
-  "arrayMin": ["minimum"],
+  "numberInt": 15,
+  "exampleArray": ["apple", "banana"],
+  "arrayMin": ["item1"],
   "arrayMax": ["a", "b", "c"],
-  "date": "2024-05-05T10:00:00.000Z",
+  "date": "2024-05-01T10:00:00.000Z",
   "dateAfter": "2024-02-01T00:00:00.000Z",
-  "dateBefore": "2024-05-01T00:00:00.000Z",
-  "actualData": "2023-12-31T23:59:59.000Z",
-  "object": { "foo": "bar", "bar": 123 },
-  "objectNested": { "user": { "name": "Jo", "age": 25 } },
-  "objectPassthrough": {},
-  "objectLoose": {},
+  "dateBefore": "2024-03-01T00:00:00.000Z",
+  "actualData": "2024-04-01T12:00:00.000Z",
+  "object": {"foo": "bar", "bar": 10},
+  "objectNested": {"user": {"name": "John", "age": 25}},
+  "objectPassthrough": {"first": 1, "second": "two"},
+  "objectLoose": {"test": 5},
   "nullable": null,
-  "enum": "A",
-  "nativeEnum": "B",
-  "unionPrimitives": "union value",
-  "unionObjects": { "amount": 13, "inventoryItemName": "Widget" },
+  "enum": "B",
+  "nativeEnum": "C",
+  "unionPrimitives": "string test",
+  "unionObjects": {"amount": 10, "inventoryItemName": "widget"},
   "default": "test"
-}
-
-Let me know if you want validation details for any specific schema!"
+}"
 `;

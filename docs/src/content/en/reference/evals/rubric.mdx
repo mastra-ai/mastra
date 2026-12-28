@@ -11,7 +11,7 @@ import PropertiesTable from "@site/src/components/PropertiesTable";
 
 **Added in:** `@mastra/evals@1.3.0`
 
-The `createRubricScorer()` function creates an LLM-as-judge scorer that grades an agent's output against a rubric (a checklist of criteria). It returns a **binary** score: `1` only when every required criterion is satisfied, otherwise `0`. The `reason` lists each criterion's verdict so the agent knows exactly what to fix.
+The `createRubricScorer()` function creates an LLM-as-judge scorer that grades an agent's output against a rubric (a checklist of criteria). It returns a **binary** score: `scale` (default `1`) only when every required criterion is satisfied, otherwise `0`. The `reason` lists each criterion's verdict so the agent knows exactly what to fix.
 
 This scorer is designed to drop into [`isTaskComplete`](/reference/streaming/agents/stream). Because `isTaskComplete` treats `score === 1` as "task complete" and injects the `reason` back into the conversation as feedback, the agent keeps iterating until the rubric is satisfied (or `maxSteps` is reached).
 
@@ -19,75 +19,75 @@ This scorer is designed to drop into [`isTaskComplete`](/reference/streaming/age
 
 <PropertiesTable
   content={[
-  {
-    name: 'model',
-    type: 'MastraModelConfig',
-    description:
-      'The language model used to grade the output against the rubric. A smaller, cheaper model is usually sufficient for grading.',
-    required: true,
-  },
-  {
-    name: 'criteria',
-    type: 'RubricCriterion[] | string',
-    description:
-      'The rubric to grade against. A string is treated as a newline-delimited checklist (each line becomes a required criterion). If omitted, the rubric is read at run time from a `rubric` value on request/additional context; if none resolves, the scorer is a no-op and returns 1.',
-    required: false,
-    children: [
-      {
-        name: 'description',
-        type: 'string',
-        description: 'What the output must satisfy, e.g. "All tests pass" or "Includes a recommendations section".',
-        required: true,
-      },
-      {
-        name: 'required',
-        type: 'boolean',
-        description:
-          'Whether this criterion must be satisfied for the task to be complete. Defaults to true. Optional criteria are graded and reported but do not gate completion.',
-        required: false,
-      },
-      {
-        name: 'id',
-        type: 'string',
-        description: 'Optional stable identifier for the criterion.',
-        required: false,
-      },
-    ],
-  },
-  {
-    name: 'options',
-    type: 'RubricScorerOptions',
-    description: 'Configuration options for the scorer',
-    required: false,
-    children: [
-      {
-        name: 'scale',
-        type: 'number',
-        description:
-          'Scale factor applied to the score (default: 1). Only relevant for standalone evals — isTaskComplete gates on a score equal to 1.',
-        required: false,
-      },
-    ],
-  },
-]}
+    {
+      name: 'model',
+      type: 'MastraModelConfig',
+      description:
+        'The language model used to grade the output against the rubric. A smaller, cheaper model is usually sufficient for grading.',
+      required: true,
+    },
+    {
+      name: 'criteria',
+      type: 'RubricCriterion[] | string',
+      description:
+        'The rubric to grade against. A string is treated as a newline-delimited checklist (each line becomes a required criterion). If omitted, the rubric is read at run time from a `rubric` value on request/additional context; if none resolves, the scorer is a no-op and returns 1.',
+      required: false,
+      children: [
+        {
+          name: 'description',
+          type: 'string',
+          description: 'What the output must satisfy, e.g. "All tests pass" or "Includes a recommendations section".',
+          required: true,
+        },
+        {
+          name: 'required',
+          type: 'boolean',
+          description:
+            'Whether this criterion must be satisfied for the task to be complete. Defaults to true. Optional criteria are graded and reported but do not gate completion.',
+          required: false,
+        },
+        {
+          name: 'id',
+          type: 'string',
+          description: 'Optional stable identifier for the criterion.',
+          required: false,
+        },
+      ],
+    },
+    {
+      name: 'options',
+      type: 'RubricScorerOptions',
+      description: 'Configuration options for the scorer',
+      required: false,
+      children: [
+        {
+          name: 'scale',
+          type: 'number',
+          description:
+            'Scale factor applied to the score (default: 1). Only relevant for standalone evals — isTaskComplete gates on a score equal to 1.',
+          required: false,
+        },
+      ],
+    },
+  ]}
 />
 
 ## `.run()` returns
 
 <PropertiesTable
   content={[
-  {
-    name: 'score',
-    type: 'number',
-    description: '1 when every required criterion is satisfied, otherwise 0 (multiplied by scale).',
-  },
-  {
-    name: 'reason',
-    type: 'string',
-    description:
-      'A per-criterion explanation listing which criteria are met or unmet and why. This is the text that isTaskComplete injects back into the conversation as feedback.',
-  },
-]}
+    {
+      name: 'score',
+      type: 'number',
+      description: '1 when every required criterion is satisfied, otherwise 0 (multiplied by scale).',
+    },
+    {
+      name: 'reason',
+      type: 'string',
+      description:
+        'A per-criterion explanation listing which criteria are met or unmet and why. This is the text that isTaskComplete injects back into the conversation as feedback.',
+    },
+  ]}
 />
 
 ## Usage with isTaskComplete

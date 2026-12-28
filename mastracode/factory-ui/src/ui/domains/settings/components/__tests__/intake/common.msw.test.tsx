@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
 import { server } from '../../../../../../../e2e/ui/msw-server';
+import { TEST_BASE_URL } from '../../../../../../../e2e/ui/render';
 import type { LinearStatus } from '../../../../factory/services/linear';
 import {
   CONFIG_URL,
@@ -26,7 +27,43 @@ import {
   openSource,
 } from './fixtures';
 
+const ADMIN_ONLY = 'Only organization admins can change intake settings. You can see what each source brings in.';
+
 describe('IntakeSection common', () => {
+  describe('for a member who is not an organization admin', () => {
+    it('says only admins change intake, and shows the refusal when they try', async () => {
+      useIntakeHandlers();
+      server.use(
+        http.get(`${TEST_BASE_URL}/web/config/providers`, () =>
+          HttpResponse.json({ providers: [], orgKeyAdmin: false }),
+        ),
+        http.put(CONFIG_URL, () =>
+          HttpResponse.json(
+            { error: 'organization_admin_required', message: 'Only organization admins can change intake settings.' },
+            { status: 403 },
+          ),
+        ),
+      );
+
+      renderIntakeSection();
+      expect(await screen.findByText(ADMIN_ONLY)).toBeInTheDocument();
+
+      await openSource('Linear');
+      await openSourcePicker('Linear projects and teams');
+      await userEvent.click(await screen.findByRole('button', { name: 'Add Q3 Roadmap' }));
+      expect(await screen.findByText('Only organization admins can change intake settings.')).toBeInTheDocument();
+      await closeSourcePicker();
+      await waitFor(() => expect(screen.queryByRole('button', { name: 'Remove Q3 Roadmap' })).not.toBeInTheDocument());
+    });
+
+    it('shows no such note to an admin', async () => {
+      useIntakeHandlers();
+      renderIntakeSection();
+      await openSource('Linear');
+      expect(screen.queryByText(ADMIN_ONLY)).not.toBeInTheDocument();
+    });
+  });
+
   describe('given a config with the default sources enabled', () => {
     it('lists every service in one list, each connected one with what it brings in, and points to the intake order', async () => {
       seedGithubProject();

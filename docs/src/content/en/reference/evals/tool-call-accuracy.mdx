@@ -38,29 +38,29 @@ The `createToolCallAccuracyScorerCode()` function from `@mastra/evals/scorers/pr
 
 <PropertiesTable
   content={[
-  {
-    name: 'expectedTool',
-    type: 'string',
-    description:
-      'The name of the tool that should be called for the given task. Determines the score when expectedToolOrder is omitted or empty. With a non-empty expectedToolOrder it does not affect the score, but still populates correctToolCalled.',
-    required: false,
-  },
-  {
-    name: 'strictMode',
-    type: 'boolean',
-    description:
-      'Controls evaluation strictness. For single tool mode: only exact single tool calls accepted. For order checking mode: tools must match exactly with no extra tools allowed.',
-    required: false,
-    default: 'false',
-  },
-  {
-    name: 'expectedToolOrder',
-    type: 'string[]',
-    description:
-      'Array of tool names in the expected calling order. A non-empty array enables order checking mode, which determines the score. An empty array scores in single tool mode using expectedTool, but still populates correctOrderCalled.',
-    required: false,
-  },
-]}
+    {
+      name: 'expectedTool',
+      type: 'string',
+      description:
+        'The name of the tool that should be called for the given task. Determines the score when expectedToolOrder is omitted or empty. With a non-empty expectedToolOrder it does not affect the score, but still populates correctToolCalled.',
+      required: false,
+    },
+    {
+      name: 'strictMode',
+      type: 'boolean',
+      description:
+        'Controls evaluation strictness. For single tool mode: only exact single tool calls accepted. For order checking mode: tools must match exactly with no extra tools allowed.',
+      required: false,
+      default: 'false',
+    },
+    {
+      name: 'expectedToolOrder',
+      type: 'string[]',
+      description:
+        'Array of tool names in the expected calling order. A non-empty array enables order checking mode, which determines the score. An empty array scores in single tool mode using expectedTool, but still populates correctOrderCalled.',
+      required: false,
+    },
+  ]}
 />
 
 This function returns an instance of the MastraScorer class. See the [MastraScorer reference](./mastra-scorer) for details on the `.run()` method and its input/output.
@@ -307,20 +307,20 @@ The `createToolCallAccuracyScorerLLM()` function from `@mastra/evals/scorers/pre
 
 <PropertiesTable
   content={[
-  {
-    name: 'model',
-    type: 'MastraModelConfig',
-    description: 'The LLM model to use for evaluating tool appropriateness',
-    required: true,
-  },
-  {
-    name: 'availableTools',
-    type: 'Tool[]',
-    description:
-      "Tools available to the agent, for example created with `createTool()`. Each tool's `id` and `description` are passed to the judge as context.",
-    required: true,
-  },
-]}
+    {
+      name: 'model',
+      type: 'MastraModelConfig',
+      description: 'The LLM model to use for evaluating tool appropriateness',
+      required: true,
+    },
+    {
+      name: 'availableTools',
+      type: 'Tool[]',
+      description:
+        "Tools available to the agent, for example created with `createTool()`. Each tool's `id` and `description` are passed to the judge as context.",
+      required: true,
+    },
+  ]}
 />
 
 Pass the tools available for the specific agent run in `availableTools`. If tool availability changes between runs, create a scorer with each run's tool snapshot. A global superset can cause the judge to report unavailable tools as missing and lower the score.

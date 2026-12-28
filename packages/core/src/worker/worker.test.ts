@@ -155,6 +155,42 @@ describe('OrchestrationWorker', () => {
     expect(deps._pubsub.unsubscribe).toHaveBeenCalled();
   });
 
+  it('a failed stop() keeps the worker running so a retry removes the subscription', async () => {
+    const subscribers = new Set<unknown>();
+    deps._pubsub.subscribe.mockImplementation(async (_topic: string, cb: unknown) => {
+      subscribers.add(cb);
+    });
+    deps._pubsub.unsubscribe.mockImplementation(async (_topic: string, cb: unknown) => {
+      subscribers.delete(cb);
+    });
+    deps._pubsub.unsubscribe.mockRejectedValueOnce(new Error('injected early'));
+    const consumers = new Set<unknown>();
+    const mastra = mastraStub();
+    mastra.__registerWorkflowEventConsumer.mockImplementation((consumer: unknown) => {
+      consumers.add(consumer);
+      return () => consumers.delete(consumer);
+    });
+    deps.mastra = mastra;
+    worker = new OrchestrationWorker();
+    await worker.init(deps);
+    await worker.start();
+
+    await expect(worker.stop()).rejects.toThrow('injected early');
+    expect(worker.isRunning).toBe(true);
+    expect(subscribers.size).toBe(1);
+    // The delegated-event consumer stays registered alongside the live subscription.
+    expect(consumers.size).toBe(1);
+
+    await worker.stop();
+    expect(worker.isRunning).toBe(false);
+    expect(subscribers.size).toBe(0);
+    expect(consumers.size).toBe(0);
+
+    await worker.start();
+    await worker.stop();
+    expect(subscribers.size).toBe(0);
+  });
+
   it('Mastra.stopWorkers() during an explicit in-flight start leaves nothing subscribed', async () => {
     const { Mastra } = await import('../mastra');
     let releaseSubscribe!: () => void;

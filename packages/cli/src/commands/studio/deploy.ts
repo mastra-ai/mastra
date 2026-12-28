@@ -139,10 +139,36 @@ export async function getDeployEnvFiles(projectDir: string): Promise<string[]> {
         (entry.isFile() || entry.isSymbolicLink()) &&
         (entry.name === '.env' || entry.name.startsWith('.env.')) &&
         !entry.name.endsWith('.example') &&
+        !entry.name.endsWith('.local') &&
+        entry.name !== '.env.test' &&
         entry.name !== '.env.schema',
     )
     .map(entry => entry.name)
     .sort((a, b) => a.localeCompare(b));
+}
+
+/**
+ * Env files present in the project that deploy discovery skips on purpose
+ * (`.env.test` and `*.local`), so the no-env-file notice can name them.
+ */
+export async function getSkippedDeployEnvFiles(projectDir: string): Promise<string[]> {
+  const entries = await readdir(projectDir, { withFileTypes: true });
+
+  return entries
+    .filter(
+      entry =>
+        (entry.isFile() || entry.isSymbolicLink()) &&
+        (entry.name === '.env' || entry.name.startsWith('.env.')) &&
+        (entry.name === '.env.test' || entry.name.endsWith('.local')),
+    )
+    .map(entry => entry.name)
+    .sort((a, b) => a.localeCompare(b));
+}
+
+export function noLocalEnvFileNotice(skippedEnvFiles: string[], storedOn: 'project' | 'environment'): string {
+  const fallback = `No local env file — using env vars stored on the ${storedOn}`;
+  if (skippedEnvFiles.length === 0) return fallback;
+  return `${fallback}. Skipped ${skippedEnvFiles.join(', ')}; pass --env-file to deploy one of them.`;
 }
 
 export async function readEnvVars(
@@ -622,7 +648,7 @@ async function runStudioDeploy(dir: string | undefined, opts: StudioDeployOption
   } else if (hasEnvFile) {
     p.log.step('No env vars found in selected env file');
   } else {
-    p.log.step('No local env file — using env vars stored on the project');
+    p.log.step(noLocalEnvFileNotice(await getSkippedDeployEnvFiles(targetDir), 'project'));
   }
 
   // Pre-upload validation — catch USER-attributable errors before zipping/shipping.

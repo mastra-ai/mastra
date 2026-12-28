@@ -1,6 +1,6 @@
-import { PhaseNotFoundPanel, canRemovePhase, kindLocked } from '..';
+import { PhaseNotFoundPanel, canRemovePhase, kindLocked } from '../index';
 
-import type { PhaseToolChanges, StoredBoardInfo, StoredPhaseInfo, RuleField } from '..';
+import type { PhaseToolChanges, StoredBoardInfo, StoredPhaseInfo, RuleField } from '../index';
 import type { BoardSettingsSkills } from './board-settings-host';
 import { useBoardSettingsHost } from './board-settings-host';
 import { PhasePanel } from './phase-panel';

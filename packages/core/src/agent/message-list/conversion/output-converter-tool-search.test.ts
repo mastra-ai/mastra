@@ -131,6 +131,52 @@ describe('aiV5UIMessagesToAIV5ModelMessages — hosted tool_search replay', () =
     expect(allParts.some(p => p.type === 'text' && p.text === 'Found the tool.')).toBe(true);
   });
 
+  it.each([
+    ['output-available', { output: { tools: ['get_block'] } }],
+    ['output-error', { errorText: 'search failed' }],
+  ])('should keep a hosted tool_search from another provider (%s)', (state, outcome) => {
+    const google = { signature: 'SIG' };
+    const msg = makeMessage([
+      {
+        type: 'tool-tool_search',
+        toolCallId: 'search_1',
+        state,
+        input: { queries: ['cache'] },
+        ...outcome,
+        providerExecuted: true,
+        callProviderMetadata: { google },
+      } as ToolUIPartLike,
+    ]);
+
+    const result = aiV5UIMessagesToAIV5ModelMessages([msg], [], 'prompt');
+
+    const parts = result.flatMap(m => (typeof m.content === 'string' ? [] : m.content));
+    expect(parts.map(p => p.type)).toEqual(['tool-call', 'tool-result']);
+    expect(parts[0]).toMatchObject({ toolCallId: 'search_1', providerOptions: { google } });
+  });
+
+  it.each([
+    ['only Mastra metadata', { mastra: { modelOutput: { type: 'text', value: 'x' } } }],
+    ['OpenAI metadata without an item id', { openai: {}, google: { signature: 'SIG' } }],
+  ])('should still drop a hosted tool_search with %s', (_name, callProviderMetadata) => {
+    const msg = makeMessage([
+      {
+        type: 'tool-tool_search',
+        toolCallId: 'search_1',
+        state: 'output-available',
+        input: { queries: ['cache'], call_id: null },
+        output: { tools: ['get_block'] },
+        providerExecuted: true,
+        callProviderMetadata,
+      } as ToolUIPartLike,
+    ]);
+
+    const result = aiV5UIMessagesToAIV5ModelMessages([msg], [], 'prompt');
+
+    const parts = result.flatMap(m => (typeof m.content === 'string' ? [] : m.content));
+    expect(parts.filter(p => p.type === 'tool-call' || p.type === 'tool-result')).toHaveLength(0);
+  });
+
   it('should drop an assistant message entirely when its only part is an unreplayable tool_search part', () => {
     const messages: AIV5Type.UIMessage[] = [
       makeMessage([

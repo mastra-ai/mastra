@@ -432,6 +432,12 @@ export interface WorkflowRunState {
    */
   prunedAtSeq?: number;
   /**
+   * Set to `'output'` by the evented engine when a run ends: `result` then holds the workflow
+   * output. Evented runs ended before #29759 lack it and hold the last step's result record.
+   * @internal
+   */
+  resultFormat?: 'output';
+  /**
    * Epoch ms when an agent resume claimed this suspended run (status `pending`). Lets a later
    * resume recognize a claim abandoned by a process that died before starting the run.
    * @internal
@@ -1411,6 +1417,18 @@ export type WorkflowConfig<
 export type InferSchemaOutput<T> = T extends PublicSchema<any> ? InferPublicSchema<T> : unknown;
 
 /**
+ * Infers what a caller passes for a workflow's input: the schema's input type, so
+ * fields with defaults are optional (#32854). Falls back to the output type.
+ */
+export type InferWorkflowInput<T extends PublicSchema<any>> = T extends { _input: infer I }
+  ? I
+  : T extends { '~standard': { types?: infer Types } }
+    ? NonNullable<Types> extends { input: infer I }
+      ? I
+      : InferPublicSchema<T>
+    : InferPublicSchema<T>;
+
+/**
  * Infers the request context type for workflows and steps.
  *
  * Workflows validate request context without decoding it, so step code sees the raw input values.
@@ -1463,7 +1481,7 @@ export type CreateWorkflowParams<
   options?: WorkflowOptions<TStorageVersion>;
   type?: WorkflowType;
   schedule?: WorkflowScheduleInput<
-    NoInfer<InferSchemaOutput<TInputSchema>>,
+    NoInfer<InferWorkflowInput<TInputSchema>>,
     NoInfer<InferSchemaOutput<TStateSchema>>,
     NoInfer<InferWorkflowRequestContext<TRequestContextSchema>>
   >;

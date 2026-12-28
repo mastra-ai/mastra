@@ -196,20 +196,10 @@ const focusedTaskIndex = (tasks: TaskListItem[]) => {
 
 export interface TaskListProps extends Omit<ComponentProps<typeof TaskListContainer>, 'children'> {
   tasks: TaskListItem[];
-  hideWhenComplete?: boolean;
-  scrollActiveIntoView?: boolean;
-  defaultOpen?: boolean;
 }
 
-export const TaskList = ({
-  tasks,
-  hideWhenComplete = true,
-  scrollActiveIntoView = true,
-  defaultOpen = true,
-  className,
-  ...props
-}: TaskListProps) => {
-  const [open, setOpen] = useState(defaultOpen);
+export const TaskList = ({ tasks, className, ...props }: TaskListProps) => {
+  const [open, setOpen] = useState(true);
   const listId = useId();
   const completed = tasks.filter(task => task.status === 'completed').length;
   const total = tasks.length;
@@ -219,7 +209,6 @@ export const TaskList = ({
     focusIndex,
     rowCount: total,
     open,
-    followFocus: scrollActiveIntoView,
   });
 
   const changeOpen = (nextOpen: boolean) => {
@@ -227,7 +216,7 @@ export const TaskList = ({
     glideForOpen(nextOpen);
   };
 
-  if (total === 0 || (hideWhenComplete && completed === total)) return null;
+  if (total === 0 || completed === total) return null;
 
   return (
     <TaskListContainer

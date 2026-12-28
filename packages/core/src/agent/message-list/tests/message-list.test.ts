@@ -1,8 +1,8 @@
 import type { UIMessage, CoreMessage, Message } from '@internal/ai-sdk-v4';
 import { appendClientMessage, appendResponseMessages } from '@internal/ai-sdk-v4';
 import { describe, expect, it } from 'vitest';
-import type { MastraDBMessage, UIMessageWithMetadata } from '../';
 import type { MastraMessageV1 } from '../../../memory';
+import type { MastraDBMessage, UIMessageWithMetadata } from '../index';
 import { MessageList } from '../index';
 import type { AIV4Type, AIV5Type } from '../types';
 

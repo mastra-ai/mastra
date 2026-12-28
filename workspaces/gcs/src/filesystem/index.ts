@@ -465,6 +465,11 @@ export class GCSFilesystem extends MastraFilesystem {
       return;
     }
 
+    await this.deleteObject(path, options);
+  }
+
+  /** Deletes the object at this exact key, leaving any keys nested under it. */
+  private async deleteObject(path: string, options?: RemoveOptions): Promise<void> {
     const bucket = await this.getReadyBucket();
     const file = bucket.file(this.toKey(path));
 
@@ -505,8 +510,12 @@ export class GCSFilesystem extends MastraFilesystem {
   }
 
   async moveFile(src: string, dest: string, options?: CopyOptions): Promise<void> {
+    if (this.toKey(src) === this.toKey(dest)) {
+      throw (await this.isFile(src)) ? new FileExistsError(dest) : new FileNotFoundError(src);
+    }
+
     await this.copyFile(src, dest, options);
-    await this.deleteFile(src, { force: true });
+    await this.deleteObject(src, { force: true });
   }
 
   // ---------------------------------------------------------------------------

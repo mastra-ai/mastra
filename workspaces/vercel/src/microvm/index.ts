@@ -486,8 +486,8 @@ export class VercelSandbox extends MastraSandbox {
     try {
       const cwd = options?.cwd ?? this.workingDirectory;
       const commandPromise = this.sandbox.runCommand({
-        cmd: command,
-        args: args ?? [],
+        // Without args the string is a shell command, as the WorkspaceSandbox contract documents.
+        ...(args?.length ? { cmd: command, args } : { cmd: 'sh', args: ['-c', command] }),
         ...(cwd ? { cwd } : {}),
         ...(Object.keys(env).length ? { env } : {}),
         signal,

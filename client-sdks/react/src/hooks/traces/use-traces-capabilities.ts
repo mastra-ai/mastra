@@ -52,6 +52,8 @@ export const LEGACY_OBSERVABILITY_CAPABILITIES: GetObservabilityCapabilitiesResp
     traceQueryOutcomeFields: false,
     feedback: false,
     feedbackReplacement: false,
+    traceScores: false,
+    traceScoreById: false,
   },
 };
 

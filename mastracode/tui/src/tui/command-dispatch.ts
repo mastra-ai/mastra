@@ -60,6 +60,7 @@ import {
   handleProfileCommand,
 } from './commands/index.js';
 import { isCurrentThreadActive, sendSlashCommandMessage } from './commands/send-slash-command-message.js';
+import { handleTrustCommand } from './commands/trust.js';
 import type { SlashCommandContext } from './commands/types.js';
 import { SlashCommandComponent } from './components/slash-command.js';
 import { showError, showInfo } from './display.js';
@@ -110,6 +111,7 @@ const MENU_COMMANDS = new Set([
   'api-keys',
   'mcp',
   'plugins',
+  'trust',
   'browser',
   'github',
   'knowledge',
@@ -371,6 +373,9 @@ export async function dispatchSlashCommand(
       return true;
     case 'goal':
       await handleGoalCommand(buildCtx(), args);
+      return true;
+    case 'trust':
+      await handleTrustCommand(state);
       return true;
     case 'schedules':
       await handleSchedulesCommand(buildCtx(), args);

@@ -1,7 +1,7 @@
 import type { InstalledBoardInfo } from '@mastra/client-js';
 
-import { RuleRank, OrderRuleRow as SharedOrderRuleRow, phaseName, phaseLookOf, ruleNotes } from '..';
-import type { RuleLine } from '..';
+import { RuleRank, OrderRuleRow as SharedOrderRuleRow, phaseName, phaseLookOf, ruleNotes } from '../index';
+import type { RuleLine } from '../index';
 import { LaneIcon } from './lane-icon';
 
 /** One rule in an order card: its trigger, name, the phase it files into and what it filed; opens the rule. */

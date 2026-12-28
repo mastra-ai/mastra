@@ -10,7 +10,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { PostgresStore } from '../../index';
 import { connectionString as defaultConnectionString } from '../../test-utils';
 
-import { KnowledgePG } from '.';
+import { KnowledgePG } from './index';
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
@@ -832,7 +832,10 @@ describe('KnowledgePG a batch that deadlocks with another writer', () => {
       // The other writer waits long before it looks for cycles, so the batch is the one rolled back.
       await other.query('BEGIN');
       await other.query(`SET LOCAL deadlock_timeout = '10s'`);
-      await other.query(`SELECT 1 FROM ${schemaName}.mastra_knowledge_pages WHERE "id" = $1 FOR UPDATE`, [doomed.id]);
+      // The batch locks the destination and the deleted page together, in id order. The other writer
+      // takes the later one first and the earlier one once the batch waits, closing the cycle.
+      const [first, last] = [doomed.id, destination.id].sort();
+      await other.query(`SELECT 1 FROM ${schemaName}.mastra_knowledge_pages WHERE "id" = $1 FOR UPDATE`, [last]);
       const batch = store.applyPageWrites({
         writes: [
           {
@@ -849,11 +852,8 @@ describe('KnowledgePG a batch that deadlocks with another writer', () => {
           { op: 'delete', id: doomed.id, scopeId: scope.id, expectedVersion: doomed.version, deletedBy: 'alex' },
         ],
       });
-      // The batch holds the destination and waits on the page; taking the destination closes the cycle.
       await waitsOnLock(other);
-      await other.query(`SELECT 1 FROM ${schemaName}.mastra_knowledge_pages WHERE "id" = $1 FOR UPDATE`, [
-        destination.id,
-      ]);
+      await other.query(`SELECT 1 FROM ${schemaName}.mastra_knowledge_pages WHERE "id" = $1 FOR UPDATE`, [first]);
       await other.query('COMMIT');
       await batch;
     } finally {

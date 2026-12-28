@@ -14,6 +14,7 @@ import type { ReactNode } from 'react';
 import { getCanSendWhileStreaming } from './can-send-while-streaming';
 import { withContextSignalsInReplies } from './context-signals';
 import { NOOP_OBSERVATIONAL_MEMORY, useAgentChatFeatures } from './features';
+import { withoutHiddenSignals } from './hidden-signals';
 import { withoutMemoryActivity } from './memory-activity';
 import type { ChatProps } from './types';
 import { useChatSendHandler } from './use-chat-send-handler';
@@ -327,15 +328,16 @@ export function ChatProvider({
     [messages],
   );
 
-  const { hideMemoryActivity } = features;
+  const { hideMemoryActivity, hiddenSignals } = features;
   const contextWithTools = features.contextSignals === 'with-tools';
   const renderMessages = useMemo<MastraDBMessage[]>(() => {
-    const shown = [...messages.filter(msg => msg.content?.metadata?.status !== 'error'), ...streamErrors];
+    const kept = messages.filter(msg => msg.content?.metadata?.status !== 'error');
+    const shown = [...withoutHiddenSignals(kept, hiddenSignals ?? []), ...streamErrors];
     const drawn = hideMemoryActivity
       ? withoutMemoryActivity(shown)
       : shown.map(msg => convertOmPartsInMastraMessage(msg, globalOmParts));
     return contextWithTools ? withContextSignalsInReplies(drawn) : drawn;
-  }, [messages, streamErrors, globalOmParts, hideMemoryActivity, contextWithTools]);
+  }, [messages, streamErrors, globalOmParts, hideMemoryActivity, contextWithTools, hiddenSignals]);
 
   const isRunning = isRunningStream || isAwaitingToolApproval;
   const usesSignalStreamTransport = !chatWithGenerate && !chatWithNetwork && !chatWithLegacyStream;

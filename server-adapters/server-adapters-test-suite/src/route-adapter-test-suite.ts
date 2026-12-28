@@ -533,6 +533,9 @@ export function createRouteAdapterTestSuite(config: AdapterTestSuiteConfig) {
       // route fails closed with 404. Behavior is covered by
       // packages/server/src/server/handlers/agent-controller.test.ts.
       '/agent-controller',
+      // Requires a signed-in user and a configured Vault, so the generic context
+      // gets 401. Behavior is covered by packages/server/src/server/handlers/vault.test.ts.
+      '/vault/requests',
     ];
     const isExcluded = (r: ServerRoute) =>
       r.deprecated ||

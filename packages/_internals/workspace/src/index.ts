@@ -51,3 +51,9 @@ export {
   type CommandsApiProcessManagerOptions,
   type CommandsApiStreamOptions,
 } from './commands-api-process-manager';
+export {
+  SandboxAsleepError,
+  SandboxConnectionLostError,
+  SandboxGoneError,
+  SandboxUnresponsiveError,
+} from './sandbox-errors';

@@ -1,7 +1,6 @@
 import { BUSY_CARD_MOVE_REFUSAL } from '@internal/factory-contract';
 import type { WorkItem } from '@mastra/client-js';
 import { useMemo, useState } from 'react';
-import { BoardEmptyStateActions, boardLoop, canMoveTo, relatedWorkItemIndex, WorkItemCard } from '..';
 import type { DragPayload } from '../board';
 import {
   BoardItemsSkeleton,
@@ -12,6 +11,7 @@ import {
 } from '../board';
 import { SKELETON_STAGE_COUNTS, stageCounts } from '../board/board-stage-counts';
 import { BoardStagesFrame } from '../board/board-stages-frame';
+import { BoardEmptyStateActions, boardLoop, canMoveTo, relatedWorkItemIndex, WorkItemCard } from '../index';
 
 import { BoardContentToolbar } from './board-content-toolbar';
 import type { BoardContentActions, BoardContentProps, BoardContentSkeletonProps } from './board-content-types';

@@ -70,8 +70,8 @@ import type { FactoryAuthUser } from './auth.js';
 import { publishBoardChange, subscribeBoardChanges } from './board-changes.js';
 import { adoptOpenCards } from './board-engine/adopt-open-cards.js';
 import type { AdoptOpenCardsResult } from './board-engine/adopt-open-cards.js';
-import { createDispatcherBoardEngine } from './board-engine/engine.js';
 import type { FactoryBoardEngine, FactoryBoardEngineFactory } from './board-engine/engine.js';
+import { createWorkflowBoardEngine } from './board-engine/workflow-engine.js';
 import { FACTORY_AGENTS, findUnknownAgentPhases } from './boards/board-agents.js';
 import { projectModelPacksOf } from './boards/board-model-packs.js';
 import { BoardWriteError, BoardWrites } from './boards/board-writes.js';
@@ -103,10 +103,7 @@ import {
   linkedGithubSlugsByOrg,
 } from './integrations/github/issue-intake.js';
 import { getGithubPatStrict } from './integrations/github/pat.js';
-import {
-  recordFactoryPullRequestProvenance,
-  resolveFactoryPullRequestParentWorkItemId,
-} from './integrations/github/provenance.js';
+import { resolveFactoryPullRequestParentWorkItemId } from './integrations/github/provenance.js';
 import type { FactoryPullRequestProvenanceData } from './integrations/github/provenance.js';
 import {
   createGithubReviewStatusReporter,
@@ -197,7 +194,9 @@ import { assertNoRuleOverrides } from './rules/event-rules.js';
 import type { FactoryRuleActor } from './rules/index.js';
 import { createPhaseGoalEnder } from './rules/phase-goal.js';
 import { observeSessionPhaseOutcome } from './rules/phase-outcome-move.js';
-import { FactoryPhaseStateProcessor, reportMemorySettingsUnavailable } from './rules/processor.js';
+import { createFactoryPhaseStateProcessor } from './rules/phase-processor.js';
+import type { FactoryPhaseStateProcessor } from './rules/processor.js';
+import { reportMemorySettingsUnavailable } from './rules/processor.js';
 import { openChangeRequestWith } from './rules/self-review-tool.js';
 import { createTerminalStageCleanup } from './rules/terminal-cleanup.js';
 import { createFactoryOutcomeTools } from './rules/tools.js';
@@ -480,8 +479,9 @@ export interface MastraFactoryConfig {
   /**
    * Builds the board engine every stage move goes through: a person's move, the chat move tool,
    * card creation, a run start, an agent's move or verdict and tool-result rules. Defaults to
-   * `createDispatcherBoardEngine`, which commits each move at once and runs its follow-up work on
-   * the decision dispatcher.
+   * `createWorkflowBoardEngine`, which runs each card on a `factory-board` workflow run of its own
+   * and records what the card is doing. `createDispatcherBoardEngine`, which keeps no such record,
+   * still works but is deprecated.
    */
   boardEngine?: FactoryBoardEngineFactory;
   /**
@@ -690,6 +690,22 @@ async function reportPendingMigrations(storage: FactoryStorage): Promise<void> {
       `[factory] storage migrations could not be checked: ${error instanceof Error ? error.message : error}`,
     );
   }
+}
+
+/**
+ * Sessions run evented: a run continues after its process stops only when the pubsub hands the
+ * step that process held to another one.
+ */
+function warnUnlessRunsSurviveRestart(pubsub: PubSub): void {
+  if (pubsub.redeliversUnacked) return;
+  const singleProcess = pubsub.deliversAcrossProcesses
+    ? ''
+    : ' It also delivers only within this process, so run a single Factory process.';
+  console.warn(
+    `[factory] The pubsub (${pubsub.constructor.name}) does not redeliver messages a stopped process never acknowledged, ` +
+      `so a session or phase run whose process stops mid-run fails instead of continuing.${singleProcess} ` +
+      "Pass a pubsub that redelivers, such as RedisStreamsPubSub from '@mastra/redis-streams'.",
+  );
 }
 
 function warnIgnoredMcpConfig(): void {
@@ -1041,6 +1057,7 @@ export class MastraFactory {
     // One bus for board events: a second fallback instance would leave SSE
     // subscribers and producers on different emitters in single-process runs.
     const eventBus = pubsub ?? new EventEmitterPubSub();
+    warnUnlessRunsSurviveRestart(eventBus);
     // Default auth: honor an explicitly-passed provider (including `null` to
     // disable auth) as-is; otherwise fall back to `MastraAuthStudio`
     // (platform-proxied identity). The default derives its cookie domain
@@ -1805,13 +1822,14 @@ export class MastraFactory {
     const workflowStorageVersion = this.#config.experimentalWorkflowStorageV2 ? 2 : 1;
     let boardEngineEra: string | undefined;
     const boardEngine = transitionService
-      ? (this.#config.boardEngine ?? createDispatcherBoardEngine)({
+      ? (this.#config.boardEngine ?? createWorkflowBoardEngine)({
           transitionService,
           workItems: workItemsStorage,
           boards,
           workflowStorageVersion,
           audit: auditDomain,
           era: () => boardEngineEra,
+          startsQueued: () => this.#dispatcher?.wake(),
           // `this.#dispatcher` is created with the runtime below; before it, no run can be in flight.
           runs: {
             inFlight: async card => (await this.#dispatcher?.hasRunInFlightOnCard(card)) ?? false,
@@ -2079,7 +2097,7 @@ export class MastraFactory {
     const resolveRoutedDefaults = (requestContext: RequestContext | undefined) =>
       resolveRoutedModelDefaults(requestContext, routedDefaultsDeps);
     const factoryProcessor = workItemsReady
-      ? new FactoryPhaseStateProcessor({
+      ? createFactoryPhaseStateProcessor({
           configVersion,
           storage: workItemsStorage,
           boards: boards,
@@ -2095,18 +2113,9 @@ export class MastraFactory {
           isThreadRunning: threadId =>
             this.#prepared?.base.controller.listActiveThreadRuns().some(run => run.threadId === threadId) ?? false,
           ...(boardEngine ? { boardEngine } : {}),
-          ...(githubIntegration
-            ? {
-                recordPullRequestProvenance: (input: Parameters<typeof recordFactoryPullRequestProvenance>[4]) =>
-                  recordFactoryPullRequestProvenance(
-                    githubIntegration,
-                    sourceControlStorage.forIntegration('github'),
-                    integrationStorage.forIntegration('github'),
-                    workItemsStorage,
-                    input,
-                  ),
-              }
-            : {}),
+          github: githubIntegration
+            ? { integration: githubIntegration, sourceControl: sourceControlStorage, integrations: integrationStorage }
+            : undefined,
           messageReader: {
             listMessages: async input => {
               const memory = await storage.getMastraStorage().getStore('memory');
@@ -2162,19 +2171,20 @@ export class MastraFactory {
           ]
         : [],
     );
+    const boundReviewChangeRequestId = async (requestContext: RequestContext) => {
+      const resolution = await resolveFactorySessionAddress({ requestContext, storage: workItemsStorage });
+      if (!resolution) return undefined;
+      const binding = resolution.binding ?? (await workItemsStorage.findActiveRunBinding(resolution.address));
+      if (binding?.role !== REVIEW_CONTEXT) return undefined;
+      const item = await workItemsStorage.get({ orgId: binding.orgId, id: binding.workItemId });
+      return item ? boundChangeRequestNumber(await toBoardSource(boards).load(binding), item) : undefined;
+    };
     this.#reviewedChangeRequest = requestContext =>
       resolveReviewedChangeRequest({
         requestContext,
         providers: sourceControlToolProviders,
         workItems: workItemsStorage,
-        boundChangeRequestId: async () => {
-          const resolution = await resolveFactorySessionAddress({ requestContext, storage: workItemsStorage });
-          if (!resolution) return undefined;
-          const binding = resolution.binding ?? (await workItemsStorage.findActiveRunBinding(resolution.address));
-          if (binding?.role !== REVIEW_CONTEXT) return undefined;
-          const item = await workItemsStorage.get({ orgId: binding.orgId, id: binding.workItemId });
-          return item ? boundChangeRequestNumber(await toBoardSource(boards).load(binding), item) : undefined;
-        },
+        boundChangeRequestId: () => boundReviewChangeRequestId(requestContext),
       });
     const connectSetup = platformConnectSetup();
     const connectToolsSource = this.#config.tools === undefined ? 'default' : 'custom';
@@ -2213,6 +2223,9 @@ export class MastraFactory {
     const prepared = await timedPhase('prepare.controllerMount', () =>
       prepareAgentControllerMount({
         controllerId: CONTROLLER_ID,
+        // Each agent step is a pubsub message, so on a pubsub that redelivers what a dead
+        // process held, another process continues the run.
+        agentEngine: 'evented',
         browser: this.#config.browser,
         coAuthor: this.#config.coAuthor ?? { name: 'mastra-platform[bot]' },
         ...(this.#config.disableBuiltinTools?.length ? { disableBuiltinTools: this.#config.disableBuiltinTools } : {}),
@@ -2479,6 +2492,7 @@ export class MastraFactory {
                           );
                           return token ? { type: 'oauth', accessToken: token } : undefined;
                         },
+                        reviewedChangeRequestId: () => boundReviewChangeRequestId(requestContext),
                       },
                     }
                   : {}),

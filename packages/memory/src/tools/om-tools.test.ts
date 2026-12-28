@@ -137,7 +137,7 @@ describe('om-tools', () => {
 
     it.each([0, 1, 2])('does not return a hidden part at its stored index %i', async partIndex => {
       await expect(recallPart({ memory, threadId, resourceId, cursor: 'mixed-reply', partIndex })).rejects.toThrow(
-        'Available indices: 3, 4, 4',
+        /Available indices: 3, 4$/,
       );
     });
 
@@ -2017,6 +2017,52 @@ describe('om-tools', () => {
 
       expect(chunks.length).toBeGreaterThan(1);
       expect(chunks.join('')).toBe(fullText);
+    });
+
+    it.each(['tool-invocation', 'tool-result'])('should page to the end of a large %s result', async partType => {
+      const output = Array.from({ length: 3000 }, (_, index) => `row-${index.toString().padStart(4, '0')}`).join(' ');
+      const part =
+        partType === 'tool-invocation'
+          ? {
+              type: 'tool-invocation',
+              toolInvocation: {
+                state: 'result',
+                toolCallId: 'call-1',
+                toolName: 'read_file',
+                args: {},
+                result: output,
+              },
+            }
+          : { type: 'tool-result', toolCallId: 'call-1', toolName: 'read_file', output };
+      await memory.saveMessages({
+        messages: [
+          {
+            id: 'msg-large-tool-result',
+            threadId,
+            resourceId,
+            role: 'assistant',
+            content: { format: 2, parts: [part as any] },
+            createdAt: new Date('2024-01-01T10:02:00Z'),
+          },
+        ],
+      });
+
+      const chunks: string[] = [];
+      let nextCharOffset: number | undefined = 0;
+
+      while (nextCharOffset !== undefined) {
+        const result = await recallPart({
+          memory: memory as any,
+          threadId,
+          cursor: 'msg-large-tool-result',
+          partIndex: 0,
+          charOffset: nextCharOffset,
+        });
+        chunks.push(result.text);
+        nextCharOffset = result.nextCharOffset;
+      }
+
+      expect(chunks.join('')).toBe(`[Tool Result: read_file]\n${output}`);
     });
 
     it('should fall forward to the first part of the next visible message when partIndex overflows', async () => {

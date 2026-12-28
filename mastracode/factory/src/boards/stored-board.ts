@@ -243,10 +243,20 @@ export function codeBehaviourConflicts(board: StoredBoardInput, code: InstalledB
   return conflicts;
 }
 
-/** Whether two storable definitions describe the same board once unset fields and defaults are resolved. */
-export function sameBoardDefinition(a: StoredBoardInput, b: StoredBoardInput): boolean {
+/**
+ * Whether a stored board and a valid definition describe the same board once unset fields and
+ * defaults are resolved. A stored board that doesn't compile differs, so a valid one can replace it.
+ */
+export function sameBoardDefinition(stored: StoredBoardInput, definition: StoredBoardInput): boolean {
+  let compiled: InstalledBoard;
+  try {
+    compiled = compileStoredBoard(stored);
+  } catch (error) {
+    if (error instanceof BoardDefinitionError) return false;
+    throw error;
+  }
   return (
-    canonicalJson(boardDefinitionOf(compileStoredBoard(a))) === canonicalJson(boardDefinitionOf(compileStoredBoard(b)))
+    canonicalJson(boardDefinitionOf(compiled)) === canonicalJson(boardDefinitionOf(compileStoredBoard(definition)))
   );
 }
 

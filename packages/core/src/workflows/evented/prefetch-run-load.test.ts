@@ -8,7 +8,7 @@ import { sharedBroker } from '../../mastra/test-utils/shared-broker';
 import { InMemoryStore } from '../../storage/mock';
 import type { AnyWorkflow } from '../workflow';
 import { WorkflowEventProcessor } from './workflow-event-processor';
-import { createStep, createWorkflow } from '.';
+import { createStep, createWorkflow } from './index';
 
 // A fenced step message's delivery verifies the run's ownership (a store read) before it
 // dispatches. The dispatch's run load reads the same store and doesn't depend on the verify, so it

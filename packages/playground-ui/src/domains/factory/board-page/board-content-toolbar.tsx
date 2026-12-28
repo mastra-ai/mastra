@@ -1,5 +1,5 @@
 import type { InstalledBoardInfo, ProviderPerson } from '@mastra/client-js';
-import { ConfigureBoardButton, RunQueueIndicator, boardLoop } from '..';
+import { ConfigureBoardButton, RunQueueIndicator, boardLoop } from '../index';
 
 import type { BoardChromeData, BoardHost } from './board-content-types';
 import { boardParticipants } from './board-people';

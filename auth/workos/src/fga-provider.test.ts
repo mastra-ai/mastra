@@ -15,6 +15,7 @@ import { MastraFGAWorkos, WorkOSFGAMembershipResolutionError } from './fga-provi
 vi.mock('@workos-inc/node');
 
 const mockAuthorization = workosSdkMock.authorization;
+const mockWorkOSConstructor = workosSdkMock.construct;
 
 const testUser = {
   id: 'user-1',
@@ -53,6 +54,23 @@ describe('MastraFGAWorkos', () => {
 
       if (origKey) process.env.WORKOS_API_KEY = origKey;
       if (origClient) process.env.WORKOS_CLIENT_ID = origClient;
+    });
+
+    it('should forward WorkOS client options', () => {
+      new MastraFGAWorkos({
+        apiKey: 'sk_test_123',
+        clientId: 'client_test_123',
+        clientOptions: {
+          timeout: 5_000,
+          maxRetries: 0,
+        },
+      });
+
+      expect(mockWorkOSConstructor).toHaveBeenLastCalledWith('sk_test_123', {
+        timeout: 5_000,
+        maxRetries: 0,
+        clientId: 'client_test_123',
+      });
     });
 
     it('should expose route policy options from the constructor', () => {

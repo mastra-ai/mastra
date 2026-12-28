@@ -288,6 +288,29 @@ describe('AuditDomain', () => {
     ).toBe(404);
   });
 
+  it('serves the audit trail of only the projects its project lookup finds', async () => {
+    const seed = await createFactoryStorageForTests();
+    const create = (name: string) => seed.projects.create({ orgId: 'org-1', userId: 'user-1', input: { name } });
+    const served = await create('Served project');
+    const hidden = await create('Hidden project');
+    // A host such as Mastra Platform serves one project's Factory from a database other projects share.
+    const domain = auditDomain(seed, {
+      projects: {
+        ensureReady: () => seed.projects.ensureReady(),
+        get: async args => (args.id === served.id ? seed.projects.get(args) : null),
+      },
+    });
+    const app = new Hono();
+    app.use('*', async (c, next) => {
+      c.set('factoryAuthUser' as never, { workosId: 'user-1', organizationId: 'org-1' } as never);
+      await next();
+    });
+    mountApiRoutes(app as never, domain.routes());
+
+    expect((await app.request(`/web/factory/projects/${served.id}/audit`)).status).toBe(200);
+    expect((await app.request(`/web/factory/projects/${hidden.id}/audit`)).status).toBe(404);
+  });
+
   it('enriches audit actors with resolvable user profiles', async () => {
     const seed = await createFactoryStorageForTests();
     const project = await seed.projects.create({

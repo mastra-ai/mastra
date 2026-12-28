@@ -17,8 +17,8 @@ import {
   valueFor,
   andLimits,
   repositoryHint,
-} from '..';
-import type { ConditionCellNode, Facts, Group, Item, Row } from '..';
+} from '../index';
+import type { ConditionCellNode, Facts, Group, Item, Row } from '../index';
 import {
   addCondition,
   canJoin,

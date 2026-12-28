@@ -136,11 +136,13 @@ async function createSetup({
   agentMemory,
   onSessionStart,
   resolveSession,
+  dispatchAgent,
   onStaleToolApproval,
   instructions,
   storage = new InMemoryStore(),
   platform = 'discord',
 }: {
+  dispatchAgent?: (ctx: any) => any;
   storage?: InMemoryStore;
   platform?: string;
   responseText?: string;
@@ -176,6 +178,8 @@ async function createSetup({
       ...(onSessionStart ? { onSessionStart } : {}),
       ...(resolveSession ? { resolveSession } : {}),
       ...(onStaleToolApproval ? { onStaleToolApproval } : {}),
+      // Not part of the controller config type; a JS caller can still pass it.
+      ...(dispatchAgent ? { dispatchAgent } : {}),
     },
     ...(stateSchema ? { stateSchema } : {}),
   });
@@ -288,6 +292,25 @@ describe('AgentControllerChannels', () => {
     await waitFor(() => postedText(chatThread).includes('Hello from the controller!'), {
       what: 'agent reply posted to chat thread',
     });
+  }, 30_000);
+
+  it('ignores a dispatchAgent hook and runs the message on the controller session', async () => {
+    const dispatchAgent = vi.fn();
+    const { adapter, controller, mastra, channels } = await createSetup({ dispatchAgent });
+    const chatThread = createChatThread(adapter, 'chan-1:t-1');
+
+    await (channels as any).processChatMessage(
+      chatThread,
+      createMessage('m-1', 'hello controller'),
+      mastra,
+      new RequestContext(),
+    );
+
+    await waitFor(() => postedText(chatThread).includes('Hello from the controller!'), {
+      what: 'agent reply posted to chat thread',
+    });
+    expect(await controller.getSession('channel:chan-1:t-1')).toBeDefined();
+    expect(dispatchAgent).not.toHaveBeenCalled();
   }, 30_000);
 
   it('stamps newly mapped threads with the controller id as channel_ownerId', async () => {

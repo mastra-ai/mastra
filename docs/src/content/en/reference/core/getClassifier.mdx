@@ -25,26 +25,26 @@ const result = await safety.decide({
 
 <PropertiesTable
   content={[
-  {
-    name: 'key',
-    type: 'string',
-    description:
-      'The registration key of the classifier to retrieve. This should match a key used when registering classifiers in the Mastra constructor.',
-    isOptional: false,
-  },
-]}
+    {
+      name: 'key',
+      type: 'string',
+      description:
+        'The registration key of the classifier to retrieve. This should match a key used when registering classifiers in the Mastra constructor.',
+      isOptional: false,
+    },
+  ]}
 />
 
 ## Returns
 
 <PropertiesTable
   content={[
-  {
-    name: 'classifier',
-    type: 'Classifier',
-    description: 'The Classifier instance associated with the provided key.',
-  },
-]}
+    {
+      name: 'classifier',
+      type: 'Classifier',
+      description: 'The Classifier instance associated with the provided key.',
+    },
+  ]}
 />
 
 ## Error handling

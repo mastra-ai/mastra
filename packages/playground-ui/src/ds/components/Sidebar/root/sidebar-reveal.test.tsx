@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { Sidebar, SidebarProvider } from '..';
+import { Sidebar, SidebarProvider } from '../index';
 import { DropdownMenu } from '@/ds/components/DropdownMenu';
 import { AppShell } from '@/ds/new/layout/app-shell';
 

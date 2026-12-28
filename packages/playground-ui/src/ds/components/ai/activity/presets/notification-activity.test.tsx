@@ -25,6 +25,24 @@ describe('NotificationActivity', () => {
     });
   });
 
+  describe('when it carries a priority, a status and a pending count', () => {
+    it('reads them in the line, before the message', () => {
+      render(
+        <NotificationActivity
+          label="github"
+          message="A reviewer requested changes on the pull request, and two more reviews are waiting."
+          priority="urgent"
+          status="open"
+          pending="2"
+        />,
+      );
+
+      expect(
+        screen.getByRole('button', { name: /^github\s*urgent\s*open\s*2 pending\s*A reviewer requested changes/ }),
+      ).toBeTruthy();
+    });
+  });
+
   describe('when a short message has no link', () => {
     it('shows the message without a redundant disclosure', () => {
       render(<NotificationActivity label="github" message="Deployment finished." />);
