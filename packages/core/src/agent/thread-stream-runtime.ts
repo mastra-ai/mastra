@@ -1043,6 +1043,8 @@ type AgentThreadRuntimeState = {
   abortedRunIds: Set<string>;
   // A nested stream can outlive its parent. Hold the turn until the last child finishes.
   nestedTurns: Map<string, Map<string, Promise<void>>>;
+  // Until the transfer settles, a lease lookup can still name the finished parent.
+  nestedLeaseTransfers: Map<string, Promise<void>>;
   /**
    * Durable runs that start in this process and may not have the thread yet. `hold` is set once they ask for it, and
    * `waitsFor` while they wait for a run. A thread abort is not for them while another run is the thread's reply.
@@ -1470,6 +1472,7 @@ function createRuntimeState(): AgentThreadRuntimeState {
     resumeTailsByRunId: new Map(),
     abortedRunIds: new Set(),
     nestedTurns: new Map(),
+    nestedLeaseTransfers: new Map(),
     enteringRuns: new Map(),
     resumeFencedRunIds: new Set(),
     startingQueuedRunIds: new Set(),
@@ -8610,7 +8613,9 @@ export class AgentThreadStreamRuntime {
           }
         } else if (
           record.leaseNotAcquired &&
-          (!this.#hasPendingThreadWork(state, key) ||
+          // The handoff owns the drain, even if the last child finishes first.
+          (state.nestedLeaseTransfers.has(key) ||
+            !this.#hasPendingThreadWork(state, key) ||
             [...state.threadRunsByStreamId.values()].some(other => other.runId === record.runId))
         ) {
           // A registration that never got the lease has no lease to release, and a drain transfers the lease to the
@@ -9895,6 +9900,11 @@ export class AgentThreadStreamRuntime {
           [...children.keys()].find(id => belongsToRunningTool(state.preparedRunsById.get(id)?.abortController.signal));
         const activeRunId = caller ?? state.activeThreadRunIds.get(key);
         if (!activeRunId) {
+          const transfer = state.nestedLeaseTransfers.get(key);
+          if (transfer) {
+            await transfer;
+            continue;
+          }
           if (children) {
             await Promise.race(children.values());
             continue;
@@ -10071,40 +10081,57 @@ export class AgentThreadStreamRuntime {
     key: string,
     parent: AgentThreadRunRecord<any>,
   ) {
-    // A sibling can finish or take the local slot during the round trip to the lease provider.
-    let previous = parent;
-    let deadline = Date.now() + AGENT_THREAD_LEASE_TTL_MS;
-    while (true) {
-      const id = state.activeThreadRunIds.get(key);
-      const child = id && state.nestedTurns.get(key)?.has(id) && state.threadRunsById.get(id);
-      if (!child || !child.hold.usesLease || !child.leaseNotAcquired) {
-        this.#releaseThreadLease(pubsub, key, previous.runId, previous.leaseOwner);
-        return;
-      }
-      const taken = await this.acquireOrTransferThreadLease(
-        pubsub,
-        key,
-        child.runId,
-        previous.runId,
-        previous.leaseOwner,
-      );
-      if (!taken.acquired) {
-        // A refused or failed transfer may have left the old owner in place. Never release it between attempts.
-        if ((taken.owner && taken.owner !== previous.leaseOwner) || Date.now() >= deadline) {
-          if (state.threadRunsById.get(child.runId) === child) this.#abortLeaseLostRun(state, child.runId);
+    let finish!: () => void;
+    state.nestedLeaseTransfers.set(
+      key,
+      new Promise(resolve => {
+        finish = resolve;
+      }),
+    );
+    try {
+      // A sibling can finish or take the local slot during the round trip to the lease provider.
+      let previous = parent;
+      let deadline = Date.now() + AGENT_THREAD_LEASE_TTL_MS;
+      while (true) {
+        const id = state.activeThreadRunIds.get(key);
+        if (!id && this.#hasPendingThreadWork(state, key)) {
+          // Reserve the follow-up synchronously before waking callers waiting on this transfer.
+          void this.#drainPendingSignals(state, pubsub, key, previous);
+          return;
+        }
+        const child = id && state.nestedTurns.get(key)?.has(id) && state.threadRunsById.get(id);
+        if (!child || !child.hold.usesLease || !child.leaseNotAcquired) {
           this.#releaseThreadLease(pubsub, key, previous.runId, previous.leaseOwner);
           return;
         }
-        await new Promise(resolve => setTimeout(resolve, 100));
-        continue;
+        const taken = await this.acquireOrTransferThreadLease(
+          pubsub,
+          key,
+          child.runId,
+          previous.runId,
+          previous.leaseOwner,
+        );
+        if (!taken.acquired) {
+          // A refused or failed transfer may have left the old owner in place. Never release it between attempts.
+          if ((taken.owner && taken.owner !== previous.leaseOwner) || Date.now() >= deadline) {
+            if (state.threadRunsById.get(child.runId) === child) this.#abortLeaseLostRun(state, child.runId);
+            this.#releaseThreadLease(pubsub, key, previous.runId, previous.leaseOwner);
+            return;
+          }
+          await new Promise(resolve => setTimeout(resolve, 100));
+          continue;
+        }
+        child.leaseOwner = state.leaseOwners.get(child.runId);
+        if (state.threadRunsById.get(child.runId) === child && state.activeThreadRunIds.get(key) === id) {
+          child.leaseNotAcquired = false;
+          return;
+        }
+        previous = child;
+        deadline = Date.now() + AGENT_THREAD_LEASE_TTL_MS;
       }
-      child.leaseOwner = state.leaseOwners.get(child.runId);
-      if (state.threadRunsById.get(child.runId) === child) {
-        child.leaseNotAcquired = false;
-        return;
-      }
-      previous = child;
-      deadline = Date.now() + AGENT_THREAD_LEASE_TTL_MS;
+    } finally {
+      state.nestedLeaseTransfers.delete(key);
+      finish();
     }
   }
 
@@ -12583,6 +12610,8 @@ export class AgentThreadStreamRuntime {
 
     const state = this.#getState(pubsub);
     const key = this.#threadKey(target.resourceId, target.threadId);
+    const transfer = state.nestedLeaseTransfers.get(key);
+    if (transfer) return transfer.then(() => this.#freeThread(agent, target, pubsub));
     const runId = state.activeThreadRunIds.get(key);
     if (!runId || !state.suspendedRunIds.has(runId)) return undefined;
     if (this.#isApprovalSuspendedRun(state, runId)) return undefined;

@@ -817,7 +817,7 @@ for (const sibling of [false, true]) {
         const children: Promise<unknown>[] = [];
         const calls: string[] = [];
         let held = false;
-        const { agent, model, storage } = setup(
+        const { agent, model, storage, history } = setup(
           async () => {
             for (const id of sibling ? ['one', 'two'] : ['one']) {
               children.push(child.stream(id, { memory, runId: id }).then(output => output.consumeStream()));
@@ -870,6 +870,18 @@ for (const sibling of [false, true]) {
           await vi.waitFor(() => expect(calls).toContain('outside'), { timeout: 3000 });
           if (op === 'stream') expect(held).toBe(true);
           await vi.waitFor(() => expect(bus.owners.size).toBe(0));
+          const { messages } = await history.recall({ ...target, perPage: false });
+          const input = messages.findIndex(
+            m => m.role !== 'assistant' && m.content.parts.some(p => p.type === 'text' && p.text === 'outside'),
+          );
+          expect(
+            input >= 0 &&
+              messages
+                .slice(input + 1)
+                .some(
+                  m => m.role === 'assistant' && m.content.parts.some(p => p.type === 'text' && p.text === 'answer'),
+                ),
+          ).toBe(true);
         } finally {
           transfer.resolve();
           for (const gate of gates) gate.resolve();
