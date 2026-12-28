@@ -9,6 +9,7 @@ import { Mastra } from '../../mastra';
 import { MockMemory } from '../../memory/mock';
 import { getThreadPromptSuggestion } from '../../memory/types';
 import type { StorageThreadType } from '../../memory/types';
+import { RequestContext } from '../../request-context';
 import { createTool } from '../../tools';
 import { Agent } from '../agent';
 import { createDurableAgent } from '../durable/create-durable-agent';
@@ -263,6 +264,61 @@ describe('prompt suggestions after a run', () => {
     expect(await savedSuggestion(memory, threadId)).toBeUndefined();
   });
 
+  describe.each(ENGINES)('on a thread the user wrote in, a %s run', engine => {
+    /** The thread holds one finished turn, whose suggestion was made; returns what the next run does. */
+    async function afterFirstTurn() {
+      const suggestion = slowSuggestionModel();
+      suggestion.release();
+      const { runner, memory } = setup(engine, {
+        defaultOptions: { suggestNextPrompt: { model: suggestion.model } },
+      });
+      const thread = { threadId: `answers-user-${engine}`, resourceId: RESOURCE };
+      const run = async (options: Record<string, unknown> = {}) =>
+        drain(
+          await runner.stream('Plan a weekend in Lisbon.', {
+            memory: { thread: thread.threadId, resource: RESOURCE },
+            ...options,
+          }),
+        );
+      const replies = async () =>
+        (await memory.recall(thread)).messages.filter(message => message.role === 'assistant').length;
+      await run();
+      await vi.waitFor(() => expect(suggestion.calls()).toBe(1));
+      await vi.waitFor(async () => expect(await savedSuggestion(memory, thread.threadId)).toBeDefined());
+      return { runner, thread, run, replies, calls: suggestion.calls };
+    }
+
+    it('suggests again after the next message of the user', async () => {
+      const { runner, thread, calls } = await afterFirstTurn();
+
+      runner.sendSignal({ type: 'user', tagName: 'user', contents: 'Make it 3 days.' }, thread);
+
+      await vi.waitFor(() => expect(calls()).toBe(2));
+    });
+
+    it.each([
+      ['a notification', { type: 'notification', tagName: 'notification', contents: 'CI passed.' }],
+      ['a skill that automation started', { type: 'reactive', tagName: 'skill', contents: 'Review the change.' }],
+    ] as const)('suggests nothing when %s woke it', async (_name, signal) => {
+      const { runner, thread, replies, calls } = await afterFirstTurn();
+
+      runner.sendSignal(signal, thread);
+
+      await vi.waitFor(async () => expect(await replies()).toBe(2));
+      await settle();
+      expect(calls()).toBe(1);
+    });
+
+    it('suggests nothing when it answers in a channel, which has no composer', async () => {
+      const { run, calls } = await afterFirstTurn();
+
+      await run({ requestContext: new RequestContext([['channel', { platform: 'slack' }]]) });
+
+      await settle();
+      expect(calls()).toBe(1);
+    });
+  });
+
   it.each(ENGINES)('suggests nothing after a %s run with structured output', async engine => {
     const { runner, memory, suggestion } = setup(engine, { model: textModel('{"days":3}') });
     suggestion.release();
@@ -316,20 +372,23 @@ describe('prompt suggestions after a run', () => {
       tools: { book: bookTool },
       defaultOptions: { suggestNextPrompt: { model: asked } },
     });
-    const bookTrip = async (threadId: string, suggestNextPrompt: boolean) => {
+    const bookTrip = async (threadId: string, options: Record<string, unknown>) => {
       const result = await runner.stream('Book a weekend in Lisbon.', {
-        suggestNextPrompt,
+        ...options,
         memory: { thread: threadId, resource: RESOURCE },
       });
       for await (const chunk of result.fullStream) if (chunk.type === 'tool-call-approval') break;
       await drain(await runner.approveToolCall({ runId: result.runId, toolCallId: 'call-book' }));
     };
 
-    await bookTrip(`approved-off-${engine}`, false);
+    await bookTrip(`approved-off-${engine}`, { suggestNextPrompt: false });
+    await bookTrip(`approved-channel-${engine}`, {
+      requestContext: new RequestContext([['channel', { platform: 'slack' }]]),
+    });
     await settle();
     expect(asked.doGenerateCalls).toHaveLength(0);
 
-    await bookTrip(`approved-on-${engine}`, true);
+    await bookTrip(`approved-on-${engine}`, { suggestNextPrompt: true });
     await vi.waitFor(async () =>
       expect((await savedSuggestion(memory, `approved-on-${engine}`))?.text).toBe('The 3-day one'),
     );
