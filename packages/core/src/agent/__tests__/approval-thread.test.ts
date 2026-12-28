@@ -806,7 +806,8 @@ it.each(['plain', 'default', 'evented'] as const)('keeps a shared lease for an u
 
 for (const sibling of [false, true]) {
   for (const when of ['before', 'after']) {
-    for (const op of ['queueMessage', 'sendMessage', 'stream'] as const) {
+    for (const op of ['queueMessage', 'sendMessage', 'stream', 'persist', 'discard'] as const) {
+      if ((op === 'persist' || op === 'discard') && (sibling || when === 'before')) continue;
       it(`answers ${op} during lease transfer ${when} child ends, sibling=${sibling}`, async () => {
         const bus = new SharedBus();
         const transfer = Promise.withResolvers<void>();
@@ -852,6 +853,11 @@ for (const sibling of [false, true]) {
         new Mastra({ agents: { agent, child }, storage, pubsub: bus, logger: false });
         const send = async () => {
           if (op === 'stream') return (await agent.stream('outside', { memory, runId: 'outside' })).consumeStream();
+          if (op === 'persist' || op === 'discard')
+            return agent.sendSignal(
+              { type: 'user', tagName: 'user', contents: 'outside' },
+              { ...target, ifActive: { behavior: op } },
+            ).accepted;
           return agent[op]('outside', target).accepted;
         };
         try {
@@ -891,3 +897,83 @@ for (const sibling of [false, true]) {
     }
   }
 }
+
+it.each(['approve', 'decline', 'abort'] as const)('%s a parked child during lease transfer', async action => {
+  const bus = new SharedBus();
+  const transfer = Promise.withResolvers<void>();
+  const moving = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
+  const park = Promise.withResolvers<void>();
+  bus.onTransferLease = moving.resolve;
+  bus.transferLeaseWait = transfer.promise;
+  let parked: Promise<void>;
+  let executions = 0;
+  const { agent, model, storage } = setup(
+    async () => {
+      parked = child.stream('outside', { memory, runId: 'child' }).then(async output => {
+        await output.consumeStream();
+        expect(output.status).toBe('suspended');
+      });
+      await started.promise;
+    },
+    false,
+    async message => {
+      if (message.includes('outside')) {
+        started.resolve();
+        await park.promise;
+      }
+    },
+    true,
+    false,
+    bus,
+  );
+  const child = new Agent({
+    id: 'child',
+    name: 'child',
+    instructions: 'Test',
+    model,
+    memory: new MockMemory({ storage }),
+    tools: {
+      check: createTool({
+        id: 'check',
+        description: 'Check',
+        inputSchema: z.object({}),
+        requireApproval: true,
+        execute: async () => {
+          executions++;
+          return 'checked';
+        },
+      }),
+    },
+  });
+  new Mastra({ agents: { agent, child }, storage, pubsub: bus, logger: false });
+  try {
+    await (await agent.stream('parent', { memory })).consumeStream();
+    await withTimeout(moving.promise, 'transfer never started', 2000);
+    park.resolve();
+    await parked!;
+    const method = action === 'decline' ? 'declineToolCall' : 'approveToolCall';
+    let settled = false;
+    const result = child[method]({ runId: 'child', toolCallId: 'c1' })
+      .then(
+        async output => {
+          await output.consumeStream();
+          return output.status;
+        },
+        () => 'refused',
+      )
+      .finally(() => {
+        settled = true;
+      });
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(settled).toBe(false);
+    if (action === 'abort') child.abortRunStream('child');
+    transfer.resolve();
+    expect(await withTimeout(result, 'resume blocked', 2000)).toBe(action === 'abort' ? 'refused' : 'success');
+    expect(executions).toBe(action === 'approve' ? 1 : 0);
+    await vi.waitFor(() => expect(bus.owners.size).toBe(0));
+  } finally {
+    transfer.resolve();
+    park.resolve();
+  }
+});
