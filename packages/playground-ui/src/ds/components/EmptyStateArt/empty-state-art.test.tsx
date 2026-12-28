@@ -58,6 +58,33 @@ describe('EmptyStateArt', () => {
     expect(screen.getByRole('heading', { name: 'No widgets yet' })).toBeDefined();
   });
 
+  it('plays at once when focus reached its empty state before the drawing did', async () => {
+    render(
+      <EmptyState
+        layout="split"
+        titleSlot="No projects yet"
+        iconSlot={<EmptyStateArt name="projects" />}
+        actionSlot={<button type="button">New project</button>}
+      />,
+    );
+    expect(drawing('projects')?.childElementCount).toBe(0);
+    screen.getByRole('button', { name: 'New project' }).focus();
+    await drawn('projects');
+    expect(art()?.hasAttribute('data-live')).toBe(true);
+  });
+
+  it('plays at once when the pointer reached its empty state before the drawing did', async () => {
+    render(<EmptyState layout="split" titleSlot="No logs yet" iconSlot={<EmptyStateArt name="logs" />} />);
+    expect(drawing('logs')?.childElementCount).toBe(0);
+    const host = document.querySelector('[data-slot="empty-state"]');
+    if (!host) throw new Error('missing empty state');
+    // jsdom has no pointer, so `:hover` is answered here.
+    const matches = host.matches.bind(host);
+    host.matches = selector => selector === ':hover' || matches(selector);
+    await drawn('logs');
+    expect(art()?.hasAttribute('data-live')).toBe(true);
+  });
+
   it('draws every object at the same visual area, whatever its drawn size', () => {
     const names = Object.keys(sceneByName).filter((name): name is EmptyStateArtName => name in sceneByName);
     const areas = names.map(name => {
