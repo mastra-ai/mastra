@@ -30,8 +30,11 @@ function textAfterHeader(line: string): string {
     .replace(/^[\s>]*\*\s/, '')
     .replace(/request_+changes|changes_+requested/i, '');
   const open: string[] = [];
-  for (const mark of cut.match(/\*\*|__|[*_]/g) ?? []) {
-    if (open.at(-1) === mark) open.pop();
+  for (const mark of cut.match(/([*_])\1{0,2}/g) ?? []) {
+    const last = open.at(-1);
+    if (last === mark) open.pop();
+    // `***Verdict:** approve, safe*` closes its bold first and leaves the italic open.
+    else if (last?.length === 3 && last.startsWith(mark)) open[open.length - 1] = last.slice(mark.length);
     else open.push(mark);
   }
   // The mark that opened first closes last.

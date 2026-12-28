@@ -96,6 +96,7 @@ describe('layOutReview on GitHub', () => {
   });
 
   it('keeps emphasis that opens after a verdict with emphasis inside', () => {
+    expect(visible(github('***Verdict: approve*** in **foo**'))).toContain('\n\nin **foo**');
     expect(visible(github('Verdict: request _changes_ in _foo_', 'request-changes'))).toContain('\n\nin _foo_');
   });
 
@@ -103,6 +104,7 @@ describe('layOutReview on GitHub', () => {
     '**Verdict: request changes in foo**',
     '**Verdict: request _changes_ in foo**',
     '_**Verdict: request changes in foo**_',
+    '***Verdict:** request changes in foo*',
   ])('drops the marks that close around %s', line => {
     expect(visible(github(line, 'request-changes')).endsWith('\n\nin foo')).toBe(true);
   });
