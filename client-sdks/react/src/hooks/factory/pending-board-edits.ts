@@ -54,12 +54,16 @@ function editedCatalogBoard(board: InstalledBoardInfo, { phase: phaseEdit, ...ed
   return {
     ...board,
     ...catalogLabel(edit),
-    phases: board.phases.map(
-      (phase): InstalledPhaseInfo =>
-        phase.id === phaseEdit?.id
-          ? { ...phase, ...catalogLabel(phaseEdit), autoStart: phaseEdit.autoStart ?? phase.autoStart }
-          : phase,
-    ),
+    phases: board.phases.map((phase): InstalledPhaseInfo => {
+      if (phase.id !== phaseEdit?.id) return phase;
+      return {
+        ...phase,
+        ...catalogLabel(phaseEdit),
+        autoStart: phaseEdit.autoStart ?? phase.autoStart,
+        // Off, a phase starts for no card: the rule for which ones goes too, as in the save.
+        autoStartWhen: phaseEdit.autoStart === false ? undefined : phase.autoStartWhen,
+      };
+    }),
   };
 }
 

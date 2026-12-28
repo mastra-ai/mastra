@@ -44,13 +44,14 @@ const catalogOf = (boards: StoredBoard[]): BoardCatalogResponse => ({
     source: board.source,
     editable: board.editable,
     initialPhase: board.phases[0]!.key,
-    phases: board.phases.map(({ key, name, kind, icon, autoStart }) => ({
+    phases: board.phases.map(({ key, name, kind, icon, autoStart, autoStartWhen }) => ({
       id: key,
       name,
       title: name,
       kind,
       icon: icon ?? undefined,
       autoStart,
+      autoStartWhen: autoStartWhen ?? undefined,
       transitions: [],
     })),
   })),
@@ -196,6 +197,33 @@ describe('Editing a board outside its settings', () => {
       expect(await act(() => second)).toBe('saved');
       // The save starts from the board the other person stored, so their name stays.
       expect(saves[1]).toMatchObject({ name: 'Delivery', expectedRevision: 5 });
+    });
+  });
+
+  describe('when automatic start is turned off', () => {
+    it('drops its condition at once, as the save does', async () => {
+      const { saves, answerSave, changeElsewhere } = boardServer();
+      const lowEffort = {
+        operator: 'AND' as const,
+        conditions: [{ field: 'effort', operator: 'equals' as const, value: 'low' }],
+      };
+      changeElsewhere({
+        phases: [STORED.phases[0]!, { ...STORED.phases[1]!, autoStart: true, autoStartWhen: lowEffort }],
+      });
+      const { result } = renderBoard();
+      await waitFor(() => expect(result.current.canEdit).toBe(true));
+      expect(result.current.board?.phases[1]).toMatchObject({ autoStart: true, autoStartWhen: lowEffort });
+
+      let switching!: Promise<string>;
+      act(() => {
+        switching = settled(result.current.column.mutateAsync({ phase: { id: 'planning', autoStart: false } }));
+      });
+      await waitFor(() => expect(result.current.board?.phases[1]?.autoStart).toBe(false));
+      expect(result.current.board?.phases[1]?.autoStartWhen).toBeUndefined();
+
+      await answerSave();
+      expect(await act(() => switching)).toBe('saved');
+      expect(saves[0]?.phases[1]).toMatchObject({ autoStart: false, autoStartWhen: null });
     });
   });
 
