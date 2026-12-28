@@ -93,7 +93,7 @@ describe('renderReviewStatusComment', () => {
     );
     // Browsers take the first source that matches, so the still ones come before the themed animation.
     expect(body.match(/media="[^"]*" srcset="[^"]*"/g)).toEqual([
-      'media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="https://example.test/still-dark.png"',
+      'media="(prefers-reduced-motion: reduce) and (prefers-color-scheme:dark)" srcset="https://example.test/still-dark.png"',
       'media="(prefers-reduced-motion: reduce)" srcset="https://example.test/still.png"',
       `media="(prefers-color-scheme: dark)" srcset="${DARK_GIF}"`,
       `media="(prefers-color-scheme: light)" srcset="${GIF}"`,
