@@ -9,6 +9,7 @@ import { createTool } from '../../tools';
 import { Agent } from '../agent';
 import { createDurableAgent, createEventedAgent } from '../durable';
 import { agentThreadStreamRuntime } from '../thread-stream-runtime';
+import { agentThreadStreamTopic } from '../thread-stream-topic';
 import { ControlledLeasePubSub, withTimeout } from './signals-test-utils';
 
 const memory = { thread: 'parent', resource: 'user' };
@@ -898,8 +899,8 @@ for (const sibling of [false, true]) {
   }
 }
 
-it.each(['approve', 'decline', 'abort', 'takeover'] as const)(
-  '%s a parked child during lease transfer',
+it.each(['approve', 'decline', 'abort', 'takeover', 'late parent'] as const)(
+  'parked child during lease transfer: %s',
   async action => {
     const bus = new SharedBus();
     const transfer = Promise.withResolvers<void>();
@@ -954,6 +955,21 @@ it.each(['approve', 'decline', 'abort', 'takeover'] as const)(
       await withTimeout(moving.promise, 'transfer never started', 2000);
       park.resolve();
       await parked!;
+      if (action === 'late parent') {
+        transfer.resolve();
+        await vi.waitFor(async () =>
+          expect(
+            await agentThreadStreamRuntime.isRunHoldingThreadLease(bus, 'child', memory.thread, memory.resource),
+          ).toBe(true),
+        );
+        const registration = bus.publishedData.find(
+          event => event?.type === 'run-registered' && event.runId !== 'child',
+        );
+        await replayCompletedRun(bus, registration);
+        expect(agent.getActiveThreadRunId(target)).toBe('child');
+        child.abortRunStream('child');
+        return;
+      }
       const method = action === 'decline' ? 'declineToolCall' : 'approveToolCall';
       let settled = false;
       const result = child[method]({ runId: 'child', toolCallId: 'c1' })
@@ -987,3 +1003,20 @@ it.each(['approve', 'decline', 'abort', 'takeover'] as const)(
     }
   },
 );
+
+async function replayCompletedRun(bus: SharedBus, registration: { runId: string; streamId: string; sourceId: string }) {
+  const topic = agentThreadStreamTopic(memory.resource, memory.thread);
+  for (const type of ['run-registered', 'run-completed'])
+    await bus.publish(topic, { data: { ...registration, type, status: 'success' } });
+  await bus.flush();
+}
+
+it('releases a parked run after another local run finishes without a handoff', async () => {
+  const bus = new SharedBus();
+  const { agent, park } = setup(async () => {}, true, undefined, false, false, bus);
+  const { runId } = await park();
+  expect(agent.getActiveThreadRunId(target)).toBe(runId);
+  const registration = bus.publishedData.find(event => event?.type === 'run-registered' && event.runId === runId);
+  await replayCompletedRun(bus, { ...registration, runId: 'checker', streamId: 'checker-stream' });
+  await vi.waitFor(() => expect(agent.getActiveThreadRunId(target)).toBeUndefined());
+});
