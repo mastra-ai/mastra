@@ -578,72 +578,141 @@ describe('ManagedAgentSessionProvider', () => {
   });
 
   describe('when the thread model goes through the Mastra gateway', () => {
-    const sendWithThinking = async (modelId: string, catalog: ModelCatalogEntry[]) => {
-      const user = userEvent.setup();
-      const thread = serveThread([]);
-      let catalogServed = false;
+    const MODEL = 'mastra/openai/gpt-5-mini';
+    const draftHost: SessionHost = { ...host, threadId: undefined, routeKind: 'draft' };
+    const catalog = (reasoningOptions: ModelCatalogEntry['reasoningOptions']): ModelCatalogEntry[] => [
+      { id: MODEL, provider: 'mastra', modelName: 'gpt-5-mini', hasApiKey: true, reasoningOptions },
+    ];
+    const REASONS = catalog([{ type: 'effort', values: ['minimal', 'low', 'medium', 'high'] }]);
+    const NEVER_REASONS = catalog([]);
+    const HIGH_EFFORT = { reasoning: { effort: 'high' } };
+
+    /** Serves the settings catalog a draft reads and each session's own; returns the sessions asked for. */
+    function serveCatalogs(settings: ModelCatalogEntry[], session: () => Response | Promise<Response>) {
+      const sessionsRead: string[] = [];
       server.use(
-        http.get(`${TEST_BASE_URL}/api/memory/threads/${THREAD}`, () =>
-          HttpResponse.json({
-            id: THREAD,
-            title: 'Notes',
-            resourceId: RESOURCE,
-            metadata: { sessionModel: { modelId, thinkingLevel: 'high' } },
-          }),
-        ),
-        http.get(`${TEST_BASE_URL}/web/config/models`, () => {
-          catalogServed = true;
-          return HttpResponse.json({ models: catalog });
+        http.get(`${TEST_BASE_URL}/web/config/models`, ({ request }) => {
+          const sessionId = new URL(request.url).searchParams.get('sessionId');
+          if (!sessionId) return HttpResponse.json({ models: settings });
+          sessionsRead.push(sessionId);
+          return session();
         }),
       );
-      renderSession();
-      await thread.ready();
-      await waitFor(() => expect(catalogServed).toBe(true));
+      return sessionsRead;
+    }
 
-      const composer = await within(await screen.findByRole('region', { name: 'Thread composer' })).findByRole(
-        'textbox',
-      );
+    async function sendMessage() {
+      const region = await screen.findByRole('region', { name: 'Thread composer' });
+      const composer = await within(region).findByRole('textbox');
       await waitFor(() => expect(composer.getAttribute('aria-disabled')).not.toBe('true'));
-      await user.type(composer, 'Ship it{Enter}');
-      await waitFor(() => expect(thread.requests.map(request => request.path)).toContain('send-message'));
-      const body = thread.requests.find(request => request.path === 'send-message')?.body as {
+      await userEvent.setup().type(composer, 'Ship it{Enter}');
+    }
+
+    /** Opens a draft, which caches the settings catalog, then a thread on the gateway model, and sends on it. */
+    async function sendOnThreadOpenedAfterDraft(thread: ReturnType<typeof serveThread>) {
+      server.use(
+        http.get(`${TEST_BASE_URL}/api/memory/threads/${THREAD}`, () =>
+          HttpResponse.json({ ...notesThread, metadata: { sessionModel: { modelId: MODEL, thinkingLevel: 'high' } } }),
+        ),
+      );
+      const { queryClient, rerender } = renderSession(undefined, undefined, undefined, draftHost);
+      await waitForMutationsIdle(queryClient);
+      rerender(sessionView());
+      await thread.ready();
+      await sendMessage();
+      return { rerender };
+    }
+
+    async function sentGatewayOptions(requests: { path: string; body: unknown }[]) {
+      await waitFor(() => expect(requests.map(request => request.path)).toContain('send-message'));
+      const body = requests.find(request => request.path === 'send-message')?.body as {
         ifIdle?: { streamOptions?: { providerOptions?: Record<string, unknown> } };
       };
-      return body.ifIdle?.streamOptions?.providerOptions;
-    };
+      return body.ifIdle?.streamOptions?.providerOptions?.openrouter;
+    }
 
-    const catalogEntry = (
-      id: string,
-      modelName: string,
-      reasoningOptions: ModelCatalogEntry['reasoningOptions'],
-    ): ModelCatalogEntry => ({
-      id,
-      provider: 'mastra',
-      modelName,
-      hasApiKey: true,
-      reasoningOptions,
-    });
+    // The gateway answers `reasoning` with 403 no_eligible_route for a model that cannot reason.
+    it.each([
+      { can: 'can', session: REASONS, settings: NEVER_REASONS, sent: HIGH_EFFORT },
+      { can: 'cannot', session: NEVER_REASONS, settings: REASONS, sent: undefined },
+    ])(
+      "goes by the session's catalog that the model $can reason, not by the settings catalog a draft read",
+      async ({ session, settings, sent }) => {
+        const thread = serveThread([]);
+        serveCatalogs(settings, () => HttpResponse.json({ models: session }));
 
-    it('asks the gateway to think for a model the catalog says can reason', async () => {
-      const providerOptions = await sendWithThinking('mastra/openai/gpt-5-mini', [
-        catalogEntry('mastra/openai/gpt-5-mini', 'gpt-5-mini', [
-          { type: 'effort', values: ['minimal', 'low', 'medium', 'high'] },
-        ]),
-      ]);
+        await sendOnThreadOpenedAfterDraft(thread);
 
-      expect(providerOptions).toEqual({
-        openai: { reasoningEffort: 'high' },
-        openrouter: { reasoning: { effort: 'high' } },
+        expect(await sentGatewayOptions(thread.requests)).toEqual(sent);
+      },
+    );
+
+    it("waits for the session's catalog when the message goes out before it has loaded", async () => {
+      const thread = serveThread([]);
+      const loaded = Promise.withResolvers<void>();
+      const sessionsRead = serveCatalogs(NEVER_REASONS, async () => {
+        await loaded.promise;
+        return HttpResponse.json({ models: REASONS });
       });
+
+      await sendOnThreadOpenedAfterDraft(thread);
+      await screen.findByText('Ship it');
+      await waitFor(() => expect(sessionsRead).toEqual([THREAD]));
+      // Long enough for a send that doesn't wait to go out.
+      await act(() => new Promise(resolve => setTimeout(resolve, 200)));
+      expect(thread.requests).toEqual([]);
+      loaded.resolve();
+
+      expect(await sentGatewayOptions(thread.requests)).toEqual(HIGH_EFFORT);
     });
 
-    // The gateway answers `reasoning` on gpt-4o-mini with 403 no_eligible_route.
-    it('never asks the gateway to think for a model the catalog lists without reasoning', async () => {
-      const providerOptions = await sendWithThinking('mastra/openai/gpt-4o-mini', [
-        catalogEntry('mastra/openai/gpt-4o-mini', 'gpt-4o-mini', []),
-      ]);
+    it("sends a draft's first message by the catalog of the thread it created", async () => {
+      const thread = serveThread([]);
+      const sessionsRead = serveCatalogs(NEVER_REASONS, () => HttpResponse.json({ models: REASONS }));
+      server.use(
+        http.get(`${TEST_BASE_URL}/web/config/default-model`, () =>
+          HttpResponse.json({
+            modelId: null,
+            thinkingLevel: null,
+            modelPacks: [{ id: 'gateway', name: 'Gateway', models: [{ modelId: MODEL, thinkingLevel: 'high' }] }],
+            defaultModelPackId: 'gateway',
+          }),
+        ),
+        http.post(`${TEST_BASE_URL}/api/memory/threads`, () => HttpResponse.json({ ...notesThread, id: 'thread-new' })),
+      );
+      renderSession(undefined, undefined, undefined, draftHost);
 
-      expect(providerOptions?.openrouter).toBeUndefined();
+      await sendMessage();
+
+      expect(await sentGatewayOptions(thread.requests)).toEqual(HIGH_EFFORT);
+      expect(sessionsRead).toEqual(['thread-new']);
+    });
+
+    it("shows the failure and sends nothing when the session's catalog can't be read", async () => {
+      const thread = serveThread([]);
+      serveCatalogs(REASONS, () => new HttpResponse(null, { status: 404 }));
+
+      await sendOnThreadOpenedAfterDraft(thread);
+
+      expect(await screen.findByText(/^Unable to load this session's models/)).toBeTruthy();
+      expect(thread.requests).toEqual([]);
+    });
+
+    it("still sends when the person leaves the thread while the session's catalog loads", async () => {
+      const thread = serveThread([]);
+      const loaded = Promise.withResolvers<void>();
+      const sessionsRead = serveCatalogs(NEVER_REASONS, async () => {
+        await loaded.promise;
+        return HttpResponse.json({ models: REASONS });
+      });
+
+      const { rerender } = await sendOnThreadOpenedAfterDraft(thread);
+      await screen.findByText('Ship it');
+      await waitFor(() => expect(sessionsRead).toEqual([THREAD]));
+      rerender(<></>);
+      loaded.resolve();
+
+      expect(await sentGatewayOptions(thread.requests)).toEqual(HIGH_EFFORT);
     });
   });
 

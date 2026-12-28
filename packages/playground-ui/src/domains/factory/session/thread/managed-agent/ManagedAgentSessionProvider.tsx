@@ -5,17 +5,17 @@ import type {
   ModelSelectionRequest,
   PersonalModelDefaultsResponse,
 } from '@internal/factory-contract';
+import type { SessionModelCatalog } from '@mastra/client-js';
 import type { MastraDBMessage } from '@mastra/core/agent/message-list';
-import { isThinkingLevelSetting, thinkingProviderOptions } from '@mastra/core/llm/reasoning';
+import { isThinkingLevelSetting, MASTRA_GATEWAY_PREFIX, thinkingProviderOptions } from '@mastra/core/llm/reasoning';
 import type { ThinkingLevelSetting } from '@mastra/core/llm/reasoning';
 import { omEventFromChunk } from '@mastra/core/memory/om-events';
 import type { ChunkType } from '@mastra/core/stream';
 import { useChat, useMastraClient } from '@mastra/react';
 import { agentObjectiveQueryKey, useAgentObjective, useAgentObjectiveActions } from '@mastra/react/hooks/agents';
-import { factoryWebKeys, useChatModelCatalogRead } from '@mastra/react/hooks/factory';
-import type { AvailableModelOption, PersonalModelDefaults } from '@mastra/react/hooks/factory';
-import { skipToken, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { QueryClient } from '@tanstack/react-query';
+import { sessionModelCatalogQueryOptions, useChatModelCatalogRead, useFactoryWeb } from '@mastra/react/hooks/factory';
+import type { PersonalModelDefaults } from '@mastra/react/hooks/factory';
+import { isCancelledError, skipToken, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useEffectEvent, useMemo, useReducer, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { ChatCommandsProvider } from '../chat/context/ChatCommandsProvider';
@@ -71,21 +71,6 @@ function readThreadModel(metadata: Record<string, unknown> | undefined): ThreadM
   const packId = 'packId' in value && typeof value.packId === 'string' ? value.packId : undefined;
   const level = 'thinkingLevel' in value ? value.thinkingLevel : undefined;
   return { modelId, packId, thinkingLevel: isThinkingLevelSetting(level) ? level : undefined };
-}
-
-/**
- * The reasoning options the model catalog lists for `modelId`, from the catalog the session's thinking picker loaded.
- * The gateway is asked to reason only for a model its entry says can; without an entry, only native options go out.
- */
-function cachedReasoningOptions(queryClient: QueryClient, modelId: string) {
-  const catalogs = queryClient.getQueriesData<{ models?: AvailableModelOption[] }>({
-    queryKey: factoryWebKeys.availableModels(),
-  });
-  for (const [, catalog] of catalogs) {
-    const model = catalog?.models?.find(entry => entry.id === modelId);
-    if (model) return model.reasoningOptions;
-  }
-  return undefined;
 }
 
 function threadSelection({ modelId, packId, thinkingLevel }: ThreadModel): ModelSelectionRequest {
@@ -201,6 +186,7 @@ function ManagedThread({
   viewerId?: string;
 }) {
   const client = useMastraClient();
+  const web = useFactoryWeb();
   const queryClient = useQueryClient();
   const chat = useChat({
     agentId,
@@ -352,6 +338,15 @@ function ManagedThread({
     [queryClient, agentId, threadId, resourceId],
   );
 
+  const loadSessionCatalog = (sessionId: string): Promise<SessionModelCatalog> =>
+    queryClient
+      .ensureQueryData(sessionModelCatalogQueryOptions(web, { sessionId, resourceId, threadId: sessionId }))
+      .catch((cause: unknown) => {
+        // Leaving the thread cancels the read it shares with the model picker; the message still goes out.
+        if (isCancelledError(cause)) return loadSessionCatalog(sessionId);
+        throw new Error("Unable to load this session's models. Try again, or turn thinking off.", { cause });
+      });
+
   const sendMutation = useMutation({
     mutationFn: async (message: OutgoingMessage | string) => {
       const outgoing = typeof message === 'string' ? { text: message } : message;
@@ -364,6 +359,13 @@ function ManagedThread({
       const sendModel = resolveThreadModel(sendStored, personalPacks(sendPersonal));
       const sendModelId = sendModel.modelId ?? activeModelId;
       const sendLevel = sendModel.thinkingLevel ?? sendPersonal?.thinkingLevel ?? undefined;
+      // Only its session's catalog says whether the gateway can be asked to think, so a level waits for that catalog, and
+      // the send fails rather than drop the level when it can't be read. A draft's thread exists by now.
+      const sendCatalog =
+        sendThreadId && sendModelId?.startsWith(MASTRA_GATEWAY_PREFIX) && sendLevel && sendLevel !== 'off'
+          ? await loadSessionCatalog(sendThreadId)
+          : undefined;
+      const reasoningOptions = sendCatalog?.models.find(model => model.id === sendModelId)?.reasoningOptions;
       // useChat keys its copy of a shown prompt by the prompt's id, so the bubble stays one element across the send.
       const shownMessageId = outgoing.shownMessageId;
       if (shownMessageId) dropShownPrompt(shownMessageId);
@@ -375,9 +377,7 @@ function ManagedThread({
         onChunk,
         ...(sendModel.modelId ? { model: sendModel.modelId } : {}),
         modelSettings: {
-          providerOptions: sendModelId
-            ? thinkingProviderOptions(sendModelId, sendLevel, cachedReasoningOptions(queryClient, sendModelId))
-            : undefined,
+          providerOptions: sendModelId ? thinkingProviderOptions(sendModelId, sendLevel, reasoningOptions) : undefined,
         },
         coreUserMessages: outgoing.files?.length
           ? [
