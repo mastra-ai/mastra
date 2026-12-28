@@ -1,0 +1,41 @@
+name: Check app-auth token scope
+
+# Fails when a workflow mints a Dane token for every repository in the org
+# (`owner:` without `repositories:`) or requests `permission-administration`,
+# for any job outside SCOPE_EXCEPTIONS in .github/scripts/check-app-auth-scope.mjs.
+on:
+  # No base-branch filter, so stacked PRs are checked too.
+  pull_request:
+    paths:
+      - '.github/**'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  check:
+    name: Check app-auth token scope
+    runs-on: starsling-ubuntu-26.04-2
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
+        timeout-minutes: 20
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      # The check parses workflows with the root `yaml` devDependency.
+      - name: Setup pnpm and Node.js
+        uses: ./.github/actions/setup-pnpm-node
+
+      - name: Test the check
+        run: node --test .github/scripts/check-app-auth-scope.test.mjs
+
+      - name: Check app-auth token scope
+        run: node .github/scripts/check-app-auth-scope.mjs .github/workflows
