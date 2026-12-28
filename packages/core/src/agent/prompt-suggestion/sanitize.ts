@@ -23,8 +23,9 @@ function unwrapQuotes(text: string): string {
 const THINKING = /^[\s\S]*<\/think>|<think>[\s\S]*$/g;
 // A terminal escape sequence: CSI (colors, cursor moves), OSC (titles, links), or two characters.
 const ESCAPE_SEQUENCE = /(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b\n]*(?:\x07|\x1b\\)?|\x1b[ -/]*[0-~]/g;
-// Characters a composer can't show, or that make text read differently from what it says.
-const UNSAFE = /(?![\n\t])[\p{Cc}\p{Bidi_Control}]/gu;
+// Characters a composer can't show, or that make text read differently from what it says: control, bidi, zero-width
+// (not the joiners, which emoji and some scripts need) and the invisible copies of ASCII called tags.
+const UNSAFE = /(?![\n\t])[\p{Cc}\p{Bidi_Control}\u200b\u2060\ufeff\u{e0000}-\u{e007f}]/gu;
 
 /**
  * The suggestion in a model's reply, or `null` when the reply holds none: the model answered `NONE`

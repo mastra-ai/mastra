@@ -1085,7 +1085,7 @@ function createAgenticLoopWorkflow(options: InngestDurableAgenticWorkflowOptions
             await fireDurableErrorHooks(hookEvent, agentLookup, deadlineError, state.accumulatedUsage);
           }
 
-          await finishResult.suggestNextPrompt?.();
+          if (!deadlineError) await finishResult.suggestNextPrompt?.();
 
           return finalOutput;
         },

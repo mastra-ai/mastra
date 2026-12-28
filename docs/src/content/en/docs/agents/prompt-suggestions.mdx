@@ -63,7 +63,7 @@ A run's value applies over the agent's default:
 
 `defaultOptions` can be a function of the request context, so you can suggest only for some users or channels.
 
-The agent routes of `@mastra/server` drop a `suggestNextPrompt` sent by a client, in the request body and in `streamOptions`. HTTP runs follow the agent's `defaultOptions`.
+The agent routes of `@mastra/server` and [`chatRoute()`](/reference/ai-sdk/chat-route) drop a `suggestNextPrompt` sent by a client, in the request body and in `streamOptions`. HTTP runs follow the agent's `defaultOptions`.
 
 ## Configure the suggestion
 

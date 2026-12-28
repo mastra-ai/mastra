@@ -1362,7 +1362,7 @@ export interface DurableAgentStreamOptions<OUTPUT = undefined> {
   memory?: AgentExecutionOptions<OUTPUT>['memory'];
   /**
    * Predict the user's next message once the run ends. See `AgentExecutionOptions.suggestNextPrompt`.
-   * Cross-process engines skip it.
+   * A process that didn't prepare the run takes the settings from the agent's `defaultOptions`.
    * @experimental
    */
   suggestNextPrompt?: AgentExecutionOptions<OUTPUT>['suggestNextPrompt'];
