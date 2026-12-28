@@ -246,7 +246,9 @@ function htmlAttribute(value: string): string {
  */
 function animation({ animation: image, reviewerName }: ReviewStatusView): string[] {
   const sources = [
-    ['(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)', image.stillDarkUrl],
+    // No space before `dark`: for a reader who set GitHub to one theme, its script replaces the whole `media` of every
+    // source that contains `prefers-color-scheme: dark`. That would drop the motion condition and always show the still.
+    ['(prefers-reduced-motion: reduce) and (prefers-color-scheme:dark)', image.stillDarkUrl],
     ['(prefers-reduced-motion: reduce)', image.stillUrl],
     ['(prefers-color-scheme: dark)', image.darkUrl],
     ['(prefers-color-scheme: light)', image.darkUrl && image.url],
