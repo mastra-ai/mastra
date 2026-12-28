@@ -7331,10 +7331,10 @@ export class Agent<
                         generateTitle: false,
                       },
                     } as AgentMemoryOption,
-                    // Nor does a person write the next message of a delegation thread.
+                    // Nor does a person write the next message of a delegation.
                     suggestNextPrompt: false,
                   }
-                : {};
+                : { suggestNextPrompt: false };
 
               // Build the delegation prompt as a full DB message up front so its ID is
               // stable across every write path. MessageList preserves IDs on DB-format

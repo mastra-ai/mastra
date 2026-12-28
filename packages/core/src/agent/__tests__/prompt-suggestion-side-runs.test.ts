@@ -67,7 +67,10 @@ function scriptedModel(...turns: [Turn, ...Turn[]]) {
 const settle = () => new Promise(resolve => setTimeout(resolve, 100));
 
 /** An agent that suggests next prompts by default, and the model it would do so with. */
-function suggestingAgent(options: Partial<ConstructorParameters<typeof Agent>[0]> = {}) {
+function suggestingAgent(
+  options: Partial<ConstructorParameters<typeof Agent>[0]> = {},
+  ownMemory?: { thread: string; resource: string },
+) {
   const suggestionModel = scriptedModel({ text: 'The 3-day one' });
   const agent = new Agent({
     id: 'planner',
@@ -76,15 +79,18 @@ function suggestingAgent(options: Partial<ConstructorParameters<typeof Agent>[0]
     instructions: 'You plan trips.',
     model: scriptedModel({ text: 'Do you want the 2-day or the 3-day itinerary?' }),
     memory: new MockMemory(),
-    defaultOptions: { suggestNextPrompt: { model: suggestionModel } },
+    defaultOptions: { suggestNextPrompt: { model: suggestionModel }, ...(ownMemory && { memory: ownMemory }) },
     ...options,
   });
   return { agent, suggestionModel };
 }
 
 describe('an agent that suggests next prompts by default suggests nothing', () => {
-  it("for a supervisor's delegation", async () => {
-    const { agent, suggestionModel } = suggestingAgent();
+  it.each([
+    ['', undefined],
+    [' to a subagent with a thread of its own', { thread: 'own', resource: 'planner' }],
+  ])("for a supervisor's delegation%s", async (_name, ownMemory) => {
+    const { agent, suggestionModel } = suggestingAgent({}, ownMemory);
     const supervisor = new Agent({
       id: 'supervisor',
       name: 'Supervisor',
