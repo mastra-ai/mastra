@@ -1,6 +1,7 @@
 name: Publish to npm
-# Dane finds the run it dispatched by this title, and tells an alpha publish
-# from a stable one on the same commit.
+# Whoever dispatched the run (the reilly-mastra-bot release app, or a person)
+# finds it by this title, and tells an alpha publish from a stable one on the
+# same commit.
 run-name: npm publish ${{ inputs.publish_type }} on ${{ github.ref_name }}
 
 permissions:
@@ -34,8 +35,8 @@ concurrency: ${{ github.workflow }}-${{ github.ref }}
 
 jobs:
   # ===========================================
-  # PRERELEASE: Dispatched (Dane dispatches
-  # it on the open release branch once its checks are green).
+  # PRERELEASE: Dispatched by the reilly-mastra-bot release app on the open
+  # release branch once its checks are green, or by hand.
   # ===========================================
   # The full build (docs site included) needs more memory than a GitHub-hosted
   # runner has: there it hung until GitHub dropped the runner. It runs here on
@@ -224,7 +225,7 @@ jobs:
       GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
 
   # ===========================================
-  # STABLE RELEASE: Manual trigger only. Dispatched on a release/* branch (Dane),
+  # STABLE RELEASE: Manual trigger only. Dispatched on a release/* branch,
   # it ships the published alpha on that branch plus one version commit under
   # pre-latest, then moves latest. Dispatched anywhere else, it releases main.
   # ===========================================
