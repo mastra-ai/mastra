@@ -48,7 +48,7 @@ function liveSession({
 }
 
 /** A real controller session on an in-memory store, so a refused write goes through the controller's own write path. */
-async function controllerSession() {
+async function controllerSession(resourceId = 'resource') {
   const threadId = 'chat-thread';
   const storage = new InMemoryStore();
   const controller = new AgentController({
@@ -63,13 +63,13 @@ async function controllerSession() {
       },
     ],
   });
-  const session = await controller.createSession({ id: SESSION_ID, resourceId: 'resource', threadId });
+  const session = await controller.createSession({ id: SESSION_ID, resourceId, threadId });
   const memory = await storage.getStore('memory');
   if (!memory) throw new Error('The in-memory store has no memory domain');
   const getSession: NonNullable<ModelCatalog['getSession']> = async sessionId =>
     sessionId === SESSION_ID ? session : undefined;
   const metadata = async () => (await session.thread.getById({ threadId }))?.metadata ?? {};
-  return { session, memory, getSession, metadata };
+  return { controller, session, memory, getSession, metadata };
 }
 
 const reviewPack = {
@@ -219,6 +219,52 @@ describe('PUT /web/config/session-model', () => {
     expect(await response.json()).toMatchObject({ error: 'session_thread_mismatch', message: expect.any(String) });
     expect(live.switches).toEqual([]);
     expect(live.settings.size).toBe(0);
+  });
+
+  it('saves the pick on the stored thread when the session is not live on this server', async () => {
+    const { controller, session, memory } = await controllerSession(SESSION_ID);
+    await session.thread.setSettingsOn({
+      threadId: 'chat-thread',
+      settings: {
+        factorySessionId: SESSION_ID,
+        [MODEL_FALLBACK_STATE_KEY]: { toModelId: 'openai/gpt-5.6-sol' },
+      },
+    });
+    await controller.deleteSession({ sessionId: SESSION_ID });
+    const setThreadModel = vi.spyOn(controller, 'setThreadModel');
+    const { app } = await setupSessionModelRoutes('user', 'org', undefined, true, undefined, controller);
+
+    const chosen = await putSelection(app, { kind: 'pack', packId: 'owner-pack' });
+
+    expect(chosen.status).toBe(200);
+    expect(await setThreadModel.mock.results[0]?.value).toEqual({ live: false });
+    const saved = (await memory.getThreadById({ threadId: 'chat-thread' }))?.metadata;
+    expect(saved).toMatchObject({
+      factoryModelSelection: { kind: 'pack', packId: 'owner-pack' },
+      currentModelId: 'anthropic/claude-opus-4-6',
+      thinkingLevel: 'high',
+    });
+    expect(saved).not.toHaveProperty(MODEL_FALLBACK_STATE_KEY);
+    expect(await catalogSelection(app)).toEqual({ kind: 'pack', packId: 'owner-pack' });
+  });
+
+  it.each([
+    ['is on another resource', 'someone-else'],
+    ['only matches the session id by its resource', SESSION_ID],
+  ])('refuses a stored thread that %s', async (_, resourceId) => {
+    const { controller, metadata } = await controllerSession(resourceId);
+    const before = await metadata();
+    const { app } = await setupSessionModelRoutes('user', 'org', undefined, true, undefined, controller);
+
+    const refused = await putSelection(
+      app,
+      { kind: 'pack', packId: 'owner-pack' },
+      { sessionId: SESSION_ID, resourceId },
+    );
+
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toMatchObject({ error: 'session_not_running' });
+    expect(await metadata()).toEqual(before);
   });
 
   it('switches only the session named by the exact id the access guard checked', async () => {

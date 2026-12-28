@@ -452,6 +452,8 @@ export interface AgentAbortThreadOptions extends AgentThreadIdentityOptions {
    * never kills another instance's run.
    */
   localOnly?: boolean;
+  /** Needed to find a run on another server when the agent's `memory` is a function that reads it. */
+  requestContext?: RequestContext;
 }
 
 export interface AgentSubscribeToThreadOptions extends AgentThreadIdentityOptions {

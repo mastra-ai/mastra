@@ -1,5 +1,25 @@
 # @mastra/mcp
 
+## 2.13.3-alpha.7
+
+### Patch Changes
+
+- Fixed OAuth sign-in to MCP servers that don't support Client ID Metadata Documents. When you pass `clientMetadataUrl`, `MCPOAuthClientProvider` now falls back to dynamic client registration if the server offers it, and reuses the saved registration on later sign-ins. ([#34390](https://github.com/mastra-ai/mastra/pull/34390))
+
+  `clientInformation()` is now async, and resolves to `undefined` until a client identity has been negotiated with the server. If you call it directly, pass the authorization server's issuer:
+
+  ```ts
+  // Before
+  const { client_id } = provider.clientInformation();
+
+  // After
+  const client = await provider.clientInformation({ issuer: 'https://auth.example.com' });
+  const clientId = client?.client_id;
+  ```
+
+- Updated dependencies [[`ef996c9`](https://github.com/mastra-ai/mastra/commit/ef996c9737a888dd45fd2b50e01c3c6fec3d2e0a), [`a3a0c85`](https://github.com/mastra-ai/mastra/commit/a3a0c8552c33e0d579a8ba7edc0c4a76969651a2), [`655a894`](https://github.com/mastra-ai/mastra/commit/655a8941d6df4c7249d4d7ce6ba946e0e7437725), [`4f18277`](https://github.com/mastra-ai/mastra/commit/4f18277fbbce3183af2f18a02a9e983c8f8e3b60), [`33fe5b3`](https://github.com/mastra-ai/mastra/commit/33fe5b3a736d3684d45baa2e77fba761cef5e40c), [`594fdbf`](https://github.com/mastra-ai/mastra/commit/594fdbf376fedce75b6f74ac0a9f6173480ebc4d), [`c73445d`](https://github.com/mastra-ai/mastra/commit/c73445d948d5332394b5195b73c8f304b84ed108), [`ef996c9`](https://github.com/mastra-ai/mastra/commit/ef996c9737a888dd45fd2b50e01c3c6fec3d2e0a)]:
+  - @mastra/core@1.92.0-alpha.15
+
 ## 2.13.3-alpha.6
 
 ### Patch Changes

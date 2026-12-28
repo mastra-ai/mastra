@@ -174,8 +174,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1000000,
     "maxOutput": 384000,
-    "inputCost": 0.1806,
-    "outputCost": 0.3333
+    "inputCost": 0.0903,
+    "outputCost": 0.1667
   },
   {
     "model": "kenari/deepseek-v4-1-flash-1214-fast",
@@ -226,18 +226,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 2.5
   },
   {
-    "model": "kenari/gemini-3-8-flash",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": true,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1048576,
-    "maxOutput": 65536,
-    "inputCost": 0.3333,
-    "outputCost": 1.67
-  },
-  {
     "model": "kenari/gemini-3-8-flash-lite-tts",
     "imageInput": false,
     "audioInput": false,
@@ -284,6 +272,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 65536,
     "inputCost": 3.67,
     "outputCost": 18.33
+  },
+  {
+    "model": "kenari/gemini-helium",
+    "imageInput": true,
+    "audioInput": true,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 65536,
+    "inputCost": 1.83,
+    "outputCost": 9.44
   },
   {
     "model": "kenari/glm-4-6v-flash:free",
@@ -634,6 +634,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 1.17
   },
   {
+    "model": "kenari/hy4-1-flash",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 65536,
+    "inputCost": 0.0694,
+    "outputCost": 0.2778
+  },
+  {
     "model": "kenari/hy4-flash",
     "imageInput": true,
     "audioInput": false,
@@ -956,18 +968,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 128000,
     "inputCost": 0.6667,
     "outputCost": 4.17
-  },
-  {
-    "model": "kenari/nemotron-3-ultra-550b-a55b:free",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1000000,
-    "maxOutput": 128000,
-    "inputCost": null,
-    "outputCost": null
   },
   {
     "model": "kenari/qwen3-7-plus",

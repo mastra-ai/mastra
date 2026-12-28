@@ -25,6 +25,8 @@ export interface PendingApprovalRecord {
   argsSummary: string;
   startedAt: number;
   runId?: string;
+  /** The sub-agent's own tool call, when the approval came from one. */
+  delegatedToolCallId?: string;
   toolName?: string;
   args?: Record<string, unknown>;
   /** Platform user id of the person whose message triggered the tool call. */
@@ -57,6 +59,35 @@ export function settledApprovalCard(
     messageId: record.messageId,
     message: formatToolApprovalSettled(displayName, argsSummary, completed, record.approval.byUser, false),
   };
+}
+
+/**
+ * Deletes the running card this process posted for a tool call whose approval card another process
+ * posted. The call's outcome lands on that card, so this one would otherwise stay on running.
+ */
+export async function retireToolCard(args: {
+  adapter: Pick<Adapter<any, any>, 'deleteMessage'>;
+  chatThread: Pick<Thread, 'id'>;
+  messageId: string | undefined;
+  /** A private message can't be deleted. */
+  privateIds?: Set<string>;
+  logger?: IMastraLogger;
+}): Promise<void> {
+  const { adapter, chatThread, messageId, privateIds, logger } = args;
+  if (!messageId || privateIds?.has(messageId)) return;
+  try {
+    await adapter.deleteMessage(chatThread.id, messageId);
+  } catch (e) {
+    logger?.warn?.('[CHANNEL] could not delete a superseded tool card', { error: e });
+  }
+}
+
+/**
+ * The message a tool's result or error edits. A card someone answered wins over the tool's own message:
+ * when another process posted the approval card, this process's message for the call is a different one.
+ */
+export function outcomeCardId(toolMessageId: string | undefined, record: PendingApprovalRecord | undefined) {
+  return (record?.approval && record.messageId) || toolMessageId || record?.messageId;
 }
 
 /**
@@ -462,7 +493,8 @@ export function renderBuiltInToolEvent(event: ToolDisplayEvent, mode: 'cards' | 
   }
   // Approval: always cards (need Approve/Deny buttons). `useCards: false`
   // falls back to a plain "reply approve/deny" hint.
-  return formatToolApproval(event.displayName, event.argsSummary, event.toolCallId, true);
+  const delegatedToolCallId = event.kind === 'approval' ? event.delegatedToolCallId : undefined;
+  return formatToolApproval(event.displayName, event.argsSummary, event.toolCallId, true, delegatedToolCallId);
 }
 
 /**

@@ -2004,6 +2004,28 @@ export class WorkflowEventProcessor extends EventProcessor {
   }
 
   /**
+   * Stores a run's suspension only while the run has not ended, so a suspend that lands after a
+   * cancel can't reopen the run. Returns false when the run already ended and the suspension must
+   * not be published. A run that is not stored still publishes it.
+   */
+  async #writeSuspend(
+    workflowId: string,
+    runId: string,
+    runStorage: RunStorage,
+    suspension: UpdateWorkflowStateOptions & { status: 'suspended' },
+  ): Promise<boolean> {
+    if (await runStorage.updateHeader({ ...suspension, expectedStatus: UNENDED_RUN_STATUSES })) return true;
+    const stored = await runStorage.loadHeader();
+    if (!hasRunEnded(stored)) return true;
+    this.mastra.getLogger()?.debug('Dropping a workflow suspend: the run already ended', {
+      workflowId,
+      runId,
+      storedStatus: stored.status,
+    });
+    return false;
+  }
+
+  /**
    * Publishes `event` to `workflows-finish`, unless `toTopic` is false. A `terminal` event is reported to
    * `onWorkflowTerminal` first; when that callback is configured, a failure of either step throws
    * {@link WorkflowTerminalDeliveryError}.
@@ -5046,13 +5068,14 @@ export class WorkflowEventProcessor extends EventProcessor {
       if (shouldPersist) {
         await runStorage.writeState({ state: currentState, requestContext: withoutAuthToken(requestContext) });
         const suspendTracingContext = workflow.__getResumeTracingContext() ?? this.resolveSuspendTracingContext(runId);
-        await runStorage.updateHeader({
+        const stored = await this.#writeSuspend(workflowId, runId, runStorage, {
           status: 'suspended',
           result: undefined,
           suspendedPaths,
           resumeLabels,
           ...(suspendTracingContext ? { tracingContext: suspendTracingContext } : {}),
         });
+        if (!stored) return;
         await this.pruneAndRepersistSnapshot({ workflow, workflowId, runId });
       }
       // Hand a parent workflow a branch that is still suspended (the one that just
@@ -5653,7 +5676,7 @@ export class WorkflowEventProcessor extends EventProcessor {
 
             const suspendTracingContext =
               workflow.__getResumeTracingContext() ?? this.resolveSuspendTracingContext(runId);
-            await runStorage.updateHeader({
+            const stored = await this.#writeSuspend(workflowId, runId, runStorage, {
               status: 'suspended',
               result: undefined,
               suspendedPaths,
@@ -5662,6 +5685,7 @@ export class WorkflowEventProcessor extends EventProcessor {
               activeStepsPath,
               ...(suspendTracingContext ? { tracingContext: suspendTracingContext } : {}),
             });
+            if (!stored) return;
             await this.pruneAndRepersistSnapshot({ workflow, workflowId, runId });
           }
 
@@ -5966,7 +5990,7 @@ export class WorkflowEventProcessor extends EventProcessor {
         await runStorage.writeState({ state: currentState, requestContext: withoutAuthToken(requestContext) });
 
         const suspendTracingContext = workflow.__getResumeTracingContext() ?? this.resolveSuspendTracingContext(runId);
-        await runStorage.updateHeader({
+        const stored = await this.#writeSuspend(workflowId, runId, runStorage, {
           status: 'suspended',
           result: undefined,
           suspendedPaths,
@@ -5975,6 +5999,7 @@ export class WorkflowEventProcessor extends EventProcessor {
           activeStepsPath,
           ...(suspendTracingContext ? { tracingContext: suspendTracingContext } : {}),
         });
+        if (!stored) return;
         await this.pruneAndRepersistSnapshot({ workflow, workflowId, runId });
       }
 

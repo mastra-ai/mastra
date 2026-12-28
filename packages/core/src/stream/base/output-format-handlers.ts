@@ -30,17 +30,21 @@ type StreamTransformerStructuredOutput<OUTPUT> = Omit<StructuredOutputOptions<OU
  * @returns JSON text with control characters properly escaped inside string values
  */
 export function escapeUnescapedControlCharsInJsonStrings(text: string): string {
-  let result = '';
+  if (!/[\n\r\t]/.test(text)) {
+    return text;
+  }
+
+  // Copy unchanged runs with slice() instead of building the result char by char.
+  const parts: string[] = [];
+  let runStart = 0;
   let inString = false;
   let i = 0;
 
   while (i < text.length) {
     const char = text[i];
 
-    // Check for escape sequences
+    // Escape sequence - pass through both characters
     if (char === '\\' && i + 1 < text.length) {
-      // This is an escape sequence - pass through both characters
-      result += char + text[i + 1];
       i += 2;
       continue;
     }
@@ -48,35 +52,23 @@ export function escapeUnescapedControlCharsInJsonStrings(text: string): string {
     // Track string boundaries (unescaped quotes)
     if (char === '"') {
       inString = !inString;
-      result += char;
       i++;
       continue;
     }
 
-    // If inside a string, escape control characters
     if (inString) {
-      if (char === '\n') {
-        result += '\\n';
-        i++;
-        continue;
-      }
-      if (char === '\r') {
-        result += '\\r';
-        i++;
-        continue;
-      }
-      if (char === '\t') {
-        result += '\\t';
-        i++;
-        continue;
+      const escaped = char === '\n' ? '\\n' : char === '\r' ? '\\r' : char === '\t' ? '\\t' : undefined;
+      if (escaped) {
+        parts.push(text.slice(runStart, i), escaped);
+        runStart = i + 1;
       }
     }
 
-    result += char;
     i++;
   }
 
-  return result;
+  parts.push(text.slice(runStart));
+  return parts.join('');
 }
 
 function extractBalancedJsonObject(text: string): string | undefined {
@@ -682,6 +674,11 @@ export function createOutputHandler<OUTPUT = undefined>({ schema }: { schema?: P
   }
 }
 
+/** Below this accumulated length, partial objects are parsed on every delta. */
+const PARTIAL_PARSE_EAGER_LIMIT = 4096;
+/** Above the eager limit, re-parse once the unparsed tail reaches 1/N of the accumulated text. */
+const PARTIAL_PARSE_GROWTH_DIVISOR = 32;
+
 /**
  * Errors this transformer emits itself (validation, truncation, malformed enum), as opposed to
  * errors the provider streamed. They are enqueued before the model's `finish` chunk.
@@ -776,6 +773,8 @@ export function createObjectStreamTransformer<OUTPUT = undefined>({
       // Resolve structured output before finish: thread subscribers stop reading at that boundary.
       // Providers that omit finish are handled by the flush fallback below.
       if (chunk.type === 'finish') {
+        const lastPartial = await accumulator.flushPartial();
+        if (lastPartial) controller.enqueue(lastPartial);
         for (const finalChunk of (await accumulator.finalize())?.chunks ?? []) controller.enqueue(finalChunk);
       }
 
@@ -784,6 +783,8 @@ export function createObjectStreamTransformer<OUTPUT = undefined>({
     },
 
     async flush(controller) {
+      const lastPartial = await accumulator.flushPartial();
+      if (lastPartial) controller.enqueue(lastPartial);
       for (const finalChunk of (await accumulator.finalize())?.chunks ?? []) controller.enqueue(finalChunk);
     },
   });
@@ -829,6 +830,9 @@ export class StructuredOutputAccumulator<OUTPUT = undefined> {
   readonly #structuredOutput: StreamTransformerStructuredOutput<OUTPUT> | undefined;
   readonly #logger: IMastraLogger | undefined;
   #accumulatedText = '';
+  /** The newest text delta, while text up to it still waits for a partial parse. */
+  #unparsedChunk: Extract<ChunkType<OUTPUT>, { type: 'text-delta' }> | undefined;
+  #unparsedChars = 0;
   #previousObject: unknown = undefined;
   #runId: string | undefined;
   #finalized = false;
@@ -870,6 +874,8 @@ export class StructuredOutputAccumulator<OUTPUT = undefined> {
   /** Forgets the current step's text and outcome so the next step starts fresh. */
   reset(): void {
     this.#accumulatedText = '';
+    this.#unparsedChunk = undefined;
+    this.#unparsedChars = 0;
     this.#previousObject = undefined;
     this.#finalized = false;
     this.#finishReason = undefined;
@@ -877,12 +883,37 @@ export class StructuredOutputAccumulator<OUTPUT = undefined> {
   }
 
   /**
-   * Adds a text delta to the step's text.
-   * @returns The partial `object` chunk to emit when the parsed value changed
+   * Adds a text delta to the step's text. Each partial parse reads the whole text, so long text is
+   * parsed again only after it has grown by a fixed fraction, which keeps the total work linear.
+   * @returns The partial `object` chunk to emit when the text was parsed and its value changed
    */
   async appendText(chunk: Extract<ChunkType<OUTPUT>, { type: 'text-delta' }>): Promise<ChunkType<OUTPUT> | undefined> {
     if (typeof chunk.payload?.text !== 'string') return undefined;
-    this.#accumulatedText += chunk.payload.text;
+    const { text } = chunk.payload;
+    this.#accumulatedText += text;
+    this.#unparsedChunk = chunk;
+    this.#unparsedChars += text.length;
+
+    const { length } = this.#accumulatedText;
+    if (
+      length > PARTIAL_PARSE_EAGER_LIMIT &&
+      (!text.trim() || this.#unparsedChars * PARTIAL_PARSE_GROWTH_DIVISOR < length)
+    ) {
+      return undefined;
+    }
+    return this.flushPartial();
+  }
+
+  /**
+   * Parses text `appendText` has not parsed yet. Call it before `finalize`, so the last partial
+   * object is complete.
+   * @returns The partial `object` chunk to emit when the parsed value changed
+   */
+  async flushPartial(): Promise<ChunkType<OUTPUT> | undefined> {
+    const chunk = this.#unparsedChunk;
+    if (!chunk) return undefined;
+    this.#unparsedChunk = undefined;
+    this.#unparsedChars = 0;
 
     const result = await this.#handler.processPartialChunk({
       accumulatedText: this.#accumulatedText,

@@ -81,3 +81,44 @@ describe('Google server tool thought signatures (#34082)', () => {
     expect(result.thoughtSignature).toBe('SIG_RESULT');
   });
 });
+
+describe('Provider-executed tool signatures (#32431)', () => {
+  const chunk = (type: string, signature?: string) => ({
+    type,
+    payload: {
+      toolCallId: 'call_1',
+      toolName: 'hosted_lookup',
+      ...(type === 'tool-call' ? { args: { q: 'x' }, providerExecuted: true } : { result: { ok: true } }),
+      providerMetadata: { google: { ...(signature ? { signature } : {}), shared: type } },
+    },
+  });
+
+  it.each([
+    ['both are signed', 'SIG_CALL'],
+    ['only the result is signed', undefined],
+  ])('replays each half with its own signature when %s', async (_name, callSignature) => {
+    const built = buildMessagesFromChunks({
+      messageId: 'msg-1',
+      chunks: [
+        chunk('tool-call', callSignature),
+        chunk('tool-result', 'SIG_RESULT'),
+        { type: 'finish', payload: { finishReason: 'tool-calls', usage: {} } },
+      ] as any,
+    });
+    const ui = AIV6Adapter.toUIMessage(built[0]!);
+    const prompts = [
+      await new MessageList().add('hi', 'input').add(built, 'response').get.all.aiV5.llmPrompt(),
+      await convertToModelMessagesV6([ui] as any),
+      await new MessageList()
+        .add('hi', 'input')
+        .add(AIV6Adapter.fromUIMessage(ui), 'response')
+        .get.all.aiV5.llmPrompt(),
+    ];
+
+    for (const prompt of prompts) {
+      const { call, result } = replayedOptions(prompt);
+      expect(call).toEqual({ ...(callSignature ? { signature: callSignature } : {}), shared: 'tool-result' });
+      expect(result).toEqual({ signature: 'SIG_RESULT', shared: 'tool-result' });
+    }
+  });
+});

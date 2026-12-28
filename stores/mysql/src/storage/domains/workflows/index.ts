@@ -1,3 +1,4 @@
+import { restoreToolArgsOrder, saveToolArgsOrder } from '@internal/core/tool-args-order';
 import { ErrorCategory, ErrorDomain, MastraError } from '@mastra/core/error';
 import {
   TABLE_WORKFLOW_SNAPSHOT,
@@ -9,6 +10,7 @@ import {
   hasErrorCode,
   normalizePerPage,
   matchesExpectedWorkflowStatus,
+  mergeWorkflowStepResult,
   matchesRunFence,
   isRunFenceConflictError,
   resolveRunFence,
@@ -70,13 +72,16 @@ interface WorkflowRow {
 function parseSnapshot(snapshot: string | WorkflowRunState): WorkflowRunState | string {
   if (typeof snapshot === 'string') {
     try {
-      return JSON.parse(snapshot) as WorkflowRunState;
+      return restoreToolArgsOrder(JSON.parse(snapshot) as WorkflowRunState);
     } catch {
       return snapshot;
     }
   }
-  return snapshot;
+  return restoreToolArgsOrder(snapshot);
 }
+
+/** MySQL's JSON type reorders keys, so tool call arguments are saved with their key order. */
+const toSnapshotJson = (snapshot: WorkflowRunState) => JSON.stringify(snapshot, saveToolArgsOrder);
 
 const RUN_OWNERS_TABLE = formatTableName(TABLE_WORKFLOW_RUN_OWNERS as TABLE_NAMES);
 const RUN_ID = quoteIdentifier('runId', 'column name');
@@ -509,23 +514,21 @@ export class WorkflowsMySQL extends WorkflowsStorage {
         });
       }
 
-      const currentSnapshot = parseSnapshot(rows[0]!.snapshot) as WorkflowRunState;
-      const context = { ...(currentSnapshot.context ?? {}) };
-
-      context[stepId] = result;
-      if (state !== undefined) {
-        (context as Record<string, unknown>).__state = state;
-      }
-
-      const updatedSnapshot: WorkflowRunState = {
-        ...currentSnapshot,
-        context,
-        requestContext: { ...(currentSnapshot.requestContext ?? {}), ...(requestContext ?? {}) },
-      };
+      const updatedSnapshot = parseSnapshot(rows[0]!.snapshot) as WorkflowRunState;
+      updatedSnapshot.context ??= {};
+      // Concurrent foreach items each write the whole output array with only their own item set,
+      // so merge into the stored result instead of replacing it. The row lock serializes them.
+      const context = mergeWorkflowStepResult({
+        snapshot: updatedSnapshot,
+        stepId,
+        result,
+        requestContext: requestContext ?? {},
+        state,
+      });
 
       await connection.execute(
         `UPDATE ${formatTableName(TABLE_WORKFLOW_SNAPSHOT)} SET ${quoteIdentifier('snapshot', 'column name')} = ?, ${quoteIdentifier('updatedAt', 'column name')} = ? WHERE ${quoteIdentifier('workflow_name', 'column name')} = ? AND ${quoteIdentifier('run_id', 'column name')} = ?`,
-        [JSON.stringify(updatedSnapshot), transformToSqlValue(new Date()), workflowName, runId],
+        [toSnapshotJson(updatedSnapshot), transformToSqlValue(new Date()), workflowName, runId],
       );
 
       await connection.commit();
@@ -588,7 +591,7 @@ export class WorkflowsMySQL extends WorkflowsStorage {
 
       await connection.execute(
         `UPDATE ${formatTableName(TABLE_WORKFLOW_SNAPSHOT)} SET ${quoteIdentifier('snapshot', 'column name')} = ?, ${quoteIdentifier('updatedAt', 'column name')} = ? WHERE ${quoteIdentifier('workflow_name', 'column name')} = ? AND ${quoteIdentifier('run_id', 'column name')} = ?`,
-        [JSON.stringify(updatedSnapshot), transformToSqlValue(new Date()), workflowName, runId],
+        [toSnapshotJson(updatedSnapshot), transformToSqlValue(new Date()), workflowName, runId],
       );
       await connection.commit();
 
@@ -658,7 +661,7 @@ export class WorkflowsMySQL extends WorkflowsStorage {
            WHERE ${quoteIdentifier('workflow_name', 'column name')} = ? AND ${quoteIdentifier('run_id', 'column name')} = ?${guard}`,
               [
                 resourceId ?? null,
-                JSON.stringify(snapshot),
+                toSnapshotJson(snapshot),
                 transformToSqlValue(updatedAtValue),
                 workflowName,
                 runId,
@@ -683,7 +686,7 @@ export class WorkflowsMySQL extends WorkflowsStorage {
                   workflowName,
                   runId,
                   resourceId ?? null,
-                  JSON.stringify(snapshot),
+                  toSnapshotJson(snapshot),
                   transformToSqlValue(createdAtValue),
                   transformToSqlValue(updatedAtValue),
                 ],
@@ -706,7 +709,7 @@ export class WorkflowsMySQL extends WorkflowsStorage {
               workflowName,
               runId,
               resourceId ?? null,
-              JSON.stringify(snapshot),
+              toSnapshotJson(snapshot),
               transformToSqlValue(createdAtValue),
               transformToSqlValue(updatedAtValue),
             ],

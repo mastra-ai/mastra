@@ -350,7 +350,15 @@ export class MssqlObservationalMemory {
         });
         // The text was rewritten (not only appended to) since the snapshot: the reflection is stale.
         if (!plan) return stored;
-        return this.#rollOver(transaction, stored.id, plan.observations, plan.tokenCount, input.newRecordId, false);
+        return this.#rollOver(
+          transaction,
+          stored.id,
+          plan.observations,
+          plan.tokenCount,
+          input.newRecordId,
+          false,
+          currentRecord.metadata && { ...stored.metadata, ...currentRecord.metadata },
+        );
       }, 'createReflectionGeneration');
     } catch (error) {
       rethrowOrWrap(error, 'CREATE_REFLECTION_GENERATION', { currentRecordId: currentRecord.id });
@@ -829,7 +837,7 @@ export class MssqlObservationalMemory {
    * record in the same transaction. Carried columns are copied in SQL from the stored row:
    * buffered chunks move to the new generation; the cursor, buffering markers, pending tokens and
    * counters carry over; buffered reflection state does not (and is cleared on the retired row
-   * after a buffered swap).
+   * after a buffered swap). `metadata`, when given, replaces the stored metadata.
    */
   async #rollOver(
     transaction: sql.Transaction,
@@ -838,11 +846,13 @@ export class MssqlObservationalMemory {
     tokenCount: number,
     newRecordId: string | undefined,
     clearBufferedReflection: boolean,
+    metadata?: Record<string, unknown>,
   ): Promise<ObservationalMemoryRecord> {
     const id = newRecordId ?? globalThis.crypto.randomUUID();
     const now = new Date();
-    await transaction
-      .request()
+    const insert = transaction.request();
+    if (metadata) insert.input('metadata', TEXT_TYPE(), JSON.stringify(metadata));
+    await insert
       .input('id', ID_TYPE(), id)
       .input('observations', TEXT_TYPE(), observations)
       .input('tokenCount', sql.Int, Math.round(tokenCount))
@@ -865,7 +875,7 @@ export class MssqlObservationalMemory {
           [pendingMessageTokens], [totalTokensObserved], @tokenCount, [bufferedObservationChunks],
           0, 0, [isBufferingObservation], 0,
           [lastBufferedAtTokens], [lastBufferedAtTime],
-          [observedTimezone], [metadata], NULL, @now, @now
+          [observedTimezone], ${metadata ? '@metadata' : '[metadata]'}, NULL, @now, @now
         FROM ${this.#table} WHERE [id] = @storedId`,
       );
 

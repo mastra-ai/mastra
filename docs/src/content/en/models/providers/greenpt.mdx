@@ -7,7 +7,7 @@ description: "Browse GreenPT model IDs, capabilities, context windows, and prici
 
 # <img src="https://models.dev/logos/greenpt.svg" alt="GreenPT logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />GreenPT
 
-Access 48 GreenPT models through Mastra's model router. Authentication is handled automatically using the `GREENPT_API_KEY` environment variable.
+Access 49 GreenPT models through Mastra's model router. Authentication is handled automatically using the `GREENPT_API_KEY` environment variable.
 
 Learn more in the [GreenPT documentation](https://docs.greenpt.ai).
 
@@ -284,6 +284,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 131072,
     "inputCost": 1.17744,
     "outputCost": 4.70976
+  },
+  {
+    "model": "greenpt/glm-5.4",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 128000,
+    "inputCost": 1.2834,
+    "outputCost": 4.224525
   },
   {
     "model": "greenpt/gpt-oss-120b",

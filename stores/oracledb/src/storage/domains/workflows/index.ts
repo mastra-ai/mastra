@@ -1,3 +1,4 @@
+import { restoreToolArgsOrder, saveToolArgsOrder } from '@internal/core/tool-args-order';
 import { ErrorCategory } from '@mastra/core/error';
 import {
   isRunFenceConflictError,
@@ -11,6 +12,7 @@ import {
   executeRetentionPrune,
   resolveRetentionTargets,
   retentionCutoffMs,
+  mergeWorkflowStepResult,
 } from '@mastra/core/storage';
 import type {
   ClaimRunOwnershipInput,
@@ -285,17 +287,15 @@ export class WorkflowsOracle extends WorkflowsStorage {
         );
 
         const snapshot = parseSnapshot(existing.snapshot);
-        snapshot.context[stepId] = result;
-        if (state !== undefined) {
-          (snapshot.context as Record<string, unknown>).__state = state;
-        }
-        snapshot.requestContext = { ...(snapshot.requestContext ?? {}), ...requestContext };
+        // Concurrent foreach items each write the whole output array with only their own item set,
+        // so merge into the stored result instead of replacing it.
+        mergeWorkflowStepResult({ snapshot, stepId, result, requestContext, state });
 
         await client.none(this.workflowMergeSql(), {
           workflowName,
           runId,
           resourceId: existing?.resourceId ?? null,
-          snapshot: jsonBind(snapshot),
+          snapshot: snapshotBind(snapshot),
           createdAt: new Date(),
           updatedAt: new Date(),
         });
@@ -344,7 +344,7 @@ export class WorkflowsOracle extends WorkflowsStorage {
         const updatedSnapshot = { ...snapshot, ...state };
         await client.none(
           `UPDATE ${this.table()} SET snapshot = :snapshot, ${WORKFLOW_UPDATED_AT} = :updatedAt WHERE workflow_name = :workflowName AND run_id = :runId`,
-          { workflowName, runId, snapshot: jsonBind(updatedSnapshot), updatedAt: new Date() },
+          { workflowName, runId, snapshot: snapshotBind(updatedSnapshot), updatedAt: new Date() },
         );
         return updatedSnapshot;
       });
@@ -385,7 +385,7 @@ export class WorkflowsOracle extends WorkflowsStorage {
             workflowName,
             runId,
             resourceId: resourceId ?? null,
-            snapshot: jsonBind(snapshot),
+            snapshot: snapshotBind(snapshot),
             createdAt: createdAt ?? now,
             updatedAt: updatedAt ?? now,
           }),
@@ -773,9 +773,12 @@ function summarySnapshot(row: WorkflowSummaryRow): WorkflowRunState {
   return snapshot as unknown as WorkflowRunState;
 }
 
+/** Oracle's JSON type can reorder keys, so tool call arguments are saved with their key order. */
+const snapshotBind = (snapshot: WorkflowRunState) => jsonBind(snapshot, saveToolArgsOrder);
+
 function parseSnapshot(value: unknown): WorkflowRunState {
-  if (typeof value === 'string') return JSON.parse(value) as WorkflowRunState;
-  if (Buffer.isBuffer(value)) return JSON.parse(value.toString('utf8')) as WorkflowRunState;
-  if (value && typeof value === 'object') return value as WorkflowRunState;
+  if (typeof value === 'string') return restoreToolArgsOrder(JSON.parse(value) as WorkflowRunState);
+  if (Buffer.isBuffer(value)) return restoreToolArgsOrder(JSON.parse(value.toString('utf8')) as WorkflowRunState);
+  if (value && typeof value === 'object') return restoreToolArgsOrder(value as WorkflowRunState);
   throw new Error('Workflow snapshot is empty or invalid');
 }

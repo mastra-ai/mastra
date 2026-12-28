@@ -11,7 +11,10 @@ import type {
   GeminiLiveEventMap,
   GeminiVoiceModel,
   GeminiVoiceName,
+  GeminiThinkingLevel,
+  GeminiToolBehavior,
   GeminiToolConfig,
+  GeminiVideoFrameOptions,
   AudioConfig,
   GeminiLiveServerMessage,
   GeminiSessionConfig,
@@ -34,6 +37,22 @@ const DEFAULT_VOICE: GeminiVoiceName = 'Puck';
 // How many recently handled tool call ids to keep for duplicate suppression.
 // Insertion-ordered; the oldest id is evicted once the bound is reached.
 const MAX_TRACKED_TOOL_CALL_IDS = 512;
+
+/** Read an option that is either one value for every tool or a map keyed by tool name. */
+function perTool<T extends string>(option: T | Record<string, T> | undefined, toolName: string): T | undefined {
+  if (typeof option !== 'object') return option;
+  return Object.hasOwn(option, toolName) ? option[toolName] : undefined;
+}
+
+/** Returns undefined when no field is set, since non-thinking models may reject an empty config. */
+function toWireThinkingConfig(config: GeminiLiveVoiceConfig['thinkingConfig']) {
+  const wire = {
+    ...(config?.includeThoughts !== undefined && { include_thoughts: config.includeThoughts }),
+    ...(config?.thinkingBudget !== undefined && { thinking_budget: config.thinkingBudget }),
+    ...(config?.thinkingLevel !== undefined && { thinking_level: config.thinkingLevel }),
+  };
+  return Object.keys(wire).length > 0 ? wire : undefined;
+}
 
 // Treats only plain objects (own prototype chain ends at `Object.prototype` or `null`) as
 // proto-struct compatible — `Date`, `Map`, `Set`, `Error`, `RegExp`, and class instances all
@@ -751,6 +770,25 @@ export class GeminiLiveVoice extends MastraVoice<
   }
 
   /**
+   * Send one video frame or still image as realtime input. Call it repeatedly to stream video;
+   * the Live API processes at most one frame per second.
+   *
+   * @param frame Encoded JPEG or PNG bytes, or the same bytes as a base64 string.
+   */
+  async sendVideo(frame: Uint8Array | string, options?: GeminiVideoFrameOptions): Promise<void> {
+    this.validateConnectionState();
+
+    this.sendEvent('realtime_input', {
+      realtime_input: {
+        video: {
+          mime_type: options?.mimeType ?? 'image/jpeg',
+          data: typeof frame === 'string' ? frame : Buffer.from(frame).toString('base64'),
+        },
+      },
+    });
+  }
+
+  /**
    * Process speech from audio stream (traditional STT interface)
    */
   async listen(audioStream: NodeJS.ReadableStream, _options?: GeminiLiveVoiceOptions): Promise<string> {
@@ -963,18 +1001,15 @@ export class GeminiLiveVoice extends MastraVoice<
       // camelCase, the wire format is snake_case. Merge into any existing generation_config so a
       // speaker + thinkingConfig update in the same call don't clobber each other. Only emit when a
       // sub-field is set, so an empty `thinkingConfig: {}` is a no-op rather than a bare object.
-      const tc = config.thinkingConfig;
-      if (tc && (tc.includeThoughts !== undefined || tc.thinkingBudget !== undefined)) {
+      const thinkingConfig = toWireThinkingConfig(config.thinkingConfig);
+      if (thinkingConfig) {
         hasUpdates = true;
         updateMessage.session.generation_config = {
           ...updateMessage.session.generation_config,
-          thinking_config: {
-            ...(tc.includeThoughts !== undefined && { include_thoughts: tc.includeThoughts }),
-            ...(tc.thinkingBudget !== undefined && { thinking_budget: tc.thinkingBudget }),
-          },
+          thinking_config: thinkingConfig,
         };
 
-        this.options.thinkingConfig = tc;
+        this.options.thinkingConfig = config.thinkingConfig;
         this.log('Updating thinkingConfig');
       }
 
@@ -992,13 +1027,23 @@ export class GeminiLiveVoice extends MastraVoice<
       // and the `addTools()` registry — into a single `function_declarations` container so the
       // model receives every available tool. The multi-container shape previously emitted here
       // was accepted by Gemini at setup but suppressed tool_call frames mid-session, reintroducing #17018.
+      if (config.toolBehavior !== undefined) {
+        this.options.toolBehavior = config.toolBehavior;
+      }
+      if (config.toolResponseScheduling !== undefined) {
+        this.options.toolResponseScheduling = config.toolResponseScheduling;
+      }
+      if (config.tools !== undefined) {
+        this.options.tools = config.tools;
+      }
       const hasRegisteredTools = !!this.tools && Object.keys(this.tools).length > 0;
+      const behaviorChangesTools = config.toolBehavior !== undefined && !!this.options.tools?.length;
       // `config.tools: []` is the explicit-clear signal; honor it even when the `addTools()`
       // registry is non-empty, otherwise the caller has no way to remove all tools mid-session.
       const isExplicitClear = Array.isArray(config.tools) && config.tools.length === 0;
-      if (config.tools !== undefined || hasRegisteredTools) {
+      if (config.tools !== undefined || hasRegisteredTools || behaviorChangesTools) {
         hasUpdates = true;
-        const declarations = isExplicitClear ? [] : this.buildToolDeclarations(config.tools, this.tools);
+        const declarations = isExplicitClear ? [] : this.buildToolDeclarations(this.options.tools, this.tools);
         if (declarations.length > 0) {
           updateMessage.session.tools = [{ function_declarations: declarations }];
         } else {
@@ -1744,6 +1789,7 @@ export class GeminiLiveVoice extends MastraVoice<
               id: toolId,
               name: toolName,
               response: { error: `Tool "${toolName}" not found` },
+              ...this.toolScheduling(toolName),
             },
           ],
         },
@@ -1789,6 +1835,7 @@ export class GeminiLiveVoice extends MastraVoice<
               id: toolId,
               name: toolName,
               response: responsePayload,
+              ...this.toolScheduling(toolName),
             },
           ],
         },
@@ -1808,6 +1855,7 @@ export class GeminiLiveVoice extends MastraVoice<
               id: toolId,
               name: toolName,
               response: { error: errorMessage },
+              ...this.toolScheduling(toolName),
             },
           ],
         },
@@ -1822,6 +1870,11 @@ export class GeminiLiveVoice extends MastraVoice<
         error,
       });
     }
+  }
+
+  private toolScheduling(toolName: string) {
+    const scheduling = perTool(this.options.toolResponseScheduling, toolName);
+    return scheduling ? { scheduling } : {};
   }
 
   /**
@@ -1902,15 +1955,14 @@ export class GeminiLiveVoice extends MastraVoice<
    * `modelTurn.parts.text` is the spoken response.
    *
    * Used to decide whether `modelTurn.parts.text` should be emitted as
-   * `thinking` (native-audio) or `writing` (non-native-audio). All native-audio
-   * model IDs in `GeminiVoiceModel` contain the literal substring
-   * `native-audio`, so a substring check is sufficient and forward-compatible
-   * with new variants that follow the same naming convention.
+   * `thinking` (native-audio) or `writing` (non-native-audio). The 2.5 models
+   * carry `native-audio` in their ID; the 3.8 and 4 Live models are native-audio
+   * too but don't say so in the name.
    * @private
    */
   private isNativeAudioModel(): boolean {
     const model = this.options.model ?? DEFAULT_MODEL;
-    return model.includes('native-audio');
+    return /native-audio|^gemini-(?:3\.8|4)-live/.test(model);
   }
 
   /**
@@ -1968,6 +2020,7 @@ export class GeminiLiveVoice extends MastraVoice<
         thinking_config?: {
           include_thoughts?: boolean;
           thinking_budget?: number;
+          thinking_level?: GeminiThinkingLevel;
         };
       };
       system_instruction?: {
@@ -2048,12 +2101,9 @@ export class GeminiLiveVoice extends MastraVoice<
     // the translation done for `speech_config` above. Only emit `thinking_config` when at least
     // one sub-field is set, so an empty `thinkingConfig: {}` is a no-op and the setup frame stays
     // byte-for-byte unchanged — a bare `thinking_config: {}` may be rejected by non-thinking models.
-    const setupThinking = this.options.thinkingConfig;
-    if (setupThinking && (setupThinking.includeThoughts !== undefined || setupThinking.thinkingBudget !== undefined)) {
-      generationConfig.thinking_config = {
-        ...(setupThinking.includeThoughts !== undefined && { include_thoughts: setupThinking.includeThoughts }),
-        ...(setupThinking.thinkingBudget !== undefined && { thinking_budget: setupThinking.thinkingBudget }),
-      };
+    const setupThinking = toWireThinkingConfig(this.options.thinkingConfig);
+    if (setupThinking) {
+      generationConfig.thinking_config = setupThinking;
     }
 
     // Build the Live API setup message
@@ -2316,8 +2366,17 @@ export class GeminiLiveVoice extends MastraVoice<
   private buildToolDeclarations(
     configTools: GeminiToolConfig[] | undefined,
     registeredTools: ToolsInput | undefined,
-  ): Array<{ name: string; description?: string; parameters?: unknown }> {
-    const declarations: Array<{ name: string; description?: string; parameters?: unknown }> = [];
+  ): Array<{ name: string; description?: string; parameters?: unknown; behavior?: GeminiToolBehavior }> {
+    const declarations: Array<{
+      name: string;
+      description?: string;
+      parameters?: unknown;
+      behavior?: GeminiToolBehavior;
+    }> = [];
+    const withBehavior = (name: string) => {
+      const behavior = perTool(this.options.toolBehavior, name);
+      return behavior ? { behavior } : {};
+    };
 
     if (configTools && configTools.length > 0) {
       for (const tool of configTools) {
@@ -2325,6 +2384,7 @@ export class GeminiLiveVoice extends MastraVoice<
           name: tool.name,
           description: tool.description,
           parameters: tool.parameters,
+          ...withBehavior(tool.name),
         });
       }
     }
@@ -2349,6 +2409,7 @@ export class GeminiLiveVoice extends MastraVoice<
             name: toolName,
             description: tool.description || `Tool: ${toolName}`,
             parameters,
+            ...withBehavior(toolName),
           });
         } catch (error) {
           this.log('Failed to process tool', { toolName, error });
@@ -2412,4 +2473,11 @@ export class GeminiLiveVoice extends MastraVoice<
   }
 }
 
-export type { GeminiAudioTranscriptionConfig, IncrementalTurn } from './types';
+export type {
+  GeminiAudioTranscriptionConfig,
+  GeminiThinkingLevel,
+  GeminiToolBehavior,
+  GeminiToolResponseScheduling,
+  GeminiVideoFrameOptions,
+  IncrementalTurn,
+} from './types';

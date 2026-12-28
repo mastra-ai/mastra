@@ -179,7 +179,7 @@ export function aiV4CoreMessageToV1PromptMessage(coreMessage: CoreMessageV4): La
 
 /**
  * Deep-copy plain objects with their keys sorted, so the serialized bytes of tool
- * payloads depend only on content. Storage such as Postgres `jsonb` reorders object
+ * results depend only on content. Storage such as Postgres `jsonb` reorders object
  * keys, and an unstable prompt busts provider prompt caches on resumed runs.
  * Arrays keep their order; non-plain values (Dates, Uint8Arrays, class instances) pass through.
  */
@@ -291,7 +291,7 @@ export function aiV5ModelMessageToV2PromptMessage(modelMessage: AIV5Type.ModelMe
         roleContent[role].push({
           ...part,
           toolName: sanitizeToolName(part.toolName),
-          input: sortKeysDeep(part.input ?? {}),
+          input: part.input ?? {},
         });
         break;
       }

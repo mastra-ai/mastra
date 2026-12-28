@@ -1021,7 +1021,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
                 getObservabilityContext(),
                 options.requestContext,
                 self.messageList,
-                0,
+                options.processorRetryCount ?? 0,
                 streamWriter,
                 options.abortSignal,
               );
@@ -1055,7 +1055,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
                 getObservabilityContext(),
                 options.requestContext,
                 self.messageList,
-                0,
+                options.processorRetryCount ?? 0,
                 streamWriter,
                 options.abortSignal,
               );
@@ -1088,7 +1088,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
               getObservabilityContext(),
               options.requestContext,
               self.messageList,
-              0,
+              options.processorRetryCount ?? 0,
               {
                 custom: async (data, writerOptions) => {
                   persistProcessorDataChunk(
@@ -1936,14 +1936,18 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
                   let processedEarlierText: string | undefined;
                   let processedEarlierMessage: MastraDBMessage | undefined;
                   try {
-                    self.messageList = await self.processorRunner.runOutputProcessors(
-                      self.messageList,
-                      resolveObservabilityContext(options),
-                      self.#options.requestContext,
-                      0,
-                      outputResultWriter,
-                      outputResult,
-                    );
+                    const { processorRunner } = self;
+                    const runProcessors = () =>
+                      processorRunner.runOutputProcessors(
+                        self.messageList,
+                        resolveObservabilityContext(options),
+                        self.#options.requestContext,
+                        0,
+                        outputResultWriter,
+                        outputResult,
+                      );
+                    const { whileSavingReply } = self.#options;
+                    self.messageList = await (whileSavingReply ? whileSavingReply(runProcessors) : runProcessors());
 
                     const responseMessages = self.messageList.get.response.db();
                     const resolvedProcessedStepMessage = resolveOutputMessageSkippingCompletionChecks(self.messageList);

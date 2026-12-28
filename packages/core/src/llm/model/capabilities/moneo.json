@@ -21,6 +21,11 @@
         "values": ["none", "low", "medium", "high", "xhigh", "max"]
       }
     ],
+    "qwen3-235b:web": [
+      {
+        "type": "toggle"
+      }
+    ],
     "gpt-5-4-mini": [
       {
         "type": "effort",
@@ -40,11 +45,6 @@
       {
         "type": "effort",
         "values": ["low", "high", "max"]
-      }
-    ],
-    "qwen3-235b:web": [
-      {
-        "type": "toggle"
       }
     ]
   }

@@ -121,7 +121,11 @@ export async function resolveModelConfig(
   }
 
   // If it's already a LanguageModel, wrap it with the appropriate wrapper
-  if (modelConfig !== null && typeof modelConfig === 'object' && 'specificationVersion' in modelConfig) {
+  if (
+    modelConfig !== null &&
+    (typeof modelConfig === 'object' || typeof modelConfig === 'function') &&
+    'specificationVersion' in modelConfig
+  ) {
     if (modelConfig.specificationVersion === 'v2') {
       return new AISDKV5LanguageModel(modelConfig as LanguageModelV2);
     }

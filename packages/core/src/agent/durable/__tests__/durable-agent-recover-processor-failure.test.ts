@@ -105,7 +105,7 @@ async function startProcess(broken: Broken) {
     recovery: { durableAgents: 'auto' },
   });
   const workflows = (await mastra.getStorage()!.getStore('workflows'))!;
-  return { durableAgent, workflows, state, DurableProcessorRebuildError };
+  return { durableAgent, workflows, memory, state, DurableProcessorRebuildError };
 }
 
 async function drain(stream: { fullStream: AsyncIterable<any> }) {
@@ -155,6 +155,8 @@ describe('DurableAgent.recover() with failing resolvers', () => {
 
       const restarted = await startProcess(broken);
       for (const row of checkpoint.rows) await restarted.workflows.persistWorkflowSnapshot(row);
+      // The thread outlives the crash with the run's rows.
+      await restarted.memory.createThread({ threadId: 'thread-1', resourceId: 'user-1' });
 
       restarted.state.down = true;
       const failure = await restarted.durableAgent.recover(runId).then(

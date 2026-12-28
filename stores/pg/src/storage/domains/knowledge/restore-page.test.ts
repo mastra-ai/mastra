@@ -84,6 +84,40 @@ it('restores the original record, notes, both link directions and activity but n
   await expect(restore(deleted)).rejects.toMatchObject({ reason: 'changed' });
 });
 
+it('restores a page saved before an optional property was added and refuses one that no longer fits', async () => {
+  const open = (extra: Record<string, { type: 'string' }>, required = ['count']) =>
+    new Knowledge({
+      storage,
+      scopes,
+      propertySchemas: {
+        order: {
+          strict: true,
+          revision: 'v1',
+          types: {
+            sale: {
+              label: 'Sale',
+              propertiesSchema: { type: 'object', properties: { count: { type: 'number' }, ...extra }, required },
+            },
+          },
+        },
+      },
+    });
+  const facts = { schema: 'order', type: 'sale', properties: { count: 1 } };
+  const added = { note: { type: 'string' as const } };
+  const { page } = await open({}).upsertPage({ scope, path: 'order', name: 'Order', ...facts });
+  const deleted = await remove(page);
+
+  await expect(open(added, ['count', 'note']).restoreDeletedPage(input(deleted))).rejects.toMatchObject({
+    reason: 'schema_invalid',
+  });
+  expect(await open(added).restoreDeletedPage(input(deleted))).toMatchObject({
+    id: page.id,
+    version: deleted.version + 1,
+    properties: { count: 1 },
+    schemaBinding: page.schemaBinding,
+  });
+});
+
 it('requires a live parent and restores a sequence child in place', async () => {
   const store = await host.getStorage();
   const parent = await create('parent');

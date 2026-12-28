@@ -62,7 +62,8 @@ const prompt = buildBasePrompt({
     {
       name: 'gitBranch',
       type: 'string',
-      description: 'Current git branch, if the project is a git repository.',
+      description:
+        'Current git branch. Pass an empty string to state that the project is not a git repository. Omit it to leave the line out of the prompt.',
       isOptional: true,
     },
     {

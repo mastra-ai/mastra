@@ -1692,7 +1692,8 @@ export function KnowledgePageExplorer({
             pinnedIds={graph.pinnedIds}
             selectedPageId={selectedPageId}
             onSelect={selectFromTree}
-            initiallyExpanded={focusScope ? [focusScope.id] : undefined}
+            // One scope alone and all scopes are separate trees: carry what is open from one to the other.
+            initiallyExpanded={focusScope ? [...treeExpanded, focusScope.id] : treeExpanded}
             onExpandedChange={onTreeExpandedChange}
             {...(source.useTreeLevels ? { mayHaveChildren: lazy.mayHaveChildren, loadMore: lazy.loadMore } : {})}
             {...(hostPreviews

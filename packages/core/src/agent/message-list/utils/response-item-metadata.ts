@@ -22,21 +22,39 @@ export const RESPONSE_RESULT_ITEM_ID_KEY = 'resultItemId';
  */
 const RESULT_THOUGHT_SIGNATURE_KEY = 'resultThoughtSignature';
 
+/**
+ * Same, for providers that sign each half under `signature` (e.g. the Gemini
+ * Interactions API's `tool_search_call` / `tool_search_result`).
+ */
+const RESULT_SIGNATURE_KEY = 'resultSignature';
+
 type Namespace = Record<string, unknown>;
 
 function isNamespace(value: unknown): value is Namespace {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
-function toResultSignatureNamespace(namespace: Namespace): Namespace {
-  const { [RESULT_THOUGHT_SIGNATURE_KEY]: resultSignature, thoughtSignature: _callSignature, ...rest } = namespace;
-  return resultSignature == null ? rest : { ...rest, thoughtSignature: resultSignature };
+function hasResultSignature(namespace: Namespace): boolean {
+  return RESULT_THOUGHT_SIGNATURE_KEY in namespace || RESULT_SIGNATURE_KEY in namespace;
+}
+
+function toSignatureNamespace(namespace: Namespace, half: 'tool-call' | 'tool-result'): Namespace {
+  const {
+    [RESULT_THOUGHT_SIGNATURE_KEY]: resultThoughtSignature,
+    [RESULT_SIGNATURE_KEY]: resultSignature,
+    ...result
+  } = namespace;
+  if (half === 'tool-call') return result;
+  if (resultThoughtSignature === null) delete result.thoughtSignature;
+  else if (resultThoughtSignature !== undefined) result.thoughtSignature = resultThoughtSignature;
+  if (resultSignature !== undefined) result.signature = resultSignature;
+  return result;
 }
 
 /**
  * Merges a tool result's provider metadata into its call's, per namespace. The
  * result wins on conflict, except for values that identify each half on replay
- * (Responses item ids, Google server tool signatures): both are kept.
+ * (Responses item ids, signatures): both are kept.
  */
 export function mergeToolResultProviderMetadata(
   callMetadata: Record<string, unknown> | undefined,
@@ -61,21 +79,25 @@ export function mergeToolResultProviderMetadata(
       else namespace.thoughtSignature = existing.thoughtSignature;
       namespace[RESULT_THOUGHT_SIGNATURE_KEY] = incoming.thoughtSignature ?? null;
     }
+    if (typeof incoming.signature === 'string' && existing.signature !== incoming.signature) {
+      if (existing.signature === undefined) delete namespace.signature;
+      else namespace.signature = existing.signature;
+      namespace[RESULT_SIGNATURE_KEY] = incoming.signature;
+    }
     merged[provider] = namespace;
   }
   return preserveResponseItemIdsOnMerge(callMetadata, resultMetadata, merged);
 }
 
-/** Gives one half of a replayed tool pair its own thought signature. Returns the input when nothing is stored. */
-export function splitResultThoughtSignature<T extends Record<string, unknown>>(
+/** Gives one half of a replayed tool pair its own signature. Returns the input when nothing is stored. */
+export function splitResultSignature<T extends Record<string, unknown>>(
   providerMetadata: T,
   half: 'tool-call' | 'tool-result',
 ): T {
   let result = providerMetadata;
   for (const [provider, namespace] of Object.entries(providerMetadata)) {
-    if (!isNamespace(namespace) || !(RESULT_THOUGHT_SIGNATURE_KEY in namespace)) continue;
-    const { [RESULT_THOUGHT_SIGNATURE_KEY]: _removed, ...call } = namespace;
-    result = { ...result, [provider]: half === 'tool-result' ? toResultSignatureNamespace(namespace) : call };
+    if (!isNamespace(namespace) || !hasResultSignature(namespace)) continue;
+    result = { ...result, [provider]: toSignatureNamespace(namespace, half) };
   }
   return result;
 }
@@ -150,8 +172,8 @@ function preserveResponseItemIdsOnMerge(
 /**
  * Builds result-side provider metadata from a merged tool part's metadata:
  * `{ <provider>: { itemId: <resultItemId> } }` for each namespace carrying a
- * {@link RESPONSE_RESULT_ITEM_ID_KEY}, plus any Google server tool namespace
- * whose result signature differs. Returns undefined when no namespace does (the common case — most tools share one item id across call/result).
+ * {@link RESPONSE_RESULT_ITEM_ID_KEY}, plus any namespace whose result
+ * signature differs. Returns undefined when no namespace does (the common case — most tools share one item id across call/result).
  */
 export function getResponseResultProviderMetadata(
   providerMetadata: Record<string, unknown> | undefined,
@@ -166,8 +188,8 @@ export function getResponseResultProviderMetadata(
     result = { ...result, [provider]: { itemId: resultItemId } };
   }
   for (const [provider, namespace] of Object.entries(providerMetadata)) {
-    if (!isNamespace(namespace) || !(RESULT_THOUGHT_SIGNATURE_KEY in namespace)) continue;
-    result = { ...result, [provider]: toResultSignatureNamespace(namespace) };
+    if (!isNamespace(namespace) || !hasResultSignature(namespace)) continue;
+    result = { ...result, [provider]: toSignatureNamespace(namespace, 'tool-result') };
   }
   return result;
 }
@@ -196,7 +218,7 @@ export function getResponseResultItemId(
  */
 export function omitResultSideMetadata<T extends Record<string, unknown> | undefined>(providerMetadata: T): T {
   if (!providerMetadata) return providerMetadata;
-  let result: NonNullable<T> = splitResultThoughtSignature(providerMetadata, 'tool-call');
+  let result: NonNullable<T> = splitResultSignature(providerMetadata, 'tool-call');
   for (const provider of RESPONSE_ITEM_ID_PROVIDERS) {
     const namespace = result[provider] as Record<string, unknown> | undefined;
     if (!namespace || !(RESPONSE_RESULT_ITEM_ID_KEY in namespace)) continue;

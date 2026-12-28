@@ -21,7 +21,7 @@ import {
   getResponseResultItemId,
   RESPONSE_ITEM_ID_PROVIDERS,
   RESPONSE_RESULT_ITEM_ID_KEY,
-  splitResultThoughtSignature,
+  splitResultSignature,
 } from '../utils/response-item-metadata';
 import { normalizeToolOutput } from '../utils/unwrap-legacy-tool-output';
 
@@ -157,7 +157,7 @@ function isUnreplayableHostedToolSearchPart(part: AIV5Type.ToolUIPart): boolean 
 }
 
 /**
- * Splits merged Responses item ids and Google server tool signatures back onto
+ * Splits merged Responses item ids and signatures back onto
  * their own tool parts.
  *
  * A stored tool part holds the result's item id under `resultItemId` when it
@@ -178,7 +178,7 @@ function splitResponsesToolItemReferences(modelMessages: AIV5Type.ModelMessage[]
       const original = (part as { providerOptions?: Record<string, Record<string, unknown>> }).providerOptions;
       if (!original) return part;
 
-      const providerOptions = splitResultThoughtSignature(original, part.type);
+      const providerOptions = splitResultSignature(original, part.type);
       let rewritten = providerOptions === original ? undefined : providerOptions;
       const split = new Set<string>();
       for (const provider of RESPONSE_ITEM_ID_PROVIDERS) {

@@ -655,6 +655,61 @@ describe('temporal workflow runtime helper module', () => {
     });
   });
 
+  it('runs a nested workflow in a branch as a child workflow', async () => {
+    const yes = vi.fn(async () => true);
+    const activity = vi.fn(async ({ inputData }) => ({ value: `${inputData.value}-activity` }));
+    proxyActivities.mockReturnValue({ yes, activity });
+    executeChild.mockResolvedValue({ result: { value: 'child-output' } });
+
+    const { createWorkflow } = await import('./temporal-workflow-runtime.mjs');
+    const workflow = createWorkflow('parent')
+      .branch([
+        ['yes', { type: 'childWorkflow', workflowType: 'childWorkflow', id: 'child' }],
+        ['yes', 'activity'],
+      ])
+      .commit();
+    const result = await workflow({ inputData: { value: 'in' } });
+
+    expect(executeChild).toHaveBeenCalledExactlyOnceWith('childWorkflow', {
+      args: [{ inputData: { value: 'in' }, validateInputs: true, workflowId: 'parent' }],
+    });
+    expect(result).toMatchObject({
+      result: { child: { value: 'child-output' }, activity: { value: 'in-activity' } },
+      steps: { child: succeeded({ value: 'child-output' }), activity: succeeded({ value: 'in-activity' }) },
+    });
+  });
+
+  it.each(['dowhile', 'dountil'] as const)('runs a nested workflow in %s as a child workflow', async loop => {
+    const check = vi.fn(async ({ inputData }) => (loop === 'dowhile' ? inputData.value < 2 : inputData.value >= 2));
+    proxyActivities.mockReturnValue({ check });
+    executeChild.mockImplementation(async (_type, { args }) => ({ result: { value: args[0].inputData.value + 1 } }));
+
+    const { createWorkflow } = await import('./temporal-workflow-runtime.mjs');
+    const child = { type: 'childWorkflow' as const, workflowType: 'childWorkflow', id: 'child' };
+    const workflow = createWorkflow('parent')[loop](child, 'check').commit();
+    const result = await workflow({ inputData: { value: 0 } });
+
+    expect(executeChild.mock.calls.map(([type, { args }]) => [type, args[0].inputData])).toEqual([
+      ['childWorkflow', { value: 0 }],
+      ['childWorkflow', { value: 1 }],
+    ]);
+    expect(result).toMatchObject({ result: { value: 2 }, steps: { child: succeeded({ value: 2 }) } });
+  });
+
+  it('runs a nested workflow in foreach as one child workflow per item', async () => {
+    proxyActivities.mockReturnValue({});
+    executeChild.mockImplementation(async (_type, { args }) => ({ result: args[0].inputData + 10 }));
+
+    const { createWorkflow } = await import('./temporal-workflow-runtime.mjs');
+    const workflow = createWorkflow('parent')
+      .foreach({ type: 'childWorkflow', workflowType: 'childWorkflow' }, { concurrency: 2 })
+      .commit();
+    const result = await workflow({ inputData: [1, 2, 3] });
+
+    expect(executeChild).toHaveBeenCalledTimes(3);
+    expect(result).toMatchObject({ result: [11, 12, 13], steps: { childWorkflow: succeeded([11, 12, 13]) } });
+  });
+
   it('executes foreach entries with configured concurrency', async () => {
     const map = vi.fn(async ({ inputData }) => ({ value: inputData.value + 10 }));
     proxyActivities.mockReturnValue({ map });
@@ -925,6 +980,36 @@ describe('temporal workflow runtime helper module', () => {
     expect(activity).not.toHaveBeenCalled();
     // Every id here resolves to a deadline in the past, the timer the pre-fix runtime started.
     expect(sleep).toHaveBeenCalledWith(0);
+  });
+
+  // A run that recorded a trace before control-flow spans existed has none of their span Activities
+  // in its history. `patched` returning false for their patch id stands in for that history.
+  it('replays a traced run from before control-flow spans without their span Activities', async () => {
+    patched.mockImplementation(patchId => patchId === 'mastra.tracing');
+    const startSpan = vi.fn(async () => ({
+      snapshot: { id: 'span-1', traceId: 'trace-1' },
+      context: { traceId: 'trace-1', spanId: 'span-1' },
+    }));
+    const endSpan = vi.fn(async () => {});
+    proxyActivities.mockReturnValue({
+      pack: async () => ({}),
+      ship: async () => ({}),
+      'mastra.span.start': startSpan,
+      'mastra.span.end': endSpan,
+    });
+
+    const { createWorkflow } = await import('./temporal-workflow-runtime.mjs');
+    const workflow = createWorkflow('parent')
+      .parallel([
+        { type: 'step', step: { id: 'pack' } },
+        { type: 'step', step: { id: 'ship' } },
+      ])
+      .sleep(10)
+      .commit();
+
+    await expect(workflow({ inputData: {}, tracing: {} })).resolves.toMatchObject({ status: 'success' });
+    expect(startSpan).toHaveBeenCalledTimes(1);
+    expect(endSpan).toHaveBeenCalledTimes(1);
   });
 
   it('invokes a non-date-like activity id without asking for a version marker', async () => {

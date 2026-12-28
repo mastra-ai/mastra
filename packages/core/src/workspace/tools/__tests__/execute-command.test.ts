@@ -1254,9 +1254,64 @@ describe('executeCommandTool data chunks', () => {
       },
     );
 
-    it('falls back to the guard when capability is unknown and the pipeline cannot fit twice', async () => {
-      const command = `false | printf '%s' "${'é'.repeat(34_000)}" | tail -1`;
+    describe.each([
+      ['dash', dashLacksPipefail],
+      ['bash', bashHasPipefail],
+    ] as const)('a pipeline too long to repeat, in %s with unknown capability', (shell, available) => {
+      it.skipIf(!available).each(['é'.repeat(34_000), "'".repeat(74_000)])(
+        'reports the upstream failure and keeps the output (%#)',
+        async payload => {
+          const { status, stdout, stderr } = await runInShell(shell, `exit 7 | printf '%s' "${payload}" | tail -1`);
+          expect({ status, stdout, stderr }).toEqual({ status: 7, stdout: payload, stderr: '' });
+        },
+      );
+
+      it.skipIf(!available)('reports the rightmost failure', async () => {
+        const command = `exit 3 | : "${'x'.repeat(70_000)}" | exit 4 | true | tail -1`;
+        expect((await runInShell(shell, command)).status).toBe(4);
+      });
+
+      it.skipIf(!available)('keeps the previous status and succeeds when every stage does', async () => {
+        const payload = 'x'.repeat(70_000);
+        const { status, stdout, stderr } = await runInShell(shell, `false; printf '%s:%s' "$?" "${payload}" | tail -1`);
+        expect({ status, stdout, stderr }).toEqual({ status: 0, stdout: `1:${payload}`, stderr: '' });
+      });
+    });
+
+    it.skipIf(!bashHasPipefail)('keeps native line numbers in bash for a pipeline too long to repeat', async () => {
+      const command = `true\nfalse |\n printf '%s:%s' "$LINENO" "${'x'.repeat(70_000)}" | tail -1`;
+      const native = spawnSync('bash', ['-c', `set -o pipefail; ${command}`], { encoding: 'utf8' });
+      const { status, stdout, stderr } = await runInShell('bash', command);
+      expect({ status, stdout, stderr }).toEqual({ status: 1, stdout: native.stdout, stderr: '' });
+    });
+
+    it.each([
+      ['cannot fit even once', `false | printf '%s' "${'x'.repeat(123_000)}" | tail -1`],
+      ['reads BASH_SUBSHELL and cannot fit twice', `false | echo "$BASH_SUBSHELL${'x'.repeat(70_000)}" | tail -1`],
+      ...[
+        'return 3',
+        'ret\\urn 3',
+        'caller 0',
+        'local x=1',
+        'echo "$BASH_SOURCE"',
+        'echo "$BASH_LINENO"',
+        'echo "$BASH_ARGC"',
+        'echo "$BASH_ARGV"',
+      ].map(stage => [`runs ${stage} and cannot fit twice`, `${stage} | : "${'x'.repeat(70_000)}" | tail -1`]),
+    ])('falls back to the guard when capability is unknown and the pipeline %s', async (_label, command) => {
       expect(await receivedCommandFor(command)).toBe(`(set -o pipefail) 2>/dev/null && set -o pipefail; ${command}`);
+    });
+
+    it('still shares the stages of a long pipeline that names /usr/local', async () => {
+      const command = `/usr/local/bin/tool | : "${'x'.repeat(70_000)}" | tail -1`;
+      expect(await receivedCommandFor(command)).toContain('__mastra_pf_stage0() { /usr/local/bin/tool');
+    });
+
+    it.skipIf(!bashHasPipefail)('keeps the native result of return in a pipeline too long to repeat', async () => {
+      const command = `return 3 | : "${'x'.repeat(70_000)}" | tail -1`;
+      const native = spawnSync('bash', ['-c', `set -o pipefail; ${command}`], { encoding: 'utf8' });
+      const { status, stdout } = await runInShell('bash', command);
+      expect({ status, stdout }).toEqual({ status: native.status, stdout: native.stdout });
     });
 
     it.skipIf(!bashHasPipefail)(

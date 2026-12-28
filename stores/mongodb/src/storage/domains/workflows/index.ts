@@ -1,6 +1,8 @@
 import { ErrorDomain, ErrorCategory, MastraError } from '@mastra/core/error';
 import {
+  createEmptyWorkflowSnapshot,
   createStorageErrorId,
+  mergeWorkflowStepResult,
   isRunFenceConflictError,
   resolveRunFence,
   WorkflowsStorage,
@@ -100,6 +102,9 @@ function toRunOwnershipRecord(doc: Document): RunOwnershipRecord {
     live: Boolean(doc.live),
   };
 }
+
+/** How many times `updateWorkflowResults` reads and merges again after another write won. */
+const UPDATE_RESULTS_MAX_ATTEMPTS = 100;
 
 export class WorkflowsStorageMongoDB extends WorkflowsStorage {
   #connector: MongoDBConnector;
@@ -393,73 +398,62 @@ export class WorkflowsStorageMongoDB extends WorkflowsStorage {
     const check = this.#runFenceCheck(fence, runId, 'updateWorkflowResults');
     try {
       const collection = await this.getCollection(TABLE_WORKFLOW_SNAPSHOT);
-      const now = new Date();
-      const contextUpdate: Record<string, unknown> = { [stepId]: result };
-      if (state !== undefined) {
-        contextUpdate.__state = state;
-      }
-
-      // Default snapshot structure for new entries
-      const defaultSnapshot = {
-        context: {},
-        activePaths: [],
-        timestamp: Date.now(),
-        suspendedPaths: {},
-        activeStepsPath: {},
-        resumeLabels: {},
-        serializedStepGraph: [],
-        status: 'pending',
-        value: {},
-        waitingPaths: {},
-        runId: runId,
-        requestContext: {},
-      };
-
-      // Use findOneAndUpdate with aggregation pipeline for atomic read-modify-write
-      // This ensures concurrent updates don't overwrite each other
-      const updatedDoc = await withRunFence(this.#connector, check, session =>
-        collection.findOneAndUpdate(
+      // Concurrent foreach items each write the whole output array with only their own item set,
+      // so the stored step result is merged with core's merge and written only if the snapshot has
+      // not changed since it was read; otherwise read and merge again. `$literal` keeps strings
+      // that start with `$` in the stored snapshot from being read as field paths.
+      for (let attempt = 0; ; attempt++) {
+        const doc = await collection.findOne(
           { workflow_name: workflowName, run_id: runId },
-          [
-            {
-              $set: {
-                workflow_name: workflowName,
-                run_id: runId,
-                // If snapshot doesn't exist, use default; otherwise merge
-                snapshot: {
-                  $mergeObjects: [
-                    // Start with default snapshot if document is new
-                    { $ifNull: ['$snapshot', defaultSnapshot] },
-                    // Merge the new context entry
-                    {
-                      context: {
-                        $mergeObjects: [{ $ifNull: [{ $ifNull: ['$snapshot.context', {}] }, {}] }, contextUpdate],
-                      },
-                    },
-                    // Merge the new request context
-                    {
-                      requestContext: {
-                        $mergeObjects: [
-                          { $ifNull: [{ $ifNull: ['$snapshot.requestContext', {}] }, {}] },
-                          requestContext,
-                        ],
-                      },
-                    },
-                  ],
-                },
-                updatedAt: now,
-                // Only set createdAt if it doesn't exist
-                createdAt: { $ifNull: ['$createdAt', now] },
-              },
-            },
-          ],
-          { upsert: true, returnDocument: 'after', session },
-        ),
-      );
+          { projection: { snapshot: 1 } },
+        );
+        const stored = doc?.snapshot ?? null;
+        const snapshot: WorkflowRunState =
+          stored === null
+            ? ({ ...createEmptyWorkflowSnapshot(runId), requestContext: {} } as WorkflowRunState)
+            : typeof stored === 'string'
+              ? JSON.parse(stored)
+              : structuredClone(stored);
+        snapshot.context ??= {};
+        const context = mergeWorkflowStepResult({ snapshot, stepId, result, requestContext, state });
+        const now = new Date();
 
-      const snapshot =
-        typeof updatedDoc?.snapshot === 'string' ? JSON.parse(updatedDoc.snapshot) : updatedDoc?.snapshot;
-      return snapshot?.context || {};
+        try {
+          const written = await withRunFence(this.#connector, check, session =>
+            doc
+              ? collection.updateOne(
+                  {
+                    workflow_name: workflowName,
+                    run_id: runId,
+                    $expr: { $eq: [{ $ifNull: ['$snapshot', null] }, { $literal: stored }] },
+                  },
+                  { $set: { snapshot, updatedAt: now } },
+                  { session },
+                )
+              : // A run that is missing is created, as before, unless another write created it first.
+                collection.updateOne(
+                  { workflow_name: workflowName, run_id: runId },
+                  {
+                    $setOnInsert: {
+                      workflow_name: workflowName,
+                      run_id: runId,
+                      snapshot,
+                      createdAt: now,
+                      updatedAt: now,
+                    },
+                  },
+                  { upsert: true, session },
+                ),
+          );
+          if (doc ? written.matchedCount === 1 : written.upsertedCount === 1) return context;
+        } catch (error) {
+          if (!isDuplicateKeyError(error)) throw error;
+        }
+        if (attempt >= UPDATE_RESULTS_MAX_ATTEMPTS) {
+          throw new Error(`updateWorkflowResults kept conflicting with other writes to run ${runId}`);
+        }
+        await new Promise(resolve => setTimeout(resolve, Math.random() * 10 * Math.min(attempt + 1, 10)));
+      }
     } catch (error) {
       if (isRunFenceConflictError(error)) throw error;
       throw new MastraError(

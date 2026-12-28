@@ -34,6 +34,10 @@ on:
         required: false
         type: string
         default: 'false'
+      valkey_streams_changed:
+        required: false
+        type: string
+        default: 'false'
     secrets:
       TURBO_TOKEN:
         required: false
@@ -427,7 +431,7 @@ jobs:
   # flake rate has not been measured, so a red run must not block a merge.
   durable-streams:
     name: Durable Stream Tests
-    if: inputs.has_code == 'true' && inputs.durable_streams_changed == 'true'
+    if: inputs.has_code == 'true' && (inputs.durable_streams_changed == 'true' || inputs.valkey_streams_changed == 'true')
     uses: ./.github/workflows/test-durable-streams.yml
     permissions:
       contents: read
@@ -435,6 +439,8 @@ jobs:
       id-token: write
     with:
       head_sha: ${{ inputs.head_sha }}
+      run_redis: ${{ inputs.durable_streams_changed == 'true' }}
+      run_valkey: ${{ inputs.valkey_streams_changed == 'true' }}
     secrets:
       TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
       TURBO_TEAM: ${{ secrets.TURBO_TEAM }}

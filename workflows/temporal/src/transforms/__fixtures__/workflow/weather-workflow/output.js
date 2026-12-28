@@ -1,9 +1,71 @@
-import { defineSignal, defineQuery, patched, proxyActivities, setHandler, isCancellation, TemporalFailure, ApplicationFailure, CancellationScope, sleep, condition, log, executeChild } from '@temporalio/workflow';
+import { defineSignal, defineQuery, patched, proxyActivities, setHandler, isCancellation, TemporalFailure, ApplicationFailure, CancellationScope, sleep, condition, executeChild, log } from '@temporalio/workflow';
 
 const resumeSignal = defineSignal('mastra.resume');
 const statusQuery = defineQuery('mastra.status');
 const SLEEP_UNTIL_ACTIVITY_PATCH = 'mastra.sleep-until-identifier-activity';
 const TRACING_PATCH = 'mastra.tracing';
+const CONTROL_FLOW_SPANS_PATCH = 'mastra.tracing.control-flow-spans';
+// The span core gives a parallel, a branch, a loop or a sleep: same type, name and attributes.
+function controlFlowSpan(entry) {
+  switch (entry.type) {
+    case 'sleep':
+      return {
+        type: 'workflow_sleep',
+        name: `sleep: ${entry.duration ? `${entry.duration}ms` : 'dynamic'}`,
+        attributes: {
+          durationMs: entry.duration,
+          sleepType: entry.fn ? 'dynamic' : 'fixed',
+          entryId: entry.id
+        }
+      };
+    case 'sleepUntil':
+      return {
+        type: 'workflow_sleep',
+        name: `sleepUntil: ${entry.date ?? 'dynamic'}`,
+        attributes: {
+          untilDate: entry.date,
+          sleepType: entry.fn ? 'dynamic' : 'fixed',
+          entryId: entry.id
+        }
+      };
+    case 'parallel':
+      return {
+        type: 'workflow_parallel',
+        name: `parallel: '${entry.steps.length} branches'`,
+        attributes: {
+          branchCount: entry.steps.length,
+          parallelSteps: entry.steps.map(step => step.id ?? step.workflowType ?? step.step.id)
+        }
+      };
+    case 'conditional':
+      return {
+        type: 'workflow_conditional',
+        name: `conditional: '${entry.steps.length} conditions'`,
+        attributes: {
+          conditionCount: entry.steps.length
+        }
+      };
+    case 'loop':
+      return {
+        type: 'workflow_loop',
+        name: `loop: '${entry.loopType}'`,
+        attributes: {
+          loopType: entry.loopType
+        }
+      };
+    case 'foreach':
+      return {
+        type: 'workflow_loop',
+        name: `loop: 'foreach'`,
+        attributes: {
+          loopType: 'foreach'
+        }
+      };
+    default:
+      return undefined;
+  }
+}
+
 // The step error an Activity or child Workflow put in its failure details. Failures without them
 // (timeouts, Activities from an older Worker) give the innermost cause's type and message.
 function readStepFailure(error) {
@@ -60,6 +122,10 @@ class TemporalExecutionEngine {
   suspendedSpan;
   // The start of the resumed run span, which every step resumed with it waits for.
   runSpanStart;
+  controlFlowSpans;
+  // The control-flow entry that runs now, with its open span. No two run at once: the steps of a
+  // parallel, a branch or a loop are single steps or child runs.
+  controlFlow;
   constructor(params) {
     this.startToCloseTimeout = params?.options?.startToCloseTimeout ?? '1 minute';
     this.activityHandle = proxyActivities({
@@ -103,6 +169,7 @@ class TemporalExecutionEngine {
       steps: stepResults
     };
     this.tracing = params.tracing;
+    this.controlFlowSpans = params.controlFlowSpans;
     if (this.tracing) {
       await this.startRunSpan({
         input: params.input,
@@ -202,6 +269,53 @@ class TemporalExecutionEngine {
         traceId: this.trace.traceId
       };
     }
+    // A resume inside a control-flow entry opens the entry's next span under the resumed run span.
+    if (this.controlFlow && this.runSpan) {
+      await this.startControlFlowSpan();
+    }
+  }
+  async startControlFlowSpan() {
+    const {
+      span,
+      input
+    } = this.controlFlow;
+    this.controlFlow.open = await this.startSpan({
+      ...this.under(this.runSpan, span),
+      input
+    });
+  }
+
+  // Steps go under the open control-flow span, as in core.
+  get parentSpan() {
+    return this.controlFlow?.open ?? this.runSpan;
+  }
+  async inControlFlowSpan(span, input, run) {
+    // A sleep span has no input and no output, as in core.
+    const hasData = span.type !== 'workflow_sleep';
+    this.controlFlow = {
+      span,
+      input: hasData ? input : undefined
+    };
+    await this.startControlFlowSpan();
+    try {
+      const output = await run();
+      if (this.controlFlow.open) {
+        await this.endSpan(this.controlFlow.open, {
+          status: 'success',
+          ...(hasData && {
+            output
+          })
+        });
+      }
+      return output;
+    } catch (error) {
+      if (this.controlFlow.open) {
+        await this.failSpan(this.controlFlow.open, error);
+      }
+      throw error;
+    } finally {
+      this.controlFlow = undefined;
+    }
   }
   async startSpan(params) {
     // An unsampled trace has no spans, so nothing under it asks the Worker for one.
@@ -224,9 +338,16 @@ class TemporalExecutionEngine {
   // The resume of a suspended step starts the next run span.
   async suspendRunSpan() {
     const span = this.runSpan;
+    const controlFlowSpan = this.controlFlow?.open;
     this.suspendedSpan = span;
     this.runSpan = undefined;
     this.runSpanStart = undefined;
+    if (controlFlowSpan) {
+      this.controlFlow.open = undefined;
+      await this.endSpan(controlFlowSpan, {
+        status: 'suspended'
+      });
+    }
     await this.endSpan(span, {
       status: 'suspended'
     });
@@ -250,7 +371,8 @@ class TemporalExecutionEngine {
   // What a step or a child run needs to put its span under `span`. The Worker rebuilds `span` from
   // its snapshot to start the new span as its child. The snapshot leaves out the span's data, which
   // can be large and would go into the history of every Activity.
-  under(span) {
+  // `spanOptions` asks for a span that is not a step span.
+  under(span, spanOptions) {
     if (!span) {
       return undefined;
     }
@@ -264,7 +386,10 @@ class TemporalExecutionEngine {
       tracing: {
         ...this.tracing,
         parent: span.context,
-        parentSnapshot: span.snapshot && parentSnapshot
+        parentSnapshot: span.snapshot && parentSnapshot,
+        ...(spanOptions && {
+          span: spanOptions
+        })
       }
     };
   }
@@ -411,6 +536,40 @@ class TemporalExecutionEngine {
     this.reportStatus(stepResults, group);
     return output;
   }
+
+  // A condition is an Activity the app registers itself, so its span starts and ends in two more.
+  evaluate(conditionId, inputData, name, conditionIndex) {
+    const run = () => this.activityHandle[conditionId](this.activityParams(inputData));
+    const parent = this.under(this.controlFlow?.open, {
+      type: 'workflow_conditional_eval',
+      name,
+      attributes: {
+        conditionIndex
+      }
+    });
+    return parent ? this.evaluateInSpan(parent, inputData, run) : run();
+  }
+  async evaluateInSpan(parent, inputData, run) {
+    const span = await this.startSpan({
+      ...parent,
+      input: inputData
+    });
+    try {
+      const output = await run();
+      if (span) {
+        await this.endSpan(span, {
+          status: 'success',
+          output
+        });
+      }
+      return output;
+    } catch (error) {
+      if (span) {
+        await this.failSpan(span, error);
+      }
+      throw error;
+    }
+  }
   activityParams(inputData, extra = {}) {
     return {
       inputData,
@@ -418,7 +577,47 @@ class TemporalExecutionEngine {
       ...this.executionContext
     };
   }
-  async executeEntry(entry, inputData, stepResults, group) {
+
+  // A run without control-flow spans goes straight to the entry: one more await changes the order
+  // of its commands.
+  executeEntry(entry, inputData, stepResults, group) {
+    const run = () => this.runEntry(entry, inputData, stepResults, group);
+    const span = this.controlFlowSpans && this.runSpan && controlFlowSpan(entry);
+    return span ? this.inControlFlowSpan(span, inputData, run) : run();
+  }
+  async runChild(entry, inputData, parent) {
+    // The child run outlasts any one Activity, so its step span starts and ends in two.
+    const span = parent && (await this.startSpan({
+      ...parent,
+      stepId: entry.id ?? entry.workflowType,
+      input: inputData
+    }));
+    let childResult;
+    try {
+      childResult = await executeChild(entry.workflowType, {
+        args: [{
+          inputData,
+          ...this.executionContext,
+          ...this.under(span)
+        }]
+      });
+    } catch (error) {
+      if (span) {
+        await this.failSpan(span, error);
+      }
+      throw error;
+    }
+    const shouldUnwrapChildResult = childResult !== null && typeof childResult === 'object' && ('result' in childResult || childResult.status === 'success' && 'steps' in childResult);
+    const output = shouldUnwrapChildResult ? childResult.result : childResult;
+    if (span) {
+      await this.endSpan(span, {
+        status: 'success',
+        output
+      });
+    }
+    return output;
+  }
+  async runEntry(entry, inputData, stepResults, group) {
     switch (entry.type) {
       case 'step':
         {
@@ -430,7 +629,7 @@ class TemporalExecutionEngine {
             ...(resumeData !== undefined && {
               resumeData
             }),
-            ...this.under(this.runSpan)
+            ...this.under(this.parentSpan)
           })), group);
         }
       case 'childWorkflow':
@@ -439,39 +638,7 @@ class TemporalExecutionEngine {
             workflowType: entry.workflowType
           });
           const id = entry.id ?? entry.workflowType;
-          return this.recordStep(stepResults, id, inputData, async () => {
-            const parent = this.under(this.runSpan);
-            // The child run outlasts any one Activity, so its step span starts and ends in two.
-            const span = parent && (await this.startSpan({
-              ...parent,
-              stepId: id,
-              input: inputData
-            }));
-            let childResult;
-            try {
-              childResult = await executeChild(entry.workflowType, {
-                args: [{
-                  inputData,
-                  ...this.executionContext,
-                  ...this.under(span)
-                }]
-              });
-            } catch (error) {
-              if (span) {
-                await this.failSpan(span, error);
-              }
-              throw error;
-            }
-            const shouldUnwrapChildResult = childResult !== null && typeof childResult === 'object' && ('result' in childResult || childResult.status === 'success' && 'steps' in childResult);
-            const output = shouldUnwrapChildResult ? childResult.result : childResult;
-            if (span) {
-              await this.endSpan(span, {
-                status: 'success',
-                output
-              });
-            }
-            return output;
-          });
+          return this.recordStep(stepResults, id, inputData, () => this.runChild(entry, inputData, this.under(this.parentSpan)));
         }
       case 'mapping':
         {
@@ -559,18 +726,31 @@ class TemporalExecutionEngine {
           log.info('conditional', {
             conditions: entry.serializedConditions.map(condition => condition.id)
           });
-          const condResults = await Promise.all(entry.serializedConditions.map(condition => this.activityHandle[condition.id](this.activityParams(inputData))));
+          const evaluate = () => entry.serializedConditions.map((condition, conditionIndex) => this.evaluate(condition.id, inputData, `condition '${conditionIndex}'`, conditionIndex));
+          let condResults;
+          if (this.controlFlow?.open) {
+            // A failed condition cancels the others: the run fails at once, and their spans end before it does.
+            const scope = new CancellationScope();
+            const evaluations = [];
+            try {
+              condResults = await scope.run(() => {
+                evaluations.push(...evaluate());
+                return Promise.all(evaluations);
+              });
+            } catch (error) {
+              scope.cancel();
+              await Promise.allSettled(evaluations);
+              throw error;
+            }
+          } else {
+            condResults = await Promise.all(evaluate());
+          }
           const out = {};
           for (let i = 0; i < entry.steps.length; i++) {
             if (condResults[i]) {
-              const stepId = entry.steps[i].step.id;
-              out[stepId] = await this.recordStep(stepResults, stepId, inputData, resumeData => this.activityHandle[stepId](this.activityParams(inputData, {
-                initData: this.initData,
-                ...(resumeData !== undefined && {
-                  resumeData
-                }),
-                ...this.under(this.runSpan)
-              })));
+              const step = entry.steps[i];
+              const id = step.type === 'childWorkflow' ? step.id ?? step.workflowType : step.step.id;
+              out[id] = await this.executeEntry(step, inputData, stepResults);
             }
           }
           return out;
@@ -581,17 +761,15 @@ class TemporalExecutionEngine {
             step: entry.step.id,
             loopType: entry.loopType
           });
+          const target = entry.step.type === 'childWorkflow' ? entry.step : {
+            type: 'step',
+            step: entry.step
+          };
           let current = inputData;
+          let iteration = 0;
           while (true) {
-            const payload = current;
-            current = await this.recordStep(stepResults, entry.step.id, payload, resumeData => this.activityHandle[entry.step.id](this.activityParams(payload, {
-              initData: this.initData,
-              ...(resumeData !== undefined && {
-                resumeData
-              }),
-              ...this.under(this.runSpan)
-            })));
-            const shouldContinue = Boolean(await this.activityHandle[entry.serializedCondition.id](this.activityParams(current)));
+            current = await this.executeEntry(target, current, stepResults);
+            const shouldContinue = Boolean(await this.evaluate(entry.serializedCondition.id, current, `condition: '${entry.loopType}'`, iteration++));
             if (entry.loopType === 'dowhile' ? !shouldContinue : shouldContinue) {
               break;
             }
@@ -614,6 +792,8 @@ class TemporalExecutionEngine {
           const startedAt = Date.now();
           const results = new Array(items.length);
           let index = 0;
+          // An item that starts after another item fails still goes under the foreach span.
+          const parent = this.under(this.parentSpan);
           const workers = Array.from({
             length: Math.min(concurrency, items.length)
           }, async () => {
@@ -622,10 +802,10 @@ class TemporalExecutionEngine {
               if (i >= items.length) {
                 break;
               }
-              results[i] = await this.activityHandle[entry.step.id](this.activityParams(items[i], {
+              results[i] = await (entry.step.type === 'childWorkflow' ? this.runChild(entry.step, items[i], parent) : this.activityHandle[entry.step.id](this.activityParams(items[i], {
                 initData: this.initData,
-                ...this.under(this.runSpan)
-              }));
+                ...parent
+              })));
             }
           });
           try {
@@ -649,6 +829,12 @@ class TemporalExecutionEngine {
     }
   }
 }
+const loopTarget = target => typeof target === 'string' ? {
+  id: target
+} : {
+  id: target.workflowType,
+  ...target
+};
 function createWorkflow(workflowId, options) {
   const stepFlow = [];
   let autoId = 0;
@@ -676,6 +862,7 @@ function createWorkflow(workflowId, options) {
         ...tracing,
         tracingPolicy: tracing.tracingPolicies[workflowId]
       } : tracing,
+      controlFlowSpans: tracing !== undefined && patched(CONTROL_FLOW_SPANS_PATCH),
       tracingOptions: startArgs?.tracingOptions,
       graph: {
         id: workflowId,
@@ -777,21 +964,19 @@ function createWorkflow(workflowId, options) {
         serializedConditions: pairs.map(pair => ({
           id: pair[0]
         })),
-        steps: pairs.map(pair => ({
+        steps: pairs.map(([, target]) => typeof target === 'string' ? {
           type: 'step',
           step: {
-            id: pair[1]
+            id: target
           }
-        }))
+        } : target)
       });
       return workflow;
     },
-    dowhile(stepId, condId) {
+    dowhile(target, condId) {
       stepFlow.push({
         type: 'loop',
-        step: {
-          id: stepId
-        },
+        step: loopTarget(target),
         serializedCondition: {
           id: condId
         },
@@ -799,12 +984,10 @@ function createWorkflow(workflowId, options) {
       });
       return workflow;
     },
-    dountil(stepId, condId) {
+    dountil(target, condId) {
       stepFlow.push({
         type: 'loop',
-        step: {
-          id: stepId
-        },
+        step: loopTarget(target),
         serializedCondition: {
           id: condId
         },
@@ -812,12 +995,10 @@ function createWorkflow(workflowId, options) {
       });
       return workflow;
     },
-    foreach(stepId, opts) {
+    foreach(target, opts) {
       stepFlow.push({
         type: 'foreach',
-        step: {
-          id: stepId
-        },
+        step: loopTarget(target),
         opts: {
           concurrency: opts?.concurrency ?? 1
         }

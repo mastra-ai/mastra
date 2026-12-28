@@ -35,6 +35,7 @@ import { executionFailureTermination } from '../../observability/execution-outco
 import { executeWithContext } from '../../observability/utils';
 import type { OutputResult, Processor, ProcessorStreamWriter } from '../../processors';
 import { PROCESSOR_ABORT_SIGNAL } from '../../processors/abort-signal-scope';
+import { readOnlyDurableState } from '../../processors/durable-state';
 import {
   OUTPUT_STREAM_HOOK_DURATION_KEY_PREFIX,
   ProcessorRunner,
@@ -93,7 +94,7 @@ import type {
   NestedWorkflowParent,
   InferWorkflowRequestContext,
 } from '../../workflows/types';
-import { PUBSUB_SYMBOL, STREAM_FORMAT_SYMBOL } from '../constants';
+import { PUBSUB_SYMBOL, STREAM_FORMAT_SYMBOL, TERMINAL_WORKFLOW_RUN_STATUSES } from '../constants';
 import { resolveLegacyAgent } from '../entry-executors';
 import type { ClassifierStepOutput } from '../entry-executors';
 import { workflowTermination, completeWorkflowSpan } from '../execution-outcome';
@@ -857,6 +858,8 @@ function createStepFromProcessor<TProcessorId extends string>(
       // we need access to all possible properties
       const input = inputData as ProcessorStepOutput & {
         processorStates?: Map<string, ProcessorState>;
+        /** Set by a runner whose processors' durableState no step saves, so writes to it throw. */
+        readOnlyDurableState?: boolean;
         lateSignalSink?: ProcessorLateSignalSink;
       };
       const {
@@ -869,6 +872,7 @@ function createStepFromProcessor<TProcessorId extends string>(
         part,
         streamParts,
         state,
+        durableState,
         result: outputResult,
         finishReason,
         providerMetadata,
@@ -896,6 +900,7 @@ function createStepFromProcessor<TProcessorId extends string>(
         providerExecuted,
         // Shared processor states map for accessing persisted state
         processorStates,
+        readOnlyDurableState: durableStateIsReadOnly,
         // Receives sendSignal calls made after the creating durable step returned
         lateSignalSink,
       } = input;
@@ -1125,6 +1130,7 @@ function createStepFromProcessor<TProcessorId extends string>(
       // If processorStates map is provided (from ProcessorRunner), use it to get this processor's state
       // Otherwise fall back to the state passed in inputData
       let processorState: Record<string, unknown>;
+      let processorDurableState: Record<string, unknown>;
       if (processorStates) {
         // Get or create the ProcessorState for this processor
         let ps = processorStates.get(processor.id);
@@ -1133,9 +1139,12 @@ function createStepFromProcessor<TProcessorId extends string>(
           processorStates.set(processor.id, ps);
         }
         processorState = ps.customState;
+        processorDurableState = ps.durableState;
       } else {
         processorState = state ?? {};
+        processorDurableState = durableState ?? {};
       }
+      if (durableStateIsReadOnly) processorDurableState = readOnlyDurableState(processorDurableState);
 
       // Base context for all processor methods - includes requestContext for memory processors
       // and observabilityContext for proper span nesting when processors call internal agents
@@ -1161,6 +1170,7 @@ function createStepFromProcessor<TProcessorId extends string>(
         requestContext,
         ...processorObservabilityContext,
         state: processorState,
+        durableState: processorDurableState,
         writer: processorWriter,
         abortSignal,
         messageId: currentMessageId,
@@ -1190,7 +1200,9 @@ function createStepFromProcessor<TProcessorId extends string>(
         systemMessages,
         streamParts,
         state: processorState,
+        durableState: processorDurableState,
         processorStates,
+        readOnlyDurableState: durableStateIsReadOnly,
         result: outputResult,
         finishReason,
         providerMetadata,
@@ -1680,6 +1692,7 @@ function createStepFromProcessor<TProcessorId extends string>(
 
               const result = await processor.processToolResult({
                 ...baseContext,
+                durableState: readOnlyDurableState(processorDurableState),
                 messages: messages as MastraDBMessage[],
                 messageList: passThrough.messageList,
                 stepNumber: stepNumber ?? 0,
@@ -3209,7 +3222,9 @@ export class EventedRun<
     await published;
 
     // Update storage directly for immediate status update (same pattern as Inngest)
-    await this.runStorage.updateHeader({ status: 'canceled' });
+    await this.storeCanceled();
+    // The run finished while the cancel was being published: it keeps its final status.
+    if (this.workflowRunStatus !== 'canceled' && TERMINAL_WORKFLOW_RUN_STATUSES.has(this.workflowRunStatus)) return;
     this.markCanceled();
 
     endCanceledRunSpan(this.workflowRunSpan);

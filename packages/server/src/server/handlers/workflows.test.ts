@@ -1378,6 +1378,29 @@ describe('vNext Workflow Handlers', () => {
       expect(full.runs[0]!.snapshot).toMatchObject({ status: 'success', context: expect.any(Object) });
     });
 
+    it.each([
+      ['no page params', {}, { page: 0, perPage: 100 }],
+      ['page only', { page: 2 }, { page: 2, perPage: 100 }],
+      ['perPage only', { perPage: 5 }, { page: 0, perPage: 5 }],
+      ['limit only', { limit: 5 }, { page: 0, perPage: 5 }],
+      ['limit and offset', { limit: 20, offset: 40 }, { page: 2, perPage: 20 }],
+    ])('should always ask storage for one page of runs (%s)', async (_name, params, expected) => {
+      const listWorkflowRuns = vi.spyOn(mockWorkflow, 'listWorkflowRuns');
+
+      await LIST_WORKFLOW_RUNS_ROUTE.handler({
+        ...createTestServerContext({ mastra: mockMastra }),
+        workflowId: 'test-workflow',
+        ...params,
+      } as any);
+
+      expect(listWorkflowRuns).toHaveBeenCalledWith(expect.objectContaining(expected));
+    });
+
+    it.each(['perPage', 'limit'])('should reject a %s above 100', key => {
+      expect(listWorkflowRunsQuerySchema.safeParse({ [key]: '100' }).success).toBe(true);
+      expect(listWorkflowRunsQuerySchema.safeParse({ [key]: '101' }).success).toBe(false);
+    });
+
     it('should parse the summary query param without treating "false" as true', () => {
       expect(listWorkflowRunsQuerySchema.parse({ summary: 'false' }).summary).toBe(false);
       expect(listWorkflowRunsQuerySchema.parse({ summary: 'true' }).summary).toBe(true);

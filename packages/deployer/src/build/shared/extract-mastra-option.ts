@@ -1,5 +1,5 @@
 import { realpathSync } from 'node:fs';
-import { dirname, isAbsolute, sep } from 'node:path';
+import { dirname, isAbsolute, join, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { IMastraLogger } from '@internal/core/logger';
 import type { Config as MastraConfig } from '@mastra/core/mastra';
@@ -71,6 +71,46 @@ function typescriptSourcesResolver(entryFile: string): Plugin {
   };
 }
 
+function sourcePlugins(entryFile: string): Plugin[] {
+  return [
+    tsConfigPaths(),
+    typescriptSourcesResolver(entryFile),
+    // transpile typescript to something we understand, including sources inlined from node_modules
+    esbuild({ exclude: [] }),
+    optimizeLodashImports({
+      include: '**/*.{js,ts,mjs,cjs}',
+      // v6 rewrites lodash.<method> imports to lodash/<method>, which breaks projects that don't install lodash.
+      optimizeModularizedImports: false,
+    }),
+    commonjs({
+      extensions: ['.js', '.ts'],
+      strictRequires: 'strict',
+      transformMixedEsModules: true,
+      ignoreTryCatch: false,
+    }),
+    json(),
+  ];
+}
+
+/**
+ * Bundles one module and what it imports into `outputDir`, and returns the bundle's path. The module is not run.
+ * Installed packages stay external, so `outputDir` must be inside the app.
+ */
+export async function bundleModule(entryFile: string, outputDir: string): Promise<string> {
+  const bundler = await rollup({ logLevel: 'silent', input: { module: entryFile }, plugins: sourcePlugins(entryFile) });
+  try {
+    await bundler.write({
+      dir: outputDir,
+      format: 'es',
+      entryFileNames: '[name].mjs',
+      chunkFileNames: '[name]-[hash].mjs',
+    });
+  } finally {
+    await bundler.close();
+  }
+  return join(outputDir, 'module.mjs');
+}
+
 export function extractMastraOptionBundler(
   name: keyof MastraConfig,
   entryFile: string,
@@ -86,22 +126,7 @@ export function extractMastraOptionBundler(
     },
     treeshake: 'smallest',
     plugins: [
-      tsConfigPaths(),
-      typescriptSourcesResolver(entryFile),
-      // transpile typescript to something we understand, including sources inlined from node_modules
-      esbuild({ exclude: [] }),
-      optimizeLodashImports({
-        include: '**/*.{js,ts,mjs,cjs}',
-        // v6 rewrites lodash.<method> imports to lodash/<method>, which breaks projects that don't install lodash.
-        optimizeModularizedImports: false,
-      }),
-      commonjs({
-        extensions: ['.js', '.ts'],
-        strictRequires: 'strict',
-        transformMixedEsModules: true,
-        ignoreTryCatch: false,
-      }),
-      json(),
+      ...sourcePlugins(entryFile),
       removeAllOptionsFromMastraExceptPlugin(entryFile, name, result, { logger }),
       // let esbuild remove all unused imports
       esbuild(),

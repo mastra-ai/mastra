@@ -1,9 +1,9 @@
 ---
-title: "Reference: voice.listen() | Voice"
-description: "The listen() method is a core function available in all Mastra voice providers that converts speech to text."
+title: 'Reference: voice.listen() | Voice'
+description: 'The listen() method is a core function available in all Mastra voice providers that converts speech to text.'
 packages:
-  - "@mastra/core"
-  - "@mastra/node-audio"
+  - '@mastra/core'
+  - '@mastra/node-audio'
 ---
 
 # voice.listen()
@@ -162,7 +162,7 @@ import path from 'path'
 // Initialize a voice provider
 const voice = new OpenAIVoice({
   listeningModel: {
-    name: 'whisper-1',
+    name: 'gpt-transcribe',
     apiKey: process.env.OPENAI_API_KEY,
   },
 })
