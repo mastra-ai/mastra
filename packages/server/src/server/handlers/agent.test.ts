@@ -1180,7 +1180,10 @@ describe('Agent Handlers', () => {
           agent: { applyStoredOverrides: vi.fn().mockImplementation(a => a), update },
         } as never);
         vi.spyOn(mastra, 'getStorage').mockReturnValue({
-          getStore: vi.fn().mockResolvedValue({ getById: vi.fn().mockResolvedValue({ id: 'gateway-models' }) }),
+          getStore: vi.fn().mockResolvedValue({
+            getById: vi.fn().mockResolvedValue({ id: 'gateway-models' }),
+            getByIdResolved: vi.fn().mockResolvedValue({ id: 'gateway-models' }),
+          }),
         } as never);
         return { agent, mastra, update };
       };
