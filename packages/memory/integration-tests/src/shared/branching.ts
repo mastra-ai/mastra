@@ -247,6 +247,34 @@ export function getBranchingTests(name: string, createContext: () => Promise<Bra
       expect(await read(child.thread.id)).toEqual(messages);
     });
 
+    it.each(['seal', 'estimate', 'undefined', 'assistant'])(
+      'keeps the original shared row on a repeated flush: %s',
+      async mode => {
+        const { memory } = context;
+        await memory.createThread({ threadId: 'root', resourceId: 'r' });
+        const first = message('a', 'root', 'r');
+        first.type = 'text';
+        if (mode === 'assistant') first.role = 'assistant';
+        first.content.metadata = { label: 'keep' };
+        Object.assign(first.content.parts[0], { metadata: { mastra: { sealedAt: 1 } } });
+        await memory.saveMessages({ messages: [first, message('b', 'root', 'r', 1)] });
+        await memory.branchThread({ threadId: 'root', branchPointMessageId: 'b' });
+        const store = (await memory.storage.getStore('memory'))!;
+        const read = async () => (await store.listMessages({ threadId: 'root', perPage: false })).messages;
+        const before = structuredClone(await read());
+        const input = structuredClone(before[0]!);
+        if (mode === 'assistant') delete input.type;
+        if (mode === 'undefined') input.content.metadata = { label: 'keep', optional: undefined };
+        if (mode === 'seal') Object.assign(input.content.parts[0], { metadata: { mastra: { sealedAt: 3 } } });
+        if (mode === 'estimate')
+          Object.assign(input.content.parts[0], { providerMetadata: { mastra: { tokenEstimate: { tokens: 3 } } } });
+        await memory.saveMessages({ messages: [input] });
+        expect(await read()).toStrictEqual(before);
+        input.content.metadata = { label: 'keep', app: { mastra: { sealedAt: 3 } } };
+        await expect(memory.saveMessages({ messages: [input] })).rejects.toThrow(/referenced branch prefix/);
+      },
+    );
+
     it('accepts a repeated shared input but refuses real changes atomically', async () => {
       const { memory } = context;
       await memory.createThread({ threadId: 'root', resourceId: 'r' });
