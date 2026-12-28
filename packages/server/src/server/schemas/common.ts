@@ -19,6 +19,9 @@ export function typedPermissive<T>(schema: z.ZodType): z.ZodType<T> {
   return schema as unknown as z.ZodType<T>;
 }
 
+/** Listed here because older `@mastra/core` versions the server accepts don't export the levels. */
+export const thinkingLevelSchema = z.enum(['off', 'low', 'medium', 'high', 'xhigh', 'max']);
+
 // Path parameter schemas
 export const runIdSchema = z.object({
   runId: z.string().describe('Unique identifier for the run'),
