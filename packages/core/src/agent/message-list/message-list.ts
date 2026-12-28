@@ -3184,11 +3184,13 @@ export class MessageList {
 
     // Clock skew can put stored history after any of this run's inputs. With retainFullInput,
     // a client result can still answer the latest stored call without sharing its message ID.
+    // Read inputs in the order they were sent: an input that shares a stored row's ID takes that
+    // row's timestamp, so its place in the list can move across the question.
     const inputIds = new Set(Array.from(this.newUserMessagesPersisted, m => m.id));
-    // A retained result from before the last question belongs to an earlier turn.
-    const question = this.messages.findLastIndex(m => inputIds.has(m.id) && (m.role === 'user' || m.role === 'signal'));
-    const continuingInput = this.messages.some((m, index) => {
-      if (index <= question || !inputIds.has(m.id)) return false;
+    const sent = Array.from(inputIds, id => this.getMessageById(id)).filter(m => m !== undefined);
+    // A result sent before the last question belongs to an earlier turn.
+    const question = sent.findLastIndex(m => m.role === 'user' || m.role === 'signal');
+    const continuingInput = sent.slice(question + 1).some(m => {
       if (m.id === latest.id) return true;
       return m.content.parts.some(
         part =>
