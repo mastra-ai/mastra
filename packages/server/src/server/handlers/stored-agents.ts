@@ -690,6 +690,7 @@ export const CREATE_STORED_AGENT_ROUTE: ServerRoute<
       let createIntegrationTools = integrationTools;
       let createMcpClients = mcpClients;
       let createToolProviders = toolProviders;
+      let createModel = model;
       let createModelList = modelList;
       let codeAgentForCreate: { __getEditorConfig?: () => unknown; source?: string } | undefined;
       try {
@@ -713,6 +714,8 @@ export const CREATE_STORED_AGENT_ROUTE: ServerRoute<
           createMcpClients = undefined;
           createToolProviders = undefined;
         }
+      } else {
+        createModel = alignStoredAgentModelList({ model, modelList }, {}).model;
       }
 
       await validateAgentInstructionReferences({
@@ -725,7 +728,7 @@ export const CREATE_STORED_AGENT_ROUTE: ServerRoute<
         name,
         description,
         instructions: createInstructions,
-        model,
+        model: createModel,
         modelList: createModelList,
         tools: createTools,
         defaultOptions,

@@ -125,6 +125,23 @@ describe('stored agent with a model list', () => {
     expect(modelsTried()).toEqual([FALLBACK]);
   });
 
+  it('follows the list when editor.agent.create gets a model that is not its first entry', async () => {
+    llm.on({ model: PRIMARY }, { content: FALLBACK_REPLY });
+    const editor = new MastraEditor();
+    new Mastra({ logger: false, storage: new InMemoryStore(), editor });
+
+    const agent = await editor.agent.create({
+      id: 'release-notes',
+      name: 'Release notes',
+      instructions: 'Be brief.',
+      model: { provider: 'openai', name: FALLBACK },
+      modelList: [entry(PRIMARY), entry(FALLBACK)],
+    });
+    await agent.generate('Summarize the release.');
+
+    expect(modelsTried()).toEqual([PRIMARY]);
+  });
+
   describe('when editor.agent.update changes only the model', () => {
     it('runs the new model first', async () => {
       llm.on({ model: FALLBACK }, { content: FALLBACK_REPLY });
