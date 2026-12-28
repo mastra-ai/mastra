@@ -247,6 +247,39 @@ export function getBranchingTests(name: string, createContext: () => Promise<Bra
       expect(await read(child.thread.id)).toEqual(messages);
     });
 
+    it('saves a new turn with an activation marker but refuses edits to the shared reply', async () => {
+      const { memory } = context;
+      await memory.createThread({ threadId: 'root', resourceId: 'r' });
+      const reply = message('b', 'root', 'r', 1);
+      reply.role = 'assistant';
+      const app = { type: 'data-app' as const, data: { parts: [] } };
+      reply.content.parts.push(app);
+      await memory.saveMessages({ messages: [message('a', 'root', 'r'), reply] });
+      await memory.branchThread({ threadId: 'root', branchPointMessageId: 'b' });
+      const store = (await memory.storage.getStore('memory'))!;
+      const read = async () => (await store.listMessages({ threadId: 'root', perPage: false })).messages;
+      const before = structuredClone(await read());
+      const marker = { type: 'data-om-activation' as const, data: { cycleId: 'cycle' } };
+      const marked = structuredClone(before[1]!);
+      marked.content.parts.push(marker);
+      const changed = structuredClone(marked);
+      changed.content.parts[0] = { type: 'text', text: 'changed' };
+      const added = structuredClone(marked);
+      added.content.parts.push({ type: 'text', text: 'more' });
+      const nested = structuredClone(before[1]!);
+      nested.content.parts[1] = { ...app, data: { parts: [marker] } };
+      for (const edit of [changed, added, nested]) {
+        await expect(memory.saveMessages({ messages: [edit, message('c', 'root', 'r', 2)] })).rejects.toThrow(
+          /referenced branch prefix/,
+        );
+        expect(await read()).toStrictEqual(before);
+      }
+      await memory.saveMessages({ messages: [marked, message('c', 'root', 'r', 2)] });
+      const after = await read();
+      expect(after.map(row => row.id)).toEqual(['a', 'b', 'c']);
+      expect(after.slice(0, 2)).toStrictEqual(before);
+    });
+
     it('keeps shared rows unchanged when the first seal arrives with a new row', async () => {
       const { memory } = context;
       await memory.createThread({ threadId: 'root', resourceId: 'r' });
