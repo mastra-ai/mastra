@@ -63,7 +63,7 @@ function readThreadModel(metadata: Record<string, unknown> | undefined): ThreadM
 
 /**
  * The reasoning options the model catalog lists for `modelId`, from the catalog the session's thinking picker loaded.
- * The gateway is asked to reason only for a model its entry says can; without an entry, only native options go out.
+ * The gateway is asked to reason only for a model its entry says can.
  */
 function cachedReasoningOptions(queryClient: QueryClient, modelId: string) {
   const catalogs = queryClient.getQueriesData<{ models?: AvailableModelOption[] }>({

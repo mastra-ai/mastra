@@ -392,10 +392,7 @@ describe('ManagedAgentSessionProvider', () => {
         ]),
       ]);
 
-      expect(providerOptions).toEqual({
-        openai: { reasoningEffort: 'high' },
-        openrouter: { reasoning: { effort: 'high' } },
-      });
+      expect(providerOptions).toEqual({ openrouter: { reasoning: { effort: 'high' } } });
     });
 
     // The gateway answers `reasoning` on gpt-4o-mini with 403 no_eligible_route.
@@ -404,7 +401,7 @@ describe('ManagedAgentSessionProvider', () => {
         catalogEntry('mastra/openai/gpt-4o-mini', 'gpt-4o-mini', []),
       ]);
 
-      expect(providerOptions?.openrouter).toBeUndefined();
+      expect(providerOptions).toBeUndefined();
     });
   });
 

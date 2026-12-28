@@ -24,61 +24,37 @@ describe('thinkingProviderOptions', () => {
   });
 
   // Catalog entries as `getModelReasoningOptions` returns them for these models.
-  const OPENAI_EFFORT: ModelReasoningOption[] = [{ type: 'effort', values: ['minimal', 'low', 'medium', 'high'] }];
-  const OPENAI_MAX_EFFORT: ModelReasoningOption[] = [
-    { type: 'effort', values: ['low', 'medium', 'high', 'xhigh', 'max'] },
-  ];
-  const CLAUDE_ADAPTIVE: ModelReasoningOption[] = [
-    { type: 'toggle' },
-    { type: 'effort', values: ['low', 'medium', 'high', 'max'] },
-    { type: 'budget_tokens', min: 1024 },
-  ];
-  const GEMINI_BUDGET: ModelReasoningOption[] = [{ type: 'budget_tokens', min: 128, max: 32768 }];
+  const EFFORT: ModelReasoningOption[] = [{ type: 'effort', values: ['low', 'medium', 'high'] }];
+  const EFFORT_TO_MAX: ModelReasoningOption[] = [{ type: 'effort', values: ['low', 'medium', 'high', 'max'] }];
+  const BUDGET: ModelReasoningOption[] = [{ type: 'budget_tokens', min: 128, max: 32768 }];
 
-  // The gateway's chat endpoint reads only OpenRouter's `reasoning`; its Anthropic client reads the native key.
-  it('also asks a Gateway-routed OpenAI, Anthropic or Google model that can reason in the OpenRouter format', () => {
-    expect(thinkingProviderOptions('mastra/openai/gpt-5', 'low', OPENAI_EFFORT)).toEqual({
-      openai: { reasoningEffort: 'low' },
-      openrouter: { reasoning: { effort: 'low' } },
-    });
-    expect(thinkingProviderOptions('mastra/anthropic/claude-sonnet-4-6', 'high', CLAUDE_ADAPTIVE)).toEqual({
-      anthropic: { thinking: { type: 'adaptive', display: 'summarized' }, effort: 'high' },
+  it.each([
+    ['mastra/openai/gpt-5', EFFORT],
+    ['mastra/anthropic/claude-sonnet-4-6', EFFORT_TO_MAX],
+    ['mastra/google/gemini-2.5-pro', BUDGET],
+    ['mastra/deepseek/deepseek-r1', EFFORT],
+  ])('asks %s through the gateway in the OpenRouter format alone', (modelId, reasoningOptions) => {
+    expect(thinkingProviderOptions(modelId, 'high', reasoningOptions)).toEqual({
       openrouter: { reasoning: { effort: 'high' } },
     });
-    expect(thinkingProviderOptions('mastra/google/gemini-2.5-pro', 'high', GEMINI_BUDGET)?.openrouter).toEqual({
-      reasoning: { effort: 'high' },
-    });
-    expect(thinkingProviderOptions('mastra/anthropic/claude-3-5-haiku', 'high')).toBeUndefined();
   });
 
   // The live gateway answers `reasoning` on gpt-4o-mini with 403 no_eligible_route.
-  it('never asks the gateway to reason for a model its catalog entry lists without reasoning', () => {
-    expect(thinkingProviderOptions('mastra/openai/gpt-4o-mini', 'high', [])?.openrouter).toBeUndefined();
-    expect(thinkingProviderOptions('mastra/deepseek/deepseek-chat', 'high', [])).toBeUndefined();
+  it.each([
+    ['its catalog entry lists without reasoning', []],
+    ['the catalog does not list', undefined],
+  ])('never asks the gateway to reason for a model %s', (_, reasoningOptions) => {
+    for (const modelId of ['openai/gpt-4o-mini', 'anthropic/claude-9', 'google/gemma-3', 'deepseek/deepseek-chat']) {
+      expect(thinkingProviderOptions(`mastra/${modelId}`, 'high', reasoningOptions)).toBeUndefined();
+    }
   });
 
-  it('asks a Gateway-routed OpenAI, Anthropic or Google model only natively without a catalog entry', () => {
-    expect(thinkingProviderOptions('mastra/openai/gpt-5', 'low')).toEqual({ openai: { reasoningEffort: 'low' } });
-  });
-
-  // The gateway's chat effort tops out at `xhigh`; the native options keep `max` for clients that read them.
-  it('asks a Gateway-routed model for at most xhigh in the OpenRouter format', () => {
-    expect(thinkingProviderOptions('mastra/anthropic/claude-sonnet-4-6', 'max', CLAUDE_ADAPTIVE)).toEqual({
-      anthropic: { thinking: { type: 'adaptive', display: 'summarized' }, effort: 'max' },
-      openrouter: { reasoning: { effort: 'xhigh' } },
+  it('asks the gateway for the closest effort the catalog entry lists', () => {
+    expect(thinkingProviderOptions('mastra/anthropic/claude-sonnet-4-6', 'max', EFFORT_TO_MAX)).toEqual({
+      openrouter: { reasoning: { effort: 'max' } },
     });
-    expect(thinkingProviderOptions('mastra/openai/gpt-6.2-sol', 'max', OPENAI_MAX_EFFORT)).toEqual({
-      openai: { reasoningEffort: 'max' },
-      openrouter: { reasoning: { effort: 'xhigh' } },
-    });
-    expect(thinkingProviderOptions('mastra/deepseek/deepseek-r1', 'max')).toEqual({
-      openrouter: { reasoning: { effort: 'xhigh' } },
-    });
-  });
-
-  it('uses the OpenRouter format for other Gateway-routed models', () => {
-    expect(thinkingProviderOptions('mastra/deepseek/deepseek-r1', 'medium')).toEqual({
-      openrouter: { reasoning: { effort: 'medium' } },
+    expect(thinkingProviderOptions('mastra/openai/gpt-5', 'max', EFFORT)).toEqual({
+      openrouter: { reasoning: { effort: 'high' } },
     });
   });
 });
