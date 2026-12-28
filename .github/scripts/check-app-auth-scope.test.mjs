@@ -5,7 +5,14 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { checkWorkflow, checkWorkflows, SCOPE_EXCEPTIONS } from './check-app-auth-scope.mjs';
+import {
+  checkWorkflow,
+  checkWorkflows,
+  collectCallSites,
+  formatInventory,
+  SCOPE_EXCEPTIONS,
+  summarizeCredentials,
+} from './check-app-auth-scope.mjs';
 
 const script = fileURLToPath(new URL('./check-app-auth-scope.mjs', import.meta.url));
 
@@ -168,6 +175,118 @@ test('fails on unparseable YAML', () => {
   const { problems } = checkWorkflow('broken.yml', 'jobs: [unclosed', new Map());
   assert.equal(problems.length, 1);
   assert.match(problems[0], /broken\.yml: could not parse YAML/);
+});
+
+test('collects the scope each app-auth step asks for', () => {
+  const { sites, parseError } = collectCallSites('.github/workflows/scoped.yml', repositoriesOnly);
+  assert.equal(parseError, null);
+  assert.equal(sites.length, 1);
+  assert.deepEqual(
+    { ...sites[0], inputs: undefined },
+    {
+      file: '.github/workflows/scoped.yml',
+      job: 'sync',
+      step: 'Dane App Auth',
+      clientId: 'DANE_CLIENT_ID',
+      privateKey: 'DANE_APP_PRIVATE_KEY',
+      owner: '',
+      repositories: 'mastra',
+      permissions: { contents: 'write' },
+      inputs: undefined,
+    },
+  );
+});
+
+test('a blank permission grants nothing, so the inventory leaves it out', () => {
+  const text = workflow(['repositories: mastra', 'permission-contents: write', "permission-issues: ''"]);
+  const { sites } = collectCallSites('blank.yml', text);
+  assert.deepEqual(sites[0].permissions, { contents: 'write' });
+  // The check still treats it as declared, so the two halves cannot disagree
+  // about administration.
+  assert.equal(
+    checkWorkflow('blank.yml', text.replace('permission-issues', 'permission-administration')).problems.length,
+    1,
+  );
+});
+
+test('one credential pair is the union of what its steps ask for', () => {
+  const { sites } = collectCallSites(
+    'two.yml',
+    `name: Fixture
+on: push
+jobs:
+${job('read', ['repositories: mastra', 'permission-contents: read', 'permission-issues: read'])}${job('write', ['repositories: mastra,mastra-docs', 'permission-contents: write'])}`,
+  );
+  const [group] = summarizeCredentials(sites);
+  assert.equal(group.key, 'DANE_APP_PRIVATE_KEY + DANE_CLIENT_ID');
+  // write beats read; a permission only one step asks for still counts.
+  assert.deepEqual(group.permissions, { contents: 'write', issues: 'read' });
+  assert.deepEqual([...group.repositories], ['mastra', 'mastra,mastra-docs']);
+  assert.equal(group.orgWide, false);
+});
+
+test('a different credential pair is a different app', () => {
+  const other = workflow(['repositories: mastra', 'permission-contents: write'])
+    .replace('vars.DANE_CLIENT_ID', 'vars.RELEASE_CLIENT_ID')
+    .replace('secrets.DANE_APP_PRIVATE_KEY', 'secrets.RELEASE_APP_PRIVATE_KEY');
+  const sites = [
+    ...collectCallSites('dane.yml', repositoriesOnly).sites,
+    ...collectCallSites('release.yml', other).sites,
+  ];
+  assert.deepEqual(
+    summarizeCredentials(sites).map(group => group.key),
+    ['DANE_APP_PRIVATE_KEY + DANE_CLIENT_ID', 'RELEASE_APP_PRIVATE_KEY + RELEASE_CLIENT_ID'],
+  );
+});
+
+test('an org-wide step makes the whole credential org-wide', () => {
+  const { sites } = collectCallSites('org.yml', ownerOnly);
+  const [group] = summarizeCredentials(sites);
+  assert.equal(group.orgWide, true);
+  assert.deepEqual([...group.owners], ['mastra-ai']);
+  assert.match(formatInventory(sites), /Repository access: \*\*every repository in mastra-ai\*\*/);
+});
+
+test('the inventory table has a row per call site', () => {
+  const report = formatInventory(collectCallSites('.github/workflows/scoped.yml', repositoriesOnly).sites);
+  assert.match(report, /^## app-auth call sites$/m);
+  assert.match(report, /1 app-auth step across 1 workflow/);
+  assert.match(report, /^### DANE_APP_PRIVATE_KEY \+ DANE_CLIENT_ID$/m);
+  assert.match(report, /- Permissions: \*\*contents: write\*\*/);
+  // The file column is the workflow's name, not the directory it was read from.
+  assert.match(report, /^\| `scoped\.yml` \| `sync` \| Dane App Auth \| `mastra` \| contents: write \|$/m);
+});
+
+test('a repositories expression cannot break the table', () => {
+  const report = formatInventory(
+    collectCallSites('pipes.yml', workflow(['repositories: ${{ steps.repos.outputs.a || steps.repos.outputs.b }}']))
+      .sites,
+  );
+  const row = report.split('\n').find(line => line.includes('pipes.yml'));
+  assert.match(row, /\\\|\\\|/);
+  assert.equal(row.split(/(?<!\\)\|/).length - 2, 5, `expected 5 cells in ${JSON.stringify(row)}`);
+});
+
+test('the inventory says so when there is nothing to report', () => {
+  assert.match(formatInventory([]), /No app-auth steps found\./);
+});
+
+test('the inventory reports a workflow it could not read', () => {
+  const { parseError } = collectCallSites('broken.yml', 'jobs: [unclosed');
+  assert.match(formatInventory([], [parseError]), /> Could not read: broken\.yml: could not parse YAML/);
+});
+
+test('--inventory reports without failing the run', t => {
+  const directory = mkdtempSync(path.join(tmpdir(), 'check-app-auth-scope-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  // A scope the check rejects: the inventory is a report, not a second gate.
+  writeFileSync(path.join(directory, 'org-wide.yml'), ownerOnly);
+  const result = spawnSync(process.execPath, [script, '--inventory', directory], { encoding: 'utf8' });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /## app-auth call sites/);
+  assert.match(result.stdout, /org-wide \(`owner: mastra-ai`\)/);
+  assert.equal(spawnSync(process.execPath, [script, directory], { encoding: 'utf8' }).status, 1);
 });
 
 test('every exception explains itself', () => {
