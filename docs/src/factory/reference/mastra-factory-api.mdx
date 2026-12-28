@@ -79,14 +79,6 @@ The constructor takes one `MastraFactoryConfig` object. Import the type from `@m
         'Identity for the Co-Authored-By trailer in the commit guidance every Factory session receives. Fields you omit keep the SDK defaults, so setting only name keeps the default email.',
     },
     {
-      name: 'experimentalPromptSuggestions',
-      type: 'boolean',
-      isOptional: true,
-      defaultValue: 'false',
-      description:
-        "Experimental. After each reply to a person's turn in the web app, predicts the message they're likely to send next and offers it as the composer's placeholder. Press Tab to fill it in. Each prediction is one low-cost model call made after the reply has ended, so it never delays the reply. Runs started by automation, webhooks, or Slack never make one.",
-    },
-    {
       name: 'vector',
       type: 'MastraVector',
       isOptional: true,

@@ -11,6 +11,6 @@ Headless and ACP runs make no suggestion call. A host built on `createMastraCode
 
 ```ts
 await createMastraCode({
-  promptSuggestions: ({ requestContext }) => requestContext.get('channel') === undefined,
+  promptSuggestions: true,
 });
 ```

@@ -42,7 +42,6 @@ import { Hono } from 'hono';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { z } from 'zod';
-import { FACTORY_INTERACTIVE_KEY } from './auth.js';
 import { defineBoard, REVIEW_CONTEXT } from './boards/index.js';
 import { createTestBoard } from './boards/test-utils.js';
 import type { VersionControl } from './capabilities/version-control.js';
@@ -77,7 +76,6 @@ import { factoryProjectSettingsUserId } from './storage/domains/projects/base.js
 import { SourceControlStorage } from './storage/domains/source-control/base.js';
 import type { WorkItemsStorage } from './storage/domains/work-items/base.js';
 import type * as reportsModule from './tools/reports.js';
-import { FACTORY_SLACK_SENDER_KEY } from './tools/scope.js';
 import { FactorySessionsStateProcessor } from './tools/sessions-state-processor.js';
 /** A real in-memory FactoryStorage with init spied for boot-order assertions. */
 function fakeStorage(): LibSQLFactoryStorage {
@@ -615,33 +613,11 @@ describe('MastraFactory.prepare', () => {
     expect(config.modes).toBe(false);
   });
 
-  it('keeps experimental prompt suggestions off by default', async () => {
+  it('given a Factory deployment, when the controller mounts, then its agent suggests next prompts', async () => {
     const config = await prepareFactory({ storage: fakeStorage(), auth: null });
 
-    expect(config.promptSuggestions).toBe(false);
+    expect(config.promptSuggestions).toBe(true);
   });
-
-  it.each([
-    ['a person sent from the web app', { [FACTORY_INTERACTIVE_KEY]: true }, true],
-    [
-      'a person sent from Slack',
-      { [FACTORY_INTERACTIVE_KEY]: true, [FACTORY_SLACK_SENDER_KEY]: { userId: 'u1', orgId: 'o1' } },
-      false,
-    ],
-    ['automation or a webhook started for a user', { user: { workosId: 'u1', organizationId: 'o1' } }, false],
-  ])(
-    'with experimental prompt suggestions on, decides whether a turn %s makes one',
-    async (_name, entries, suggests) => {
-      const { promptSuggestions } = await prepareFactory({
-        storage: fakeStorage(),
-        auth: null,
-        experimentalPromptSuggestions: true,
-      });
-      if (typeof promptSuggestions !== 'function') throw new Error('Expected a decision per run');
-
-      expect(promptSuggestions({ requestContext: new RequestContext(Object.entries(entries)) })).toBe(suggests);
-    },
-  );
 
   it('given a Factory deployment, when the controller mounts, then subagents are disabled', async () => {
     const config = await prepareFactory({ storage: fakeStorage(), auth: null });

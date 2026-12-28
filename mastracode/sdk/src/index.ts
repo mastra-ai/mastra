@@ -426,8 +426,8 @@ export interface MastraCodeConfig {
   settingsPath?: string;
   /**
    * Experimental. Predict the user's next message after each reply, with one low-cost model call.
-   * For hosts that show the prediction. A function is called for each run, so a host can follow a
-   * setting or skip the runs nobody watches. Default: off.
+   * For hosts that show the prediction. Runs started by automation, or answering in a channel, never
+   * make one. A function is called for each run, so a host can follow a setting. Default: off.
    */
   promptSuggestions?: PromptSuggestionsOption;
   /** Initial state overrides (yolo, thinkingLevel, etc.) */

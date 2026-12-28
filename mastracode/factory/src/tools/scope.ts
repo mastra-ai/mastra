@@ -19,11 +19,6 @@ export { FACTORY_INTERACTIVE_KEY };
 /** Linked Slack sender, separate from the session owner's model-credential identity. */
 export const FACTORY_SLACK_SENDER_KEY = 'mastra__factorySlackSender';
 
-/** Whether a person started the turn over HTTP, as the web app does. Slack turns are interactive too, but are read in Slack. */
-export function isWebTurn(requestContext: RequestContext): boolean {
-  return requestContext.get(FACTORY_INTERACTIVE_KEY) === true && !requestContext.get(FACTORY_SLACK_SENDER_KEY);
-}
-
 /** Who is calling Factory tools, and from which session. Everything a tool needs to stay in scope. */
 export interface FactoryToolScope {
   orgId: string;

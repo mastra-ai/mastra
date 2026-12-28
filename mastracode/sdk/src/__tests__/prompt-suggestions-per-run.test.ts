@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { LLMock } from '@copilotkit/aimock';
+import type { Session } from '@mastra/core/agent-controller';
 import { EventEmitterPubSub } from '@mastra/core/events';
 import { RequestContext } from '@mastra/core/request-context';
 import { LibSQLStore } from '@mastra/libsql';
@@ -38,9 +39,9 @@ afterEach(async () => {
   rmSync(directory, { recursive: true, force: true });
 });
 
-// Factory runs its sessions on the evented engine, where the end of a run reads a stored copy of its request context.
+// Factory runs its sessions on the evented engine, where another process can end a run.
 it.each(['default', 'evented'] as const)(
-  'on the %s engine, only the runs the host picks from their request context suggest a next prompt',
+  'on the %s engine, only replies to a person in the app suggest a next prompt',
   async engine => {
     const settingsPath = path.join(directory, 'settings.json');
     writeFileSync(
@@ -65,7 +66,7 @@ it.each(['default', 'evented'] as const)(
       disableGithubSignals: true,
       createInitialThread: false,
       ...(engine === 'evented' ? { agentEngine: 'evented' as const } : {}),
-      promptSuggestions: ({ requestContext }) => requestContext.get('watched') === true,
+      promptSuggestions: true,
     });
     stop = () => code.controller.shutdown?.();
     const suggestionCalls = () =>
@@ -74,25 +75,41 @@ it.each(['default', 'evented'] as const)(
         .map(request => JSON.stringify(request.body))
         .filter(body => body.includes('You predict the next message a user will send'));
     // Each run gets its own session: a new run on a thread cancels the suggestion of the one before.
-    const reply = async (sessionId: string, content: string, watched: boolean) => {
+    const runIn = async (sessionId: string, start: (session: Session) => Promise<unknown>) => {
       const session = await code.controller.createSession({ id: sessionId, resourceId: sessionId });
       const suggestions: string[] = [];
+      let ended = false;
       session.subscribe(event => {
         if (event.type === 'prompt_suggestion') suggestions.push(event.text);
+        if (event.type === 'agent_end') ended = true;
       });
-      const requestContext = new RequestContext();
-      if (watched) requestContext.set('watched', true);
-      await session.sendMessage({ content, requestContext });
-      await vi.waitFor(() => expect(session.run.isRunning()).toBe(false), { timeout: 30_000 });
+      await start(session);
+      await vi.waitFor(() => expect(ended).toBe(true), { timeout: 30_000 });
       return suggestions;
     };
 
-    const unwatched = await reply('session-a', 'Nobody watches this run.', false);
-    const watched = await reply('session-b', 'Somebody watches this run.', true);
-    await vi.waitFor(() => expect(watched).toEqual([SUGGESTION]), { timeout: 30_000 });
+    // As the Factory board starts a phase.
+    const board = await runIn(
+      'board',
+      session =>
+        session.sendSignal({
+          type: 'reactive',
+          tagName: 'skill',
+          attributes: { name: 'factory-review' },
+          contents: 'Review the change.',
+        }).accepted,
+    );
+    const slack = await runIn('slack', session =>
+      session.sendMessage({
+        content: 'Asked in Slack.',
+        requestContext: new RequestContext([['channel', { platform: 'slack' }]]),
+      }),
+    );
+    const app = await runIn('app', session => session.sendMessage({ content: 'Asked in the app.' }));
+    await vi.waitFor(() => expect(app).toEqual([SUGGESTION]), { timeout: 30_000 });
 
-    // The unwatched run ended first, so a suggestion of its own would have been asked for by now.
-    expect(unwatched).toEqual([]);
-    expect(suggestionCalls()).toEqual([expect.stringContaining('Somebody watches this run.')]);
+    // The other runs ended first, so suggestions of their own would have been asked for by now.
+    expect({ board, slack }).toEqual({ board: [], slack: [] });
+    expect(suggestionCalls()).toEqual([expect.stringContaining('Asked in the app.')]);
   },
 );

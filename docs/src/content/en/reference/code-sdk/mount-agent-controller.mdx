@@ -135,7 +135,7 @@ const { controller } = await mountAgentControllerOnMastra({ mastra })
       name: 'promptSuggestions',
       type: 'boolean | ((args: { requestContext: RequestContext }) => boolean)',
       description:
-        "Experimental. Predicts the user's next message after each reply, with one low-cost model call, for hosts that show it. Pass a function to decide for each run, for example to skip runs nobody watches. See [Prompt suggestions](/docs/agents/prompt-suggestions).",
+        "Experimental. Predicts the user's next message after each reply, with one low-cost model call, for hosts that show it. Runs started by automation, and runs that answer in a channel such as Slack, never make one. Pass a function to decide for each run, for example to follow a user's setting. See [Prompt suggestions](/docs/agents/prompt-suggestions).",
       isOptional: true,
       defaultValue: 'false',
     },
