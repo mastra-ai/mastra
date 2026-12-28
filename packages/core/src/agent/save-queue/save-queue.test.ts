@@ -328,7 +328,8 @@ describe('SaveQueueManager', () => {
       return message;
     };
     const history = pending('history');
-    list.add(history, 'memory');
+    list.add(history, 'response');
+    list.drainUnsavedMessages();
     list.markForResave(history);
     list.add(makeTestMessage('input', thread, 'user', 'Next'), 'input');
     const reply = pending('reply');
@@ -339,6 +340,32 @@ describe('SaveQueueManager', () => {
     await manager.flushMessages(list, thread, undefined, { throwOnError: true });
     expect(saved.map(m => m.id)).toEqual(['input', 'reply']);
     if (mode === 'throws') expect(lookup).toHaveBeenCalledWith({ messageIds: ['history'] });
+  });
+
+  it('keeps approval metadata on a previously saved reply without rewriting unrelated pending history', async () => {
+    const list = new MessageList({ threadId: 'thread' });
+    const reply = makeTestMessage('reply', 'thread', 'assistant', '');
+    reply.content.parts = [
+      { type: 'tool-invocation', toolInvocation: { toolName: 'tool', toolCallId: 'c', args: {}, state: 'call' } },
+    ];
+    const old = structuredClone(reply);
+    old.id = 'old';
+    list.add(old, 'memory');
+    list.add(makeTestMessage('input', 'thread', 'user', 'Next'), 'input');
+    list.add(reply, 'response');
+    await manager.flushMessages(list, 'thread');
+    const current = structuredClone(list.getPersisted.response.db()[0]!);
+    const lookup = vi.fn().mockResolvedValue({ messages: [current, old] });
+    mockMemory.storage = { getStore: async () => ({ listMessagesById: lookup }) };
+    saved = [];
+    const held = list.getPersisted.response.db()[0]!;
+    held.content.metadata = { pendingToolApprovals: { c: { runId: 'run' } } };
+    list.markForResave(held);
+    list.markForResave(old);
+    await manager.flushMessages(list, 'thread', undefined, { throwOnError: true });
+    expect(lookup).toHaveBeenCalledWith({ messageIds: ['reply'] });
+    expect(saved.map(m => m.id)).toEqual(['reply']);
+    expect(saved[0].content.metadata).toEqual(held.content.metadata);
   });
 
   it('marks generated response messages when flushing through memory', async () => {
