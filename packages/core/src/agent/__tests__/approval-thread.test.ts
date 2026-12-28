@@ -803,3 +803,79 @@ it.each(['plain', 'default', 'evented'] as const)('keeps a shared lease for an u
   expect(await withTimeout(result!, 'child blocked', 3000)).toBe('answer');
   await vi.waitFor(() => expect(bus.owners.size).toBe(0));
 });
+
+for (const sibling of [false, true]) {
+  for (const when of ['before', 'after']) {
+    for (const op of ['queueMessage', 'sendMessage', 'stream'] as const) {
+      it(`answers ${op} during lease transfer ${when} child ends, sibling=${sibling}`, async () => {
+        const bus = new SharedBus();
+        const transfer = Promise.withResolvers<void>();
+        const moving = Promise.withResolvers<void>();
+        bus.onTransferLease = moving.resolve;
+        bus.transferLeaseWait = transfer.promise;
+        const gates = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+        const children: Promise<unknown>[] = [];
+        const calls: string[] = [];
+        let held = false;
+        const { agent, model, storage } = setup(
+          async () => {
+            for (const id of sibling ? ['one', 'two'] : ['one']) {
+              children.push(child.stream(id, { memory, runId: id }).then(output => output.consumeStream()));
+              await vi.waitFor(() => expect(calls).toContain(id));
+            }
+          },
+          false,
+          async message => {
+            const id = ['one', 'two', 'outside'].find(k => message.includes(k));
+            if (!id) return;
+            if (id === 'outside')
+              held = await agentThreadStreamRuntime.isRunHoldingThreadLease(
+                bus,
+                'outside',
+                memory.thread,
+                memory.resource,
+              );
+            calls.push(id);
+            if (id !== 'outside') await gates[id === 'one' ? 0 : 1]!.promise;
+          },
+          false,
+          false,
+          bus,
+        );
+        const child = new Agent({
+          id: 'child',
+          name: 'child',
+          instructions: 'Test',
+          model,
+          memory: new MockMemory({ storage }),
+        });
+        new Mastra({ agents: { agent, child }, storage, pubsub: bus, logger: false });
+        const send = async () => {
+          if (op === 'stream') return (await agent.stream('outside', { memory, runId: 'outside' })).consumeStream();
+          return agent[op]('outside', target).accepted;
+        };
+        try {
+          await (await agent.stream('parent', { memory })).consumeStream();
+          await withTimeout(moving.promise, 'transfer never started', 2000);
+          const early = when === 'before' ? send() : undefined;
+          gates[0]!.resolve();
+          await children[0];
+          if (!early)
+            await vi.waitFor(() => expect(agent.getActiveThreadRunId(target)).toBe(sibling ? 'two' : undefined));
+          const result = early ?? send();
+          await new Promise(resolve => setTimeout(resolve, 50));
+          transfer.resolve();
+          gates[1]!.resolve();
+          await withTimeout(result, 'input blocked', 3000);
+          await vi.waitFor(() => expect(calls).toContain('outside'), { timeout: 3000 });
+          if (op === 'stream') expect(held).toBe(true);
+          await vi.waitFor(() => expect(bus.owners.size).toBe(0));
+        } finally {
+          transfer.resolve();
+          for (const gate of gates) gate.resolve();
+          await Promise.all(children);
+        }
+      });
+    }
+  }
+}
