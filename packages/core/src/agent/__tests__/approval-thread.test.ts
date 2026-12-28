@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { convertArrayToReadableStream, MockLanguageModelV2 } from '@internal/ai-sdk-v5/test';
 import { afterEach, expect, it, vi } from 'vitest';
 import { z } from 'zod';
@@ -174,6 +175,45 @@ it('lets an approved tool await its own agent on the same thread', async () => {
   const resumed = await agent.approveToolCall(await park());
   await withTimeout(resumed.consumeStream(), 'nested turn waited on its own tool', 2000);
   expect(nested).toBe('answer');
+});
+
+it('lets a worker use the approved tool context while outside turns wait', async () => {
+  const job = Promise.withResolvers<ReturnType<typeof AsyncLocalStorage.snapshot>>();
+  const release = Promise.withResolvers<void>();
+  const order: string[] = [];
+  let parentFinished = false;
+  const { agent, park } = setup(
+    async () => {
+      job.resolve(AsyncLocalStorage.snapshot());
+      await worker;
+    },
+    async message => {
+      if (message.includes('outside')) parentFinished = resumed.status === 'success';
+      order.push(message.includes('outside') ? 'outside' : message.includes('nested') ? 'nested' : 'parent');
+    },
+  );
+  // Start the consumer outside the run. Only the queued job carries its context.
+  const worker = job.promise.then(async invoke => {
+    await release.promise;
+    return invoke(async () => (await agent.stream('nested', { memory })).text);
+  });
+  const resumed = await agent.approveToolCall(await park());
+  const done = resumed.consumeStream();
+  try {
+    await withTimeout(job.promise, 'tool did not enqueue the job', 2000);
+    const outside = agent.stream('outside', { memory }).then(output => output.text);
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(order).toEqual([]);
+    release.resolve();
+    await withTimeout(Promise.all([worker, done, outside]), 'worker or turn stalled', 3000);
+    expect(await worker).toBe('answer');
+    expect(resumed.status).toBe('success');
+    expect(await outside).toBe('answer');
+    expect(parentFinished).toBe(true);
+    expect(order).toEqual(['nested', 'parent', 'outside']);
+  } finally {
+    release.resolve();
+  }
 });
 
 for (const method of ['approveToolCall', 'declineToolCall'] as const) {
