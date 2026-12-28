@@ -48,6 +48,7 @@ import { mergeRunOptions } from '../merge-run-options';
 import { MessageList } from '../message-list';
 import type { MessageListInput } from '../message-list';
 import { modelSpanAttributes } from '../model-span-attributes';
+import { runAnswersUser } from '../prompt-suggestion/answers-user';
 import { resolveSuggestNextPrompt } from '../prompt-suggestion/types';
 import { snapshotRequestContextEntries } from '../request-context-snapshot';
 import { validateAgentRequestContext } from '../request-context-validation';
@@ -985,7 +986,9 @@ async function prepareInScope<OUTPUT>(
   };
 
   const promptSuggestionConfig =
-    memory && !execOptions?.structuredOutput?.schema
+    memory &&
+    !execOptions?.structuredOutput?.schema &&
+    runAnswersUser(messageList.getPersisted.input.db(), requestContext)
       ? resolveSuggestNextPrompt(execOptions?.suggestNextPrompt)
       : undefined;
 
