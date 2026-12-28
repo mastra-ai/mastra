@@ -98,6 +98,11 @@ factory:
             agent: planner
             skill: factory-plan
             context: work
+            goal:
+              objective: A plan for this work item was submitted with submit_plan for a person to approve, or
+                the rest, done or cancel outcome was reported explaining why no plan is needed. Done
+                when the plan is submitted or the outcome is reported.
+              maxRuns: 10
           exitTool:
             id: submit_plan
             autoApprove: false
@@ -169,6 +174,11 @@ factory:
             agent: reviewer
             skill: factory-review
             context: review
+            goal:
+              objective: The change request was reviewed against its requirements and tests, the review is
+                posted on the pull request, and the approve or request-changes outcome was reported.
+                Done when the outcome is reported.
+              maxRuns: 10
           tools:
             - source_control_review_change_request
             - source_control_request_reviewers

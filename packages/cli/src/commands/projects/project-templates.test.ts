@@ -36,7 +36,6 @@ type Template = {
           key: string;
           nextPhases: string[];
           runner?: { agent: string };
-          resumeOnChild?: string;
           outcomes?: { to: string }[];
         }[];
       }
@@ -123,9 +122,7 @@ describe('project templates', () => {
     for (const board of Object.values(boards)) {
       const phases = board.phases.map(phase => phase.key);
       for (const phase of board.phases) {
-        expect(phases).toEqual(
-          expect.arrayContaining([...phase.nextPhases, ...(phase.resumeOnChild ? [phase.resumeOnChild] : [])]),
-        );
+        expect(phases).toEqual(expect.arrayContaining(phase.nextPhases));
         for (const { to } of phase.outcomes ?? []) expect([phase.key, ...phase.nextPhases]).toContain(to);
         if (phase.runner) expect(agents).toContain(phase.runner.agent);
       }
