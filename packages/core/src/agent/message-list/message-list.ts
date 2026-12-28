@@ -3042,7 +3042,7 @@ export class MessageList {
       latestMessageIsAfterSealedBoundary &&
       !hasSealedReplacementTarget &&
       !replacesEarlierMessage &&
-      !this.loadedPastOwnBoundary(latestMessage, messageV2, messageSource) &&
+      !this.loadedPastOwnTurn(latestMessage, messageV2, messageSource) &&
       MessageMerger.shouldMerge(latestMessage, messageV2, messageSource, isLatestFromMemory, this._agentNetworkAppend);
 
     if (shouldMerge && latestMessage) {
@@ -3175,17 +3175,24 @@ export class MessageList {
     return this;
   }
 
-  // A resumed run can load another run's reply after rotating its own ID. Draining a save
-  // clears the unsaved response set, but the persisted set still identifies our boundary.
-  private loadedPastOwnBoundary(latest: MastraDBMessage | undefined, incoming: MastraDBMessage, source: MessageSource) {
-    if (source !== 'response' || !latest || latest.id === incoming.id) return false;
-    const isOwn = (m: MastraDBMessage) => this.newResponseMessages.has(m) || this.newResponseMessagesPersisted.has(m);
-    if (!this.memoryMessages.has(latest) || isOwn(latest)) return false;
-    return this.messages.some(
-      m =>
-        isOwn(m) &&
-        (m.content.metadata as { mastra?: { responseBoundary?: boolean } } | undefined)?.mastra?.responseBoundary,
-    );
+  private loadedPastOwnTurn(latest: MastraDBMessage | undefined, incoming: MastraDBMessage, source: MessageSource) {
+    if (source !== 'response' || !latest || latest.id === incoming.id || !this.memoryMessages.has(latest)) return false;
+
+    // A save drains the pending sets, and a read-back can replace the object while keeping its ID.
+    const responseIds = new Set(Array.from(this.newResponseMessagesPersisted, m => m.id));
+    if (responseIds.has(latest.id)) return false;
+
+    // Even before the first reply, clock skew can put another run's stored reply after our question.
+    // A client-supplied assistant message can still continue its own tool call.
+    const inputIds = new Set(Array.from(this.newUserMessagesPersisted, m => m.id));
+    const continuingInput = inputIds.has(latest.id);
+    return this.messages.some(m => {
+      if (m.role === 'user') return !continuingInput && inputIds.has(m.id);
+      return (
+        responseIds.has(m.id) &&
+        (m.content.metadata as { mastra?: { responseBoundary?: boolean } } | undefined)?.mastra?.responseBoundary
+      );
+    });
   }
 
   private pushMessageToSource(messageV2: MastraDBMessage, messageSource: MessageSource) {
