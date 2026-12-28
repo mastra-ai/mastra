@@ -80,7 +80,7 @@ const agent = new Agent({
 
 With `'continue'`, the agent checks scopes before the first model call. If the service returns HTTP 401, 403, 408, 429 or 5xx, times out or reports a recognized network failure, the agent logs the status or error code. It tells the model that Knowledge is unavailable. The run continues without Knowledge scopes, tools or pinned pages, even after a tool approval. The next run tries again.
 
-An abort, a configuration error or an unknown error still stops the run. This option doesn't handle later pin reads or tool calls. Use `'throw'` to select the default explicitly.
+An abort, a configuration error or an unknown error still stops the run. So does a scope read that fails after the first check, including after the run resumes. This option doesn't handle pin reads or tool calls. Use `'throw'` to select the default explicitly.
 
 ### Add the tools yourself
 

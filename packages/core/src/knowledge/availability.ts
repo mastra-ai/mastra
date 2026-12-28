@@ -44,7 +44,7 @@ function unavailableCause(error: unknown): string | undefined {
   }
 }
 
-/** One instance per resolved input processor list. Only the denial survives a resume. */
+/** One instance per resolved input processor list. The first check decides for the whole run, including after a resume. */
 export class KnowledgeAvailability implements Processor {
   readonly id = 'knowledge-availability';
   unavailable = false;
@@ -67,13 +67,13 @@ export class KnowledgeAvailability implements Processor {
   async processInputStep({
     messageList,
     tools,
-    state,
+    toolChoice,
     durableState,
     requestContext,
     abortSignal,
   }: ProcessInputStepArgs) {
     this.unavailable = durableState.unavailable === true;
-    if (!this.unavailable && !state.checked) {
+    if (!this.unavailable && !durableState.checked) {
       const memory = parseMemoryRequestContext(requestContext);
       try {
         // State signals run after step processors. Read scopes while we can still remove tools.
@@ -84,7 +84,7 @@ export class KnowledgeAvailability implements Processor {
         } else {
           await this.knowledge.resolveScopeDeclarations();
         }
-        state.checked = true;
+        durableState.checked = true;
       } catch (error) {
         abortSignal?.throwIfAborted();
         const cause = unavailableCause(error);
@@ -112,6 +112,11 @@ export class KnowledgeAvailability implements Processor {
         'Knowledge is unavailable for this run. You have no Knowledge scopes, pinned pages or Knowledge tools. Do not rely on earlier Knowledge access.',
     });
     const names = new Set(Object.keys(this.knowledge.createTools()));
-    return { messageList, tools: Object.fromEntries(Object.entries(tools ?? {}).filter(([name]) => !names.has(name))) };
+    const forced = typeof toolChoice === 'object' && names.has(toolChoice.toolName);
+    return {
+      messageList,
+      ...(forced && { toolChoice: 'auto' as const }),
+      tools: Object.fromEntries(Object.entries(tools ?? {}).filter(([name]) => !names.has(name))),
+    };
   }
 }
