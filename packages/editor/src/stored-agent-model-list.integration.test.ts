@@ -10,6 +10,7 @@ import { MastraEditor } from './index';
 
 const PRIMARY = 'gpt-6-luna';
 const FALLBACK = 'gpt-6.2-sol';
+const ADDED = 'gpt-6.2-astra';
 const FALLBACK_REPLY = 'answered by the fallback model';
 
 const entry = (modelId: string, rest: Partial<StorageModelListEntry> = {}): StorageModelListEntry => ({
@@ -136,6 +137,19 @@ describe('stored agent with a model list', () => {
 
     expect(modelsTried()).toEqual([FALLBACK]);
     expect(agent.toRawConfig()?.model).toMatchObject({ provider: 'openai', name: FALLBACK });
+  });
+
+  it('keeps a fallback that another save adds at the same time', async () => {
+    const editor = await saveStoredAgent([entry(PRIMARY), entry(FALLBACK)]);
+    const id = 'release-notes';
+
+    await Promise.all([
+      editor.agent.update({ id, modelList: [entry(PRIMARY), entry(FALLBACK), entry(ADDED)] }),
+      editor.agent.update({ id, model: { provider: 'openai', name: FALLBACK } }),
+    ]);
+
+    const agent = await editor.agent.getById(id, { status: 'draft' });
+    expect(agent?.toRawConfig()?.modelList).toEqual([entry(FALLBACK), entry(PRIMARY), entry(ADDED)]);
   });
 
   it('puts the model first in the list of a new agent when they disagree', async () => {

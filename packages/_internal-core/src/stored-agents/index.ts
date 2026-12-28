@@ -12,10 +12,10 @@ interface SavedModelListEntry {
 }
 
 /** `Variant` is one rule of a conditional model, which has no single model to line up with the list. */
-interface SavedModelFields<Model extends SavedModel, Variant> {
+type SavedModelFields<Model extends SavedModel, Variant> = {
   model?: Model | Variant[];
   modelList?: SavedModelListEntry[];
-}
+};
 
 const modelRef = (model: SavedModel) => `${model.provider}/${model.name}`;
 const entryRef = (entry: SavedModelListEntry) => `${entry.provider}/${entry.modelId}`;

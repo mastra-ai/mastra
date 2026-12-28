@@ -302,11 +302,6 @@ export class EditorAgentNamespace extends CrudEditorNamespace<
       await this.ensureStoredWorkspaceRefs(providedConfig.workspace);
     }
 
-    if (('model' in providedConfig || 'modelList' in providedConfig) && !this.getCodeDefinedAgent(input.id)) {
-      const saved = await store.getByIdResolved(input.id, { status: 'draft' });
-      Object.assign(providedConfig, alignStoredAgentModelList(providedConfig, saved ?? {}));
-    }
-
     if (Object.keys(providedConfig).length > 0) {
       await createVersionFromSnapshotUpdate<AgentVersion, CreateVersionInput, StorageAgentSnapshotType>({
         store,
@@ -314,6 +309,7 @@ export class EditorAgentNamespace extends CrudEditorNamespace<
         parentIdField: 'agentId',
         snapshotFields: AGENT_SNAPSHOT_CONFIG_FIELDS,
         providedConfig,
+        resolveConfig: this.getCodeDefinedAgent(input.id) ? undefined : alignStoredAgentModelList,
       });
     }
 

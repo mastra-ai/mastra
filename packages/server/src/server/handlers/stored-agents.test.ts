@@ -2127,6 +2127,29 @@ describe('Stored Agents Handlers', () => {
         });
       });
 
+      it('keeps a fallback that another save adds while a PATCH changes the model', async () => {
+        const agentId = 'model-alignment-race-test';
+        const [luna, sol, astra] = ['gpt-6-luna', 'gpt-6.2-sol', 'gpt-6.2-astra'].map(modelEntry);
+        const { agentsStore, lifecycleMastra } = await setupPublishedAgent(agentId, undefined, [luna, sol]);
+        const patch = async (update: object) => {
+          await useRealAutoVersioningOnce();
+          return UPDATE_STORED_AGENT_ROUTE.handler({
+            ...createTestContext(lifecycleMastra),
+            storedAgentId: agentId,
+            ...update,
+          });
+        };
+        const updateRecord = agentsStore.update.bind(agentsStore);
+        vi.spyOn(agentsStore, 'update').mockImplementationOnce(async input => {
+          await patch({ modelList: [luna, sol, astra] });
+          return updateRecord(input);
+        });
+
+        await patch({ model: { provider: 'openai', name: 'gpt-6.2-sol' } });
+
+        expect((await agentsStore.getLatestVersion(agentId))?.modelList).toEqual([sol, luna, astra]);
+      });
+
       it('clears the saved model list when a PATCH sends an empty one', async () => {
         const agentId = 'model-list-clear-test';
         const { agentsStore, lifecycleMastra } = await setupPublishedAgent(agentId, undefined, [

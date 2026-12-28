@@ -947,11 +947,6 @@ export const UPDATE_STORED_AGENT_ROUTE: ServerRoute<
         }
       }
 
-      if (!isCodeBackedAgent(codeAgentForUpdate) && (model !== undefined || modelList !== undefined)) {
-        const saved = await agentsStore.getByIdResolved(storedAgentId, { status: 'draft' });
-        ({ model, modelList } = alignStoredAgentModelList({ model, modelList }, saved ?? {}));
-      }
-
       if (shouldValidateStoredInstructions) {
         const effectiveInstructions =
           instructions ?? (await agentsStore.getByIdResolved(storedAgentId, { status: 'draft' }))?.instructions;
@@ -1030,7 +1025,7 @@ export const UPDATE_STORED_AGENT_ROUTE: ServerRoute<
         existing,
         updatedAgent,
         providedConfigFields,
-        changeMessage ? { changeMessage } : undefined,
+        { changeMessage, resolveConfig: isCodeBackedAgent(codeAgentForUpdate) ? undefined : alignStoredAgentModelList },
       );
 
       if (!autoVersionResult) {
