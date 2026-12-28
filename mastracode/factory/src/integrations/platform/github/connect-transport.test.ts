@@ -338,20 +338,6 @@ describe('ConnectGithubTransport', () => {
       expect(review.state).toBe('DISMISSED');
     });
 
-    it('reviews as the app, naming the person, when they have no token of their own', async () => {
-      const { github, transport } = await harness();
-      answer(github, 'POST', `/repos/${REPO}/pulls/7/reviews`, () => ({
-        status: 200,
-        body: rawReview(21, 'mastra-factory[bot]'),
-      }));
-
-      await transport.createReview({ repository: REPO, actingUserId: 'user-2' }, 7, { body: 'LGTM' });
-
-      const [request] = github.calls(`/repos/${REPO}/pulls/7/reviews`, 'POST');
-      expect(request?.token).toBe('tok-github');
-      expect(request?.body).toEqual({ body: '> Opened by @user-2\n\nLGTM' });
-    });
-
     it("never takes the org's own `github` connection for a person's token", async () => {
       const { tokens } = await harness();
 
@@ -395,31 +381,72 @@ describe('ConnectGithubTransport', () => {
       expect(await tokens.userToken('org-2', 'user-3')).toBeNull();
     });
 
-    it('runs as the app and names the person when they have no GitHub connection', async () => {
-      const { github, transport } = await harness();
-      answer(github, 'POST', `/repos/${REPO}/pulls`, request => ({
-        status: 201,
-        body: {
-          number: 9,
-          title: 'Fix',
-          body: (request.body as { body: string }).body,
-          state: 'open',
-          html_url: 'u',
-          head: { ref: 'fix', sha: 'h' },
-          base: { ref: 'main', repo: { id: 42, full_name: REPO } },
-          created_at: 't',
-          updated_at: 't',
-        },
-      }));
+    it.each([
+      ['a Factory rule', 'factory-project:c4198459-0000-4000-8000-000000000000', {}],
+      ['a person with no linked GitHub account', 'user_01KNPFT2', {}],
+      ['a person whose GitHub token is rejected', 'user_01KREVOKED', { pats: { user_01KREVOKED: 'octocat' } }],
+    ])('writes as the app, with the text untouched, when made for %s', async (_, actingUserId, options) => {
+      const { github, transport } = await harness(options);
+      answer(github, 'GET', '/user', () => ({ status: 401, body: { message: 'Bad credentials' } }));
+      const pulls = `/repos/${REPO}/pulls`;
+      const review = rawReview(11, 'mastra-factory[bot]');
+      answer(github, 'GET', `${pulls}/7/reviews/11`, () => ({ status: 200, body: review }));
+      const pullRequest = {
+        number: 7,
+        title: 'Fix',
+        body: null,
+        state: 'open',
+        html_url: 'u',
+        head: { ref: 'fix', sha: 'h' },
+        base: { ref: 'main', repo: { id: 42, full_name: REPO } },
+        created_at: 't',
+        updated_at: 't',
+      };
+      const comment = rawComment(1, 'Text');
+      const writes: Array<[method: string, path: string, reply: unknown]> = [
+        ['POST', pulls, pullRequest],
+        ['PATCH', `${pulls}/7`, pullRequest],
+        ['POST', `/repos/${REPO}/issues/7/comments`, comment],
+        ['POST', `${pulls}/7/reviews`, review],
+        ['PUT', `${pulls}/7/reviews/11`, review],
+        ['POST', `${pulls}/7/reviews/11/events`, review],
+        ['PUT', `${pulls}/7/reviews/11/dismissals`, review],
+        ['POST', `${pulls}/7/comments`, comment],
+        ['POST', `${pulls}/7/comments/5/replies`, comment],
+      ];
+      for (const [method, path, body] of writes) answer(github, method, path, () => ({ status: 200, body }));
 
-      await transport.createPullRequest(
-        { repository: REPO, actingUserId: 'user-2' },
-        { head: 'fix', base: 'main', title: 'Fix', body: 'Fixes the bug' },
-      );
+      const call = { repository: REPO, actingUserId };
+      const line = { commitId: 'abc123', path: 'a.ts', line: 1, side: 'RIGHT' as const };
+      await transport.createPullRequest(call, { head: 'fix', base: 'main', title: 'Fix', body: 'Text' });
+      await transport.createPullRequest(call, { head: 'fix', base: 'main', title: 'Fix' });
+      await transport.updatePullRequest(call, 7, { body: 'Text' });
+      await transport.createIssueComment(call, 7, 'Text');
+      await transport.createReview(call, 7, { body: 'Text' });
+      await transport.updateReview(call, 7, 11, 'Text');
+      await transport.submitReview(call, 7, 11, { event: 'COMMENT', body: 'Text' });
+      await transport.dismissReview(call, 7, 11, 'Text');
+      await transport.createReviewComment(call, 7, { body: 'Text', ...line });
+      await transport.createReviewComment(call, 7, { body: 'Text', replyToId: 5 });
 
-      const [request] = github.calls(`/repos/${REPO}/pulls`, 'POST');
-      expect(request?.token).toBe('tok-github');
-      expect((request?.body as { body: string }).body).toBe('> Opened by @user-2\n\nFixes the bug');
+      const sent = github.requests.filter(request => request.method !== 'GET');
+      expect(sent.map(request => [request.method, request.path, request.token, request.body])).toEqual([
+        ['POST', pulls, 'tok-github', { head: 'fix', base: 'main', title: 'Fix', body: 'Text' }],
+        ['POST', pulls, 'tok-github', { head: 'fix', base: 'main', title: 'Fix' }],
+        ['PATCH', `${pulls}/7`, 'tok-github', { body: 'Text' }],
+        ['POST', `/repos/${REPO}/issues/7/comments`, 'tok-github', { body: 'Text' }],
+        ['POST', `${pulls}/7/reviews`, 'tok-github', { body: 'Text' }],
+        ['PUT', `${pulls}/7/reviews/11`, 'tok-github', { body: 'Text' }],
+        ['POST', `${pulls}/7/reviews/11/events`, 'tok-github', { event: 'COMMENT', body: 'Text' }],
+        ['PUT', `${pulls}/7/reviews/11/dismissals`, 'tok-github', { message: 'Text' }],
+        [
+          'POST',
+          `${pulls}/7/comments`,
+          'tok-github',
+          { commit_id: 'abc123', path: 'a.ts', line: 1, side: 'RIGHT', body: 'Text' },
+        ],
+        ['POST', `${pulls}/7/comments/5/replies`, 'tok-github', { body: 'Text' }],
+      ]);
     });
 
     it('never attributes a read or a write made for no one', async () => {
