@@ -218,3 +218,75 @@ for (const backend of ['memory', 'libsql']) {
     },
   );
 }
+
+for (const backend of ['memory', 'libsql']) {
+  it.each(['question', 'user', 'reactive', 'sendMessage'] as const)(
+    `starts a separate reply after a retained result followed by %s on ${backend}`,
+    async via => {
+      const t = start(backend === 'libsql' ? url : undefined, [{ text: 'Answer' }]);
+      await t.storage.init();
+      const store = (await t.storage.getStore('memory'))!;
+      const now = Date.now();
+      const thread = {
+        id: 'thread',
+        resourceId: 'user',
+        title: 'Thread',
+        createdAt: new Date(now),
+        updatedAt: new Date(now),
+      };
+      await store.saveThread({ thread });
+      const invocation = { toolName: 'client', toolCallId: 'client1', args: {} };
+      const row = { threadId: thread.id, resourceId: thread.resourceId, role: 'assistant' as const };
+      await store.saveMessages({
+        messages: [
+          {
+            ...row,
+            id: 'parked',
+            createdAt: new Date(now + 60000),
+            content: {
+              format: 2,
+              parts: [{ type: 'tool-invocation', toolInvocation: { ...invocation, state: 'call' } }],
+            },
+          },
+        ],
+      });
+      const result = {
+        ...row,
+        id: 'result',
+        createdAt: new Date(now - 1000),
+        content: {
+          format: 2 as const,
+          parts: [
+            {
+              type: 'tool-invocation' as const,
+              toolInvocation: { ...invocation, state: 'result' as const, result: 'done' },
+            },
+          ],
+        },
+      };
+      const memory = { thread: thread.id, resource: thread.resourceId, options: { retainFullInput: true } };
+      if (via === 'sendMessage') {
+        // sendMessage takes one signal. Restore the earlier input through the processor.
+        const sent = await t.agent.sendMessage('New question', {
+          threadId: thread.id,
+          resourceId: thread.resourceId,
+          ifIdle: {
+            streamOptions: {
+              memory,
+              inputProcessors: [
+                { id: 'retain-result', processInput: ({ messageList }) => messageList.add(result, 'input') },
+              ],
+            },
+          },
+        }).accepted;
+        if (sent.action !== 'wake') throw new Error(`Expected wake, got ${sent.action}`);
+        await sent.output.consumeStream();
+      } else {
+        const question = via === 'question' ? 'New question' : createSignal({ type: via, contents: 'New question' });
+        const stream = await t.agent.stream([result, question], { memory });
+        await stream.consumeStream();
+      }
+      expect(await t.stored()).toEqual(expect.arrayContaining(['client1:call', 'Answer']));
+    },
+  );
+}
