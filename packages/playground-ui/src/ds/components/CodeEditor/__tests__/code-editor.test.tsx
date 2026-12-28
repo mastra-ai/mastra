@@ -237,12 +237,12 @@ describe('CodeEditor — language extensions', () => {
 describe('CodeEditor — passing its settings through', () => {
   it('shows line numbers unless the caller turns them off', () => {
     render(<CodeEditor value="x" showCopyButton={false} />);
-    expect(lastProps()?.basicSetup).toEqual({ lineNumbers: true, foldGutter: false });
+    expect(lastProps()?.basicSetup).toEqual({ lineNumbers: true, foldGutter: false, highlightActiveLine: false });
 
     cleanup();
 
     render(<CodeEditor value="x" showCopyButton={false} lineNumbers={false} />);
-    expect(lastProps()?.basicSetup).toEqual({ lineNumbers: false, foldGutter: false });
+    expect(lastProps()?.basicSetup).toEqual({ lineNumbers: false, foldGutter: false, highlightActiveLine: false });
   });
 
   it('hands over the placeholder, focus and change handler it was given', () => {

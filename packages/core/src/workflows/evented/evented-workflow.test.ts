@@ -26,7 +26,7 @@ import { MockStore } from '../../storage/mock';
 import { ChunkFrom } from '../../stream/types';
 import { createEventedEngineTestSuite } from '../test-utils/evented-engine-suite';
 import { WorkflowEventProcessor } from './workflow-event-processor';
-import { createStep, createWorkflow } from '.';
+import { createStep, createWorkflow } from './index';
 
 // ============================================================================
 // Shared Test Suite (Evented Engine)

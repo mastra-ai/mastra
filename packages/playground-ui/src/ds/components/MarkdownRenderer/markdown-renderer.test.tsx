@@ -445,6 +445,32 @@ describe('MarkdownRenderer', () => {
     expect(container.textContent).toContain('the docs');
   });
 
+  // PLTFRM-4478: bold at 550 and headings at 515 over 465 prose read as one weight in a chat reply.
+  it('draws bold text and headings heavier than any text role, from a weight token', () => {
+    const here = dirname(fileURLToPath(import.meta.url));
+    const css = readFileSync(join(here, 'markdown-renderer.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+    const tokens = readFileSync(join(here, '../../../../theme/typography.css'), 'utf8');
+    const weightToken = (name: string) => Number(tokens.match(new RegExp(`--${name}:\\s*(\\d+);`))?.[1]);
+    const weightOf = (selector: string) => {
+      const value =
+        [...css.matchAll(/([^{}]+)\{([^}]*)\}/g)]
+          .filter(([, selectors = '']) => selectors.split(/,(?![^(]*\))/).some(entry => entry.trim() === selector))
+          .map(([, , body = '']) => body.match(/font-weight:\s*([^;]+);/)?.[1]?.trim())
+          .findLast(Boolean) ?? '';
+      const token = value.match(/^var\(--(font-weight-[\w-]+)\)$/)?.[1];
+      // A literal weight is off the token scale, so it fails every comparison below.
+      return token ? weightToken(token) : Number.NaN;
+    };
+
+    const heaviestRole = weightToken('font-weight-medium');
+    const bold = weightOf('.mastra-markdown strong');
+    const headings = weightOf('.mastra-markdown :is(h1, h2, h3, h4, h5, h6)');
+
+    expect(bold, 'bold').toBeGreaterThan(heaviestRole);
+    expect(headings, 'headings').toBeGreaterThan(heaviestRole);
+    expect(headings, 'headings against bold').toBeGreaterThanOrEqual(bold);
+  });
+
   it('never sets a text-wrap style that re-breaks lines already on screen', () => {
     const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'markdown-renderer.css'), 'utf8');
 

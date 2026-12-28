@@ -28,13 +28,12 @@ export function ChatPageLayout({
   const slots = useSidebarHeaderSlots({
     breadcrumbs: title ? (
       <div className="flex h-control-sm min-w-0 items-center gap-0.5">
-        <Txt as="h1" variant="label" tone="ink" className="min-w-0 truncate px-3">
+        <Txt as="h1" variant="label" tone="ink" truncate className="mx-3 min-w-0">
           {title}
         </Txt>
         {titleMenu}
       </div>
     ) : undefined,
-    triggerClassName: 'size-control-sm rounded-full [&>svg]:size-icon-md',
   });
   const hasHeader = Boolean(slots.breadcrumbs || headerActions);
   const dock = headerActions && dockActions ? dockActions(headerActions) : undefined;
@@ -49,16 +48,18 @@ export function ChatPageLayout({
             className={cn(
               'grid items-center gap-x-2 ps-3 pt-(--chat-header-top)',
               reservedSpaceClass.header,
-              // Equal side tracks keep the center on the row's midline, whatever the title holds.
-              headerCenter ? 'grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]' : 'grid-cols-[minmax(0,1fr)_auto]',
+              // Equal side tracks keep the center on the row's midline; each fits one capsule, so the center shrinks first.
+              headerCenter
+                ? 'grid-cols-[minmax(calc(var(--spacing-control-sm)+--spacing(1)),1fr)_auto_minmax(calc(var(--spacing-control-sm)+--spacing(1)),1fr)]'
+                : 'grid-cols-[minmax(0,1fr)_auto]',
             )}
           >
-            <Header border={false} className={cn('grid grid-cols-subgrid px-0', dock ? 'col-[1/-2]' : 'col-span-full')}>
+            <Header border={false} layout="subgrid" className={dock ? 'col-[1/-2]' : 'col-span-full'}>
               {/* One shape with or without the center, so the actions keep their state when the stage bar arrives. */}
               <div className="flex min-w-0 items-center">
                 {slots.breadcrumbs && <div className={headerCapsuleClass}>{slots.breadcrumbs}</div>}
               </div>
-              {headerCenter ? <div className="flex items-center">{headerCenter}</div> : null}
+              {headerCenter ? <div className="flex min-w-0 items-center">{headerCenter}</div> : null}
               {dock ? null : (
                 <div className="flex min-w-0 justify-end">
                   {headerActions && <div className={cn(headerCapsuleClass, 'shrink-0')}>{headerActions}</div>}

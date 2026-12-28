@@ -7,7 +7,6 @@ import { Txt } from '@/ds/components/Txt';
 import { IconChatBubble7 } from '@/ds/icons/central/IconChatBubble7';
 import { IconExclamationTriangle } from '@/ds/icons/central/IconExclamationTriangle';
 import { IconHand5Finger } from '@/ds/icons/central/IconHand5Finger';
-import { focusRing } from '@/ds/primitives/transitions';
 import { cn } from '@/utils/cn';
 
 export type BoardCardStatus =
@@ -49,44 +48,45 @@ export function CardStatus({ status, compact = false }: { status: BoardCardStatu
 
   if (status.kind === 'busy') {
     return (
-      <Txt
-        as="span"
-        variant="meta"
-        tone="muted"
-        role="status"
-        aria-live="polite"
-        className="flex shrink-0 items-center gap-1.5"
-      >
+      <span role="status" aria-live="polite" className="flex shrink-0 items-center gap-1.5">
         <Spinner size="sm" aria-hidden className="size-3" />
-        {status.label}
-      </Txt>
+        <Txt as="span" variant="meta" tone="muted">
+          {status.label}
+        </Txt>
+      </span>
     );
   }
 
   const hasTooltip = compact || status.detail !== undefined;
   const message = (
-    <Txt
-      as="span"
-      variant="meta"
+    <span
       role="alert"
-      tabIndex={hasTooltip ? 0 : undefined}
-      className={cn(
-        'flex w-full min-w-0 gap-1.5 text-destructive-foreground',
-        compact ? 'items-center' : 'items-start',
-        hasTooltip && ['relative cursor-help', focusRing],
-        status.detail !== undefined && 'underline decoration-dotted underline-offset-2',
-      )}
+      className={cn('flex w-full min-w-0 gap-1.5', compact ? 'items-center' : 'items-start', hasTooltip && 'relative')}
     >
-      <IconExclamationTriangle aria-hidden className={cn('size-icon-xs shrink-0', !compact && 'mt-0.5')} />
-      <span className={cn('min-w-0', compact ? 'truncate' : 'wrap-anywhere')}>{status.label}</span>
-    </Txt>
+      <IconExclamationTriangle
+        aria-hidden
+        tone="destructive"
+        className={cn('size-icon-xs shrink-0', !compact && 'mt-0.5')}
+      />
+      <Txt
+        as="span"
+        variant="meta"
+        tone="destructive"
+        truncate={compact}
+        wrap={compact ? undefined : 'anywhere'}
+        className="min-w-0"
+      >
+        {status.label}
+      </Txt>
+    </span>
   );
 
   if (!hasTooltip) return message;
   // Raw failure text stays one hover away instead of costing a row.
   return (
     <Tooltip>
-      <TooltipTrigger render={message} />
+      {/* Focusable for keyboard users; a dotted underline when the tooltip holds more than the label. */}
+      <TooltipTrigger render={message} focusable term={status.detail !== undefined} />
       <TooltipContent side="top" className="max-w-80">
         {compact && <span className="block wrap-anywhere">{status.label}</span>}
         {status.detail !== undefined && (
@@ -99,14 +99,15 @@ export function CardStatus({ status, compact = false }: { status: BoardCardStatu
   );
 }
 
-function labelDotClass(label: string): string {
+/** A label's dot when the source gives it no colour of its own: the badge hue its name suggests. */
+function labelDotColor(label: string): string {
   const normalized = label.toLowerCase();
-  if (normalized.includes('bug') || normalized.includes('error')) return 'bg-badge-red-indicator';
-  if (normalized.includes('approval') || normalized.includes('priority')) return 'bg-badge-amber-indicator';
-  if (normalized.includes('triage') || normalized.includes('ready')) return 'bg-badge-green-indicator';
-  if (normalized.includes('cli') || normalized.includes('linear')) return 'bg-badge-blue-indicator';
-  if (normalized.includes('work') || normalized.includes('trio')) return 'bg-badge-amber-indicator';
-  return 'bg-muted-foreground';
+  if (normalized.includes('bug') || normalized.includes('error')) return 'var(--badge-red-indicator)';
+  if (normalized.includes('approval') || normalized.includes('priority')) return 'var(--badge-amber-indicator)';
+  if (normalized.includes('triage') || normalized.includes('ready')) return 'var(--badge-green-indicator)';
+  if (normalized.includes('cli') || normalized.includes('linear')) return 'var(--badge-blue-indicator)';
+  if (normalized.includes('work') || normalized.includes('trio')) return 'var(--badge-amber-indicator)';
+  return 'var(--muted-foreground)';
 }
 
 /** A card's labels as dots and names; `colors` overrides a label's dot. */
@@ -124,21 +125,18 @@ export function MetadataLabels({
     <ScrollArea orientation="horizontal" revealScrollbarOnHover={false} aria-label="Labels" className={className}>
       <div className="flex items-center gap-1.5">
         {labels.map(label => (
-          <Txt
-            as="span"
-            variant="meta"
-            tone="muted"
+          <Badge
             key={label}
-            className="inline-flex h-5 max-w-40 shrink-0 items-center gap-1 rounded-full border border-border px-1.5"
+            size="sm"
+            emphasis="outline"
+            shape="pill"
+            indicator="dot"
+            dotColor={colors[label] ?? labelDotColor(label)}
             title={label}
+            className="max-w-40"
           >
-            <span
-              className={cn('size-1 shrink-0 rounded-full', labelDotClass(label))}
-              style={colors[label] ? { backgroundColor: colors[label] } : undefined}
-              aria-hidden
-            />
             <span className="truncate">{label}</span>
-          </Txt>
+          </Badge>
         ))}
       </div>
     </ScrollArea>

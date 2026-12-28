@@ -15,6 +15,7 @@ const meta = {
   cerebras: 'Cerebras',
   chutes: 'Chutes',
   'cloudflare-workers-ai': 'Cloudflare Workers AI',
+  cohere: 'Cohere',
   cortecs: 'Cortecs',
   deepinfra: 'Deep Infra',
   fastrouter: 'FastRouter',

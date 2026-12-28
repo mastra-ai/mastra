@@ -2,13 +2,13 @@
 import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MetricsProvider } from '../../hooks/use-metrics';
-import { AgentRunsCard } from '../agent-runs-card';
-import { FailureRateCard } from '../failure-rate-card';
-import { LatencyCard } from '../latency-card';
-import { ScoresCard } from '../scores-card';
-import { TokenUsageCard } from '../token-usage-card';
-import { TraceVolumeCard } from '../trace-volume-card';
-import { UsageCard } from '../usage-card';
+import { AgentRuns } from './fixtures/hosts/agent-runs';
+import { FailureRate } from './fixtures/hosts/failure-rate';
+import { Latency } from './fixtures/hosts/latency';
+import { Scores } from './fixtures/hosts/scores';
+import { TokenUsage } from './fixtures/hosts/token-usage';
+import { TraceVolume } from './fixtures/hosts/trace-volume';
+import { Usage } from './fixtures/hosts/usage';
 import { emptyMetrics, failingMetrics, pickView, seedMetrics } from './metrics-msw';
 import { renderWithProviders } from '@/test/render';
 
@@ -20,13 +20,13 @@ function renderDashboard() {
   onThreadClick.mockReset();
   return renderWithProviders(
     <MetricsProvider preset="24h" filterTokens={[]} onPresetChange={() => {}} onFilterTokensChange={() => {}}>
-      <TokenUsageCard />
-      <AgentRunsCard />
-      <FailureRateCard />
-      <LatencyCard />
-      <TraceVolumeCard onEntityClick={onEntityClick} />
-      <UsageCard onThreadClick={onThreadClick} />
-      <ScoresCard />
+      <TokenUsage />
+      <AgentRuns />
+      <FailureRate />
+      <Latency />
+      <TraceVolume onEntityClick={onEntityClick} />
+      <Usage onThreadClick={onThreadClick} />
+      <Scores />
     </MetricsProvider>,
   );
 }

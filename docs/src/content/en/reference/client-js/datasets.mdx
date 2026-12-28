@@ -59,74 +59,74 @@ Creates an experiment without starting a run. No runner is spawned, and the data
 
 <PropertiesTable
   content={[
-  {
-    name: 'datasetId',
-    type: 'string',
-    description: 'ID of the dataset the experiment runs against.',
-  },
-  {
-    name: 'id',
-    type: 'string',
-    isOptional: true,
-    description:
-      'Caller-supplied experiment ID (for example a workflow run ID). Makes creation idempotent on retry. Conflicting reuse of an ID returns a 409.',
-  },
-  {
-    name: 'targetType',
-    type: "'agent' | 'workflow' | 'scorer'",
-    isOptional: true,
-    description: 'Type of target that runExperimentItem executes. Provide together with targetId, or omit both.',
-  },
-  {
-    name: 'targetId',
-    type: 'string',
-    isOptional: true,
-    description: 'ID of the registered target. Provide together with targetType.',
-  },
-  {
-    name: 'scorerIds',
-    type: 'string[]',
-    isOptional: true,
-    description: 'Run-level scorer IDs resolved server-side by runExperimentItem. Requires a target.',
-  },
-  {
-    name: 'name',
-    type: 'string',
-    isOptional: true,
-    description: 'Human-readable experiment name.',
-  },
-  {
-    name: 'description',
-    type: 'string',
-    isOptional: true,
-    description: 'Experiment description.',
-  },
-  {
-    name: 'metadata',
-    type: 'Record<string, unknown>',
-    isOptional: true,
-    description: 'Arbitrary metadata stored on the experiment.',
-  },
-  {
-    name: 'version',
-    type: 'number',
-    isOptional: true,
-    description: 'Dataset version to pin. Defaults to the current dataset version.',
-  },
-  {
-    name: 'provenance',
-    type: 'object',
-    isOptional: true,
-    description: 'Where the experiment came from (`source`, `sourceId`, `sourceVersion`, `metadata`).',
-  },
-  {
-    name: 'grouping',
-    type: 'object',
-    isOptional: true,
-    description:
-      'Grouping fields (`experimentSetId`, `comparisonId`, `variantId`, `trialIndex`) for organizing related runs.',
-  },
-]}
+    {
+      name: 'datasetId',
+      type: 'string',
+      description: 'ID of the dataset the experiment runs against.',
+    },
+    {
+      name: 'id',
+      type: 'string',
+      isOptional: true,
+      description:
+        'Caller-supplied experiment ID (for example a workflow run ID). Makes creation idempotent on retry. Conflicting reuse of an ID returns a 409.',
+    },
+    {
+      name: 'targetType',
+      type: "'agent' | 'workflow' | 'scorer'",
+      isOptional: true,
+      description: 'Type of target that runExperimentItem executes. Provide together with targetId, or omit both.',
+    },
+    {
+      name: 'targetId',
+      type: 'string',
+      isOptional: true,
+      description: 'ID of the registered target. Provide together with targetType.',
+    },
+    {
+      name: 'scorerIds',
+      type: 'string[]',
+      isOptional: true,
+      description: 'Run-level scorer IDs resolved server-side by runExperimentItem. Requires a target.',
+    },
+    {
+      name: 'name',
+      type: 'string',
+      isOptional: true,
+      description: 'Human-readable experiment name.',
+    },
+    {
+      name: 'description',
+      type: 'string',
+      isOptional: true,
+      description: 'Experiment description.',
+    },
+    {
+      name: 'metadata',
+      type: 'Record<string, unknown>',
+      isOptional: true,
+      description: 'Arbitrary metadata stored on the experiment.',
+    },
+    {
+      name: 'version',
+      type: 'number',
+      isOptional: true,
+      description: 'Dataset version to pin. Defaults to the current dataset version.',
+    },
+    {
+      name: 'provenance',
+      type: 'object',
+      isOptional: true,
+      description: 'Where the experiment came from (`source`, `sourceId`, `sourceVersion`, `metadata`).',
+    },
+    {
+      name: 'grouping',
+      type: 'object',
+      isOptional: true,
+      description:
+        'Grouping fields (`experimentSetId`, `comparisonId`, `variantId`, `trialIndex`) for organizing related runs.',
+    },
+  ]}
 />
 
 Returns `Promise<{ experimentId, status, totalItems, datasetVersion }>`.
@@ -137,35 +137,35 @@ Executes one experiment item server-side: Mastra runs the experiment's target ag
 
 <PropertiesTable
   content={[
-  {
-    name: 'datasetId',
-    type: 'string',
-    description: 'ID of the dataset the experiment runs against.',
-  },
-  {
-    name: 'experimentId',
-    type: 'string',
-    description: 'ID of an experiment created with a target.',
-  },
-  {
-    name: 'itemId',
-    type: 'string',
-    description: 'Dataset item to execute. Must exist at the pinned dataset version.',
-  },
-  {
-    name: 'attempt',
-    type: 'number',
-    isOptional: true,
-    description:
-      'Zero-based repetition index for repeated trials. Defaults to 0. Retries of the same attempt converge on one row.',
-  },
-  {
-    name: 'requestContext',
-    type: 'Record<string, unknown>',
-    isOptional: true,
-    description: "Request context merged with the item's own request context (item values win).",
-  },
-]}
+    {
+      name: 'datasetId',
+      type: 'string',
+      description: 'ID of the dataset the experiment runs against.',
+    },
+    {
+      name: 'experimentId',
+      type: 'string',
+      description: 'ID of an experiment created with a target.',
+    },
+    {
+      name: 'itemId',
+      type: 'string',
+      description: 'Dataset item to execute. Must exist at the pinned dataset version.',
+    },
+    {
+      name: 'attempt',
+      type: 'number',
+      isOptional: true,
+      description:
+        'Zero-based repetition index for repeated trials. Defaults to 0. Retries of the same attempt converge on one row.',
+    },
+    {
+      name: 'requestContext',
+      type: 'Record<string, unknown>',
+      isOptional: true,
+      description: "Request context merged with the item's own request context (item values win).",
+    },
+  ]}
 />
 
 Returns `Promise<{ result, scores }>` with the persisted result row and the scores produced for the item.
@@ -178,81 +178,83 @@ Submits (or re-submits) one externally computed item result for a target-less ex
 
 <PropertiesTable
   content={[
-  {
-    name: 'datasetId',
-    type: 'string',
-    description: 'ID of the dataset the experiment runs against.',
-  },
-  {
-    name: 'experimentId',
-    type: 'string',
-    description: 'ID of the target-less experiment.',
-  },
-  {
-    name: 'itemId',
-    type: 'string',
-    description: 'Dataset item this result belongs to. Must exist at the pinned dataset version.',
-  },
-  {
-    name: 'attempt',
-    type: 'number',
-    isOptional: true,
-    description:
-      'Zero-based repetition index for repeated trials. Defaults to 0. Retries of the same attempt converge on one row.',
-  },
-  {
-    name: 'input',
-    type: 'unknown',
-    isOptional: true,
-    description: 'Input replayed by the external runner. Defaults to the dataset item input.',
-  },
-  {
-    name: 'output',
-    type: 'unknown',
-    isOptional: true,
-    description: 'Output produced by the external runner.',
-  },
-  {
-    name: 'groundTruth',
-    type: 'unknown',
-    isOptional: true,
-    description: 'Ground truth. Defaults to the dataset item groundTruth.',
-  },
-  {
-    name: 'error',
-    type: '{ message: string; stack?: string; code?: string } | null',
-    isOptional: true,
-    description: 'Failure info when the item run failed. Counted as failed at finalization.',
-  },
-  {
-    name: 'startedAt',
-    type: 'Date',
-    isOptional: true,
-    description: 'When the item run started.',
-  },
-  {
-    name: 'completedAt',
-    type: 'Date',
-    isOptional: true,
-    description: 'When the item run completed.',
-  },
-  {
-    name: 'traceId',
-    type: 'string',
-    isOptional: true,
-    description: 'Trace ID linking the result to observability data.',
-  },
-  {
-    name: 'scores',
-    type: 'Array<{ scorerId: string; scorerName?: string; score: number; reason?: string; metadata?: Record<string, unknown> }>',
-    isOptional: true,
-    description:
-      'Externally computed scores. Persisted keyed by `runId = experimentId`, so they appear in comparisons like scorer-produced scores.',
-  },
-]}
+    {
+      name: 'datasetId',
+      type: 'string',
+      description: 'ID of the dataset the experiment runs against.',
+    },
+    {
+      name: 'experimentId',
+      type: 'string',
+      description: 'ID of the target-less experiment.',
+    },
+    {
+      name: 'itemId',
+      type: 'string',
+      description: 'Dataset item this result belongs to. Must exist at the pinned dataset version.',
+    },
+    {
+      name: 'attempt',
+      type: 'number',
+      isOptional: true,
+      description:
+        'Zero-based repetition index for repeated trials. Defaults to 0. Retries of the same attempt converge on one row.',
+    },
+    {
+      name: 'input',
+      type: 'unknown',
+      isOptional: true,
+      description: 'Input replayed by the external runner. Defaults to the dataset item input.',
+    },
+    {
+      name: 'output',
+      type: 'unknown',
+      isOptional: true,
+      description: 'Output produced by the external runner.',
+    },
+    {
+      name: 'groundTruth',
+      type: 'unknown',
+      isOptional: true,
+      description: 'Ground truth. Defaults to the dataset item groundTruth.',
+    },
+    {
+      name: 'error',
+      type: '{ message: string; stack?: string; code?: string } | null',
+      isOptional: true,
+      description: 'Failure info when the item run failed. Counted as failed at finalization.',
+    },
+    {
+      name: 'startedAt',
+      type: 'Date',
+      isOptional: true,
+      description: 'When the item run started.',
+    },
+    {
+      name: 'completedAt',
+      type: 'Date',
+      isOptional: true,
+      description: 'When the item run completed.',
+    },
+    {
+      name: 'traceId',
+      type: 'string',
+      isOptional: true,
+      description: 'Trace ID linking the result to observability data.',
+    },
+    {
+      name: 'scores',
+      type: 'Array<{ scorerId: string; scorerName?: string; score: number; reason?: string; metadata?: Record<string, unknown> }>',
+      isOptional: true,
+      description:
+        'Externally computed scores. Persisted keyed by `runId = experimentId`, so they appear in comparisons like scorer-produced scores.',
+    },
+  ]}
 />
 
-Returns `Promise<DatasetExperimentResult>`, the persisted result row.
+Returns `Promise<DatasetExperimentResult & { scoreFailures?: Array<{ scorerId: string; error: string }> }>`: the persisted result row plus `scoreFailures`, which lists any scores that couldn't be saved. The row is saved either way, and `scoreFailures` is empty when every score was saved. Servers that predate `scoreFailures` don't send it. When it's missing, treat whether the scores were saved as unknown.
+
+Score IDs are derived from the experiment, item, attempt, and scorer. When you resubmit, stores that keep supplied score IDs (in-memory, PostgreSQL, LibSQL, MongoDB, MySQL, and Spanner) replace the earlier score. Other stores may keep a duplicate.
 
 Submitting to an experiment that has a target returns a `400`. Submitting after finalization returns a `409`.
 
@@ -262,17 +264,17 @@ Marks a caller-driven experiment completed. The server handles bookkeeping for t
 
 <PropertiesTable
   content={[
-  {
-    name: 'datasetId',
-    type: 'string',
-    description: 'ID of the dataset the experiment runs against.',
-  },
-  {
-    name: 'experimentId',
-    type: 'string',
-    description: 'ID of the experiment to finalize.',
-  },
-]}
+    {
+      name: 'datasetId',
+      type: 'string',
+      description: 'ID of the dataset the experiment runs against.',
+    },
+    {
+      name: 'experimentId',
+      type: 'string',
+      description: 'ID of the experiment to finalize.',
+    },
+  ]}
 />
 
 Returns `Promise<DatasetExperiment>`, the updated experiment record.
@@ -290,29 +292,29 @@ await client.deleteDatasetExperiment('dataset-id', 'experiment-id', {
 
 <PropertiesTable
   content={[
-  {
-    name: 'datasetId',
-    type: 'string',
-    description: 'ID of the dataset that owns the experiment.',
-  },
-  {
-    name: 'experimentId',
-    type: 'string',
-    description: 'ID of the experiment to delete.',
-  },
-  {
-    name: 'tenancy.organizationId',
-    type: 'string',
-    isOptional: true,
-    description: 'Organization ID used to scope the dataset lookup.',
-  },
-  {
-    name: 'tenancy.projectId',
-    type: 'string',
-    isOptional: true,
-    description: 'Project ID used to scope the dataset lookup.',
-  },
-]}
+    {
+      name: 'datasetId',
+      type: 'string',
+      description: 'ID of the dataset that owns the experiment.',
+    },
+    {
+      name: 'experimentId',
+      type: 'string',
+      description: 'ID of the experiment to delete.',
+    },
+    {
+      name: 'tenancy.organizationId',
+      type: 'string',
+      isOptional: true,
+      description: 'Organization ID used to scope the dataset lookup.',
+    },
+    {
+      name: 'tenancy.projectId',
+      type: 'string',
+      isOptional: true,
+      description: 'Project ID used to scope the dataset lookup.',
+    },
+  ]}
 />
 
 Returns `Promise<{ success: boolean }>`. A missing experiment, an experiment associated with another dataset, or a dataset outside the supplied tenancy returns a `404` response.
@@ -330,24 +332,24 @@ const experiment = await client.getExperiment('experiment-id', {
 
 <PropertiesTable
   content={[
-  {
-    name: 'experimentId',
-    type: 'string',
-    description: 'ID of the experiment to get.',
-  },
-  {
-    name: 'options.organizationId',
-    type: 'string',
-    isOptional: true,
-    description: 'Organization ID used to scope the lookup.',
-  },
-  {
-    name: 'options.projectId',
-    type: 'string',
-    isOptional: true,
-    description: 'Project ID used to scope the lookup.',
-  },
-]}
+    {
+      name: 'experimentId',
+      type: 'string',
+      description: 'ID of the experiment to get.',
+    },
+    {
+      name: 'options.organizationId',
+      type: 'string',
+      isOptional: true,
+      description: 'Organization ID used to scope the lookup.',
+    },
+    {
+      name: 'options.projectId',
+      type: 'string',
+      isOptional: true,
+      description: 'Project ID used to scope the lookup.',
+    },
+  ]}
 />
 
 Returns the experiment. A missing experiment, or one outside the supplied tenancy, returns a `404` response.
@@ -365,24 +367,24 @@ await client.deleteExperiment('experiment-id', {
 
 <PropertiesTable
   content={[
-  {
-    name: 'experimentId',
-    type: 'string',
-    description: 'ID of the experiment to delete.',
-  },
-  {
-    name: 'options.organizationId',
-    type: 'string',
-    isOptional: true,
-    description: 'Organization ID used to scope the deletion.',
-  },
-  {
-    name: 'options.projectId',
-    type: 'string',
-    isOptional: true,
-    description: 'Project ID used to scope the deletion.',
-  },
-]}
+    {
+      name: 'experimentId',
+      type: 'string',
+      description: 'ID of the experiment to delete.',
+    },
+    {
+      name: 'options.organizationId',
+      type: 'string',
+      isOptional: true,
+      description: 'Organization ID used to scope the deletion.',
+    },
+    {
+      name: 'options.projectId',
+      type: 'string',
+      isOptional: true,
+      description: 'Project ID used to scope the deletion.',
+    },
+  ]}
 />
 
 Returns `Promise<{ success: boolean }>`. An unscoped request returns a `404` response when the experiment doesn't exist. A tenancy-scoped request that doesn't match the experiment returns success without deleting it.

@@ -113,7 +113,7 @@ export interface BrowserStreamResult {
   registry: ViewerRegistryLike;
   /**
    * Function to inject WebSocket support into the server.
-   * Called after server.listen() for frameworks that require it (e.g., @hono/node-ws).
+   * Called after server.listen() to attach WebSocket upgrade handling to the running server.
    */
   injectWebSocket?: (server: unknown) => void;
 }

@@ -46,9 +46,23 @@ function selectMatchingDistTag(version: string, output: string): string | undefi
   return matchingTags.sort((a, b) => a.localeCompare(b))[0];
 }
 
+function npmRegistryEnv(): NodeJS.ProcessEnv | undefined {
+  const pnpmRegistry = process.env.pnpm_config_registry || process.env.PNPM_CONFIG_REGISTRY;
+  if (!pnpmRegistry) return undefined;
+  return {
+    ...process.env,
+    npm_config_registry: pnpmRegistry,
+    NPM_CONFIG_REGISTRY: pnpmRegistry,
+  };
+}
+
 export async function getCreateVersionTag(version: string): Promise<string> {
   try {
-    const { stdout } = await x('npm', ['dist-tag', 'ls', 'create-mastra'], { throwOnError: true });
+    const env = npmRegistryEnv();
+    const { stdout } = await x('npm', ['dist-tag', 'ls', 'create-mastra'], {
+      throwOnError: true,
+      ...(env ? { nodeOptions: { env } } : {}),
+    });
     const tag = selectMatchingDistTag(version, stdout);
     if (tag) return tag;
   } catch {

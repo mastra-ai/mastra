@@ -3,8 +3,6 @@ import { useDatasetSaveContext } from '../context/dataset-save-context-value';
 import { DatasetSaveDialog } from './dataset-save-dialog';
 import { Button } from '@/ds/components/Button';
 import { IconServer1 } from '@/ds/icons/central/IconServer1';
-import { quietTextHover } from '@/ds/primitives/typography';
-import { cn } from '@/utils/cn';
 
 export interface DatasetSaveActionProps {
   /** Text of the message this action saves to a dataset. */
@@ -19,13 +17,7 @@ export function DatasetSaveAction({ messageText }: DatasetSaveActionProps) {
 
   return (
     <>
-      <Button
-        variant="default"
-        size="icon-md"
-        tooltip="Save to dataset"
-        className={cn(quietTextHover, 'bg-transparent')}
-        onClick={() => setDialogOpen(true)}
-      >
+      <Button variant="ghost" size="icon-sm" tooltip="Save to dataset" onClick={() => setDialogOpen(true)}>
         <IconServer1 />
       </Button>
       <DatasetSaveDialog

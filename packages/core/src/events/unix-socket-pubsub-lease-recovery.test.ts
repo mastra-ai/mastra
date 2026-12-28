@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { link, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { link, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -20,6 +20,19 @@ const recoveryRace = vi.hoisted(() => ({
   pauseRecoveryRename: false,
   recoveryRenamePaused: undefined as (() => void) | undefined,
   resumeRecoveryRename: undefined as Promise<void> | undefined,
+  interleaveOwnerRemoval: false,
+  ownerReads: 0,
+  bothOwnerReads: undefined as Promise<void> | undefined,
+  signalBothOwnerReads: undefined as (() => void) | undefined,
+  ownerWrites: 0,
+  lateOwnerWritePaused: undefined as Promise<void> | undefined,
+  signalLateOwnerWritePaused: undefined as (() => void) | undefined,
+  resumeLateOwnerWrite: undefined as (() => void) | undefined,
+  lateOwnerWriteDone: undefined as Promise<void> | undefined,
+  signalLateOwnerWriteDone: undefined as (() => void) | undefined,
+  resumeLateOwnerCleanup: undefined as Promise<void> | undefined,
+  signalLateOwnerCleanup: undefined as (() => void) | undefined,
+  ownerRemovalError: undefined as string | undefined,
 }));
 
 vi.mock('node:fs/promises', async importOriginal => {
@@ -46,7 +59,65 @@ vi.mock('node:fs/promises', async importOriginal => {
         recoveryRace.ownerReadPaused?.();
         await recoveryRace.resumeOwnerRead;
       }
+      if (recoveryRace.interleaveOwnerRemoval && String(path).endsWith('.owners') && recoveryRace.ownerReads < 2) {
+        // Both contenders read an empty owner directory, so both go on to publish generation 0.
+        recoveryRace.ownerReads += 1;
+        if (recoveryRace.ownerReads === 1) await recoveryRace.bothOwnerReads;
+        else recoveryRace.signalBothOwnerReads?.();
+      }
       return actual.readdir(path, options as never);
+    },
+    writeFile: async (...args: Parameters<typeof actual.writeFile>) => {
+      const path = String(args[0]);
+      if (recoveryRace.interleaveOwnerRemoval && path.includes('.owners/') && path.endsWith('.tmp')) {
+        recoveryRace.ownerWrites += 1;
+        if (recoveryRace.ownerWrites === 2) {
+          // The losing contender stalls just before it writes its owner candidate.
+          await new Promise<void>(resolve => {
+            recoveryRace.resumeLateOwnerWrite = resolve;
+            recoveryRace.signalLateOwnerWritePaused?.();
+          });
+          await actual.writeFile(...args);
+          recoveryRace.signalLateOwnerWriteDone?.();
+          // Hold the loser until the winner's rmdir has run, so its own cleanup cannot turn ENOTEMPTY into ENOENT.
+          await recoveryRace.resumeLateOwnerCleanup;
+          return;
+        }
+      }
+      return actual.writeFile(...args);
+    },
+    rm: async (path: Parameters<typeof actual.rm>[0], options?: Parameters<typeof actual.rm>[1]) => {
+      if (recoveryRace.interleaveOwnerRemoval && String(path).endsWith('.owners')) {
+        // Replays rm's own steps (list, unlink, rmdir) with the late contender's write landing between them.
+        recoveryRace.interleaveOwnerRemoval = false;
+        let timer: NodeJS.Timeout | undefined;
+        try {
+          await Promise.race([
+            recoveryRace.lateOwnerWritePaused,
+            new Promise<never>((_, reject) => {
+              timer = setTimeout(
+                () => reject(new Error('losing contender never stalled before its owner write')),
+                2_000,
+              );
+            }),
+          ]);
+        } finally {
+          clearTimeout(timer);
+        }
+        for (const name of await actual.readdir(path)) await actual.unlink(`${String(path)}/${name}`);
+        recoveryRace.resumeLateOwnerWrite?.();
+        await recoveryRace.lateOwnerWriteDone;
+        try {
+          await actual.rmdir(path);
+        } catch (error) {
+          recoveryRace.ownerRemovalError = (error as NodeJS.ErrnoException).code;
+          throw error;
+        } finally {
+          recoveryRace.signalLateOwnerCleanup?.();
+        }
+        return;
+      }
+      return actual.rm(path, options);
     },
     stat: async (path: Parameters<typeof actual.stat>[0], options?: Parameters<typeof actual.stat>[1]) => {
       if (recoveryRace.rejectClaimantStats && String(path).includes('.claimants/')) {
@@ -104,6 +175,19 @@ describe('UnixSocketPubSub lease recovery', () => {
     recoveryRace.pauseRecoveryRename = false;
     recoveryRace.recoveryRenamePaused = undefined;
     recoveryRace.resumeRecoveryRename = undefined;
+    recoveryRace.interleaveOwnerRemoval = false;
+    recoveryRace.ownerReads = 0;
+    recoveryRace.bothOwnerReads = undefined;
+    recoveryRace.signalBothOwnerReads = undefined;
+    recoveryRace.ownerWrites = 0;
+    recoveryRace.lateOwnerWritePaused = undefined;
+    recoveryRace.signalLateOwnerWritePaused = undefined;
+    recoveryRace.resumeLateOwnerWrite = undefined;
+    recoveryRace.lateOwnerWriteDone = undefined;
+    recoveryRace.signalLateOwnerWriteDone = undefined;
+    recoveryRace.resumeLateOwnerCleanup = undefined;
+    recoveryRace.signalLateOwnerCleanup = undefined;
+    recoveryRace.ownerRemovalError = undefined;
     await Promise.allSettled(pubsubs.splice(0).map(pubsub => pubsub.close()));
     if (tempDir) {
       await rm(tempDir, { recursive: true, force: true });
@@ -133,11 +217,13 @@ describe('UnixSocketPubSub lease recovery', () => {
     recoveryRace.leaseWrites = 0;
     recoveryRace.enabled = true;
 
-    const results = await Promise.all([
+    const settled = await Promise.allSettled([
       first.acquireLease(key, 'first-owner', 10_000),
       second.acquireLease(key, 'second-owner', 10_000),
     ]);
 
+    expect(settled.filter(result => result.status === 'rejected')).toEqual([]);
+    const results = settled.flatMap(result => (result.status === 'fulfilled' ? [result.value] : []));
     expect(recoveryRace.isolatedRenames).toBe(1);
     expect(results.filter(result => result.acquired)).toHaveLength(1);
     const winner = results.find(result => result.acquired)!.owner;
@@ -270,6 +356,54 @@ describe('UnixSocketPubSub lease recovery', () => {
     const winner = results.find(result => result.acquired)!.owner;
     await expect(first.getLeaseOwner(key)).resolves.toBe(winner);
     await expect(second.getLeaseOwner(key)).resolves.toBe(winner);
+  });
+
+  it('finishes recovery when a losing contender writes into the owner directory while it is removed', async () => {
+    tempDir = await mkdtemp(join(tmpdir(), 'mastra-uds-lease-recovery-owner-removal-'));
+    const key = 'owner-removal-race-key';
+    const fileName = createHash('sha256').update(key).digest('hex');
+    const lockPath = join(tempDir, 'leases', 'mutations', `${fileName}.lock`);
+    const recoveryPath = join(`${lockPath}.recoveries`, 'dead-token.marker');
+    await mkdir(`${lockPath}.recoveries`, { recursive: true });
+    await writeFile(
+      lockPath,
+      JSON.stringify({ pid: 2_147_483_647, processNonce: 'dead-process', token: 'dead-token' }),
+    );
+    await link(lockPath, recoveryPath);
+
+    const first = new UnixSocketPubSub(join(tempDir, 'first.sock'));
+    const second = new UnixSocketPubSub(join(tempDir, 'second.sock'));
+    pubsubs.push(first, second);
+    recoveryRace.bothOwnerReads = new Promise<void>(resolve => {
+      recoveryRace.signalBothOwnerReads = resolve;
+    });
+    recoveryRace.lateOwnerWritePaused = new Promise<void>(resolve => {
+      recoveryRace.signalLateOwnerWritePaused = resolve;
+    });
+    recoveryRace.lateOwnerWriteDone = new Promise<void>(resolve => {
+      recoveryRace.signalLateOwnerWriteDone = resolve;
+    });
+    recoveryRace.resumeLateOwnerCleanup = new Promise<void>(resolve => {
+      recoveryRace.signalLateOwnerCleanup = resolve;
+    });
+    recoveryRace.interleaveOwnerRemoval = true;
+
+    const results = await Promise.allSettled([
+      first.acquireLease(key, 'first-owner', 10_000),
+      second.acquireLease(key, 'second-owner', 10_000),
+    ]);
+
+    expect(recoveryRace.ownerRemovalError).toBe('ENOTEMPTY');
+    const rejections = results.flatMap(result =>
+      result.status === 'rejected' ? [(result.reason as NodeJS.ErrnoException).code ?? String(result.reason)] : [],
+    );
+    expect(rejections).toEqual([]);
+    const acquisitions = results.flatMap(result => (result.status === 'fulfilled' ? [result.value] : []));
+    expect(acquisitions.filter(result => result.acquired)).toHaveLength(1);
+    const winner = acquisitions.find(result => result.acquired)!.owner;
+    await expect(first.getLeaseOwner(key)).resolves.toBe(winner);
+    await expect(second.getLeaseOwner(key)).resolves.toBe(winner);
+    await expect(readdir(`${lockPath}.recoveries`)).resolves.toEqual([]);
   });
 
   it('releases an installed mutation lock when close interrupts post-install checks', async () => {

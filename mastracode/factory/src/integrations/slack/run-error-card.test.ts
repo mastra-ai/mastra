@@ -87,6 +87,11 @@ describe('slackRunErrorCard', () => {
 
     expect(card).toContain('Provider rate limit reached');
     expect(card).toContain('Runs on Claude Pro/Max · Shared by the organization');
+    // The card must offer a way past the limit, not just waiting it out, while keeping Continue and Change model.
+    expect(card).toContain('reduce the context');
+    expect(card).toContain('start a new session');
+    expect(card).toContain('Continue');
+    expect(card).toContain('Change model');
   });
 
   it('says a rate limit hit a personal subscription when the session runs on one', async () => {

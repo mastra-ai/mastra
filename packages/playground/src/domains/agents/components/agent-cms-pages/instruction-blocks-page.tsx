@@ -4,7 +4,7 @@ import { Controller } from 'react-hook-form';
 
 import { useAgentEditFormContext } from '../../context/agent-edit-form-context';
 import { getEditorOwnership } from '../../utils/editor-ownership';
-import { AgentCMSBlocks } from '../agent-cms-blocks';
+import { StudioAgentCMSBlocks } from '../agent-cms-blocks';
 
 export function InstructionBlocksPage() {
   const { form, readOnly, isCodeAgentOverride, editorConfig } = useAgentEditFormContext();
@@ -28,10 +28,9 @@ export function InstructionBlocksPage() {
         control={form.control}
         defaultValue={[]}
         render={({ field }) => (
-          <AgentCMSBlocks
+          <StudioAgentCMSBlocks
             items={field.value ?? []}
             onChange={field.onChange}
-            placeholder="Enter content"
             schema={schema}
             readOnly={isReadOnly}
           />

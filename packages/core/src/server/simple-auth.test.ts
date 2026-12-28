@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import type { MastraAuthRequest } from './request-types';
 import { SimpleAuth } from './simple-auth';
+import type { MastraAuthRequest } from './index';
 
 const mockRequest = (headers: Record<string, string> = {}) =>
   new Request('http://localhost/test', {
@@ -361,6 +361,33 @@ describe('SimpleAuth', () => {
       const auth = new SimpleAuth({ tokens: { ta: userA } });
       const result = await auth.getUsers(['a', 'a']);
       expect(result).toEqual([userA, userA]);
+    });
+  });
+
+  describe('Object.prototype property names as tokens', () => {
+    const prototypeNames = ['constructor', '__proto__', 'toString', 'hasOwnProperty', 'valueOf'];
+    const auth = new SimpleAuth({ tokens: { 'sk-real': { id: 'u1', name: 'Alice' } } });
+
+    it.each(prototypeNames)('authenticateToken rejects %s from the token, header and cookie', async name => {
+      await expect(auth.authenticateToken(name, mockRawRequest())).resolves.toBeNull();
+      await expect(auth.authenticateToken('', mockRawRequest({ Authorization: `Bearer ${name}` }))).resolves.toBeNull();
+      await expect(auth.authenticateToken('', mockRawRequest({ Cookie: `mastra-token=${name}` }))).resolves.toBeNull();
+    });
+
+    it.each(prototypeNames)('getCurrentUser rejects %s from the header and cookie', async name => {
+      await expect(auth.getCurrentUser(mockRequest({ Authorization: `Bearer ${name}` }))).resolves.toBeNull();
+      await expect(auth.getCurrentUser(mockRequest({ Cookie: `mastra-token=${name}` }))).resolves.toBeNull();
+    });
+
+    it.each(prototypeNames)('signIn rejects %s', async name => {
+      await expect(auth.signIn('', name, mockRequest())).rejects.toThrow('Invalid token');
+    });
+
+    it('still accepts a configured token named like a prototype property', async () => {
+      const user = { id: 'c', name: 'Ctor' };
+      const ctorAuth = new SimpleAuth({ tokens: { constructor: user } });
+      await expect(ctorAuth.authenticateToken('constructor', mockRawRequest())).resolves.toBe(user);
+      await expect(ctorAuth.authenticateToken('toString', mockRawRequest())).resolves.toBeNull();
     });
   });
 });

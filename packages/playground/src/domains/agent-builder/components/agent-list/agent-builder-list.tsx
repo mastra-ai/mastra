@@ -48,7 +48,7 @@ function AuthorBadge({ agent, className }: { agent: StoredAgentResponse; classNa
   return (
     <div className={cn('flex min-w-0 items-center gap-1.5', className)} data-testid="agent-builder-row-author">
       <Avatar name={label} src={avatarUrl} size="sm" />
-      <Txt as="span" variant="meta" tone="muted" className="truncate">
+      <Txt as="span" variant="meta" tone="muted" truncate>
         {label}
       </Txt>
     </div>
@@ -112,13 +112,13 @@ export function AgentBuilderList({ agents, search, rowTestId, showFavorites = tr
 
             <div className="min-w-0 flex-1">
               <div className="flex min-w-0 items-center gap-2">
-                <Txt as="p" variant="body" tone="ink" className="truncate">
+                <Txt as="p" variant="body" tone="ink" truncate>
                   {agent.name}
                 </Txt>
                 {agent.visibility === 'private' && <PrivateVisibilityIcon />}
               </div>
               <div className="mt-0.5 flex items-center gap-2">
-                <Txt as="span" variant="caption" tone="muted" className="line-clamp-1">
+                <Txt as="span" variant="caption" tone="muted" lines={1}>
                   {agent.description || 'No description'}
                 </Txt>
               </div>

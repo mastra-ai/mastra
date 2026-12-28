@@ -14,6 +14,7 @@ const INSTR = 'BASE_INSTRUCTIONS';
 const SECOND_INSTR = 'SECOND_INSTRUCTION';
 const EXTRA = 'EXTRA_SYSTEM_LINE';
 const OVERRIDDEN = 'OVERRIDDEN_INSTRUCTIONS';
+const STEP_SYSTEM = 'STEP_SYSTEM_PROMPT';
 
 type Case = {
   name: string;
@@ -41,6 +42,16 @@ const CASES: Case[] = [
       { role: 'user', content: 'hi' },
     ],
     expected: [INSTR, EXTRA],
+  },
+  {
+    name: 'a per-call system message when prepareStep replaces the system prompt',
+    instructions: INSTR,
+    input: 'hi',
+    options: {
+      system: EXTRA,
+      prepareStep: () => ({ systemMessages: [{ role: 'system', content: STEP_SYSTEM }] }),
+    },
+    expected: [STEP_SYSTEM, EXTRA],
   },
 ];
 
@@ -81,7 +92,9 @@ describeForAllEngines('AIMock loop scenario: system messages', engine => {
 
       const { messages: saved } = await memory.recall({ threadId, resourceId });
       expect(saved.map(m => m.role)).toEqual(['user', 'assistant']);
-      expect(JSON.stringify(saved)).not.toMatch(new RegExp([INSTR, SECOND_INSTR, EXTRA, OVERRIDDEN].join('|')));
+      expect(JSON.stringify(saved)).not.toMatch(
+        new RegExp([INSTR, SECOND_INSTR, EXTRA, OVERRIDDEN, STEP_SYSTEM].join('|')),
+      );
     });
   }
 });

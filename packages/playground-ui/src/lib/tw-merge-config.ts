@@ -1,7 +1,7 @@
 import { extendTailwindMerge, validators } from 'tailwind-merge';
 import * as Tokens from '../ds/tokens';
 
-const colorKeys = Object.keys({ ...Tokens.Colors, ...Tokens.BorderColors });
+const colorKeys = [...Object.keys({ ...Tokens.Colors, ...Tokens.BorderColors }), ...Tokens.ElementHueColors];
 const borderRadiusKeys = Object.keys(Tokens.BorderRadius);
 const sizeKeys = Object.keys(Tokens.Sizes);
 const shadowKeys = Object.keys(Tokens.Shadows);

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MockAgent, setGlobalDispatcher } from 'undici';
+import { coreFeatures } from '@mastra/core/features';
 import { InMemoryChannelsStorage } from '@mastra/core/storage';
 import { isEncrypted } from './crypto';
 import {
@@ -791,5 +792,24 @@ describe('TeamsProviderConfig — credential mode exclusivity (compile-time)', (
     const ok1: TeamsProviderConfig = { appId: APP_ID, appPassword: APP_PASSWORD };
     const ok2: TeamsProviderConfig = { tokenResolver: makeTokenResolver() };
     expect([bad1, bad2, ok1, ok2]).toBeDefined();
+  });
+});
+
+describe('TeamsProvider — dispatchAgent on a core without support', () => {
+  afterEach(() => {
+    coreFeatures.add('channel-dispatch-agent');
+  });
+
+  it('throws instead of letting the core ignore the hook', () => {
+    coreFeatures.delete('channel-dispatch-agent');
+    expect(() => new TeamsProvider({ dispatchAgent: () => undefined })).toThrow(
+      'dispatchAgent requires a newer @mastra/core',
+    );
+  });
+
+  it('constructs when the core supports the hook, or when the hook is not set', () => {
+    expect(() => new TeamsProvider({ dispatchAgent: () => undefined })).not.toThrow();
+    coreFeatures.delete('channel-dispatch-agent');
+    expect(() => new TeamsProvider({})).not.toThrow();
   });
 });

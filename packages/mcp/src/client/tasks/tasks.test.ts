@@ -419,6 +419,27 @@ describe('MCPClient answering MCP task input from the agent chat', () => {
     expect(suspensions).toEqual([]);
   });
 
+  it.each([
+    ['nested agent', { agent: { toolCallId: 'call-1', messages: [] } }],
+    ['flat agent', { toolCallId: 'call-1', messages: [] }],
+    ['workflow', { workflow: {} }],
+  ] as const)('fails a %s tool call instead of suspending when suspendOnInput is false', async (_, base) => {
+    const { call } = await connect({ tasks: { suspendOnInput: false } });
+    const suspensions: unknown[] = [];
+    const suspend = async (payload: unknown) => void suspensions.push(payload);
+    const context =
+      'agent' in base
+        ? { agent: { ...base.agent, suspend } }
+        : 'workflow' in base
+          ? { workflow: { suspend } }
+          : { ...base, suspend };
+
+    const error = await caught(call('confirm', {}, context));
+
+    expect(error).toMatchObject({ id: 'MCP_CLIENT_TOOL_TASK_INPUT_UNHANDLED' });
+    expect(suspensions).toEqual([]);
+  });
+
   it('fails the resumed call when the remote task was cancelled meanwhile, without calling the tool again', async () => {
     const { call } = await connect();
     const { suspensions, context } = chat();

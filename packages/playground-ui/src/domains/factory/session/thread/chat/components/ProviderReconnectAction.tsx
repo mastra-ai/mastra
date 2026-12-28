@@ -1,7 +1,7 @@
 import { useSessionHost } from '../context/SessionHostContext';
 import type { SessionViewer } from '../context/SessionHostContext';
 
-import { useChatModelScope } from '../context/useChatModelScope';
+import { useChatModelCatalog, useChatModelFactoryId } from '../context/useChatModelCatalog';
 import { useChatSessionContext } from '../context/useChatSessionContext';
 import type { ThreadOwner } from '../services/reply-credential';
 import { sessionDefaultsAnchor } from '../services/sessionSettings';
@@ -19,14 +19,15 @@ function teammatePayingForSession(
 }
 
 export function ProviderReconnectAction() {
-  const { LinkComponent, links } = useSessionHost();
-  const { factoryId, modelScope, scopeLoading } = useChatModelScope();
+  const { LinkComponent, links, data } = useSessionHost();
+  const factoryId = useChatModelFactoryId();
+  const catalog = useChatModelCatalog();
   const { owner } = useChatSessionContext();
-  const authQuery = useSessionHost().data.useViewer();
-  const payerUnknown = !factoryId || scopeLoading || authQuery.isPending;
-  if (payerUnknown) return null;
+  const { viewer } = data;
+  if (!factoryId || !catalog || !viewer) return null;
+  const { modelScope } = catalog;
 
-  const teammate = teammatePayingForSession(modelScope, owner, authQuery.data);
+  const teammate = teammatePayingForSession(modelScope, owner, viewer);
   if (teammate) return <span>{teammate.name ?? 'The session owner'} needs to reconnect</span>;
 
   return (

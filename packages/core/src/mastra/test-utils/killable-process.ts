@@ -13,6 +13,18 @@ import type { MastraCompositeStore } from '../../storage/base';
 /** A promise that never settles: what a call to a dead process waits for. */
 const never = () => new Promise<never>(() => {});
 
+/**
+ * The lease calls a pubsub that is also a lease provider answers. A dead process's renewals must not reach the lease
+ * table, or its leases never lapse.
+ */
+const LEASE_METHODS = new Set<PropertyKey>([
+  'acquireLease',
+  'renewLease',
+  'releaseLease',
+  'transferLease',
+  'getLeaseOwner',
+]);
+
 /** Wraps `target` so every method call hangs while `isDead()` is true. */
 function hangWhileDead<T extends object>(target: T, isDead: () => boolean): T {
   return new Proxy(target, {
@@ -28,11 +40,22 @@ function hangWhileDead<T extends object>(target: T, isDead: () => boolean): T {
 }
 
 /**
- * The store and pubsub one instance uses, and the switch that kills it.
+ * The store, pubsub and server cache one instance uses, and the switch that kills it.
  * `storage` is the store the instance would use on its own, `pubsub` its
- * connection to the events.
+ * connection to the events, `cache` the server cache it shares with others. The
+ * cache dies with the process: Mastra appends a cached topic's event to the
+ * cache before it publishes it, so a dead process would otherwise still add to
+ * the run log every other process replays.
  */
-export function killableProcess({ storage, pubsub }: { storage: MastraCompositeStore; pubsub: PubSub }) {
+export function killableProcess<TCache extends object = never>({
+  storage,
+  pubsub,
+  cache,
+}: {
+  storage: MastraCompositeStore;
+  pubsub: PubSub;
+  cache?: TCache;
+}) {
   let dead = false;
   const isDead = () => dead;
   const domains = new Map<string, unknown>();
@@ -90,6 +113,9 @@ export function killableProcess({ storage, pubsub }: { storage: MastraCompositeS
       }
 
       const value = Reflect.get(object, prop, object);
+      if (LEASE_METHODS.has(prop) && typeof value === 'function') {
+        return (...args: unknown[]) => (dead ? never() : value.apply(object, args));
+      }
       return typeof value === 'function' ? value.bind(object) : value;
     },
   });
@@ -97,6 +123,7 @@ export function killableProcess({ storage, pubsub }: { storage: MastraCompositeS
   return {
     storage: processStorage,
     pubsub: processPubsub,
+    cache: cache === undefined ? undefined : hangWhileDead(cache, isDead),
     kill: () => {
       dead = true;
     },

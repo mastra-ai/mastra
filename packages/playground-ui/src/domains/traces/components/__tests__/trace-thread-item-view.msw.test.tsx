@@ -17,6 +17,7 @@ import {
   traceWorkflow,
   traceWorkflowRuns,
 } from './fixtures/trace-thread-item';
+import { renderRecordedToolCall } from './recorded-tool-call';
 import { ActivatedSkillsProvider, useActivatedSkills } from '@/domains/agents/context/activated-skills-context';
 import { BrowserToolCallsProvider, useBrowserToolCalls } from '@/domains/agents/context/browser-tool-calls-context';
 import { ToolCard } from '@/domains/chat/tools/tool-card';
@@ -35,10 +36,10 @@ const installToolTraceHandlers = () => {
   );
 };
 
-const NO_MCP_APP_TOOLS: Required<TraceToolCallsProps>['mcpAppTools'] = {};
+const NO_MCP_APP_TOOLS: NonNullable<TraceToolCallsProps['mcpAppTools']> = {};
 
 /** The view as Studio composes it: the trace's tool calls drawn with the chat's live cards and the MCP app tools. */
-function LiveTraceThreadItemView(props: TraceThreadItemViewProps) {
+function LiveTraceThreadItemView(props: Omit<TraceThreadItemViewProps, 'renderToolCall'>) {
   const { data: mcpAppTools = NO_MCP_APP_TOOLS } = useMcpAppTools();
   return <TraceThreadItemView {...props} mcpAppTools={mcpAppTools} renderToolCall={call => <ToolCard {...call} />} />;
 }
@@ -56,7 +57,9 @@ const SkillActivationStatus = () => {
 describe('TraceThreadItemView', () => {
   describe('when the trace contains a completed agent turn', () => {
     it('renders the user input and assistant response through the chat UI', async () => {
-      const { queryClient } = renderWithProviders(<TraceThreadItemView spans={basicAgentTrace.spans} />);
+      const { queryClient } = renderWithProviders(
+        <TraceThreadItemView renderToolCall={renderRecordedToolCall} spans={basicAgentTrace.spans} />,
+      );
 
       expect(await screen.findByText('Plan a weekend in Paris')).not.toBeNull();
       expect(screen.getByText('Your Paris itinerary is ready.')).not.toBeNull();
@@ -70,7 +73,9 @@ describe('TraceThreadItemView', () => {
         ),
       );
 
-      const { queryClient } = renderWithProviders(<TraceThreadItemView spans={basicAgentTrace.spans} />);
+      const { queryClient } = renderWithProviders(
+        <TraceThreadItemView renderToolCall={renderRecordedToolCall} spans={basicAgentTrace.spans} />,
+      );
 
       expect(await screen.findByText('Plan a weekend in Paris')).not.toBeNull();
       expect(screen.queryByPlaceholderText('Leave feedback')).toBeNull();
@@ -91,7 +96,9 @@ describe('TraceThreadItemView', () => {
         http.get(`${TEST_BASE_URL}/api/mcp/v0/servers`, () => HttpResponse.json({ servers: [], totalCount: 0 })),
       );
 
-      const { queryClient } = renderWithProviders(<TraceThreadItemView spans={spans} />);
+      const { queryClient } = renderWithProviders(
+        <TraceThreadItemView renderToolCall={renderRecordedToolCall} spans={spans} />,
+      );
 
       expect(await screen.findByLabelText('Skill: factory-triage')).not.toBeNull();
       expect(screen.queryByText(/<skill name=/)).toBeNull();
@@ -141,7 +148,9 @@ describe('TraceThreadItemView', () => {
         http.get(`${TEST_BASE_URL}/api/mcp/v0/servers`, () => HttpResponse.json({ servers: [], totalCount: 0 })),
       );
 
-      const { queryClient } = renderWithProviders(<TraceThreadItemView spans={spans} />);
+      const { queryClient } = renderWithProviders(
+        <TraceThreadItemView renderToolCall={renderRecordedToolCall} spans={spans} />,
+      );
 
       expect(await screen.findByText('Changes requested')).not.toBeNull();
       expect(screen.getByText('Add a museum on Sunday')).not.toBeNull();
@@ -152,7 +161,9 @@ describe('TraceThreadItemView', () => {
 
   describe('when the trace contains tool and workflow executions', () => {
     it('draws every top-level execution from what the trace recorded', async () => {
-      renderWithProviders(<TraceThreadItemView spans={agentTraceWithTools.spans} />);
+      renderWithProviders(
+        <TraceThreadItemView renderToolCall={renderRecordedToolCall} spans={agentTraceWithTools.spans} />,
+      );
 
       // The workflow, the MCP, client and provider tools: one card each.
       expect(await screen.findAllByTestId('tool-badge')).toHaveLength(4);
@@ -160,7 +171,9 @@ describe('TraceThreadItemView', () => {
 
     it('asks the network for nothing', async () => {
       const requests = recordRequests();
-      renderWithProviders(<TraceThreadItemView spans={agentTraceWithTools.spans} />);
+      renderWithProviders(
+        <TraceThreadItemView renderToolCall={renderRecordedToolCall} spans={agentTraceWithTools.spans} />,
+      );
 
       await screen.findAllByTestId('tool-badge');
 
@@ -186,7 +199,11 @@ describe('TraceThreadItemView', () => {
       installToolTraceHandlers();
 
       const { queryClient } = renderWithProviders(
-        <TraceThreadItemView spans={agentTraceWithTools.spans} onHighlightSpans={vi.fn()} />,
+        <TraceThreadItemView
+          renderToolCall={renderRecordedToolCall}
+          spans={agentTraceWithTools.spans}
+          onHighlightSpans={vi.fn()}
+        />,
       );
 
       await screen.findByText('Your Paris itinerary is ready.');
@@ -201,7 +218,11 @@ describe('TraceThreadItemView', () => {
       const onHighlightSpans = vi.fn();
 
       const { queryClient } = renderWithProviders(
-        <TraceThreadItemView spans={agentTraceWithTools.spans} onHighlightSpans={onHighlightSpans} />,
+        <TraceThreadItemView
+          renderToolCall={renderRecordedToolCall}
+          spans={agentTraceWithTools.spans}
+          onHighlightSpans={onHighlightSpans}
+        />,
       );
 
       await screen.findByText('Your Paris itinerary is ready.');
@@ -249,7 +270,7 @@ describe('TraceThreadItemView', () => {
 
       const { queryClient } = renderWithProviders(
         <ActivatedSkillsProvider>
-          <TraceThreadItemView spans={agentTraceWithSkill.spans} />
+          <TraceThreadItemView renderToolCall={renderRecordedToolCall} spans={agentTraceWithSkill.spans} />
           <SkillActivationStatus />
         </ActivatedSkillsProvider>,
       );

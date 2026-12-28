@@ -6,7 +6,7 @@ import { http, HttpResponse } from 'msw';
 import { MemoryRouter, useLocation } from 'react-router';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 
-import SignalsOverviewPage from '..';
+import SignalsOverviewPage from '../index';
 import { populatedThemeEntitiesResponse } from './fixtures/theme-flow';
 import { server } from '@/test/msw-server';
 
@@ -47,6 +47,20 @@ describe('Trace Intelligence index route', () => {
           '/intelligence/entities/agent/support-agent?datePreset=last-14d&search=support',
         ),
       );
+    });
+  });
+
+  describe('when the session expired', () => {
+    it('offers to log in again', async () => {
+      server.use(
+        http.get(`${BASE_URL}/api/learning/entities`, () =>
+          HttpResponse.json({ message: 'Unauthorized' }, { status: 401 }),
+        ),
+      );
+
+      renderIndex();
+
+      expect(await screen.findByRole('button', { name: 'Log in' })).toBeTruthy();
     });
   });
 

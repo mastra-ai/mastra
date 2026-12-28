@@ -36,6 +36,7 @@ const SCORES_API = `${TEST_BASE_URL}/api/observability/scores`;
 export const CAPABILITIES_API = `${TEST_BASE_URL}/api/observability/capabilities`;
 export const TRACE_AGGREGATE_API = `${TEST_BASE_URL}/api/observability/traces/aggregate`;
 export const PERCENTILES_API = `${API}/percentiles`;
+export const BREAKDOWN_API = `${API}/breakdown`;
 export const SPAN_AGGREGATE_API = `${TEST_BASE_URL}/api/observability/spans/aggregate`;
 
 /** Capabilities the server reports; `'missing'` is a server without the capabilities route. */
@@ -122,7 +123,7 @@ export function serveOrgAggregate(
 }
 
 /** The metric a request asks for, and what it groups by. */
-async function readMetricRequest(request: Request) {
+export async function readMetricRequest(request: Request) {
   const body: unknown = await request.json();
   if (typeof body !== 'object' || body === null) return { name: '', groupBy: [], aggregation: '' };
   // Most queries take a list of metric names; percentiles take one.

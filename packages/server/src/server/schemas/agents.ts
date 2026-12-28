@@ -319,6 +319,15 @@ export const providerSchema = z.object({
   docUrl: z.string().optional(),
   models: z.array(z.string()),
   modelReleaseDates: z.record(z.string(), z.string()).optional(),
+  /** The Mastra Gateway's credits for the server's key, as the gateway reports them. Only on the `mastra` provider. */
+  credits: z
+    .object({
+      /** Requests fail until credits are added; false while the organization's own provider keys (BYOK) can serve them. */
+      outOfCredits: z.boolean(),
+      /** The gateway's add-credits page for the key's organization, when the gateway sends one. */
+      topUpUrl: z.string().optional(),
+    })
+    .optional(),
 });
 
 /**
@@ -335,6 +344,24 @@ export type ProviderListItem = z.infer<typeof providerSchema>;
  * Returns a record of agent ID to serialized agent
  */
 export const listAgentsResponseSchema = z.record(z.string(), serializedAgentSchema);
+
+/**
+ * One agent as `GET /agents/list/light` reports it: the fields a list, a picker or a sidebar reads, and
+ * nothing else. A stored agent is reported from one coherent version — its latest, the one
+ * `GET /agents` shows for it — read without building the agent, and a code agent from the agent
+ * itself.
+ */
+export const agentLightSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  description: z.string().optional(),
+  metadata: z.record(z.string(), z.unknown()).optional(),
+});
+
+/**
+ * Schema for `GET /agents/list/light`: a record of agent id to the fields a list reads.
+ */
+export const listAgentsLightResponseSchema = z.record(z.string(), agentLightSchema);
 
 /**
  * Schema for list tools endpoint response

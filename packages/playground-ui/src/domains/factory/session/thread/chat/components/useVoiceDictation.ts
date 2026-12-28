@@ -1,9 +1,8 @@
 import type { LiveSessionResponse } from '@internal/factory-contract';
 import { recordMicrophoneToFile } from '@mastra/react';
-import { useFactoryWeb } from '@mastra/react/hooks/factory';
 
-import { useMutation } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
+import type { SessionVoice } from '../context/SessionHostContext';
 import { liveDictationSupported, startLiveDictation } from '../services/liveDictation';
 import type { LiveDictation, LiveDictationSession } from '../services/liveDictation';
 
@@ -53,27 +52,33 @@ export interface VoiceDictation {
 }
 
 export function useVoiceDictation({
-  factoryId,
+  voice,
   onTranscript,
   onError,
 }: {
-  factoryId: string | undefined;
+  voice: SessionVoice | undefined;
   onTranscript: (transcript: string, replacing: string) => void;
   onError: (message: string) => void;
 }): VoiceDictation {
-  const factoryWeb = useFactoryWeb();
   const [phase, setPhase] = useState<RecordingPhase>('idle');
+  const [transcribing, setTranscribing] = useState(false);
   const captureRef = useRef<Capture>(undefined);
   const mountedRef = useRef(true);
 
-  const transcribe = useMutation({
-    mutationFn: (clip: Blob) => factoryWeb.transcribe(clip, factoryId),
-    onSuccess: ({ text }) => {
+  const transcribe = async (clip: Blob) => {
+    if (!voice) return;
+    setTranscribing(true);
+    try {
+      const { text } = await voice.transcribe(clip);
+      if (!mountedRef.current) return;
       if (text) onTranscript(text, '');
       else onError(NO_SPEECH);
-    },
-    onError: error => onError(serverErrorMessage(error)),
-  });
+    } catch (error) {
+      if (mountedRef.current) onError(error instanceof Error ? serverErrorMessage(error) : MIC_FAILED);
+    } finally {
+      if (mountedRef.current) setTranscribing(false);
+    }
+  };
 
   useEffect(() => {
     mountedRef.current = true;
@@ -95,7 +100,7 @@ export function useVoiceDictation({
       captureRef.current = undefined;
       if (!mountedRef.current) return;
       setPhase('idle');
-      if (file.size > 0) transcribe.mutate(file);
+      if (file.size > 0) void transcribe(file);
     });
     if (!mountedRef.current) {
       releaseMicrophone(recorder.stream);
@@ -149,10 +154,11 @@ export function useVoiceDictation({
   };
 
   const start = async () => {
+    if (!voice) return;
     setPhase('requesting');
     let session: LiveSessionResponse;
     try {
-      session = await factoryWeb.liveVoiceSession(factoryId);
+      session = await voice.startLiveSession();
     } catch (error) {
       fail(error instanceof Error ? serverErrorMessage(error) : MIC_FAILED);
       return;
@@ -174,6 +180,6 @@ export function useVoiceDictation({
   };
 
   const state: VoiceDictationState =
-    phase === 'finishing' || (phase === 'idle' && transcribe.isPending) ? 'transcribing' : phase;
+    phase === 'finishing' || (phase === 'idle' && transcribing) ? 'transcribing' : phase;
   return { state, start, stop };
 }

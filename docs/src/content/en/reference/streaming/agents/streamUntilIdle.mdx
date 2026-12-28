@@ -51,48 +51,48 @@ for await (const chunk of stream.fullStream) {
 
 <PropertiesTable
   content={[
-  {
-    name: 'messages',
-    type: 'string | string[] | CoreMessage[] | AiMessageType[] | UIMessageWithMetadata[]',
-    description:
-      'The messages to send to the agent. Can be a single string, array of strings, or structured message objects.',
-  },
-  {
-    name: 'options',
-    type: 'AgentExecutionOptions<Output> & { maxIdleMs?: number }',
-    isOptional: true,
-    description:
-      'Accepts every option that Agent.stream() accepts, plus maxIdleMs. See the Agent.stream() reference for the full list.',
-    properties: [
-      {
-        parameters: [
-          {
-            name: 'maxIdleMs',
-            type: 'number',
-            isOptional: true,
-            defaultValue: '300000',
-            description:
-              'Closes the outer stream after this many ms of idleness between turns. The timer only runs while the wrapper is between turns, so a slow first token does not close the stream. Default: 5 minutes.',
-          },
-          {
-            name: 'memory',
-            type: '{ thread?: string | { id: string }; resource?: string }',
-            isOptional: true,
-            description:
-              'Memory thread and resource for the run. Required for continuations to write background task results back into the conversation.',
-          },
-          {
-            name: 'structuredOutput',
-            type: 'PublicStructuredOutputOptions<Output>',
-            isOptional: true,
-            description:
-              'Schema-based structured output. Same shape as Agent.stream(). Note that aggregate properties resolve against the first turn only.',
-          },
-        ],
-      },
-    ],
-  },
-]}
+    {
+      name: 'messages',
+      type: 'string | string[] | CoreMessage[] | AiMessageType[] | UIMessageWithMetadata[]',
+      description:
+        'The messages to send to the agent. Can be a single string, array of strings, or structured message objects.',
+    },
+    {
+      name: 'options',
+      type: 'AgentExecutionOptions<Output> & { maxIdleMs?: number }',
+      isOptional: true,
+      description:
+        'Accepts every option that Agent.stream() accepts, plus maxIdleMs. See the Agent.stream() reference for the full list.',
+      properties: [
+        {
+          parameters: [
+            {
+              name: 'maxIdleMs',
+              type: 'number',
+              isOptional: true,
+              defaultValue: '300000',
+              description:
+                'Closes the outer stream after this many ms of idleness between turns. The timer only runs while the wrapper is between turns, so a slow first token does not close the stream. Default: 5 minutes.',
+            },
+            {
+              name: 'memory',
+              type: '{ thread?: string | { id: string }; resource?: string }',
+              isOptional: true,
+              description:
+                'Memory thread and resource for the run. Required for continuations to write background task results back into the conversation.',
+            },
+            {
+              name: 'structuredOutput',
+              type: 'PublicStructuredOutputOptions<Output>',
+              isOptional: true,
+              description:
+                'Schema-based structured output. Same shape as Agent.stream(). Note that aggregate properties resolve against the first turn only.',
+            },
+          ],
+        },
+      ],
+    },
+  ]}
 />
 
 For every other option (`maxSteps`, `modelSettings`, `toolChoice`, `outputProcessors`, `onFinish`, `onChunk`, etc.), see the [`Agent.stream()` parameters](./stream#parameters). `streamUntilIdle()` forwards them to the initial turn.
@@ -101,13 +101,13 @@ For every other option (`maxSteps`, `modelSettings`, `toolChoice`, `outputProces
 
 <PropertiesTable
   content={[
-  {
-    name: 'stream',
-    type: 'MastraModelOutput<Output>',
-    description:
-      'A MastraModelOutput where fullStream spans the initial turn plus every auto-continuation. Aggregate properties (text, toolCalls, toolResults, finishReason, messageList, getFullOutput()) resolve against the first turn only.',
-  },
-]}
+    {
+      name: 'stream',
+      type: 'MastraModelOutput<Output>',
+      description:
+        'A MastraModelOutput where fullStream spans the initial turn plus every auto-continuation. Aggregate properties (text, toolCalls, toolResults, finishReason, messageList, getFullOutput()) resolve against the first turn only.',
+    },
+  ]}
 />
 
 ### Aggregate properties caveat

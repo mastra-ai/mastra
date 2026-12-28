@@ -4,7 +4,7 @@ import { expect, userEvent, within } from 'storybook/test';
 import { Slider } from './slider';
 
 const meta: Meta<typeof Slider> = {
-  title: 'Elements/Slider',
+  title: 'Design System/Elements/Slider',
   component: Slider,
   args: { 'aria-label': 'Value' },
   parameters: {

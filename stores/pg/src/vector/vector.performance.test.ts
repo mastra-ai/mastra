@@ -21,7 +21,7 @@ import {
 } from './performance.helpers';
 import type { IndexConfig, IndexType } from './types';
 
-import { PgVector } from '.';
+import { PgVector } from './index';
 
 interface IndexTestConfig extends IndexConfig {
   type: IndexType;

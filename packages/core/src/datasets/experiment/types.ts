@@ -353,6 +353,7 @@ export interface ScorerExperimentOutput {
  */
 export type ExperimentResultOutput =
   | { targetType: 'agent'; output: AgentExperimentOutput | null }
+  | { targetType: 'agent-controller'; output: Pick<AgentExperimentOutput, 'text'> | null }
   | { targetType: 'scorer'; output: ScorerExperimentOutput | null }
   | { targetType: 'workflow' | 'processor' | null; output: unknown };
 

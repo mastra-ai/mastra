@@ -51,64 +51,64 @@ A stripper receives the whole program and returns the JavaScript that runs, so i
 
 <PropertiesTable
   content={[
-  {
-    name: 'options',
-    type: 'QuickJsCodeModeTransportOptions',
-    description: 'Configuration for the QuickJS runtime.',
-    isOptional: true,
-    properties: [
-      {
-        type: 'QuickJsCodeModeTransportOptions',
-        parameters: [
-          {
-            name: 'memoryLimitMb',
-            type: 'number',
-            description:
-              'Runtime heap limit in MiB. A program that exceeds the limit is terminated and the tool returns an error result.',
-            isOptional: true,
-            defaultValue: '128',
-          },
-          {
-            name: 'maxStackSizeBytes',
-            type: 'number',
-            description:
-              'Runtime stack limit in bytes. A program that exceeds the limit, usually through runaway recursion, is terminated and the tool returns an error result.',
-            isOptional: true,
-            defaultValue: '262144',
-          },
-          {
-            name: 'module',
-            type: 'QuickJSWASMModule',
-            description:
-              'A preloaded QuickJS WebAssembly module. Supply one to control when the module is loaded, or to share a single module across transports. Loaded on first run when omitted.',
-            isOptional: true,
-          },
-          {
-            name: 'stripTypes',
-            type: '(code: string) => string',
-            description:
-              "Function that removes TypeScript type syntax from the program before it runs. Supply one on a host that can't load the default stripper, such as Cloudflare Workers, where it can't load at all. Defaults to ts-blank-space, loaded on the first run that needs it.",
-            isOptional: true,
-          },
-          {
-            name: 'maxInterruptTicks',
-            type: 'number',
-            description:
-              'Number of runtime interrupt checks allowed for a single program. When the count reaches the limit the program is stopped and the tool returns an `ExecutionLimitError` result. Unset by default.',
-            isOptional: true,
-          },
-          {
-            name: 'shouldInterrupt',
-            type: '() => boolean',
-            description:
-              "Called on each interrupt check. When it returns `true` the program is stopped and the tool returns an `InterruptError` result. Use it to enforce a budget that doesn't depend on the guest clock. Unset by default.",
-            isOptional: true,
-          },
-        ],
-      },
-    ],
-  },
-]}
+    {
+      name: 'options',
+      type: 'QuickJsCodeModeTransportOptions',
+      description: 'Configuration for the QuickJS runtime.',
+      isOptional: true,
+      properties: [
+        {
+          type: 'QuickJsCodeModeTransportOptions',
+          parameters: [
+            {
+              name: 'memoryLimitMb',
+              type: 'number',
+              description:
+                'Runtime heap limit in MiB. A program that exceeds the limit is terminated and the tool returns an error result.',
+              isOptional: true,
+              defaultValue: '128',
+            },
+            {
+              name: 'maxStackSizeBytes',
+              type: 'number',
+              description:
+                'Runtime stack limit in bytes. A program that exceeds the limit, usually through runaway recursion, is terminated and the tool returns an error result.',
+              isOptional: true,
+              defaultValue: '262144',
+            },
+            {
+              name: 'module',
+              type: 'QuickJSWASMModule',
+              description:
+                'A preloaded QuickJS WebAssembly module. Supply one to control when the module is loaded, or to share a single module across transports. Loaded on first run when omitted.',
+              isOptional: true,
+            },
+            {
+              name: 'stripTypes',
+              type: '(code: string) => string',
+              description:
+                "Function that removes TypeScript type syntax from the program before it runs. Supply one on a host that can't load the default stripper, such as Cloudflare Workers, where it can't load at all. Defaults to ts-blank-space, loaded on the first run that needs it.",
+              isOptional: true,
+            },
+            {
+              name: 'maxInterruptTicks',
+              type: 'number',
+              description:
+                'Number of runtime interrupt checks allowed for a single program. When the count reaches the limit the program is stopped and the tool returns an `ExecutionLimitError` result. Unset by default.',
+              isOptional: true,
+            },
+            {
+              name: 'shouldInterrupt',
+              type: '() => boolean',
+              description:
+                "Called on each interrupt check. When it returns `true` the program is stopped and the tool returns an `InterruptError` result. Use it to enforce a budget that doesn't depend on the guest clock. Unset by default.",
+              isOptional: true,
+            },
+          ],
+        },
+      ],
+    },
+  ]}
 />
 
 ## Execution limits

@@ -35,6 +35,7 @@ import type {
   PriorDiscovery,
   SubscriptionFilter,
   VersionNegotiationMode,
+  JsonSchemaType,
   JsonSchemaValidator,
   jsonSchemaValidator,
 } from '@modelcontextprotocol/client';
@@ -69,7 +70,12 @@ import { EventClientActions } from './actions/events';
 import { ProgressClientActions } from './actions/progress';
 import { PromptClientActions } from './actions/prompt';
 import { ResourceClientActions } from './actions/resource';
-import { isReconnectableMCPError, isRecoverableTaskPollError, isUnsentRequestError } from './error-utils';
+import {
+  isHttpRequestRefusal,
+  isReconnectableMCPError,
+  isRecoverableTaskPollError,
+  isUnsentRequestError,
+} from './error-utils';
 import type { DeliveryDriver } from './events/mode';
 import { EventStreamRouter } from './events/stream-router';
 import { EventSubscription } from './events/subscription';
@@ -519,7 +525,7 @@ export class InternalMastraMCPClient extends MastraBase {
   name: string;
   private client: Client;
   private readonly timeout: number;
-  private readonly processHooks: boolean;
+  private processHooks: boolean;
   private logHandler?: LogHandler;
   private readonly serverLogLevel?: LoggingLevel;
   private enableProgressTracking: boolean;
@@ -1014,6 +1020,14 @@ export class InternalMastraMCPClient extends MastraBase {
     }
   }
 
+  private assertToolExecutionAllowed(): void {
+    if (this.explicitlyDisconnected) {
+      throw new Error(
+        `MCP client is disconnected. Reconnect explicitly (for example via listTools()) before calling tools on server "${this.name}" again.`,
+      );
+    }
+  }
+
   /**
    * Change notifications the caller has asked for. The client keeps exactly one
    * `subscriptions/listen` stream open for this interest set, replaces it when the
@@ -1028,6 +1042,7 @@ export class InternalMastraMCPClient extends MastraBase {
   private subscriptionStream?: McpSubscription;
   private subscriptionUpdate: Promise<unknown> = Promise.resolve();
   private lifecycleGeneration = 0;
+  private explicitlyDisconnected = false;
   private readonly eventStreamRouter: EventStreamRouter;
   private onEventStreamSent?: (id: string) => void;
 
@@ -1086,6 +1101,10 @@ export class InternalMastraMCPClient extends MastraBase {
           }
         }
 
+        // An older handshake must not clear a newer explicit disconnect.
+        if (this.lifecycleGeneration === generation) {
+          this.explicitlyDisconnected = false;
+        }
         resolve(true);
         for (const subscription of this.eventSubscriptions) subscription.onReconnected();
 
@@ -1194,6 +1213,19 @@ export class InternalMastraMCPClient extends MastraBase {
   }
 
   /**
+   * Transfers lifecycle ownership away from this client's own process hooks.
+   * Releases any currently registered hooks without disconnecting and prevents
+   * future connects from re-registering them. Called by {@link MCPClient} when
+   * `toMCPServerProxies()` delegates lifecycle to a Mastra instance.
+   *
+   * @internal
+   */
+  __transferLifecycle(): void {
+    this.processHooks = false;
+    this.unregisterProcessHooks();
+  }
+
+  /**
    * Reports a process hook that could not be released. The report is guarded because the host
    * supplies the logger: a logger that throws while receiving this message must not turn a
    * failed release into a thrown one (#30820).
@@ -1263,6 +1295,7 @@ export class InternalMastraMCPClient extends MastraBase {
   async disconnect() {
     // Invalidate tool calls that started before this explicit teardown. Their
     // recovery path must not establish a replacement connection afterwards.
+    this.explicitlyDisconnected = true;
     this.lifecycleGeneration++;
 
     // A connect that never finishes would otherwise hold the reconnect awaited below forever.
@@ -1279,6 +1312,7 @@ export class InternalMastraMCPClient extends MastraBase {
       // A client whose connect() failed still holds process hooks; there is simply no
       // transport to close. Release them here or they outlive the client entirely.
       this.unregisterProcessHooks();
+      this.disableContextStores();
       this.log('debug', 'Disconnect called but no transport was connected.');
       return;
     }
@@ -1301,7 +1335,19 @@ export class InternalMastraMCPClient extends MastraBase {
       this.serverImplementation = undefined;
 
       this.unregisterProcessHooks();
+      this.disableContextStores();
     }
+  }
+
+  /**
+   * Without AsyncContextFrame (Node 22 and earlier), each enabled AsyncLocalStorage adds work to every
+   * promise and async resource in the process until it is disabled, so a disconnected client must not
+   * leave its stores enabled (#33778). A later `run()` re-enables a store if the client is reused.
+   */
+  private disableContextStores() {
+    this.operationContextStore.disable();
+    this.connectionContextStore.disable();
+    this.replyContextStore.disable();
   }
 
   /**
@@ -1365,11 +1411,35 @@ export class InternalMastraMCPClient extends MastraBase {
     }
   }
 
+  /**
+   * After an HTTP 4xx, check whether the connection itself still works. An expired session
+   * rejects every request, so only a probe that fails the same way justifies reconnecting.
+   * A probe that succeeds, is rate limited, times out or is cancelled leaves the shared
+   * transport alone. `tools/list` is used because `ping` does not exist in every protocol
+   * revision; `bypass` forces a real round trip and leaves the SDK's tool cache untouched.
+   */
+  private async isRefusedRequestOnHealthyConnection(
+    failedTransport: Transport | undefined,
+    signal: AbortSignal | undefined,
+  ): Promise<boolean> {
+    if (!failedTransport || this.transport !== failedTransport || this.reconnectPromise) return false;
+    try {
+      await this.client.listTools(
+        { _meta: this.requestMeta() },
+        { timeout: this.timeout, signal, cacheMode: 'bypass' },
+      );
+    } catch (probeError) {
+      if (!signal?.aborted && isReconnectableMCPError(probeError)) return false;
+    }
+    return this.transport === failedTransport;
+  }
+
   private async reconnectAfterTransportFailure(failedTransport: Transport | undefined, lifecycleGeneration: number) {
     while (true) {
       if (this.lifecycleGeneration !== lifecycleGeneration) {
         throw new Error('MCP client was disconnected while recovering the failed transport');
       }
+      this.assertToolExecutionAllowed();
 
       const reconnectPromise = this.reconnectPromise;
       if (reconnectPromise) {
@@ -1387,6 +1457,7 @@ export class InternalMastraMCPClient extends MastraBase {
       if (this.lifecycleGeneration !== lifecycleGeneration) {
         throw new Error('MCP client was disconnected while recovering the failed transport');
       }
+      this.assertToolExecutionAllowed();
       return;
     }
   }
@@ -1717,7 +1788,9 @@ export class InternalMastraMCPClient extends MastraBase {
    * conditions to Ajv in Node and to the cf-worker validator on Cloudflare Workers (`workerd`), where the
    * code generation Ajv compiles with is forbidden.
    */
-  private async getOutputValidator(schema: JSONSchema7): Promise<JsonSchemaValidator<unknown>> {
+  private async getOutputValidator(outputSchema: JSONSchema7): Promise<JsonSchemaValidator<unknown>> {
+    // Same JSON Schema document; @types/json-schema and the SDK type it differently.
+    const schema = outputSchema as JsonSchemaType;
     if (this.jsonSchemaValidator) return this.jsonSchemaValidator.getValidator(schema);
     this.defaultValidatorLoad ??= import('@modelcontextprotocol/client/_shims').then(
       ({ DefaultJsonSchemaValidator }) => new DefaultJsonSchemaValidator(),
@@ -1982,6 +2055,7 @@ export class InternalMastraMCPClient extends MastraBase {
             workflow?: ToolSuspendHost;
           },
         ) => {
+          this.assertToolExecutionAllowed();
           const operationContext = context?.requestContext ?? null;
 
           // A hydrated tool was rebuilt from cache without ever opening a connection, so the
@@ -2160,6 +2234,21 @@ export class InternalMastraMCPClient extends MastraBase {
                 );
               }
 
+              if (
+                !isToolExecutionError &&
+                isReconnectableMCPError(e) &&
+                isHttpRequestRefusal(e) &&
+                (context?.abortSignal?.aborted ||
+                  (await this.isRefusedRequestOnHealthyConnection(failedTransport, context?.abortSignal)) ||
+                  context?.abortSignal?.aborted)
+              ) {
+                // Only this request was refused, or the caller cancelled it. Reconnecting would close
+                // a transport other calls are still using, and sending the request again would be
+                // refused too.
+                this.log('error', `Tool ${tool.name} was refused by the server`, { error: errorKind(e) });
+                throw e;
+              }
+
               if (!isToolExecutionError && isReconnectableMCPError(e)) {
                 this.log('debug', `Transport error detected for tool ${tool.name}, attempting reconnection...`, {
                   error: errorKind(e),
@@ -2247,8 +2336,9 @@ export class InternalMastraMCPClient extends MastraBase {
   /**
    * Waits for a remote task created by a tool call and returns its `CallToolResult`.
    *
-   * When the task needs input that no `inputRequests` handler answers and the caller can `suspend`,
-   * suspends with the requests and returns `undefined`, leaving the task open for the answers.
+   * When the task needs input that no `inputRequests` handler answers, the caller can `suspend`, and
+   * `suspendOnInput` isn't `false`, suspends with the requests and returns `undefined`, leaving the
+   * task open for the answers.
    */
   private async awaitToolTask(
     toolName: string,
@@ -2302,7 +2392,8 @@ export class InternalMastraMCPClient extends MastraBase {
         {
           signal,
           inputRequests: this.serverConfig.inputRequests,
-          stopAtInput: !this.serverConfig.inputRequests && suspend !== undefined,
+          stopAtInput:
+            !this.serverConfig.inputRequests && suspend !== undefined && this.taskOptions?.suspendOnInput !== false,
           inputResponses,
           pollIntervalMs: this.taskOptions?.pollIntervalMs,
           maxWaitMs: this.taskOptions?.maxWaitMs,

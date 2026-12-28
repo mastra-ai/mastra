@@ -5,7 +5,7 @@ import type { PullRequest, VersionControl } from '../../capabilities/version-con
 import { FACTORY_PULL_REQUEST_RECONCILIATION_KEY } from '../../storage/domains/work-items/base.js';
 import { createFactoryStorageForTests } from '../../storage/test-utils.js';
 import type { IntegrationContext } from '../base.js';
-import { resolveGitLabRules } from './default-rules.js';
+import { defaultGitLabRules } from './default-rules.js';
 import { encodeSourceId } from './integration.js';
 import { attachGitLabMergeRequestReconciler } from './merge-request-reconciler.js';
 import { mergeRequestTargetKey, subscribeToMergeRequest } from './subscriptions.js';
@@ -157,7 +157,7 @@ function createReconciler(
       : vi.fn().mockResolvedValue(options.accessLevel);
   const gitlab = {
     versionControl: { getPullRequest } as VersionControl,
-    rules: resolveGitLabRules(),
+    rules: defaultGitLabRules,
     getProjectMemberAccessLevel,
     getWorkItemAuthorUsername: vi.fn().mockResolvedValue('maintainer'),
     resolveActiveConnectionForHost: vi
@@ -181,18 +181,12 @@ function createReconciler(
 
 describe('GitLab merge-request reconciler', () => {
   it.each([
-    { initialStage: 'review', initialState: 'open', merged: true, expectedStage: 'done', missingIdentity: false },
-    {
-      initialStage: 'review',
-      initialState: 'closed',
-      merged: false,
-      expectedStage: 'canceled',
-      missingIdentity: false,
-    },
-    { initialStage: 'review', initialState: 'open', merged: false, expectedStage: 'canceled', missingIdentity: true },
+    { initialStage: 'review', initialState: 'open', merged: true, missingIdentity: false },
+    { initialStage: 'review', initialState: 'closed', merged: false, missingIdentity: false },
+    { initialStage: 'review', initialState: 'open', merged: false, missingIdentity: true },
   ] as const)(
     'replays a missed terminal outcome from $initialStage through governed rules',
-    async ({ initialStage, initialState, merged, expectedStage, missingIdentity }) => {
+    async ({ initialStage, initialState, merged, missingIdentity }) => {
       const seeded = await seedMergeRequestCard({ initialStage, initialState, missingIdentity });
       const { project } = seeded;
       const { reconcile, getPullRequest, getProjectMemberAccessLevel, commitRuleEvaluation } = createReconciler(
@@ -221,7 +215,7 @@ describe('GitLab merge-request reconciler', () => {
       const decisions = await seeded.seeded.workItems.listDeferredDecisions(project.orgId, project.id);
       expect(decisions).toHaveLength(1);
       expect(decisions[0]).toMatchObject({
-        decision: { type: 'transition', board: 'work', stage: expectedStage },
+        decision: { type: 'routeEvent', event: { type: merged ? 'pull_request.merged' : 'pull_request.closed' } },
       });
       const [item] = await seeded.seeded.workItems.list({ orgId: project.orgId, factoryProjectId: project.id });
       expect((item)).toMatchObject({ metadata: {authorTrusted: false, [FACTORY_PULL_REQUEST_RECONCILIATION_KEY]: merged ? 'merged' : 'closed'}, workItem: { metadata: {author: 'maintainer', state: 'closed', merged} } });
@@ -229,11 +223,11 @@ describe('GitLab merge-request reconciler', () => {
   );
 
   it.each([
-    { initialStage: 'done', merged: false, replayedStage: 'canceled' },
-    { initialStage: 'canceled', merged: true, replayedStage: 'done' },
+    { initialStage: 'done', merged: false },
+    { initialStage: 'canceled', merged: true },
   ] as const)(
-    'replays a provider outcome once for a $initialStage card and then leaves it settled',
-    async ({ initialStage, merged, replayedStage }) => {
+    'replays a provider outcome once for a $initialStage card, which stays finished, and then leaves it settled',
+    async ({ initialStage, merged }) => {
       const seeded = await seedMergeRequestCard({ initialStage, initialState: 'open' });
       const { project } = seeded;
       const cleanup = vi.spyOn(seeded.seeded.workItems, 'supersedeDecisionsForWorkItem');
@@ -243,8 +237,8 @@ describe('GitLab merge-request reconciler', () => {
       expect(cleanup).toHaveBeenCalledTimes(1);
       expect(commitRuleEvaluation).toHaveBeenCalledTimes(1);
       const decisions = await seeded.seeded.workItems.listDeferredDecisions(project.orgId, project.id);
-      expect(decisions).toHaveLength(1);
-      expect(decisions[0]).toMatchObject({ decision: { type: 'transition', board: 'work', stage: replayedStage } });
+      // A finished card moves only where a route takes it, and routes don't move one on a merge or close.
+      expect(decisions).toEqual([]);
       const [item] = await seeded.seeded.workItems.list({ orgId: project.orgId, factoryProjectId: project.id });
       expect(item?.stages).toEqual([initialStage]);
       expect((item)).toMatchObject({ metadata: {[FACTORY_PULL_REQUEST_RECONCILIATION_KEY]: merged ? 'merged' : 'closed'}, workItem: { metadata: {state: 'closed', merged} } });

@@ -17,7 +17,7 @@
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { PostgresStore } from '../../index';
-import type { MemoryPG } from '.';
+import type { MemoryPG } from './index';
 
 describe('ROW_NUMBER Performance Issue #11150', () => {
   let store: PostgresStore;

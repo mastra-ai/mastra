@@ -3,8 +3,6 @@ import type { StateEffect } from '@codemirror/state';
 import { ViewPlugin } from '@codemirror/view';
 import type { EditorView, ViewUpdate } from '@codemirror/view';
 import { CodeEditor } from '@/ds/components/CodeEditor';
-import { raisedSurfaceStyle } from '@/ds/primitives/raised-surface';
-import { cn } from '@/lib/utils';
 
 /** A top-level key or item whose value spans several lines, in `JSON.stringify(value, null, 2)` output. */
 const TOP_LEVEL_OPEN = /^ {2}\S.*[[{]$/;
@@ -88,11 +86,11 @@ export function SpanPayloadJson({
       editable={false}
       lineNumbers={false}
       showCopyButton={false}
-      variant="embedded"
+      variant={bare ? 'embedded' : 'raised'}
       aria-label="JSON payload"
       data-slot="span-payload-json"
       extensions={extensions.length > 0 ? extensions : undefined}
-      className={cn(!bare && cn(raisedSurfaceStyle, 'rounded-lg p-3'), className)}
+      className={className}
     />
   );
 }

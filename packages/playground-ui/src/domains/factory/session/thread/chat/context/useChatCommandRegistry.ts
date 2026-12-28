@@ -5,16 +5,14 @@ import {
   runThinkingLevel,
   THINK_COMMAND_DESCRIPTOR,
 } from '@mastra/core/llm/reasoning';
-import { useModelReasoningOptions } from '@mastra/react/hooks/factory';
-
 import type { SlashCommand, SlashCommandOption } from '../services/commands';
 import { findCommand, isSlashCommand, parseSlashCommand } from '../services/commands';
 import { sessionDefaultsAnchor } from '../services/sessionSettings';
 import { DEFAULT_SOURCE_LABELS, THINKING_LEVEL_LABELS } from '../services/thinkingLevels';
-import type { ThinkingDefault } from '../services/thinkingLevels';
+import type { AgentThinkingDefault, ThinkingDefault } from '../services/thinkingLevels';
 import { useSessionHost } from './SessionHostContext';
+import { useChatModelCatalog } from './useChatModelCatalog';
 import { useChatModels } from './useChatModels';
-import { useChatModelScope } from './useChatModelScope';
 import { useOptionalChatPermissions } from './useChatPermissions';
 import { useChatRuntime } from './useChatRuntime';
 import { useChatSessionActions } from './useChatSessionActions';
@@ -24,19 +22,20 @@ import { useChatTranscript } from './useChatTranscript';
 
 const TOOL_CATEGORIES: ToolCategory[] = ['read', 'edit', 'execute', 'mcp', 'other'];
 
-function describeThinkingDefault({ level, origin }: ThinkingDefault): string {
-  return `${level} (${DEFAULT_SOURCE_LABELS[origin]})`;
+function describeThinkingDefault(thinkingDefault: ThinkingDefault | AgentThinkingDefault): string {
+  const source = DEFAULT_SOURCE_LABELS[thinkingDefault.origin];
+  return thinkingDefault.level ? `${thinkingDefault.level} (${source})` : source;
 }
 
 export function useChatCommandRegistry(prefillComposer: (draft: string) => void) {
-  const { factoryProjectId: factoryId, navigate, links } = useSessionHost();
-  const factoryQuery = useSessionHost().data.useProject(factoryId);
+  const { factoryProjectId: factoryId, navigate, links, data } = useSessionHost();
   const { sessionId, modelLockedReason } = useChatSessionContext();
   const { transcript, busy, localUser, pushNotice } = useChatTranscript();
   const { usage, omPhase } = useChatRuntime();
   const { activeModelId, select } = useChatModels();
-  const { catalogTarget, modelScope } = useChatModelScope();
-  const activeModelReasoningOptions = useModelReasoningOptions(activeModelId, catalogTarget);
+  const catalog = useChatModelCatalog();
+  const modelScope = catalog?.modelScope;
+  const activeModelReasoningOptions = catalog?.models?.find(model => model.id === activeModelId)?.reasoningOptions;
   const availableThinkingLevels = getAvailableThinkingLevelsForModel(activeModelId ?? '', activeModelReasoningOptions);
 
   const actions = useChatSessionActions();
@@ -241,7 +240,7 @@ export function useChatCommandRegistry(prefillComposer: (draft: string) => void)
       execute: async () => {
         pushNotice(
           [
-            `Factory: ${factoryQuery.data?.name ?? '(none)'}`,
+            ...(data.project ? [`Factory: ${data.project.name}`] : []),
             `Session: ${sessionId || '—'}`,
             `Model: ${activeModelId ?? '—'}`,
             `Thread: ${transcript.threadId ?? '—'}`,
@@ -271,8 +270,8 @@ export function useChatCommandRegistry(prefillComposer: (draft: string) => void)
             requiresSession: true,
             execute: async rawArguments => {
               if (rawArguments) {
-                localUser(rawArguments);
-                await followUp(rawArguments);
+                const shownMessageId = localUser(rawArguments);
+                await followUp(rawArguments, { shownMessageId });
               }
             },
           },

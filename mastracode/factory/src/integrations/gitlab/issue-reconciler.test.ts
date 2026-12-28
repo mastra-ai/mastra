@@ -144,7 +144,7 @@ describe('GitLab issue reconciler', () => {
       const decisions = await seeded.workItems.listDeferredDecisions(project.orgId, project.id);
       expect(decisions).toHaveLength(1);
       expect(decisions[0]).toMatchObject({
-        decision: { type: 'transition', board: 'work', stage: 'done' },
+        decision: { type: 'routeEvent', event: { type: 'work_item.closed', reason: 'completed' } },
       });
       const [item] = await seeded.workItems.list({ orgId: project.orgId, factoryProjectId: project.id });
       expect((item)).toMatchObject({ metadata: {authorTrusted: false}, workItem: { metadata: {author: 'Maintainer Person', state: 'closed', labelColors: { bug: '#428BCA' }} } });

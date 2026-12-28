@@ -79,7 +79,7 @@ const panels = (
 const slotArg = { control: false } as const;
 
 const meta = {
-  title: 'Layout/PageLayout',
+  title: 'Design System/Layout/PageLayout',
   component: PageLayout,
   tags: ['autodocs'],
   parameters: {
@@ -171,9 +171,9 @@ export const LongPage: Story = {
 export const PageWithFullHeightList: Story = {
   args: {
     children: (
-      <ul className="border-border1 h-full overflow-auto rounded-lg border">
+      <ul className="h-full overflow-auto rounded-lg border border-border">
         {Array.from({ length: 40 }, (_, index) => (
-          <li key={index} className="border-border1 border-b px-3 py-2 last:border-b-0">
+          <li key={index} className="border-b border-border px-3 py-2 last:border-b-0">
             <Txt>Run {index + 1}</Txt>
           </li>
         ))}

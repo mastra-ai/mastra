@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { TracesErrorContent } from '../traces-error-content';
 import { traceListColumns } from '../traces-list/trace-list-column-sets';
 import { TracesListLoadMore } from '../traces-list/traces-list-load-more';
@@ -50,16 +51,26 @@ export interface TracesExplorerListErrorProps {
   error: unknown;
   /** Asks for the list again (e.g. the list query's `refetch`); offers a "Try again" button when given. */
   onRetry?: () => void;
+  /** Shown when the session expired (a 401), with the host's way to log in again, e.g. `SessionExpired`. */
+  sessionExpired?: ReactNode;
 }
 
 /** The list failed to load: pass it as `TracesExplorer.Body`'s `fallback`. Session and access errors read as such. */
-export function TracesExplorerListError({ error, onRetry }: TracesExplorerListErrorProps) {
+export function TracesExplorerListError({ error, onRetry, sessionExpired }: TracesExplorerListErrorProps) {
   const retry = onRetry && (
     <Button type="button" variant="default" onClick={onRetry}>
       Try again
     </Button>
   );
-  return <TracesErrorContent error={error} resource="traces" errorTitle="Failed to load traces" actionSlot={retry} />;
+  return (
+    <TracesErrorContent
+      error={error}
+      resource="traces"
+      errorTitle="Failed to load traces"
+      actionSlot={retry}
+      sessionExpired={sessionExpired}
+    />
+  );
 }
 
 /** The end of the list while the host has another page: asks for it once scrolled into view. */

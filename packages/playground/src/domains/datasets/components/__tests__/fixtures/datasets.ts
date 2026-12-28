@@ -1,5 +1,6 @@
-import type { AddDatasetItemResponse, DatasetRecord, MastraClient } from '@mastra/client-js';
+import type { DatasetRecord, MastraClient } from '@mastra/client-js';
 
+type AddDatasetItemResponse = Awaited<ReturnType<MastraClient['addDatasetItem']>>;
 type ListDatasetsResponse = Awaited<ReturnType<MastraClient['listDatasets']>>;
 
 export function buildDataset(overrides: Partial<DatasetRecord> = {}): DatasetRecord {

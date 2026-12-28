@@ -279,6 +279,98 @@ describe('AgentController cloneThread', () => {
     expect(cloned.title).toBe('Storage clone');
   });
 
+  describe('with a requested thread ID', () => {
+    async function rawController() {
+      const now = new Date('2026-01-01T00:00:00.000Z');
+      const storage = new InMemoryStore();
+      const controller = new AgentController({
+        workspace: createMockWorkspace(),
+        id: 'test-controller',
+        resourceId: 'controller-resource',
+        storage,
+        modes: [
+          {
+            id: 'default',
+            name: 'Default',
+            default: true,
+            agent: new Agent({
+              name: 'test-agent',
+              instructions: 'You are a test agent.',
+              model: { provider: 'openai', name: 'gpt-4o', toolChoice: 'auto' },
+            }),
+          },
+        ],
+      });
+      await controller.init();
+      const memoryStore = await storage.getStore('memory');
+      for (const id of ['src', 'taken-id']) {
+        await memoryStore.saveThread({
+          thread: { id, resourceId: 'controller-resource', createdAt: now, updatedAt: now, metadata: {} },
+        });
+      }
+      const session = await controller.createSession({ id: 'test-session', ownerId: 'test-owner' });
+      return { memoryStore, session };
+    }
+
+    it('creates the clone under that ID', async () => {
+      const { memoryStore, session } = await rawController();
+      const storageCloneThread = vi.spyOn(memoryStore, 'cloneThread');
+
+      const cloned = await session.thread.clone({ sourceThreadId: 'src', newThreadId: 'wanted-id' });
+
+      expect(storageCloneThread).toHaveBeenCalledWith(expect.objectContaining({ newThreadId: 'wanted-id' }));
+      expect(cloned.id).toBe('wanted-id');
+    });
+
+    it('refuses an ID that another thread already uses', async () => {
+      const { memoryStore, session } = await rawController();
+      const storageCloneThread = vi.spyOn(memoryStore, 'cloneThread');
+
+      await expect(session.thread.clone({ sourceThreadId: 'src', newThreadId: 'taken-id' })).rejects.toMatchObject({
+        id: 'BRANCH_MUTATION_CONFLICT',
+      });
+      expect(storageCloneThread).not.toHaveBeenCalled();
+    });
+
+    it("leaves a taken ID to the configured memory's own clone error", async () => {
+      // With configured memory the controller does not pre-check the destination: the
+      // memory owns the thread rows and refuses the ID itself, with its own error.
+      const now = new Date('2026-01-01T00:00:00.000Z');
+      const storage = new InMemoryStore();
+      const memory = new MockMemory({ storage });
+      const controller = new AgentController({
+        workspace: createMockWorkspace(),
+        id: 'test-controller',
+        resourceId: 'controller-resource',
+        storage,
+        memory,
+        modes: [
+          {
+            id: 'default',
+            name: 'Default',
+            default: true,
+            agent: new Agent({
+              name: 'test-agent',
+              instructions: 'You are a test agent.',
+              model: { provider: 'openai', name: 'gpt-4o', toolChoice: 'auto' },
+            }),
+          },
+        ],
+      });
+      await controller.init();
+      for (const id of ['src', 'taken-id']) {
+        await memory.saveThread({
+          thread: { id, resourceId: 'controller-resource', createdAt: now, updatedAt: now, metadata: {} },
+        });
+      }
+      const session = await controller.createSession({ id: 'test-session', ownerId: 'test-owner' });
+
+      await expect(session.thread.clone({ sourceThreadId: 'src', newThreadId: 'taken-id' })).rejects.toThrow(
+        'Thread with id taken-id already exists',
+      );
+    });
+  });
+
   describe('carrying memory without the old messages', () => {
     const old = new Date('2026-01-01T00:00:00.000Z');
     const message = (id: string, threadId: string, resourceId: string) => ({

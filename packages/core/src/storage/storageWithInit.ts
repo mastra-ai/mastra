@@ -1,4 +1,5 @@
 import type { IMastraLogger } from '../logger';
+import { keepSetupPromise } from '../utils/setup-cache';
 import type { MastraCompositeStore } from './base';
 
 const isAugmentedSymbol = Symbol('isAugmented');
@@ -39,8 +40,9 @@ export function augmentWithInit(storage: MastraCompositeStore): MastraCompositeS
       getLogger()?.error('Storage init failed; will retry on next storage call', { error: err });
       throw err;
     });
-    hasInitialized = wrapped;
-    return wrapped;
+    return keepSetupPromise(wrapped, promise => {
+      hasInitialized = promise;
+    });
   };
 
   const ensureInit = async () => {

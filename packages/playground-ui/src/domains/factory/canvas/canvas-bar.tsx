@@ -6,14 +6,14 @@ export function TestInput({ onTest, defaultValue }: { onTest: (subject: string) 
   return (
     <form
       role="search"
-      className="flex min-w-0 flex-1 items-center gap-2.5"
+      className="flex min-w-0 flex-1 items-center gap-1.5"
       onSubmit={event => {
         event.preventDefault();
         const subject = new FormData(event.currentTarget).get('subject');
         if (typeof subject === 'string' && subject.trim()) onTest(subject.trim());
       }}
     >
-      <IconMagnifyingGlass className="size-icon-sm shrink-0 text-muted-foreground" aria-hidden />
+      <IconMagnifyingGlass tone="muted" className="size-icon-sm shrink-0" aria-hidden />
       <input
         name="subject"
         defaultValue={defaultValue}
@@ -31,7 +31,7 @@ export function CanvasToolbar({ children }: { children: ReactNode }) {
     <div
       role="toolbar"
       aria-label="Canvas"
-      className="flex h-12 w-full max-w-130 items-center gap-2.5 rounded-3xl bg-card pr-2 pl-4 shadow-overlay"
+      className="flex h-12 w-full max-w-130 items-center gap-2 rounded-3xl bg-card pr-2 pl-4 shadow-overlay"
     >
       {children}
     </div>

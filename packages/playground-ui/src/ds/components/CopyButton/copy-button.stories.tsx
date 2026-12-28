@@ -3,7 +3,7 @@ import { TooltipProvider } from '../Tooltip';
 import { CopyButton } from './copy-button';
 
 const meta: Meta<typeof CopyButton> = {
-  title: 'Composite/CopyButton',
+  title: 'Design System/Composite/CopyButton',
   component: CopyButton,
   decorators: [
     Story => (

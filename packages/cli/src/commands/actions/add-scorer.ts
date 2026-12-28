@@ -1,5 +1,5 @@
-import { analytics } from '../..';
 import type { CLI_ORIGIN } from '../../analytics';
+import { analytics } from '../../index';
 import { addNewScorer } from '../scorers/add-new-scorer';
 
 const origin = process.env.MASTRA_ANALYTICS_ORIGIN as CLI_ORIGIN;

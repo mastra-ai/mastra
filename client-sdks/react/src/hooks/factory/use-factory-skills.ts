@@ -1,16 +1,25 @@
-import type { FactorySkillInfo, FactorySkillsResponse } from '@mastra/client-js';
-import { skipToken, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import type { Factory, FactorySkillInfo, FactorySkillsResponse } from '@mastra/client-js';
+import { queryOptions, skipToken, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import type { QueryKey, UseQueryOptions, UseQueryResult } from '@tanstack/react-query';
 
 import { useFactory } from './context';
 import { factoryKeys } from './keys';
 
-/** The skills catalog with the project's edits, and whether the caller may edit them. */
-export function useFactorySkillsQuery(factoryProjectId: string | undefined) {
-  const factory = useFactory(factoryProjectId);
-  return useQuery<FactorySkillsResponse>({
-    queryKey: factoryKeys.skills(factoryProjectId),
-    queryFn: factory ? ({ signal }) => factory.skills({ signal }) : skipToken,
+/** The read behind `useFactorySkillsQuery`, also used to load the skills ahead of a page. */
+export function factorySkillsQueryOptions(
+  factory: Factory | undefined,
+): UseQueryOptions<FactorySkillsResponse, Error, FactorySkillsResponse, QueryKey> {
+  return queryOptions<FactorySkillsResponse>({
+    queryKey: factoryKeys.skills(factory?.factoryProjectId),
+    // Without the abort signal: a route loader's read outlives the page that started it.
+    queryFn: factory ? () => factory.skills() : skipToken,
+    staleTime: 60_000,
   });
+}
+
+/** The skills catalog with the project's edits, and whether the caller may edit them. */
+export function useFactorySkillsQuery(factoryProjectId: string | undefined): UseQueryResult<FactorySkillsResponse> {
+  return useQuery(factorySkillsQueryOptions(useFactory(factoryProjectId)));
 }
 
 function upsertSkill(skills: FactorySkillInfo[], skill: FactorySkillInfo): FactorySkillInfo[] {

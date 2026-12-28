@@ -58,7 +58,7 @@ describe('parseArguments', () => {
     expect(parseArguments(['-s', '--patch', '@mastra/core', '-m=Fixed']).message).toBe('Fixed');
     expect(parseArguments(['-m=a=b']).message).toBe('a=b');
     expect(parseArguments(['-m=-leading dash']).message).toBe('-leading dash');
-    expect(parseArguments(['-m=']).message).toBe('');
+    expect(() => parseArguments(['-m='])).toThrow('Changeset message cannot be empty');
     expect(parseArguments(['-s', '-s=false']).skipPrompt).toBe(false);
   });
 });
@@ -88,6 +88,14 @@ describe('changeset CLI', () => {
     expect(result.status).toBe(1);
     expect(result.stdout + result.stderr).toContain('--message needs a value');
     expect(result.stdout).not.toContain('Finding changed packages');
+  });
+
+  it('forwards status options and preserves the upstream exit code', () => {
+    const result = spawnSync(tsx, [join(import.meta.dirname, 'index.ts'), 'status', '--invalidoption'], {
+      encoding: 'utf8',
+    });
+    expect(result.status).toBe(1);
+    expect(result.stdout + result.stderr).toContain('invalidoption');
   });
 
   it('prints backport usage for --help without running the backport', () => {

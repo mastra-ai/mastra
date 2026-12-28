@@ -1,8 +1,14 @@
 {
-  "attachment": ["qwen-3.8-27b"],
-  "temperature": ["gpt-oss-120b", "qwen-3.8-27b"],
-  "structuredOutput": ["gpt-oss-120b", "qwen-3.8-27b"],
+  "attachment": ["inkling-2-small", "qwen-3.8-27b"],
+  "temperature": ["gpt-oss-120b", "inkling-2-small", "qwen-3.8-27b"],
+  "structuredOutput": ["gpt-oss-120b", "inkling-2-small", "qwen-3.8-27b"],
   "reasoning": {
+    "inkling-2-small": [
+      {
+        "type": "effort",
+        "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+      }
+    ],
     "qwen-3.8-27b": [
       {
         "type": "effort",

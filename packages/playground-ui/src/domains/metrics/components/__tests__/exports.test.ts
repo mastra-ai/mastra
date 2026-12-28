@@ -1,3 +1,4 @@
+import { AggregateLimiterProvider } from '@mastra/react/hooks/metrics';
 import { describe, expect, it } from 'vitest';
 import * as entry from '../index';
 
@@ -31,8 +32,10 @@ describe('@mastra/playground-ui/domains/metrics/components', () => {
 
   it('exports what a page outside Studio needs to run the trace aggregate cards', () => {
     expect(entry).toMatchObject({
-      AggregateLimiterProvider: expect.any(Function),
       ChartCardError: expect.any(Function),
+      CardUpdating: expect.any(Function),
     });
+    // The limiter the cards' requests queue behind lives with their hooks.
+    expect(AggregateLimiterProvider).toEqual(expect.any(Function));
   });
 });

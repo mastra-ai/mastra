@@ -23,6 +23,7 @@ import { isFactoryPrincipalId } from '../storage/domains/projects/base.js';
 import type { EffectiveModelScope, FactoryProjectsStorage } from '../storage/domains/projects/base.js';
 import type { SourceControlSession, SourceControlStorageHandle } from '../storage/domains/source-control/base.js';
 import type { CreateWorkItemInput, WorkItemsStorage } from '../storage/domains/work-items/base.js';
+import { SELF_REVIEW_TOOL } from './self-review-tool.js';
 
 export interface FactoryStartRequest {
   orgId: string;
@@ -341,6 +342,8 @@ export class FactoryStartCoordinator {
     // someone pressed Start. Reporting an outcome moves nothing until the board engine
     // accepts the move, so the session reports without asking.
     await session.permissions.setForTool({ toolName: 'factory_report_outcome', policy: 'allow' });
+    // Self-review's verdict asks for approval itself, by suspending, when the board wants a person.
+    await session.permissions.setForTool({ toolName: SELF_REVIEW_TOOL, policy: 'allow' });
     const threadId = await configureThread(session, request);
     const prepared = await storage.prepareRunStart({
       orgId: request.orgId,

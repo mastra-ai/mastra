@@ -33,7 +33,7 @@ export function inputSignalIds(messageList: MessageList): string[] {
 type DurableRunInput = Partial<
   Pick<DurableAgenticWorkflowInput, 'agentId' | 'agentVersionId' | 'requestContextEntries' | 'signalsStored'>
 > & {
-  state?: { threadId?: string; resourceId?: string };
+  state?: Partial<Pick<DurableAgenticWorkflowInput['state'], 'threadId' | 'resourceId' | 'scopeGrant'>>;
 };
 
 const MAX_REPORTED_RUN_PROBLEMS = 1000;

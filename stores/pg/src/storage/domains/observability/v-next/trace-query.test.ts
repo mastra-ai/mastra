@@ -23,7 +23,7 @@ import {
   queryThreads,
   queryTraces,
 } from './trace-query';
-import { ObservabilityStoragePostgresVNext } from '.';
+import { ObservabilityStoragePostgresVNext } from './index';
 
 const TIME_RANGE = { from: '2026-01-01T00:00:00.000Z', to: '2026-01-02T00:00:00.000Z' };
 

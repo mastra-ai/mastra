@@ -3,7 +3,7 @@ import { Button } from '../Button';
 import { Spinner } from './spinner';
 
 const meta: Meta<typeof Spinner> = {
-  title: 'Elements/Spinner',
+  title: 'Design System/Elements/Spinner',
   component: Spinner,
   parameters: {
     layout: 'centered',
@@ -18,6 +18,11 @@ const meta: Meta<typeof Spinner> = {
       },
     },
     variant: {
+      table: {
+        disable: true,
+      },
+    },
+    tone: {
       table: {
         disable: true,
       },
@@ -53,10 +58,16 @@ export const Pulse: Story = {
   },
 };
 
-export const ClassNameColor: Story = {
-  args: {
-    className: 'text-muted-foreground',
-  },
+/** Beside muted text the spinner takes `tone="muted"`; a quiet placeholder (a loading chart, a list still empty) takes `faint`. */
+export const Tones: Story = {
+  render: () => (
+    <div className="flex items-center gap-4">
+      <Spinner aria-label="Loading, ink" />
+      <Spinner tone="muted" aria-label="Loading, muted" />
+      <Spinner tone="faint" aria-label="Loading, faint" />
+      <Spinner variant="pulse" tone="faint" aria-label="Loading, faint pulse" />
+    </div>
+  ),
 };
 
 export const Small: Story = {

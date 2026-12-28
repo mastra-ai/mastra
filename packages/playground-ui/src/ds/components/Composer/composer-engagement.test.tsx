@@ -4,7 +4,7 @@ import { cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { StrictMode, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { Composer, ComposerActions, ComposerActionsDetail, ComposerBox, ComposerInput } from './composer';
 
@@ -60,7 +60,7 @@ function ChatScreen() {
 const composer = () => screen.getByRole('form', { name: 'Message composer' });
 
 describe('Composer engagement', () => {
-  it('stays one line until the input is focused', async () => {
+  it('is engaged once the input is focused', async () => {
     render(<ChatScreen />);
     expect(composer().dataset.engaged).toBeUndefined();
 
@@ -185,5 +185,102 @@ describe('Composer engagement', () => {
 
     await userEvent.click(screen.getByText('Transcript'));
     expect(composer().dataset.engaged).toBeUndefined();
+  });
+});
+
+describe('Composer fit', () => {
+  // jsdom has no layout: give the input a 200px line that fits 25 characters of text or placeholder.
+  const restore: Array<() => void> = [];
+  beforeEach(() => {
+    const proto = HTMLTextAreaElement.prototype;
+    for (const [name, get] of [
+      ['clientWidth', () => 200],
+      [
+        'scrollWidth',
+        function (this: HTMLTextAreaElement) {
+          return Math.max(200, (this.value || this.placeholder).length * 8);
+        },
+      ],
+    ] as const) {
+      const previous = Object.getOwnPropertyDescriptor(proto, name);
+      Object.defineProperty(proto, name, { configurable: true, get });
+      restore.push(() => (previous ? Object.defineProperty(proto, name, previous) : delete (proto as never)[name]));
+    }
+  });
+  afterEach(() => restore.splice(0).forEach(undo => undo()));
+
+  const input = () => screen.getByRole('textbox', { name: 'Message' });
+
+  it('stays one line when focused while the placeholder fits', async () => {
+    render(<ChatScreen />);
+
+    await userEvent.click(input());
+
+    expect(composer().dataset.open).toBeUndefined();
+  });
+
+  it('opens once the draft no longer fits, and closes when it fits again', async () => {
+    render(<ChatScreen />);
+    await userEvent.click(input());
+
+    await userEvent.type(input(), 'Short draft');
+    expect(composer().dataset.open).toBeUndefined();
+
+    await userEvent.type(input(), ' that keeps going past the actions');
+    expect(composer().dataset.open).toBe('true');
+
+    await userEvent.clear(input());
+    expect(composer().dataset.open).toBeUndefined();
+  });
+
+  it('opens for a draft with a line break', async () => {
+    render(<ChatScreen />);
+    await userEvent.click(input());
+
+    await userEvent.type(input(), 'a{Shift>}{Enter}{/Shift}b');
+
+    expect(composer().dataset.open).toBe('true');
+  });
+
+  it('opens when the placeholder alone does not fit', () => {
+    render(
+      <Composer aria-label="Message composer">
+        <ComposerBox>
+          <ComposerInput aria-label="Message" placeholder="Ask Mastra Code anything about this repository" />
+        </ComposerBox>
+      </Composer>,
+    );
+
+    expect(composer().dataset.open).toBe('true');
+  });
+
+  it('closes when a controlled draft is reset without typing', async () => {
+    function ControlledScreen() {
+      const [value, setValue] = useState('');
+      return (
+        <Composer aria-label="Message composer">
+          <ComposerBox>
+            <ComposerInput
+              aria-label="Message"
+              placeholder="Ask"
+              value={value}
+              onChange={e => setValue(e.target.value)}
+            />
+            <ComposerActions>
+              <button type="button" onClick={() => setValue('')}>
+                Send
+              </button>
+            </ComposerActions>
+          </ComposerBox>
+        </Composer>
+      );
+    }
+    render(<ControlledScreen />);
+    await userEvent.type(input(), 'A draft long enough to need its own row');
+    expect(composer().dataset.open).toBe('true');
+
+    await userEvent.click(screen.getByRole('button', { name: 'Send' }));
+
+    expect(composer().dataset.open).toBeUndefined();
   });
 });

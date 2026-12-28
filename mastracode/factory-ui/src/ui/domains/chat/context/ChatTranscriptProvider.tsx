@@ -44,7 +44,7 @@ export function ChatTranscriptProvider({
   isLoadingMoreHistory?: boolean;
   loadMoreHistory?: () => void;
 }) {
-  const viewerId = useSessionHost().data.useViewer().data?.user?.userId;
+  const viewerId = useSessionHost().data.viewer?.user?.userId;
   const transcriptApi = useAgentControllerTranscript({ initialThreadId: threadId, initialMessages, viewerId });
   const [runtime, dispatchRuntime] = useReducer(runtimeReducer, initialChatRuntime);
   const onEvent = (event: AgentControllerEvent, opensStream: boolean) => {

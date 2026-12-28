@@ -15,13 +15,13 @@
  * BFS to find all transitively-dependent test files.
  */
 
-import { execSync } from 'node:child_process';
+import { execFileSync, execSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { resolve, relative, dirname, join, sep } from 'node:path';
+import { resolve, relative, dirname, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import ts from 'typescript-classic';
 import { cacheMadgeSpecifiers, openExtractionCache } from './affected-tests-cache.mjs';
+import { collectSymbolAwareAffected, createLazySymbolIndex, parseFileText } from './affected-tests-symbols.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(__dirname, '..');
@@ -41,11 +41,14 @@ const flags = {
   compareSymbols: false,
   ignoreTypeOnlySymbols: true,
   includeTypeOnlyTypeTests: true,
+  warmCache: false,
+  baseRef: null,
   help: false,
 };
 const positional = [];
 
-for (const arg of args) {
+for (let i = 0; i < args.length; i++) {
+  const arg = args[i];
   if (arg === '--git') flags.git = true;
   else if (arg === '--json') flags.json = true;
   else if (arg === '--verbose') flags.verbose = true;
@@ -55,6 +58,9 @@ for (const arg of args) {
   else if (arg === '--include-type-only-symbols') flags.ignoreTypeOnlySymbols = false;
   else if (arg === '--ignore-type-only-symbols') flags.ignoreTypeOnlySymbols = true;
   else if (arg === '--no-type-only-type-tests') flags.includeTypeOnlyTypeTests = false;
+  else if (arg === '--warm-cache') flags.warmCache = true;
+  else if (arg === '--base-ref' && i + 1 < args.length) flags.baseRef = args[++i];
+  else if (arg.startsWith('--base-ref=')) flags.baseRef = arg.slice('--base-ref='.length);
   else if (arg === '--help' || arg === '-h') flags.help = true;
   else positional.push(arg);
 }
@@ -69,6 +75,7 @@ Usage:
 
 Options:
   --git                      Detect changed files via git diff (staged + unstaged + vs base)
+  --base-ref <ref>           Git ref to compare changed files against for removed exports
   --json                     Output structured JSON instead of newline-separated paths
   --verbose                  Show dependency chain for each affected test
   --symbol-aware              Use symbol-aware barrel traversal for affected tests (default)
@@ -77,6 +84,7 @@ Options:
   --include-type-only-symbols Include type-only edges in the main symbol traversal
   --ignore-type-only-symbols  Ignore type-only edges in the main symbol traversal (default)
   --no-type-only-type-tests   Disable the type-only follow-up pass for Vitest type-test files
+  --warm-cache                Parse every graph node to warm the extraction cache before BFS
   -h, --help                  Show this help message
 
 Examples:
@@ -337,226 +345,93 @@ for (const [node, deps] of Object.entries(graph)) {
 }
 
 // ---------------------------------------------------------------------------
-// Symbol edge analysis
+// Symbol edge analysis (lazy per visited node)
 // ---------------------------------------------------------------------------
-
-const ALL = '*';
-const EXTENSIONS = ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs'];
-
-function toRel(root, path) {
-  return path.replace(`${root}/`, '').replaceAll('\\', '/');
-}
-
-function normalizeRel(path) {
-  return path.replaceAll('\\', '/').replace(/^\.\//, '');
-}
-
-function scriptKindFor(file) {
-  if (file.endsWith('.tsx')) return ts.ScriptKind.TSX;
-  if (file.endsWith('.jsx')) return ts.ScriptKind.JSX;
-  if (file.endsWith('.js') || file.endsWith('.mjs') || file.endsWith('.cjs')) return ts.ScriptKind.JS;
-  return ts.ScriptKind.TS;
-}
-
-function hasModifier(node, kind) {
-  return Boolean(node.modifiers?.some(modifier => modifier.kind === kind));
-}
-
-function exportedDeclarationNames(node) {
-  if (!hasModifier(node, ts.SyntaxKind.ExportKeyword)) return [];
-
-  if (ts.isVariableStatement(node)) {
-    return node.declarationList.declarations
-      .map(declaration => (ts.isIdentifier(declaration.name) ? declaration.name.text : null))
-      .filter(Boolean);
-  }
-
-  if (
-    (ts.isFunctionDeclaration(node) ||
-      ts.isClassDeclaration(node) ||
-      ts.isInterfaceDeclaration(node) ||
-      ts.isTypeAliasDeclaration(node) ||
-      ts.isEnumDeclaration(node) ||
-      ts.isModuleDeclaration(node)) &&
-    node.name &&
-    ts.isIdentifier(node.name)
-  ) {
-    return [node.name.text];
-  }
-
-  return [];
-}
-
-function addNamedEdge(edges, moduleName, kind, names, typeOnly = false) {
-  if (names.length === 0) return;
-  edges.push({ moduleName, kind, names, typeOnly });
-}
 
 function parseFile(root, file) {
   const fullPath = resolve(root, file);
   const parsed = extractionCache.get(fullPath, 'symbols', text => {
-    const { exportedNames, moduleEdges } = parseFileText(fullPath, file, text);
-    return { exportedNames: [...exportedNames], moduleEdges };
+    const { exportedNames, moduleEdges, hasStarReexport, hasTopLevelSideEffects } = parseFileText(fullPath, file, text);
+    return { exportedNames: [...exportedNames], moduleEdges, hasStarReexport, hasTopLevelSideEffects };
   });
-  if (!parsed) return { exportedNames: new Set(), moduleEdges: [] };
-  return { exportedNames: new Set(parsed.exportedNames), moduleEdges: parsed.moduleEdges };
-}
-
-function parseFileText(fullPath, file, text) {
-  const source = ts.createSourceFile(fullPath, text, ts.ScriptTarget.Latest, true, scriptKindFor(file));
-  const exportedNames = new Set();
-  const moduleEdges = [];
-
-  for (const statement of source.statements) {
-    for (const name of exportedDeclarationNames(statement)) exportedNames.add(name);
-
-    if (ts.isExportAssignment(statement)) {
-      exportedNames.add('default');
-      continue;
-    }
-
-    if (ts.isExportDeclaration(statement)) {
-      if (!statement.moduleSpecifier || !ts.isStringLiteralLike(statement.moduleSpecifier)) {
-        if (statement.exportClause && ts.isNamedExports(statement.exportClause)) {
-          for (const element of statement.exportClause.elements) exportedNames.add(element.name.text);
-        }
-        continue;
-      }
-
-      const moduleName = statement.moduleSpecifier.text;
-      const typeOnly = Boolean(statement.isTypeOnly);
-      if (!statement.exportClause) {
-        moduleEdges.push({ moduleName, kind: 'all', typeOnly });
-        continue;
-      }
-
-      if (ts.isNamespaceExport(statement.exportClause)) {
-        moduleEdges.push({ moduleName, kind: 'all', typeOnly });
-        continue;
-      }
-
-      const valueNames = [];
-      const typeNames = [];
-      for (const element of statement.exportClause.elements) {
-        const name = {
-          imported: (element.propertyName ?? element.name).text,
-          exported: element.name.text,
-        };
-        exportedNames.add(name.exported);
-        if (typeOnly || element.isTypeOnly) typeNames.push(name);
-        else valueNames.push(name);
-      }
-      if (valueNames.length > 0)
-        moduleEdges.push({ moduleName, kind: 'reexport-named', names: valueNames, typeOnly: false });
-      if (typeNames.length > 0)
-        moduleEdges.push({ moduleName, kind: 'reexport-named', names: typeNames, typeOnly: true });
-      continue;
-    }
-
-    if (!ts.isImportDeclaration(statement) || !ts.isStringLiteralLike(statement.moduleSpecifier)) continue;
-
-    const moduleName = statement.moduleSpecifier.text;
-    const importClause = statement.importClause;
-    if (!importClause) {
-      moduleEdges.push({ moduleName, kind: 'all', typeOnly: false });
-      continue;
-    }
-
-    if (importClause.name) {
-      addNamedEdge(moduleEdges, moduleName, 'import-named', ['default'], Boolean(importClause.isTypeOnly));
-    }
-
-    if (!importClause.namedBindings) continue;
-
-    if (ts.isNamespaceImport(importClause.namedBindings)) {
-      moduleEdges.push({ moduleName, kind: 'all', typeOnly: Boolean(importClause.isTypeOnly) });
-      continue;
-    }
-
-    const valueNames = [];
-    const typeNames = [];
-    for (const element of importClause.namedBindings.elements) {
-      const imported = (element.propertyName ?? element.name).text;
-      if (importClause.isTypeOnly || element.isTypeOnly) typeNames.push(imported);
-      else valueNames.push(imported);
-    }
-    addNamedEdge(moduleEdges, moduleName, 'import-named', valueNames, false);
-    addNamedEdge(moduleEdges, moduleName, 'import-named', typeNames, true);
+  if (!parsed) {
+    return { exportedNames: new Set(), moduleEdges: [], hasStarReexport: false, hasTopLevelSideEffects: false };
   }
-
-  return { exportedNames, moduleEdges };
+  return {
+    exportedNames: new Set(parsed.exportedNames),
+    moduleEdges: parsed.moduleEdges,
+    hasStarReexport: Boolean(parsed.hasStarReexport),
+    hasTopLevelSideEffects: Boolean(parsed.hasTopLevelSideEffects),
+  };
 }
 
-function candidateFiles(base) {
-  const candidates = [];
-  if (EXTENSIONS.some(ext => base.endsWith(ext))) candidates.push(base);
-  for (const ext of EXTENSIONS) candidates.push(`${base}${ext}`);
-  for (const ext of EXTENSIONS) candidates.push(join(base, `index${ext}`));
-  return candidates;
+function resolveDefaultBaseRef() {
+  if (flags.baseRef) return flags.baseRef;
+  if (flags.git) {
+    try {
+      const mergeBase = execFileSync('git', ['merge-base', 'HEAD', 'main'], {
+        cwd: ROOT,
+        encoding: 'utf-8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+      }).trim();
+      if (mergeBase) return mergeBase;
+    } catch {
+      // Fall through to HEAD.
+    }
+  }
+  return 'HEAD';
 }
 
-function resolveModuleToGraphDep(root, fromFile, moduleName, deps, aliasMap) {
-  const depSet = new Set(deps);
-  let basePath = null;
-
-  if (moduleName.startsWith('.')) {
-    basePath = resolve(root, dirname(fromFile), moduleName);
-  } else {
-    const matchingAlias = aliasMap
-      .filter(alias => moduleName === alias.name || (!alias.exact && moduleName.startsWith(`${alias.name}/`)))
-      .sort((a, b) => b.name.length - a.name.length)[0];
-
-    if (matchingAlias) {
-      const suffix = moduleName === matchingAlias.name ? '' : moduleName.slice(matchingAlias.name.length + 1);
-      basePath = join(matchingAlias.target, suffix);
+function createPreviousFileInfoLoader(baseRef) {
+  let baseCommitValid = false;
+  if (baseRef) {
+    try {
+      execFileSync('git', ['rev-parse', '--verify', '--quiet', `${baseRef}^{commit}`], {
+        cwd: ROOT,
+        stdio: 'ignore',
+      });
+      baseCommitValid = true;
+    } catch {
+      baseCommitValid = false;
     }
   }
 
-  if (!basePath) return null;
-
-  for (const candidate of candidateFiles(basePath)) {
-    const rel = normalizeRel(toRel(root, candidate));
-    if (depSet.has(rel)) return rel;
-  }
-
-  return null;
-}
-
-function edgeKey(from, to) {
-  return `${from}\0${to}`;
-}
-
-function buildSymbolIndex({ graph, root }) {
-  const aliasMap = buildWorkspaceSourceAliases(root);
-  const fileSymbols = new Map();
-  const edges = new Map();
-
-  for (const node of Object.keys(graph)) {
-    const parsed = parseFile(root, node);
-    fileSymbols.set(node, { exportedNames: parsed.exportedNames });
-
-    const deps = graph[node] || [];
-    const matchedDeps = new Set();
-    for (const moduleEdge of parsed.moduleEdges) {
-      const dep = resolveModuleToGraphDep(root, node, moduleEdge.moduleName, deps, aliasMap);
-      if (!dep) continue;
-      matchedDeps.add(dep);
-      const key = edgeKey(node, dep);
-      if (!edges.has(key)) edges.set(key, []);
-      edges.get(key).push(moduleEdge);
+  const cache = new Map();
+  return file => {
+    if (cache.has(file)) return cache.get(file);
+    if (!baseCommitValid) {
+      cache.set(file, 'unavailable');
+      return 'unavailable';
     }
-
-    for (const dep of deps) {
-      if (matchedDeps.has(dep)) continue;
-      edges.set(edgeKey(node, dep), [{ kind: 'all', typeOnly: false }]);
+    try {
+      const listed = execFileSync('git', ['ls-tree', '--name-only', baseRef, '--', file], {
+        cwd: ROOT,
+        encoding: 'utf-8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+      }).trim();
+      if (!listed) {
+        cache.set(file, null);
+        return null;
+      }
+      const text = execFileSync('git', ['show', `${baseRef}:${file}`], {
+        cwd: ROOT,
+        encoding: 'utf-8',
+        maxBuffer: 1 << 28,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      });
+      const parsed = parseFileText(resolve(ROOT, file), file, text);
+      const info = {
+        exportedNames: parsed.exportedNames,
+        hasStarReexport: Boolean(parsed.hasStarReexport),
+        hasTopLevelSideEffects: Boolean(parsed.hasTopLevelSideEffects),
+      };
+      cache.set(file, info);
+      return info;
+    } catch {
+      cache.set(file, 'unavailable');
+      return 'unavailable';
     }
-  }
-
-  return { fileSymbols, edges, all: ALL };
-}
-
-function getSymbolEdges(symbolIndex, from, to) {
-  return symbolIndex.edges.get(edgeKey(from, to)) ?? [{ kind: 'all', typeOnly: false }];
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -564,7 +439,6 @@ function getSymbolEdges(symbolIndex, from, to) {
 // ---------------------------------------------------------------------------
 
 const testSet = new Set(testFiles);
-const SYMBOL_ALL = '*';
 
 function isVitestTypeTest(file) {
   return /\.(test|spec)-d\.tsx?$/.test(file);
@@ -626,147 +500,52 @@ function collectFileLevelAffected() {
   return { affected, chains };
 }
 
-function isAllSymbols(symbols) {
-  return symbols === SYMBOL_ALL;
-}
-
-function symbolStateKey(file, symbols) {
-  return `${file}\0${isAllSymbols(symbols) ? SYMBOL_ALL : [...symbols].sort().join(',')}`;
-}
-
-function initialSymbolsForFile(symbolIndex, file) {
-  const exportedNames = symbolIndex.fileSymbols.get(file)?.exportedNames;
-  if (exportedNames?.size) return new Set(exportedNames);
-  return SYMBOL_ALL;
-}
-
-function nextSymbolsForEdges(edges, currentSymbols, options) {
-  const nextSymbols = new Set();
-
-  for (const edge of edges) {
-    if (options.ignoreTypeOnlySymbols && edge.typeOnly) continue;
-
-    if (edge.kind === 'all') {
-      return SYMBOL_ALL;
-    }
-
-    if (edge.kind === 'import-named') {
-      const importsChangedSymbol = isAllSymbols(currentSymbols) || edge.names?.some(name => currentSymbols.has(name));
-      if (importsChangedSymbol) return SYMBOL_ALL;
-      continue;
-    }
-
-    if (edge.kind === 'reexport-named') {
-      for (const name of edge.names ?? []) {
-        const imported = typeof name === 'string' ? name : name.imported;
-        const exported = typeof name === 'string' ? name : name.exported;
-        if (isAllSymbols(currentSymbols) || currentSymbols.has(imported)) {
-          nextSymbols.add(exported);
-        }
-      }
-    }
-  }
-
-  return nextSymbols.size > 0 ? nextSymbols : null;
-}
-
-function addSymbolState(seenSymbolsByFile, file, symbols) {
-  const current = seenSymbolsByFile.get(file);
-
-  if (isAllSymbols(symbols)) {
-    if (isAllSymbols(current)) return null;
-    seenSymbolsByFile.set(file, SYMBOL_ALL);
-    return SYMBOL_ALL;
-  }
-
-  if (isAllSymbols(current)) return null;
-
-  if (!current) {
-    const next = new Set(symbols);
-    seenSymbolsByFile.set(file, next);
-    return next;
-  }
-
-  const newSymbols = new Set([...symbols].filter(symbol => !current.has(symbol)));
-  if (newSymbols.size === 0) return null;
-  for (const symbol of newSymbols) current.add(symbol);
-  return newSymbols;
-}
-
-function collectSymbolAwareAffected(symbolIndex, getSymbolEdges, options = {}) {
-  const affected = new Set();
-  const chains = new Map();
-  const includeAffectedTest = options.includeAffectedTest ?? (() => true);
-  const ignoreTypeOnlySymbols = options.ignoreTypeOnlySymbols ?? flags.ignoreTypeOnlySymbols;
-  const seenSymbolsByFile = new Map();
-  const parentByState = new Map();
-  const fileByState = new Map();
-  const queue = [];
-
-  for (const changedFile of changedRelative) {
-    const symbols = addSymbolState(seenSymbolsByFile, changedFile, initialSymbolsForFile(symbolIndex, changedFile));
-    if (!symbols) continue;
-
-    const key = symbolStateKey(changedFile, symbols);
-    parentByState.set(key, null);
-    fileByState.set(key, changedFile);
-    queue.push({ file: changedFile, symbols, key });
-  }
-
-  while (queue.length > 0) {
-    const current = queue.shift();
-    if (testSet.has(current.file) && includeAffectedTest(current.file)) {
-      affected.add(current.file);
-      if (flags.verbose && !chains.has(current.file)) {
-        const chain = [];
-        let key = current.key;
-        while (key !== null) {
-          chain.push(fileByState.get(key));
-          key = parentByState.get(key) ?? null;
-        }
-        chains.set(current.file, chain.reverse());
-      }
-    }
-
-    const dependents = reverseIndex.get(current.file);
-    if (!dependents) continue;
-
-    for (const dependent of dependents) {
-      const nextSymbols = nextSymbolsForEdges(getSymbolEdges(symbolIndex, dependent, current.file), current.symbols, {
-        ignoreTypeOnlySymbols,
-      });
-      if (!nextSymbols) continue;
-
-      const symbolsToQueue = addSymbolState(seenSymbolsByFile, dependent, nextSymbols);
-      if (!symbolsToQueue) continue;
-
-      const key = symbolStateKey(dependent, symbolsToQueue);
-      parentByState.set(key, current.key);
-      fileByState.set(key, dependent);
-      queue.push({ file: dependent, symbols: symbolsToQueue, key });
-    }
-  }
-
-  return { affected, chains };
-}
-
 const fileLevelResult = collectFileLevelAffected();
-const symbolIndex = buildSymbolIndex({ graph, root: ROOT });
-const symbolAwareResult = collectSymbolAwareAffected(symbolIndex, getSymbolEdges, {
-  ignoreTypeOnlySymbols: flags.ignoreTypeOnlySymbols,
-});
+let symbolAwareResult = null;
 let typeOnlyTypeTestResult = null;
 
-if (flags.includeTypeOnlyTypeTests && flags.ignoreTypeOnlySymbols) {
-  typeOnlyTypeTestResult = collectSymbolAwareAffected(symbolIndex, getSymbolEdges, {
-    ignoreTypeOnlySymbols: false,
-    includeAffectedTest: isVitestTypeTest,
+if (!flags.fileLevel || flags.compareSymbols) {
+  const aliasMap = buildWorkspaceSourceAliases(ROOT);
+  const symbolIndex = createLazySymbolIndex({
+    graph,
+    root: ROOT,
+    aliasMap,
+    parseFile,
   });
 
-  for (const testFile of typeOnlyTypeTestResult.affected) {
-    symbolAwareResult.affected.add(testFile);
-    if (!symbolAwareResult.chains.has(testFile) && typeOnlyTypeTestResult.chains.has(testFile)) {
-      symbolAwareResult.chains.set(testFile, typeOnlyTypeTestResult.chains.get(testFile));
+  if (flags.warmCache) {
+    for (const node of Object.keys(graph)) symbolIndex.getFileInfo(node);
+  }
+
+  const getPreviousFileInfo = createPreviousFileInfoLoader(resolveDefaultBaseRef());
+
+  symbolAwareResult = collectSymbolAwareAffected({
+    symbolIndex,
+    reverseIndex,
+    changedFiles: changedRelative,
+    testSet,
+    verbose: flags.verbose,
+    ignoreTypeOnlySymbols: flags.ignoreTypeOnlySymbols,
+    getPreviousFileInfo,
+  });
+
+  if (flags.includeTypeOnlyTypeTests && flags.ignoreTypeOnlySymbols) {
+    typeOnlyTypeTestResult = collectSymbolAwareAffected({
+      symbolIndex,
+      reverseIndex,
+      changedFiles: changedRelative,
+      testSet,
+      verbose: flags.verbose,
+      ignoreTypeOnlySymbols: false,
+      includeAffectedTest: isVitestTypeTest,
+      getPreviousFileInfo,
+    });
+
+    for (const testFile of typeOnlyTypeTestResult.affected) {
+      symbolAwareResult.affected.add(testFile);
+      if (!symbolAwareResult.chains.has(testFile) && typeOnlyTypeTestResult.chains.has(testFile)) {
+        symbolAwareResult.chains.set(testFile, typeOnlyTypeTestResult.chains.get(testFile));
+      }
     }
   }
 }

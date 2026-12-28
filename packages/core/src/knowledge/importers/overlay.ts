@@ -15,6 +15,7 @@ import {
   KnowledgePageHasChildrenError,
   KnowledgePageKeyConflictError,
   MAX_KNOWLEDGE_MOVE_PAGES,
+  knowledgeLimits,
   MAX_KNOWLEDGE_PAGE_DEPTH,
   assertKnowledgeNoteTextWithinBound,
   assertKnowledgePageDescriptionWithinBound,
@@ -72,14 +73,17 @@ const pathKey = importPathKey;
  * The key path of each live page whose whole chain to its scope is among `pages`, to that page: a
  * path a read chain already answers, with no `getPagesByPaths`. One key path has one live page.
  */
-export function importChainPaths(pages: Map<string, KnowledgePage | null>): Map<string, string> {
+export function importChainPaths(
+  pages: Map<string, KnowledgePage | null>,
+  limit: number = MAX_KNOWLEDGE_PAGE_DEPTH,
+): Map<string, string> {
   const out = new Map<string, string>();
   for (const page of pages.values()) {
     if (!page || page.isScope) continue;
     const path: string[] = [];
     let at: KnowledgePage | null | undefined = page;
     while (at && !at.isScope) {
-      if (at.key === undefined || at.deletedAt || at.mergedInto || path.length >= MAX_KNOWLEDGE_PAGE_DEPTH) {
+      if (at.key === undefined || at.deletedAt || at.mergedInto || path.length >= limit) {
         at = undefined;
         break;
       }
@@ -172,7 +176,9 @@ export const emptyImportOverlayRows = (): ImportOverlayRows => ({
 /** Store work run after the batched write, in call order, on the real transaction. */
 export type ImportDeferredWork = (storage: KnowledgeStorage, importers: KnowledgeImportersStorage) => Promise<void>;
 /** A link-index call the sink would make now: a page's body links, or the links to a page. */
-export type ImportLinkWork = { sync: KnowledgePage } | { refresh: KnowledgePage; withDescendants: boolean };
+export type ImportLinkWork =
+  | { sync: KnowledgePage }
+  | { refresh: KnowledgePage; withDescendants: boolean; formerNames?: string[] };
 
 /** The binding and targets of a deferred mark, so back-to-back marks for one binding run as one. */
 const markTargets = new WeakMap<ImportDeferredWork, { bindingId: string; targets: string[] }>();
@@ -240,7 +246,11 @@ export class ImportOverlay {
   readonly storage: KnowledgeStorage;
   readonly importers: KnowledgeImportersStorage;
 
-  constructor(base: ImportOverlayRows, now: () => Date = () => new Date()) {
+  constructor(
+    base: ImportOverlayRows,
+    now: () => Date = () => new Date(),
+    readonly limits = knowledgeLimits({}),
+  ) {
     this.#state = {
       rows: copyRows(base),
       writes: [],
@@ -338,7 +348,8 @@ export class ImportOverlay {
   #chainPaths: { pages: Map<string, KnowledgePage | null>; byPath: Map<string, string> } | undefined;
   #pathFromChains(key: string): string | undefined {
     const { pages } = this.#state.rows;
-    if (this.#chainPaths?.pages !== pages) this.#chainPaths = { pages, byPath: importChainPaths(pages) };
+    if (this.#chainPaths?.pages !== pages)
+      this.#chainPaths = { pages, byPath: importChainPaths(pages, this.limits.pageDepth) };
     return this.#chainPaths.byPath.get(key);
   }
   /** Live ordinary children by position, once gathered. */
@@ -419,6 +430,8 @@ export class ImportOverlay {
   #storage(now: () => Date): KnowledgeStorage {
     const rows = () => this.#state.rows;
     const impl: Partial<KnowledgeStorage> = {
+      knowledgeLimits: this.limits,
+      lockStructure: async () => {},
       transaction: async <T>(fn: (tx: KnowledgeStorage) => Promise<T>): Promise<T> => {
         const saved = copyState(this.#state);
         try {
@@ -432,7 +445,7 @@ export class ImportOverlay {
       getPageParents: async ({ parentId }) => {
         const parents: KnowledgePage[] = [];
         let id: string | null = parentId;
-        while (id && parents.length <= MAX_KNOWLEDGE_PAGE_DEPTH) {
+        while (id && parents.length <= this.limits.pageDepth) {
           const page = this.#page(id);
           if (!page) break;
           parents.push(page);
@@ -480,10 +493,12 @@ export class ImportOverlay {
         if (!input.name.trim()) throw new Error('Knowledge page name must not be empty');
         assertKnowledgePageDescriptionWithinBound(input.description || undefined);
         const parent = this.#livePage(input.parentId);
+        if (input.record || parent.requireStrictPages)
+          throw new KnowledgeImportBatchUnsupportedError('structured create');
         const scopeId = parent.isScope ? parent.id : parent.scopeId;
         const id = randomUUID();
         const depth = this.#depth(parent) + 1;
-        if (depth > MAX_KNOWLEDGE_PAGE_DEPTH) throw new KnowledgePageDepthError(id);
+        if (depth > this.limits.pageDepth) throw new KnowledgePageDepthError(id, this.limits.pageDepth);
         let path: string[] | null = null;
         if (input.key !== undefined) {
           const problem = knowledgePageKeyProblem(input.key);
@@ -514,6 +529,7 @@ export class ImportOverlay {
           updatedBy: structuredClone(input.provenance),
           createdAt: at,
           updatedAt: at,
+          ...(input.occurredAt ? { occurredAt: new Date(input.occurredAt) } : {}),
         };
         const state = rows();
         this.#setPage(id, page);
@@ -535,12 +551,15 @@ export class ImportOverlay {
           ...(input.body !== undefined ? { body: input.body } : {}),
           position,
           depth,
+          ...(input.occurredAt ? { occurredAt: input.occurredAt } : {}),
           provenance: input.provenance,
         });
         return structuredClone(page);
       },
       updatePage: async input => {
         const page = this.#livePage(input.id);
+        if (input.record || page.schema || page.type || page.properties)
+          throw new KnowledgeImportBatchUnsupportedError('structured update');
         if (page.version !== input.expectedVersion) throw new KnowledgeConflictError(page.id);
         if (input.name !== undefined && !input.name.trim()) throw new Error('Knowledge page name must not be empty');
         assertKnowledgePageDescriptionWithinBound(input.description || undefined);
@@ -556,6 +575,8 @@ export class ImportOverlay {
           else delete next.description;
         }
         if (input.body !== undefined) next.body = input.body;
+        if (input.occurredAt) next.occurredAt = new Date(input.occurredAt);
+        else if (input.occurredAt === null) delete next.occurredAt;
         this.#setPage(page.id, next);
         this.#state.writes.push({
           op: 'update',
@@ -565,6 +586,7 @@ export class ImportOverlay {
           ...(input.name !== undefined ? { name: input.name } : {}),
           ...(input.description !== undefined ? { description: input.description } : {}),
           ...(input.body !== undefined ? { body: input.body } : {}),
+          ...(input.occurredAt !== undefined ? { occurredAt: input.occurredAt } : {}),
           provenance: input.provenance,
         });
         return structuredClone(next);
@@ -608,6 +630,8 @@ export class ImportOverlay {
         if (page.isScope) throw new Error(`Knowledge scope page ${page.id} can't be moved`);
         if (page.version !== input.expectedVersion) throw new KnowledgeConflictError(page.id);
         const parent = this.#livePage(input.parentId);
+        if (input.record || parent.requireStrictPages || page.schema || page.type || page.properties)
+          throw new KnowledgeImportBatchUnsupportedError('structured move');
         // As the stores check it: the live subtree (relative depths), its size and depth, the key.
         const subtree: { page: KnowledgePage; depth: number }[] = [];
         const visit = (at: KnowledgePage, depth: number) => {
@@ -620,8 +644,8 @@ export class ImportOverlay {
         }
         if (subtree.length > MAX_KNOWLEDGE_MOVE_PAGES) throw new KnowledgeMoveTooLargeError(page.id, subtree.length);
         const parentDepth = parent.isScope ? 0 : this.#depth(parent);
-        if (parentDepth + 1 + Math.max(...subtree.map(entry => entry.depth)) > MAX_KNOWLEDGE_PAGE_DEPTH) {
-          throw new KnowledgePageDepthError(page.id);
+        if (parentDepth + 1 + Math.max(...subtree.map(entry => entry.depth)) > this.limits.pageDepth) {
+          throw new KnowledgePageDepthError(page.id, this.limits.pageDepth);
         }
         // An importer moves its pages within its target's scope; across scopes the subtree's rows change too.
         const scopeId = parent.isScope ? parent.id : parent.scopeId;
@@ -977,7 +1001,7 @@ async function readImportRows(input: ImportGatherInput): Promise<ImportOverlayRo
       for (const page of chain) rows.pages.set(page.id, page);
       const last = chain.at(-1);
       // The chain stopped at a row that isn't there; one cut at the depth limit says nothing more.
-      if (last?.parentId && chain.length <= MAX_KNOWLEDGE_PAGE_DEPTH && !rows.pages.has(last.parentId)) {
+      if (last?.parentId && chain.length <= knowledgeLimits(storage).pageDepth && !rows.pages.has(last.parentId)) {
         rows.pages.set(last.parentId, null);
       }
     }

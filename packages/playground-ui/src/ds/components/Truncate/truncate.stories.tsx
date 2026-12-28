@@ -3,7 +3,7 @@ import { TooltipProvider } from '../Tooltip';
 import { Truncate } from './truncate';
 
 const meta: Meta<typeof Truncate> = {
-  title: 'Elements/Truncate',
+  title: 'Design System/Elements/Truncate',
   component: Truncate,
   decorators: [
     Story => (

@@ -173,4 +173,13 @@ describe('ToolCallGroup', () => {
     expect(group.getAttribute('aria-busy')).toBe('false');
     expect(within(group).getByRole('img', { name: 'Failed' })).toBeTruthy();
   });
+
+  it('says "1 step" for a group holding one call', () => {
+    render(
+      <ToolCallGroup steps={[view('a.ts')]}>
+        <span />
+      </ToolCallGroup>,
+    );
+    expect(screen.getByRole('group', { name: 'Tool group: 1 step' })).toBeTruthy();
+  });
 });

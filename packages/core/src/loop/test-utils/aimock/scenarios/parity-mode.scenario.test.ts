@@ -173,51 +173,6 @@ function failingScenario(overrides: Partial<EngineParityScenario> = {}): EngineP
 const FLAT_SCHEMA = z.object({ reply: z.string(), number: z.number() });
 const PARSED = { reply: 'hi', number: 7 };
 
-/**
- * The two ways the wrapped engines' structured-output chunks differ from
- * plain's (COR-1390): they emit `object-result` after `step-finish` but before
- * `finish` rather than before both, and their `step-finish`
- * payload does not carry the parsed object. Declaring both as the expectation
- * keeps every parsed value itself compared.
- */
-function declareWrappedObjectChunks(plain: EngineObservation): EngineObservation {
-  return {
-    requests: plain.requests,
-    turns: plain.turns.map(turn => {
-      const objectIndex = turn.chunkTypes.indexOf('object-result');
-      if (objectIndex < 0) return turn;
-      const move = <T>(list: T[]): T[] => {
-        const copy = [...list];
-        const [object] = copy.splice(objectIndex, 1);
-        copy.splice(turn.chunkTypes.filter(type => type !== 'object-result').indexOf('finish'), 0, object!);
-        return copy;
-      };
-      const chunkTypes = move(turn.chunkTypes);
-      const chunkPayloads = move(turn.chunkPayloads);
-      const stepFinish = chunkTypes.indexOf('step-finish');
-      const payload = chunkPayloads[stepFinish] as { output?: Record<string, unknown> } | undefined;
-      if (payload?.output && 'object' in payload.output) {
-        const output = { ...payload.output };
-        delete output.object;
-        chunkPayloads[stepFinish] = { ...payload, output };
-      }
-      return { ...turn, chunks: move(turn.chunks), chunkTypes, chunkPayloads };
-    }),
-  };
-}
-
-const objectChunkDifference: EngineDifference = {
-  reason:
-    'COR-1390: durable engines emit object-result after step-finish but before finish and omit the parsed object from step-finish',
-  expect: declareWrappedObjectChunks,
-};
-const DECLARE_OBJECT_CHUNKS = {
-  durable: objectChunkDifference,
-  evented: objectChunkDifference,
-  'native-default': objectChunkDifference,
-  'native-evented': objectChunkDifference,
-};
-
 function structuredScenario(overrides: Partial<EngineParityScenario> = {}): EngineParityScenario {
   return {
     model: { respond: () => textOnlyTape(JSON.stringify(PARSED)) },
@@ -476,7 +431,7 @@ describeParity('parity mode', target => {
   });
 
   it('records the structured output a run parsed, and compares it', async () => {
-    const results = await expectParity(target, structuredScenario({ differences: DECLARE_OBJECT_CHUNKS }));
+    const results = await expectParity(target, structuredScenario());
 
     for (const engine of ['plain', target] as const) {
       const turn = results[engine]!.turns[0]!;
@@ -490,11 +445,11 @@ describeParity('parity mode', target => {
       expect(turn.chunkPayloads[turn.chunkTypes.indexOf('object')]).toEqual({ object: PARSED });
     }
 
-    // The order difference the declaration above covers is real, on both sides.
-    const plainTypes = results.plain!.turns[0]!.chunkTypes;
-    expect(plainTypes.indexOf('object-result')).toBeLessThan(plainTypes.indexOf('step-finish'));
-    const wrappedTypes = results[target]!.turns[0]!.chunkTypes;
-    expect(wrappedTypes.indexOf('object-result')).toBe(wrappedTypes.indexOf('finish') - 1);
+    // Every engine emits the object before the step ends (COR-1547).
+    for (const engine of ['plain', target] as const) {
+      const types = results[engine]!.turns[0]!.chunkTypes;
+      expect(types.indexOf('object-result')).toBeLessThan(types.indexOf('step-finish'));
+    }
   });
 
   it('runs a generate() turn on plain and the target engine and compares it', async () => {
@@ -584,8 +539,7 @@ describeParity('parity mode', target => {
 
   it('emits one tool result for an awaited background tool on every engine', async () => {
     const difference: EngineDifference = {
-      reason:
-        'COR-1390: taskId is a per-engine stubbed UUID, and wrapped engines strip the LLM-only _background override.',
+      reason: 'taskId is a per-engine stubbed UUID, and wrapped engines strip the LLM-only _background override.',
       ignore: ['chunkPayloads', 'finishChunk', 'requests'],
     };
     const results = await expectParity(
@@ -618,8 +572,7 @@ describeParity('parity mode', target => {
 
   it('continues the loop with a null result when an awaited background tool returns nothing on every engine', async () => {
     const difference: EngineDifference = {
-      reason:
-        'COR-1390: taskId is a per-engine stubbed UUID, and wrapped engines strip the LLM-only _background override.',
+      reason: 'taskId is a per-engine stubbed UUID, and wrapped engines strip the LLM-only _background override.',
       ignore: ['chunkPayloads', 'finishChunk', 'requests'],
     };
     const executions: Partial<Record<ParityEngine, number>> = {};
@@ -679,7 +632,7 @@ describeParity('parity mode', target => {
     // however fast the bus delivers the dispatch.
     const difference: EngineDifference = {
       reason:
-        'COR-1390: wrapped engines stream background-task-progress and flush the completed result after step-finish ' +
+        'wrapped engines stream background-task-progress and flush the completed result after step-finish ' +
         'where plain keeps the placeholder; taskId is a per-engine stubbed UUID.',
       ignore: ['chunks', 'chunkTypes', 'chunkPayloads', 'toolResults', 'requests', 'finishChunk'],
     };
@@ -893,7 +846,7 @@ describe('expectEngineParity', () => {
     // Chunk payload contents are compared, not just their type labels.
     expect(durableBlock).toContain('turns[0].chunkPayloads[3].text');
     expect(durableBlock).toContain('Diverged.');
-    // The step-finish paths declared under COR-1390 are excused, and only those:
+    // The step-finish paths declared in the shared table are excused, and only those:
     // the same payload's other fields would still be reported above.
     expect(durableBlock).not.toContain('chunkPayloads[5].output.text');
     // Evented streams plain's text, so the divergence stays durable-only.
@@ -1029,7 +982,7 @@ describe('expectEngineParity', () => {
     const fixedOnDurable = observe(results.durable!);
     payloadAt(fixedOnDurable, finishIndex(fixedOnDurable)).messageId = 'parity-message-1';
     expect(staleKnownDifferences('durable', observe(results.plain!), fixedOnDurable)).toEqual([
-      "durable: turns[0] finish payload now includes 'messageId'; remove it from KNOWN_CHUNK_DIFFERENCES (COR-1390)",
+      "durable: turns[0] finish payload now includes 'messageId'; remove it from KNOWN_CHUNK_DIFFERENCES",
     ]);
 
     // If plain stops emitting keys the wrapped engines omit, that missing-key
@@ -1045,9 +998,9 @@ describe('expectEngineParity', () => {
     payloadAt(matchedOnPlain, stepStartIndex(matchedOnPlain)).stepId = 'durable-llm-execution';
     expect(staleKnownDifferences('durable', matchedOnPlain, observe(results.durable!))).toEqual([
       "durable: turns[0] step-start payload 'stepId' no longer differs from plain; " +
-        'remove it from KNOWN_CHUNK_DIFFERENCES (COR-1390)',
+        'remove it from KNOWN_CHUNK_DIFFERENCES',
       'durable: the declared step-start chunk difference no longer reproduces; ' +
-        'remove it from KNOWN_CHUNK_DIFFERENCES (COR-1390)',
+        'remove it from KNOWN_CHUNK_DIFFERENCES',
     ]);
 
     // A declared path absent from both engines does not apply to this chunk pair.
@@ -1093,7 +1046,7 @@ describe('expectEngineParity', () => {
       setPath(wrappedStepFinish.turns[0]!.chunkPayloads[0] as Record<string, unknown>, path, 'same');
       expect(staleKnownDifferences('durable', plainStepFinish, wrappedStepFinish)).toContain(
         `durable: turns[0] step-finish payload '${path}' no longer differs from plain; ` +
-          'remove it from KNOWN_CHUNK_DIFFERENCES (COR-1390)',
+          'remove it from KNOWN_CHUNK_DIFFERENCES',
       );
     }
 
@@ -1111,7 +1064,7 @@ describe('expectEngineParity', () => {
     }
     expect(staleKnownDifferences('durable', mixedStepFinishes[0]!, mixedStepFinishes[1]!)).toContain(
       'durable: the declared step-finish chunk difference no longer reproduces; ' +
-        'remove it from KNOWN_CHUNK_DIFFERENCES (COR-1390)',
+        'remove it from KNOWN_CHUNK_DIFFERENCES',
     );
 
     // A fully converged, populated declaration is stale even though there is no
@@ -1132,7 +1085,7 @@ describe('expectEngineParity', () => {
     }
     expect(staleKnownDifferences('durable', plainStepFinish, wrappedStepFinish)).toContain(
       'durable: the declared step-finish chunk difference no longer reproduces; ' +
-        'remove it from KNOWN_CHUNK_DIFFERENCES (COR-1390)',
+        'remove it from KNOWN_CHUNK_DIFFERENCES',
     );
   });
 
@@ -1233,9 +1186,6 @@ describe('expectEngineParity', () => {
             model,
           }),
         engines: ['plain', 'durable'],
-        differences: {
-          durable: DECLARE_OBJECT_CHUNKS.durable,
-        },
       }),
     ).catch((e: Error) => e);
 

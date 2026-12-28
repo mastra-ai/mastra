@@ -50,7 +50,8 @@ describe('List row actions menu', () => {
 
     for (const name of ['Actions for Moved recently', 'Actions for Created later']) {
       const button = within(triage).getByRole('button', { name });
-      expect(button).toHaveClass(...ROW_HOVER_REVEAL);
+      // The reveal sits on the span around the button, so the Button keeps its own look.
+      expect(button.parentElement).toHaveClass(...ROW_HOVER_REVEAL);
     }
   });
 

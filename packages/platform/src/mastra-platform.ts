@@ -1,6 +1,6 @@
 import { MastraClient } from '@mastra/client-js';
 import { ConnectClient } from '@mastra/connect';
-import type { MastraStorage } from '@mastra/core/storage';
+import type { DatasetsStorage, ExperimentsStorage, MastraStorage } from '@mastra/core/storage';
 import { PlatformClient, PlatformFilesystem, PlatformSandbox } from '@mastra/platform-workspace';
 import type { PlatformFilesystemOptions, PlatformSandboxOptions } from '@mastra/platform-workspace';
 import { PlatformAgent, toAgentBody } from './agents/platform-agent';
@@ -9,6 +9,7 @@ import { PlatformBrowsers } from './browser/browsers';
 import { PlatformBrowser } from './browser/index';
 import type { PlatformBrowserOptions } from './browser/index';
 import { PlatformDatasets } from './datasets/platform-datasets';
+import { DatasetsPlatform, ExperimentsPlatform } from './datasets/storage/index';
 import { PlatformGateway } from './gateway/index';
 import { PlatformKnowledge } from './knowledge/index';
 import type { PlatformKnowledgeOptions } from './knowledge/index';
@@ -37,10 +38,6 @@ export interface PlatformStorageOptions {
 
 // A project's handles always use its own credentials, never a client made for another project.
 type ProjectScoped<T> = Omit<T, 'accessToken' | 'projectId' | 'fetch' | 'client'>;
-
-/** Platform sandboxes, and the workspace proxy routes file systems go through, run on E2B. */
-const SANDBOX_PROVIDER = 'e2b';
-type SandboxOptions = Omit<PlatformSandboxOptions, 'sandboxProvider'>;
 
 export interface MastraProjectOptions {
   /**
@@ -191,16 +188,13 @@ export class MastraProject {
         new PlatformClient({
           accessToken: this.#accessToken,
           projectId,
-          sandboxProvider: SANDBOX_PROVIDER,
           fetch: this.#options.fetch,
         }),
       ),
       browsers: new PlatformBrowsers(
-        // Browsers don't depend on the sandbox provider; naming one keeps a bad `SANDBOX_PROVIDER` out.
         new PlatformClient({
           accessToken: this.#accessToken,
           projectId,
-          sandboxProvider: SANDBOX_PROVIDER,
           fetch: this.#options.fetch,
         }),
       ),
@@ -382,12 +376,56 @@ export class MastraProject {
   }
 
   /**
+   * The project's datasets as the `datasets` storage domain of your own Mastra. Use it with
+   * `getExperimentsStorage()` in a `MastraCompositeStore`: your app's datasets, experiment runs
+   * (including `startExperiment`) and local Studio then use the project's rows, and Platform Studio
+   * shows them too. Everything else stays in your default store.
+   *
+   * Platform failures throw `PlatformDatasetsStorageError`. A large `batchInsertItems` is sent in
+   * chunks of up to 500 items or 4 MiB, each creating one dataset version.
+   *
+   * @example
+   * ```ts
+   * const project = new MastraProject();
+   * export const mastra = new Mastra({
+   *   storage: new MastraCompositeStore({
+   *     id: 'storage',
+   *     default: new LibSQLStore({ id: 'local', url: 'file:./mastra.db' }),
+   *     domains: { datasets: project.getDatasetsStorage(), experiments: project.getExperimentsStorage() },
+   *   }),
+   * });
+   * ```
+   */
+  getDatasetsStorage(): DatasetsStorage {
+    return new DatasetsPlatform(this.#storageDomainOptions());
+  }
+
+  /**
+   * The project's experiments as the `experiments` storage domain of your own Mastra. Use it with
+   * `getDatasetsStorage()`: experiment rows reference dataset ids and versions, so both domains must
+   * be in the same project. See `getDatasetsStorage()` for an example.
+   */
+  getExperimentsStorage(): ExperimentsStorage {
+    return new ExperimentsPlatform(this.#storageDomainOptions());
+  }
+
+  #storageDomainOptions() {
+    return {
+      apiUrl: this.#apiUrl,
+      projectId: this.projectId,
+      accessToken: this.#accessToken,
+      organizationId: this.#organizationId,
+      fetch: this.#options.fetch,
+    };
+  }
+
+  /**
    * A project file system, by the `id` it was provisioned with, ready to hand to a `Workspace`.
    * Throws while the file system is still provisioning or if provisioning failed.
    */
   async getFilesystem(
     filesystemId: string,
-    options: ProjectScoped<Omit<PlatformFilesystemOptions, 'bucketName' | 'sandboxProvider'>> = {},
+    options: ProjectScoped<Omit<PlatformFilesystemOptions, 'bucketName'>> = {},
   ): Promise<PlatformFilesystem> {
     const record = await this.filesystems.get(filesystemId);
     if (record.status !== 'ready' || !record.bucketName) {
@@ -397,7 +435,6 @@ export class MastraProject {
       id: filesystemId,
       ...options,
       bucketName: record.bucketName,
-      sandboxProvider: SANDBOX_PROVIDER,
       accessToken: this.#accessToken,
       projectId: this.projectId,
       fetch: this.#options.fetch,
@@ -442,10 +479,9 @@ export class MastraProject {
    * Starts a Platform sandbox, on E2B, and resolves once it is running. Pass `sandboxId` to
    * reattach to an existing sandbox instead of provisioning a new one.
    */
-  async createSandbox(options: ProjectScoped<SandboxOptions> = {}): Promise<PlatformSandbox> {
+  async createSandbox(options: ProjectScoped<PlatformSandboxOptions> = {}): Promise<PlatformSandbox> {
     const sandbox = new PlatformSandbox({
       ...options,
-      sandboxProvider: SANDBOX_PROVIDER,
       accessToken: this.#accessToken,
       projectId: this.projectId,
       fetch: this.#options.fetch,
@@ -460,7 +496,7 @@ export class MastraProject {
    */
   async getSandbox(
     sandboxId: string,
-    options: ProjectScoped<Omit<SandboxOptions, 'sandboxId' | 'reattach'>> = {},
+    options: ProjectScoped<Omit<PlatformSandboxOptions, 'sandboxId' | 'reattach'>> = {},
   ): Promise<PlatformSandbox> {
     if (!sandboxId) throw new Error('getSandbox: sandboxId is required');
     return this.createSandbox({ ...options, sandboxId, reattach: 'required' });

@@ -7,13 +7,13 @@ import type {
   IntakeRouteListResponse,
   StoredBoardResponse,
 } from '@mastra/client-js';
+import { useNewBoard } from '@mastra/react/hooks/factory';
 import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it, vi } from 'vitest';
 
 import { NewBoardAdminOnlyNotice, NewBoardForm } from './new-board-form';
-import { useNewBoard } from './use-new-board';
 import { server } from '@/test/msw-server';
 import { renderWithProviders, TEST_BASE_URL } from '@/test/render';
 
@@ -97,7 +97,7 @@ function serveFactory({
 function Host({ onCreated }: { onCreated: (key: string) => void }) {
   const { access, ...data } = useNewBoard(FP);
   if (access.isPending) return null;
-  if (access.canEdit === false) return <NewBoardAdminOnlyNotice />;
+  if (access.data?.canEdit === false) return <NewBoardAdminOnlyNotice />;
   return <NewBoardForm {...data} onCreated={onCreated} cancelHref="/factory" LinkComponent="a" />;
 }
 

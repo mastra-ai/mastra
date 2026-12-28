@@ -6,7 +6,7 @@ import { IconUser } from '@/ds/icons/central/IconUser';
 import { WorkflowIcon } from '@/ds/icons/WorkflowIcon';
 
 const meta: Meta<typeof KeyValueList> = {
-  title: 'Elements/KeyValueList',
+  title: 'Design System/Elements/KeyValueList',
   component: KeyValueList,
   parameters: {
     layout: 'centered',
@@ -171,10 +171,11 @@ export const HiddenLabels: Story = {
   },
 };
 
-export const CustomClassName: Story = {
+/** `columns="even"` gives labels and values half the width each, so short values line up as in a table of settings. */
+export const EvenColumns: Story = {
   args: {
     data: sampleData,
-    className: 'bg-background p-4 rounded-lg',
+    columns: 'even',
   },
 };
 

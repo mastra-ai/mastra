@@ -57,7 +57,7 @@ const myPrivateGateway: MastraModelGatewayInterface = {
     return {
       'my-provider': {
         name: 'My Provider',
-        models: ['__GATEWAY_OPENAI_MODEL__'],
+        models: ['__ROUTER_OPENAI_MODEL__'],
         apiKeyEnvVar: 'MY_API_KEY',
         gateway: 'private',
         url: 'https://api.myprovider.com/v1',
@@ -111,7 +111,7 @@ class MyPrivateGateway extends MastraModelGateway {
     return {
       'my-provider': {
         name: 'My Provider',
-        models: ['__GATEWAY_OPENAI_MODEL__', '__GATEWAY_ANTHROPIC_MODEL_SONNET__'],
+        models: ['__ROUTER_OPENAI_MODEL__', '__ROUTER_ANTHROPIC_MODEL_SONNET__'],
         apiKeyEnvVar: 'MY_API_KEY',
         gateway: this.id,
         url: this.baseURL,
@@ -165,7 +165,7 @@ const mastra = new Mastra({
   },
 });
 
-// Models: 'private-eu/my-provider/__GATEWAY_OPENAI_MODEL__' and 'private-us/my-provider/__GATEWAY_OPENAI_MODEL__'
+// Models: 'private-eu/my-provider/__ROUTER_OPENAI_MODEL__' and 'private-us/my-provider/__ROUTER_OPENAI_MODEL__'
 ```
 
 ### Gateway-owned authentication
@@ -225,7 +225,7 @@ const agent = new Agent({
   id: 'my-agent',
   name: 'My Agent',
   instructions: 'You are a helpful assistant',
-  model: 'private/my-provider/__GATEWAY_OPENAI_MODEL__', // Uses MyPrivateGateway
+  model: 'private/my-provider/__ROUTER_OPENAI_MODEL__', // Uses MyPrivateGateway
 });
 
 mastra.addAgent(agent, 'myAgent');

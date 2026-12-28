@@ -21,6 +21,9 @@ import {
   handleSkillsCommand,
   handleNewCommand,
   handleCloneCommand,
+  handleBranchCommand,
+  handleParentCommand,
+  handleBranchesCommand,
   handleResourceCommand,
   handleDiffCommand,
   handleThreadsCommand,
@@ -57,6 +60,7 @@ import {
   handleProfileCommand,
 } from './commands/index.js';
 import { isCurrentThreadActive, sendSlashCommandMessage } from './commands/send-slash-command-message.js';
+import { handleTrustCommand } from './commands/trust.js';
 import type { SlashCommandContext } from './commands/types.js';
 import { SlashCommandComponent } from './components/slash-command.js';
 import { showError, showInfo } from './display.js';
@@ -107,6 +111,7 @@ const MENU_COMMANDS = new Set([
   'api-keys',
   'mcp',
   'plugins',
+  'trust',
   'browser',
   'github',
   'knowledge',
@@ -210,6 +215,15 @@ export async function dispatchSlashCommand(
     case 'clone':
       await handleCloneCommand(ctx);
       return true;
+    case 'branch':
+      await handleBranchCommand(ctx);
+      return true;
+    case 'parent':
+      await handleParentCommand(ctx);
+      return true;
+    case 'branches':
+      await handleBranchesCommand(ctx);
+      return true;
     case 'threads':
     case 'resume':
       await handleThreadsCommand(ctx);
@@ -260,7 +274,7 @@ export async function dispatchSlashCommand(
       await handlePermissionsCommand(ctx, args);
       return true;
     case 'yolo':
-      handleYoloCommand(ctx);
+      await handleYoloCommand(ctx);
       return true;
     case 'voice':
       await handleVoiceCommand(ctx, args);
@@ -359,6 +373,9 @@ export async function dispatchSlashCommand(
       return true;
     case 'goal':
       await handleGoalCommand(buildCtx(), args);
+      return true;
+    case 'trust':
+      await handleTrustCommand(state);
       return true;
     case 'schedules':
       await handleSchedulesCommand(buildCtx(), args);

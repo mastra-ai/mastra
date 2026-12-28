@@ -7,7 +7,7 @@ description: "Browse TrustedTokens model IDs, capabilities, and context windows.
 
 # <img src="https://models.dev/logos/trustedtokens.svg" alt="TrustedTokens logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />TrustedTokens
 
-Access 10 TrustedTokens models through Mastra's model router. Authentication is handled automatically using the `TRUSTEDTOKENS_API_KEY` environment variable.
+Access 14 TrustedTokens models through Mastra's model router. Authentication is handled automatically using the `TRUSTEDTOKENS_API_KEY` environment variable.
 
 Learn more in the [TrustedTokens documentation](https://trustedtokens.eu/docs).
 
@@ -30,7 +30,7 @@ const response = await agent.generate("Hello!");
 
 // Stream a response
 const stream = await agent.stream("Tell me a story");
-for await (const chunk of stream) {
+for await (const chunk of stream.textStream) {
   console.log(chunk);
 }
 ```
@@ -46,7 +46,19 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
 <ProviderModelsTable
   models={[
   {
-    "model": "trustedtokens/deepseek-ai/DeepSeek-V4.1-Flash-1017",
+    "model": "trustedtokens/auto",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": false,
+    "contextWindow": 1000000,
+    "maxOutput": 1000000,
+    "inputCost": null,
+    "outputCost": null
+  },
+  {
+    "model": "trustedtokens/deepseek-ai/DeepSeek-V4.1-Flash-1214",
     "imageInput": true,
     "audioInput": false,
     "videoInput": false,
@@ -54,18 +66,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1000000,
     "maxOutput": 384000,
-    "inputCost": null,
-    "outputCost": null
-  },
-  {
-    "model": "trustedtokens/google/diffusiongemma-26B-A4B-it",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 262144,
-    "maxOutput": 32768,
     "inputCost": null,
     "outputCost": null
   },
@@ -130,14 +130,50 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": null
   },
   {
-    "model": "trustedtokens/zai-org/GLM-5.2",
+    "model": "trustedtokens/Qwen/Qwen4-35B-A3B-FP8",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 262144,
+    "inputCost": null,
+    "outputCost": null
+  },
+  {
+    "model": "trustedtokens/tencent/Hy4-flash-FP8",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 65536,
+    "inputCost": null,
+    "outputCost": null
+  },
+  {
+    "model": "trustedtokens/thinkingmachines/Inkling-2-Mini",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 65536,
+    "inputCost": null,
+    "outputCost": null
+  },
+  {
+    "model": "trustedtokens/tngtech/DeepSeek-TNG-R1T2-Chimera",
     "imageInput": false,
     "audioInput": false,
     "videoInput": false,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 1000000,
-    "maxOutput": 131072,
+    "contextWindow": 65536,
+    "maxOutput": 65536,
     "inputCost": null,
     "outputCost": null
   },
@@ -180,6 +216,7 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "custom-agent",
   name: "custom-agent",
+  instructions: "You are a helpful assistant",
   model: {
     url: "https://api.trustedtokens.eu/v1",
     id: "trustedtokens/Qwen/Qwen3.6-35B-A3B-FP8",
@@ -199,8 +236,9 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "dynamic-agent",
   name: "Dynamic Agent",
+  instructions: "You are a helpful assistant",
   model: ({ requestContext }) => {
-    const useAdvanced = requestContext.task === "complex";
+    const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
       ? "trustedtokens/zai-org/GLM-5.3-Flash"
       : "trustedtokens/Qwen/Qwen3.6-35B-A3B-FP8";

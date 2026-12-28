@@ -110,7 +110,7 @@ export const SandboxExecutionBadge = ({
           )}
           {exit && <ToolCallExitStatus exit={exit} />}
           {(isRunning || exit?.executionTimeMs !== undefined) && (
-            <Txt as="span" variant="meta" tone="muted" className="px-1 tabular-nums">
+            <Txt as="span" variant="meta" tone="muted" numeric>
               {isRunning ? formatElapsed(elapsedTime) : formatDuration(exit?.executionTimeMs ?? 0)}
             </Txt>
           )}

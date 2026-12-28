@@ -1,4 +1,3 @@
-import type { KVNamespace } from '@cloudflare/workers-types';
 import { ErrorCategory, ErrorDomain, MastraError } from '@mastra/core/error';
 import {
   createStorageErrorId,
@@ -8,7 +7,7 @@ import {
   TABLE_WORKFLOW_SNAPSHOT,
   TABLE_SCORERS,
 } from '@mastra/core/storage';
-import type { TABLE_NAMES, StorageDomains } from '@mastra/core/storage';
+import type { StorageDomains } from '@mastra/core/storage';
 import Cloudflare from 'cloudflare';
 import { MemoryStorageCloudflare } from './storage/domains/memory';
 import { ScoresStorageCloudflare } from './storage/domains/scores';
@@ -43,7 +42,7 @@ export class CloudflareKVStorage extends MastraCompositeStore {
   private client?: Cloudflare;
   private accountId?: string;
   private namespacePrefix: string;
-  private bindings?: Record<TABLE_NAMES, KVNamespace>;
+  private bindings?: CloudflareWorkersConfig['bindings'];
 
   private validateWorkersConfig(config: CloudflareStoreConfig): asserts config is CloudflareWorkersConfig {
     if (!isWorkersConfig(config)) {

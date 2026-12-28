@@ -76,6 +76,7 @@ async function invalidateProviderState(queryClient: QueryClient, provider: Platf
           queryClient.invalidateQueries({ queryKey: ['linear', 'issue'] }),
         ]
       : []),
+    ...(provider === 'github' ? [queryClient.invalidateQueries({ queryKey: queryKeys.githubSwitch() })] : []),
     ...(gitlab
       ? [
           // GitLab lists self-hosted connections too, so either flow changes both listings.
@@ -102,7 +103,7 @@ export function usePlatformConnectActions(): PlatformConnectActions {
     () => ({
       connect: async (provider, input) => {
         try {
-          const session = await createPlatformConnectSession(baseUrl, provider);
+          const session = await createPlatformConnectSession(baseUrl, provider, input.params);
           await runHeadlessAuth({
             session,
             ...(input.credentials ? { credentials: input.credentials } : {}),

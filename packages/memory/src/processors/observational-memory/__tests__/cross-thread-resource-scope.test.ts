@@ -165,7 +165,9 @@ describe('count-free observational memory context', () => {
 
     const context = await memory.getContext({ threadId, resourceId });
 
-    expect(listMessages).toHaveBeenCalledWith(expect.objectContaining({ perPage: false, includeTotal: false }));
+    // A never-observed history is read newest-first in pages; no read asks for a total.
+    expect(listMessages).toHaveBeenCalled();
+    for (const [args] of listMessages.mock.calls) expect(args).toMatchObject({ includeTotal: false });
     expect(context.messages.map(message => message.id)).toContain(`message-${scope}`);
   });
 });

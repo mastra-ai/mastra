@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { MastraDBMessage } from '../';
+import type { MastraDBMessage } from '../index';
 import { MessageList } from '../index';
 
 function makeAssistantMessage(parts: MastraDBMessage['content']['parts'], id?: string): MastraDBMessage {
@@ -12,6 +12,80 @@ function makeAssistantMessage(parts: MastraDBMessage['content']['parts'], id?: s
 }
 
 describe('MessageList.updateToolInvocation', () => {
+  it.each([
+    ['suspendedTools', { state: 'result', result: { approved: true } }],
+    ['suspendedTools', { state: 'output-error', errorText: 'Plan expired' }],
+    ['pendingToolApprovals', { state: 'output-denied', approval: { id: 'plan', approved: false } }],
+  ] as const)('clears only the answered call from %s after replaying %o', (key, outcome) => {
+    const plan = { toolCallId: 'plan', toolName: 'submit_plan', args: {} };
+    const sibling = { toolCallId: 'delegate', toolName: 'review', args: {} };
+    const message = makeAssistantMessage([
+      { type: 'tool-invocation', toolInvocation: { ...plan, state: 'call' } },
+      { type: 'tool-invocation', toolInvocation: { ...sibling, state: 'call' } },
+    ]);
+    const delegated = { ...sibling, delegatedToolCallId: plan.toolCallId, runId: 'parent' };
+    message.content.metadata = {
+      [key]: { plan: { ...plan, runId: 'parent' }, delegate: delegated },
+      modelId: 'model',
+    };
+
+    // Durable mapping reloads the step snapshot from before the tool resumed.
+    const snapshot = new MessageList().add(message, 'response').serialize();
+    const list = new MessageList().deserialize(snapshot);
+    list.updateToolInvocation({ type: 'tool-invocation', toolInvocation: { ...plan, ...outcome } });
+
+    expect(list.drainUnsavedMessages()[0]?.content.metadata).toEqual({
+      [key]: { delegate: delegated },
+      modelId: 'model',
+    });
+  });
+
+  it.each(['data-tool-call-suspended', 'data-tool-call-approval'] as const)(
+    'marks the answered %s part resumed when the snapshot has no metadata',
+    type => {
+      const plan = { toolCallId: 'plan', toolName: 'submit_plan', args: {} };
+      const sibling = { ...plan, toolCallId: 'other' };
+      const message = makeAssistantMessage([
+        { type: 'tool-invocation', toolInvocation: { ...plan, state: 'call' } },
+        { type, data: plan },
+        { type, data: sibling },
+      ]);
+      const list = new MessageList().add(message, 'response');
+      list.updateToolInvocation({
+        type: 'tool-invocation',
+        toolInvocation: { ...plan, state: 'result', result: 'Done' },
+      });
+
+      const parts = list.drainUnsavedMessages()[0]?.content.parts;
+      expect(parts?.[1]).toMatchObject({ type, data: { ...plan, resumed: true } });
+      expect(parts?.[2]).not.toHaveProperty('data.resumed');
+    },
+  );
+
+  it.each([
+    { kind: 'preliminary result', preliminary: true, task: {} },
+    { kind: 'background dispatch', preliminary: false, task: { taskId: 'running' } },
+  ])('keeps an open suspension after a $kind', ({ preliminary, task }) => {
+    const tool = { toolCallId: 'call', toolName: 'review', args: {} };
+    const suspension = { ...tool, ...task };
+    const message = makeAssistantMessage([
+      { type: 'tool-invocation', toolInvocation: { ...tool, state: 'call' } },
+      { type: 'data-tool-call-suspended', data: suspension },
+    ]);
+    message.content.metadata = { suspendedTools: { call: suspension } };
+    const list = new MessageList().add(message, 'response');
+    list.updateToolInvocation({
+      type: 'tool-invocation',
+      preliminary,
+      toolInvocation: { ...tool, state: 'result', result: 'Working' },
+    });
+
+    const saved = list.drainUnsavedMessages()[0]?.content;
+    expect(saved?.metadata?.suspendedTools).toEqual({ call: suspension });
+    expect(saved?.parts[1]).toMatchObject({ type: 'data-tool-call-suspended', data: suspension });
+    expect(saved?.parts[1]).not.toHaveProperty('data.resumed');
+  });
+
   it('should update a state:call tool invocation to state:result', () => {
     const messageList = new MessageList();
 
@@ -1071,5 +1145,166 @@ describe('MessageList.updateToolInvocation', () => {
     expect(legacy.state).toBe('result');
     expect(legacy.args).toEqual({ query: 'spec' });
     expect(legacy.result).toEqual({ documents: ['doc1'] });
+  });
+
+  it('should not rename an older pending Anthropic hosted call when a newer srvtoolu result arrives', () => {
+    const messageList = new MessageList({ threadId: 't', resourceId: 'r' });
+
+    // Earlier turn: signed thinking next to a hosted web_search that never got its result.
+    messageList.add(
+      {
+        id: 'a1',
+        role: 'assistant',
+        createdAt: new Date(0),
+        content: {
+          format: 2,
+          parts: [
+            {
+              type: 'reasoning',
+              reasoning: '',
+              details: [{ type: 'text', text: 'thinking', signature: 'sig-A' }],
+            },
+            {
+              type: 'tool-invocation',
+              providerExecuted: true,
+              toolInvocation: {
+                state: 'call',
+                toolCallId: 'srvtoolu_OLD',
+                toolName: 'web_search',
+                args: { query: 'old' },
+              },
+            },
+          ],
+        },
+      } as any,
+      'memory',
+    );
+
+    // New hosted result arrives before its own call part is in the list.
+    const merged = messageList.updateToolInvocation({
+      type: 'tool-invocation',
+      providerExecuted: true,
+      toolInvocation: {
+        state: 'result',
+        toolCallId: 'srvtoolu_NEW',
+        toolName: 'web_search',
+        args: { query: 'new' },
+        result: [],
+      },
+    } as any);
+
+    expect(merged).toBe(false);
+    const older = messageList.get.all.db().find(m => m.id === 'a1');
+    const reasoning = older?.content?.parts?.[0] as any;
+    const call = older?.content?.parts?.[1] as any;
+    expect(reasoning.details).toEqual([{ type: 'text', text: 'thinking', signature: 'sig-A' }]);
+    expect(call.toolInvocation.toolCallId).toBe('srvtoolu_OLD');
+    expect(call.toolInvocation.toolName).toBe('web_search');
+    expect(call.toolInvocation.state).toBe('call');
+    expect(call.toolInvocation.args).toEqual({ query: 'old' });
+  });
+
+  it('should still merge an Anthropic hosted result when the toolCallId matches', () => {
+    const messageList = new MessageList();
+    const msg = makeAssistantMessage([
+      {
+        type: 'tool-invocation',
+        providerExecuted: true,
+        toolInvocation: {
+          state: 'call',
+          toolCallId: 'srvtoolu_SAME',
+          toolName: 'web_search',
+          args: { query: 'same' },
+        },
+      } as any,
+    ]);
+    messageList.add(msg, 'response');
+
+    const merged = messageList.updateToolInvocation({
+      type: 'tool-invocation',
+      providerExecuted: true,
+      toolInvocation: {
+        state: 'result',
+        toolCallId: 'srvtoolu_SAME',
+        toolName: 'web_search',
+        args: {},
+        result: [{ type: 'text', text: 'found' }],
+      },
+    } as any);
+
+    expect(merged).toBe(true);
+    const part = messageList.get.all.db()[0]?.content?.parts?.[0] as any;
+    expect(part.toolInvocation.toolCallId).toBe('srvtoolu_SAME');
+    expect(part.toolInvocation.toolName).toBe('web_search');
+    expect(part.toolInvocation.state).toBe('result');
+    expect(part.toolInvocation.args).toEqual({ query: 'same' });
+  });
+
+  it('should not retarget a pending srvtoolu call when a same-name result has a different id', () => {
+    const messageList = new MessageList();
+    const msg = makeAssistantMessage([
+      {
+        type: 'tool-invocation',
+        providerExecuted: true,
+        toolInvocation: { state: 'call', toolCallId: 'srvtoolu_OLD', toolName: 'web_search', args: { query: 'old' } },
+      } as any,
+      {
+        type: 'tool-invocation',
+        providerExecuted: true,
+        toolInvocation: {
+          state: 'call',
+          toolCallId: 'google-call',
+          toolName: 'web_search',
+          args: { query: 'google' },
+        },
+      } as any,
+    ]);
+    messageList.add(msg, 'response');
+
+    const merged = messageList.updateToolInvocation({
+      type: 'tool-invocation',
+      providerExecuted: true,
+      toolInvocation: {
+        state: 'result',
+        toolCallId: 'google-result',
+        toolName: 'web_search',
+        args: {},
+        result: { ok: true },
+      },
+    } as any);
+
+    expect(merged).toBe(true);
+    const parts = messageList.get.all.db()[0]?.content?.parts ?? [];
+    const hosted = parts.find((p: any) => p.toolInvocation?.toolCallId === 'srvtoolu_OLD') as any;
+    const google = parts.find((p: any) => p.toolInvocation?.args?.query === 'google') as any;
+    expect(hosted.toolInvocation.state).toBe('call');
+    expect(hosted.toolInvocation.toolName).toBe('web_search');
+    expect(google.toolInvocation.state).toBe('result');
+    expect(google.toolInvocation.toolCallId).toBe('google-result');
+  });
+
+  it('should still match a provider-executed call that lacks a toolName when the result also lacks one', () => {
+    const messageList = new MessageList();
+    const msg = makeAssistantMessage([
+      {
+        type: 'tool-invocation',
+        providerExecuted: true,
+        toolInvocation: { state: 'call', toolCallId: 'call-without-name', args: { query: 'spec' } },
+      } as any,
+    ]);
+    messageList.add(msg, 'response');
+
+    const merged = messageList.updateToolInvocation({
+      type: 'tool-invocation',
+      providerExecuted: true,
+      toolInvocation: { state: 'result', toolCallId: 'result-without-name', args: {}, result: { ok: true } },
+    } as any);
+
+    expect(merged).toBe(true);
+    const part = messageList.get.all.db()[0]?.content?.parts?.[0] as any;
+    expect(part.toolInvocation.toolCallId).toBe('result-without-name');
+    expect(part.toolInvocation.state).toBe('result');
+    expect(part.toolInvocation.args).toEqual({ query: 'spec' });
+    expect(part.toolInvocation.toolName).toBeUndefined();
   });
 });

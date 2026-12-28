@@ -40,7 +40,8 @@ export const INTEGRATION_CONNECTIONS_SCHEMA: CollectionSchema = {
   uniqueIndexes: [{ name: 'integration_connections_integration_org_unique', columns: ['integration_id', 'org_id'] }],
 };
 
-export const INTEGRATION_SUBSCRIPTIONS_SCHEMA: CollectionSchema = {
+/** The subscriptions collection without its unique index: the fallback when the index cannot be created. */
+const INTEGRATION_SUBSCRIPTIONS_TABLE: CollectionSchema = {
   name: 'integration_subscriptions',
   columns: {
     id: { type: 'uuid-pk' },
@@ -60,6 +61,22 @@ export const INTEGRATION_SUBSCRIPTIONS_SCHEMA: CollectionSchema = {
     { name: 'integration_subscriptions_target_idx', columns: ['integration_id', 'target_key'] },
     { name: 'integration_subscriptions_org_idx', columns: ['integration_id', 'org_id'] },
   ],
+};
+
+/**
+ * One row per external object, session and thread. Postgres (NULLS DISTINCT by default) and SQLite
+ * both treat NULLs as distinct in a unique index, so rows without a session or thread, such as
+ * GitHub provenance rows, never collide and the index needs no partial clause.
+ */
+const SUBSCRIPTION_SESSION_UNIQUE_INDEX = {
+  name: 'integration_subscriptions_session_unique',
+  columns: ['integration_id', 'target_key', 'session_id', 'thread_id'],
+};
+
+/** The subscriptions collection with the per-session unique index, as {@link IntegrationStorage.init} creates it. */
+export const INTEGRATION_SUBSCRIPTIONS_SCHEMA: CollectionSchema = {
+  ...INTEGRATION_SUBSCRIPTIONS_TABLE,
+  uniqueIndexes: [SUBSCRIPTION_SESSION_UNIQUE_INDEX],
 };
 
 export const INTEGRATION_SETTINGS_SCHEMA: CollectionSchema = {
@@ -152,12 +169,23 @@ export interface IntegrationStorageHandle<
     delete(id: string): Promise<boolean>;
     /** Targeted cleanup, always org-scoped. Returns the number of rows deleted. */
     deleteWhere(where: { orgId: string; targetKey?: string; sessionId?: string }): Promise<number>;
+    /**
+     * Moves the org's subscriptions `fn` maps to a new target (e.g. when the
+     * external object's key changes). Rows `fn` returns null for are left as
+     * they are. Returns the number of rows moved.
+     */
+    rekey(
+      orgId: string,
+      fn: (row: IntegrationSubscription<TSubscription>) => { targetKey: string; data: TSubscription } | null,
+    ): Promise<number>;
   };
   settings: {
     /** The `(org, user)` config, or `null` when never saved. */
     get(orgId: string, userId: string): Promise<TSettings | null>;
     /** Upsert the `(org, user)` config (`created_at` preserved on update). */
     save(orgId: string, userId: string, config: TSettings): Promise<void>;
+    /** Saves the `(org, user)` config only if none is saved. Returns whether this call saved it. */
+    create(orgId: string, userId: string, config: TSettings): Promise<boolean>;
   };
 }
 
@@ -195,12 +223,13 @@ export class IntegrationStorage extends FactoryStorageDomain {
     super('integrations');
   }
 
+  /**
+   * Create the collections, then re-encrypt connection and settings payloads written under an
+   * older key. A throw here leaves the whole domain, and so every integration, unavailable.
+   */
   async init(): Promise<void> {
-    await this.ensureCollections([
-      INTEGRATION_CONNECTIONS_SCHEMA,
-      INTEGRATION_SUBSCRIPTIONS_SCHEMA,
-      INTEGRATION_SETTINGS_SCHEMA,
-    ]);
+    await this.ensureCollections([INTEGRATION_CONNECTIONS_SCHEMA, INTEGRATION_SETTINGS_SCHEMA]);
+    await this.#ensureSubscriptions();
     const [connections, settings] = await Promise.all([
       this.ops.findMany<ConnectionRow>('integration_connections', {}),
       this.ops.findMany<{ id: string; config: unknown }>('integration_settings', {}),
@@ -209,6 +238,26 @@ export class IntegrationStorage extends FactoryStorageDomain {
       ...connections.map(row => this.#migrateValue('integration_connections', row.id, 'data')),
       ...settings.map(row => this.#migrateValue('integration_settings', row.id, 'config')),
     ]);
+  }
+
+  /**
+   * Create the subscriptions collection with its per-session unique index. A unique index covers
+   * every row, so a database that already holds duplicate rows from before the index rejects the
+   * DDL on both adapters. Those rows are left alone: the collection is then registered without
+   * the index so integrations keep working, and each start tries again until the duplicates are
+   * removed by hand. Replicas starting together can also fail one another's DDL; the index the
+   * other replica created still applies, because the database enforces it.
+   */
+  async #ensureSubscriptions(): Promise<void> {
+    try {
+      await this.ensureCollections([INTEGRATION_SUBSCRIPTIONS_SCHEMA]);
+    } catch (error) {
+      // The failed DDL left the collection unregistered, and ops refuse unregistered collections.
+      await this.ensureCollections([INTEGRATION_SUBSCRIPTIONS_TABLE]);
+      console.warn(
+        `[factory] could not create the unique index on integration subscriptions; the next start tries again: ${error instanceof Error ? error.message : error}`,
+      );
+    }
   }
 
   /**
@@ -240,14 +289,17 @@ export class IntegrationStorage extends FactoryStorageDomain {
     });
   }
 
-  /** A typed handle pre-scoped to `integrationId`. */
+  /**
+   * A typed handle pre-scoped to `integrationId`. Pass a transaction's `ops`
+   * to read and write inside that transaction.
+   */
   forIntegration<
     TConnection = Record<string, unknown>,
     TSettings = Record<string, unknown>,
     TSubscription = Record<string, unknown>,
-  >(integrationId: string): IntegrationStorageHandle<TConnection, TSettings, TSubscription> {
+  >(integrationId: string, ops?: FactoryStorageOps): IntegrationStorageHandle<TConnection, TSettings, TSubscription> {
     if (!integrationId) throw new Error('[IntegrationStorage] integrationId is required.');
-    const db = () => this.#db;
+    const db = () => ops ?? this.#db;
     const scoped = { integration_id: integrationId };
 
     const mapConnection = async (row: ConnectionRow): Promise<IntegrationConnection<TConnection>> => ({
@@ -385,6 +437,20 @@ export class IntegrationStorage extends FactoryStorageDomain {
             ...(where.sessionId !== undefined ? { session_id: where.sessionId } : {}),
           });
         },
+        rekey: async (orgId, fn) => {
+          const rows = await db().findMany<SubscriptionRow>('integration_subscriptions', { ...scoped, org_id: orgId });
+          let moved = 0;
+          for (const row of rows) {
+            const next = fn(mapSubscription(row));
+            if (!next) continue;
+            moved += await db().updateMany(
+              'integration_subscriptions',
+              { ...scoped, id: row.id },
+              { target_key: next.targetKey, data: next.data, updated_at: new Date() },
+            );
+          }
+          return moved;
+        },
       },
       settings: {
         get: async (orgId, userId) => {
@@ -423,6 +489,23 @@ export class IntegrationStorage extends FactoryStorageDomain {
             }
           }
           throw lastError;
+        },
+        create: async (orgId, userId, config) => {
+          const now = new Date();
+          try {
+            await db().insertOne('integration_settings', {
+              ...scoped,
+              org_id: orgId,
+              user_id: userId,
+              config: await this.encryption.encrypt(config),
+              created_at: now,
+              updated_at: now,
+            });
+            return true;
+          } catch (error) {
+            if (error instanceof UniqueViolationError) return false;
+            throw error;
+          }
         },
       },
     };

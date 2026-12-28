@@ -50,6 +50,20 @@ const refundsPage = page('refunds', 'org', 'a1', { name: 'Refunds' });
 const billingPage = page('billing', 'org', 'a2', { name: 'Billing' });
 const pages = [orgPage, refundsPage, page('policy', 'refunds', 'a0', { name: 'Refund policy' }), billingPage];
 
+it('bounds mounted rows in a large tree while keeping the selected row and keyboard navigation', async () => {
+  const children = Array.from({ length: 1000 }, (_, i) => page(`child-${i}`, 'org', String(i).padStart(4, '0')));
+  renderWithProviders(
+    <KnowledgePageTree pages={[orgPage, ...children]} selectedPageId="child-998" onSelect={() => {}} />,
+  );
+  const tree = screen.getByRole('tree');
+  expect(tree.querySelectorAll('[role="treeitem"]').length).toBeLessThan(100);
+  const selected = within(tree).getByText('child-998').closest('[role="treeitem"]');
+  expect(selected?.getAttribute('tabindex')).toBe('0');
+  await userEvent.tab();
+  await userEvent.keyboard('{ArrowDown}');
+  expect(document.activeElement?.textContent).toContain('child-999');
+});
+
 function ControlledTree({ initial, onSelect }: { initial?: string; onSelect?: (id: string) => void }) {
   const [selected, setSelected] = useState(initial);
   return (
@@ -111,6 +125,35 @@ describe('KnowledgePageTree', () => {
     expect(document.activeElement).toBe(screen.getByRole('treeitem', { name: 'Refunds' }));
     await userEvent.keyboard('{Enter}');
     expect(onSelect).toHaveBeenCalledWith('refunds');
+  });
+
+  it('marks a sequence with its order icon and counts its items beside its children', () => {
+    renderWithProviders(
+      <KnowledgePageTree
+        pages={[
+          orgPage,
+          page('log', 'org', 'a1', { name: 'Release log', sequence: { orderBy: 'timeline', itemCount: 21 } }),
+          page('runbook', 'org', 'a2', {
+            name: 'Refund runbook',
+            childCount: 1,
+            sequence: { orderBy: 'position', itemCount: 7 },
+          }),
+          page('empty', 'org', 'a3', { name: 'Empty list', sequence: { orderBy: 'position', itemCount: 0 } }),
+          page('plain', 'org', 'a4', { name: 'Plain' }),
+        ]}
+        onSelect={() => {}}
+      />,
+    );
+    const row = (name: string) => screen.getByRole('treeitem', { name: new RegExp(name) });
+    expect(within(row('Release log')).getByTestId('knowledge-tree-icon-timeline')).toBeTruthy();
+    expect(within(row('Release log')).getByTestId('knowledge-tree-item-count').textContent).toBe('21 items');
+    expect(within(row('Release log')).queryByTestId('knowledge-tree-count')).toBeNull();
+    expect(within(row('Refund runbook')).getByTestId('knowledge-tree-icon-ordered')).toBeTruthy();
+    expect(within(row('Refund runbook')).getByTestId('knowledge-tree-item-count').textContent).toBe('7 items');
+    expect(within(row('Refund runbook')).getByTestId('knowledge-tree-count').textContent).toBe('1 below');
+    expect(within(row('Empty list')).getByTestId('knowledge-tree-item-count').textContent).toBe('0 items');
+    expect(within(row('Plain')).queryByTestId('knowledge-tree-item-count')).toBeNull();
+    expect(within(row('Acme')).queryByTestId('knowledge-tree-icon-timeline')).toBeNull();
   });
 
   it('says so when there are no pages', () => {
@@ -322,5 +365,17 @@ describe('KnowledgePageDetail', () => {
     expect(screen.getByText('Scope')).toBeTruthy();
     expect(screen.getByRole('heading', { name: 'Acme' })).toBeTruthy();
     expect(screen.queryByRole('region', { name: 'Notes' })).toBeNull();
+  });
+
+  it('names a sequence page by its order mode', () => {
+    const log = page('log', 'org', 'a1', { name: 'Release log', sequence: { orderBy: 'timeline' } });
+    const { unmount } = renderWithProviders(
+      <KnowledgePageDetail page={log} notes={[]} pagesById={pagesById} onPageClick={() => {}} />,
+    );
+    expect(screen.getByText('Timeline')).toBeTruthy();
+    unmount();
+    const runbook = page('runbook', 'org', 'a2', { name: 'Refund runbook', sequence: { orderBy: 'position' } });
+    renderWithProviders(<KnowledgePageDetail page={runbook} notes={[]} pagesById={pagesById} onPageClick={() => {}} />);
+    expect(screen.getByText('Ordered')).toBeTruthy();
   });
 });

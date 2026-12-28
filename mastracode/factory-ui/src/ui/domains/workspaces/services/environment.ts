@@ -136,13 +136,19 @@ export async function listEnvironmentBuilds(baseUrl: string, factoryProjectId: s
   return builds;
 }
 
-/** The build id may be composite (E2B: `<templateId>:<buildId>`), so it travels encoded. */
+/**
+ * The build id may be composite (E2B: `<templateId>:<buildId>`), so it travels encoded.
+ * With `logsOffset`, the build also carries one page of its log from that line.
+ */
 export async function getEnvironmentBuild(
   baseUrl: string,
   factoryProjectId: string,
   buildId: string,
+  options: { logsOffset?: number } = {},
 ): Promise<EnvironmentBuild> {
-  const res = await fetch(`${environmentUrl(baseUrl, factoryProjectId)}/builds/${encodeURIComponent(buildId)}`, {
+  const query = options.logsOffset === undefined ? '' : `?logsOffset=${options.logsOffset}`;
+  const url = `${environmentUrl(baseUrl, factoryProjectId)}/builds/${encodeURIComponent(buildId)}${query}`;
+  const res = await fetch(url, {
     credentials: 'include',
     headers: { Accept: 'application/json' },
   });

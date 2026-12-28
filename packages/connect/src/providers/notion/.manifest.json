@@ -17,7 +17,7 @@
     "tools/append-heading-block.ts": "02f28a6dc95c24240b6ea32e04fb72c52663e3d2b86803c02845a4b1d2f6d942",
     "tools/append-todo-block.ts": "26787b854f1ccb87af53e50099d9b6861e4286a0b4c4a3363221e438fe51dca0",
     "tools/archive-page.ts": "201c2680418019ad0fd0bf031195ff9185eff4e414b70ec1aa26b504dcfb9fb1",
-    "tools/create-comment.ts": "71c00ca73bec163336b066cdb1ecbece957217adc8e2238e64ac51facb8d292a",
+    "tools/create-comment.ts": "38809a43ebb08fda076432ec766e4fe9f37becfad1e4e004ae689844631a4a33",
     "tools/create-data-source.ts": "8c01a5ca0120e46c4a510b2b39363e6a69a9a8346e2906ed5f064bd5cb567f07",
     "tools/create-database.ts": "038cc9e2424f680171ddfae6d56a03b605feadf75070886f913519a3c18949e8",
     "tools/create-page.ts": "9852b9debfacc5f8d4b28eeafcb413f0b5357e12b46dee26fd6238ef710d0194",

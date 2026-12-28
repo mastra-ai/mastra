@@ -425,22 +425,48 @@ export function addStartStepPartsForAIV5(messages: AIV5Type.UIMessage[]): AIV5Ty
   return messages;
 }
 
+type AttachmentV4 = NonNullable<UIMessageV4['experimental_attachments']>[number];
+
+/**
+ * AI SDK v4's internal `attachmentsToParts` only accepts `http:`, `https:` and `data:`
+ * URLs. Anything else (provider file IDs like OpenAI "file-...", `gs:`, `s3:`, or an
+ * app-defined scheme) makes it throw, so those attachments are converted by Mastra instead.
+ */
+function isAttachmentSupportedByAIV4(attachment: AttachmentV4): boolean {
+  if (categorizeFileData(attachment.url, attachment.contentType).type === 'providerFileId') return false;
+  try {
+    return ['http:', 'https:', 'data:'].includes(new URL(attachment.url).protocol);
+  } catch {
+    // Let AI SDK v4 report malformed URLs as before.
+    return true;
+  }
+}
+
+function attachmentToCorePart(attachment: AttachmentV4) {
+  const mimeType = attachment.contentType || 'application/octet-stream';
+  if (categorizeFileData(attachment.url, attachment.contentType).type === 'providerFileId') {
+    return { type: 'file' as const, data: attachment.url, mimeType };
+  }
+  // Preserve the absolute URL unchanged, like AI SDK v4 does for http(s) attachments.
+  // Whether the scheme is usable is up to the model provider.
+  const url = new URL(attachment.url);
+  if (mimeType.startsWith('image/')) return { type: 'image' as const, image: url, mimeType };
+  return { type: 'file' as const, data: url, mimeType };
+}
+
 /**
  * Converts AIV4 UI messages to AIV4 Core messages.
  *
- * Provider file IDs (e.g. OpenAI Files API "file-...") stored in
- * `experimental_attachments` would make AI SDK v4's internal `attachmentsToParts`
- * throw `Invalid URL: file-...` inside `convertToCoreMessages`. Strip them before
- * conversion and re-append them as file parts on the resulting user core message
- * so the IDs survive untouched.
+ * Attachments AI SDK v4's `convertToCoreMessages` cannot handle (see
+ * `isAttachmentSupportedByAIV4`) are stripped before conversion and re-appended
+ * as parts on the resulting user core message so they survive untouched.
  */
 export function aiV4UIMessagesToAIV4CoreMessages(messages: UIMessageV4[]): CoreMessageV4[] {
   const sanitized = sanitizeAIV4UIMessages(messages);
 
-  type AttachmentV4 = NonNullable<UIMessageV4['experimental_attachments']>[number];
   // Keyed by the user message's position among user messages: each user UI message
   // converts to exactly one user core message, in order.
-  const fileIdAttachmentsByUserIndex = new Map<number, AttachmentV4[]>();
+  const strippedAttachmentsByUserIndex = new Map<number, AttachmentV4[]>();
   let userIndex = 0;
 
   const prepared = sanitized.map(m => {
@@ -449,13 +475,11 @@ export function aiV4UIMessagesToAIV4CoreMessages(messages: UIMessageV4[]): CoreM
 
     if (!m.experimental_attachments?.length) return m;
 
-    const fileIdAttachments = m.experimental_attachments.filter(
-      a => categorizeFileData(a.url, a.contentType).type === 'providerFileId',
-    );
-    if (!fileIdAttachments.length) return m;
+    const strippedAttachments = m.experimental_attachments.filter(a => !isAttachmentSupportedByAIV4(a));
+    if (!strippedAttachments.length) return m;
 
-    fileIdAttachmentsByUserIndex.set(currentUserIndex, fileIdAttachments);
-    const remaining = m.experimental_attachments.filter(a => !fileIdAttachments.includes(a));
+    strippedAttachmentsByUserIndex.set(currentUserIndex, strippedAttachments);
+    const remaining = m.experimental_attachments.filter(a => !strippedAttachments.includes(a));
     return {
       ...m,
       experimental_attachments: remaining.length ? remaining : undefined,
@@ -463,19 +487,14 @@ export function aiV4UIMessagesToAIV4CoreMessages(messages: UIMessageV4[]): CoreM
   });
 
   const coreMessages = convertToCoreMessagesV4(prepared);
-  if (!fileIdAttachmentsByUserIndex.size) return coreMessages;
+  if (!strippedAttachmentsByUserIndex.size) return coreMessages;
 
   let coreUserIndex = 0;
   return coreMessages.map(coreMessage => {
     if (coreMessage.role !== 'user') return coreMessage;
-    const fileIdAttachments = fileIdAttachmentsByUserIndex.get(coreUserIndex++);
-    if (!fileIdAttachments) return coreMessage;
+    const strippedAttachments = strippedAttachmentsByUserIndex.get(coreUserIndex++);
+    if (!strippedAttachments) return coreMessage;
 
-    const fileParts = fileIdAttachments.map(a => ({
-      type: 'file' as const,
-      data: a.url,
-      mimeType: a.contentType || 'application/octet-stream',
-    }));
     const existingContent =
       typeof coreMessage.content === 'string'
         ? [{ type: 'text' as const, text: coreMessage.content }]
@@ -483,7 +502,7 @@ export function aiV4UIMessagesToAIV4CoreMessages(messages: UIMessageV4[]): CoreM
 
     return {
       ...coreMessage,
-      content: [...existingContent, ...fileParts],
+      content: [...existingContent, ...strippedAttachments.map(attachmentToCorePart)],
     };
   });
 }

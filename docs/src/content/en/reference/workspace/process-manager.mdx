@@ -57,69 +57,69 @@ const handle = await sandbox.processes.spawn('npm run dev', {
 
 <PropertiesTable
   content={[
-  {
-    name: 'command',
-    type: 'string',
-    description: 'The command to run. Interpreted by the shell.',
-  },
-  {
-    name: 'options',
-    type: 'SpawnProcessOptions',
-    description: 'Optional settings for the spawned process.',
-    isOptional: true,
-    properties: [
-      {
-        type: 'SpawnProcessOptions',
-        parameters: [
-          {
-            name: 'timeout',
-            type: 'number',
-            description: 'Timeout in milliseconds. Kills the process if exceeded.',
-            isOptional: true,
-          },
-          {
-            name: 'env',
-            type: 'NodeJS.ProcessEnv',
-            description: 'Environment variables for the process.',
-            isOptional: true,
-          },
-          {
-            name: 'cwd',
-            type: 'string',
-            description:
-              "Working directory for the process. Defaults to the sandbox's configured `workingDirectory`, then the provider default.",
-            isOptional: true,
-          },
-          {
-            name: 'onStdout',
-            type: '(data: string) => void',
-            description: 'Callback for stdout chunks. Called as data arrives.',
-            isOptional: true,
-          },
-          {
-            name: 'onStderr',
-            type: '(data: string) => void',
-            description: 'Callback for stderr chunks. Called as data arrives.',
-            isOptional: true,
-          },
-          {
-            name: 'abortSignal',
-            type: 'AbortSignal',
-            description: 'Signal to abort the process. When aborted, the process is killed.',
-            isOptional: true,
-          },
-          {
-            name: 'stdinMode',
-            type: "'pipe' | 'ignore'",
-            description:
-              "How stdin is wired. `'pipe'` (default) opens a writable stdin for `sendStdin()` and `writer`. `'ignore'` closes stdin so commands that read it see immediate EOF. Honored by the local, Docker, and E2B providers.",
-            isOptional: true,
-          },
-        ],
-      },
-    ],
-  },
-]}
+    {
+      name: 'command',
+      type: 'string',
+      description: 'The command to run. Interpreted by the shell.',
+    },
+    {
+      name: 'options',
+      type: 'SpawnProcessOptions',
+      description: 'Optional settings for the spawned process.',
+      isOptional: true,
+      properties: [
+        {
+          type: 'SpawnProcessOptions',
+          parameters: [
+            {
+              name: 'timeout',
+              type: 'number',
+              description: 'Timeout in milliseconds. Kills the process if exceeded.',
+              isOptional: true,
+            },
+            {
+              name: 'env',
+              type: 'NodeJS.ProcessEnv',
+              description: 'Environment variables for the process.',
+              isOptional: true,
+            },
+            {
+              name: 'cwd',
+              type: 'string',
+              description:
+                "Working directory for the process. Defaults to the sandbox's configured `workingDirectory`, then the provider default.",
+              isOptional: true,
+            },
+            {
+              name: 'onStdout',
+              type: '(data: string) => void',
+              description: 'Callback for stdout chunks. Called as data arrives.',
+              isOptional: true,
+            },
+            {
+              name: 'onStderr',
+              type: '(data: string) => void',
+              description: 'Callback for stderr chunks. Called as data arrives.',
+              isOptional: true,
+            },
+            {
+              name: 'abortSignal',
+              type: 'AbortSignal',
+              description: 'Signal to abort the process. When aborted, the process is killed.',
+              isOptional: true,
+            },
+            {
+              name: 'stdinMode',
+              type: "'pipe' | 'ignore'",
+              description:
+                "How stdin is wired. `'pipe'` (default) opens a writable stdin for `sendStdin()` and `writer`. `'ignore'` closes stdin so commands that read it see immediate EOF. Honored by the local, Docker, and E2B providers.",
+              isOptional: true,
+            },
+          ],
+        },
+      ],
+    },
+  ]}
 />
 
 **Returns:** `Promise<ProcessHandle>`
@@ -158,19 +158,19 @@ const peek = await sandbox.processes.get('1234', { release: false })
 
 <PropertiesTable
   content={[
-  {
-    name: 'pid',
-    type: 'string',
-    description: 'Process ID.',
-  },
-  {
-    name: 'options.release',
-    type: 'boolean',
-    description: 'Whether reading an exited process dismisses it. Defaults to `true`.',
-    isOptional: true,
-    defaultValue: 'true',
-  },
-]}
+    {
+      name: 'pid',
+      type: 'string',
+      description: 'Process ID.',
+    },
+    {
+      name: 'options.release',
+      type: 'boolean',
+      description: 'Whether reading an exited process dismisses it. Defaults to `true`.',
+      isOptional: true,
+      defaultValue: 'true',
+    },
+  ]}
 />
 
 **Returns:** `Promise<ProcessHandle | undefined>`
@@ -191,29 +191,29 @@ Information about a tracked process, returned by `list()`.
 
 <PropertiesTable
   content={[
-  {
-    name: 'pid',
-    type: 'string',
-    description: 'Process ID.',
-  },
-  {
-    name: 'command',
-    type: 'string',
-    description: 'The command that was executed.',
-    isOptional: true,
-  },
-  {
-    name: 'running',
-    type: 'boolean',
-    description: 'Whether the process is still running.',
-  },
-  {
-    name: 'exitCode',
-    type: 'number',
-    description: 'Exit code if the process has finished.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'pid',
+      type: 'string',
+      description: 'Process ID.',
+    },
+    {
+      name: 'command',
+      type: 'string',
+      description: 'The command that was executed.',
+      isOptional: true,
+    },
+    {
+      name: 'running',
+      type: 'boolean',
+      description: 'Whether the process is still running.',
+    },
+    {
+      name: 'exitCode',
+      type: 'number',
+      description: 'Exit code if the process has finished.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ---
@@ -252,43 +252,43 @@ await handle.kill()
 
 <PropertiesTable
   content={[
-  {
-    name: 'pid',
-    type: 'string',
-    description: 'Process ID.',
-  },
-  {
-    name: 'stdout',
-    type: 'string',
-    description: 'Accumulated stdout output so far.',
-  },
-  {
-    name: 'stderr',
-    type: 'string',
-    description: 'Accumulated stderr output so far.',
-  },
-  {
-    name: 'exitCode',
-    type: 'number | undefined',
-    description: 'Exit code. undefined while the process is still running.',
-  },
-  {
-    name: 'command',
-    type: 'string | undefined',
-    description: 'The command that was spawned. Set automatically by the process manager.',
-  },
-  {
-    name: 'reader',
-    type: 'Readable',
-    description: 'Readable stream of stdout. Useful for protocols like LSP or JSON-RPC that communicate over stdio.',
-  },
-  {
-    name: 'writer',
-    type: 'Writable',
-    description:
-      'Writable stream to stdin. Ending the stream calls closeStdin(). Useful for protocols like LSP or JSON-RPC that communicate over stdio.',
-  },
-]}
+    {
+      name: 'pid',
+      type: 'string',
+      description: 'Process ID.',
+    },
+    {
+      name: 'stdout',
+      type: 'string',
+      description: 'Accumulated stdout output so far.',
+    },
+    {
+      name: 'stderr',
+      type: 'string',
+      description: 'Accumulated stderr output so far.',
+    },
+    {
+      name: 'exitCode',
+      type: 'number | undefined',
+      description: 'Exit code. undefined while the process is still running.',
+    },
+    {
+      name: 'command',
+      type: 'string | undefined',
+      description: 'The command that was spawned. Set automatically by the process manager.',
+    },
+    {
+      name: 'reader',
+      type: 'Readable',
+      description: 'Readable stream of stdout. Useful for protocols like LSP or JSON-RPC that communicate over stdio.',
+    },
+    {
+      name: 'writer',
+      type: 'Writable',
+      description:
+        'Writable stream to stdin. Ending the stream calls closeStdin(). Useful for protocols like LSP or JSON-RPC that communicate over stdio.',
+    },
+  ]}
 />
 
 ### Methods
@@ -313,32 +313,32 @@ const result = await handle.wait({
 
 <PropertiesTable
   content={[
-  {
-    name: 'options',
-    type: 'WaitOptions',
-    description: 'Optional settings for waiting.',
-    isOptional: true,
-    properties: [
-      {
-        type: 'WaitOptions',
-        parameters: [
-          {
-            name: 'onStdout',
-            type: '(data: string) => void',
-            description: 'Callback for stdout chunks while waiting.',
-            isOptional: true,
-          },
-          {
-            name: 'onStderr',
-            type: '(data: string) => void',
-            description: 'Callback for stderr chunks while waiting.',
-            isOptional: true,
-          },
-        ],
-      },
-    ],
-  },
-]}
+    {
+      name: 'options',
+      type: 'WaitOptions',
+      description: 'Optional settings for waiting.',
+      isOptional: true,
+      properties: [
+        {
+          type: 'WaitOptions',
+          parameters: [
+            {
+              name: 'onStdout',
+              type: '(data: string) => void',
+              description: 'Callback for stdout chunks while waiting.',
+              isOptional: true,
+            },
+            {
+              name: 'onStderr',
+              type: '(data: string) => void',
+              description: 'Callback for stderr chunks while waiting.',
+              isOptional: true,
+            },
+          ],
+        },
+      ],
+    },
+  ]}
 />
 
 **Returns:** `Promise<CommandResult>`
@@ -347,44 +347,44 @@ The `CommandResult` object contains:
 
 <PropertiesTable
   content={[
-  {
-    name: 'success',
-    type: 'boolean',
-    description: 'true if exit code is 0.',
-  },
-  {
-    name: 'exitCode',
-    type: 'number',
-    description: 'Numeric exit code.',
-  },
-  {
-    name: 'stdout',
-    type: 'string',
-    description: 'Full stdout output.',
-  },
-  {
-    name: 'stderr',
-    type: 'string',
-    description: 'Full stderr output.',
-  },
-  {
-    name: 'executionTimeMs',
-    type: 'number',
-    description: 'Execution time in milliseconds.',
-  },
-  {
-    name: 'timedOut',
-    type: 'boolean',
-    description: 'true if the process was killed due to timeout.',
-    isOptional: true,
-  },
-  {
-    name: 'killed',
-    type: 'boolean',
-    description: 'true if the process was killed by a signal.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'success',
+      type: 'boolean',
+      description: 'true if exit code is 0.',
+    },
+    {
+      name: 'exitCode',
+      type: 'number',
+      description: 'Numeric exit code.',
+    },
+    {
+      name: 'stdout',
+      type: 'string',
+      description: 'Full stdout output.',
+    },
+    {
+      name: 'stderr',
+      type: 'string',
+      description: 'Full stderr output.',
+    },
+    {
+      name: 'executionTimeMs',
+      type: 'number',
+      description: 'Execution time in milliseconds.',
+    },
+    {
+      name: 'timedOut',
+      type: 'boolean',
+      description: 'true if the process was killed due to timeout.',
+      isOptional: true,
+    },
+    {
+      name: 'killed',
+      type: 'boolean',
+      description: 'true if the process was killed by a signal.',
+      isOptional: true,
+    },
+  ]}
 />
 
 #### `kill()`

@@ -31,11 +31,6 @@ export const intakeRouteTargetSchema = z
     /** Unset lands the card in the board's first phase. */
     phaseKey: boardIdentifierSchema.nullable().optional(),
     /**
-     * File a pull request on the card of the issue it closes (on `boardKey`) instead of a new card;
-     * that card moves to `phaseKey` when its board allows it. Matches no other arrival.
-     */
-    joinClosedIssue: z.boolean().optional(),
-    /**
      * On a route moving existing cards on later events, the board the card moves to, at `phaseKey`;
      * `boardKey` stays the board whose cards the route moves. Unset keeps the card on `boardKey`.
      */
@@ -125,21 +120,6 @@ export const intakeOrderResponseSchema = z.object({
    * created with intake order has its own order from the start, so it is `explicit` from the start.
    */
   origin: z.enum(['derived', 'explicit']),
-  /** Which evaluator places the project's new items now: `route-list` (the old one) or `intake-order`. */
-  evaluator: z.enum(['route-list', 'intake-order']),
-  /**
-   * What decided `evaluator`: `FACTORY_INTAKE_EVALUATOR` (forced on every project), the project's
-   * own setting, or none (a project from before the setting, on `route-list`).
-   */
-  evaluatorSource: z.enum(['env', 'project', 'legacy']),
-  /** The project's own setting, used unless one is forced; null for a project from before the setting. */
-  projectEvaluator: z.enum(['route-list', 'intake-order']).nullable(),
-  /** Both evaluators run over the project's newest 200 items against this order, worked out on each read. */
-  comparison: z.object({
-    compared: z.number().int(),
-    differing: z.number().int(),
-    notRouted: z.number().int(),
-  }),
   /** Whether the caller may change the order. */
   canEdit: z.boolean(),
 });
@@ -150,18 +130,13 @@ export const intakeOrderBodySchema = z
       .array(z.string().min(1).max(MAX_BOARD_IDENTIFIER_LENGTH))
       .min(1)
       .max(MAX_PROJECT_INTAKE_ROUTES)
-      .refine(keys => new Set(keys).size === keys.length, { message: 'Each board may appear only once.' })
-      .optional(),
-    /** Switches the project's evaluator; a forced one still wins until it is unset. */
-    evaluator: z.enum(['route-list', 'intake-order']).optional(),
+      .refine(keys => new Set(keys).size === keys.length, { message: 'Each board may appear only once.' }),
   })
-  .strict()
-  .refine(body => body.boardKeys !== undefined || body.evaluator !== undefined, {
-    message: 'Name the boardKeys, the evaluator, or both.',
-  });
+  .strict();
 export const intakeDecisionSchema = z.object({
   id: z.string(),
   outcome: z.enum(['placed', 'not_routed', 'rule_skipped', 'rule_retired']),
+  /** How it was decided: `route-list` only on decisions older releases made by the whole route list. */
   evaluator: z.enum(['route-list', 'intake-order']),
   boardKey: z.string().nullable(),
   routeId: z.string().nullable(),
@@ -217,8 +192,6 @@ export const intakeDraftBoardSchema = z
                 phaseKey: z.string().min(1).max(MAX_BOARD_IDENTIFIER_LENGTH).nullable().optional(),
                 /** On a card-move rule: the board the card moves to; unset keeps it on this board. */
                 moveToBoardKey: intakeRouteTargetSchema.shape.moveToBoardKey,
-                /** On a pull request rule: join the card of the issue it closes, as the saved rule does. */
-                joinClosedIssue: z.boolean().optional(),
               })
               .strict(),
             on: intakeRouteFields.on.optional(),
@@ -244,11 +217,6 @@ export const intakeDryRunBodySchema = z.object(intakeDraftFields).strict();
 export const intakePlacementSchema = z.object({ boardKey: z.string(), routeId: z.string(), phase: z.string() });
 export const intakeKeysByBoardSchema = z.array(z.object({ boardKey: z.string(), keys: z.array(z.string()) }));
 export const intakeDryRunResponseSchema = z.object({
-  /**
-   * The evaluator that files this project's items. Both endpoints always answer as `intake-order`;
-   * under `route-list` filing can land items elsewhere, such as on the default board.
-   */
-  evaluator: z.enum(['route-list', 'intake-order']),
   /** How many of the project's newest items (at most 200) were decided, from their stored facts. */
   sampled: z.number().int(),
   /** Every board in intake order, with what it and each of its rules would take. */
@@ -352,11 +320,6 @@ export const intakeTestResponseSchema = z.object({
   reason: z.string().nullable(),
   /** What this answer leaves out, such as a fetched pull request joining an existing card instead. */
   note: z.string().nullable(),
-  /**
-   * The evaluator that files this project's items. Both endpoints always answer as `intake-order`;
-   * under `route-list` filing can land items elsewhere, such as on the default board.
-   */
-  evaluator: z.enum(['route-list', 'intake-order']),
   /** Every board in intake order and every placing rule on it, with what it answered. */
   boards: z.array(
     z.object({

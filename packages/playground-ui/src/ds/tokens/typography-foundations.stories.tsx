@@ -6,7 +6,7 @@ import { FoundationPage, FoundationSection, Specimen } from './foundations-layou
 import { cn } from '@/lib/utils';
 
 const meta: Meta = {
-  title: 'Foundations/Typography',
+  title: 'Design System/Foundations/Typography',
   parameters: {
     layout: 'fullscreen',
   },
@@ -98,7 +98,7 @@ const RoleRow = ({ role, font = 'body' }: { role: TextRole; font?: 'body' | 'mon
       <Txt variant="meta" font="mono" tone="faint">
         {applied}
       </Txt>
-      <Txt ref={measure} variant={role} font={font} className="min-w-0 truncate">
+      <Txt ref={measure} variant={role} font={font} truncate className="min-w-0">
         {font === 'mono' ? monoSamples[role] : samples[role]}
       </Txt>
     </div>
@@ -127,7 +127,7 @@ const FamilySpecimen = ({ token, use, className, sample }: (typeof families)[num
         <p ref={measure} className={cn('min-w-0 truncate text-title text-foreground', className)}>
           {sample}
         </p>
-        <Txt variant="meta" font="mono" tone="faint" className="min-w-0 truncate" title={stack}>
+        <Txt variant="meta" font="mono" tone="faint" truncate className="min-w-0" title={stack}>
           {stack}
         </Txt>
       </div>
@@ -142,7 +142,7 @@ export const TypographyFoundations: Story = {
       eyebrow={`Type / ${headingRoles.length + textRoles.length} roles · ${families.length} families`}
       title="Typography foundations"
       description="A role is one class carrying size, line height, weight and tracking. Components pick a role; they never assemble one out of a size plus a weight plus a leading."
-      note="Card titles preserve their 550 or 600 weight; other roles use size and tone for hierarchy."
+      note="Card titles preserve their 550 or 600 weight, and rendered markdown sets bold and headings at bold (700); other roles use size and tone for hierarchy."
       noteAside="Txt applies a role through its variant prop; markup applies the same role as text-<role>."
     >
       <FoundationSection

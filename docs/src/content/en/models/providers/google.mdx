@@ -7,7 +7,7 @@ description: "Browse Google model IDs, capabilities, context windows, and pricin
 
 # <img src="https://models.dev/logos/google.svg" alt="Google logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Google
 
-Access 36 Google models through Mastra's model router. Authentication is handled automatically using one of the following environment variables: `GOOGLE_API_KEY`, `GOOGLE_GENERATIVE_AI_API_KEY`.
+Access 37 Google models through Mastra's model router. Authentication is handled automatically using one of the following environment variables: `GOOGLE_API_KEY`, `GOOGLE_GENERATIVE_AI_API_KEY`.
 
 Learn more in the [Google documentation](https://ai.google.dev/gemini-api/docs/models).
 
@@ -31,7 +31,7 @@ const response = await agent.generate("Hello!");
 
 // Stream a response
 const stream = await agent.stream("Tell me a story");
-for await (const chunk of stream) {
+for await (const chunk of stream.textStream) {
   console.log(chunk);
 }
 ```
@@ -77,6 +77,30 @@ for await (const chunk of stream) {
     "outputCost": 0.4
   },
   {
+    "model": "google/gemini-2.5-flash-preview-tts",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": false,
+    "reasoning": false,
+    "contextWindow": 8192,
+    "maxOutput": 16384,
+    "inputCost": 0.5,
+    "outputCost": 10
+  },
+  {
+    "model": "google/gemini-2.5-pro-preview-tts",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": false,
+    "reasoning": false,
+    "contextWindow": 8192,
+    "maxOutput": 16384,
+    "inputCost": 1,
+    "outputCost": 20
+  },
+  {
     "model": "google/gemini-3-flash-preview",
     "imageInput": true,
     "audioInput": true,
@@ -101,11 +125,23 @@ for await (const chunk of stream) {
     "outputCost": 12
   },
   {
+    "model": "google/gemini-3.1-flash-lite",
+    "imageInput": true,
+    "audioInput": true,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 65536,
+    "inputCost": 0.25,
+    "outputCost": 1.5
+  },
+  {
     "model": "google/gemini-3.1-flash-lite-image",
     "imageInput": true,
     "audioInput": false,
     "videoInput": true,
-    "toolUsage": true,
+    "toolUsage": false,
     "reasoning": true,
     "contextWindow": 65536,
     "maxOutput": 4096,
@@ -123,6 +159,18 @@ for await (const chunk of stream) {
     "maxOutput": 65536,
     "inputCost": 0.75,
     "outputCost": 4.5
+  },
+  {
+    "model": "google/gemini-3.1-flash-tts-preview",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": false,
+    "reasoning": false,
+    "contextWindow": 8192,
+    "maxOutput": 16384,
+    "inputCost": 1,
+    "outputCost": 20
   },
   {
     "model": "google/gemini-3.1-pro-preview",
@@ -181,8 +229,8 @@ for await (const chunk of stream) {
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 65536,
-    "inputCost": 0.75,
-    "outputCost": 3.75
+    "inputCost": 1.5,
+    "outputCost": 7.5
   },
   {
     "model": "google/gemini-3.8-flash",
@@ -193,20 +241,8 @@ for await (const chunk of stream) {
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 65536,
-    "inputCost": 0.75,
-    "outputCost": 3.75
-  },
-  {
-    "model": "google/gemini-4-argon",
-    "imageInput": true,
-    "audioInput": true,
-    "videoInput": true,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1048576,
-    "maxOutput": 32768,
-    "inputCost": 4,
-    "outputCost": 20
+    "inputCost": 1.5,
+    "outputCost": 7.5
   },
   {
     "model": "google/gemini-4-carbon",
@@ -245,6 +281,18 @@ for await (const chunk of stream) {
     "outputCost": 15
   },
   {
+    "model": "google/gemini-embedding-001",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": false,
+    "reasoning": false,
+    "contextWindow": 2048,
+    "maxOutput": 1,
+    "inputCost": 0.15,
+    "outputCost": null
+  },
+  {
     "model": "google/gemini-embedding-2",
     "imageInput": true,
     "audioInput": true,
@@ -265,8 +313,8 @@ for await (const chunk of stream) {
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 65536,
-    "inputCost": 0.75,
-    "outputCost": 3.75
+    "inputCost": 1.5,
+    "outputCost": 7.5
   },
   {
     "model": "google/gemini-flash-lite-latest",
@@ -279,6 +327,18 @@ for await (const chunk of stream) {
     "maxOutput": 65536,
     "inputCost": 0.3,
     "outputCost": 2.5
+  },
+  {
+    "model": "google/gemini-helium",
+    "imageInput": true,
+    "audioInput": true,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 65536,
+    "inputCost": 1.5,
+    "outputCost": 7.5
   },
   {
     "model": "google/gemini-pro-latest",
@@ -355,6 +415,7 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "custom-agent",
   name: "custom-agent",
+  instructions: "You are a helpful assistant",
   model: {
     id: "google/deep-research-max-preview-04-2026",
     apiKey: process.env.GOOGLE_API_KEY,GOOGLE_GENERATIVE_AI_API_KEY,
@@ -373,8 +434,9 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "dynamic-agent",
   name: "Dynamic Agent",
+  instructions: "You are a helpful assistant",
   model: ({ requestContext }) => {
-    const useAdvanced = requestContext.task === "complex";
+    const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
       ? "google/lyria-3-pro-preview"
       : "google/deep-research-max-preview-04-2026";
@@ -402,13 +464,13 @@ const response = await agent.generate("Hello!", {
   content={[
     {
         "name": "responseModalities",
-        "type": "(\"TEXT\" | \"IMAGE\")[] | undefined",
+        "type": "(\"TEXT\" | \"IMAGE\" | \"AUDIO\")[] | undefined",
         "description": "",
         "isOptional": true
     },
     {
         "name": "thinkingConfig",
-        "type": "{ thinkingBudget?: number | undefined; includeThoughts?: boolean | undefined; thinkingLevel?: \"minimal\" | \"low\" | \"medium\" | \"high\" | undefined; } | undefined",
+        "type": "{ thinkingBudget?: number | undefined; includeThoughts?: boolean | undefined; thinkingLevel?: \"minimal\" | \"medium\" | \"high\" | \"low\" | \"xhigh\" | undefined; } | undefined",
         "description": "",
         "isOptional": true
     },
@@ -426,7 +488,7 @@ const response = await agent.generate("Hello!", {
     },
     {
         "name": "safetySettings",
-        "type": "{ category: \"HARM_CATEGORY_UNSPECIFIED\" | \"HARM_CATEGORY_HATE_SPEECH\" | \"HARM_CATEGORY_DANGEROUS_CONTENT\" | \"HARM_CATEGORY_HARASSMENT\" | \"HARM_CATEGORY_SEXUALLY_EXPLICIT\" | \"HARM_CATEGORY_CIVIC_INTEGRITY\"; threshold: \"HARM_BLOCK_THRESHOLD_UNSPECIFIED\" | ... 4 more ... | \"OFF\"; }[] | undefined",
+        "type": "{ category: \"HARM_CATEGORY_UNSPECIFIED\" | \"HARM_CATEGORY_HATE_SPEECH\" | \"HARM_CATEGORY_DANGEROUS_CONTENT\" | \"HARM_CATEGORY_HARASSMENT\" | \"HARM_CATEGORY_SEXUALLY_EXPLICIT\" | ... 5 more ... | \"HARM_CATEGORY_JAILBREAK\"; threshold: \"HARM_BLOCK_THRESHOLD_UNSPECIFIED\" | ... 4 more ... | \"OFF\"; }[] | undefined",
         "description": "",
         "isOptional": true
     },
@@ -456,7 +518,7 @@ const response = await agent.generate("Hello!", {
     },
     {
         "name": "imageConfig",
-        "type": "{ aspectRatio?: \"1:1\" | \"2:3\" | \"3:2\" | \"3:4\" | \"4:3\" | \"4:5\" | \"5:4\" | \"9:16\" | \"16:9\" | \"21:9\" | \"1:8\" | \"8:1\" | \"1:4\" | \"4:1\" | undefined; imageSize?: \"1K\" | \"2K\" | \"4K\" | \"512\" | undefined; personGeneration?: \"PERSON_GENERATION_UNSPECIFIED\" | ... 3 more ... | undefined; prominentPeople?: \"PROMINENT_PEOPLE_UNSPEC...",
+        "type": "{ aspectRatio?: \"1:1\" | \"2:3\" | \"3:2\" | \"3:4\" | \"4:3\" | \"4:5\" | \"5:4\" | \"9:16\" | \"16:9\" | \"21:9\" | \"1:8\" | \"8:1\" | \"1:4\" | \"4:1\" | undefined; imageSize?: \"1K\" | \"2K\" | \"4K\" | \"8K\" | \"512\" | undefined; ... 4 more ...; imageOutputOptions?: { ...; } | undefined; } | undefined",
         "description": "",
         "isOptional": true
     },

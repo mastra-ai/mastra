@@ -33,6 +33,24 @@ See [Custom API Routes](/docs/server/custom-api-routes#authentication) for contr
 The default auth configuration protects `/api/*` and treats `/api`, `/api/auth/*` as public. When you set a custom `server.apiPrefix`, those defaults no longer match and built-in routes fall outside the protected pattern. Update `server.auth.protected` and `server.auth.public` to reference your new prefix.
 :::
 
+### Routes that stay public
+
+Some built-in routes skip authentication on every server. Adding them to `server.auth.protected` doesn't change that, and `server.middleware` doesn't run for them. The paths below use the default `/api` prefix; with a custom `server.apiPrefix`, that prefix replaces `/api`:
+
+- Auth routes Studio needs before a user signs in: `GET /api/auth/capabilities`, `GET /api/auth/me`, `/api/auth/sso/login`, `/api/auth/sso/callback`, `/api/auth/logout`, `/api/auth/refresh`, `/api/auth/credentials/sign-in`, and `/api/auth/credentials/sign-up`.
+- Channel webhooks at `POST /api/agents/<agentId>/channels/<platform>/webhook`, when the agent has [channels](/docs/channels) configured.
+- The MCP server card at `/api/mcp/server-card`, served with the built-in MCP server. With a custom `server.mcp.path`, such as `/rpc`, it moves to `/api/rpc/server-card`.
+- When MCP OAuth discovery is turned on, the OAuth metadata at both `/.well-known/oauth-protected-resource` and its path-suffixed form for the MCP endpoint, `/.well-known/oauth-protected-resource/api/mcp` by default, or `/.well-known/oauth-protected-resource/api/rpc` with `server.mcp.path` set to `/rpc`. These are mounted at the server root, outside the API prefix.
+
+The standard Mastra server (`mastra dev`, `mastra build`) also registers these routes before its auth middleware runs, so neither `server.auth` nor `server.middleware` can gate them:
+
+- `GET /health`, which returns `{ "success": true }`.
+- The API welcome route, `GET /api` by default, only in development or when `server.build.swaggerUI` is enabled.
+
+`/swagger-ui` is different: it's served only in development or when `server.build.swaggerUI` is enabled, and it's registered after `server.middleware`, so a middleware entry whose `path` matches `/swagger-ui` runs for it and can gate it.
+
+To put `/health` or the welcome route behind authentication, run Mastra through a [server adapter](/docs/server/server-adapters) such as Hono, where you own the app and can add middleware before Mastra's routes, or block them at a reverse proxy. A server adapter doesn't register `/health`, which leaves the health check route and its auth up to you.
+
 :::note
 
 Authentication for Studio is supported by Simple Auth, JWT, WorkOS, Better Auth, Google, and Clerk. Available login methods and required configuration depend on the provider. See the provider's guide for Studio single sign-on (SSO) setup, which can require credentials beyond those used for API token verification.

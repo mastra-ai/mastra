@@ -23,9 +23,7 @@ export function SkeletonRows({ label, rows = 3, rowClassName = 'h-5 w-full', cla
   return (
     <div role="status" aria-label={label} className={cn('flex flex-col gap-1.5', className)}>
       {Array.from({ length: rows }, (_, i) => (
-        <Fragment key={i}>
-          {children ?? <Skeleton aria-hidden className={cn('motion-reduce:before:animate-none', rowClassName)} />}
-        </Fragment>
+        <Fragment key={i}>{children ?? <Skeleton aria-hidden className={rowClassName} />}</Fragment>
       ))}
     </div>
   );

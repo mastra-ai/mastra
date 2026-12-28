@@ -1,5 +1,7 @@
 import type { Context } from 'hono';
 
+import { empty, json } from '../api/operation.js';
+import type { OperationContext, OperationInput, OperationResult } from '../api/operation.js';
 import {
   sandboxEnvPathSchema,
   sandboxEnvSetBodySchema,
@@ -31,9 +33,9 @@ const MAX_REPOSITORY_COMMAND_LENGTH = 2_000;
 const MAX_BRANCH_LENGTH = 255;
 const CONTROL_CHAR_RE = /[\0-\x08\x0b\x0c\x0e-\x1f\x7f]/;
 
-async function readJson(context: Context): Promise<unknown | undefined> {
+async function readJson(input: Pick<OperationInput, 'json'> | Context['req']): Promise<unknown | undefined> {
   try {
-    return await context.req.json();
+    return await input.json();
   } catch {
     return undefined;
   }
@@ -148,36 +150,36 @@ export class EnvironmentHandlers {
     return true;
   }
 
-  async get(context: Context, scope: EnvironmentScope): Promise<Response> {
+  async get(scope: EnvironmentScope): Promise<OperationResult> {
     const project = await this.#project(scope);
-    if (!project) return context.json({ error: 'Project not found' }, 404);
-    return context.json(await this.environmentPayload(scope.orgId, project));
+    if (!project) return json({ error: 'Project not found' }, 404);
+    return json(await this.environmentPayload(scope.orgId, project));
   }
 
-  async update(context: Context, scope: EnvironmentScope): Promise<Response> {
+  async update(input: OperationInput, scope: EnvironmentScope): Promise<OperationResult> {
     const project = await this.#project(scope);
-    if (!project) return context.json({ error: 'Project not found' }, 404);
-    const parsed = updateProjectEnvironmentBodySchema.safeParse(await readJson(context));
-    if (!parsed.success) return context.json({ error: 'invalid_environment' }, 400);
+    if (!project) return json({ error: 'Project not found' }, 404);
+    const parsed = updateProjectEnvironmentBodySchema.safeParse(await readJson(input));
+    if (!parsed.success) return json({ error: 'invalid_environment' }, 400);
     const { repositories: repositoryPatches, settings: settingsPatch, buildTriggers, ...projectInput } = parsed.data;
-    const input: UpdateFactoryProjectInput = projectInput;
+    const patch: UpdateFactoryProjectInput = projectInput;
     const runner = this.deps.environmentBuilds;
     if (buildTriggers !== undefined) {
-      if (!runner) return context.json({ error: 'no_builds' }, 400);
-      if (buildTriggers.push?.enabled !== undefined) input.buildOnPushEnabled = buildTriggers.push.enabled;
+      if (!runner) return json({ error: 'no_builds' }, 400);
+      if (buildTriggers.push?.enabled !== undefined) patch.buildOnPushEnabled = buildTriggers.push.enabled;
       if (buildTriggers.push?.debounceMinutes !== undefined) {
-        input.buildPushDebounceMinutes = buildTriggers.push.debounceMinutes;
+        patch.buildPushDebounceMinutes = buildTriggers.push.debounceMinutes;
       }
       if (buildTriggers.schedule) {
         if (!runner.scheduleAvailable) {
-          if (buildTriggers.schedule.enabled) return context.json({ error: 'schedules_unavailable' }, 400);
+          if (buildTriggers.schedule.enabled) return json({ error: 'schedules_unavailable' }, 400);
         } else {
           const { cron, timezone } = buildTriggers.schedule;
           const stored = await readSchedule(runner.schedules()!, project.id);
           const nextCron = cron ?? stored.cron;
           // Disabling a schedule that never existed needs no cron: it is a no-op.
           if (!nextCron && buildTriggers.schedule.enabled)
-            return context.json(
+            return json(
               {
                 error: 'invalid_environment',
                 issues: [{ message: 'cron is required', path: ['buildTriggers', 'schedule', 'cron'] }],
@@ -187,7 +189,7 @@ export class EnvironmentHandlers {
           const nextTimezone = timezone ?? stored.timezone ?? undefined;
           const message = nextCron ? invalidCronMessage(nextCron, nextTimezone) : undefined;
           if (message) {
-            return context.json(
+            return json(
               { error: 'invalid_environment', issues: [{ message, path: ['buildTriggers', 'schedule', 'cron'] }] },
               400,
             );
@@ -196,24 +198,24 @@ export class EnvironmentHandlers {
       }
     }
     let updated = project;
-    if (Object.keys(input).length > 0 || settingsPatch !== undefined || repositoryPatches !== undefined) {
+    if (Object.keys(patch).length > 0 || settingsPatch !== undefined || repositoryPatches !== undefined) {
       const result = await this.deps.environment.update(scope.orgId, scope.projectId, {
-        input,
+        input: patch,
         ...(settingsPatch !== undefined ? { settings: settingsPatch } : {}),
         ...(repositoryPatches !== undefined ? { repositories: repositoryPatches } : {}),
       });
       if ('error' in result) {
         switch (result.error) {
           case 'no_sandbox':
-            return context.json({ error: 'no_sandbox' }, 400);
+            return json({ error: 'no_sandbox' }, 400);
           case 'repository_not_found':
-            return context.json({ error: 'Project repository not found' }, 404);
+            return json({ error: 'Project repository not found' }, 404);
           case 'incomplete_reorder':
-            return context.json({ error: 'invalid_environment' }, 400);
+            return json({ error: 'invalid_environment' }, 400);
           case 'invalid_settings':
-            return context.json({ error: 'invalid_environment', issues: result.issues }, 400);
+            return json({ error: 'invalid_environment', issues: result.issues }, 400);
           case 'project_not_found':
-            return context.json({ error: 'Project not found' }, 404);
+            return json({ error: 'Project not found' }, 404);
         }
       }
       updated = result.project;
@@ -231,7 +233,7 @@ export class EnvironmentHandlers {
           ...(timezone ? { timezone } : {}),
         });
     }
-    return context.json(await this.environmentPayload(scope.orgId, updated));
+    return json(await this.environmentPayload(scope.orgId, updated));
   }
 
   async updateRepository(context: Context, scope: EnvironmentScope, projectRepositoryId: string): Promise<Response> {
@@ -241,7 +243,7 @@ export class EnvironmentHandlers {
       id: projectRepositoryId,
     });
     if (!found) return context.json({ error: 'Project repository not found' }, 404);
-    const input = parseRepositoryUpdateInput(await readJson(context));
+    const input = parseRepositoryUpdateInput(await readJson(context.req));
     if (!input) return context.json({ error: 'invalid_project_repository' }, 400);
     const projectRepository = await found.handle.projectRepositories.update({
       orgId: scope.orgId,
@@ -294,34 +296,34 @@ export class SandboxEnvHandlers {
   constructor(private readonly deps: SandboxEnvHandlersDeps) {}
 
   /** Validates the `:name` param; the schema names why a name is refused. */
-  #name(context: Context): { name: string } | { response: Response } {
-    const parsed = sandboxEnvPathSchema.shape.name.safeParse(context.req.param('name'));
+  #name(input: OperationInput): { name: string } | { response: OperationResult } {
+    const parsed = sandboxEnvPathSchema.shape.name.safeParse(input.param('name'));
     if (parsed.success) return { name: parsed.data };
-    const name = context.req.param('name') ?? '';
+    const name = input.param('name') ?? '';
     return {
-      response: context.json(
+      response: json(
         { error: 'invalid_name', message: `${name}: ${parsed.error.issues[0]?.message ?? 'Invalid name.'}` },
         400,
       ),
     };
   }
 
-  async #body(context: Context): Promise<{ body: unknown } | { response: Response }> {
-    const type = context.req.header('content-type') ?? '';
+  async #body(input: OperationInput): Promise<{ body: unknown } | { response: OperationResult }> {
+    const type = input.contentType() ?? '';
     if (!/^application\/json\b/i.test(type)) {
-      return { response: context.json({ error: 'unsupported_media_type' }, 415) };
+      return { response: json({ error: 'unsupported_media_type' }, 415) };
     }
     try {
-      return { body: await context.req.json() };
+      return { body: await input.json() };
     } catch {
-      return { response: context.json({ error: 'invalid_body' }, 400) };
+      return { response: json({ error: 'invalid_body' }, 400) };
     }
   }
 
   /** Audit is best-effort: an event the mirror rejects must never fail the write. */
-  async #audit(context: Context, scope: EnvironmentScope, input: Omit<EmitAuditInput, 'factoryProjectId'>) {
+  async #audit(ctx: OperationContext, scope: EnvironmentScope, input: Omit<EmitAuditInput, 'factoryProjectId'>) {
     try {
-      await this.deps.audit?.emit({ context, input: { ...input, factoryProjectId: scope.projectId } });
+      if (this.deps.audit) await ctx.audit(this.deps.audit, { ...input, factoryProjectId: scope.projectId });
     } catch (error) {
       console.warn('[factory] Failed to record sandbox env audit event', {
         action: input.action,
@@ -330,8 +332,8 @@ export class SandboxEnvHandlers {
     }
   }
 
-  #refused(context: Context) {
-    return context.json(
+  #refused() {
+    return json(
       {
         error: 'encryption_not_configured',
         message: 'Configure a credential encryption key before saving sandbox environment variables.',
@@ -340,20 +342,20 @@ export class SandboxEnvHandlers {
     );
   }
 
-  async list(context: Context, scope: EnvironmentScope): Promise<Response> {
+  async list(scope: EnvironmentScope): Promise<OperationResult> {
     const envs = await this.deps.sandboxEnvs.list(scope.orgId, scope.projectId);
-    return context.json({ envs: envs.map(sandboxEnvPayload), writable: this.deps.writable });
+    return json({ envs: envs.map(sandboxEnvPayload), writable: this.deps.writable });
   }
 
-  async set(context: Context, scope: EnvironmentScope): Promise<Response> {
-    const name = this.#name(context);
+  async set(input: OperationInput, ctx: OperationContext, scope: EnvironmentScope): Promise<OperationResult> {
+    const name = this.#name(input);
     if ('response' in name) return name.response;
-    if (!this.deps.writable) return this.#refused(context);
-    const body = await this.#body(context);
+    if (!this.deps.writable) return this.#refused();
+    const body = await this.#body(input);
     if ('response' in body) return body.response;
     const parsed = sandboxEnvSetBodySchema.safeParse(body.body);
     if (!parsed.success) {
-      return context.json({ error: 'invalid_sandbox_env', message: parsed.error.issues[0]?.message }, 400);
+      return json({ error: 'invalid_sandbox_env', message: parsed.error.issues[0]?.message }, 400);
     }
     const env = await this.deps.sandboxEnvs.set(
       scope.orgId,
@@ -361,24 +363,24 @@ export class SandboxEnvHandlers {
       { name: name.name, value: parsed.data.value, appliesTo: parsed.data.appliesTo },
       scope.userId,
     );
-    await this.#audit(context, scope, {
+    await this.#audit(ctx, scope, {
       action: 'factory.sandbox_env.set',
       targets: [{ type: 'sandbox_env', id: env.name, name: env.name }],
       metadata: { appliesTo: env.appliesTo },
     });
     this.deps.onEnvironmentSaved?.(scope.projectId);
-    return context.json({ env: sandboxEnvPayload(env) });
+    return json({ env: sandboxEnvPayload(env) });
   }
 
-  async update(context: Context, scope: EnvironmentScope): Promise<Response> {
-    const name = this.#name(context);
+  async update(input: OperationInput, ctx: OperationContext, scope: EnvironmentScope): Promise<OperationResult> {
+    const name = this.#name(input);
     if ('response' in name) return name.response;
-    if (!this.deps.writable) return this.#refused(context);
-    const body = await this.#body(context);
+    if (!this.deps.writable) return this.#refused();
+    const body = await this.#body(input);
     if ('response' in body) return body.response;
     const parsed = sandboxEnvUpdateBodySchema.safeParse(body.body);
     if (!parsed.success) {
-      return context.json({ error: 'invalid_sandbox_env', message: parsed.error.issues[0]?.message }, 400);
+      return json({ error: 'invalid_sandbox_env', message: parsed.error.issues[0]?.message }, 400);
     }
     const env = await this.deps.sandboxEnvs.updateAppliesTo(
       scope.orgId,
@@ -387,28 +389,28 @@ export class SandboxEnvHandlers {
       parsed.data.appliesTo,
       scope.userId,
     );
-    if (!env) return context.json({ error: 'Variable not found', message: 'Variable not found.' }, 404);
-    await this.#audit(context, scope, {
+    if (!env) return json({ error: 'Variable not found', message: 'Variable not found.' }, 404);
+    await this.#audit(ctx, scope, {
       action: 'factory.sandbox_env.updated',
       targets: [{ type: 'sandbox_env', id: env.name, name: env.name }],
       metadata: { appliesTo: env.appliesTo },
     });
     this.deps.onEnvironmentSaved?.(scope.projectId);
-    return context.json({ env: sandboxEnvPayload(env) });
+    return json({ env: sandboxEnvPayload(env) });
   }
 
-  async delete(context: Context, scope: EnvironmentScope): Promise<Response> {
-    const name = this.#name(context);
+  async delete(input: OperationInput, ctx: OperationContext, scope: EnvironmentScope): Promise<OperationResult> {
+    const name = this.#name(input);
     if ('response' in name) return name.response;
     // Deleting stays allowed without encryption, so a plaintext value can always be removed.
     if (!(await this.deps.sandboxEnvs.delete(scope.orgId, scope.projectId, name.name))) {
-      return context.json({ error: 'Variable not found', message: 'Variable not found.' }, 404);
+      return json({ error: 'Variable not found', message: 'Variable not found.' }, 404);
     }
-    await this.#audit(context, scope, {
+    await this.#audit(ctx, scope, {
       action: 'factory.sandbox_env.deleted',
       targets: [{ type: 'sandbox_env', id: name.name, name: name.name }],
     });
     this.deps.onEnvironmentSaved?.(scope.projectId);
-    return context.body(null, 204);
+    return empty(204);
   }
 }

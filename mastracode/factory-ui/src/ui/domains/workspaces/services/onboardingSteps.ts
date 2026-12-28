@@ -32,13 +32,13 @@ export function modelSectionIndex(local: boolean): number | undefined {
 
 /** First section still missing a choice; Model once Codebase and Work are settled. */
 export function nextOnboardingStep(draft: OnboardingDraft): OnboardingStep {
-  if (!draft.repository) return 'vcs';
+  if (!draft.repositories?.length) return 'vcs';
   if (!draft.workConfirmed) return 'project-management';
   return 'model';
 }
 
-/** A draft without a repository always reopens Codebase; otherwise the stored open section wins. */
+/** A draft without repositories always reopens Codebase; otherwise the stored open section wins. */
 export function restoredOnboardingStep(saved: OnboardingStep | undefined, draft: OnboardingDraft): OnboardingStep {
-  if (!draft.repository) return 'vcs';
+  if (!draft.repositories?.length) return 'vcs';
   return saved ?? nextOnboardingStep(draft);
 }

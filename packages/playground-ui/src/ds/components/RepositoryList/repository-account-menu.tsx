@@ -31,7 +31,8 @@ export function RepositoryAccountMenu({ accounts, accountKey, onAccountKeyChange
           <InputGroupButton
             size={picked ? 'sm' : 'icon-sm'}
             aria-label={picked ? `Filter by account, showing ${picked.name}` : 'Filter by account'}
-            className={picked ? 'max-w-40 gap-1 bg-fill px-1.5 text-foreground' : undefined}
+            variant={picked ? 'subtle' : 'ghost'}
+            className={picked ? 'max-w-40' : undefined}
           >
             <IconFilter2 />
             {picked && (

@@ -5,8 +5,10 @@ import { createMastraStorageCompositionTests } from './composite-tests';
 import {
   createKnowledgeImporterHostTests,
   createKnowledgeHostedImporterHostTests,
+  createKnowledgeImporterReadbackTests,
   createKnowledgeImportersStorageTests,
   createKnowledgePageStoreTests,
+  createKnowledgeSequenceTests,
   createKnowledgeUnicodeCaseSearchTests,
 } from './domains/knowledge';
 import { createObservabilityVNextTests } from './domains/observability-vnext';
@@ -44,6 +46,9 @@ createObservabilityVNextTests({
 createKnowledgePageStoreTests(async () => (await new MockStore().getStore('knowledge'))!);
 createKnowledgeUnicodeCaseSearchTests(async () => (await new MockStore().getStore('knowledge'))!);
 
+// The sequence item contract (r437) against the in-memory reference store.
+createKnowledgeSequenceTests(async () => (await new MockStore().getStore('knowledge'))!);
+
 // The shared importer bookkeeping contract (r347 O2) against the in-memory reference store. One
 // process, so the reader is the same store and transactions are serialized.
 createKnowledgeImportersStorageTests(async () => {
@@ -54,3 +59,4 @@ createKnowledgeImportersStorageTests(async () => {
 // The local importer host (r347 O3) through Knowledge, on a fresh in-memory store per test.
 createKnowledgeImporterHostTests(async () => ({ storage: new MockStore(), cleanup: async () => {} }));
 createKnowledgeHostedImporterHostTests(async () => ({ storage: new MockStore(), cleanup: async () => {} }));
+createKnowledgeImporterReadbackTests(async () => ({ storage: new MockStore(), cleanup: async () => {} }));

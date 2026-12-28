@@ -1,4 +1,3 @@
-import type { EntityType } from '@mastra/core/observability';
 import { ActionRow } from '@mastra/playground-ui/components/ActionRow';
 import { DateTimeRangePicker } from '@mastra/playground-ui/components/DateTimeRangePicker';
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
@@ -6,6 +5,7 @@ import { PropertyFilterCreator } from '@mastra/playground-ui/components/Property
 import { LogDataPanel } from '@mastra/playground-ui/domains/logs/components/log-data-panel';
 import { LogsErrorContent } from '@mastra/playground-ui/domains/logs/components/logs-error-content';
 import { LogsListView } from '@mastra/playground-ui/domains/logs/components/logs-list-view';
+import type { LogsListViewProps } from '@mastra/playground-ui/domains/logs/components/logs-list-view';
 import { LogsToolbar } from '@mastra/playground-ui/domains/logs/components/logs-toolbar';
 import { NoLogsInfo } from '@mastra/playground-ui/domains/logs/components/no-logs-info';
 import { useLogsFilterPersistence } from '@mastra/playground-ui/domains/logs/hooks/use-logs-filter-persistence';
@@ -22,15 +22,18 @@ import { useUrlSort } from '@mastra/playground-ui/sort/use-url-sort';
 import { useLogs } from '@mastra/react/hooks/logs';
 import { useEntityNames, useEnvironments, useServiceNames, useTags } from '@mastra/react/hooks/traces';
 import { useCallback, useMemo, useState } from 'react';
-import { useSearchParams } from 'react-router';
+import { useNavigate, useSearchParams } from 'react-router';
 import { PageBreadcrumbs } from '@/components/ui/page-breadcrumbs';
+import { StudioSessionExpired } from '@/domains/auth/components/studio-session-expired';
 import { navCrumb } from '@/domains/navigation/crumbs';
 import { TraceSpanPanel } from '@/domains/traces/components/trace-span-panel';
+import { traceScoreLink } from '@/lib/app-routing';
 
 const crumbs = [navCrumb('/logs')];
 
 export default function LogsPage() {
   const [searchParams, setSearchParams] = useSearchParams();
+  const navigate = useNavigate();
   const url = useLogsUrlState(searchParams, setSearchParams);
   const { sort, onSortChange } = useUrlSort({
     searchParams,
@@ -51,7 +54,7 @@ export default function LogsPage() {
 
   const { data: availableTags = [], isPending: isTagsLoading } = useTags();
   const { data: rootEntityNameSuggestions = [], isPending: isEntityNamesLoading } = useEntityNames({
-    entityType: url.selectedEntityOption?.entityType as EntityType | undefined,
+    entityType: url.selectedEntityOption?.entityType,
     rootOnly: true,
   });
   const { data: discoveredEnvironments = [], isPending: isEnvironmentsLoading } = useEnvironments();
@@ -99,7 +102,6 @@ export default function LogsPage() {
     isLoading: isLoadingLogs,
     error: logsError,
     isFetchingNextPage,
-    hasNextPage,
     setEndOfListElement,
   } = useLogs({ filters: logsFilters, orderBy });
 
@@ -152,7 +154,7 @@ export default function LogsPage() {
       </ActionRow>
 
       <LogsToolbar
-        isLoading={isLoadingLogs}
+        disabled={isLoadingLogs}
         filterFields={filterFields}
         filterTokens={url.filterTokens}
         onFilterTokensChange={url.handleFilterTokensChange}
@@ -170,7 +172,12 @@ export default function LogsPage() {
       <PageLayout variant="page" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />} actionRow={actionRow}>
         <h1 className="sr-only">Logs</h1>
         <div className="flex h-full items-center justify-center">
-          <LogsErrorContent error={logsError} resource="logs" errorTitle="Failed to load logs" />
+          <LogsErrorContent
+            sessionExpired={<StudioSessionExpired />}
+            error={logsError}
+            resource="logs"
+            errorTitle="Failed to load logs"
+          />
         </div>
       </PageLayout>
     );
@@ -190,12 +197,10 @@ export default function LogsPage() {
   return (
     <PageLayout variant="page" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />} actionRow={actionRow}>
       <h1 className="sr-only">Logs</h1>
-      <LogsListView
-        logs={logs}
+      <LogsList
         isLoading={isLoadingLogs}
-        isFetchingNextPage={isFetchingNextPage}
-        hasNextPage={hasNextPage}
-        setEndOfListElement={setEndOfListElement}
+        logs={logs}
+        footer={<LogsListFooter isFetchingNextPage={isFetchingNextPage} setEndOfListElement={setEndOfListElement} />}
         logIdMap={logIdMap}
         featuredLogId={url.featuredLogId}
         onLogClick={handleLogClick}
@@ -216,7 +221,25 @@ export default function LogsPage() {
         selectedSpanId={url.featuredSpanId ?? null}
         onSpanSelect={handleSpanSelect}
         onClose={handleTraceClose}
+        onScoreSelect={scoreId => {
+          if (url.featuredTraceId) void navigate(traceScoreLink(url.featuredTraceId, scoreId));
+        }}
       />
     </PageLayout>
   );
+}
+
+/** The list, or its skeleton while the first page loads. */
+function LogsList({ isLoading, ...list }: LogsListViewProps & { isLoading: boolean }) {
+  if (isLoading) return <LogsListView.Skeleton />;
+  return <LogsListView {...list} />;
+}
+
+/** The paging footer: a loading line while the next page loads. */
+function LogsListFooter({
+  isFetchingNextPage,
+  setEndOfListElement,
+}: Pick<ReturnType<typeof useLogs>, 'isFetchingNextPage' | 'setEndOfListElement'>) {
+  if (isFetchingNextPage) return <LogsListView.LoadingMore setEndOfListElement={setEndOfListElement} />;
+  return <LogsListView.NextPage setEndOfListElement={setEndOfListElement} />;
 }

@@ -3,7 +3,7 @@ import type { ToolsInput } from '@mastra/core/agent';
 import type { FGARouteConfig, MastraFGAPermissionInput } from '@mastra/core/auth/ee';
 import type { WaitUntilFn } from '@mastra/core/channels';
 import type { RequestContext } from '@mastra/core/request-context';
-import type { ApiRoute, MastraMCPToolset, ValidationErrorHook } from '@mastra/core/server';
+import type { ApiRoute, MastraMCPToolset, ValidationErrorHook, ValidationErrorResponse } from '@mastra/core/server';
 import type * as z from 'zod/v4';
 import type { InMemoryTaskStore } from '../../a2a/store';
 import type { BuiltinMCPCapabilities } from '../../mcp/capabilities';
@@ -184,6 +184,8 @@ export type ServerRoute<
    */
   fga?: FGARouteConfig;
   onValidationError?: ValidationErrorHook;
+  /** Builds the response when the request body cannot be parsed (e.g. malformed JSON). */
+  onBodyParseError?: (error: { message: string }) => ValidationErrorResponse;
   /** Exposes this route as a tool on the built-in Mastra MCP server. */
   mcp?: RouteMCPConfig;
   /**

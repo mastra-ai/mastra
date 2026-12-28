@@ -4,7 +4,7 @@ import { DataCodeSection } from './data-code-section';
 import { IconCodeBrackets } from '@/ds/icons/central/IconCodeBrackets';
 
 const meta: Meta<typeof DataCodeSection> = {
-  title: 'Composite/DataCodeSection',
+  title: 'Design System/Composite/DataCodeSection',
   component: DataCodeSection,
   decorators: [
     Story => (

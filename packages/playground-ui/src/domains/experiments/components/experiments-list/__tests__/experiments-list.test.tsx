@@ -5,9 +5,9 @@ import { screen, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
-import { ExperimentsList, filterExperiments } from '..';
-import type { ExperimentsListProps, ExperimentsListRowsProps } from '..';
 import { completedExperiment, experiments } from '../../__tests__/fixtures/experiments';
+import { ExperimentsList, filterExperiments } from '../index';
+import type { ExperimentsListProps, ExperimentsListRowsProps } from '../index';
 import { TestLinkProvider } from '@/test/link-provider';
 import { recordRequests } from '@/test/record-requests';
 import { renderWithProviders } from '@/test/render';

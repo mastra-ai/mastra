@@ -24,11 +24,20 @@ export interface GithubRefreshTarget {
   mint?: () => Promise<string>;
 }
 
+/**
+ * The workspace resolver writes these keys on every resolution. Agent memoizes a resolution only
+ * while the request context is unchanged, and any `set` counts as a change, so a key is written
+ * only when its value differs.
+ */
+function setIfChanged(requestContext: RequestContext, key: string, value: unknown): void {
+  if (requestContext.get(key) !== value) requestContext.set(key, value);
+}
+
 /** Recorded by the workspace resolver once it has authorized a GitHub-backed
  * session, before the sandbox starts, so the refresh tool is offered only to
  * sessions it can serve. */
 export function registerGithubRefreshTarget(requestContext: RequestContext, target: GithubRefreshTarget): void {
-  requestContext.set(GITHUB_REFRESH_TARGET_CONTEXT_KEY, target);
+  setIfChanged(requestContext, GITHUB_REFRESH_TARGET_CONTEXT_KEY, target);
 }
 
 export function getGithubRefreshTarget(requestContext: RequestContext): GithubRefreshTarget | undefined {
@@ -36,23 +45,23 @@ export function getGithubRefreshTarget(requestContext: RequestContext): GithubRe
 }
 
 export function registerGithubTokenInjector(requestContext: RequestContext, injector: GithubTokenInjector): void {
-  requestContext.set(GITHUB_TOKEN_INJECTOR_RESOLVER_CONTEXT_KEY, undefined);
-  requestContext.set(GITHUB_TOKEN_INJECTOR_CONTEXT_KEY, injector);
+  setIfChanged(requestContext, GITHUB_TOKEN_INJECTOR_RESOLVER_CONTEXT_KEY, undefined);
+  setIfChanged(requestContext, GITHUB_TOKEN_INJECTOR_CONTEXT_KEY, injector);
 }
 
 export function registerGithubTokenInjectorResolver(
   requestContext: RequestContext,
   resolver: GithubTokenInjectorResolver,
 ): void {
-  requestContext.set(GITHUB_TOKEN_INJECTOR_CONTEXT_KEY, undefined);
-  requestContext.set(GITHUB_TOKEN_INJECTOR_RESOLVER_CONTEXT_KEY, resolver);
+  setIfChanged(requestContext, GITHUB_TOKEN_INJECTOR_CONTEXT_KEY, undefined);
+  setIfChanged(requestContext, GITHUB_TOKEN_INJECTOR_RESOLVER_CONTEXT_KEY, resolver);
 }
 
 /** Record which PAT kind the active sandbox was provisioned with, so token
  * refresh re-injects the same credential (review-board sandboxes keep the
  * reviewer token instead of being clobbered with the worker token). */
 export function registerGithubPatKind(requestContext: RequestContext, kind: GithubPatKind): void {
-  requestContext.set(GITHUB_PAT_KIND_CONTEXT_KEY, kind);
+  setIfChanged(requestContext, GITHUB_PAT_KIND_CONTEXT_KEY, kind);
 }
 
 export function getRegisteredGithubPatKind(requestContext: RequestContext): GithubPatKind {

@@ -1,5 +1,4 @@
 import type { WorkItem } from '@mastra/client-js';
-import { useBoardCatalog } from '@mastra/react/hooks/factory';
 import type { ReactNode } from 'react';
 import { ListRowLabels, ListRowLinks, ListRowStatus, ListRowTitle } from '../board';
 
@@ -14,7 +13,7 @@ import {
   WorkItemSourceIcon,
 } from './board-card-parts';
 import type { BoardCardStatus } from './board-card-state';
-import { boardOf } from './board-flow';
+import type { BoardInfo } from './board-flow';
 import { sourceCreatedAt, sourceMetadata } from './board-items';
 import { WorkItemBoardListRow } from './board-list-row';
 import type { CardAction } from './card-primary-action';
@@ -47,6 +46,7 @@ export function WorkItemListRow({
   actions,
   menu,
   rework,
+  board,
 }: {
   item: WorkItem;
   href: string;
@@ -66,8 +66,9 @@ export function WorkItemListRow({
   actions: CardAction[];
   menu: ReactNode;
   rework?: ReworkReason;
+  /** The card's board, from the catalog; without it the row shows no review verdict. */
+  board: BoardInfo | undefined;
 }) {
-  const board = boardOf(useBoardCatalog(item.githubProjectId).data, item);
   const verdict = columnReviewVerdict(item, columnStage, board);
   // Native cards have no upstream link to carry their key, so the row shows it as text.
   const nativeKey = item.url === null ? workItemShortReference(item) : undefined;

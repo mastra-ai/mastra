@@ -29,8 +29,17 @@ export const cardSchema = z
   .passthrough();
 
 const runQueueEntrySchema = z.object({
-  decisionId: z.string(),
-  /** `waiting`: no slot yet. `claimed`: a server holds a slot for it, starting or running the run. */
+  /** The entry's own id. Unique within one response. */
+  id: z.string(),
+  /**
+   * The rule decision that starts or wakes the run; `null` for a phase run a host runs on its own
+   * runtime, whose decision already handed it over.
+   */
+  decisionId: z.string().nullable(),
+  /**
+   * `waiting`: not started yet.
+   * `claimed`: going: a server holds a slot for it, or the host that took its kickoff is running it.
+   */
   state: z.enum(['waiting', 'claimed']),
   type: z.enum(['invokeSkill', 'sendMessage', 'signalActivity']),
   /**
@@ -42,7 +51,10 @@ const runQueueEntrySchema = z.object({
   role: z.string().nullable(),
   /** The skill an `invokeSkill` run starts; `null` for a prompt run and for messages and activity. */
   skillName: z.string().nullable(),
-  /** When it became claimable for `waiting`, when it was claimed for `claimed`. */
+  /**
+   * `waiting`: when it became claimable. `claimed`: when its server last renewed its slot, or when
+   * the host took its kickoff; not when the run began.
+   */
   queuedSince: z.string(),
   workItem: z
     .object({
@@ -56,7 +68,11 @@ const runQueueEntrySchema = z.object({
 });
 
 export const runQueueResponseSchema = z.object({
-  /** This server process's run slots; `null` when it runs no dispatcher. Other servers keep their own. */
+  /**
+   * This server process's run slots; `null` when the host does not report them, as a host that
+   * runs phase runs on its own runtime does. Other servers keep their own. `running` and
+   * `queuedCount` count the whole project either way.
+   */
   slots: z
     .object({
       scope: z.literal('server'),
@@ -67,8 +83,9 @@ export const runQueueResponseSchema = z.object({
       interactive: z.object({ inUse: z.number().int(), cap: z.number().int() }),
     })
     .nullable(),
-  /** The project's runs holding a slot on any server. */
+  /** The project's runs going on any server or host. */
   running: z.number().int(),
+  /** Runs going, oldest first; at most 50 of `running`. */
   claimed: z.array(runQueueEntrySchema),
   /** Every waiting run, though `queued` lists at most 50. */
   queuedCount: z.number().int(),
@@ -76,7 +93,7 @@ export const runQueueResponseSchema = z.object({
   queuedByLane: z.object({ automated: z.number().int(), interactive: z.number().int() }),
   /**
    * Waiting replies, then automated runs, each oldest first: interactive runs are claimed before
-   * automated ones. `position` counts within the run's lane.
+   * automated ones, and kickoffs before automated decisions. `position` counts within the run's lane.
    */
   queued: z.array(runQueueEntrySchema.extend({ position: z.number().int().positive() })),
 });
@@ -259,14 +276,33 @@ export interface BoardPhasesRequest {
   item?: string;
 }
 
+/**
+ * What runs now in one project, for one reader. `sessionStatuses` and `cardStatuses` are what a sidebar row and a
+ * board card show, worked out by the same rule. `runningSessionIds` and `parkedSessionIds` are the run facts behind
+ * them, for the few readers that act on the run itself.
+ */
 export const sessionActivityResponseSchema = z.object({
+  /**
+   * Sessions with a run in flight on their thread. A host reads it to notice a run ending, not to show a status:
+   * read `sessionStatuses` for that.
+   */
   runningSessionIds: z.array(z.string()),
-  /** Sessions of a card, or of the reader, whose run waits on a person's answer. */
+  /**
+   * Sessions of a card, or of the reader, whose run waits on a person's answer to one of its tool calls: the
+   * reader can answer it from the session, a submitted plan included. A session whose card waits on a proposed
+   * move is not in it, though `sessionStatuses` shows it waiting.
+   */
   parkedSessionIds: z.array(z.string()),
   /** The status of each card's sidebar row, by card id, for the cards neither idle nor done. */
   cardStatuses: z.record(z.string(), z.enum(SESSION_ROW_STATUSES)),
   /** Cards one of whose sessions is running or parked on a person: no rival run may start on them. */
   sessionHeldCardIds: z.array(z.string()),
+  /**
+   * Each session's own status, by the id its row goes by, for the sessions the reader sees that are
+   * neither idle nor done. A card's row shows its most urgent session's status instead. The status to show for a
+   * session, wherever a host lists it. Absent from older servers.
+   */
+  sessionStatuses: z.record(z.string(), z.enum(SESSION_ROW_STATUSES)).optional(),
   /** Cards in `cardStatuses` working, and waiting on a person. */
   cards: z.object({ working: countSchema, waiting: countSchema }),
 });

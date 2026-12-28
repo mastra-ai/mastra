@@ -273,6 +273,33 @@ Visit [Mastra Client SDK](/docs/server/mastra-client) for more configuration opt
   </TabItem>
 </Tabs>
 
+## Verify the setup
+
+1. Start the Mastra development server:
+
+   ```bash npm2yarn
+   npm run dev
+   ```
+
+1. Call a protected route without credentials:
+
+   ```bash
+   curl -i http://localhost:4111/api/agents
+   ```
+
+   The response is `401 Unauthorized`.
+
+1. Repeat the request with a Google ID token (see [Bearer token](#bearer-token)):
+
+   ```bash
+   curl -i http://localhost:4111/api/agents \
+     -H "Authorization: Bearer <token>"
+   ```
+
+   The response is `200 OK` with a JSON object of your agents.
+
+1. Open [Studio](http://localhost:4111) in a signed-out browser session, sign in with Google, and confirm Studio loads after Google redirects to `http://localhost:4111/api/auth/sso/callback`.
+
 ## Troubleshooting
 
 - **401 after sign-in**: Check that `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `GOOGLE_REDIRECT_URI` match the Google Cloud OAuth client.

@@ -155,7 +155,7 @@ export class MastraAuthWorkos
     });
 
     // Create WorkOS client
-    this.workos = new WorkOS(apiKey, { clientId });
+    this.workos = new WorkOS(apiKey, { ...options?.clientOptions, clientId });
 
     // Create AuthKit config
     this.config = {

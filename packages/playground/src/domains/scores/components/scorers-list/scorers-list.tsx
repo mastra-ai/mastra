@@ -93,14 +93,19 @@ export function ScorersList({
             <DataList.SortableTopCell sortKey="source" sort={sortFor('source')} onSortChange={onSortChange}>
               Source
             </DataList.SortableTopCell>
-            <DataList.SortableTopCell sortKey="agents" sort={sortFor('agents')} onSortChange={onSortChange} align="end">
+            <DataList.SortableTopCell
+              sortKey="agents"
+              sort={sortFor('agents')}
+              onSortChange={onSortChange}
+              align="center"
+            >
               Agents
             </DataList.SortableTopCell>
             <DataList.SortableTopCell
               sortKey="workflows"
               sort={sortFor('workflows')}
               onSortChange={onSortChange}
-              align="end"
+              align="center"
             >
               Workflows
             </DataList.SortableTopCell>
@@ -114,13 +119,13 @@ export function ScorersList({
               long="Agents"
               short={<AgentIcon />}
               tooltip="Number of attached agents"
-              className="text-center"
+              align="center"
             />
             <DataList.TopCellSmart
               long="Workflows"
               short={<WorkflowIcon />}
               tooltip="Number of attached workflows"
-              className="text-center"
+              align="center"
             />
           </>
         )}
@@ -151,8 +156,8 @@ export function ScorersList({
                 {scorer.source}
               </Badge>
             </DataList.Cell>
-            <DataList.TextCell className="text-center">{agentCount || ''}</DataList.TextCell>
-            <DataList.TextCell className="text-center">{workflowCount || ''}</DataList.TextCell>
+            <DataList.TextCell align="center">{agentCount || ''}</DataList.TextCell>
+            <DataList.TextCell align="center">{workflowCount || ''}</DataList.TextCell>
           </>
         );
 

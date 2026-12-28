@@ -4,7 +4,11 @@ import { MastraCompositeStore } from '@mastra/core/storage';
 import { createClient } from '../shared/create-client';
 import { gateIfLocalFile } from '../shared/file-transaction-gate';
 import { resetConnectionsAfterBusy } from '../shared/reset-after-busy-client';
-import { gateSingleConnectionClient, isSingleConnectionDatabase } from '../shared/single-connection-client';
+import {
+  gateSingleConnectionClient,
+  isSingleConnectionDatabase,
+  markReadsGated,
+} from '../shared/single-connection-client';
 import { DEFAULT_CONNECTION_TIMEOUT_MS } from './db';
 import { isRemoteClient } from './db/client';
 import type { SqliteClient as Client } from './db/client';
@@ -30,9 +34,14 @@ import { ScoresLibSQL } from './domains/scores';
 import { SkillsLibSQL } from './domains/skills';
 import { ThreadStateLibSQL } from './domains/thread-state';
 import { ToolProviderConnectionsLibSQL } from './domains/tool-provider-connections';
+import { VaultLibSQL } from './domains/vault';
 import { WorkflowDefinitionsLibSQL } from './domains/workflow-definitions';
 import { WorkflowsLibSQL } from './domains/workflows';
 import { WorkspacesLibSQL } from './domains/workspaces';
+import type { KnowledgeOwnerConfig } from './knowledge-owner';
+import { acquireKnowledgeOwner } from './knowledge-owner';
+
+export type { KnowledgeOwnerConfig } from './knowledge-owner';
 
 // Export domain classes for direct use with MastraStorage composition
 const REMOTE_INIT_CONCURRENCY = 5;
@@ -60,6 +69,7 @@ export {
   FavoritesLibSQL,
   ThreadStateLibSQL,
   ToolProviderConnectionsLibSQL,
+  VaultLibSQL,
   WorkflowDefinitionsLibSQL,
   WorkflowsLibSQL,
   WorkspacesLibSQL,
@@ -203,7 +213,28 @@ export type LibSQLConfig =
  * ```
  */
 export class LibSQLStore extends MastraCompositeStore {
+  private releaseOwner?: () => Promise<void>;
+
+  static async openKnowledgeOwner(config: KnowledgeOwnerConfig): Promise<LibSQLStore> {
+    const owner = await acquireKnowledgeOwner(config);
+    let store: LibSQLStore | undefined;
+    try {
+      store = new LibSQLStore({ id: config.id, url: owner.url, disableInit: true });
+      store.releaseOwner = owner.release;
+      await store.pragmasReady;
+      const knowledge = await store.getStore('knowledge');
+      if (!knowledge?.getCapabilities().pageRecordsV1) throw new Error('Unsupported Knowledge format.');
+      await knowledge.init();
+      return store;
+    } catch (error) {
+      if (store) await store.close();
+      else await owner.release();
+      throw error;
+    }
+  }
+
   private client: Client;
+  private readonly vaultPrimary?: Client;
   private readonly maxRetries: number;
   private readonly initialBackoffMs: number;
   private readonly connectionTimeoutMs: number;
@@ -252,7 +283,7 @@ export class LibSQLStore extends MastraCompositeStore {
               config.url,
               { maxWaitMs: this.connectionTimeoutMs },
             )
-          : client;
+          : markReadsGated(client);
       this.pragmasReady = this.isLocalDb ? this.applyLocalPragmas() : Promise.resolve();
     } else {
       this.client = config.client;
@@ -297,6 +328,15 @@ export class LibSQLStore extends MastraCompositeStore {
     const toolProviderConnections = new ToolProviderConnectionsLibSQL(domainConfig);
     const notifications = new NotificationsLibSQL(domainConfig);
     const threadState = new ThreadStateLibSQL(domainConfig);
+    // Vault must see revocations without waiting for the next replica sync.
+    if ('url' in config && config.syncUrl) {
+      this.vaultPrimary = createClient({ url: config.syncUrl, authToken: config.authToken });
+    }
+    // An injected file client does not expose whether it is a replica.
+    const vault =
+      'url' in config || isRemoteClient(this.client)
+        ? new VaultLibSQL({ client: this.vaultPrimary ?? this.client, embeddedReplica: false })
+        : undefined;
 
     this.stores = {
       scores,
@@ -323,6 +363,7 @@ export class LibSQLStore extends MastraCompositeStore {
       toolProviderConnections,
       notifications,
       threadState,
+      ...(vault ? { vault } : {}),
     };
   }
 
@@ -452,9 +493,13 @@ export class LibSQLStore extends MastraCompositeStore {
    * Safe to call more than once; subsequent calls are no-ops.
    */
   async close(): Promise<void> {
+    if (this.vaultPrimary && !this.vaultPrimary.closed) await this.vaultPrimary.close();
     if (!this.client.closed) {
       await this.client.close();
     }
+    const release = this.releaseOwner;
+    this.releaseOwner = undefined;
+    await release?.();
   }
 }
 

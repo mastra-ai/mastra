@@ -40,7 +40,7 @@ const agent = new Agent({
   id: 'support-agent',
   name: 'Support Agent',
   instructions: 'Help the user compare options.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   memory: new Memory({
     storage: new LibSQLStore({
       id: 'signals-storage',

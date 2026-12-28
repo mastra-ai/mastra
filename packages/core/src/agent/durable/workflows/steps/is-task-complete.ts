@@ -8,6 +8,7 @@ import { DurableAgentDefaults, DurableStepIds } from '../../constants';
 import { getLiveRunRequestContext, getRunRegistryEntry, globalRunRegistry } from '../../run-registry';
 import { emitChunkEvent } from '../../stream-adapter';
 import type { SerializableDurableOptions } from '../../types';
+import { leavesOutputProcessorsToCaller } from '../../utils/call-output-processors';
 import { restoreCustomContext, restoreRequestContext } from '../../utils/resolve-runtime';
 import { restoreCompletionPolicy } from '../../utils/restore-completion';
 import { loadAccumulatedSteps } from '../shared/accumulated-steps';
@@ -50,6 +51,7 @@ export function createDurableIsTaskCompleteStep(defaultMaxSteps: number = Durabl
         }>;
         lastStepResult?: { isContinued?: boolean; reason?: string; signalPreempted?: boolean };
         options?: { maxSteps?: number };
+        state?: { scopeGrant?: unknown };
         backgroundTaskPending?: boolean;
       };
       if (state.lastStepResult?.signalPreempted) return state;
@@ -59,7 +61,7 @@ export function createDurableIsTaskCompleteStep(defaultMaxSteps: number = Durabl
         agentName?: string;
         state?: { threadId?: string; resourceId?: string };
         requestContextEntries?: Record<string, unknown>;
-        options?: Pick<SerializableDurableOptions, 'isTaskComplete'>;
+        options?: Pick<SerializableDurableOptions, 'isTaskComplete' | 'callOutputProcessors'>;
       };
 
       const registryEntry = getRunRegistryEntry(state.runId, mastra);
@@ -80,6 +82,7 @@ export function createDurableIsTaskCompleteStep(defaultMaxSteps: number = Durabl
             initData.requestContextEntries,
             params.requestContext,
             getLiveRunRequestContext(registryEntry, state.runId, params.requestContext),
+            state.state?.scopeGrant,
           ),
           runId: state.runId,
           logger: mastra?.getLogger?.(),
@@ -133,9 +136,17 @@ export function createDurableIsTaskCompleteStep(defaultMaxSteps: number = Durabl
           getLiveRunRequestContext(registryEntry, state.runId, params.requestContext) ?? params.requestContext,
         ),
         generateId: () => mastra?.generateId?.(),
+        // Marked processed: plain enqueues the completion check's chunks past the output processors. A
+        // process without the call's own outputProcessors leaves every chunk to the reader, unmarked.
         emitChunk: chunk => {
           if (!pubsub) return;
-          return emitChunkEvent(pubsub, state.runId, chunk as any);
+          const leaves = leavesOutputProcessorsToCaller(
+            initData.options,
+            getRunRegistryEntry(state.runId, mastra),
+            params.requestContext,
+            state.runId,
+          );
+          return emitChunkEvent(pubsub, state.runId, chunk as any, leaves ? undefined : true);
         },
         logger: mastra?.getLogger?.(),
       });

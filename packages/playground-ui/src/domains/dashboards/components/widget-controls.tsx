@@ -143,8 +143,9 @@ function DisabledAlertAction({ label, reason }: { label: string; reason: string 
           </span>
         }
       />
-      <TooltipContent id={reasonId} keepMounted className="whitespace-pre-line">
-        {reason}
+      <TooltipContent id={reasonId} keepMounted>
+        {/* The reason keeps its own line breaks. */}
+        <span className="whitespace-pre-line">{reason}</span>
       </TooltipContent>
     </Tooltip>
   );

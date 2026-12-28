@@ -1,7 +1,5 @@
-import type {
-  SessionLinks,
-  SessionList,
-} from '@mastra/playground-ui/domains/factory/session/thread/chat/context/SessionHostContext';
+import type { SessionLinks } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/SessionHostContext';
+import type { WorkspacesData } from '../../../../hooks/useWorkspaces';
 import { cardContextSessions } from '@internal/factory-contract';
 import type { CardContextSession, WorkItem, WorkItemSessionRef, FactoryUserSession } from '@internal/factory-contract';
 import { workItemNumber } from '@mastra/factory/work-items/card-number';
@@ -205,7 +203,7 @@ function workItemsBySessionId(
 
 export function createSessionSearchGroups(input: {
   links: SessionLinks;
-  repositories: SessionList[];
+  repositories: WorkspacesData[];
   workItems: WorkItem[];
   /** The project's boards, once loaded, so each session reads by the phase it runs. */
   boards?: readonly BoardInfo[];

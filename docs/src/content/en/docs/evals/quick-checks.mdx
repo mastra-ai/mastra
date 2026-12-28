@@ -93,7 +93,7 @@ const result = await runEvals({
     checks.noToolErrors(),
 
     // LLM-based scorer (semantic, costs tokens)
-    createFaithfulnessScorer({ model: '__GATEWAY_OPENAI_MODEL_LUNA__' }),
+    createFaithfulnessScorer({ model: '__ROUTER_OPENAI_MODEL_LUNA__' }),
   ],
 })
 ```
@@ -110,7 +110,7 @@ export const weatherAgent = new Agent({
   id: 'weather-agent',
   name: 'Weather Agent',
   instructions: 'Answer weather questions using the get_weather tool.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   tools: { get_weather: weatherTool },
   scorers: {
     noErrors: {

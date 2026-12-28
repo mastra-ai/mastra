@@ -24,7 +24,7 @@ import {
 import { raisedSurfaceStyle } from '@/ds/primitives/raised-surface';
 
 const meta: Meta<typeof Drawer> = {
-  title: 'Feedback/Drawer',
+  title: 'Design System/Feedback/Drawer',
   component: Drawer,
   parameters: {
     layout: 'centered',
@@ -134,15 +134,17 @@ function RepositoryPanel({
         <DrawerTitle>{title}</DrawerTitle>
         <DrawerDescription>{description}</DrawerDescription>
       </DrawerHeader>
-      <DrawerBody className="grid content-start gap-4">
-        <Field className="gap-1.5">
-          <FieldLabel>Repository</FieldLabel>
-          <Input defaultValue="mastra-ai/mastra" />
-        </Field>
-        <Field className="gap-1.5">
-          <FieldLabel>Branch</FieldLabel>
-          <Input defaultValue="main" />
-        </Field>
+      <DrawerBody>
+        <div className="grid gap-4">
+          <Field>
+            <FieldLabel>Repository</FieldLabel>
+            <Input defaultValue="mastra-ai/mastra" />
+          </Field>
+          <Field>
+            <FieldLabel>Branch</FieldLabel>
+            <Input defaultValue="main" />
+          </Field>
+        </div>
       </DrawerBody>
       <DrawerFooter>
         <DrawerClose asChild>
@@ -310,15 +312,17 @@ export const WithForm: Story = {
           <DrawerTitle>Edit profile</DrawerTitle>
           <DrawerDescription>Make changes to your profile. Save when you are done.</DrawerDescription>
         </DrawerHeader>
-        <DrawerBody className="grid gap-4">
-          <Field className="gap-1.5">
-            <FieldLabel>Name</FieldLabel>
-            <Input defaultValue="John Doe" />
-          </Field>
-          <Field className="gap-1.5">
-            <FieldLabel>Username</FieldLabel>
-            <Input defaultValue="@johndoe" />
-          </Field>
+        <DrawerBody>
+          <div className="grid gap-4">
+            <Field>
+              <FieldLabel>Name</FieldLabel>
+              <Input defaultValue="John Doe" />
+            </Field>
+            <Field>
+              <FieldLabel>Username</FieldLabel>
+              <Input defaultValue="@johndoe" />
+            </Field>
+          </div>
         </DrawerBody>
         <DrawerFooter>
           <DrawerClose asChild>
@@ -355,7 +359,7 @@ export const Nested: Story = {
                 <DrawerDescription>Review sign-in activity and update your preferences.</DrawerDescription>
               </DrawerHeader>
               <DrawerBody>
-                <ul className="list-disc pl-5 text-caption text-muted-foreground">
+                <ul className="list-disc pl-4 text-caption text-muted-foreground">
                   <li>Passkeys enabled</li>
                   <li>2FA via authenticator app</li>
                   <li>3 signed-in devices</li>
@@ -371,7 +375,7 @@ export const Nested: Story = {
                         <DrawerDescription>A third level to demonstrate deep nesting.</DrawerDescription>
                       </DrawerHeader>
                       <DrawerBody>
-                        <Field className="gap-1.5">
+                        <Field>
                           <FieldLabel>Device name</FieldLabel>
                           <Input defaultValue="Personal laptop" />
                         </Field>
@@ -416,10 +420,12 @@ export const SnapPoints: Story = {
           <DrawerTitle>Snap points</DrawerTitle>
           <DrawerDescription>Drag the sheet to snap between a compact peek and full height.</DrawerDescription>
         </DrawerHeader>
-        <DrawerBody className="grid gap-3">
-          {Array.from({ length: 16 }, (_, index) => (
-            <div key={index} className="h-12 shrink-0 rounded-md bg-muted" />
-          ))}
+        <DrawerBody>
+          <div className="grid gap-3">
+            {Array.from({ length: 16 }, (_, index) => (
+              <div key={index} className="h-12 rounded-md bg-muted" />
+            ))}
+          </div>
         </DrawerBody>
         <DrawerFooter>
           <DrawerClose asChild>
@@ -469,7 +475,10 @@ function SwipeToOpenExample() {
       className="relative h-80 w-96 overflow-hidden rounded-xl border border-border bg-background"
     >
       <Drawer side="right" modal={false}>
-        <DrawerSwipeArea className="absolute inset-y-0 right-0 z-10 w-10 border-l border-dashed border-border-strong bg-muted/40" />
+        <DrawerSwipeArea className="absolute inset-y-0 right-0 z-10 w-10">
+          {/* The swipe area is invisible; this marks where it is for the demo. */}
+          <div aria-hidden className="h-full border-l border-dashed border-border-strong bg-muted/40" />
+        </DrawerSwipeArea>
         <div className="flex h-full items-center justify-center px-12 text-center">
           <p className="text-caption text-muted-foreground">Swipe from the right edge to open the drawer.</p>
         </div>
@@ -513,24 +522,15 @@ function ActionSheetExample() {
           <DrawerTitle>Profile actions</DrawerTitle>
           <DrawerDescription>Choose an action for this user.</DrawerDescription>
         </DrawerHeader>
-        <div className="flex flex-col py-1">
+        <div className="flex flex-col px-2 py-1">
           {actionSheetActions.map(action => (
-            <Button
-              key={action}
-              variant="ghost"
-              className="w-full justify-center rounded-none"
-              onClick={() => setOpen(false)}
-            >
+            <Button key={action} variant="ghost" className="w-full" onClick={() => setOpen(false)}>
               {action}
             </Button>
           ))}
         </div>
-        <DrawerFooter className="border-t border-border">
-          <Button
-            variant="ghost"
-            className="w-full justify-center rounded-none text-destructive-foreground"
-            onClick={() => setOpen(false)}
-          >
+        <DrawerFooter divided>
+          <Button variant="destructive-ghost" className="w-full" onClick={() => setOpen(false)}>
             Block user
           </Button>
         </DrawerFooter>
@@ -541,6 +541,29 @@ function ActionSheetExample() {
 
 export const ActionSheet: Story = {
   render: () => <ActionSheetExample />,
+};
+
+// A list that runs to the bottom edge keeps its last row clear of the phone's home indicator.
+export const SafeArea: Story = {
+  render: () => (
+    <Drawer>
+      <DrawerTrigger asChild>
+        <Button>Choose a model</Button>
+      </DrawerTrigger>
+      <DrawerContent showCloseButton={false} safeArea>
+        <DrawerTitle className="sr-only">Choose a model</DrawerTitle>
+        <ul className="flex flex-col px-2">
+          {['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'].map(model => (
+            <li key={model}>
+              <DrawerClose asChild>
+                <Button variant="ghost">{model}</Button>
+              </DrawerClose>
+            </li>
+          ))}
+        </ul>
+      </DrawerContent>
+    </Drawer>
+  ),
 };
 
 const navLinks = [
@@ -580,7 +603,7 @@ export const MobileNavigation: Story = {
       <DrawerTrigger asChild>
         <Button>Open mobile menu</Button>
       </DrawerTrigger>
-      <DrawerContent className="mb-0 h-full max-h-full rounded-none pb-0">
+      <DrawerContent className="h-full max-h-full">
         <DrawerHeader>
           <DrawerTitle>Menu</DrawerTitle>
           <DrawerDescription>Scroll the long list. Swipe down to dismiss.</DrawerDescription>
@@ -589,7 +612,7 @@ export const MobileNavigation: Story = {
           <ul className="grid gap-1">
             {navLinks.map(label => (
               <li key={label}>
-                <Button variant="ghost" className="w-full justify-start">
+                <Button variant="ghost" align="start" className="w-full">
                   {label}
                 </Button>
               </li>

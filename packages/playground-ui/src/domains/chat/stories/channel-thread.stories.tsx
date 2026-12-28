@@ -43,14 +43,7 @@ export default meta;
 type Story = StoryObj<typeof meta>;
 
 export const StartMarker: Story = {
-  render: () => (
-    <ChannelThreadStart
-      platform="slack"
-      channelName="sales"
-      channelUrl="https://slack.com/app_redirect?channel=sales"
-      authorName="Charlie"
-    />
-  ),
+  render: () => <ChannelThreadStart platform="slack" />,
 };
 
 export const ReplyFailed: Story = {
@@ -69,12 +62,7 @@ export const ReplyFailed: Story = {
         ),
       }}
     >
-      <ChannelThreadStart
-        platform="slack"
-        channelName="sales"
-        channelUrl="https://slack.com/app_redirect?channel=sales"
-        authorName="Charlie"
-      />
+      <ChannelThreadStart platform="slack" />
       <Reply posted={false} />
     </TranscriptSlotsProvider>
   ),

@@ -573,7 +573,7 @@ describe('a Factory session with observational memory on Auto', () => {
 
     expect(errors).toEqual([]);
     expect(await lastReply()).toBe('Reviewed on Opus');
-    expect(calls()).toEqual(['claude-haiku-4-5 200', '/v1/messages 200']);
+    expect(calls()).toEqual(['claude-haiku-5-5 200', '/v1/messages 200']);
   });
 
   it("observes on the fallback provider's low-cost model on the turns after a fallback", async () => {
@@ -587,7 +587,7 @@ describe('a Factory session with observational memory on Auto', () => {
 
     expect(errors).toEqual([]);
     expect(await lastReply()).toBe('Reviewed on the fallback');
-    expect(calls()).toEqual(['claude-haiku-4-5 200', '/v1/messages 429', '/v1/responses 200']);
+    expect(calls()).toEqual(['claude-haiku-5-5 200', '/v1/messages 429', '/v1/responses 200']);
 
     mock.clearRequests();
     await send(longReview('the sticky record'), [FACTORY_MEMORY_ON_AUTO]);
@@ -606,7 +606,7 @@ describe('a Factory session with observational memory on Auto', () => {
 
     expect(errors).toEqual([]);
     expect(await lastReply()).toBe('Reviewed on the fallback');
-    expect(calls()).toEqual(['claude-haiku-4-5 400', 'gpt-6-luna 200', '/v1/messages 400', '/v1/responses 200']);
+    expect(calls()).toEqual(['claude-haiku-5-5 400', 'gpt-6-luna 200', '/v1/messages 400', '/v1/responses 200']);
   });
 });
 

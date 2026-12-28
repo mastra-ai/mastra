@@ -11,13 +11,13 @@ type RunStatus = 'pending' | 'running' | 'completed' | 'failed';
 
 // Labels match the experiments list badges so "queued" vs "in progress" reads the same everywhere.
 const statusIconMap: Record<RunStatus, { icon: React.ReactNode; label: string }> = {
-  pending: { icon: <IconClock className="size-icon-md text-warning-foreground" />, label: STATUS_LABEL.pending },
+  pending: { icon: <IconClock tone="warning" className="size-icon-md" />, label: STATUS_LABEL.pending },
   running: { icon: <Spinner size="sm" />, label: STATUS_LABEL.running },
   completed: {
-    icon: <IconCircleCheck className="size-icon-md text-muted-foreground" />,
+    icon: <IconCircleCheck tone="muted" className="size-icon-md" />,
     label: STATUS_LABEL.completed,
   },
-  failed: { icon: <IconCircleX className="size-icon-md text-destructive-foreground" />, label: STATUS_LABEL.failed },
+  failed: { icon: <IconCircleX tone="destructive" className="size-icon-md" />, label: STATUS_LABEL.failed },
 };
 
 /** Compact status indicator — a small icon with a tooltip describing the run state. */

@@ -155,7 +155,7 @@ async function runDeployWithReminder(
   const { messages } = withoutThread
     ? { messages: [] }
     : await memory.recall({ threadId, resourceId, hideSignals: false });
-  return { text, requests, messages, signalSent, chunks, sentSignal, heldSendSignal };
+  return { text, requests, messages, signalSent, chunks, sentSignal, heldSendSignal, memory, threadId, resourceId };
 }
 
 describeForAllEngines('AIMock scenario: signal arrives while a tool is running', engine => {
@@ -195,6 +195,50 @@ describeForAllEngines('AIMock scenario: signal arrives while a tool is running',
         (m.content?.parts ?? []).some((p: any) => p.type === 'text' && p.text.includes('The api service is deployed.')),
       ),
     ).toBe(true);
+  });
+
+  it('stores the reply after the signal as its own message, before the next turn (#27458)', async () => {
+    const llm = getMock();
+    const { messages, memory, threadId, resourceId } = await runDeployWithReminder(engine, llm);
+
+    const shapes = messages.map(message => ({
+      id: message.id,
+      role: message.role,
+      parts: message.content.parts.map(part => (part.type === 'text' ? `text:${part.text}` : part.type)),
+    }));
+    expect(shapes.map(({ role, parts }) => ({ role, parts }))).toEqual([
+      { role: 'user', parts: ['text:Deploy the api service.'] },
+      { role: 'assistant', parts: ['tool-invocation', 'data-deploy-log'] },
+      { role: 'signal', parts: [`text:${REMINDER}`] },
+      { role: 'assistant', parts: ['text:The api service is deployed.'] },
+    ]);
+    expect(shapes[3]!.id).not.toBe(shapes[1]!.id);
+
+    const { requests } = await runLoopScenario({
+      engine,
+      llm,
+      prompt: 'Next',
+      memory,
+      threadId,
+      resourceId,
+      stopWhen: stepCountIs(5),
+      fixtures: mock => {
+        mock.on({ endpoint: 'chat' }, { content: 'Next reply.' });
+      },
+    });
+    const prompt = requestMessages(requests.at(-1));
+    expect(prompt.map((m: any) => m.role)).toEqual([
+      'system',
+      'user',
+      'assistant',
+      'tool',
+      'user',
+      'assistant',
+      'user',
+    ]);
+    expect(prompt[2].tool_calls?.[0]?.id).toBe('call_deploy');
+    expect(prompt[4].content).toContain(REMINDER);
+    expect(prompt[6].content).toBe('Next');
   });
 
   it.each(['direct', 'workflow'] as const)(

@@ -40,7 +40,7 @@ export function AgentBusyOverlay({ toolName }: AgentBusyOverlayProps) {
   return (
     <div className="absolute inset-0 z-10 flex cursor-not-allowed items-center justify-center bg-sidebar/40">
       <div className="flex items-center gap-2 rounded-md bg-surface-panel px-3 py-1.5 shadow-overlay">
-        <IconLoadingCircle className="size-icon-sm animate-spin text-muted-foreground" />
+        <IconLoadingCircle spin tone="muted" className="size-icon-sm" />
         <Txt as="span" variant="column" tone="muted">
           Agent: {displayName}
         </Txt>

@@ -34,7 +34,7 @@ function SectionPlayground({ variant, inset }: SectionPlaygroundProps) {
 }
 
 const meta = {
-  title: 'Layout/Section',
+  title: 'Design System/Layout/Section',
   component: SectionPlayground,
   parameters: {
     layout: 'centered',

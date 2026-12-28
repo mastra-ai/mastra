@@ -15,6 +15,8 @@ import type {
   ThinkingDefault,
 } from '@mastra/playground-ui/domains/factory/session/thread/chat/services/thinkingLevels';
 
+import { useFactoryProjectQuery } from '../../../../hooks/useFactoryDefaultModel';
+
 export function useEffectiveThinkingLevel({
   modelId,
   modelScope,
@@ -34,8 +36,8 @@ export function useEffectiveThinkingLevel({
   thinkingDefault: ThinkingDefault | undefined;
   loadError: Error | undefined;
 } {
-  const { factoryProjectId: factoryId, data } = useSessionHost();
-  const projectQuery = data.useProjectSettings(factoryId);
+  const { factoryProjectId: factoryId } = useSessionHost();
+  const projectQuery = useFactoryProjectQuery(factoryId);
   const factoryDefault = projectQuery.data
     ? (projectQuery.data.defaultThinkingLevel ?? DEFAULT_THINKING_LEVEL)
     : undefined;

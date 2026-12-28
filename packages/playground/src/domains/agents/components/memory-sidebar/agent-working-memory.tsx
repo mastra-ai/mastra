@@ -1,3 +1,4 @@
+import { Badge } from '@mastra/playground-ui/components/Badge';
 import { Button } from '@mastra/playground-ui/components/Button';
 import { CodeEditor } from '@mastra/playground-ui/components/CodeEditor';
 import { MarkdownRenderer } from '@mastra/playground-ui/components/MarkdownRenderer';
@@ -66,15 +67,8 @@ export const AgentWorkingMemory = ({ agentId }: AgentWorkingMemoryProps) => {
             Working Memory
           </Txt>
           {isWorkingMemoryEnabled && workingMemorySource && (
-            <Txt
-              as="span"
-              variant="column"
-              className={cn(
-                'rounded px-2 py-0.5',
-                workingMemorySource === 'resource'
-                  ? 'bg-badge-purple-strong text-badge-purple-foreground'
-                  : 'bg-badge-blue-strong text-badge-blue-foreground',
-              )}
+            <Badge
+              variant={workingMemorySource === 'resource' ? 'purple' : 'blue'}
               title={
                 workingMemorySource === 'resource'
                   ? 'Shared across all threads for this agent'
@@ -82,7 +76,7 @@ export const AgentWorkingMemory = ({ agentId }: AgentWorkingMemoryProps) => {
               }
             >
               {workingMemorySource}
-            </Txt>
+            </Badge>
           )}
         </div>
         {isWorkingMemoryEnabled && !threadExists && (
@@ -119,23 +113,19 @@ export const AgentWorkingMemory = ({ agentId }: AgentWorkingMemoryProps) => {
                             <div className="pointer-events-none">
                               <MarkdownRenderer>{workingMemoryData}</MarkdownRenderer>
                             </div>
-                            {isCopied && (
-                              <Txt
-                                as="span"
-                                variant="meta"
-                                className="pointer-events-none absolute top-2 right-2 z-20 rounded-full bg-success-subtle px-1.5 py-0.5 text-success-subtle-foreground"
+                            {isCopied ? (
+                              <Badge
+                                variant="success"
+                                size="sm"
+                                className="pointer-events-none absolute top-2 right-2 z-20"
                               >
                                 Copied!
-                              </Txt>
+                              </Badge>
+                            ) : (
+                              <span className="pointer-events-none absolute top-2 right-2 z-20 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100">
+                                <Badge size="sm">Click to copy</Badge>
+                              </span>
                             )}
-                            <Txt
-                              as="span"
-                              variant="meta"
-                              tone="muted"
-                              className="pointer-events-none absolute top-2 right-2 z-20 rounded-full bg-card px-1.5 py-0.5 opacity-0 transition-opacity group-hover:opacity-100"
-                            >
-                              Click to copy
-                            </Txt>
                           </div>
                         </ScrollArea>
                       </div>
@@ -172,7 +162,6 @@ export const AgentWorkingMemory = ({ agentId }: AgentWorkingMemoryProps) => {
                         type="button"
                         aria-disabled="true"
                         onClick={event => event.preventDefault()}
-                        className="cursor-not-allowed opacity-50"
                       >
                         Edit working memory
                       </Button>

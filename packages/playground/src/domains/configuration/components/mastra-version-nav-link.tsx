@@ -63,7 +63,7 @@ export const MastraVersionNavLink = ({ state }: MastraVersionNavLinkProps) => {
           </PopoverTrigger>
         }
       />
-      <PopoverContent side="right" align="end" sideOffset={6} className="w-auto p-3">
+      <PopoverContent side="right" align="end" sideOffset={6} className="w-auto">
         <MastraPackagesPanel version={version} />
       </PopoverContent>
     </Popover>

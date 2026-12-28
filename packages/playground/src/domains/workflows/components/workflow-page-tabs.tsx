@@ -21,7 +21,7 @@ function WorkflowTab({ value, icon, label }: { value: WorkflowPageTab; icon: Rea
   return (
     <Tab value={value}>
       <Icon size="xs">{icon}</Icon>
-      <Txt variant="caption" className="text-inherit">
+      <Txt as="span" variant="caption">
         {label}
       </Txt>
     </Tab>

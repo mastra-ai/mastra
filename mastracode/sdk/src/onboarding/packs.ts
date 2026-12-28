@@ -6,6 +6,7 @@
  */
 import { resolveAutoModelId } from '@mastra/memory';
 import { DEFAULT_OM_MODEL_ID } from '../constants.js';
+import { BUILTIN_MODEL_PACKS } from './builtin-model-packs.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -72,11 +73,11 @@ const BUILTIN_MODE_PACKS: BuiltinModePack[] = [
     providerId: 'anthropic',
     name: 'Anthropic',
     description: access =>
-      access === 'oauth' ? 'All Anthropic models via Max subscription' : 'All Anthropic models via API key',
+      access === 'oauth' ? 'Available models via Max subscription' : 'All Anthropic models via API key',
     models: {
-      build: 'anthropic/claude-fable-5',
-      plan: 'anthropic/claude-fable-5',
-      fast: 'anthropic/claude-haiku-4-5',
+      build: BUILTIN_MODEL_PACKS['anthropic'].build,
+      plan: BUILTIN_MODEL_PACKS['anthropic'].plan,
+      fast: BUILTIN_MODEL_PACKS['anthropic'].fast,
     },
   },
   {
@@ -84,11 +85,11 @@ const BUILTIN_MODE_PACKS: BuiltinModePack[] = [
     providerId: 'openai',
     name: 'OpenAI',
     description: access =>
-      access === 'oauth' ? 'All OpenAI models via Codex subscription' : 'All OpenAI models via API key',
+      access === 'oauth' ? 'Available models via Codex subscription' : 'All OpenAI models via API key',
     models: {
-      build: 'openai/gpt-5.6-sol',
-      plan: 'openai/gpt-5.6-sol',
-      fast: 'openai/gpt-5.4-mini',
+      build: BUILTIN_MODEL_PACKS['openai'].build,
+      plan: BUILTIN_MODEL_PACKS['openai'].plan,
+      fast: BUILTIN_MODEL_PACKS['openai'].fast,
     },
   },
   {
@@ -97,9 +98,9 @@ const BUILTIN_MODE_PACKS: BuiltinModePack[] = [
     name: 'GitHub Copilot',
     description: () => 'GitHub Copilot subscription',
     models: {
-      build: 'github-copilot/gpt-4.1',
-      plan: 'github-copilot/gemini-2.5-pro',
-      fast: 'github-copilot/grok-code-fast-1',
+      build: BUILTIN_MODEL_PACKS['github-copilot'].build,
+      plan: BUILTIN_MODEL_PACKS['github-copilot'].plan,
+      fast: BUILTIN_MODEL_PACKS['github-copilot'].fast,
     },
   },
 ];
@@ -280,28 +281,28 @@ const BUILTIN_OM_PACKS: BuiltinOMPack[] = [
     id: 'gemini',
     providerId: 'google',
     name: 'Gemini Flash',
-    modelId: 'google/gemini-3.5-flash',
+    modelId: BUILTIN_MODEL_PACKS.google.om,
     description: access => (access === 'oauth' ? 'Via Google OAuth' : 'Via Google API key'),
   },
   {
     id: 'anthropic',
     providerId: 'anthropic',
     name: 'Claude Haiku',
-    modelId: 'anthropic/claude-haiku-4-5',
+    modelId: BUILTIN_MODEL_PACKS.anthropic.om,
     description: access => (access === 'oauth' ? 'Via Max subscription' : 'Via Anthropic API key'),
   },
   {
     id: 'openai',
     providerId: 'openai',
     name: 'OpenAI Mini',
-    modelId: 'openai/gpt-6-luna',
+    modelId: BUILTIN_MODEL_PACKS.openai.om,
     description: access => (access === 'oauth' ? 'Via Codex subscription' : 'Via OpenAI API key'),
   },
   {
     id: 'deepseek',
     providerId: 'deepseek',
     name: 'DeepSeek',
-    modelId: 'deepseek/deepseek-v4-flash',
+    modelId: BUILTIN_MODEL_PACKS.deepseek.om,
     description: () => 'Via DeepSeek API key',
   },
 ];
@@ -333,9 +334,14 @@ export function resolveProviderOMDefault(providerId: string, fallbackModelId = D
 
 /**
  * Mastra Code's overrides for `@mastra/memory`'s auto model table. Memory owns
- * the auto policy; Mastra Code only keeps its newer Gemini Flash default.
+ * provider selection; Mastra Code supplies the models from its built-in packs.
  */
-export const MASTRACODE_AUTO_OM_MODELS: Readonly<Record<string, string>> = { google: DEFAULT_OM_MODEL_ID };
+export const MASTRACODE_AUTO_OM_MODELS: Readonly<Record<string, string>> = {
+  anthropic: BUILTIN_MODEL_PACKS.anthropic.om,
+  deepseek: BUILTIN_MODEL_PACKS.deepseek.om,
+  google: DEFAULT_OM_MODEL_ID,
+  openai: BUILTIN_MODEL_PACKS.openai.om,
+};
 
 const CUSTOM_PROVIDER_PREFIX = 'mastracode/';
 

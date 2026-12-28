@@ -31,6 +31,9 @@ vi.mock('../../utils/resolve-runtime', async () => ({
   resolveTool: vi.fn(),
   toolRequiresApproval: vi.fn().mockResolvedValue(true),
   rebuildRunToolsFromMastra: vi.fn().mockResolvedValue(undefined),
+  restoreWorkerApprovalPolicy: (
+    await vi.importActual<typeof import('../../utils/resolve-runtime')>('../../utils/resolve-runtime')
+  ).restoreWorkerApprovalPolicy,
 }));
 
 vi.mock('../../stream-adapter', () => ({
@@ -220,8 +223,10 @@ describe('issue #17218 (durable engine): tool-call step records the approval dec
         ['call-1'],
         ['call-2'],
       ]);
+      // The tool reads the run's conversation from the replayed transcript.
+      const conversation = messageList.get.all.db().map(m => m.id);
       for (const [, context] of execute.mock.calls) {
-        expect(context.getMessages).toBeUndefined();
+        expect(context.getMessages().map((m: MastraDBMessage) => m.id)).toEqual(conversation);
       }
       expect(globalRunRegistry.has(RUN_ID)).toBe(false);
       expect(messageList.serialize()).toEqual(messageListState);

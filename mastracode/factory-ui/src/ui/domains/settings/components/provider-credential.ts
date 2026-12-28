@@ -1,6 +1,7 @@
-import { useCredentialAccess as useSharedCredentialAccess } from '@mastra/playground-ui/domains/factory';
-import type { CredentialScope } from '@mastra/playground-ui/domains/factory';
+import { credentialAccess } from '@mastra/playground-ui/domains/factory';
+import type { CredentialAccess, CredentialScope } from '@mastra/playground-ui/domains/factory';
 
+import { useOrgKeyAdminQuery } from '../../../../hooks/use-providers';
 import { useFactoryAuth } from '../../../../hooks/useFactoryAuth';
 
 export {
@@ -16,13 +17,16 @@ export {
   signInExpiredAt,
   signInRequest,
 } from '@mastra/playground-ui/domains/factory';
-export type { CredentialScope, ProviderCredential } from '@mastra/playground-ui/domains/factory';
+export type { CredentialAccess, CredentialScope, ProviderCredential } from '@mastra/playground-ui/domains/factory';
 
-/** Factory's credential access, reading whether sign-in is on from its auth state. */
-export function useCredentialAccess(requested: CredentialScope) {
+/**
+ * Factory's credential access, from whether sign-in is on and whether the viewer may write org-wide keys. Undefined
+ * while the auth state loads. Until the providers load, the viewer counts as allowed: callers show the providers'
+ * skeleton until then.
+ */
+export function useCredentialAccess(requested: CredentialScope): CredentialAccess | undefined {
   const authQuery = useFactoryAuth();
-  return useSharedCredentialAccess(requested, {
-    authEnabled: authQuery.data?.authEnabled === true,
-    pending: authQuery.isPending,
-  });
+  const { data: orgKeyAdmin = true } = useOrgKeyAdminQuery();
+  if (authQuery.isPending) return undefined;
+  return credentialAccess(requested, { authEnabled: authQuery.data?.authEnabled === true, orgKeyAdmin });
 }

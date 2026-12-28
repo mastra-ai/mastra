@@ -30,7 +30,7 @@ export function TraceSpanTreeSkeleton({ className }: TraceSpanTreeSkeletonProps)
         <div key={idx} className="flex pl-1" style={{ paddingBlock: SPAN_TREE_PAD_Y }}>
           <div className="flex min-w-0 flex-1" style={{ paddingLeft: depth * SPAN_TREE_INDENT }}>
             <div className="flex h-5 w-6 shrink-0 items-center justify-center">
-              <Skeleton className="size-5 rounded-md" />
+              <Skeleton className="size-5" />
             </div>
             <div className="flex min-w-0 flex-1 flex-col pl-2">
               {/* Line boxes of the body-sm name (20px) and caption duration (16px). */}

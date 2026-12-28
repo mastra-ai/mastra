@@ -111,7 +111,7 @@ describe("'auto' model on the turn's sync observation", () => {
     });
 
     const pickedModelIds = resolveModel.mock.calls.map(([modelId]) => modelId);
-    expect(pickedModelIds).toContain('anthropic/claude-haiku-4-5');
+    expect(pickedModelIds).toContain('anthropic/claude-haiku-5-5');
     expect(pickedModelIds.filter(modelId => modelId.startsWith('google/'))).toEqual([]);
     const record = await storage.getObservationalMemory(threadId, resourceId);
     expect(record?.activeObservations).toContain('User discussed topic X');
@@ -154,7 +154,7 @@ describe("'auto' model on the turn's sync observation", () => {
     });
 
     const pickedModelIds = resolveModel.mock.calls.map(([modelId]) => modelId);
-    expect(pickedModelIds).toContain('anthropic/claude-haiku-4-5');
+    expect(pickedModelIds).toContain('anthropic/claude-haiku-5-5');
     expect(pickedModelIds.filter(modelId => modelId.startsWith('google/'))).toEqual([]);
     const record = await storage.getObservationalMemory(threadId, resourceId);
     expect(record?.activeObservations).toContain('User discussed topic X');

@@ -919,6 +919,7 @@ describe('Mastra Gateway routes with a tenant', () => {
         controller,
         modelCredentials: seed.credentials,
         memorySettings: seed.memorySettings,
+        factoryProjects: seed.projects,
       }).routes(),
     );
     return app;
@@ -1079,7 +1080,7 @@ describe('Mastra Gateway routes with a tenant', () => {
     expect(await seed.credentials.getCredential({ orgId: 'org1' }, 'mastra-gateway')).toBeUndefined();
   });
 
-  it('reports the remaining gateway credits and where to add more', async () => {
+  it('reads the balance from Mastra billing when the gateway cannot answer for the key (v1)', async () => {
     const platform = fakePlatform({
       'GET /billing/customer': () =>
         Response.json({
@@ -1095,8 +1096,156 @@ describe('Mastra Gateway routes with a tenant', () => {
     expect(await res.json()).toEqual({
       remaining: 0,
       unlimited: false,
+      outOfCredits: true,
       canAddCredits: true,
       addCreditsUrl: 'https://projects.mastra.ai/add-credits/org1',
+    });
+  });
+
+  describe('with a v2 gateway key, the gateway answers for it', () => {
+    const emptyBalance = {
+      'GET /billing/customer': () =>
+        Response.json({
+          customer: { balances: { gateway_credits: { featureId: 'gateway_credits', granted: 5, usage: 5 } } },
+        }),
+    };
+    function gatewayAnswers(body: unknown) {
+      const fetch = vi.fn(async (_url: string, _init?: RequestInit) => Response.json(body));
+      vi.stubGlobal('fetch', fetch);
+      return fetch;
+    }
+    afterEach(() => {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    });
+
+    it("is not out of credits at $0 when the key routes through the organization's own provider keys", async () => {
+      await seed.credentials.setCredential({ orgId: 'org1' }, 'mastra-gateway', {
+        type: 'api_key',
+        key: 'msk-gateway-factory',
+      });
+      const fetch = gatewayAnswers({
+        object: 'credits',
+        remaining_usd: 0,
+        byok: true,
+        out_of_credits: false,
+        top_up_url: 'https://projects.mastra.ai/add-credits/org_gateway',
+      });
+      const platform = fakePlatform(emptyBalance);
+
+      const res = await buildApp(platform).request('/web/config/providers/mastra/credits');
+
+      expect(await res.json()).toEqual({
+        remaining: 0,
+        unlimited: false,
+        outOfCredits: false,
+        canAddCredits: true,
+        addCreditsUrl: 'https://projects.mastra.ai/add-credits/org_gateway',
+      });
+      expect(platform.requests.map(request => request.path)).not.toContain('/billing/customer');
+      expect(fetch.mock.calls[0]?.[0]).toMatch(/\/v1\/credits$/);
+      expect(fetch.mock.calls[0]?.[1]?.headers).toEqual({ Authorization: 'Bearer msk-gateway-factory' });
+    });
+
+    it("leaves a v2 key's credits unknown, not out of credits from billing, when the gateway doesn't answer", async () => {
+      await seed.credentials.setCredential({ orgId: 'org1' }, 'mastra-gateway', {
+        type: 'api_key',
+        key: 'msk-gateway-factory',
+      });
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => new Response('unavailable', { status: 503 })),
+      );
+      const platform = fakePlatform(emptyBalance);
+
+      const res = await buildApp(platform).request('/web/config/providers/mastra/credits');
+
+      const credits = await res.json();
+      expect(credits).toMatchObject({ outOfCredits: false });
+      expect(credits).not.toHaveProperty('remaining');
+      expect(platform.requests.map(request => request.path)).not.toContain('/billing/customer');
+    });
+
+    it("reads the caller's own key before the organization's", async () => {
+      await seed.credentials.setCredential({ orgId: 'org1' }, 'mastra-gateway', {
+        type: 'api_key',
+        key: 'msk-gateway-org',
+      });
+      await seed.credentials.setCredential({ orgId: 'org1', userId: 'user-a' }, 'mastra-gateway', {
+        type: 'api_key',
+        key: 'msk-gateway-mine',
+      });
+      const fetch = gatewayAnswers({ object: 'credits', remaining_usd: 0, byok: false, out_of_credits: true });
+
+      const res = await buildApp(fakePlatform(emptyBalance)).request('/web/config/providers/mastra/credits');
+
+      expect(await res.json()).toMatchObject({ outOfCredits: true });
+      expect(fetch.mock.calls[0]?.[1]?.headers).toEqual({ Authorization: 'Bearer msk-gateway-mine' });
+    });
+
+    it("reads the organization's key before the server's, as its runs use it", async () => {
+      serverGatewayKey.mockReturnValue('msk-gateway-server');
+      await seed.credentials.setCredential({ orgId: 'org1' }, 'mastra-gateway', {
+        type: 'api_key',
+        key: 'msk-gateway-org',
+      });
+      const fetch = gatewayAnswers({ object: 'credits', remaining_usd: 0, byok: false, out_of_credits: true });
+
+      await buildApp(fakePlatform(emptyBalance)).request('/web/config/providers/mastra/credits');
+
+      expect(fetch.mock.calls[0]?.[1]?.headers).toEqual({ Authorization: 'Bearer msk-gateway-org' });
+    });
+
+    it("leaves credits unknown for runs on the server's key, never reading its balance or the organization's billing", async () => {
+      serverGatewayKey.mockReturnValue('msk-gateway-server');
+      const fetch = gatewayAnswers({
+        object: 'credits',
+        remaining_usd: 40,
+        byok: false,
+        out_of_credits: false,
+        top_up_url: 'https://projects.mastra.ai/add-credits/org_deploy',
+      });
+
+      const platform = fakePlatform(emptyBalance);
+
+      const res = await buildApp(platform).request('/web/config/providers/mastra/credits');
+
+      expect(fetch).not.toHaveBeenCalled();
+      expect(platform.requests.map(request => request.path)).not.toContain('/billing/customer');
+      const credits = await res.json();
+      expect(credits).toMatchObject({
+        outOfCredits: false,
+        addCreditsUrl: 'https://projects.mastra.ai/add-credits/org1',
+      });
+      expect(credits).not.toHaveProperty('remaining');
+    });
+
+    it.each([
+      ['factory', 'msk-gateway-org'],
+      ['hybrid', 'msk-gateway-org'],
+      ['user', 'msk-gateway-mine'],
+    ] as const)("reads the key a %s-scoped Factory's runs use", async (modelScope, key) => {
+      await seed.credentials.setCredential({ orgId: 'org1' }, 'mastra-gateway', {
+        type: 'api_key',
+        key: 'msk-gateway-org',
+      });
+      await seed.credentials.setCredential({ orgId: 'org1', userId: 'user-a' }, 'mastra-gateway', {
+        type: 'api_key',
+        key: 'msk-gateway-mine',
+      });
+      const project = await seed.projects.create({
+        orgId: 'org1',
+        userId: 'user-a',
+        input: { name: 'Factory', modelScope },
+      });
+      const fetch = gatewayAnswers({ object: 'credits', remaining_usd: 0, byok: false, out_of_credits: true });
+
+      const res = await buildApp(fakePlatform(emptyBalance)).request(
+        `/web/config/providers/mastra/credits?factoryId=${project.id}`,
+      );
+
+      expect(res.status).toBe(200);
+      expect(fetch.mock.calls[0]?.[1]?.headers).toEqual({ Authorization: `Bearer ${key}` });
     });
   });
 
@@ -1628,7 +1777,7 @@ describe('default model routes with a tenant', () => {
     defaultModelPackId: 'default',
   });
 
-  function buildApp(user: { workosId: string; organizationId?: string } | null, includeStorage = true) {
+  function buildApp(user: { workosId: string; organizationId?: string } | null, includeStorage = true, signIn = true) {
     const app = new Hono();
     app.use('*', async (c, next) => {
       if (user) c.set('factoryAuthUser' as never, user as never);
@@ -1637,7 +1786,7 @@ describe('default model routes with a tenant', () => {
     mountApiRoutes(
       app as any,
       new ConfigRoutes({
-        auth: fakeRouteAuth(),
+        auth: fakeRouteAuth({ enabled: signIn }),
         controller,
         modelDefaults: includeStorage ? seed.modelDefaults : undefined,
       }).routes(),
@@ -1663,6 +1812,16 @@ describe('default model routes with a tenant', () => {
   it('rejects unauthenticated access when web auth is enabled', async () => {
     const res = await buildApp(null).request('/web/config/default-model');
     expect(res.status).toBe(401);
+  });
+
+  it('keeps one local default model when sign-in is off', async () => {
+    const saved = await putDefault(buildApp(null, true, false), { modelId: 'openai/gpt-5.6' });
+    expect(saved.status).toBe(200);
+    expect(await seed.modelDefaults.get({ orgId: 'local', userId: 'local' })).toMatchObject({
+      modelId: 'openai/gpt-5.6',
+    });
+    const read = await buildApp(null, true, false).request('/web/config/default-model');
+    expect(await read.json()).toEqual(singleModelDefaults('openai/gpt-5.6', 'medium'));
   });
 
   it('returns 503 when default-model storage is unavailable', async () => {
@@ -1846,6 +2005,7 @@ describe('OM routes with a tenant', () => {
       sourceSessions?: Record<string, Record<string, unknown>>;
       /** A run binding for any thread, mirroring a work-item thread's durable scope. */
       runBinding?: Record<string, unknown> | null;
+      isOrganizationAdmin?: (organizationId: string, userId: string) => Promise<boolean>;
     } = {},
   ) {
     const controller = {
@@ -1864,7 +2024,10 @@ describe('OM routes with a tenant', () => {
     mountApiRoutes(
       app as any,
       new ConfigRoutes({
-        auth: fakeRouteAuth({ enabled: opts.authEnabled !== false }),
+        auth: fakeRouteAuth({
+          enabled: opts.authEnabled !== false,
+          ...(opts.isOrganizationAdmin ? { isOrganizationAdmin: opts.isOrganizationAdmin } : {}),
+        }),
         controller,
         modelCredentials: seed.credentials,
         ...(opts.withStorage === false ? {} : { memorySettings: seed.memorySettings, factoryProjects: seed.projects }),
@@ -2108,6 +2271,22 @@ describe('OM routes with a tenant', () => {
     });
   });
 
+  it('rejects a reflection threshold that rounds to no tokens', async () => {
+    const app = buildApp(makeOmSession());
+
+    const rejected = await putJson(app, '/web/config/om/thresholds', { sessionId: 'r1', reflectionThreshold: 0.4 });
+    expect(rejected.status).toBe(400);
+    expect((await rejected.json()).error).toBe('reflectionThreshold must be at least 1 token');
+    await expect(seed.memorySettings.get({ orgId: 'org1', userId: 'user-a' })).resolves.toBeNull();
+
+    expect(
+      (await putJson(app, '/web/config/om/thresholds', { sessionId: 'r1', reflectionThreshold: 0.6 })).status,
+    ).toBe(200);
+    await expect(seed.memorySettings.get({ orgId: 'org1', userId: 'user-a' })).resolves.toMatchObject({
+      reflectionThreshold: 1,
+    });
+  });
+
   it('reports a stored threshold below the floor as the one the observer runs with', async () => {
     // Rows written before the route enforced the floor still exist. Showing the
     // stored number would name a value that takes the process down on the next
@@ -2143,13 +2322,13 @@ describe('OM routes with a tenant', () => {
     expect((await res.json()).config).toMatchObject({
       observer: {
         model: 'auto',
-        effectiveModelId: 'deepseek/deepseek-v4-flash',
+        effectiveModelId: 'deepseek/deepseek-flash',
         effectiveModelSource: 'live-session',
         providerStatus: 'available',
       },
       reflector: {
         model: 'auto',
-        effectiveModelId: 'deepseek/deepseek-v4-flash',
+        effectiveModelId: 'deepseek/deepseek-flash',
         effectiveModelSource: 'live-session',
       },
     });
@@ -2165,7 +2344,7 @@ describe('OM routes with a tenant', () => {
 
     expect(res.status).toBe(200);
     expect((await res.json()).config.observer).toMatchObject({
-      effectiveModelId: 'mastra/deepseek/deepseek-v4-flash',
+      effectiveModelId: 'mastra/deepseek/deepseek-flash',
       providerStatus: 'available',
     });
   });
@@ -2177,7 +2356,7 @@ describe('OM routes with a tenant', () => {
 
     expect(res.status).toBe(200);
     expect((await res.json()).config.observer).toMatchObject({
-      effectiveModelId: 'mastra/deepseek/deepseek-v4-flash',
+      effectiveModelId: 'mastra/deepseek/deepseek-flash',
       providerStatus: 'available',
     });
   });
@@ -2188,7 +2367,7 @@ describe('OM routes with a tenant', () => {
 
     expect(res.status).toBe(200);
     expect((await res.json()).config.observer).toMatchObject({
-      effectiveModelId: 'mastra/deepseek/deepseek-v4-flash',
+      effectiveModelId: 'mastra/deepseek/deepseek-flash',
       providerStatus: 'unavailable',
     });
   });
@@ -2218,6 +2397,44 @@ describe('OM routes with a tenant', () => {
       model: 'acme/fast-1',
       effectiveModelId: 'acme/fast-1',
       providerStatus: 'available',
+    });
+  });
+
+  it("lets only organization admins change a Factory's memory settings, and everyone change their own", async () => {
+    const factory = await seed.projects.create({ orgId: 'org1', userId: 'user-a', input: { name: 'Shared' } });
+    const factoryRow = { orgId: 'org1', userId: factoryProjectSettingsUserId(factory.id) };
+    const member = buildApp(makeOmSession(), { isOrganizationAdmin: async () => false });
+    const factoryWrites = [
+      ['/web/config/om/observer/model', { modelId: 'anthropic/claude-fable-5' }],
+      ['/web/config/om/thresholds', { observationThreshold: 40_000 }],
+      ['/web/config/om/observe-attachments', { value: false }],
+    ] as const;
+
+    for (const [path, body] of factoryWrites) {
+      const refused = await putJson(member, path, { ...body, factoryId: factory.id });
+      expect(refused.status, path).toBe(403);
+      await expect(refused.json()).resolves.toMatchObject({ error: 'organization_admin_required' });
+    }
+    await expect(seed.memorySettings.get(factoryRow)).resolves.toBeNull();
+    // A member still reads the Factory's settings, and changes their own.
+    expect((await member.request(`/web/config/om?factoryId=${factory.id}`)).status).toBe(200);
+    for (const [path, body] of factoryWrites) {
+      expect((await putJson(member, path, body)).status, path).toBe(200);
+    }
+    await expect(seed.memorySettings.get({ orgId: 'org1', userId: 'user-a' })).resolves.toMatchObject({
+      observerModelId: 'anthropic/claude-fable-5',
+      observationThreshold: 40_000,
+      observeAttachments: false,
+    });
+
+    const admin = buildApp(makeOmSession(), { isOrganizationAdmin: async () => true });
+    for (const [path, body] of factoryWrites) {
+      expect((await putJson(admin, path, { ...body, factoryId: factory.id })).status, path).toBe(200);
+    }
+    await expect(seed.memorySettings.get(factoryRow)).resolves.toMatchObject({
+      observerModelId: 'anthropic/claude-fable-5',
+      observationThreshold: 40_000,
+      observeAttachments: false,
     });
   });
 

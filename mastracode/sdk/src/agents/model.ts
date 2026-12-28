@@ -2,7 +2,9 @@ import type { ModelWithRetries } from '@mastra/core/agent';
 import type { AgentControllerRequestContext } from '@mastra/core/agent-controller';
 import { ModelRouterLanguageModel } from '@mastra/core/llm';
 import type { GatewayLanguageModel, IdentifiedModelConfig, MastraModelGatewayInterface } from '@mastra/core/llm';
-import { RequestContext } from '@mastra/core/request-context';
+import type { Mastra } from '@mastra/core/mastra';
+import { MASTRA_THREAD_ID_KEY, RequestContext } from '@mastra/core/request-context';
+import { readObjective, resolveGoalStore } from '@mastra/core/tools';
 import { getRequestAccountSelection, isRequestAccountRoutingExhausted } from '../auth/account-routing-context.js';
 import type { RequestContextReader } from '../auth/account-routing-context.js';
 import { ProviderAuthRequiredError } from '../auth/provider-auth-error.js';
@@ -19,10 +21,9 @@ import {
   stripMastraCodeCustomProviderPrefix,
 } from '../onboarding/settings.js';
 import { AMAZON_BEDROCK_GATEWAY_ID, createAmazonBedrockGateway } from '../providers/amazon-bedrock-gateway.js';
-import type { AnthropicPromptCacheScope } from '../providers/anthropic-prompt-cache.js';
 import { GOOGLE_VERTEX_GATEWAY_ID, createGoogleVertexGateway } from '../providers/google-vertex-gateway.js';
 import { findRouteModelIndex, normalizeLegacyModelId, parseCodexModelSelection } from '../providers/model-ids.js';
-import type { ModelRoute, ModelRouteEntry } from '../schema.js';
+import type { MastraCodeState, ModelRoute, ModelRouteEntry } from '../schema.js';
 import { isThinkingLevelSetting } from '../thinking.js';
 import type { ThinkingLevelSetting } from '../thinking.js';
 import {
@@ -176,7 +177,6 @@ export function resolveModel(
     thinkingLevel?: ThinkingLevelSetting;
     remapForCodexOAuth?: boolean;
     requestContext?: RequestContext;
-    anthropicPromptCacheScope?: AnthropicPromptCacheScope;
   },
 ): ResolvedModel {
   if (!hasCredentialTenantResolver()) return resolveModelForRequest(modelId, options);
@@ -199,19 +199,28 @@ export function resolveModel(
       },
     ]);
   };
-  let currentModel = createRequestModel();
-  return new Proxy(currentModel, {
+  // Each model call and each control call (provider lookups, memory-ownership checks) gets its own
+  // router and context clone, so no call prepares credentials on a clone another call is using.
+  // Only the stream transport is read back from the latest streamed call, which set it.
+  const baseModel = createRequestModel();
+  let lastCallModel = baseModel;
+  return new Proxy(baseModel, {
     get(_target, property) {
       if (property === 'supportedUrls') return createRequestModel().supportedUrls;
       if (property === 'doStream' || property === 'doGenerate') {
         return async (...args: unknown[]) => {
           const refreshed = createRequestModel();
-          currentModel = refreshed;
+          lastCallModel = refreshed;
           return Reflect.apply(Reflect.get(refreshed, property), refreshed, args);
         };
       }
-      const value = Reflect.get(currentModel, property, currentModel);
-      return typeof value === 'function' ? value.bind(currentModel) : value;
+      if (property === '_getStreamTransport') return lastCallModel._getStreamTransport.bind(lastCallModel);
+      const value = Reflect.get(baseModel, property, baseModel);
+      if (typeof value !== 'function' || property === 'constructor') return value;
+      return (...args: unknown[]) => {
+        const model = createRequestModel();
+        return Reflect.apply(Reflect.get(model, property), model, args);
+      };
     },
   });
 }
@@ -332,7 +341,6 @@ function resolveModelForRequest(modelId: string, options?: Parameters<typeof res
     mastraGatewayApiKey: mgApiKey,
     routeThroughMastraGateway: Boolean(mgApiKey && isMastraGatewayModel),
     thinkingLevel: options?.thinkingLevel,
-    anthropicPromptCacheScope: options?.anthropicPromptCacheScope,
     // A `mastra/...` model was chosen for the gateway. Without a gateway key it
     // falls back to the built-in provider, never to a custom endpoint that
     // happens to share the provider id.
@@ -350,8 +358,17 @@ function resolveModelForRequest(modelId: string, options?: Parameters<typeof res
   if (!auth && credentialStore?.allowEnvironmentFallback === false) {
     // Scopes are exclusive, so name the one in effect: otherwise a user with a
     // personal sign-in can't tell why an organization-scoped Factory fails.
+    const factoryScope = resolveCredentialScope(options?.requestContext) === 'factory';
+    // Nobody chose this model, so naming it would only confuse.
+    if (isUnchosenModel(options?.requestContext, modelId)) {
+      throw new ProviderAuthRequiredError(
+        factoryScope
+          ? 'No model is set for this chat, and the organization has no usable model provider. Add one under Settings → Models, then start a new chat or pick a model in this one.'
+          : 'No model is set for this chat, and its owner has no usable model provider. Connect one under Settings → Models, then start a new chat or pick a model in this one.',
+      );
+    }
     throw new ProviderAuthRequiredError(
-      resolveCredentialScope(options?.requestContext) === 'factory'
+      factoryScope
         ? `No usable ${providerId} credential is available for ${normalizedModelId}. This Factory uses organization credentials only, so personal provider sign-ins don't apply. Add an organization credential, then try again.`
         : `No usable ${providerId} credential is available for ${normalizedModelId}. This Factory uses personal credentials only, so organization credentials don't apply. Connect the provider, then try again.`,
     );
@@ -364,6 +381,12 @@ function resolveModelForRequest(modelId: string, options?: Parameters<typeof res
     headers,
     codexServiceTier,
   });
+}
+
+/** Whether the session started on this built-in model because nobody had chosen one. */
+function isUnchosenModel(requestContext: RequestContext | undefined, modelId: string): boolean {
+  const controller = requestContext?.get('controller') as { state?: Partial<MastraCodeState> } | undefined;
+  return controller?.state?.factoryUnchosenModelId === modelId;
 }
 
 /** A tenant's own gateway key wins over the server's, so each org is billed to its own Mastra account. */
@@ -477,9 +500,10 @@ export interface ThinkingRequestContext {
  *      only when the context carries a session mode.
  *   4. Global default (`preferences.thinkingLevel`).
  *
- * Resolved per-request (not seeded at session start) so configuration changes
- * apply to the next request of every session — including automated
- * (rule-driven) Factory runs that nobody ever opens interactively.
+ * Resolved when a run starts (not seeded at session start) so configuration
+ * changes apply to the next run of every session — including automated
+ * (rule-driven) Factory runs that nobody ever opens interactively. A run keeps
+ * the level it started with; see {@link pinnedRunThinkingLevel}.
  */
 export function resolveRequestThinkingLevel(
   agentControllerContext: ThinkingRequestContext | undefined,
@@ -491,6 +515,39 @@ export function resolveRequestThinkingLevel(
   if (hostDefault) return hostDefault;
   const modeId = agentControllerContext?.session?.modeId;
   return resolveDefaultThinkingLevel(loadSettings(settingsPath), modeId).level;
+}
+
+/** The thinking level's key among the run's pins. */
+const THINKING_LEVEL_RUN_PIN = 'mastracodeThinkingLevel';
+
+/**
+ * The thinking level the run this request belongs to started with, once a server has resolved its
+ * model. A server that runs a later step of the run or resumes it reads this instead of resolving
+ * the level again: the session level, the host default and the settings file it would resolve
+ * from can all have changed, or differ on that server.
+ */
+export function pinnedRunThinkingLevel(
+  controller: Pick<AgentControllerRequestContext, 'runPins'> | undefined,
+): ThinkingLevelSetting | undefined {
+  const pinned = controller?.runPins?.get(THINKING_LEVEL_RUN_PIN);
+  return isThinkingLevelSetting(pinned) ? pinned : undefined;
+}
+
+/**
+ * The session state a run's thinking level is first resolved from. A run that pins its level reads
+ * the session as it is when the run starts: `state` was captured when the request was built, and a
+ * follow-up can wait in a queue after that while the user changes the level. Without pins nothing
+ * would keep later resolutions on that level, so the captured state is used as before.
+ */
+export function runStartThinkingState(
+  controller:
+    | (Pick<AgentControllerRequestContext, 'runPins'> & {
+        state?: { thinkingLevel?: unknown };
+        getState?: () => { thinkingLevel?: unknown } | undefined;
+      })
+    | undefined,
+): { thinkingLevel?: unknown } | undefined {
+  return controller?.runPins ? (controller.getState?.() ?? controller.state) : controller?.state;
 }
 
 const HOST_MODEL_ROUTE_CONTEXT_KEY = 'mastracodeHostModelRoute';
@@ -536,6 +593,38 @@ export async function startHostModelRouteOnRecentFallback(requestContext: Reques
   const pending = parsePendingModelFallback(stored);
   const start = hostRouteStart(entries, pendingFallbackOfThread(pending, controller?.threadId));
   if (start > 0) requestContext.set(HOST_MODEL_ROUTE_START_CONTEXT_KEY, start);
+}
+
+/** The host route's key among the run's pins. */
+const HOST_MODEL_ROUTE_RUN_PIN = 'mastracodeHostModelRoute';
+
+/**
+ * Puts the host's model route for the request on its context, resolving it once per run. The
+ * first resolution pins the route with the run, and a server that runs a later step of the run
+ * or resumes it reuses that route. The host resolves it from a selection that can change while
+ * the run is in progress (the thread's pick, a pack's models), so resolving it again there would
+ * give those steps another model. The start on a recent fallback is still read each time: the
+ * run records it on the thread for every server.
+ */
+export async function resolveRunHostModelRoute(
+  requestContext: RequestContext,
+  resolveRoute: () => readonly ModelFallback[] | undefined | Promise<readonly ModelFallback[] | undefined>,
+): Promise<void> {
+  const runPins = (requestContext.get('controller') as Pick<AgentControllerRequestContext, 'runPins'> | undefined)
+    ?.runPins;
+  const pinned = runPins?.get(HOST_MODEL_ROUTE_RUN_PIN);
+  if (Array.isArray(pinned)) {
+    requestContext.delete(HOST_MODEL_ROUTE_POSITION_CONTEXT_KEY);
+    requestContext.delete(HOST_MODEL_ROUTE_START_CONTEXT_KEY);
+    requestContext.set(HOST_MODEL_ROUTE_CONTEXT_KEY, pinned);
+  } else if (pinned === null) {
+    // The run started without a host route, and keeps none if the host has one by now.
+    setHostModelRoute(requestContext, undefined);
+  } else {
+    setHostModelRoute(requestContext, await resolveRoute());
+    runPins?.set(HOST_MODEL_ROUTE_RUN_PIN, storedHostModelRoute(requestContext) ?? null);
+  }
+  await startHostModelRouteOnRecentFallback(requestContext);
 }
 
 function hostRouteStart(entries: ModelRouteEntry[], pending: PendingModelFallback | null): number {
@@ -685,7 +774,22 @@ function canAuthenticateModel(modelId: string, requestContext: RequestContext): 
 export function getDynamicModel(
   { requestContext }: { requestContext: RequestContext },
   settingsPath?: string,
-  { modeless = false, defaultThinkingLevel }: { modeless?: boolean; defaultThinkingLevel?: ThinkingLevelSetting } = {},
+  {
+    modeless = false,
+    defaultThinkingLevel,
+    pinThinkingLevel = false,
+    thinkingState,
+  }: {
+    modeless?: boolean;
+    defaultThinkingLevel?: ThinkingLevelSetting;
+    /** Resolve the thinking level once per run and reuse it on every server; see {@link pinnedRunThinkingLevel}. */
+    pinThinkingLevel?: boolean;
+    /**
+     * The session state to resolve the level from, when the caller already read it to choose
+     * `defaultThinkingLevel`. Reading it twice could see two different levels.
+     */
+    thinkingState?: { thinkingLevel?: unknown };
+  } = {},
 ): IdentifiedModelConfig | ModelWithRetries[] {
   const controller = requestContext.get('controller') as AgentControllerRequestContext<any> | undefined;
   const {
@@ -702,11 +806,16 @@ export function getDynamicModel(
     throw new Error('No model selected. Use /models to select a model first.');
   }
 
-  const thinkingLevel = resolveRequestThinkingLevel(
-    modeless ? { state: controller?.state } : controller,
-    settingsPath,
-    defaultThinkingLevel,
-  );
+  const pinnedThinkingLevel = pinThinkingLevel ? pinnedRunThinkingLevel(controller) : undefined;
+  const levelState = thinkingState ?? (pinThinkingLevel ? runStartThinkingState(controller) : controller?.state);
+  const thinkingLevel =
+    pinnedThinkingLevel ??
+    resolveRequestThinkingLevel(
+      modeless ? { state: levelState } : { state: levelState, session: controller?.session },
+      settingsPath,
+      defaultThinkingLevel,
+    );
+  if (pinThinkingLevel && !pinnedThinkingLevel) controller?.runPins?.set(THINKING_LEVEL_RUN_PIN, thinkingLevel);
   const resolveOptions = { thinkingLevel, remapForCodexOAuth: true, requestContext } as const;
   // Label each resolved model with its full ID: the resolved gateway model only
   // knows its bare provider model, and Memory's `'auto'` reads this label.
@@ -784,9 +893,22 @@ export function getActiveRouteMemoryModelId(
   )?.memoryModelId;
 }
 
+// Core asks for the judge before it turns judge failures into a paused goal, so
+// a failed read must not throw: judge with the configured model instead.
+async function readGoal(mastra: Mastra | undefined, threadId: string | undefined) {
+  if (!mastra || !threadId) return undefined;
+  try {
+    return await readObjective(await resolveGoalStore(mastra), threadId);
+  } catch (error) {
+    console.warn('[goal judge] Could not read the goal; judging with the configured goal judge model.', error);
+    return undefined;
+  }
+}
+
 /**
  * Goal judge model resolver for the agent's `goal.judge` config. Resolves the
- * configured goal judge model through mastracode's gateway so provider
+ * goal's own judge (`judgeModelId`, e.g. a Factory phase goal judged by its
+ * session's model), else the configured goal judge model, through mastracode's gateway so provider
  * credentials (stored in auth storage, not just env) are injected — a bare model
  * id handed to core's default model router would fail to find the API key.
  *
@@ -798,11 +920,13 @@ export function getActiveRouteMemoryModelId(
  * custom `settingsPath` a bare `loadSettings()` here could read a different file
  * and silently turn the goal step into a no-op.
  */
-export function getGoalJudgeModel(
-  { requestContext }: { requestContext: RequestContext },
+export async function getGoalJudgeModel(
+  { requestContext, mastra }: { requestContext: RequestContext; mastra?: Mastra },
   settingsPath?: string,
-): ResolvedModel | undefined {
-  const judgeModelId = loadSettings(settingsPath).models.goalJudgeModel;
+): Promise<ResolvedModel | undefined> {
+  const threadId = requestContext.get(MASTRA_THREAD_ID_KEY) as string | undefined;
+  const goal = await readGoal(mastra, threadId);
+  const judgeModelId = goal?.judgeModelId || loadSettings(settingsPath).models.goalJudgeModel;
   if (!judgeModelId) return undefined;
   return resolveModel(judgeModelId, { remapForCodexOAuth: true, requestContext });
 }

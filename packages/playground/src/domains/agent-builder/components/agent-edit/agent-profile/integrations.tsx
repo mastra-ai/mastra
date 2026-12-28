@@ -27,7 +27,7 @@ export const Integrations = ({ agentId, editable = true }: IntegrationsProps) =>
 
   if (isLoading) {
     return (
-      <div className="flex justify-center px-4 py-5" data-testid="integrations-detail-picker-loading">
+      <div className="flex justify-center p-4" data-testid="integrations-detail-picker-loading">
         <div className="flex w-full max-w-[48rem] flex-col items-center gap-4 text-center">
           <div className="flex flex-col items-center gap-2">
             <Skeleton className="h-6 w-48" />
@@ -36,20 +36,20 @@ export const Integrations = ({ agentId, editable = true }: IntegrationsProps) =>
 
           <div className="flex flex-wrap items-stretch justify-center gap-4">
             <div className={cn(raisedSurfaceStyle, 'flex w-48 flex-col items-center gap-3 rounded-xl px-4 py-4')}>
-              <Skeleton className="size-14 rounded-xl" />
+              <Skeleton shape="card" className="size-14" />
               <div className="flex flex-col items-center gap-1">
                 <Skeleton className="h-4 w-24" />
                 <Skeleton className="h-3 w-32" />
               </div>
-              <Skeleton className="h-badge-default w-20 rounded-full" />
+              <Skeleton shape="pill" className="h-badge-default w-20" />
             </div>
             <div className={cn(raisedSurfaceStyle, 'flex w-48 flex-col items-center gap-3 rounded-xl px-4 py-4')}>
-              <Skeleton className="size-14 rounded-xl" />
+              <Skeleton shape="card" className="size-14" />
               <div className="flex flex-col items-center gap-1">
                 <Skeleton className="h-4 w-24" />
                 <Skeleton className="h-3 w-32" />
               </div>
-              <Skeleton className="h-badge-default w-20 rounded-full" />
+              <Skeleton shape="pill" className="h-badge-default w-20" />
             </div>
           </div>
         </div>
@@ -59,7 +59,7 @@ export const Integrations = ({ agentId, editable = true }: IntegrationsProps) =>
 
   if (platforms.length === 0) {
     return (
-      <div className="flex justify-center px-4 py-5" data-testid="integrations-detail-picker">
+      <div className="flex justify-center p-4" data-testid="integrations-detail-picker">
         <Txt variant="body" tone="muted">
           No integrations configured for this project
         </Txt>
@@ -68,7 +68,7 @@ export const Integrations = ({ agentId, editable = true }: IntegrationsProps) =>
   }
 
   return (
-    <div className="flex justify-center px-4 py-5" data-testid="integrations-detail-picker">
+    <div className="flex justify-center p-4" data-testid="integrations-detail-picker">
       <div className="flex w-full max-w-[48rem] flex-col items-center gap-4 text-center">
         <div className="flex flex-col gap-2">
           <Txt variant="heading" tone="ink">

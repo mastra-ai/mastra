@@ -41,9 +41,10 @@ function copies(text: string, part: string): number {
 }
 
 describe('evented run that fails in the worker process', () => {
-  it(
-    "drops the signal its failed turn consumed, gives the one it never took to the thread's next turn once, and takes nothing after it ended",
-    async () => {
+  // The run's storage version is the starting process's. Storage v2 events leave out the run's input and state.
+  it.each([1, 2] as const)(
+    "drops the signal its failed turn consumed, gives the one it never took to the thread's next turn once, and takes nothing after it ended (storage v%i)",
+    async storageVersion => {
       const env = await createXprocEnv({ workers: false });
       const agentId = `signal-failed-run-${randomUUID()}`;
       const scope = { resourceId: `resource-${randomUUID()}`, threadId: `thread-${randomUUID()}` };
@@ -54,7 +55,7 @@ describe('evented run that fails in the worker process', () => {
       memory.setStorage(storage);
       // This process never runs steps (workers are off), so its model is never called.
       const { agent } = createStepAgent({ id: agentId, steps: 1, memory });
-      const runner = createEventedAgent({ agent });
+      const runner = createEventedAgent({ agent, storageVersion });
       const mastra = new Mastra({
         agents: { [agentId]: runner },
         storage,

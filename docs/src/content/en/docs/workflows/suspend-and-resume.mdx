@@ -32,7 +32,7 @@ flowchart LR
 import { createWorkflow, createStep } from '@mastra/core/workflows'
 import { z } from 'zod'
 
-const step1 = createStep({
+export const step1 = createStep({
   id: 'step-1',
   inputSchema: z.object({
     userEmail: z.string(),

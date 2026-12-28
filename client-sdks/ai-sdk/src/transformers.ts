@@ -252,7 +252,7 @@ export function createWorkflowStreamToAISDKTransformer<UI_CHUNK>(
     }
   >();
   return new TransformStream<
-    ChunkType<any>,
+    ChunkType<any> | DataChunkType,
     | {
         data?: string;
         type?: 'start' | 'finish';
@@ -1151,7 +1151,7 @@ export function transformAgent<OUTPUT>(
 }
 
 export function transformWorkflow<OUTPUT>(
-  payload: ChunkType<OUTPUT>,
+  payload: ChunkType<OUTPUT> | DataChunkType,
   bufferedWorkflows: Map<string, BufferedWorkflowState>,
   isNested?: boolean,
   includeTextStreamParts?: boolean,

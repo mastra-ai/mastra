@@ -33,8 +33,9 @@ describe('the workspace overview of a branch’s changes', () => {
   });
 
   it('fits two rows of tiles in the width it has', () => {
-    expect(mosaicCapacity(320)).toBe(48);
-    expect(mosaicCapacity(528)).toBe(80);
+    // 10px tiles 2px apart: 26 fit in 320px (310px), a 27th would need 322px.
+    expect(mosaicCapacity(320)).toBe(52);
+    expect(mosaicCapacity(528)).toBe(88);
     expect(mosaicCapacity(0)).toBe(2);
   });
 

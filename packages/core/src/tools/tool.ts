@@ -542,6 +542,7 @@ export class Tool<
             const {
               agentId,
               toolCallId,
+              runId,
               messages,
               suspend,
               resumeData,
@@ -559,6 +560,7 @@ export class Tool<
               agent: {
                 agentId: agentId || '',
                 toolCallId,
+                ...(runId ? { runId } : {}),
                 messages,
                 suspend,
                 resumeData,
@@ -651,8 +653,30 @@ export class Tool<
           }
         }
 
+        const vault =
+          organizedContext.vault === undefined
+            ? (organizedContext.mastra?.getVault?.() ?? this.mastra?.getVault?.())?.client({
+                requestContext: organizedContext.requestContext,
+                agentId: organizedContext.agent?.agentId || undefined,
+                toolName: this.id,
+                runId: organizedContext.agent?.runId ?? organizedContext.workflow?.runId,
+              })
+            : undefined;
+        if (vault) organizedContext = { ...organizedContext, vault: vault.client };
+
         // Call the original execute with validated input and organized context
-        const output = await originalExecute(data as any, organizedContext);
+        let output;
+        try {
+          output = await originalExecute(data as any, organizedContext);
+        } finally {
+          // Ending the session must never replace the tool's own result or error.
+          await vault?.close().catch((error: unknown) => {
+            (organizedContext.mastra?.getLogger?.() ?? this.mastra?.getLogger?.())?.warn(
+              'Failed to end Vault session for tool call',
+              { toolId: this.id, error },
+            );
+          });
+        }
 
         if (suspendData) {
           const suspendValidation = validateToolSuspendData(this.suspendSchema, suspendData, this.id);

@@ -1,6 +1,7 @@
 import type { BackgroundTask } from '../../background-tasks/types';
 import type { ScoreRowData } from '../../evals/types';
 import type { StorageThreadType } from '../../memory/types';
+import type { VaultSession } from '../../vault/ee';
 import type {
   StorageAgentType,
   StorageMCPClientType,
@@ -33,6 +34,7 @@ import type { PromptBlockVersion } from './prompt-blocks';
 import type { Schedule, ScheduleTrigger } from './schedules/base';
 import type { ScorerDefinitionVersion } from './scorer-definitions';
 import type { SkillVersion } from './skills';
+import type { StorageVaultGrant } from './vault/base';
 import type { WorkflowDefinition } from './workflow-definitions';
 import type { StoredStateColumns, WorkflowRunEntry, WorkflowRunHeader } from './workflows/journal';
 import type { WorkspaceVersion } from './workspaces';
@@ -140,6 +142,9 @@ export class InMemoryDB {
    * Tool provider connections keyed by `${authorId}\u0000${providerId}\u0000${connectionId}`.
    */
   readonly toolProviderConnections = new Map<string, StorageToolProviderConnection>();
+  readonly vaultBindings = new Map<string, string>();
+  readonly vaultSessions = new Map<string, VaultSession>();
+  readonly vaultGrants = new Map<string, StorageVaultGrant>();
 
   /**
    * Clears all data from all collections.
@@ -194,5 +199,8 @@ export class InMemoryDB {
     this.schedules.clear();
     this.scheduleTriggers.length = 0;
     this.toolProviderConnections.clear();
+    this.vaultBindings.clear();
+    this.vaultSessions.clear();
+    this.vaultGrants.clear();
   }
 }

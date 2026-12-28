@@ -15,6 +15,7 @@ import type {
   AgentSuspendedEventData,
 } from '../durable/types';
 import { AGENT_STREAM_TOPIC, AgentStreamEventTypes } from './constants';
+import type { AgentStreamEvent } from './types';
 
 /**
  * Tags a run's stream event with the claim generation of the execution
@@ -26,13 +27,29 @@ function generationTag(runId: string, generation?: number): { generation?: numbe
 }
 
 /**
+ * What the producer of a chunk tells its readers about structured output, and whether the chunk stays off a produced
+ * thread stream, as fields of the chunk's event. Marks on the chunk object itself would not survive a pubsub that
+ * serializes.
+ */
+export type ChunkEventStructuredOutputMarks = Pick<
+  AgentStreamEvent,
+  'structuredOutputBuilt' | 'objectResultRaw' | 'structuredOutputError' | 'notForThread'
+>;
+
+/**
  * Helper to emit a chunk event to pubsub
+ * @param pubsub - The transport of the run's stream
+ * @param runId - The run whose stream topic gets the chunk
+ * @param chunk - The chunk to publish
+ * @param outputProcessed - The chunk already ran through the run's output processors
+ * @param structuredOutputMarks - Structured-output facts about the chunk, spread onto the event
  */
 export async function emitChunkEvent<OUTPUT = undefined>(
   pubsub: PubSub,
   runId: string,
   chunk: ChunkType<OUTPUT> | DataChunkType,
   outputProcessed?: boolean,
+  structuredOutputMarks?: ChunkEventStructuredOutputMarks,
 ): Promise<void> {
   const topic = AGENT_STREAM_TOPIC(runId);
   await pubsub.publish(topic, {
@@ -42,6 +59,7 @@ export async function emitChunkEvent<OUTPUT = undefined>(
     // The chunk crosses the pubsub as JSON; keep when it was produced.
     producedAt: getChunkProducedAt(chunk) ?? Date.now(),
     ...(outputProcessed ? { outputProcessed } : {}),
+    ...structuredOutputMarks,
     ...generationTag(runId),
   });
 }
@@ -188,6 +206,22 @@ export async function emitFinishEvent(pubsub: PubSub, runId: string, data: Agent
 }
 
 /**
+ * The fields of an error that cross the pubsub in an `ERROR` event: identity, message, and the HTTP-style
+ * `status`, `code` and `expose` a server uses to tell a refusal from a crash.
+ */
+export function errorEventFieldsOf(error: Error): AgentErrorEventData['error'] {
+  const { status, code, expose } = error as { status?: unknown; code?: unknown; expose?: unknown };
+  return {
+    ...(error instanceof MastraError ? { id: error.id } : {}),
+    name: error.name,
+    message: error.message,
+    ...(typeof status === 'number' ? { status } : {}),
+    ...(typeof code === 'string' || typeof code === 'number' ? { code } : {}),
+    ...(typeof expose === 'boolean' ? { expose } : {}),
+  };
+}
+
+/**
  * Helper to emit an error event to pubsub
  */
 export async function emitErrorEvent(
@@ -201,12 +235,8 @@ export async function emitErrorEvent(
     type: AgentStreamEventTypes.ERROR,
     runId,
     data: {
-      error: {
-        ...(error instanceof MastraError ? { id: error.id } : {}),
-        name: error.name,
-        message: error.message,
-        // stack intentionally omitted — avoid leaking internals through external pubsub
-      },
+      // stack intentionally omitted — avoid leaking internals through external pubsub
+      error: errorEventFieldsOf(error),
       ...(delivery ? { delivery } : {}),
     },
     ...generationTag(runId, generation),

@@ -29,7 +29,7 @@ const AFTER = `Write like a colleague who knows the account, not like a vendor.
 - Use “just”, “simply” or exclamation marks.`;
 
 const meta = {
-  title: 'Composite/MarkdownDiff',
+  title: 'Design System/Composite/MarkdownDiff',
   component: MarkdownDiff,
   parameters: {
     docs: {

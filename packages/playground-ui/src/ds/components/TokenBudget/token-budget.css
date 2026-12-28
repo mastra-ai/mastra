@@ -1,8 +1,3 @@
-/* Hatching reads as provisional: the slice of the fill a pending pass will free. */
-.token-budget-hatch {
-  background-image: repeating-linear-gradient(-45deg, currentcolor 0 1.5px, transparent 1.5px 4px);
-}
-
 .token-budget-dial {
   display: block;
   flex: none;

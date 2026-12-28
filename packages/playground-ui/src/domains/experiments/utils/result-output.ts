@@ -13,14 +13,14 @@ function readString(value: unknown, key: string): string | undefined {
   return typeof field === 'string' && field ? field : undefined;
 }
 
-/** Agent text output; undefined for non-agent targets or empty text. */
+/** Agent and agent-controller text output; undefined for other targets or empty text. */
 export function getResultOutputText(result: ResultOutputSource): string | undefined {
-  if (result.targetType !== 'agent') return undefined;
+  if (result.targetType !== 'agent' && result.targetType !== 'agent-controller') return undefined;
   return readString(result.output, 'text');
 }
 
 /**
- * One-line output for list cells. Agent results show their text; results with no target type
+ * One-line output for list cells. Agent and agent-controller results show their text; results with no target type
  * (e.g. submitted externally) fall back to the raw string or compact JSON.
  */
 export function getResultOutputPreview(result: ResultOutputSource): string | undefined {

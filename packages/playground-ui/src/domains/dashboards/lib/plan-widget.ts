@@ -43,7 +43,7 @@ export const preparedGate = (
  * What a widget sends, worked out from plain data and nothing else: the page `env`, the user's
  * `state`, and the answers so far to its `discover` requests. Call it once without `discovered`,
  * send `discover`, then again with their answers for the full `requests`; a host sending both at
- * once (as `DashboardRenderer` does) re-plans as the answers arrive.
+ * once re-plans as the answers arrive.
  */
 export function planWidget(
   prepared: ReadyPreparedWidget,

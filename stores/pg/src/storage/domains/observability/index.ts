@@ -133,11 +133,17 @@ export class ObservabilityPG extends ObservabilityStorage {
         table: TABLE_SPANS,
         columns: ['spanType', 'startedAt DESC'],
       },
-      // Root spans partial index - every listTraces query filters parentSpanId IS NULL
+      // Root spans partial indexes - every listTraces query filters parentSpanId IS NULL and sorts on startedAtZ
       {
-        name: `${schemaPrefix}mastra_ai_spans_root_spans_idx`,
+        name: `${schemaPrefix}mastra_ai_spans_root_startedatz_idx`,
         table: TABLE_SPANS,
-        columns: ['startedAt DESC'],
+        columns: ['startedAtZ DESC'],
+        where: '"parentSpanId" IS NULL',
+      },
+      {
+        name: `${schemaPrefix}mastra_ai_spans_root_thread_startedatz_idx`,
+        table: TABLE_SPANS,
+        columns: ['threadId', 'startedAtZ DESC'],
         where: '"parentSpanId" IS NULL',
       },
       // Entity identification indexes - common filtering patterns
@@ -227,6 +233,17 @@ export class ObservabilityPG extends ObservabilityStorage {
         // Log but continue - indexes are performance optimizations
         this.logger?.warn?.(`Failed to create index ${indexDef.name}:`, error);
       }
+    }
+
+    // Superseded by the startedAtZ root-span indexes above; dropped after they exist so listTraces always has one.
+    // The lock wait is bounded so an open transaction on the spans table can't stall startup;
+    // a busy table leaves the index for a later init to drop.
+    const schemaPrefix = this.#schema !== 'public' ? `${schemaNamePrefix(this.#schema)}_` : '';
+    const legacyRootIndex = `${schemaPrefix}mastra_ai_spans_root_spans_idx`;
+    try {
+      await this.#db.dropIndex(legacyRootIndex, { lockTimeoutMs: 100 });
+    } catch (error) {
+      this.logger?.warn?.(`Failed to drop legacy index ${legacyRootIndex}:`, error);
     }
   }
 

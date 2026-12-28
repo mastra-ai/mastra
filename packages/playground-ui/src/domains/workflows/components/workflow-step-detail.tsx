@@ -39,7 +39,7 @@ export function WorkflowStepDetailContent({ requestContext }: { requestContext: 
           </div>
         </div>
         <button onClick={closeStepDetail} className="rounded p-1 hover:bg-fill-subtle" aria-label="Close">
-          <IconCrossMedium className="size-icon-md text-muted-foreground" />
+          <IconCrossMedium tone="muted" className="size-icon-md" />
         </button>
       </div>
 

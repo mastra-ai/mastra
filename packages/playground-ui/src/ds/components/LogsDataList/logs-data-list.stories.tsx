@@ -36,7 +36,7 @@ const logs = [
 ] as const;
 
 const meta: Meta<typeof LogsDataList> = {
-  title: 'DataDisplay/LogsDataList',
+  title: 'Design System/DataDisplay/LogsDataList',
   component: LogsDataList,
   parameters: { layout: 'padded' },
 };

@@ -3,7 +3,7 @@ import { fireEvent, screen } from '@testing-library/react';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { renderWithProviders } from '../../../../test/render';
-import type { KnowledgePagePayload, KnowledgeScopeGrantPayload } from '../../pageTypes';
+import type { KnowledgePagePayload, KnowledgeScopeDenialPayload, KnowledgeScopeGrantPayload } from '../../pageTypes';
 import { KnowledgePageGraph } from '../KnowledgePageGraph';
 
 function scope(id: string, address: string, parentId: string | null = null) {
@@ -51,6 +51,12 @@ const grantEdges = () =>
   [...document.querySelectorAll<SVGPathElement>('[data-testid="knowledge-grant-edge"]')].map(path => ({
     edge: path.closest('.react-flow__edge')?.getAttribute('data-id'),
     role: path.dataset.role,
+    title: path.querySelector('title')?.textContent,
+  }));
+
+const denialEdges = () =>
+  [...document.querySelectorAll<SVGPathElement>('[data-testid="knowledge-denial-edge"]')].map(path => ({
+    edge: path.closest('.react-flow__edge')?.getAttribute('data-id'),
     title: path.querySelector('title')?.textContent,
   }));
 
@@ -115,6 +121,40 @@ describe('KnowledgePageGraph grants', () => {
       renderGraph({ grants: undefined });
       await screen.findAllByTestId('knowledge-page-node');
       expect(grantEdges()).toEqual([]);
+    });
+  });
+
+  describe('when the server sends none rules', () => {
+    const denials: KnowledgeScopeDenialPayload[] = [
+      { principal: 'role:acme:support', principalId: 'support', target: 'runbook', declaredOn: 'runbook:$orgId' },
+      { principal: 'client:acme:$clientId', target: 'policy', declaredOn: 'policy:$orgId' },
+    ];
+
+    it('draws a no-access line from each denied principal, a wildcard one from a placeholder', async () => {
+      renderGraph({ denials });
+      await screen.findAllByTestId('knowledge-page-node');
+      expect(denialEdges()).toEqual(
+        expect.arrayContaining([
+          { edge: 'denial:support->runbook', title: 'No access' },
+          { edge: 'denial:unplaced:client:acme:$clientId->policy', title: 'No access' },
+        ]),
+      );
+      expect(denialEdges()).toHaveLength(2);
+      expect(screen.getByTestId('knowledge-legend-denial')).toBeTruthy();
+    });
+
+    it('draws the denial instead of a grant between the same two scopes', async () => {
+      renderGraph({ denials });
+      await screen.findAllByTestId('knowledge-page-node');
+      expect(grantEdges().map(grant => grant.edge)).not.toContain('grant:support->runbook');
+      expect(grantEdges()).toHaveLength(4);
+    });
+
+    it('shows no denial legend when there are none', async () => {
+      renderGraph();
+      await screen.findAllByTestId('knowledge-page-node');
+      expect(denialEdges()).toEqual([]);
+      expect(screen.queryByTestId('knowledge-legend-denial')).toBeNull();
     });
   });
 });

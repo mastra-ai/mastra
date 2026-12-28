@@ -8,10 +8,13 @@ import {
 } from '../model-ids.js';
 
 describe('parseCodexModelSelection', () => {
-  it.each(['openai/gpt-6.2-sol', 'mastra/openai/gpt-6.2-astra'])('keeps the canonical model %s', modelId => {
-    expect(parseCodexModelSelection(`${modelId}:fast`)).toEqual({ modelId, codexServiceTier: 'fast' });
-    expect(getCatalogThinkingLevels(`${modelId}:fast`)).toEqual(getCatalogThinkingLevels(modelId));
-  });
+  it.each(['openai/gpt-6.1-sol', 'openai/gpt-6-luna', 'openai/gpt-6.2-sol', 'mastra/openai/gpt-6.2-astra'])(
+    'keeps the canonical model %s',
+    modelId => {
+      expect(parseCodexModelSelection(`${modelId}:fast`)).toEqual({ modelId, codexServiceTier: 'fast' });
+      expect(getCatalogThinkingLevels(`${modelId}:fast`)).toEqual(getCatalogThinkingLevels(modelId));
+    },
+  );
 
   it.each([
     'openrouter/openai/gpt-6.2-sol:fast',

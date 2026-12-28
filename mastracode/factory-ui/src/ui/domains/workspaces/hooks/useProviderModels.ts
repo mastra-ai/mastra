@@ -1,3 +1,5 @@
+import { getBuiltinBuildModel } from '@mastra/code-sdk/onboarding/builtin-model-packs';
+
 import { useDefaultModelQuery } from '../../../../hooks/use-default-model';
 import type { AvailableModelOption, AvailableModelsTarget } from '../../../../hooks/useAvailableModels';
 import { useAvailableModelsQuery } from '../../../../hooks/useAvailableModels';
@@ -11,19 +13,6 @@ export interface ProviderModels {
   /** What the Factory starts on unless the user picks another model. */
   suggestedModelId?: string;
   retry: () => void;
-}
-
-export function preferredFactoryModel(providerId: string): string | undefined {
-  switch (providerId) {
-    case 'openai':
-      return 'openai/gpt-5.6-sol';
-    case 'anthropic':
-      return 'anthropic/claude-fable-5';
-    case 'mastra':
-      return 'mastra/anthropic/claude-opus-5.5';
-    default:
-      return undefined;
-  }
 }
 
 /** Unscoped catalogs keep the bare cache key other screens share; an unconnected lane fetches nothing. */
@@ -41,7 +30,7 @@ export function useProviderModels(providerId: string | undefined, scope?: 'org' 
   const models = (modelsQuery.data ?? []).filter(model => model.provider === providerId);
   const savedDefault =
     scope === 'user' ? models.find(model => model.id === personalDefault.data?.modelId)?.id : undefined;
-  const preferredModelId = savedDefault ?? (providerId ? preferredFactoryModel(providerId) : undefined);
+  const preferredModelId = savedDefault ?? (providerId ? getBuiltinBuildModel(providerId) : undefined);
 
   const isPending = enabled && (modelsQuery.isPending || (scope === 'user' && personalDefault.isPending));
 

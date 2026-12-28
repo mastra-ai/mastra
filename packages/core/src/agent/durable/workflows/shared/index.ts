@@ -31,6 +31,8 @@ export type { IterationStateUpdateInput, StepRecord } from './iteration-state';
 
 export { loadAccumulatedSteps, readAccumulatedSteps, storeAccumulatedSteps } from './accumulated-steps';
 
+export { loadRunConstants } from './run-constants';
+
 export {
   buildDeferredStepFinishChunk,
   buildDurableStepContent,

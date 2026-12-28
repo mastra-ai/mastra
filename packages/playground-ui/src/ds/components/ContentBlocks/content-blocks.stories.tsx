@@ -7,7 +7,7 @@ import { ContentBlocks } from './content-blocks';
 let nextId = 0;
 
 const meta: Meta<typeof ContentBlocks> = {
-  title: 'Composite/ContentBlocks',
+  title: 'Design System/Composite/ContentBlocks',
   component: ContentBlocks,
   parameters: {
     layout: 'centered',

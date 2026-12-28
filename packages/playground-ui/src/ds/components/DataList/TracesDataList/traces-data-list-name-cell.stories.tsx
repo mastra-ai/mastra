@@ -6,7 +6,7 @@ import { TracesDataListNameCell } from './traces-data-list-cells';
 const NAME = 'Code Agent › tool: search_docs › skill: summarize the retrieved pages';
 
 const meta: Meta<typeof TracesDataListNameCell> = {
-  title: 'DataDisplay/TracesDataList/NameCell',
+  title: 'Design System/DataDisplay/TracesDataList/NameCell',
   component: TracesDataListNameCell,
   args: { name: NAME, parentSpanId: 'parent' },
   decorators: [

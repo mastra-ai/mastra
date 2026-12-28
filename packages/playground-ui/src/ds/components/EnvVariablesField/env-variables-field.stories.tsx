@@ -4,7 +4,7 @@ import { ThemeProvider } from '../ThemeProvider';
 import { EnvVariablesField } from './env-variables-field';
 
 const meta: Meta<typeof EnvVariablesField> = {
-  title: 'Composite/EnvVariablesField',
+  title: 'Design System/Composite/EnvVariablesField',
   component: EnvVariablesField,
   parameters: { layout: 'padded' },
   decorators: [

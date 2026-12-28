@@ -4,8 +4,9 @@ import type { WorkspaceChange } from '@mastra/client-js';
 export const FILE_ROWS_LIMIT = 6;
 
 const MOSAIC_ROWS = 2;
+// The mosaic's `size-2.5` tiles and `gap-0.5`.
 const TILE_SIZE = 10;
-const TILE_GAP = 3;
+const TILE_GAP = 2;
 const LIGHTEST_TILE = 0.36;
 const DARKEST_TILE = 0.94;
 

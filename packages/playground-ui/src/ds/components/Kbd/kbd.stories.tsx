@@ -5,7 +5,7 @@ import { keySymbols } from './key-symbols';
 import { CommandShortcut } from '@/ds/components/Command';
 
 const meta: Meta<typeof Kbd> = {
-  title: 'Elements/Kbd',
+  title: 'Design System/Elements/Kbd',
   component: Kbd,
   parameters: {
     layout: 'centered',

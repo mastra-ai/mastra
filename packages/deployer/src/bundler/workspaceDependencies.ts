@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import type { IMastraLogger } from '@internal/core/logger';
 import { findWorkspaces, findWorkspacesRoot, createWorkspacesCache } from '@internal/find-workspaces';
@@ -47,6 +48,17 @@ type TransitiveDependencyResult = {
  */
 const workspacesCache = createWorkspacesCache();
 
+function dependsOnWorkspacePackage(pkgJsonPath: string | undefined, workspaceMap: Map<string, unknown>): boolean {
+  if (!pkgJsonPath) return false;
+  const pkgJson = JSON.parse(readFileSync(pkgJsonPath, 'utf-8'));
+  const names = [
+    ...Object.keys(pkgJson.dependencies ?? {}),
+    ...Object.keys(pkgJson.devDependencies ?? {}),
+    ...Object.keys(pkgJson.optionalDependencies ?? {}),
+  ];
+  return names.some(name => workspaceMap.has(name));
+}
+
 /**
  * A utility function around find-workspaces to get information about:
  * - Which workspace packages are available in the project
@@ -83,11 +95,17 @@ export async function getWorkspaceInformation({
     ]) ?? [],
   );
 
-  // 3) Check if the current package is part of the workspace
-  const isWorkspacePackage = (workspaces ?? []).some(ws => ws.location === location);
+  // 3) Check if the current package is part of the workspace. A root app that no glob
+  // declares still counts when it depends on a workspace package (#33451).
+  const rootLocation = findWorkspacesRoot(dir, { cache: workspacesCache })?.location;
+  const isWorkspacePackage =
+    (workspaces ?? []).some(ws => ws.location === location) ||
+    (rootLocation !== undefined &&
+      slash(rootLocation) === location &&
+      dependsOnWorkspacePackage(closestPkgJson, _workspaceMap));
 
   // 4) Get the workspace root only if the current package is part of the workspace
-  const workspaceRoot = isWorkspacePackage ? findWorkspacesRoot(dir, { cache: workspacesCache })?.location : undefined;
+  const workspaceRoot = isWorkspacePackage ? rootLocation : undefined;
 
   return {
     // If the current package is not part of the workspace, the bundling down the line shouldn't look at any workspace packages

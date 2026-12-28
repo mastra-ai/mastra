@@ -16,9 +16,11 @@ export interface SpanScoringProps {
   spanId?: string;
   entityType?: string;
   isTopLevelSpan?: boolean;
-  /** The scorers a host lists (`listScorers`); `undefined` once loaded means they failed to load. */
-  scorers?: Record<string, GetScorerResponse>;
-  isLoadingScorers?: boolean;
+  /**
+   * The scorers the host listed (`listScorers`). While it loads them it renders `TracePanel.ScorerPickerSkeleton`
+   * instead, and `TracePanel.ScorerPickerError` when that failed.
+   */
+  scorers: Record<string, GetScorerResponse>;
   /** Starts the picked scorer; resolve once it started, reject when it could not. */
   onTriggerScorer: (args: TriggerScorerArgs) => Promise<unknown>;
   onSuccess?: () => void;
@@ -31,14 +33,13 @@ export function SpanScoring({
   entityType,
   isTopLevelSpan,
   scorers,
-  isLoadingScorers,
   onTriggerScorer,
   onSuccess,
 }: SpanScoringProps) {
   const [selectedScorer, setSelectedScorer] = useState<string | null>(null);
   const [isPending, setIsPending] = useState(false);
 
-  let scorerList = Object.entries(scorers || {}).flatMap(([key, scorer]) =>
+  let scorerList = Object.entries(scorers).flatMap(([key, scorer]) =>
     scorer
       ? [
           {
@@ -57,8 +58,6 @@ export function SpanScoring({
   if (entityType !== 'Agent' || !isTopLevelSpan) {
     scorerList = scorerList.filter(scorer => scorer.type !== 'agent');
   }
-
-  const isWaiting = isPending || isLoadingScorers;
 
   const handleStartScoring = async () => {
     if (!selectedScorer || !traceId) return;
@@ -79,20 +78,7 @@ export function SpanScoring({
 
   const selectedScorerDescription = scorerList.find(s => s.id === selectedScorer)?.description || '';
 
-  if (scorers === undefined && !isLoadingScorers) {
-    return (
-      <>
-        <DialogBody>
-          <Notice variant="destructive">Failed to load scorers.</Notice>
-        </DialogBody>
-        <DialogFooter>
-          <DialogCancel>Cancel</DialogCancel>
-        </DialogFooter>
-      </>
-    );
-  }
-
-  if (!isLoadingScorers && scorerList.length === 0) {
+  if (scorerList.length === 0) {
     return (
       <>
         <DialogBody>
@@ -120,7 +106,7 @@ export function SpanScoring({
           onValueChange={setSelectedScorer}
           value={selectedScorer || ''}
           className="w-full"
-          disabled={isWaiting}
+          disabled={isPending}
         />
         {selectedScorerDescription && (
           <TextAndIcon>
@@ -130,7 +116,7 @@ export function SpanScoring({
       </DialogBody>
       <DialogFooter>
         <DialogCancel disabled={isPending}>Cancel</DialogCancel>
-        <DialogAction disabled={!selectedScorer || isWaiting} onConfirm={handleStartScoring} loading={isPending}>
+        <DialogAction disabled={!selectedScorer || isPending} onConfirm={handleStartScoring} loading={isPending}>
           Start scoring
         </DialogAction>
       </DialogFooter>

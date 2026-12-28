@@ -6,7 +6,7 @@ import { Txt } from '@/ds/components/Txt';
 /** The Review cell while the host loads the review summary. */
 export function ExperimentReviewCellSkeleton({ experiment }: { experiment: DatasetExperiment }) {
   return (
-    <DataList.Cell className="text-center">
+    <DataList.Cell align="center">
       <Txt
         as="span"
         variant="caption"

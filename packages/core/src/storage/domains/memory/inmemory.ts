@@ -1024,10 +1024,10 @@ export class InMemoryMemory extends MemoryStorage {
       const bValue = isDateField ? new Date(b[field]).getTime() : b[field];
 
       if (typeof aValue === 'number' && typeof bValue === 'number') {
-        if (direction === 'ASC') {
-          return aValue - bValue;
-        }
-        return bValue - aValue;
+        const difference = direction === 'ASC' ? aValue - bValue : bValue - aValue;
+        if (difference !== 0) return difference;
+        const idOrder = a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+        return direction === 'ASC' ? idOrder : -idOrder;
       }
       return direction === 'ASC'
         ? String(aValue).localeCompare(String(bValue))
@@ -1449,7 +1449,13 @@ export class InMemoryMemory extends MemoryStorage {
       tokenCount: input.tokenCount,
     });
     if (!plan) return stored;
-    return this.rollOverObservationalMemory(stored, plan.observations, plan.tokenCount, input.newRecordId);
+    return this.rollOverObservationalMemory(
+      stored,
+      plan.observations,
+      plan.tokenCount,
+      input.newRecordId,
+      input.currentRecord.metadata,
+    );
   }
 
   /**
@@ -1462,6 +1468,7 @@ export class InMemoryMemory extends MemoryStorage {
     observations: string,
     tokenCount: number,
     newRecordId?: string,
+    snapshotMetadata?: Record<string, unknown>,
   ): ObservationalMemoryRecord {
     const key = this.getObservationalMemoryKey(stored.threadId, stored.resourceId);
     const now = new Date();
@@ -1494,8 +1501,9 @@ export class InMemoryMemory extends MemoryStorage {
       lastBufferedAtTime: stored.lastBufferedAtTime ?? null,
       // Timezone used for observation date formatting
       observedTimezone: stored.observedTimezone,
-      // Extensible metadata (optional)
-      metadata: stored.metadata ?? {},
+      // Extensible metadata (optional). The caller's staged metadata (the durable observation
+      // cursor) is newer than the stored copy and must survive the rollover.
+      metadata: structuredClone({ ...(stored.metadata ?? {}), ...(snapshotMetadata ?? {}) }),
     };
 
     // Retire the stored record: chunks moved, liveness marker set (never cleared).

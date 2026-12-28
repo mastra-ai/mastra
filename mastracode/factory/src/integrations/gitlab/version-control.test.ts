@@ -256,6 +256,21 @@ describe('buildGitLabVersionControl', () => {
     expect(result.api.listMergeRequests).toHaveBeenCalledWith('acme/app', { page: 1, state: 'all' });
   });
 
+  it('names the project a merge request comes from, so a fork with the same branch is told apart', async () => {
+    const result = setup();
+    vi.spyOn(result.api, 'listMergeRequests').mockResolvedValue([
+      mergeRequest({ iid: 17, source_project_id: 101 }),
+      mergeRequest({ iid: 18, source_project_id: 202 }),
+    ]);
+
+    const page = await result.versionControl.listPullRequests({ connection: CONNECTION, sourceId: 'acme/app' });
+
+    expect(page.pullRequests.map(({ id, headBranch, headRepositoryExternalId }) => ({ id, headBranch, headRepositoryExternalId }))).toEqual([
+      { id: '17', headBranch: 'feature', headRepositoryExternalId: '101' },
+      { id: '18', headBranch: 'feature', headRepositoryExternalId: '202' },
+    ]);
+  });
+
   it('creates, closes, and squash-merges merge requests with GitLab request fields', async () => {
     const result = setup();
     const create = vi

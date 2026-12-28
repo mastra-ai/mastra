@@ -46,7 +46,7 @@ export const SkillFavoriteButton = ({
 
   return (
     <Button
-      icon={<IconStar className={isFavorited ? 'fill-current' : undefined} />}
+      icon={<IconStar filled={isFavorited} tone={isFavorited ? 'amber' : undefined} />}
       type="button"
       variant="default"
       size={size}
@@ -60,15 +60,10 @@ export const SkillFavoriteButton = ({
         if (!signedIn) return;
         toggle.mutate({ favorited: !isFavorited });
       }}
-      className={cn(
-        'shrink-0',
-        signedIn ? 'cursor-pointer' : 'cursor-not-allowed',
-        isFavorited && '[&_svg]:text-badge-amber-indicator',
-        className,
-      )}
+      className={cn('shrink-0', className)}
     >
       {showCount && (
-        <Txt as="span" variant="label" className="whitespace-nowrap">
+        <Txt as="span" variant="label" wrap="nowrap">
           {hasCount ? (
             <>
               <span className="tabular-nums">{favoriteCount}</span> {countLabel}

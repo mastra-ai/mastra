@@ -9,9 +9,8 @@ import { installWithRetry } from '../_local-registry-setup/install.js';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const templateDir = join(__dirname, 'template');
 
-const WORKSPACE_PACKAGES = `packages:
-  - '.'
-  - 'packages/*'
+const workspacePackages = (declareRoot: boolean) => `packages:
+${declareRoot ? "  - '.'\n" : ''}  - 'packages/*'
 
 minimumReleaseAge: 0
 
@@ -51,7 +50,10 @@ async function describeInstall(outputDir: string) {
  * dependencies of that root app still have to be packaged as local tarballs
  * instead of being rewritten to registry versions.
  */
-describe('workspace root as the Mastra app', () => {
+describe.each([
+  { declareRoot: true, label: "declared with '.'" },
+  { declareRoot: false, label: 'not declared by any glob (#33451)' },
+])('workspace root as the Mastra app, $label', ({ declareRoot }) => {
   let fixturePath: string | undefined;
 
   beforeAll(
@@ -113,7 +115,7 @@ describe('workspace root as the Mastra app', () => {
       );
 
       await writeFile(join(fixturePath, '.npmrc'), 'minimum-release-age=0\n');
-      await writeFile(join(fixturePath, 'pnpm-workspace.yaml'), WORKSPACE_PACKAGES);
+      await writeFile(join(fixturePath, 'pnpm-workspace.yaml'), workspacePackages(declareRoot));
 
       await mkdir(join(fixturePath, 'src', 'mastra'), { recursive: true });
       await writeFile(

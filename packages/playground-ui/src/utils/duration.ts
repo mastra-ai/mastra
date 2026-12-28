@@ -32,6 +32,16 @@ export function formatDurationPrecise(durationMs: number | null | undefined) {
   return durationMs < 1_000 ? `${Math.round(durationMs)} ms` : `${(durationMs / 1_000).toFixed(3)} s`;
 }
 
+/** A media player's clock: `1:05`, or `1:02:05` from an hour up. */
+export function formatTimecode(durationMs: number) {
+  const totalSeconds = Math.max(0, Math.floor(durationMs / 1_000));
+  const hours = Math.floor(totalSeconds / 3_600);
+  const minutes = Math.floor((totalSeconds % 3_600) / 60);
+  const seconds = String(totalSeconds % 60).padStart(2, '0');
+  if (hours === 0) return `${minutes}:${seconds}`;
+  return `${hours}:${String(minutes).padStart(2, '0')}:${seconds}`;
+}
+
 /** Live counter label with a fixed decimal so the width stays stable: `3.2s`. */
 export function formatElapsed(elapsedMs: number) {
   return `${(elapsedMs / 1_000).toFixed(1)}s`;

@@ -4,7 +4,7 @@ import { EventEmitterPubSub } from '../../events/event-emitter';
 import { Mastra } from '../../mastra';
 import { MockStore } from '../../storage/mock';
 import { createTimeTravelExecutionParams } from '../utils';
-import { createStep, createWorkflow } from '.';
+import { createStep, createWorkflow } from './index';
 
 // See https://github.com/mastra-ai/mastra/issues/29735.
 const withTimeout = <T>(promise: Promise<T>, ms = 5000) =>

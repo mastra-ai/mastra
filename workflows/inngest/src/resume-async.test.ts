@@ -1,5 +1,6 @@
 import { Mastra } from '@mastra/core/mastra';
 import { MockStore } from '@mastra/core/storage';
+import type { WorkflowRunStatus } from '@mastra/core/workflows';
 import { Inngest } from 'inngest';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { z } from 'zod';
@@ -46,7 +47,7 @@ describe('InngestRun.resumeAsync()', () => {
     return { workflow, step1 };
   }
 
-  async function createSuspendedRun() {
+  async function createSuspendedRun(status: WorkflowRunStatus = 'suspended') {
     const { workflow, step1 } = buildWorkflow();
 
     const mastra = new Mastra({
@@ -66,8 +67,10 @@ describe('InngestRun.resumeAsync()', () => {
       snapshot: {
         runId: run.runId,
         serializedStepGraph: run.serializedStepGraph,
-        status: 'suspended',
+        status,
         value: {},
+        result: status === 'success' ? { result: 'hello:done' } : undefined,
+        error: status === 'failed' ? { name: 'Error', message: 'boom' } : undefined,
 
         context: { input: { value: 'hello' } } as any,
         activePaths: [],
@@ -149,5 +152,61 @@ describe('InngestRun.resumeAsync()', () => {
       runId: run.runId,
     });
     expect(snap?.status).toBe('suspended');
+  });
+
+  describe.each(['success', 'failed', 'running'] as const)('when the run is %s', status => {
+    it.each(['resume', 'resumeAsync'] as const)(
+      '%s() rejects with WORKFLOW_RUN_NOT_SUSPENDED and leaves the snapshot untouched',
+      async method => {
+        const { run, workflowsStore } = await createSuspendedRun(status);
+        const before = await workflowsStore.loadWorkflowSnapshot({ workflowName: 'resume-async-wf', runId: run.runId });
+
+        await expect(run[method]({ step: 'step1', resumeData: { resumed: 'world' } })).rejects.toMatchObject({
+          id: 'WORKFLOW_RUN_NOT_SUSPENDED',
+        });
+
+        const after = await workflowsStore.loadWorkflowSnapshot({ workflowName: 'resume-async-wf', runId: run.runId });
+        expect(after).toEqual(before);
+        expect(after?.status).toBe(status);
+        expect(sendMock).not.toHaveBeenCalled();
+      },
+    );
+  });
+
+  it('waits for a running run to persist its suspension before resuming it', async () => {
+    // A step can trigger resume right after suspend(), before the suspended snapshot is written.
+    const { run, workflowsStore } = await createSuspendedRun('running');
+    const running = await workflowsStore.loadWorkflowSnapshot({ workflowName: 'resume-async-wf', runId: run.runId });
+
+    const resumePromise = run.resumeAsync({ step: 'step1', resumeData: { resumed: 'world' } });
+    await new Promise(resolve => setTimeout(resolve, 50));
+    await workflowsStore.persistWorkflowSnapshot({
+      workflowName: 'resume-async-wf',
+      runId: run.runId,
+      snapshot: { ...running!, status: 'suspended', timestamp: Date.now() },
+    });
+
+    await expect(resumePromise).resolves.toEqual({ runId: run.runId });
+    expect(sendMock).toHaveBeenCalledTimes(1);
+    const snap = await workflowsStore.loadWorkflowSnapshot({ workflowName: 'resume-async-wf', runId: run.runId });
+    expect(snap?.status).toBe('running');
+  });
+
+  it('lets only one of two concurrent resumes of the same suspension dispatch an event', async () => {
+    const { run, workflowsStore } = await createSuspendedRun();
+
+    const results = await Promise.allSettled([
+      run.resumeAsync({ step: 'step1', resumeData: { resumed: 'first' } }),
+      run.resumeAsync({ step: 'step1', resumeData: { resumed: 'second' } }),
+    ]);
+
+    expect(results.filter(r => r.status === 'fulfilled')).toHaveLength(1);
+    const rejected = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+    expect(rejected).toHaveLength(1);
+    expect(rejected[0]!.reason).toMatchObject({ id: 'WORKFLOW_RESUME_ALREADY_CLAIMED' });
+    expect(sendMock).toHaveBeenCalledTimes(1);
+
+    const snap = await workflowsStore.loadWorkflowSnapshot({ workflowName: 'resume-async-wf', runId: run.runId });
+    expect(snap?.status).toBe('running');
   });
 });

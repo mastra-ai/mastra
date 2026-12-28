@@ -569,6 +569,71 @@ describe('/connect/slack/oidc (Sign in with Slack)', () => {
     expect(c.redirect).toHaveBeenCalledWith('http://localhost:5173/settings/connections');
   });
 
+  describe('turned-away message replay', () => {
+    const replayQuery = { thread: 'slack:C-1:1797.1', message: '1797.2' };
+
+    it('sends a Connect card naming a message straight into the OIDC flow', async () => {
+      const { routes } = oidcRoutes();
+      const c = fakeCtx(undefined, undefined, replayQuery);
+
+      await getHandler(routes, 'GET', '/connect/slack')(c);
+
+      expect(c.redirect).toHaveBeenCalledWith(
+        '/connect/slack/oidc/start?thread=slack%3AC-1%3A1797.1&message=1797.2',
+      );
+    });
+
+    it('carries the message through login and the signed state', async () => {
+      const signedOut = oidcRoutes({ auth: fakeAuth(undefined) });
+      const loginCtx = fakeCtx(undefined, undefined, replayQuery);
+      await getHandler(signedOut.routes, 'GET', '/connect/slack/oidc/start')(loginCtx);
+      expect(decodeURIComponent(loginCtx.redirect.mock.calls[0][0])).toContain(
+        '/connect/slack/oidc/start?thread=slack%3AC-1%3A1797.1&message=1797.2',
+      );
+
+      const { routes } = oidcRoutes();
+      const c = fakeCtx(undefined, undefined, replayQuery);
+      await getHandler(routes, 'GET', '/connect/slack/oidc/start')(c);
+      const state = new URL(c.redirect.mock.calls[0][0]).searchParams.get('state') ?? undefined;
+      expect(JSON.parse(tenantSigner.verify(state)!.replay!)).toEqual({
+        threadId: 'slack:C-1:1797.1',
+        messageId: '1797.2',
+      });
+    });
+
+    it('callback hands the connected account and the message to onAccountLinked', async () => {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn().mockResolvedValue({ ok: true, json: async () => ({ ok: true, id_token: makeIdToken(validClaims) }) }),
+      );
+      const onAccountLinked = vi.fn().mockResolvedValue(undefined);
+      const { routes } = oidcRoutes({ onAccountLinked });
+      const replay = JSON.stringify({ threadId: 'slack:C-1:1797.1', messageId: '1797.2' });
+      const c = fakeCtx(tenantSigner.sign('org-9', 'user-9', { replay }), undefined, { code: 'code-1' });
+
+      await getHandler(routes, 'GET', '/connect/slack/oidc/callback')(c);
+
+      expect(onAccountLinked).toHaveBeenCalledWith(
+        { platform: 'slack', externalTeamId: 'T-77', externalUserId: 'U-77' },
+        { threadId: 'slack:C-1:1797.1', messageId: '1797.2' },
+      );
+    });
+
+    it('callback runs nothing when the flow did not start from a Connect card', async () => {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn().mockResolvedValue({ ok: true, json: async () => ({ ok: true, id_token: makeIdToken(validClaims) }) }),
+      );
+      const onAccountLinked = vi.fn().mockResolvedValue(undefined);
+      const { routes } = oidcRoutes({ onAccountLinked });
+      const c = fakeCtx(tenantSigner.sign('org-9', 'user-9'), undefined, { code: 'code-1' });
+
+      await getHandler(routes, 'GET', '/connect/slack/oidc/callback')(c);
+
+      expect(onAccountLinked).not.toHaveBeenCalled();
+    });
+  });
+
   describe('callback default factory', () => {
     async function connect(
       factories: Array<{ id: string }> | null,

@@ -88,6 +88,31 @@ describe('PgKnowledgePages oldest-first activity under concurrent writes (real P
     await pool.end();
   });
 
+  it('returns the last visible feed position and resumes strictly after it', async () => {
+    expect(await store.getPageActivityBoundary({ read })).toBeUndefined();
+    const { left } = await setup();
+    const boundary = await store.getPageActivityBoundary({ read });
+    expect(boundary).toBeTruthy();
+    expect(await store.getPageActivityBoundary({ read: { ...read, addresses: ['team:other'] } })).toBeUndefined();
+    const page = await store.createPage({ parentId: left.id, name: 'new', provenance });
+    const result = await store.listPageActivity({ read, order: 'asc', after: boundary });
+    expect(result.events.map(event => event.pageId)).toEqual([page.id]);
+    expect(await store.getPageActivityBoundary({ read })).toBe(result.events[0]!.position);
+  });
+
+  it('matches walking a store without the optional boundary lookup', async () => {
+    await setup();
+    const legacy = { listPageActivity: store.listPageActivity.bind(store) };
+    let after: string | undefined;
+    for (;;) {
+      const page = await legacy.listPageActivity({ read, order: 'asc', limit: 1, after });
+      after = page.events.at(-1)?.position ?? after;
+      if (!page.nextCursor) break;
+    }
+    expect(after).toBeTruthy();
+    expect(await store.getPageActivityBoundary({ read })).toBe(after);
+  });
+
   for (const first of ['slow', 'fast'] as const) {
     it(`never loses a write that committed after a later-stamped one the reader already passed (${first} write starts first)`, async () => {
       const { left, right, since } = await setup();
@@ -123,6 +148,7 @@ describe('PgKnowledgePages oldest-first activity under concurrent writes (real P
   it('holds the feed back while any transaction with an id is open, then shows the events it held', async () => {
     const { left, since } = await setup();
     const caughtUp = await drain(since);
+    const boundary = await store.getPageActivityBoundary({ read });
     let unrelated: PoolClient | undefined;
     try {
       unrelated = await pool.connect();
@@ -130,7 +156,10 @@ describe('PgKnowledgePages oldest-first activity under concurrent writes (real P
       await unrelated.query('SELECT pg_current_xact_id()');
       const page = await store.createPage({ parentId: left.id, name: 'behind an open transaction', provenance });
       expect((await drain(since, caughtUp.after)).events).toEqual([]);
+      const heldBoundary = await store.getPageActivityBoundary({ read });
       await unrelated.query('ROLLBACK');
+      expect(heldBoundary).toBe(boundary);
+      expect(await store.getPageActivityBoundary({ read })).not.toBe(boundary);
       expect((await drain(since, caughtUp.after)).events.map(event => event.pageId)).toEqual([page.id]);
     } finally {
       unrelated?.release();

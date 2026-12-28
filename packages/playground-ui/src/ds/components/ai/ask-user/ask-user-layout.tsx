@@ -81,13 +81,13 @@ export const AskUserOptionRow = ({
     <FieldLabel
       // state-layer's wash only stops at :disabled/aria-disabled, and a <label> is neither
       aria-disabled={disabled || undefined}
-      className={cn('flex items-start gap-2.5 rounded-lg state-layer px-3 py-2 data-disabled:opacity-50', className)}
+      className={cn('flex items-start gap-2 rounded-lg state-layer px-3 py-2 data-disabled:opacity-50', className)}
       {...props}
     >
       {control}
       <span className="grid gap-0.5">
         <span className="flex flex-wrap items-center gap-2">
-          <Txt as="span" variant="body" tone="ink">
+          <Txt as="span" variant="body-sm" tone="ink">
             {label}
           </Txt>
           {recommended ? (
@@ -134,7 +134,7 @@ export const AskUserOutput = ({ result, className, ...props }: AskUserOutputProp
     <Badge size="xs" variant={result.isError ? 'destructive' : 'success'} className="justify-self-start">
       {result.isError ? 'Error' : 'Answered'}
     </Badge>
-    <Txt as="p" variant="body" tone="ink" className={cn(result.isError && 'text-destructive-foreground')}>
+    <Txt as="p" variant="body-sm" tone="ink" className={cn(result.isError && 'text-destructive-foreground')}>
       {result.content}
     </Txt>
   </div>

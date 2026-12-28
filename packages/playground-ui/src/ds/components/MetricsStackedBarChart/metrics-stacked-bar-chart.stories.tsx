@@ -263,12 +263,14 @@ export const FillHeight: Story = {
     return (
       <div className="grid w-[min(56rem,calc(100vw-3rem))] grid-cols-2 gap-4">
         {cards.map(card => (
-          <MetricsCard key={card.title} className="min-h-0! min-w-0!">
+          <MetricsCard key={card.title} fill>
             <MetricsCard.TopBar>
               <MetricsCard.Title>{card.title}</MetricsCard.Title>
               <MetricsCard.Total value={card.total} />
             </MetricsCard.TopBar>
-            <MetricsCard.Content className="flex h-full flex-col">{card.chart}</MetricsCard.Content>
+            <MetricsCard.Content variant="chart" className="h-full">
+              {card.chart}
+            </MetricsCard.Content>
           </MetricsCard>
         ))}
       </div>

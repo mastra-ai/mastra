@@ -303,6 +303,28 @@ describe('invokeRoute', () => {
 describe('dispatchRoute', () => {
   const abortSignal = new AbortController().signal;
 
+  it('passes the raw body to onValidationError, as the HTTP adapters do', async () => {
+    const onValidationError = vi.fn(() => ({ status: 200, body: { handled: true } }));
+    const route = createRoute({
+      method: 'POST',
+      path: '/echo',
+      responseType: 'json',
+      bodySchema: z.object({ name: z.string() }),
+      onValidationError,
+      handler: async () => ({ ok: true }),
+    });
+    const body = { id: 'req-1', name: 7 };
+
+    const result = await dispatchRoute(
+      route,
+      { body },
+      { mastra: new Mastra({ logger: false }), requestContext: new RequestContext(), abortSignal, routePrefix: '/api' },
+    );
+
+    expect(result).toMatchObject({ ok: false, status: 200, body: { handled: true } });
+    expect(onValidationError).toHaveBeenCalledWith(expect.any(z.ZodError), 'body', body);
+  });
+
   it('refuses a user that did not come from Mastra server auth, like invokeRoute', async () => {
     handler.mockClear();
     const requestContext = new RequestContext();

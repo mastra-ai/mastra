@@ -22,6 +22,7 @@ const WRITE_METHODS = [
   'updateWorkflowRunHeader',
   'writeWorkflowRunCheckpoint',
   'appendWorkflowRunEntries',
+  'appendWorkflowRunEntriesContinuing',
   'mergeWorkflowRunStepResult',
   'appendWorkflowRunStateDraft',
 ] as const;

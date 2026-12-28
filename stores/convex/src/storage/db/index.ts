@@ -1,6 +1,7 @@
 import { MastraBase } from '@mastra/core/base';
 import type { StorageThreadType } from '@mastra/core/memory';
 import {
+  TABLE_MESSAGES,
   TABLE_RESOURCES,
   TABLE_SCHEDULES,
   TABLE_SCHEDULE_TRIGGERS,
@@ -262,6 +263,15 @@ export class ConvexDB extends MastraBase {
       indexHint,
       limit,
     });
+  }
+
+  public async listMessagesWindow<R>(args: {
+    threadId?: string;
+    resourceId?: string;
+    direction: 'asc' | 'desc';
+    limit: number;
+  }): Promise<R[]> {
+    return this.client.callStorage<R[]>({ op: 'listMessagesWindow', tableName: TABLE_MESSAGES, ...args });
   }
 
   public async deleteMany(tableName: ConvexStorageTable, ids: string[]): Promise<void> {

@@ -17,7 +17,13 @@ import { ConsoleLogger } from '../logger';
 import type { InferPublicSchema, PublicSchema } from '../schema';
 import { createWorkflow as createEventedWorkflowImpl } from './evented/workflow';
 import type { Step } from './step';
-import type { CreateWorkflowParams, DefaultEngineType, InferSchemaOutput, InferWorkflowRequestContext } from './types';
+import type {
+  CreateWorkflowParams,
+  DefaultEngineType,
+  InferSchemaOutput,
+  InferWorkflowInput,
+  InferWorkflowRequestContext,
+} from './types';
 import { Workflow } from './workflow';
 
 /**
@@ -84,7 +90,8 @@ export function createWorkflow<
     InferPublicSchema<TOutputSchema>,
     InferPublicSchema<TInputSchema>,
     InferWorkflowRequestContext<TRequestContextSchema>,
-    TStorageVersion
+    TStorageVersion,
+    InferWorkflowInput<TInputSchema>
   >(params as any);
 }
 
@@ -122,7 +129,8 @@ export function createEventedWorkflow<
     InferPublicSchema<TOutputSchema>,
     InferPublicSchema<TInputSchema>,
     InferWorkflowRequestContext<TRequestContextSchema>,
-    TStorageVersion
+    TStorageVersion,
+    InferWorkflowInput<TInputSchema>
   >;
 }
 
@@ -142,10 +150,33 @@ export function cloneWorkflow<
   >[],
   TPrevSchema = TInput,
   TStorageVersion extends 1 | 2 = any,
+  TStartInput = TInput,
 >(
-  workflow: Workflow<DefaultEngineType, TSteps, string, TState, TInput, TOutput, TPrevSchema, unknown, TStorageVersion>,
+  workflow: Workflow<
+    DefaultEngineType,
+    TSteps,
+    string,
+    TState,
+    TInput,
+    TOutput,
+    TPrevSchema,
+    unknown,
+    TStorageVersion,
+    TStartInput
+  >,
   opts: { id: TWorkflowId },
-): Workflow<DefaultEngineType, TSteps, TWorkflowId, TState, TInput, TOutput, TPrevSchema, unknown, TStorageVersion> {
+): Workflow<
+  DefaultEngineType,
+  TSteps,
+  TWorkflowId,
+  TState,
+  TInput,
+  TOutput,
+  TPrevSchema,
+  unknown,
+  TStorageVersion,
+  TStartInput
+> {
   const wf: Workflow<
     DefaultEngineType,
     TSteps,
@@ -155,7 +186,8 @@ export function cloneWorkflow<
     TOutput,
     TPrevSchema,
     unknown,
-    TStorageVersion
+    TStorageVersion,
+    TStartInput
   > = new Workflow({
     id: opts.id,
     inputSchema: workflow.inputSchema,

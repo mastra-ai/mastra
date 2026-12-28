@@ -100,14 +100,14 @@ function textDeltas(turn: ParitySnapshot, text: string): number {
 type T19Contract = { calls: number; waiting: number; final: number };
 
 /**
- * COR-1390: on the deferred-dispatch path plain keeps the placeholder
+ * On the deferred-dispatch path plain keeps the placeholder
  * `tool-result` inside the step and the wrapped engines stream
  * `background-task-progress` and flush the completed result after `step-finish`
  * instead; the `taskId` itself is a per-engine UUID.
  */
-const COR_1390_BACKGROUND = {
+const BACKGROUND_TASK_STREAM_DIFFERENCE = {
   reason:
-    'COR-1390: wrapped engines stream background-task-progress and flush the completed result after step-finish where plain keeps the placeholder; taskId is a per-engine stubbed UUID.',
+    'wrapped engines stream background-task-progress and flush the completed result after step-finish where plain keeps the placeholder; taskId is a per-engine stubbed UUID.',
   ignore: ['chunks', 'chunkTypes', 'chunkPayloads', 'finishChunk', 'toolResults', 'requests'],
 } satisfies EngineDifference;
 
@@ -148,7 +148,7 @@ describeParity('until-idle-replay parity', target => {
       const results = await expectParity(target, {
         model: T19_SCRIPT,
         host: { backgroundTasks: { enabled: true } },
-        differences: { [target]: COR_1390_BACKGROUND },
+        differences: { [target]: BACKGROUND_TASK_STREAM_DIFFERENCE },
         buildAgent: ({ engine, model }) => {
           const log: ToolLogEntry[] = [];
           logs.set(engine, log);

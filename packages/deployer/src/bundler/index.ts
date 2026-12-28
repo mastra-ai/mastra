@@ -34,6 +34,8 @@ const NPM_ALIAS_PREFIX = 'npm:';
 const REGISTRY_SPEC_PATTERN = /^[A-Za-z0-9.+_^~><=*|!\s-]+$/;
 const PACKAGE_NAME_PATTERN = /^(?:@[A-Za-z0-9._-]+\/)?[A-Za-z0-9._-]+$/;
 const TARBALL_SUFFIX_PATTERN = /\.(?:tgz|tar\.gz|tar)$/i;
+/** Specs the output directory can install as written: tarball URLs and remote git sources. */
+const URL_SPEC_PATTERN = /^(?:https?:|git\+(?:https?|ssh):|git:|github:)/i;
 /** npm reads a value starting like this as a path, whatever follows. A bare `~` is a semver range. */
 const FILE_SPEC_PREFIX_PATTERN = /^(?:\.|~[/\\]|[/\\]|[A-Za-z]:[/\\])/;
 /**
@@ -248,6 +250,9 @@ const findDeclaredConstraint = (
 
   for (const name of names) {
     const declared = (constraints.dependencies[name] ?? '').trim();
+    if (declared && URL_SPEC_PATTERN.test(declared)) {
+      return declared;
+    }
     if (declared && isBoundedVersionSpec(declared) && isRegistryVersionSpec(declared)) {
       return declared;
     }
@@ -273,7 +278,8 @@ export const applySourceDependencyRange = (
     return dependencyInfo;
   }
 
-  if (declared.startsWith(NPM_ALIAS_PREFIX)) {
+  // A URL or git source isn't published under this version, so the registry can't serve it.
+  if (declared.startsWith(NPM_ALIAS_PREFIX) || URL_SPEC_PATTERN.test(declared)) {
     return { ...dependencyInfo, packageSpec: declared };
   }
 
@@ -662,6 +668,7 @@ export abstract class Bundler extends MastraBase implements IBundler {
       enableEsmShim,
       alias: resolvedAlias,
       dynamicPackages: bundlerOptions.dynamicPackages,
+      transpilePackages: bundlerOptions.transpilePackages,
     };
 
     let analyzedBundleInfo;

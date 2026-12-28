@@ -232,6 +232,8 @@ export function runMC<TState extends Record<string, unknown>>(options: RunMCOpti
       return true;
     }
     if ('abort' in outcome) {
+      // The reason is the result's error, which every output mode reports.
+      if (outcome.reason && !acc.error) acc.error = { name: 'SuspensionAborted', message: outcome.reason };
       abort();
       // This run has already ended suspended, so no further agent_end is due.
       finish('aborted');

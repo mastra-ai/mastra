@@ -9,7 +9,7 @@ import { IconChanges } from '@/ds/icons/central/IconChanges';
 import { IconSquarePlus } from '@/ds/icons/central/IconSquarePlus';
 
 const meta: Meta<typeof CodeDiff> = {
-  title: 'Elements/CodeDiff',
+  title: 'Design System/Elements/CodeDiff',
   component: CodeDiff,
   parameters: {
     layout: 'padded',
@@ -95,7 +95,7 @@ function LineCounts(counts: DiffStatProps) {
   );
 }
 
-const modifiedIcon = <IconChanges role="img" aria-label="Modified" className="text-warning-indicator" />;
+const modifiedIcon = <IconChanges role="img" aria-label="Modified" tone="warning" />;
 
 export const WithFileHeader: Story = {
   args: {
@@ -123,7 +123,7 @@ export const ScrollingLongLines: Story = {
 
 export const FileList: Story = {
   render: () => (
-    <CodeDiffList className="h-[480px] rounded-md border border-border">
+    <CodeDiffList framed className="h-[480px]">
       <CodeDiff
         patch={agentPatch}
         header={{ path: 'src/agent.ts', icon: modifiedIcon, meta: <LineCounts additions={1} deletions={1} /> }}
@@ -132,7 +132,7 @@ export const FileList: Story = {
         patch={guidePatch}
         header={{
           path: 'docs/guide.md',
-          icon: <IconSquarePlus role="img" aria-label="Added" className="text-success-indicator" />,
+          icon: <IconSquarePlus role="img" aria-label="Added" tone="success" />,
           meta: <LineCounts additions={3} deletions={0} />,
         }}
       />
@@ -140,7 +140,7 @@ export const FileList: Story = {
         header={{
           path: '.agents/skills/react-best-practices/rules/bundle-barrel-imports.md',
           previousPath: '.agents/skills/react/rules/bundle-barrel-imports.md',
-          icon: <IconArrowRightSquare role="img" aria-label="Renamed" className="text-info-indicator" />,
+          icon: <IconArrowRightSquare role="img" aria-label="Renamed" tone="info" />,
         }}
       />
       <CodeDiff

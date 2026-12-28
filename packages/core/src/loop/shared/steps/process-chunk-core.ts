@@ -20,6 +20,8 @@ export interface ProcessChunkDeps<OUTPUT = undefined> {
   messageList?: MessageList;
   /** Writer for processor-emitted custom chunks (routed to the engine's stream). */
   streamWriter?: ProcessorStreamWriter;
+  /** The run's abort signal, so a processor waiting on I/O for a chunk can stop when the run is cancelled. */
+  abortSignal?: AbortSignal;
   /**
    * Engine emission hook: main enqueues on the request-scoped stream
    * controller; durable publishes via pubsub (no-op when pubsub is absent).
@@ -96,6 +98,7 @@ export async function processAndEmitChunk<OUTPUT = undefined>(
       deps.messageList,
       0,
       deps.streamWriter,
+      deps.abortSignal,
     );
 
     if (blocked) {
@@ -118,6 +121,7 @@ export async function processAndEmitChunk<OUTPUT = undefined>(
       deps.messageList,
       0,
       deps.streamWriter,
+      deps.abortSignal,
     );
     for (const r of reprocessed) {
       if (r.blocked) {

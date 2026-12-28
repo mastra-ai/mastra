@@ -1,5 +1,5 @@
 import { DEFAULT_THINKING_LEVEL } from '@mastra/factory/default-thinking-level';
-import { screen, waitFor, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { MemoryRouter } from 'react-router';
@@ -13,14 +13,16 @@ import { ModelRoutingSection } from '../ModelRoutingSection';
 
 const FACTORY_URL = `${TEST_BASE_URL}/web/factory/projects/fp-1`;
 
-function stubFactory(modelScope: FactoryModelScope, patchStatus = 200) {
+function stubFactory(modelScope: FactoryModelScope, patchStatus = 200, project: Record<string, unknown> = {}) {
   const patchedBodies: unknown[] = [];
   let saved = modelScope;
   server.use(
     http.get(`${TEST_BASE_URL}/web/config/default-model`, () =>
       HttpResponse.json({ modelId: null, thinkingLevel: null, modelPacks: [], defaultModelPackId: null }),
     ),
-    http.get(FACTORY_URL, () => HttpResponse.json({ project: { id: 'fp-1', name: 'Mastra', modelScope: saved } })),
+    http.get(FACTORY_URL, () =>
+      HttpResponse.json({ project: { id: 'fp-1', name: 'Mastra', ...project, modelScope: saved } }),
+    ),
     http.get(`${TEST_BASE_URL}/web/config/models`, () =>
       HttpResponse.json({
         models: [{ id: 'openai/gpt-5', provider: 'openai', modelName: 'gpt-5', hasApiKey: true }],
@@ -111,6 +113,27 @@ describe('ModelRoutingSection', () => {
         .getAllByRole('listitem')
         .map(item => item.textContent),
     ).toEqual(['Chats:Personal defaultsFactory defaults']);
+  });
+
+  it.each([
+    { from: 'hybrid', to: 'Personal', warns: true },
+    { from: 'factory', to: 'Personal', warns: true },
+    { from: 'hybrid', to: 'Factory', warns: false },
+    { from: 'user', to: 'Hybrid', warns: false },
+  ] as const)('warns that started work items stop: $from to $to is $warns', async ({ from, to, warns }) => {
+    stubFactory(from);
+    const user = userEvent.setup();
+    renderRoutingSection();
+
+    await waitFor(() =>
+      expect(routing({ hybrid: 'Hybrid', factory: 'Factory', user: 'Personal' }[from])).toBeChecked(),
+    );
+    await user.click(routing(to));
+
+    const dialog = await screen.findByRole('alertdialog', { name: `Switch model routing to ${to}?` });
+    const warning = within(dialog).queryByText(/Work items the Factory has already started will stop/);
+    if (warns) expect(warning).toBeInTheDocument();
+    else expect(warning).not.toBeInTheDocument();
   });
 
   it('keeps the saved routing when the switch is cancelled', async () => {
@@ -255,6 +278,30 @@ describe('ModelRoutingSection', () => {
 
     expect(screen.getByRole('alert')).toHaveTextContent('Failed to update Factory (403)');
     expect(routing('Hybrid')).toBeChecked();
+  });
+
+  it('keeps an unsaved pack edit on screen when a refresh of the Factory fails', async () => {
+    stubFactory('factory', 200, {
+      modelPacks: [{ id: 'build', name: 'Build', models: [{ modelId: 'openai/gpt-5', thinkingLevel: 'high' }] }],
+      defaultModelPackId: 'build',
+    });
+    const user = userEvent.setup();
+    const { client } = renderRoutingSection();
+
+    await waitFor(() => expect(routing('Factory')).toBeChecked());
+    await user.click(await screen.findByRole('button', { name: 'Build actions' }));
+    await user.click(await screen.findByRole('menuitem', { name: 'Rename' }));
+    const name = screen.getByRole('textbox', { name: 'Pack name' });
+    await user.clear(name);
+    await user.type(name, 'Deep');
+
+    server.use(http.get(FACTORY_URL, () => HttpResponse.json({ error: 'unavailable' }, { status: 503 })));
+    await act(() => client.refetchQueries({ type: 'active' }));
+
+    await waitFor(() => expect(screen.getAllByRole('alert')).toHaveLength(1));
+    expect(screen.getByRole('alert')).toHaveTextContent('Failed to load Factory (503)');
+    expect(routing('Factory')).toBeChecked();
+    expect(screen.getByRole('textbox', { name: 'Pack name' })).toHaveValue('Deep');
   });
 
   it('offers no routing to pick when the Factory cannot be loaded', async () => {

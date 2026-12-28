@@ -74,6 +74,7 @@ export function SessionListItem({
         externalLinks={row.externalLinks}
         from={row.origin === 'factory' ? location : undefined}
         source={row.source}
+        owner={row.owner}
         active={row.active}
         disabled={disabled}
         status={STATUS_MARKER_BY_ACTIVITY[row.status]}

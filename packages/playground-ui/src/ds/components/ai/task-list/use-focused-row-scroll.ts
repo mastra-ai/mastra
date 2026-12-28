@@ -41,12 +41,10 @@ interface ScrollTarget {
   focusIndex: number;
   windowHeight: number;
   open: boolean;
-  followFocus: boolean;
 }
 
-const wantedScrollTop = (currentTop: number, { focusIndex, windowHeight, open, followFocus }: ScrollTarget) => {
+const wantedScrollTop = (currentTop: number, { focusIndex, windowHeight, open }: ScrollTarget) => {
   if (!open) return focusIndex * TASK_ROW_HEIGHT;
-  if (!followFocus) return currentTop;
   return revealedScrollTop(focusIndex, currentTop, windowHeight);
 };
 
@@ -57,10 +55,9 @@ interface FocusedRowScrollOptions {
   focusIndex: number;
   rowCount: number;
   open: boolean;
-  followFocus: boolean;
 }
 
-export const useFocusedRowScroll = ({ focusIndex, rowCount, open, followFocus }: FocusedRowScrollOptions) => {
+export const useFocusedRowScroll = ({ focusIndex, rowCount, open }: FocusedRowScrollOptions) => {
   const viewportRef = useRef<HTMLDivElement>(null);
   const cancelGlide = useRef<() => void>(undefined);
   const placedOnce = useRef(false);
@@ -69,7 +66,7 @@ export const useFocusedRowScroll = ({ focusIndex, rowCount, open, followFocus }:
     const viewport = viewportRef.current;
     if (!viewport || typeof viewport.scrollTo !== 'function') return;
     const windowHeight = taskWindowHeight(rowCount, nextOpen);
-    const wantedTop = wantedScrollTop(viewport.scrollTop, { focusIndex, windowHeight, open: nextOpen, followFocus });
+    const wantedTop = wantedScrollTop(viewport.scrollTop, { focusIndex, windowHeight, open: nextOpen });
     const top = clampScrollTop(wantedTop, rowCount * TASK_ROW_HEIGHT, windowHeight);
     cancelGlide.current?.();
     if (!placedOnce.current) {

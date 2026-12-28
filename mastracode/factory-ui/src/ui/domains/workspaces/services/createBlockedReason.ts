@@ -49,7 +49,8 @@ function lanesFor({ scope, company, personal }: OnboardingModelSetup, local: boo
  */
 export function createBlockedReason(setup: OnboardingModelSetup, local: boolean): string | undefined {
   if (setup.canCreate) return undefined;
-  if (setup.missing.includes('repository')) return 'Choose a repository in Codebase to create your factory.';
+  if (setup.missing.includes('repositories'))
+    return 'Choose at least one repository in Codebase to create your factory.';
   const steps: string[] = [];
   for (const { lane, wording } of lanesFor(setup, local)) {
     const need = laneNeed(lane);

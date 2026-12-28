@@ -1,6 +1,8 @@
 ---
 title: "Amazon Bedrock AgentCore | Deploy"
 description: "Deploy a containerized Mastra agent to Amazon Bedrock AgentCore Runtime with the AgentCore CLI, AWS CodeBuild, configuration, and endpoint verification."
+setup_prompt:
+  project: new
 ---
 
 # Amazon Bedrock AgentCore
@@ -54,7 +56,8 @@ Navigate to the `app/MastraAgent` directory and initialize a new Node.js project
 
 ```bash
 cd app/MastraAgent
-npm init --init-type=module -y
+npm init -y
+npm pkg set type=module
 ```
 
 Install the required dependencies. The `bedrock-agentcore` package provides the `BedrockAgentCoreApp` HTTP server that implements the [AgentCore Runtime service contract](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-service-contract.html). The `@ai-sdk/amazon-bedrock` and `@aws-sdk/credential-providers` packages let the Mastra agent call Bedrock through the AgentCore Runtime execution role:
@@ -69,10 +72,10 @@ Also install TypeScript and related dev dependencies:
 npm install --save-dev typescript @types/node tsx
 ```
 
-Run [`mastra init`](/reference/cli/mastra#mastra-init) to set up a new Mastra project. The provider you choose at the prompt is overwritten in the next step. Any value works:
+Run [`mastra init`](/reference/cli/mastra#mastra-init) to set up a new Mastra project with the example weather agent. The next step replaces the model, so the provider passed to `--llm` only sets up the example:
 
 ```bash npm2yarn
-npx mastra@latest init
+npx mastra@latest init --dir src/ --components agents,tools,workflows --llm openai --example
 ```
 
 Replace the generated `src/mastra/agents/weather-agent.ts` to use Amazon Bedrock. The original `memory: new Memory()` is removed because the storage layer is removed in the next step:
@@ -92,7 +95,7 @@ export const weatherAgent = new Agent({
   name: 'Weather Agent',
   instructions:
     'You are a helpful weather assistant. Use the weatherTool to fetch current weather data.',
-  model: bedrock('us.anthropic.claude-sonnet-4-6'),
+  model: bedrock('__BEDROCK_MODEL_SONNET_BARE__'),
   tools: { weatherTool },
 })
 ```
@@ -145,7 +148,7 @@ Create a `tsconfig.json` file with the following content:
 
 :::note
 
-After adding the `tsconfig.json` file your editor will show errors inside the generated `src/mastra` project. This is expected since the configuration now requires file extensions on imports. You can fix these by adding `.js`, for example:
+After adding the `tsconfig.json` file your editor will show errors inside the generated `src/mastra` project. The configuration requires file extensions on relative imports, and `npm run build` fails until you add them. Add `.js` to each relative import, for example:
 
 ```ts title="app/MastraAgent/src/mastra/index.ts"
 // Before
@@ -199,7 +202,7 @@ FROM node:22-slim AS builder
 
 WORKDIR /app
 COPY package*.json ./
-RUN npm ci
+RUN npm ci --legacy-peer-deps
 COPY . .
 RUN npm run build
 
@@ -278,13 +281,27 @@ Set provider API keys and other secrets in `agentcore/agentcore.json` under the 
 
 :::
 
+:::warning
+
+Don't commit real secrets in `agentcore/agentcore.json`. Keep the values out of version control, for example by filling them in only in your deployment environment.
+
+:::
+
 ## Verify your deployment
 
-Run `agentcore status` to view the runtime ARN, endpoint, and recent invocations. Then call the deployed agent from the CLI:
+Check the runtime ARN, endpoint, and recent invocations:
+
+```bash
+npx @aws/agentcore status
+```
+
+Then call the deployed agent from the CLI:
 
 ```bash
 npx @aws/agentcore invoke "What is the weather in Tokyo?"
 ```
+
+The command prints the agent's reply. If it fails, `npx @aws/agentcore status` shows whether the runtime and its `DEFAULT` endpoint are ready.
 
 To stream tokens as they're generated, use `--stream`:
 

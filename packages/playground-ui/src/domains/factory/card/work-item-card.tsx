@@ -1,6 +1,5 @@
 import { cardThreadSession, itemThreadSession } from '@internal/factory-contract';
-import type { SessionRowStatus, WorkItem, FactoryDecisionSummary } from '@mastra/client-js';
-import { useBoardCatalog } from '@mastra/react/hooks/factory';
+import type { SessionRowStatus, WorkItem, FactoryDecisionSummary, InstalledBoardInfo } from '@mastra/client-js';
 import type { ReactElement } from 'react';
 import { BoardCard, useBoardNavigation } from '../board';
 import type { DragPayload } from '../board/board-drag';
@@ -27,6 +26,8 @@ import { IconDotGrid1x3Vertical } from '@/ds/icons/central/IconDotGrid1x3Vertica
 
 export function WorkItemCard({
   item,
+  interrupted,
+  boards,
   deepLinkRef,
   highlighted,
   columnStage,
@@ -53,7 +54,9 @@ export function WorkItemCard({
   repository,
 }: {
   item: WorkItem;
-  // Hands the card's own control to the board, which scrolls to it and focuses it when the card is deeplinked.
+  interrupted?: boolean;
+  /** The project's boards, from the catalog: the card's own and the ones it can move to. */
+  boards: readonly InstalledBoardInfo[];
   deepLinkRef: (element: HTMLElement | null) => void;
   highlighted: boolean;
   columnStage: BoardStageId;
@@ -85,7 +88,7 @@ export function WorkItemCard({
    * skips that rule on the server, so the card holds it back instead.
    */
   ownerCurrent?: boolean;
-  onMove: (toStage: string) => void;
+  onMove: (toStage: string, options?: { reenter: true }) => void;
   onMoveToBoard: (toBoard: string, toStage: string) => void;
   onRemove: () => void;
   layout: BoardLayout;
@@ -93,9 +96,8 @@ export function WorkItemCard({
   repository?: string;
 }) {
   const { LinkComponent, cardHref, sessionHref, boardHref } = useBoardNavigation();
-  const catalog = useBoardCatalog(item.githubProjectId);
   const boardId = itemBoard(item);
-  const definition = catalog.data?.find(board => board.id === boardId);
+  const definition = boards.find(board => board.id === boardId);
   const {
     moves,
     proposedRunLabel,
@@ -115,6 +117,7 @@ export function WorkItemCard({
     sessionStatus,
     sessionHolds,
     ...(attentionReason ? { attentionReason } : {}),
+    interrupted,
     onApproveProposal,
     onRetryDecision,
     onMove,
@@ -136,6 +139,7 @@ export function WorkItemCard({
 
   const menu: WorkItemMenuProps = {
     item,
+    boards,
     columnStage,
     moves,
     proposal,
@@ -218,6 +222,7 @@ export function WorkItemCard({
         actions={actions}
         menu={<WorkItemMenuItems {...menu} />}
         rework={rework}
+        board={definition}
       />
     );
   }
@@ -247,6 +252,7 @@ export function WorkItemCard({
         actions={actions}
         hasSession={hasSession}
         rework={rework}
+        board={definition}
         controls={
           <DropdownMenu>
             <DropdownMenu.Trigger

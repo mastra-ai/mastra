@@ -1,9 +1,11 @@
 /* eslint-disable react-refresh/only-export-components */
 import { hueColors, hueForName } from '@mastra/playground-ui/utils/colors';
+import type { CategoricalHue } from '@mastra/playground-ui/utils/colors';
 import { createContext, useContext, useMemo } from 'react';
 import type { ReactNode } from 'react';
 
 export type AgentColors = {
+  hue: CategoricalHue;
   background: string;
   foreground: string;
   tint: string;
@@ -22,7 +24,8 @@ export const AgentColorProvider = ({ agentId, children }: AgentColorProviderProp
       throw new Error('AgentColorProvider requires a non-empty agentId');
     }
 
-    return hueColors(hueForName(agentId));
+    const hue = hueForName(agentId);
+    return { hue, ...hueColors(hue) };
   }, [agentId]);
 
   return <AgentColorContext.Provider value={value}>{children}</AgentColorContext.Provider>;

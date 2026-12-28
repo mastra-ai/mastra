@@ -26,7 +26,7 @@ export function AgentCmsBottomBar({ basePath, currentPath }: AgentCmsBottomBarPr
   }
 
   return (
-    <div className="flex items-center justify-between border-t border-border px-5 py-4">
+    <div className="flex items-center justify-between border-t border-border px-6 py-4">
       <div>
         {previous && (
           <Button type="button" onClick={() => navigate(previous.href)} icon={<IconArrowLeft />}>

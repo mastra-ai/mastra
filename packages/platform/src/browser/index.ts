@@ -10,7 +10,7 @@ export type { PlatformBrowserSessionOptions } from './sessions';
 
 export interface PlatformBrowserOptions extends Omit<
   AgentBrowserConfig,
-  'cdpUrl' | 'cdpHeaders' | 'createThreadManager' | 'profile' | 'executablePath' | 'recording'
+  'cdpUrl' | 'cdpHeaders' | 'createThreadManager' | 'profile' | 'executablePath' | 'args' | 'recording'
 > {
   /** Platform access token. Falls back to `MASTRA_PLATFORM_ACCESS_TOKEN`, then `MASTRA_PLATFORM_SECRET_KEY`. */
   accessToken?: PlatformAccessToken;

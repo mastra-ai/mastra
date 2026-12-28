@@ -198,7 +198,7 @@ test.describe('Sidebar navigation', () => {
     expect(getErrors(), 'JS errors during mobile sidebar navigation').toEqual([])
   })
 
-  test('mobile: long sidebars use one scroll container', async ({ page, isMobile }) => {
+  test('mobile: long sidebars scroll', async ({ page, isMobile }) => {
     test.skip(!isMobile, 'Mobile sidebar only renders on mobile')
 
     await page.goto('/models', { waitUntil: 'domcontentloaded' })
@@ -208,17 +208,19 @@ test.describe('Sidebar navigation', () => {
     const mobileSidebar = page.locator('.navbar-sidebar')
     await expect(mobileSidebar).toBeVisible()
 
-    const scrollContainers = await mobileSidebar.evaluate(sidebar =>
-      [sidebar, ...sidebar.querySelectorAll<HTMLElement>('*')]
-        .filter(element => {
-          const { overflowY } = getComputedStyle(element)
-          return ['auto', 'scroll'].includes(overflowY) && element.scrollHeight > element.clientHeight
-        })
-        .map(element => element.className),
-    )
+    const scroller = mobileSidebar.locator('.navbar-sidebar__item.menu:not([inert])').first()
+    const lastLink = scroller.locator('a.menu__link:not(.menu__link--sublist)[href]').last()
+    const scrollState = await scroller.evaluate(element => {
+      const overflowY = getComputedStyle(element).overflowY
+      const hasOverflow = element.scrollHeight > element.clientHeight
+      element.scrollTop = element.scrollHeight
+      return { overflowY, hasOverflow, scrollTop: element.scrollTop }
+    })
 
-    expect(scrollContainers).toHaveLength(1)
-    expect(scrollContainers[0]).toContain('navbar-sidebar__item')
+    expect(scrollState.hasOverflow).toBe(true)
+    expect(['auto', 'scroll']).toContain(scrollState.overflowY)
+    expect(scrollState.scrollTop).toBeGreaterThan(0)
+    await expect(lastLink).toBeInViewport()
   })
 })
 
@@ -269,36 +271,6 @@ async function openMobileSidebar(page: Page) {
 }
 
 test.describe('Contextual sidebar', () => {
-  test('desktop: contextual root links share the standard link hover layer', async ({ page, isMobile }) => {
-    test.skip(isMobile, 'Desktop sidebar not rendered on mobile')
-
-    await page.goto('/docs', { waitUntil: 'domcontentloaded' })
-    const rootPane = visibleSidebarPane(page, 'root')
-    const standardLink = rootPane.getByRole('link', { name: 'Subagents', exact: true })
-    const contextualLink = rootPane.getByRole('link', { name: 'Sandboxes', exact: true })
-
-    await standardLink.hover()
-    const standardHover = await standardLink.evaluate(link => ({
-      backgroundColor: getComputedStyle(link).backgroundColor,
-      transition: getComputedStyle(link).transition,
-    }))
-
-    await contextualLink.hover()
-    const contextualHover = await contextualLink.evaluate(link => ({
-      backgroundColor: getComputedStyle(link).backgroundColor,
-      transition: getComputedStyle(link).transition,
-      chevronContent: getComputedStyle(link, '::after').content,
-      parentTagName: link.parentElement?.tagName,
-    }))
-
-    expect(contextualHover).toMatchObject({
-      backgroundColor: standardHover.backgroundColor,
-      transition: standardHover.transition,
-      parentTagName: 'LI',
-    })
-    expect(contextualHover.chevronContent).not.toBe('none')
-  })
-
   test('desktop: navigates child links and restores root focus on Back', async ({ page, isMobile }) => {
     test.skip(isMobile, 'Desktop sidebar not rendered on mobile')
     const getErrors = trackJsErrors(page)

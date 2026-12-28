@@ -15,15 +15,30 @@ ClickHouse is most commonly used as the dedicated observability backend in a [co
 
 Production observability for traces, logs, metrics, scores, and feedback.
 
-For local development, use a composite store that combines [LibSQL](/integrations/databases/libsql) (for memory and workflows) and `@mastra/duckdb` (for observability). Neither alone covers a development setup: LibSQL doesn't implement the observability domain, and DuckDB doesn't implement the other domains. See the [observability overview](/docs/observability/overview) for an example.
+For local development, use a composite store that combines [LibSQL](/integrations/databases/libsql) (for memory and workflows) and `@mastra/duckdb` (for observability). LibSQL stores traces, but metrics need an analytics-capable store such as DuckDB, and DuckDB doesn't implement the other domains. See the [observability overview](/docs/observability/overview) for an example.
 
 ## Installation
 
 ```bash npm2yarn
-npm install @mastra/clickhouse@latest
+npm install @mastra/clickhouse@latest @mastra/observability@latest
 ```
 
-You will also need a running ClickHouse server. See [Hosting options](#hosting-options) for managed and self-hosted choices.
+The composite examples below use PostgreSQL for the other domains, so they also need `@mastra/pg`:
+
+```bash npm2yarn
+npm install @mastra/pg@latest
+```
+
+You will also need a running ClickHouse server. See [Hosting options](#hosting-options) for managed and self-hosted choices. Add its connection details, and the PostgreSQL connection string for the default store, to `.env`:
+
+```bash title=".env"
+CLICKHOUSE_URL=https://your-instance.clickhouse.cloud:8443
+CLICKHOUSE_USERNAME=default
+CLICKHOUSE_PASSWORD=your-password
+DATABASE_URL=postgresql://user:password@localhost:5432/mastra
+```
+
+The ClickHouse classes read only the options you pass, so read these variables in the constructor.
 
 ## Usage
 
@@ -175,131 +190,21 @@ const storage = new ClickhouseStore({ id: 'clickhouse-storage', client })
 
 The same `client` form is accepted by `ObservabilityStorageClickhouse` and `ObservabilityStorageClickhouseVNext`.
 
-## Configuration
+## Verify the setup
 
-### `ClickhouseStore` options
+Start the development server and send a message to any agent in Studio:
 
-<PropertiesTable
-  content={[
-  {
-    name: 'id',
-    type: 'string',
-    description: 'Unique identifier for this storage instance.',
-    isOptional: false,
-  },
-  {
-    name: 'url',
-    type: 'string',
-    description:
-      'ClickHouse server URL (for example, `https://your-instance.clickhouse.cloud:8443` or `http://localhost:8123`). Required when not passing a pre-configured `client`.',
-    isOptional: true,
-  },
-  {
-    name: 'username',
-    type: 'string',
-    description: 'ClickHouse username. Required when not passing a pre-configured `client`.',
-    isOptional: true,
-  },
-  {
-    name: 'password',
-    type: 'string',
-    description:
-      'ClickHouse password. Required when not passing a pre-configured `client`. It can be an empty string for the default user on a local instance.',
-    isOptional: true,
-  },
-  {
-    name: 'client',
-    type: 'ClickHouseClient',
-    description:
-      'Pre-configured ClickHouse client from `@clickhouse/client`. Use this when you need custom request settings. Mutually exclusive with the credential fields above.',
-    isOptional: true,
-  },
-  {
-    name: 'ttl',
-    type: 'object',
-    description:
-      'Per-table TTL configuration applied at table creation time. Accepts row-level and column-level TTLs in interval units from `NANOSECOND` through `YEAR`.',
-    isOptional: true,
-  },
-  {
-    name: 'replication',
-    type: '{ cluster?: string; zookeeperPath?: string; replicaName?: string }',
-    description:
-      'Opt-in replicated table configuration for multi-replica ClickHouse clusters. When set, Mastra creates replicated MergeTree tables. When `cluster` is set, Mastra also adds `ON CLUSTER` to Mastra-owned data definition language (DDL).',
-    isOptional: true,
-  },
-  {
-    name: 'disableInit',
-    type: 'boolean',
-    description:
-      'When `true`, the store does not run table creation or migrations on first use. Call `storage.init()` explicitly from your deployment scripts.',
-    isOptional: true,
-    defaultValue: 'false',
-  },
-]}
-/>
-
-`ClickhouseStore` also accepts every option from `ClickHouseClientConfigOptions` (such as `database`, `request_timeout`, `compression`, `keep_alive`, and `max_open_connections`).
-
-`ClickhouseStore` and `ObservabilityStorageClickhouseVNext` apply `clickhouse_settings` to every query they run. On ClickHouse services that keep data in object storage, such as ClickHouse Cloud, limiting read-ahead lowers the memory each observability query uses, but queries that miss the local cache can run slower:
-
-```typescript title="src/mastra/index.ts"
-const observabilityStore = new ObservabilityStorageClickhouseVNext({
-  url: process.env.CLICKHOUSE_URL!,
-  username: process.env.CLICKHOUSE_USERNAME!,
-  password: process.env.CLICKHOUSE_PASSWORD!,
-  clickhouse_settings: {
-    filesystem_prefetches_limit: 8,
-  },
-})
+```bash
+npx mastra dev
 ```
 
-### Replicated clusters
+Open **Traces** in Studio and select the run. It's listed once the run finishes, because the insert-only strategy writes each span when it ends. To confirm ClickHouse stored the spans, query the vNext span table:
 
-Use `replication` when Mastra writes to a multi-replica ClickHouse cluster through a load balancer.
-
-```typescript
-const storage = new ClickhouseStoreVNext({
-  id: 'clickhouse-storage',
-  url: process.env.CLICKHOUSE_URL!,
-  username: process.env.CLICKHOUSE_USERNAME!,
-  password: process.env.CLICKHOUSE_PASSWORD!,
-  replication: {
-    cluster: 'company_cluster',
-  },
-})
+```sql
+SELECT count() FROM mastra_span_events;
 ```
 
-When `replication` is set, Mastra rewrites its `MergeTree` and `ReplacingMergeTree` table engines to `ReplicatedMergeTree` and `ReplicatedReplacingMergeTree`. The default engine arguments are:
-
-- `zookeeperPath`: `'/clickhouse/tables/{shard}/{database}/{table}'`
-- `replicaName`: `'{replica}'`
-
-The defaults match the most common self-managed convention. If your cluster's existing tables use a different layout (for example `/clickhouse/tables/{shard}/{table}` without the `{database}` segment), set `zookeeperPath` explicitly to match, because Mastra doesn't read your cluster's convention from Keeper: a mismatched default writes Mastra's metadata to a separate branch from the rest of the cluster.
-
-```typescript
-new ClickhouseStoreVNext({
-  url: process.env.CLICKHOUSE_URL!,
-  username: process.env.CLICKHOUSE_USERNAME!,
-  password: process.env.CLICKHOUSE_PASSWORD!,
-  replication: {
-    cluster: 'company_cluster',
-    zookeeperPath: '/clickhouse/tables/{shard}/{table}',
-  },
-})
-```
-
-Set `cluster` to add `ON CLUSTER` to Mastra-owned DDL such as table creation, materialized view creation, column migrations, TTL changes, and table drops.
-
-Manual maintenance such as `optimizeTable()` and `materializeTtl()` runs on every replica when `cluster` is set. These operations can be expensive on a large cluster. Prefer running them outside peak hours, and let routine merges happen on the background merge queue rather than triggering them on every restart.
-
-If existing Mastra tables use local `MergeTree` or `ReplacingMergeTree` engines, initialization fails while `replication` is enabled. Mastra refuses to silently convert local tables because copy-and-swap is unsafe across replicas. To migrate, recreate the affected tables as `Replicated*` before enabling replication. To migrate safely, rename the local table, run `CREATE TABLE ... ENGINE = ReplicatedMergeTree(...) ON CLUSTER ...`, run `INSERT INTO ... SELECT * FROM <renamed_local>`, then drop `<renamed_local>`.
-
-Don't set `replication` on ClickHouse Cloud. Cloud rewrites `MergeTree` to `SharedMergeTree` server-side, and explicit `ReplicatedMergeTree` engines produce incorrect DDL. `replication` is only for self-managed multi-replica clusters.
-
-### Observability domain options
-
-`ObservabilityStorageClickhouse` and `ObservabilityStorageClickhouseVNext` accept the same connection options as `ClickhouseStore` (`url`, `username`, `password`, or a pre-configured `client`). `ObservabilityStorageClickhouseVNext` also accepts `retention`, the per-signal TTL in days described in [ClickHouse native TTL](/reference/storage/retention#clickhouse-native-ttl), and `traceQuery`, the execution limits for [trace queries](/reference/observability/tracing/advanced-queries).
+A count above zero means ClickHouse is storing traces. If the run is missing, check `CLICKHOUSE_URL`, the credentials, and that `observability` on the Mastra instance includes `MastraStorageExporter`.
 
 ## Hosting options
 
@@ -376,9 +281,135 @@ The same approach applies to other hosts with ephemeral filesystems. For applica
 Don't point an embedded backend like DuckDB at a path inside an ephemeral container filesystem. Data written there is lost when the container restarts, and on some platforms the path is read-only.
 :::
 
+## Configuration
+
+### `ClickhouseStore` options
+
+<PropertiesTable
+  content={[
+    {
+      name: 'id',
+      type: 'string',
+      description: 'Unique identifier for this storage instance.',
+      isOptional: false,
+    },
+    {
+      name: 'url',
+      type: 'string',
+      description:
+        'ClickHouse server URL (for example, `https://your-instance.clickhouse.cloud:8443` or `http://localhost:8123`). Required when not passing a pre-configured `client`.',
+      isOptional: true,
+    },
+    {
+      name: 'username',
+      type: 'string',
+      description: 'ClickHouse username. Required when not passing a pre-configured `client`.',
+      isOptional: true,
+    },
+    {
+      name: 'password',
+      type: 'string',
+      description:
+        'ClickHouse password. Required when not passing a pre-configured `client`. It can be an empty string for the default user on a local instance.',
+      isOptional: true,
+    },
+    {
+      name: 'client',
+      type: 'ClickHouseClient',
+      description:
+        'Pre-configured ClickHouse client from `@clickhouse/client`. Use this when you need custom request settings. Mutually exclusive with the credential fields above.',
+      isOptional: true,
+    },
+    {
+      name: 'ttl',
+      type: 'object',
+      description:
+        'Per-table TTL configuration applied at table creation time. Accepts row-level and column-level TTLs in interval units from `NANOSECOND` through `YEAR`.',
+      isOptional: true,
+    },
+    {
+      name: 'replication',
+      type: '{ cluster?: string; zookeeperPath?: string; replicaName?: string }',
+      description:
+        'Opt-in replicated table configuration for multi-replica ClickHouse clusters. When set, Mastra creates replicated MergeTree tables. When `cluster` is set, Mastra also adds `ON CLUSTER` to Mastra-owned data definition language (DDL).',
+      isOptional: true,
+    },
+    {
+      name: 'disableInit',
+      type: 'boolean',
+      description:
+        'When `true`, the store does not run table creation or migrations on first use. Call `storage.init()` explicitly from your deployment scripts.',
+      isOptional: true,
+      defaultValue: 'false',
+    },
+  ]}
+/>
+
+`ClickhouseStore` also accepts every option from `ClickHouseClientConfigOptions` (such as `database`, `request_timeout`, `compression`, `keep_alive`, and `max_open_connections`).
+
+`ClickhouseStore` and `ObservabilityStorageClickhouseVNext` apply `clickhouse_settings` to every query they run. On ClickHouse services that keep data in object storage, such as ClickHouse Cloud, limiting read-ahead lowers the memory each observability query uses, but queries that miss the local cache can run slower:
+
+```typescript title="src/mastra/index.ts"
+const observabilityStore = new ObservabilityStorageClickhouseVNext({
+  url: process.env.CLICKHOUSE_URL!,
+  username: process.env.CLICKHOUSE_USERNAME!,
+  password: process.env.CLICKHOUSE_PASSWORD!,
+  clickhouse_settings: {
+    filesystem_prefetches_limit: 8,
+  },
+})
+```
+
+### Replicated clusters
+
+Use `replication` when Mastra writes to a multi-replica ClickHouse cluster through a load balancer.
+
+```typescript
+const storage = new ClickhouseStoreVNext({
+  id: 'clickhouse-storage',
+  url: process.env.CLICKHOUSE_URL!,
+  username: process.env.CLICKHOUSE_USERNAME!,
+  password: process.env.CLICKHOUSE_PASSWORD!,
+  replication: {
+    cluster: 'company_cluster',
+  },
+})
+```
+
+When `replication` is set, Mastra rewrites its `MergeTree` and `ReplacingMergeTree` table engines to `ReplicatedMergeTree` and `ReplicatedReplacingMergeTree`. The default engine arguments are:
+
+- `zookeeperPath`: `'/clickhouse/tables/{shard}/{database}/{table}'`
+- `replicaName`: `'{replica}'`
+
+The defaults match the most common self-managed convention. If your cluster's existing tables use a different layout (for example `/clickhouse/tables/{shard}/{table}` without the `{database}` segment), set `zookeeperPath` explicitly to match, because Mastra doesn't read your cluster's convention from Keeper: a mismatched default writes Mastra's metadata to a separate branch from the rest of the cluster.
+
+```typescript
+new ClickhouseStoreVNext({
+  url: process.env.CLICKHOUSE_URL!,
+  username: process.env.CLICKHOUSE_USERNAME!,
+  password: process.env.CLICKHOUSE_PASSWORD!,
+  replication: {
+    cluster: 'company_cluster',
+    zookeeperPath: '/clickhouse/tables/{shard}/{table}',
+  },
+})
+```
+
+Set `cluster` to add `ON CLUSTER` to Mastra-owned DDL such as table creation, materialized view creation, column migrations, TTL changes, and table drops.
+
+Manual maintenance such as `optimizeTable()` and `materializeTtl()` runs on every replica when `cluster` is set. These operations can be expensive on a large cluster. Prefer running them outside peak hours, and let routine merges happen on the background merge queue rather than triggering them on every restart.
+
+If existing Mastra tables use local `MergeTree` or `ReplacingMergeTree` engines, initialization fails while `replication` is enabled. Mastra refuses to silently convert local tables because copy-and-swap is unsafe across replicas. To migrate, recreate the affected tables as `Replicated*` before enabling replication. To migrate safely, rename the local table, run `CREATE TABLE ... ENGINE = ReplicatedMergeTree(...) ON CLUSTER ...`, run `INSERT INTO ... SELECT * FROM <renamed_local>`, then drop `<renamed_local>`.
+
+Don't set `replication` on ClickHouse Cloud. Cloud rewrites `MergeTree` to `SharedMergeTree` server-side, and explicit `ReplicatedMergeTree` engines produce incorrect DDL. `replication` is only for self-managed multi-replica clusters.
+
+### Observability domain options
+
+`ObservabilityStorageClickhouse` and `ObservabilityStorageClickhouseVNext` accept the same connection options as `ClickhouseStore` (`url`, `username`, `password`, or a pre-configured `client`). `ObservabilityStorageClickhouseVNext` also accepts `retention`, the per-signal TTL in days described in [ClickHouse native TTL](/reference/storage/retention#clickhouse-native-ttl), and `traceQuery`, the execution limits for [trace queries](/reference/observability/tracing/advanced-queries).
+
 ## Initialization
 
-When passed to the `Mastra` class, `ClickhouseStore` calls `init()` automatically to create the schema and run any pending migrations. The same applies to `ObservabilityStorageClickhouseVNext` when used through `MastraCompositeStore`.
+When `ClickhouseStore` is passed to the `Mastra` class, Mastra calls `init()` before it uses the store. `init()` creates the schema and runs any pending migrations. The same applies to `ObservabilityStorageClickhouseVNext` when used through `MastraCompositeStore`.
 
 If you manage storage outside of `Mastra`, call `init()` explicitly:
 

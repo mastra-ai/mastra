@@ -8,15 +8,14 @@ import { IconArrowInbox } from '@/ds/icons/central/IconArrowInbox';
 import { raisedSurfaceStyle } from '@/ds/primitives/raised-surface';
 import { cn } from '@/utils/cn';
 
-const bar = 'motion-reduce:before:animate-none';
 const PHASES = 3;
 
 /** The board's name and description while the board loads, where the header will stand. */
 export function BoardHeaderSkeleton() {
   return (
     <div aria-hidden className={BOARD_HEADER}>
-      <SkeletonText line="text-display" className={cn('h-5 w-40', bar)} />
-      <SkeletonText line="text-body" className={cn('w-72 max-w-full', bar)} />
+      <SkeletonText line="display" className="h-5 w-40" />
+      <SkeletonText line="body" className="w-72 max-w-full" />
     </div>
   );
 }
@@ -27,11 +26,11 @@ export function PhaseFlowSkeleton() {
     <div role="status" aria-label="Loading board" className="flex flex-col">
       <div aria-hidden className={cn(raisedSurfaceStyle, INTAKE_CARD)}>
         <div className="flex min-h-5.5 items-center gap-2">
-          <IconArrowInbox className="size-icon-sm shrink-0 text-muted-foreground" />
-          <SkeletonText line="text-card-title-strong" className={cn('w-44', bar)} />
+          <IconArrowInbox tone="muted" className="size-icon-sm shrink-0" />
+          <SkeletonText line="card-title-strong" className="w-44" />
         </div>
         <span className="pl-6">
-          <SkeletonText line="text-caption" className={cn('w-56 max-w-full', bar)} />
+          <SkeletonText line="caption" className="w-56 max-w-full" />
         </span>
       </div>
       <ol aria-hidden className="flex flex-col">
@@ -50,10 +49,10 @@ export function PhaseFlowSkeleton() {
               <span className={cn(RULES_SIDE, 'max-sm:hidden')} />
               <div className={cn(raisedSurfaceStyle, PHASE_CARD)}>
                 <div className="flex items-center gap-2">
-                  <Skeleton className={cn('size-4 shrink-0 rounded-full', bar)} />
-                  <SkeletonText line="text-card-title-strong" className={cn('w-24', bar)} />
+                  <Skeleton shape="circle" className="size-4 shrink-0" />
+                  <SkeletonText line="card-title-strong" className="w-24" />
                 </div>
-                <SkeletonText line="text-body-sm" className={cn('w-40', bar)} />
+                <SkeletonText line="body-sm" className="w-40" />
               </div>
               <span className={SESSION_SIDE} />
             </div>

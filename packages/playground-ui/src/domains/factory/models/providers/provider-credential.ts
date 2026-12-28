@@ -1,6 +1,5 @@
 import type { ProviderAccountInfo, ProviderInfo } from '@mastra/client-js';
 
-import { useOrgKeyAdminQuery } from '@mastra/react/hooks/factory';
 import type { StartProviderOAuthArgs } from '@mastra/react/hooks/factory';
 import type { StatusPresentation } from '@/ds/components/StatusIndicators';
 
@@ -43,24 +42,36 @@ function storedCredentialScope(requested: CredentialScope, authEnabled: boolean)
   return requested === 'org' && authEnabled ? 'org' : 'user';
 }
 
-/** Whether the host signs users in. While pending, credential actions stay disabled. */
-export interface ProviderAuthState {
+/** What the host knows about the viewer: whether it signs users in, and whether they may write org-wide keys. */
+export interface CredentialViewer {
   authEnabled: boolean;
-  pending: boolean;
+  /** The providers response's `orgKeyAdmin`; a server that does not report it leaves the check to its write routes. */
+  orgKeyAdmin: boolean;
 }
 
-/** Where keys at the requested scope are stored, and whether the caller may change them. */
-export function useCredentialAccess(requested: CredentialScope, auth: ProviderAuthState) {
-  const orgKeyAdminQuery = useOrgKeyAdminQuery();
-  const { authEnabled } = auth;
+/** Where keys at a requested scope are stored, and whether the viewer may change them. */
+export interface CredentialAccess {
+  authEnabled: boolean;
+  orgKeyAdmin: boolean;
+  scope: CredentialScope;
+  /** The scope sent with each write, or none when the host has no sign-in. */
+  requestScope: CredentialScope | undefined;
+  readOnly: boolean;
+  /** Why the actions are off, for a member looking at org-wide credentials. */
+  memberReason: string | undefined;
+}
+
+/** Where keys at the requested scope are stored, and whether the viewer may change them. */
+export function credentialAccess(requested: CredentialScope, viewer: CredentialViewer): CredentialAccess {
+  const { authEnabled, orgKeyAdmin } = viewer;
   const scope = storedCredentialScope(requested, authEnabled);
-  const readOnly = scope === 'org' && orgKeyAdminQuery.data === false;
+  const readOnly = scope === 'org' && !orgKeyAdmin;
   return {
     authEnabled,
+    orgKeyAdmin,
     scope,
     requestScope: authEnabled ? scope : undefined,
     readOnly,
-    actionsDisabled: auth.pending || readOnly,
     memberReason: readOnly ? ORG_SCOPE_MEMBER_REASON : undefined,
   };
 }

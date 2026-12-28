@@ -84,7 +84,7 @@ describe('useExperimentsItemUsage', () => {
         expect(body).toEqual({
           name: ['mastra_model_total_input_tokens', 'mastra_model_total_output_tokens'],
           aggregation: 'sum',
-          groupBy: ['traceId', 'name'],
+          groupBy: ['traceId', 'name', 'rootEntityType'],
           filters: { experimentId: expect.any(String) },
         });
         expect(body).not.toHaveProperty('limit');
@@ -107,6 +107,21 @@ describe('useExperimentsItemUsage', () => {
         estimatedCost: 0.003,
         costUnit: 'usd',
       });
+    });
+
+    it('returns the LLM judge totals apart from the experiment totals and the item usage', async () => {
+      useBreakdownHandler();
+
+      const { result } = renderHook(
+        () => useExperimentsItemUsage({ experiments: completedExperiments, supportsMetrics: true }),
+        { wrapper: makeWrapper() },
+      );
+
+      await waitFor(() => expect(result.current.isLoading).toBe(false));
+
+      const usage = result.current.data[BASELINE_EXPERIMENT_ID];
+      expect(usage?.judge).toEqual({ inputTokens: 500, estimatedCost: 0.005, costUnit: 'usd' });
+      expect(usage?.traces).not.toHaveProperty('judge-b1');
     });
 
     it('returns the experiment totals, summing the cost of priced groups only', async () => {
@@ -284,6 +299,42 @@ describe('useExperimentsItemUsage', () => {
       await act(() => vi.advanceTimersByTimeAsync(2500));
 
       await waitFor(() => expect(result.current.data[BASELINE_EXPERIMENT_ID]?.summary.estimatedCost).toBe(0.003));
+      await act(() => vi.advanceTimersByTimeAsync(10_000));
+      expect(calls).toBe(2);
+    });
+  });
+
+  describe("when the judges' metrics land after the run's", () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('retries and reports the judge cost once it lands', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      let calls = 0;
+      const runOnly = {
+        groups: baselineBreakdown.groups.filter(group => group.dimensions.rootEntityType !== 'scorer'),
+      };
+      server.use(
+        http.post(`${BASE_URL}/api/observability/metrics/breakdown`, () => {
+          calls += 1;
+          return HttpResponse.json(calls === 1 ? runOnly : baselineBreakdown);
+        }),
+      );
+
+      const { result } = renderHook(
+        () =>
+          useExperimentsItemUsage({
+            experiments: [{ id: BASELINE_EXPERIMENT_ID, status: 'completed' }],
+            supportsMetrics: true,
+          }),
+        { wrapper: makeWrapper() },
+      );
+      await waitFor(() => expect(calls).toBe(1));
+
+      await act(() => vi.advanceTimersByTimeAsync(2500));
+
+      await waitFor(() => expect(result.current.data[BASELINE_EXPERIMENT_ID]?.judge.estimatedCost).toBe(0.005));
       await act(() => vi.advanceTimersByTimeAsync(10_000));
       expect(calls).toBe(2);
     });

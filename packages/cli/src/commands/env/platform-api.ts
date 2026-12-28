@@ -91,7 +91,7 @@ export async function fetchProjects(token: string, orgId: string, signal?: Abort
 
   if (!resp.ok) {
     const err = await resp.json().catch(() => ({}));
-    throwApiError('Failed to fetch projects', resp.status, extractApiErrorDetail(err));
+    throwApiError('Failed to fetch projects', resp.status, token, extractApiErrorDetail(err));
   }
 
   const data = (await resp.json()) as { projects: Project[] };
@@ -112,7 +112,7 @@ export async function renameProject(token: string, orgId: string, projectId: str
 
   if (!resp.ok) {
     const err = await resp.json().catch(() => ({}));
-    throwApiError('Failed to rename project', resp.status, extractApiErrorDetail(err));
+    throwApiError('Failed to rename project', resp.status, token, extractApiErrorDetail(err));
   }
 
   // Returns the bare project, not `{ project }`.
@@ -157,7 +157,7 @@ export async function fetchEnvironmentList(token: string, orgId: string, project
 
   if (!resp.ok) {
     const err = await resp.json().catch(() => ({}));
-    throwApiError('Failed to fetch environments', resp.status, extractApiErrorDetail(err));
+    throwApiError('Failed to fetch environments', resp.status, token, extractApiErrorDetail(err));
   }
 
   const data = (await resp.json()) as EnvironmentList;
@@ -184,7 +184,7 @@ export async function fetchEnvironmentDeploys(
 
   if (!resp.ok) {
     const err = await resp.json().catch(() => ({}));
-    throwApiError('Failed to fetch deploys', resp.status, extractApiErrorDetail(err));
+    throwApiError('Failed to fetch deploys', resp.status, token, extractApiErrorDetail(err));
   }
 
   const data = (await resp.json()) as { deploys: EnvironmentDeploy[] };
@@ -209,7 +209,7 @@ export async function createEnvironment(
 
   if (!resp.ok) {
     const err = await resp.json().catch(() => ({}));
-    throwApiError('Failed to create environment', resp.status, extractApiErrorDetail(err));
+    throwApiError('Failed to create environment', resp.status, token, extractApiErrorDetail(err));
   }
 
   const data = (await resp.json()) as { environment: Environment };
@@ -217,15 +217,16 @@ export async function createEnvironment(
 }
 
 /**
- * Restart an environment's running service so saved env vars take effect
- * immediately. 409 means the environment has never been deployed.
+ * Restart an environment's running service so saved env vars take effect once
+ * the returned restart deploy reaches `running`. 409 means the environment has
+ * never been deployed.
  */
 export async function restartEnvironment(
   token: string,
   orgId: string,
   projectId: string,
   envId: string,
-): Promise<void> {
+): Promise<{ id: string; status: string }> {
   const resp = await fetch(`${getApiUrl()}/v1/projects/${projectId}/environments/${envId}/restart`, {
     method: 'POST',
     headers: {
@@ -236,8 +237,14 @@ export async function restartEnvironment(
 
   if (!resp.ok) {
     const err = await resp.json().catch(() => ({}));
-    throwApiError('Failed to restart environment', resp.status, extractApiErrorDetail(err));
+    throwApiError('Failed to restart environment', resp.status, token, extractApiErrorDetail(err));
   }
+
+  const data = (await resp.json().catch(() => ({}))) as { id?: unknown; status?: unknown };
+  if (typeof data.id !== 'string' || !data.id) {
+    throw new Error('Restart started, but the API returned no deploy ID to track');
+  }
+  return { id: data.id, status: typeof data.status === 'string' ? data.status : 'unknown' };
 }
 
 /**
@@ -267,14 +274,25 @@ export async function updateEnvironmentVars(
 
   if (!resp.ok) {
     const err = await resp.json().catch(() => ({}));
-    throwApiError('Failed to update environment variables', resp.status, extractApiErrorDetail(err));
+    throwApiError('Failed to update environment variables', resp.status, token, extractApiErrorDetail(err));
   }
 
   const data = (await resp.json()) as { environment: Environment };
   return data.environment;
 }
 
-export async function deleteEnvironment(token: string, orgId: string, projectId: string, envId: string): Promise<void> {
+/** When a deleted environment can still be restored; `undoUntil` is null when it was torn down at once. */
+export interface DeletedEnvironment {
+  deletedAt?: string;
+  undoUntil: string | null;
+}
+
+export async function deleteEnvironment(
+  token: string,
+  orgId: string,
+  projectId: string,
+  envId: string,
+): Promise<DeletedEnvironment> {
   const resp = await fetch(`${getApiUrl()}/v1/projects/${projectId}/environments/${envId}`, {
     method: 'DELETE',
     headers: {
@@ -285,8 +303,35 @@ export async function deleteEnvironment(token: string, orgId: string, projectId:
 
   if (!resp.ok) {
     const err = await resp.json().catch(() => ({}));
-    throwApiError('Failed to delete environment', resp.status, extractApiErrorDetail(err));
+    throwApiError('Failed to delete environment', resp.status, token, extractApiErrorDetail(err));
   }
+
+  const data = (await resp.json().catch(() => ({}))) as Partial<DeletedEnvironment>;
+  return { ...data, undoUntil: data.undoUntil ?? null };
+}
+
+/** Brings back an environment deleted within its undo window. */
+export async function restoreEnvironment(
+  token: string,
+  orgId: string,
+  projectId: string,
+  envId: string,
+): Promise<Environment> {
+  const resp = await fetch(`${getApiUrl()}/v1/projects/${projectId}/environments/${envId}/undelete`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'x-organization-id': orgId,
+    },
+  });
+
+  if (!resp.ok) {
+    const err = await resp.json().catch(() => ({}));
+    throwApiError('Failed to restore environment', resp.status, token, extractApiErrorDetail(err));
+  }
+
+  const data = (await resp.json()) as { environment: Environment };
+  return data.environment;
 }
 
 /**
@@ -320,7 +365,7 @@ export async function fetchEnvironmentDeployDiagnosis(
 
   if (!resp.ok) {
     const err = await resp.json().catch(() => ({}));
-    throwApiError('Failed to fetch deploy diagnosis', resp.status, extractApiErrorDetail(err));
+    throwApiError('Failed to fetch deploy diagnosis', resp.status, token, extractApiErrorDetail(err));
   }
 
   const data = (await resp.json()) as { diagnosis: DeployDiagnosis | null };
@@ -353,7 +398,7 @@ export async function startEnvironmentDeployDiagnosis(
   if (resp.status === 304 || resp.ok) return;
 
   const err = await resp.json().catch(() => ({}));
-  throwApiError('Failed to start deploy diagnosis', resp.status, extractApiErrorDetail(err));
+  throwApiError('Failed to start deploy diagnosis', resp.status, token, extractApiErrorDetail(err));
 }
 
 function getApiUrl(): string {

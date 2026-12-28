@@ -10,6 +10,9 @@ import { isModelInferenceEnabled } from './features';
 /** Propagated dd-trace tag that dd-trace uses as the LLM Observability trace ID. */
 export const LLMOBS_TRACE_ID_TAG = '_dd.p.llmobs_trace_id';
 
+/** Propagated dd-trace tag that dd-trace uses as the LLM Observability parent of a span with no local parent. */
+export const LLMOBS_PARENT_ID_TAG = '_dd.p.llmobs_parent_id';
+
 export function toLlmObsTraceId(traceId: string): string | undefined {
   return /^[0-9a-f]{1,32}$/i.test(traceId) ? traceId.toLowerCase().padStart(32, '0') : undefined;
 }
@@ -170,17 +173,14 @@ export function ensureTracer(config: {
     process.env.DD_API_KEY = config.apiKey;
   }
 
-  // Check if tracer was already started by the application
-  const alreadyStarted = (tracer as any)._tracer?.started;
-
-  if (!alreadyStarted) {
-    tracer.init({
-      service: config.service || config.mlApp,
-      env: config.env || process.env.DD_ENV,
-      // Disable automatic integrations by default to avoid surprise instrumentation
-      plugins: config.integrationsEnabled ?? false,
-    });
-  }
+  // dd-trace ignores `init()` when the application already initialized the
+  // tracer, so the application's own configuration is kept.
+  tracer.init({
+    service: config.service || config.mlApp,
+    env: config.env || process.env.DD_ENV,
+    // Disable automatic integrations by default to avoid surprise instrumentation
+    plugins: config.integrationsEnabled ?? false,
+  });
 
   // Enable LLM Observability with the resolved configuration
   tracer.llmobs.enable({

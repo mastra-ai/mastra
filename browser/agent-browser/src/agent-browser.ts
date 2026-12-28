@@ -241,6 +241,12 @@ export class AgentBrowser extends MastraBrowser {
     if (localConfig.cdpHeaders) {
       launchOptions.cdpHeaders = localConfig.cdpHeaders;
     }
+    // Launch arguments only apply to a browser we start ourselves — a resolved
+    // `cdpUrl` attaches to an existing browser instead.
+    const launchArgs = [...(launchOptions.args ?? []), ...(localConfig.args ?? [])];
+    if (launchArgs.length && !launchOptions.cdpUrl) {
+      launchOptions.args = launchArgs;
+    }
 
     await this.sharedManager.launch(launchOptions);
 

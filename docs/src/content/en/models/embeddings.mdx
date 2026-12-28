@@ -13,12 +13,12 @@ Mastra's model router supports embedding models using the same `provider/model` 
 
 ```typescript
 import { ModelRouterEmbeddingModel } from '@mastra/core/llm'
-import { embedMany } from 'ai'
+import { embedV2 } from '@mastra/core/vector'
 
-// Generate embeddings
-const { embeddings } = await embedMany({
+// Generate an embedding
+const { embedding } = await embedV2({
   model: new ModelRouterEmbeddingModel('openai/text-embedding-3-small'),
-  values: ['Hello world', 'Semantic search is powerful'],
+  value: 'Semantic search is powerful',
 })
 ```
 
@@ -215,27 +215,22 @@ The `embedder` field accepts:
 
 ## Usage with RAG
 
-Use embedding models for document chunking and retrieval:
+Pass an embedding model to RAG tools such as `createVectorQueryTool()`, which embed queries and search your vector store:
 
 ```typescript
 import { ModelRouterEmbeddingModel } from '@mastra/core/llm'
-import { embedMany } from 'ai'
+import { createVectorQueryTool } from '@mastra/rag'
 
-// Embed document chunks
-const { embeddings } = await embedMany({
+const vectorQueryTool = createVectorQueryTool({
+  vectorStoreName: 'pgVector',
+  indexName: 'embeddings',
   model: new ModelRouterEmbeddingModel('openai/text-embedding-3-small'),
-  values: chunks.map(chunk => chunk.text),
 })
-
-// Store embeddings in your vector database
-await vectorStore.upsert(
-  chunks.map((chunk, i) => ({
-    id: chunk.id,
-    vector: embeddings[i],
-    metadata: chunk.metadata,
-  })),
-)
 ```
+
+Register the vector store referenced by `vectorStoreName` on the same Mastra instance as the agent. Otherwise the tool returns no results. To pass a store directly instead, see [`createVectorQueryTool()`](/reference/tools/vector-query-tool).
+
+To embed many document chunks directly with the AI SDK, see [Embed](/reference/rag/embeddings).
 
 ## TypeScript Support
 

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import type { SavedViewPage, SavedViewState } from '@mastra/core/storage';
 import type { SavedViewRecord } from '@mastra/react/hooks/observability';
+import { useTraceColumnPreferencesStorageKey } from '@mastra/react/hooks/traces';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { useState } from 'react';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -49,7 +50,7 @@ function Page({
   withColumns: boolean;
   defaultDatePreset?: string;
 }) {
-  const columns = useTraceColumnPreferences();
+  const columns = useTraceColumnPreferences({ storageKey: useTraceColumnPreferencesStorageKey() });
   return (
     <SearchParamsHost initial={initial}>
       {urlState => (
@@ -252,7 +253,7 @@ describe('ObservabilitySavedViews', () => {
     // Like a data router (Studio's), this host renders a new URL a moment after the navigation that set it.
     function LateUrlPage() {
       const [searchParams, setParams] = useState(() => new URLSearchParams());
-      const columns = useTraceColumnPreferences();
+      const columns = useTraceColumnPreferences({ storageKey: useTraceColumnPreferencesStorageKey() });
       const setSearchParams: SetURLSearchParamsLike = next => {
         setTimeout(() => setParams(previous => (typeof next === 'function' ? next(previous) : next)), 50);
       };

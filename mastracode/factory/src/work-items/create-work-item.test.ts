@@ -12,7 +12,7 @@ import type { StoredIntakeRouteInput } from '../storage/domains/boards/base.js';
 import { FactoryProjectsStorage } from '../storage/domains/projects/base.js';
 import { WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import type { CreateWorkItemInput } from '../storage/domains/work-items/base.js';
-import { asProjectFromBeforeIntakeEvaluator, createFactoryStorageForTests } from '../storage/test-utils.js';
+import { asProjectWithDerivedIntakeOrder, createFactoryStorageForTests } from '../storage/test-utils.js';
 import { createFactoryWorkItem } from './create-work-item.js';
 import type { CreateFactoryWorkItemArgs, CreateFactoryWorkItemResult } from './create-work-item.js';
 
@@ -32,10 +32,7 @@ async function setup(routes: StoredIntakeRouteInput[] = []) {
     configVersion: 'cards-v1',
     boards,
   });
-  const create = (
-    input: CreateWorkItemInput,
-    { withRoutes = true, evaluator }: { withRoutes?: boolean; evaluator?: 'route-list' } = {},
-  ) =>
+  const create = (input: CreateWorkItemInput, { withRoutes = true }: { withRoutes?: boolean } = {}) =>
     createFactoryWorkItem({
       workItems: seed.workItems,
       boards,
@@ -46,7 +43,6 @@ async function setup(routes: StoredIntakeRouteInput[] = []) {
       factoryProjectId: project.id,
       input,
       ...(withRoutes ? { intakeRoutes: seed.boards } : {}),
-      ...(evaluator ? { intakeEvaluator: evaluator } : {}),
     });
   return { create, seed, project };
 }
@@ -112,19 +108,6 @@ describe('createFactoryWorkItem with intake routes', () => {
     });
   });
 
-  it('places nothing without a routes reader when the route list is forced', async () => {
-    const { create } = await setup([toPlanning]);
-    expect(
-      await create(
-        { title: 'Write the guide', metadata: { labels: ['docs'] } },
-        { withRoutes: false, evaluator: 'route-list' },
-      ),
-    ).toMatchObject({
-      status: 'created',
-      item: { board: 'work', stages: ['intake'] },
-    });
-  });
-
   it('files a trusted pull request in Work › PR review by the default route, and an outside one in Intake', async () => {
     const { create } = await setup();
     const pullRequest = (externalId: string, authorTrusted: boolean) =>
@@ -161,18 +144,16 @@ const deskBoard = defineBoard({
   },
 });
 
-describe('createFactoryWorkItem under the intake order evaluator', () => {
-  /** A project with only the Desk board and none of the seeded rules, filing with `evaluator`. */
+describe('createFactoryWorkItem on a project without a Work board', () => {
+  /** A project with only the Desk board and none of the seeded rules. */
   async function setupDesk(
     routes: StoredIntakeRouteInput[],
-    /** Forced; `undefined` leaves it to the project's setting. */
-    evaluator: 'intake-order' | 'route-list' | undefined,
     { withRules = true, age = 'new' }: { withRules?: boolean; age?: 'new' | 'older' } = {},
   ) {
     const seed = await createFactoryStorageForTests();
     const project = await seed.projects.create({ orgId: 'org-1', userId: 'user-1', input: { name: 'Desk' } });
     const scope = { orgId: 'org-1', factoryProjectId: project.id };
-    if (age === 'older') await asProjectFromBeforeIntakeEvaluator(seed.storage, scope);
+    if (age === 'older') await asProjectWithDerivedIntakeOrder(seed.storage, scope);
     for (const seeded of (await seed.boards.listIntakeRoutes(scope)).toReversed()) {
       await seed.boards.deleteIntakeRoute(scope, seeded.id, { expectedRevision: seeded.revision });
     }
@@ -190,7 +171,6 @@ describe('createFactoryWorkItem under the intake order evaluator', () => {
         factoryProjectId: project.id,
         input,
         ...(withRules ? { intakeRoutes: seed.boards } : {}),
-        ...(evaluator ? { intakeEvaluator: evaluator } : {}),
       });
     return { create, seed, scope };
   }
@@ -201,27 +181,22 @@ describe('createFactoryWorkItem under the intake order evaluator', () => {
   };
 
   it("files a card the board's rules match on that board, without any board named Work", async () => {
-    const { create, scope } = await setupDesk([docsToTriage], 'intake-order');
+    const { create, scope } = await setupDesk([docsToTriage]);
     const created = await create({ title: 'Write the guide', metadata: { labels: ['docs'] } });
     expect(created).toMatchObject({ status: 'created', item: { board: 'desk', stages: ['triage'] } });
   });
 
-  it('asks for the board on a project created now with nothing forced, and files on the first board on an older one', async () => {
-    const created = await setupDesk([docsToTriage], undefined);
-    expect(await created.create({ title: 'Flaky build', metadata: { labels: ['bug'] } })).toMatchObject({
+  it.each(['new', 'older'] as const)('asks for the board of a card no rule takes on a %s project', async age => {
+    const { create, seed, scope } = await setupDesk([docsToTriage], { age });
+    expect(await create({ title: 'Flaky build', metadata: { labels: ['bug'] } })).toMatchObject({
       status: 'refused',
       code: 'intake_board_required',
     });
-
-    const older = await setupDesk([docsToTriage], undefined, { age: 'older' });
-    expect(await older.create({ title: 'Flaky build', metadata: { labels: ['bug'] } })).toMatchObject({
-      status: 'created',
-      item: { board: 'desk', stages: ['inbox'] },
-    });
+    expect(await seed.workItems.list(scope)).toEqual([]);
   });
 
   it('lets the rules pick the board of a card that names only its stages', async () => {
-    const { create } = await setupDesk([docsToTriage], 'intake-order');
+    const { create } = await setupDesk([docsToTriage]);
     expect(await create({ title: 'Guide', stages: ['inbox'], metadata: { labels: ['docs'] } })).toMatchObject({
       status: 'created',
       item: { board: 'desk', stages: ['inbox'] },
@@ -233,7 +208,7 @@ describe('createFactoryWorkItem under the intake order evaluator', () => {
   });
 
   it('refuses a card without a board while the intake rules are unavailable, rather than guess one', async () => {
-    const { create, seed, scope } = await setupDesk([docsToTriage], 'intake-order', { withRules: false });
+    const { create, seed, scope } = await setupDesk([docsToTriage], { withRules: false });
     expect(await create({ title: 'Write the guide', metadata: { labels: ['docs'] } })).toMatchObject({
       status: 'refused',
       code: 'intake_board_required',
@@ -242,25 +217,12 @@ describe('createFactoryWorkItem under the intake order evaluator', () => {
     expect(await create({ title: 'Write the guide', board: 'desk' })).toMatchObject({ status: 'created' });
   });
 
-  it.each(['new', 'older'] as const)(
-    'refuses a card without a board on a %s project while its evaluator setting cannot be read, with nothing forced',
-    async age => {
-      const { create, seed, scope } = await setupDesk([docsToTriage], undefined, { withRules: false, age });
-      expect(await create({ title: 'Fix the build', metadata: { labels: ['bug'] } })).toMatchObject({
-        status: 'refused',
-        code: 'intake_board_required',
-      });
-      expect(await seed.workItems.list(scope)).toEqual([]);
-    },
-  );
-
-  it('refuses a card without a board when reading the evaluator setting fails', async () => {
-    const { create, seed, scope } = await setupDesk([docsToTriage], undefined, { age: 'older' });
-    vi.spyOn(seed.boards, 'intakeEvaluator').mockRejectedValueOnce(new Error('storage unavailable'));
-    expect(await create({ title: 'Fix the build', metadata: { labels: ['bug'] } })).toMatchObject({
-      status: 'refused',
-      code: 'intake_board_required',
-    });
+  it('files nothing when reading the intake rules fails', async () => {
+    const { create, seed, scope } = await setupDesk([docsToTriage]);
+    vi.spyOn(seed.boards, 'listIntakeRoutes').mockRejectedValueOnce(new Error('storage unavailable'));
+    await expect(create({ title: 'Write the guide', metadata: { labels: ['docs'] } })).rejects.toThrow(
+      'storage unavailable',
+    );
     expect(await seed.workItems.list(scope)).toEqual([]);
   });
 });
@@ -341,12 +303,17 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
       const orgId = `org-${randomUUID()}`;
       const project = await projects.create({ orgId, userId: 'user-1', input: { name: 'Cards' } });
       const scope = { orgId, userId: 'user-1', factoryProjectId: project.id };
-      // These races were written against the route list a project from before the evaluator setting keeps.
-      await asProjectFromBeforeIntakeEvaluator(storage, scope);
       for (const route of routes) {
         await intakeRoutes.createIntakeRoute({ orgId, factoryProjectId: project.id }, route, 'admin');
       }
       const boards = createBoardRegistry({ boards: [gatedBoard, closingBoard] });
+      // The boards these rules target are asked first, ahead of Work's catch-all.
+      const first = routes.map(route => route.target.boardKey);
+      await intakeRoutes.setIntakeOrder(
+        { orgId, factoryProjectId: project.id },
+        [...new Set([...first, ...boards.keys()])],
+        { boards: [...boards.keys()] },
+      );
       const service = new FactoryTransitionService({ storage: workItems, configVersion: 'test', boards });
       const create = (
         input: CreateWorkItemInput,

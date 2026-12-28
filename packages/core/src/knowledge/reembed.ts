@@ -1,17 +1,21 @@
+import { encodeKnowledgeSequenceCursor } from '../storage/domains/knowledge';
 import type { KnowledgePage, KnowledgeStorage } from '../storage/domains/knowledge';
-import { KNOWLEDGE_MAX_PAGE_CHUNKS } from './semantic';
+import { EmbeddingPaused, KNOWLEDGE_MAX_PAGE_CHUNKS } from './semantic';
 import type { KnowledgeSemanticIndex } from './semantic';
 
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 500;
 const NOTE_PAGE = 100;
+const ITEM_PAGE = 100;
 
 /** @experimental */
 export interface KnowledgeReembedOptions {
   /** Only this scope's pages and the notes on them, e.g. `org:acme`. Default: the whole store. */
   scope?: string;
-  /** Pages handled in this call, 1 to 500. A page's notes go with it; in a whole-store run, each scope whose page notes are embedded also counts as one. Default 50. */
+  /** Pages handled in this call, 1 to 500. A page's notes, and a sequence page's items, go with it; in a whole-store run, each scope whose page notes are embedded also counts as one. Default 50. */
   limit?: number;
+  /** @experimental Return true to pause before SDK retries an embedding error. Only this call serializes embedding batches. */
+  pauseOnError?: (error: unknown) => boolean;
   /** `nextCursor` from the previous call. Omit to start. */
   cursor?: string;
 }
@@ -19,13 +23,15 @@ export interface KnowledgeReembedOptions {
 /** @experimental */
 export interface KnowledgeReembedResult {
   /** What this call embedded. */
-  embedded: { pages: number; notes: number };
-  /** Pages and notes whose embed still failed after Knowledge's own retries (other than rate limiting); the rest of the batch went on. A later run retries them. */
-  failed: Array<{ kind: 'page' | 'note'; id: string; error: string }>;
+  embedded: { pages: number; notes: number; items: number };
+  /** Pages, notes and sequence items whose embed still failed after Knowledge's own retries (other than pauses); the rest of the batch went on. A later run retries them. Items embed in batches of the embedder's per-call size, so one failure lists the items of its batch and of the batches after it in that listing; a failed cleanup of a child-page or deleted item lists only those items. */
+  failed: Array<{ kind: 'page' | 'note' | 'item'; id: string; error: string }>;
   /** Pages longer than the chunk cap: embedded up to it, the rest is found by keyword search only. */
   overChunkCap: Array<{ pageId: string; chunks: number }>;
   /** The embedder kept rate limiting, so the call stopped early. Wait before passing `nextCursor`, which resumes where it stopped, mid-page if need be. `embedded` and `failed` still count what this call got done. */
   rateLimited?: true;
+  /** @experimental The caller requested a pause. Resume with nextCursor, the same scope and pauseOnError enabled. */
+  paused?: true;
   /** Pass it to the next call to go on. Absent when everything has been handled. */
   nextCursor?: string;
 }
@@ -39,11 +45,13 @@ export interface KnowledgeReembedResult {
 type ScopePath = Array<{ p: string | null; c?: string }>;
 
 /**
- * Progress inside the page (or scope page) the position points at, kept when a 429 stops a call
+ * Progress inside the page (or scope page) the position points at, kept when a pause stops a call
  * part way through it: `bc` body chunks already stored, `body` once the whole page is embedded, then
- * notes from listing cursor `nc` with `ns` of that listing already handled.
+ * notes from listing cursor `nc` with `ns` of that listing already handled, then, on a sequence page,
+ * `notes` once its notes are done and items after item cursor `ic`. `ic` names the last item
+ * handled, not a row count, so removing an item between calls can't make the resume skip one.
  */
-type Progress = { body: boolean; bc?: number; nc?: string; ns: number };
+type Progress = { body: boolean; bc?: number; nc?: string; ns: number; notes?: true; ic?: string };
 
 type Position = (
   | { scope?: string; phase: 'scope-notes' }
@@ -71,17 +79,22 @@ function decode(cursor: string, scope: string | undefined): Position {
   return position;
 }
 
-/** A 429 from the embedder, whether thrown directly or as the last try of a retry error. */
-function isRateLimit(error: unknown): boolean {
+/** Caller-selected pauses are opt-in; throttling also includes wrapped SDK retry errors. */
+export function pauseReason(error: unknown): 'rateLimited' | 'paused' | undefined {
+  if (error instanceof EmbeddingPaused) return 'paused';
   const e = error as { statusCode?: number; lastError?: { statusCode?: number } } | undefined;
-  return e?.statusCode === 429 || e?.lastError?.statusCode === 429;
+  return e?.statusCode === 429 || e?.lastError?.statusCode === 429 ? 'rateLimited' : undefined;
 }
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-class RateLimited extends Error {}
+class Paused extends Error {
+  constructor(readonly reason: 'rateLimited' | 'paused') {
+    super(reason);
+  }
+}
 
 /**
  * Embeds existing pages and notes in batches, without changing them. Each call handles up to
@@ -112,7 +125,11 @@ export async function reembedKnowledge(
       : { phase: 'pages', skip: 0 };
   let position: Position | undefined = start as Position;
 
-  const result: KnowledgeReembedResult = { embedded: { pages: 0, notes: 0 }, failed: [], overChunkCap: [] };
+  const result: KnowledgeReembedResult = {
+    embedded: { pages: 0, notes: 0, items: 0 },
+    failed: [],
+    overChunkCap: [],
+  };
   let handled = 0;
   // How far into the current page or scope page this call got, so a 429 resumes mid-way instead of
   // starting the page over: a page with more notes than one quota window would never finish.
@@ -127,7 +144,8 @@ export async function reembedKnowledge(
           await index.indexNote(note);
           result.embedded.notes++;
         } catch (error) {
-          if (isRateLimit(error)) throw new RateLimited();
+          const reason = pauseReason(error);
+          if (reason) throw new Paused(reason);
           result.failed.push({ kind: 'note', id: note.id, error: message(error) });
         }
         item = { ...item, ns: item.ns + 1 };
@@ -137,7 +155,51 @@ export async function reembedKnowledge(
     } while (true);
   };
 
-  /** One ordinary page with its notes. */
+  /** A sequence page's live items, one embed batch per listing page, from where `item.ic` says. */
+  const itemsOn = async (pageId: string) => {
+    const sequences = storage.sequences;
+    if (!sequences || !(await sequences.getSequence({ pageId }))) return;
+    do {
+      const listing = await sequences.listItems({ sequenceId: pageId, read: 'all', limit: ITEM_PAGE, cursor: item.ic });
+      const items = listing.items;
+      try {
+        result.embedded.items += await index.indexItems(pageId, items);
+      } catch (error) {
+        const e = error as {
+          knowledgeStoredItems?: number;
+          knowledgeEmbeddedItems?: number;
+          knowledgeCleanupFailed?: string[];
+          knowledgeCleanupError?: unknown;
+        };
+        result.embedded.items += e?.knowledgeEmbeddedItems ?? 0;
+        const handled = e?.knowledgeStoredItems ?? 0;
+        const cleanupFailed = new Set(e?.knowledgeCleanupFailed);
+        const hasCleanupError = typeof error === 'object' && error !== null && 'knowledgeCleanupError' in error;
+        const cleanupError = message(hasCleanupError ? e.knowledgeCleanupError : error);
+        const failCleanup = (entries: typeof items) => {
+          for (const entry of entries) {
+            if (cleanupFailed.has(entry.id)) result.failed.push({ kind: 'item', id: entry.id, error: cleanupError });
+          }
+        };
+        const reason = pauseReason(error);
+        if (reason) {
+          // Items after `handled` are retried on resume; report the cleanup failures before it now.
+          failCleanup(items.slice(0, handled));
+          // Resume after the last item handled, so a quota window smaller than one listing still moves on.
+          if (handled) item = { ...item, ic: encodeKnowledgeSequenceCursor(items[handled - 1]!) };
+          throw new Paused(reason);
+        }
+        failCleanup(items);
+        for (const entry of items.slice(handled)) {
+          if (!cleanupFailed.has(entry.id)) result.failed.push({ kind: 'item', id: entry.id, error: message(error) });
+        }
+      }
+      if (!listing.nextCursor) break;
+      item = { ...item, ic: listing.nextCursor };
+    } while (true);
+  };
+
+  /** One ordinary page with its notes and, on a sequence page, its items. */
   const handlePage = async (page: KnowledgePage) => {
     if (!item.body) {
       try {
@@ -145,16 +207,21 @@ export async function reembedKnowledge(
         result.embedded.pages++;
         if (chunks > KNOWLEDGE_MAX_PAGE_CHUNKS) result.overChunkCap.push({ pageId: page.id, chunks });
       } catch (error) {
-        if (isRateLimit(error)) {
+        const reason = pauseReason(error);
+        if (reason) {
           const stored = (error as { knowledgeStoredChunks?: number }).knowledgeStoredChunks;
           if (stored) item = { ...item, bc: stored };
-          throw new RateLimited();
+          throw new Paused(reason);
         }
         result.failed.push({ kind: 'page', id: page.id, error: message(error) });
       }
       item = { ...item, body: true, bc: undefined };
     }
-    await notesOn(page.id);
+    if (!item.notes) {
+      await notesOn(page.id);
+      item = { ...item, notes: true };
+    }
+    await itemsOn(page.id);
   };
 
   /** Notes on a scope page (scope pages themselves aren't embedded). */
@@ -214,9 +281,9 @@ export async function reembedKnowledge(
       handled++;
     }
   } catch (error) {
-    if (!(error instanceof RateLimited)) throw error;
-    result.rateLimited = true;
-    if (position && (item.body || item.bc || item.ns > 0 || item.nc)) position = { ...position, item };
+    if (!(error instanceof Paused)) throw error;
+    result[error.reason] = true;
+    if (position && (item.body || item.bc || item.ns > 0 || item.nc || item.notes)) position = { ...position, item };
   }
 
   if (position) result.nextCursor = encode(position);

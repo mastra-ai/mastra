@@ -5,6 +5,19 @@ import type { DragSelectionRange } from './drag-selection-range';
 /** Crosshair over the plot, and no text selection of the axis labels while dragging. */
 export const DRAG_SELECTION_SURFACE_CLASS = 'select-none [&_.recharts-surface]:cursor-crosshair';
 
+/**
+ * Recharts' throttled events without `mousemove`. Recharts handles a throttled move on the next
+ * animation frame, so a quick release would land before it: the drag would end where the previous
+ * frame left it, or not at all, and the release would click the point under the pointer. Browsers
+ * already send about one move per frame.
+ */
+export const DRAG_SELECTION_THROTTLED_EVENTS: readonly (keyof GlobalEventHandlersEventMap)[] = [
+  'touchmove',
+  'pointermove',
+  'scroll',
+  'wheel',
+];
+
 type ChartMouseState = { activeTooltipIndex?: unknown } | undefined;
 
 export type UseDragSelectionOptions = {
@@ -21,6 +34,8 @@ export type DragSelection = {
   enabled: boolean;
   /** Spread on the chart's wrapper while enabled; `undefined` otherwise. */
   className: string | undefined;
+  /** Pass to the chart's `throttledEvents`, so the last move lands before the release; `undefined` (Recharts' default) while disabled. */
+  throttledEvents: readonly (keyof GlobalEventHandlersEventMap)[] | undefined;
   /** Pass to the chart's `onMouseDown`. */
   onMouseDown: (state: ChartMouseState, event?: { preventDefault(): void }) => void;
   /** Pass to the chart's `onMouseMove`, or call it first from your own handler. */
@@ -66,6 +81,7 @@ export function useDragSelection({ onSelect, onPreview }: UseDragSelectionOption
   return {
     enabled,
     className: enabled ? DRAG_SELECTION_SURFACE_CLASS : undefined,
+    throttledEvents: enabled ? DRAG_SELECTION_THROTTLED_EVENTS : undefined,
     onMouseDown: (state, event) => {
       releasedDrag.current = false;
       if (!latest.current.onSelect) return;

@@ -41,7 +41,7 @@ const FIELDS: FilterBarField[] = [
 ];
 
 const meta: Meta = {
-  title: 'Composite/SavedViews',
+  title: 'Design System/Composite/SavedViews',
   parameters: {
     layout: 'padded',
     docs: {

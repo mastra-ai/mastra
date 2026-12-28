@@ -79,6 +79,18 @@ beforeEach(() => {
 });
 
 describe('parseCreatedMergeRequest', () => {
+  it('reads a merge request a hand-off opened, never one it only commented on', () => {
+    const output = { url: 'https://gitlab.com/acme/app/-/merge_requests/9', changeRequestId: '9' };
+    const handOff = (handedOff: string) =>
+      parseCreatedMergeRequest({
+        toolName: 'source_control_hand_off_change_request',
+        input: {},
+        output: { ...output, handedOff },
+      });
+    expect(handOff('opened')).toBe('https://gitlab.com/acme/app/-/merge_requests/9');
+    expect(handOff('commented')).toBeUndefined();
+  });
+
   it('reads the merge request URL from a successful shared change-request tool result', () => {
     expect(
       parseCreatedMergeRequest({

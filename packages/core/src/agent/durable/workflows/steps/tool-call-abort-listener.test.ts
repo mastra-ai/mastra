@@ -190,6 +190,7 @@ describe('durable tool-call remote abort listener', () => {
                 options: { requireToolApproval: false },
                 state: { threadId: 'thread-1', resourceId: 'user-1', threadExists: false },
               }),
+              getState: async () => ({}),
               [PUBSUB_SYMBOL]: pubsub,
             })
             .catch((error: unknown) => error);

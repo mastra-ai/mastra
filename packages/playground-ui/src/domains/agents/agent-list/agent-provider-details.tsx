@@ -45,13 +45,13 @@ export function AgentProviderDetails({ agentName, provider, modelId }: AgentProv
       >
         <div className="grid gap-3">
           <CardTitle id={titleId}>Model</CardTitle>
-          <TextAndIcon className="text-foreground">
+          <TextAndIcon tone="ink">
             <span aria-hidden="true">
               <ProviderLogo providerId={provider} />
             </span>
-            <span className="overflow-wrap-anywhere min-w-0">{provider}</span>
+            <span className="min-w-0 wrap-anywhere">{provider}</span>
           </TextAndIcon>
-          <Txt as="span" variant="caption" tone="ink" className="overflow-wrap-anywhere min-w-0">
+          <Txt as="span" variant="caption" tone="ink" wrap="anywhere" className="min-w-0">
             {modelId || 'No model configured'}
           </Txt>
         </div>

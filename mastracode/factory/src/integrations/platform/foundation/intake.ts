@@ -17,6 +17,7 @@ import type {
   UpdateIntakeIssueInput,
 } from '../../../capabilities/intake.js';
 import type { PlatformConnection } from './connect-binding.js';
+import { activeConnectionById, connectionCredential, connectionIdOf } from './connect-source.js';
 import type { PlatformConnectIntegration } from './integration.js';
 
 /**
@@ -41,13 +42,12 @@ export abstract class PlatformIntakeCapability implements Intake {
 
   /** The intake connection that names a Platform connection. */
   connectionCredential(connectionId: string): IntegrationConnection {
-    return { type: 'oauth', accessToken: `${this.#connectionTokenPrefix}${connectionId}` };
+    return connectionCredential(this.#connectionTokenPrefix, connectionId);
   }
 
   /** The Platform connection id an intake connection names, if it names one. */
   connectionIdOf(connection: IntegrationConnection): string | null {
-    if (connection.type !== 'oauth' || !connection.accessToken.startsWith(this.#connectionTokenPrefix)) return null;
-    return connection.accessToken.slice(this.#connectionTokenPrefix.length) || null;
+    return connectionIdOf(this.#connectionTokenPrefix, connection);
   }
 
   /**
@@ -55,12 +55,8 @@ export abstract class PlatformIntakeCapability implements Intake {
    * so anything that isn't an active connection of the integration throws
    * {@link notConnectedError} before a proxy request is made with it.
    */
-  protected async activeConnectionById(connectionId: string): Promise<PlatformConnection> {
-    const connection = (await this.#integration.listConnections()).find(
-      candidate => candidate.id === connectionId && candidate.status === 'active',
-    );
-    if (!connection) throw this.notConnectedError(connectionId);
-    return connection;
+  protected activeConnectionById(connectionId: string): Promise<PlatformConnection> {
+    return activeConnectionById(this.#integration.binding, connectionId, id => this.notConnectedError(id));
   }
 
   /** The provider's error for a connection that is missing or needs reauthentication. */

@@ -8,7 +8,7 @@ import { overlaySurfaceStyle } from '@/ds/primitives/raised-surface';
 import { cn } from '@/lib/utils';
 
 const meta: Meta<typeof DateTimeRangePicker> = {
-  title: 'Composite/DateTimeRangePicker',
+  title: 'Design System/Composite/DateTimeRangePicker',
   component: DateTimeRangePicker,
   decorators: [
     Story => (

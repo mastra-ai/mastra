@@ -144,7 +144,8 @@ describeForAllEngines('run and generation span fields', engine => {
   });
 });
 
-describe('run and generation span fields on a worker in another process', () => {
+// Storage v2 events leave out the step results and state the worker's failure handling reads.
+describe.each([1, 2] as const)('span fields on a worker in another process (storage v%i)', storageVersion => {
   const getMock = useLoopScenarioAimock();
 
   const lookup = (options: { id?: string; toModelOutput?: () => never; requireApproval?: boolean } = {}) =>
@@ -193,7 +194,7 @@ describe('run and generation span fields on a worker in another process', () => 
         name: 'Support',
         instructions: 'Help.',
         model: openai('gpt-4o'),
-        durable: { executionEngine: 'evented' },
+        durable: { executionEngine: 'evented', storageVersion },
         ...agentOptions,
       });
       const { observability } = captured;

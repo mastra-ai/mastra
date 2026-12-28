@@ -382,16 +382,23 @@ describe('Table.Pagination', () => {
   it('keeps boundary buttons focusable but inert', async () => {
     const user = userEvent.setup();
     const onPageChange = vi.fn();
-    render(<Table.Pagination page={0} pageCount={1} onPageChange={onPageChange} />);
+    render(<Table.Pagination page={0} pageCount={2} onPageChange={onPageChange} />);
 
     const previous = screen.getByRole('button', { name: 'Prev' });
-    const next = screen.getByRole('button', { name: 'Next' });
     expect(previous.getAttribute('aria-disabled')).toBe('true');
-    expect(next.getAttribute('aria-disabled')).toBe('true');
     await user.tab();
     expect(document.activeElement).toBe(previous);
     await user.keyboard('{Enter}');
     expect(onPageChange).not.toHaveBeenCalled();
+  });
+
+  it('numbers a cursor list up to the next page, hides on one page, and drops numbers on request', () => {
+    const { rerender, container } = render(<Table.Pagination page={1} hasMore onPageChange={() => {}} />);
+    expect(pageLabels()).toEqual(['Prev', '1', '2', '3', 'Next']);
+    rerender(<Table.Pagination page={1} hasMore numbers={false} onPageChange={() => {}} />);
+    expect(pageLabels()).toEqual(['Prev', 'Next']);
+    rerender(<Table.Pagination page={0} hasMore={false} onPageChange={() => {}} />);
+    expect(container.innerHTML).toBe('');
   });
 
   it('renders outside the table as a named navigation landmark', () => {

@@ -4,7 +4,7 @@ import { EventEmitterPubSub } from '../../events/event-emitter';
 import { Mastra } from '../../mastra';
 import { MockStore } from '../../storage/mock';
 import { WorkflowEventProcessor } from './workflow-event-processor';
-import { createStep, createWorkflow } from '.';
+import { createStep, createWorkflow } from './index';
 
 /**
  * A run is owned by the instance whose `run.start()` is awaiting it. Cancelling it from another

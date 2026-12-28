@@ -72,7 +72,7 @@ export const StudioConfigForm = ({ initialConfig, onSave }: StudioConfigFormProp
 
   return (
     <TooltipProvider delayDuration={0}>
-      <Form onSubmit={handleSubmit} className="gap-6">
+      <Form onSubmit={handleSubmit}>
         {connectionFields.map(({ label, ...field }) => (
           <Field key={field.name}>
             <FieldLabel required={field.required}>{label}</FieldLabel>

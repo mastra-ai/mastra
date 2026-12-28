@@ -20,6 +20,7 @@ const mocks = vi.hoisted(() => {
     newSession = vi.fn().mockImplementation(() => Promise.resolve(sessionResponse));
     cancel = vi.fn().mockResolvedValue({});
     unstable_setSessionModel = vi.fn().mockResolvedValue({});
+    setSessionConfigOption = vi.fn().mockResolvedValue({ configOptions: [] });
     prompt = vi.fn(async () => {
       await onPrompt?.(this);
       return { stopReason: 'end_turn' };
@@ -919,6 +920,201 @@ describe('AcpAgent', () => {
     expect(mocks.connectionInstances[0]?.prompt).toHaveBeenCalledWith({
       sessionId: 'session-1',
       prompt: [{ type: 'text', text: 'fix the bug' }],
+    });
+  });
+
+  describe('session config options', () => {
+    const modelOption = {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      currentValue: 'deepseek-v4',
+      options: [
+        {
+          group: 'deepseek',
+          name: 'DeepSeek',
+          options: [
+            { value: 'deepseek-v4', name: 'DeepSeek V4', description: 'Flagship' },
+            { value: 'deepseek-v4-flash', name: 'DeepSeek V4 Flash' },
+          ],
+        },
+        { group: 'other', name: 'Other', options: [{ value: 'vendor/opaque:id', name: 'Opaque' }] },
+      ],
+    };
+    const effortOption = {
+      id: 'reasoning_effort',
+      name: 'Reasoning effort',
+      category: 'thought_level',
+      type: 'select',
+      currentValue: 'high',
+      options: [
+        { value: 'off', name: 'Off' },
+        { value: 'low', name: 'Low' },
+        { value: 'high', name: 'High' },
+        { value: 'max', name: 'Max' },
+      ],
+    };
+    const toggleOption = { id: 'web_search', name: 'Web search', type: 'boolean', currentValue: false };
+
+    function createConnection(extra: Record<string, unknown> = {}) {
+      return import('../connection').then(
+        ({ ACPConnection }) =>
+          new ACPConnection({
+            id: 'dsh',
+            description: 'DeepSeek Harness',
+            command: 'dsh',
+            args: ['acp'],
+            persistSession: true,
+            ...extra,
+          }),
+      );
+    }
+
+    it('returns config options advertised by session/new', async () => {
+      mocks.sessionResponse = { sessionId: 'session-1', configOptions: [modelOption, effortOption] };
+      const connection = await createConnection();
+
+      await expect(connection.getConfigOptions()).resolves.toEqual([modelOption, effortOption]);
+    });
+
+    it('returns an empty list when the session has no config options', async () => {
+      const connection = await createConnection();
+
+      await expect(connection.getConfigOptions()).resolves.toEqual([]);
+    });
+
+    it('sets a select option and retains the updated options from the response', async () => {
+      mocks.sessionResponse = { sessionId: 'session-1', configOptions: [modelOption, effortOption] };
+      const connection = await createConnection();
+      await connection.getConfigOptions();
+      const updated = [modelOption, { ...effortOption, currentValue: 'low' }];
+      mocks.connectionInstances[0]!.setSessionConfigOption.mockResolvedValueOnce({ configOptions: updated });
+
+      await expect(connection.setConfigOption('reasoning_effort', 'low')).resolves.toEqual(updated);
+      expect(mocks.connectionInstances[0]!.setSessionConfigOption).toHaveBeenCalledWith({
+        sessionId: 'session-1',
+        configId: 'reasoning_effort',
+        value: 'low',
+      });
+      await expect(connection.getConfigOptions()).resolves.toEqual(updated);
+    });
+
+    it('sets a boolean option with the boolean request shape', async () => {
+      mocks.sessionResponse = { sessionId: 'session-1', configOptions: [toggleOption] };
+      const connection = await createConnection();
+
+      await connection.setConfigOption('web_search', true);
+
+      expect(mocks.connectionInstances[0]!.setSessionConfigOption).toHaveBeenCalledWith({
+        sessionId: 'session-1',
+        configId: 'web_search',
+        type: 'boolean',
+        value: true,
+      });
+    });
+
+    it('rejects unknown option IDs and invalid values without calling the agent', async () => {
+      mocks.sessionResponse = { sessionId: 'session-1', configOptions: [effortOption, toggleOption] };
+      const connection = await createConnection();
+
+      await expect(connection.setConfigOption('missing', 'low')).rejects.toThrow(
+        'Config option "missing" is not available. Available config options: reasoning_effort, web_search',
+      );
+      await expect(connection.setConfigOption('reasoning_effort', 'medium')).rejects.toThrow(
+        'Value "medium" is not valid for config option "reasoning_effort". Available values: off, low, high, max',
+      );
+      await expect(connection.setConfigOption('web_search', 'yes')).rejects.toThrow(
+        'Config option "web_search" expects a boolean value',
+      );
+      expect(mocks.connectionInstances[0]!.setSessionConfigOption).not.toHaveBeenCalled();
+    });
+
+    it('refreshes cached options from config_option_update notifications', async () => {
+      mocks.sessionResponse = { sessionId: 'session-1', configOptions: [effortOption] };
+      const connection = await createConnection();
+      await connection.getConfigOptions();
+      const client = mocks.connectionInstances[0]!.client;
+      const updated = [{ ...effortOption, currentValue: 'max' }];
+
+      await client.sessionUpdate({
+        sessionId: 'other-session',
+        update: { sessionUpdate: 'config_option_update', configOptions: [] },
+      });
+      await client.sessionUpdate({
+        sessionId: 'session-1',
+        update: { sessionUpdate: 'config_option_update', configOptions: updated },
+      });
+
+      await expect(connection.getConfigOptions()).resolves.toEqual(updated);
+    });
+
+    it('lists models from a grouped model config option', async () => {
+      mocks.sessionResponse = {
+        sessionId: 'session-1',
+        configOptions: [modelOption, effortOption],
+        models: { availableModels: [{ modelId: 'legacy', name: 'Legacy' }], currentModelId: 'legacy' },
+      };
+      const connection = await createConnection();
+
+      await expect(connection.getAvailableModels()).resolves.toEqual([
+        { modelId: 'deepseek-v4', name: 'DeepSeek V4', description: 'Flagship' },
+        { modelId: 'deepseek-v4-flash', name: 'DeepSeek V4 Flash' },
+        { modelId: 'vendor/opaque:id', name: 'Opaque' },
+      ]);
+    });
+
+    it('setModel uses session/set_config_option when a model config option exists', async () => {
+      mocks.sessionResponse = {
+        sessionId: 'session-1',
+        configOptions: [modelOption],
+        models: { availableModels: [{ modelId: 'legacy', name: 'Legacy' }], currentModelId: 'legacy' },
+      };
+      const connection = await createConnection();
+      await connection.getConfigOptions();
+      const acpConnection = mocks.connectionInstances[0]!;
+      acpConnection.setSessionConfigOption.mockResolvedValueOnce({
+        configOptions: [{ ...modelOption, currentValue: 'vendor/opaque:id' }],
+      });
+
+      await connection.setModel('vendor/opaque:id');
+
+      expect(acpConnection.setSessionConfigOption).toHaveBeenCalledWith({
+        sessionId: 'session-1',
+        configId: 'model',
+        value: 'vendor/opaque:id',
+      });
+      expect(acpConnection.unstable_setSessionModel).not.toHaveBeenCalled();
+      await expect(connection.setModel('legacy')).rejects.toThrow('Value "legacy" is not valid');
+    });
+
+    it('applies the model option through the model config option during initialization', async () => {
+      mocks.sessionResponse = { sessionId: 'session-1', configOptions: [modelOption] };
+      const connection = await createConnection({ model: 'deepseek-v4-flash' });
+
+      await connection.prompt('review this');
+      const acpConnection = mocks.connectionInstances[0]!;
+
+      expect(acpConnection.setSessionConfigOption).toHaveBeenCalledWith({
+        sessionId: 'session-1',
+        configId: 'model',
+        value: 'deepseek-v4-flash',
+      });
+      expect(acpConnection.unstable_setSessionModel).not.toHaveBeenCalled();
+    });
+
+    it('AcpAgent delegates config option methods to its connection', async () => {
+      mocks.sessionResponse = { sessionId: 'session-1', configOptions: [effortOption] };
+      const { AcpAgent } = await import('../agent');
+      const agent = new AcpAgent({ id: 'dsh', description: 'DeepSeek Harness', command: 'dsh', args: ['acp'] });
+      const updated = [{ ...effortOption, currentValue: 'low' }];
+
+      const options = await agent.getConfigOptions();
+      const effort = options.find(option => option.category === 'thought_level')!;
+      mocks.connectionInstances[0]!.setSessionConfigOption.mockResolvedValueOnce({ configOptions: updated });
+
+      await expect(agent.setConfigOption(effort.id, 'low')).resolves.toEqual(updated);
+      agent.connection.disconnect();
     });
   });
 });

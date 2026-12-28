@@ -71,5 +71,5 @@ test('rejects ignored packages mixed with release packages', t => {
 test('rejects malformed frontmatter', t => {
   const result = validate(t, '"@mastra/core": [');
   assert.equal(result.status, 1);
-  assert.match(result.stderr, /could not parse changeset/);
+  assert.match(result.stderr, /could not parse changeset/i);
 });

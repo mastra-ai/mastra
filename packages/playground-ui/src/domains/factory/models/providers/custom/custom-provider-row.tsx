@@ -1,6 +1,7 @@
 import type { CustomProviderInfo } from '@mastra/client-js';
-import { useCheckCustomProvider, useRemoveCustomProvider } from '@mastra/react/hooks/factory';
+import { useState } from 'react';
 import { ConnectedRow, CustomEndpointIcon } from '../../provider-rows';
+import type { CustomProviderActions } from '../provider-actions';
 import { Button } from '@/ds/components/Button';
 import { DropdownMenu } from '@/ds/components/DropdownMenu';
 import type { StatusPresentation } from '@/ds/components/StatusIndicators';
@@ -55,12 +56,12 @@ function endpointStatus(provider: CustomProviderInfo): StatusPresentation {
   return { label: modelCount(provider), tone: 'success', description: 'Passed the last connection test' };
 }
 
-/** The status shown while a row action runs, else the endpoint's own. */
-function rowStatus(provider: CustomProviderInfo, { removing, testing }: { removing: boolean; testing: boolean }) {
-  if (removing) return REMOVING_STATUS;
-  if (testing) return TESTING_STATUS;
-  return endpointStatus(provider);
-}
+type RowAction = 'removing' | 'testing';
+
+const ROW_ACTION_STATUS: Record<RowAction, StatusPresentation> = {
+  removing: REMOVING_STATUS,
+  testing: TESTING_STATUS,
+};
 
 /** The URL, and under it why the last connection test failed, so the reason is readable without opening anything. */
 function rowDetail(provider: CustomProviderInfo) {
@@ -79,47 +80,59 @@ function rowDetail(provider: CustomProviderInfo) {
 export function CustomProviderRow({
   provider,
   disabled,
+  actions,
   onEdit,
 }: {
   provider: CustomProviderInfo;
   disabled: boolean;
+  actions: Pick<CustomProviderActions, 'check' | 'remove'>;
   onEdit: () => void;
 }) {
-  const removeMutation = useRemoveCustomProvider();
-  const checkMutation = useCheckCustomProvider();
-  const pending = removeMutation.isPending || checkMutation.isPending;
+  // The action in flight; the row takes one at a time.
+  const [running, setRunning] = useState<RowAction>();
 
-  const remove = () => {
-    removeMutation.mutate(
-      { id: provider.id, scope: provider.scope },
-      { onError: error => toast.error(error.message || 'Failed to remove the endpoint') },
-    );
+  const run = async (action: RowAction, write: () => Promise<void>, failure: string) => {
+    setRunning(action);
+    try {
+      await write();
+    } catch (error) {
+      toast.error((error instanceof Error && error.message) || failure);
+    } finally {
+      setRunning(undefined);
+    }
   };
+
+  const remove = () =>
+    void run(
+      'removing',
+      async () => {
+        await actions.remove({ id: provider.id, scope: provider.scope });
+      },
+      'Failed to remove the endpoint',
+    );
 
   /** Tests the saved endpoint as stored. The server records the result, and a toast reports it. */
-  const test = () => {
-    checkMutation.mutate(
-      { previousId: provider.id, scope: provider.scope },
-      {
-        onSuccess: ({ check }) => {
-          if (check.models.ok) {
-            const count = check.models.models.length;
-            toast.success(`${provider.name} answered and lists ${count} model${count === 1 ? '' : 's'}.`);
-          } else {
-            toast.error(`${provider.name} failed the connection test. ${check.models.failure.message}`);
-          }
-        },
-        onError: error => toast.error(error.message || "Couldn't test the endpoint."),
+  const test = () =>
+    void run(
+      'testing',
+      async () => {
+        const { check } = await actions.check({ previousId: provider.id, scope: provider.scope });
+        if (check.models.ok) {
+          const count = check.models.models.length;
+          toast.success(`${provider.name} answered and lists ${count} model${count === 1 ? '' : 's'}.`);
+        } else {
+          toast.error(`${provider.name} failed the connection test. ${check.models.failure.message}`);
+        }
       },
+      "Couldn't test the endpoint.",
     );
-  };
 
   return (
     <ConnectedRow
       icon={<CustomEndpointIcon />}
       title={provider.name}
       detail={rowDetail(provider)}
-      status={rowStatus(provider, { removing: removeMutation.isPending, testing: checkMutation.isPending })}
+      status={running ? ROW_ACTION_STATUS[running] : endpointStatus(provider)}
     >
       <DropdownMenu>
         <DropdownMenu.Trigger
@@ -128,7 +141,7 @@ export function CustomProviderRow({
               variant="ghost"
               size="icon-sm"
               aria-label={`${provider.name} actions`}
-              disabled={disabled || pending}
+              disabled={disabled || running !== undefined}
             >
               <IconDotGrid1x3Horizontal />
             </Button>

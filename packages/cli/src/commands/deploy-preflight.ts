@@ -4,6 +4,7 @@ import { join } from 'node:path';
 
 import * as p from '@clack/prompts';
 import pc from 'picocolors';
+import { sanitizeLogLine } from '../utils/deploy-log-format.js';
 import type { DatabaseKind } from './db/platform-api.js';
 import { DB_ENV_VAR_NAMES } from './db/platform-api.js';
 import { isSecretPlaceholder } from './env/platform-api.js';
@@ -287,15 +288,15 @@ export async function printPreflightIssues(
 
   const renderFix = (fix: string | string[]): string => {
     const steps = Array.isArray(fix) ? fix : [fix];
-    return steps.map(step => `  ${pc.dim('→')} ${step}`).join('\n');
+    return steps.map(step => `  ${pc.dim('→')} ${sanitizeLogLine(step)}`).join('\n');
   };
 
   for (const issue of warnings) {
-    p.log.warn(`${pc.yellow(`[${issue.code}]`)} ${issue.message}\n${renderFix(issue.fix)}`);
+    p.log.warn(`${pc.yellow(`[${issue.code}]`)} ${sanitizeLogLine(issue.message)}\n${renderFix(issue.fix)}`);
   }
 
   for (const issue of errors) {
-    p.log.error(`${pc.red(`[${issue.code}]`)} ${issue.message}\n${renderFix(issue.fix)}`);
+    p.log.error(`${pc.red(`[${issue.code}]`)} ${sanitizeLogLine(issue.message)}\n${renderFix(issue.fix)}`);
   }
 
   if (errors.length > 0) {

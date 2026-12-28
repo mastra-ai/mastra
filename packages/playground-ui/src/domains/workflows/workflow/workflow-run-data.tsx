@@ -4,6 +4,7 @@ import type { WorkflowRunStreamResult } from '../context/workflow-run-context';
 import { CodeEditor } from '@/ds/components/CodeEditor';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/ds/components/Collapsible';
 import { DisclosureChevron } from '@/ds/components/DisclosureChevron';
+import { SectionDivider } from '@/ds/components/Section/section-divider';
 import { Tabs, TabList, Tab, TabContent } from '@/ds/components/Tabs';
 import { Txt } from '@/ds/components/Txt';
 import { IconArrowUpWall } from '@/ds/icons/central/IconArrowUpWall';
@@ -16,9 +17,11 @@ type RunDataTab = 'input' | 'output' | 'execution';
 function RunDataValue({ value }: { value: unknown }) {
   if (value === undefined) {
     return (
-      <Txt className="block p-4" variant="caption" tone="muted">
-        No input recorded
-      </Txt>
+      <div className="p-4">
+        <Txt variant="caption" tone="muted">
+          No input recorded
+        </Txt>
+      </div>
     );
   }
   return (
@@ -26,7 +29,8 @@ function RunDataValue({ value }: { value: unknown }) {
       value={safeStringify(value, 2)}
       editable={false}
       lineNumbers={false}
-      className="max-h-72 overflow-auto rounded-lg bg-nested p-3"
+      variant="inset"
+      className="max-h-72"
     />
   );
 }
@@ -38,43 +42,48 @@ export function WorkflowRunData({ input, result }: { input: unknown; result: Wor
   const tab = selectedTab ?? (hasOutput ? 'output' : 'input');
 
   return (
-    <Collapsible className="border-t border-border" data-testid="workflow-run-data">
-      <CollapsibleTrigger className="flex min-h-11 w-full items-center gap-2 px-5 py-3 text-caption text-muted-foreground">
-        <IconServer1 aria-hidden className="size-icon-sm text-muted-foreground" />
-        <span>Run data</span>
-        <DisclosureChevron direction="right" className="ml-auto size-4 text-muted-foreground" />
-      </CollapsibleTrigger>
-      <CollapsibleContent>
-        <Tabs defaultTab={tab} value={tab} onValueChange={setSelectedTab} className="min-w-0 px-5 pb-4">
-          <TabList variant="pill" className="mb-3">
-            <Tab value="input">
-              <IconArrowWallDown aria-hidden className="size-icon-sm" />
-              Input
-            </Tab>
-            {hasOutput && (
-              <Tab value="output">
-                <IconArrowUpWall aria-hidden className="size-icon-sm" />
-                Output
-              </Tab>
-            )}
-            <Tab value="execution">
-              <IconCodeBrackets aria-hidden className="size-icon-sm" />
-              Execution
-            </Tab>
-          </TabList>
-          <TabContent value="input" flush>
-            <RunDataValue value={result.input !== undefined ? result.input : input} />
-          </TabContent>
-          {hasOutput && (
-            <TabContent value="output" flush>
-              <RunDataValue value={output} />
-            </TabContent>
-          )}
-          <TabContent value="execution" flush>
-            <RunDataValue value={result} />
-          </TabContent>
-        </Tabs>
-      </CollapsibleContent>
-    </Collapsible>
+    <>
+      <SectionDivider />
+      <Collapsible data-testid="workflow-run-data">
+        <CollapsibleTrigger variant="caption" tone="muted" inset="md" className="min-h-11">
+          <IconServer1 aria-hidden tone="muted" className="size-icon-sm" />
+          <span>Run data</span>
+          <DisclosureChevron direction="right" className="ml-auto size-4" />
+        </CollapsibleTrigger>
+        <CollapsibleContent>
+          <div className="px-4 pb-4">
+            <Tabs defaultTab={tab} value={tab} onValueChange={setSelectedTab} className="min-w-0">
+              <TabList variant="pill" className="mb-3">
+                <Tab value="input">
+                  <IconArrowWallDown aria-hidden className="size-icon-sm" />
+                  Input
+                </Tab>
+                {hasOutput && (
+                  <Tab value="output">
+                    <IconArrowUpWall aria-hidden className="size-icon-sm" />
+                    Output
+                  </Tab>
+                )}
+                <Tab value="execution">
+                  <IconCodeBrackets aria-hidden className="size-icon-sm" />
+                  Execution
+                </Tab>
+              </TabList>
+              <TabContent value="input" flush>
+                <RunDataValue value={result.input !== undefined ? result.input : input} />
+              </TabContent>
+              {hasOutput && (
+                <TabContent value="output" flush>
+                  <RunDataValue value={output} />
+                </TabContent>
+              )}
+              <TabContent value="execution" flush>
+                <RunDataValue value={result} />
+              </TabContent>
+            </Tabs>
+          </div>
+        </CollapsibleContent>
+      </Collapsible>
+    </>
   );
 }

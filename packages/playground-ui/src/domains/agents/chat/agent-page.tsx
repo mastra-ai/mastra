@@ -31,7 +31,7 @@ export function AgentPage({ agent, overviewHref, switcher, actions, tabs, config
     <AgentPageFrame
       agentId={agent.id}
       breadcrumbs={
-        <Breadcrumb label="Breadcrumb" className="min-w-0 flex-1 overflow-hidden" listClassName="min-w-0">
+        <Breadcrumb label="Breadcrumb" className="flex-1">
           <Crumb as={Link} href={overviewHref} icon={<AgentIcon />}>
             Agents
           </Crumb>

@@ -110,6 +110,15 @@ const sidebars = {
       items: [
         {
           type: 'doc',
+          id: 'documents/confluence',
+          label: 'Confluence',
+          customProps: {
+            icon: 'https://cdn.simpleicons.org/confluence?viewbox=auto&size=28',
+            iconDark: 'https://cdn.simpleicons.org/confluence/white?viewbox=auto&size=28',
+          },
+        },
+        {
+          type: 'doc',
           id: 'documents/google-docs',
           label: 'Google Docs',
           customProps: {
@@ -291,6 +300,19 @@ const sidebars = {
           id: 'agentic-ui/openui',
           label: 'OpenUI',
           customProps: { icon: '/img/integrations/openui.svg', customCSS: 'dark:invert' },
+        },
+      ],
+    },
+    {
+      type: 'category',
+      label: 'Coding agents',
+      collapsed: true,
+      items: [
+        {
+          type: 'doc',
+          id: 'coding-agents/opencode',
+          label: 'OpenCode',
+          customProps: { icon: 'https://models.dev/logos/opencode.svg', customCSS: 'dark:invert' },
         },
       ],
     },
@@ -717,6 +739,15 @@ const sidebars = {
           id: 'deploy/netlify',
           label: 'Netlify',
           customProps: { icon: 'https://cdn.simpleicons.org/netlify?viewbox=auto&size=28' },
+        },
+        {
+          type: 'doc',
+          id: 'deploy/railway',
+          label: 'Railway',
+          customProps: {
+            icon: 'https://cdn.simpleicons.org/railway/black?viewbox=auto&size=28',
+            iconDark: 'https://cdn.simpleicons.org/railway/white?viewbox=auto&size=28',
+          },
         },
         {
           type: 'doc',
@@ -1312,6 +1343,15 @@ const sidebars = {
           label: 'HubSpot',
           customProps: {
             icon: 'https://cdn.simpleicons.org/hubspot?viewbox=auto&size=28',
+          },
+        },
+        {
+          type: 'doc',
+          id: 'crm/zendesk',
+          label: 'Zendesk',
+          customProps: {
+            icon: 'https://cdn.simpleicons.org/zendesk?viewbox=auto&size=28',
+            iconDark: 'https://cdn.simpleicons.org/zendesk/white?viewbox=auto&size=28',
           },
         },
       ],

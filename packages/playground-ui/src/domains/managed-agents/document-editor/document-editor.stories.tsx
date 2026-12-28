@@ -154,7 +154,7 @@ function Frame({ children }: { children: ReactNode }) {
 
 function Crumbs({ doc }: { doc: Doc }) {
   return (
-    <Breadcrumb label="Breadcrumb" className="min-w-0 flex-1 overflow-hidden">
+    <Breadcrumb label="Breadcrumb" className="flex-1">
       <Crumb as="a" href="#">
         Acme
       </Crumb>

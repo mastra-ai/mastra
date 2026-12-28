@@ -25,7 +25,7 @@ export const WorkspaceLink = ({ workspaceId, path, icon, children }: WorkspaceLi
   const label = (
     <>
       {icon}
-      <Txt as="span" variant="meta" className="truncate">
+      <Txt as="span" variant="meta" truncate>
         {children}
       </Txt>
     </>

@@ -21,7 +21,7 @@ function history(stays: Array<[stage: string, minutes: number]>) {
 }
 
 describe('movesGraph', () => {
-  it('draws every stay as long as it lasted, so days in Intake dwarf a short review', () => {
+  it('shortens days parked in Intake so a short review stays readable, keeping the rest to scale', () => {
     const { stays } = cardMovesGraph(
       history([
         ['intake', 4 * 24 * 60],
@@ -32,12 +32,8 @@ describe('movesGraph', () => {
       now,
     );
 
-    const total = 4 * 24 * 60 + 20 + 60;
-    expect(stays.map(stay => stay.width)).toEqual([
-      expect.closeTo((4 * 24 * 60) / total),
-      expect.closeTo(20 / total),
-      expect.closeTo(60 / total),
-    ]);
+    expect(stays.map(stay => stay.width)).toEqual([expect.closeTo(0.2), expect.closeTo(0.2), expect.closeTo(0.6)]);
+    expect(stays.map(stay => stay.folded)).toEqual([true, false, false]);
     expect(stays.map(stay => stay.working)).toEqual([false, true, false]);
   });
 

@@ -7,7 +7,8 @@ import { IconArrowInbox } from '@/ds/icons/central/IconArrowInbox';
 import { IconFlag2 } from '@/ds/icons/central/IconFlag2';
 import { IconPlayCircle } from '@/ds/icons/central/IconPlayCircle';
 import { IconRobot } from '@/ds/icons/central/IconRobot';
-import { focusRing } from '@/ds/primitives/transitions';
+import { controlStateColorTransition, focusRing } from '@/ds/primitives/transitions';
+import { quietTextHover } from '@/ds/primitives/typography';
 import type { LinkComponent } from '@/ds/types/link-component';
 import { cn } from '@/utils/cn';
 
@@ -50,23 +51,31 @@ export function PhaseSetup({
       payload={phaseId}
       delay={0}
       closeDelay={150}
-      render={<LinkComponent href={href} aria-label={summary} />}
-      className={cn(
-        focusRing,
-        'flex h-6 items-center gap-1 rounded-md px-1 text-muted-foreground transition-colors hover:text-foreground',
-        'group-data-collapsed/column:h-auto group-data-collapsed/column:flex-col group-data-collapsed/column:py-1',
-      )}
+      // The link is the control: a quiet one, in the system's two-tone hover, laid out for the column header.
+      render={
+        <LinkComponent
+          href={href}
+          aria-label={summary}
+          className={cn(
+            quietTextHover,
+            controlStateColorTransition,
+            focusRing,
+            'flex h-6 items-center gap-1 rounded-md px-1',
+            'group-data-collapsed/column:h-auto group-data-collapsed/column:flex-col group-data-collapsed/column:py-1',
+          )}
+        />
+      }
     >
       {!!arriving && (
         <span className="flex items-center gap-0.5 group-data-collapsed/column:flex-col">
           <IconArrowInbox className="size-icon-sm" aria-hidden />
-          <Txt as="span" variant="meta" aria-hidden className="tabular-nums">
+          <Txt as="span" variant="meta" aria-hidden numeric>
             {arriving}
           </Txt>
         </span>
       )}
       {agent && <IconRobot className="size-icon-sm" aria-hidden />}
-      {agent && autoStart && <IconPlayCircle className="size-icon-sm text-info-indicator" aria-hidden />}
+      {agent && autoStart && <IconPlayCircle tone="info" className="size-icon-sm" aria-hidden />}
       {exitTool && <IconFlag2 className="size-icon-sm" aria-hidden />}
     </HoverCardTrigger>
   );
@@ -96,9 +105,9 @@ export function PhaseSetupHoverCard({
             sideOffset={6}
             collisionPadding={8}
             showArrow={false}
-            className="flex w-96 max-w-[calc(100vw-2rem)] flex-col gap-3 p-4"
+            className="w-96 max-w-[calc(100vw-2rem)]"
           >
-            {content}
+            <div className="flex flex-col gap-3">{content}</div>
           </HoverCardContent>
         );
       }}

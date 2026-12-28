@@ -1,7 +1,11 @@
+import type { ReactNode } from 'react';
 import type { McpInputRequestPayload } from '../mcp-input-request';
 import { isDeferredCall } from '../tool-card-kind';
 import { BackgroundTaskMetadataDialogTrigger } from './background-task-metadata-dialog';
 import { BackgroundMcpTaskChip, McpTaskChip } from './mcp-task-chip';
+import { ToolResumeQuestion } from './tool-resume-question';
+import { ToolResumeRoot } from './tool-resume-root';
+import { resumeSchemaOf, withoutResumeSchema } from './tool-resume-schema';
 import { useMcpTaskProgress } from './use-mcp-task-progress';
 import type { MessageMetadata } from '@/domains/chat';
 import { NetworkChoiceMetadataDialogTrigger } from '@/domains/chat/components/network-choice-metadata-dialog';
@@ -36,6 +40,14 @@ export interface ToolBadgeProps extends Omit<ToolApprovalRequest, 'toolCalled'> 
   metadata?: MessageMetadata;
   toolOutput: Array<{ toolId: string }>;
   suspendPayload?: any;
+  /** The resume schema core stored with the call's suspension (JSON text); the payload's own `resumeSchema` wins. */
+  resumeSchema?: unknown;
+  /**
+   * Draws the answer form for the suspended call (`ToolResumeAnswer`), given its resume schema. Set only
+   * while the call can be answered; with it and a resume schema, the card asks through that form. Passed
+   * in, not imported, so read-only cards (traces, MCP apps) don't bundle the form stack.
+   */
+  resumeAnswer?: (schema: Record<string, unknown>) => ReactNode;
   toolCalled?: boolean;
   withoutArgs?: boolean;
   status?: ActivityStatus;
@@ -56,6 +68,8 @@ export const ToolBadge = ({
   toolCallId,
   toolApprovalMetadata,
   suspendPayload,
+  resumeSchema,
+  resumeAnswer,
   isNetwork,
   toolCalled: toolCalledProp,
   withoutArgs,
@@ -82,7 +96,11 @@ export const ToolBadge = ({
 
   const toolCalled = toolCalledProp ?? (result || toolOutput.length > 0);
   const needsApproval = awaitsToolApproval({ toolApprovalMetadata, toolCalled });
-  const hasBody = toolCallHasBody(view) || Boolean(suspendPayload) || toolOutput.length > 0 || needsApproval;
+  // A suspension that says what answer it takes gets a form, payload or not; any other shows its payload as
+  // before. `resumeAnswer` is only set while this call is suspended.
+  const answerSchema = resumeAnswer ? resumeSchemaOf(suspendPayload, resumeSchema) : undefined;
+  const hasBody =
+    toolCallHasBody(view) || Boolean(suspendPayload) || Boolean(answerSchema) || toolOutput.length > 0 || needsApproval;
 
   const deferred = isDeferredCall(backgroundTaskId, backgroundTaskStatus);
   const mcpTask = useMcpTaskProgress(result, status, { deferred, request: mcpInputRequest });
@@ -126,21 +144,29 @@ export const ToolBadge = ({
           </>
         ) : null
       }
-      initialCollapsed={!(toolApprovalMetadata ?? suspendPayload)}
+      initialCollapsed={!(toolApprovalMetadata ?? suspendPayload ?? answerSchema)}
     >
       {hasBody && (
         <>
           <ToolCallBody {...view} showFullArguments={needsApproval} />
 
-          {suspendPayload !== undefined && suspendPayload && (
-            <div>
-              <SectionLabel>Suspend payload</SectionLabel>
-              {typeof suspendPayload === 'string' ? (
-                <ToolCallOutput text={suspendPayload} />
-              ) : (
-                <CodeEditor data={suspendPayload} data-testid="tool-suspend-payload" />
-              )}
-            </div>
+          {answerSchema && resumeAnswer ? (
+            <ToolResumeRoot tool={label}>
+              <ToolResumeQuestion payload={withoutResumeSchema(suspendPayload)} />
+              {resumeAnswer(answerSchema)}
+            </ToolResumeRoot>
+          ) : (
+            suspendPayload !== undefined &&
+            suspendPayload && (
+              <div>
+                <SectionLabel>Suspend payload</SectionLabel>
+                {typeof suspendPayload === 'string' ? (
+                  <ToolCallOutput text={suspendPayload} />
+                ) : (
+                  <CodeEditor data={suspendPayload} data-testid="tool-suspend-payload" />
+                )}
+              </div>
+            )
           )}
 
           {toolOutput.length > 0 && (

@@ -104,7 +104,7 @@ export const supportAgent = new Agent({
   id: 'support-agent',
   name: 'Support agent',
   instructions: 'Answer from the knowledge base.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   knowledge: new PlatformKnowledge({
     tools: true,
   }),

@@ -18,7 +18,7 @@ Knowledge is in alpha. Its API may change between releases.
 
 ## Enable the routes
 
-The Knowledge routes are **off by default**. Until you enable them, Studio's Knowledge page says browsing isn't enabled. Register the Knowledge instance on `Mastra` and add the routes:
+The Knowledge routes are **off by default**. Until you enable them, Studio's Knowledge page links to the [Knowledge docs](/docs/knowledge/overview). It shows the same link when the server lists no Knowledge instances you can read. Register the Knowledge instance on `Mastra` and add the routes:
 
 ```typescript title="src/mastra/index.ts"
 import { Mastra } from '@mastra/core/mastra'
@@ -38,7 +38,7 @@ The routes mount under your server's API prefix, `/api/knowledge` by default, an
 ## What you see
 
 - **Tree**: every scope and the pages inside it, nested the way your agents organized them.
-- **Graph**: the same pages and how they connect. Lines show each page's parent, the pages its notes mention, the links written in its body, and which scopes grant access to which. A legend names each kind of line. Select a page in either view to open it.
+- **Graph**: the same pages and how they connect. Lines show each page's parent, the pages its notes mention, the links written in its body, and which scopes grant access to which. A red dashed line marks a `none` rule that hides a scope. A legend names each kind of line. Select a page in either view to open it.
 - **Page**: the body, version and who last updated it, its notes with their authors, its child pages, the notes on other pages that mention it, and who it's pinned for.
 - **Activity**: each page's history of creates, edits, moves, merges, notes and pins, with the author and time of each.
 - **Search**: over page names, descriptions, bodies and note text.

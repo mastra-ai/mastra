@@ -58,7 +58,7 @@ const stringDimension = (): TraceAggregateDimensionRule => ({ valueKind: 'string
  * The trace dimensions plus the span's own `name`/`spanType`, its `entityId`, the parent and root
  * entity context, and `model`/`provider`. `model` and `provider` read only their dedicated columns,
  * like their filters, so spans exported before the columns were filled group under `null`. Not
- * groupable: `metadata.<key>` (the span field policy has no metadata) and identity fields
+ * groupable: `metadata.<key>` (hosts may opt in to metadata filters, not dimensions) and identity fields
  * (`traceId`, `spanId`, `parentSpanId`, `runId`, `requestId`).
  */
 export const SPAN_AGGREGATE_DIMENSION_REGISTRY = {
@@ -241,12 +241,12 @@ export interface TrustedSpanAggregatePlan {
  */
 export function planSpanAggregate(
   input: unknown,
-  options: Pick<TraceQueryPlanOptions, 'scope' | 'allowTokenSearch'> = {},
+  options: Pick<TraceQueryPlanOptions, 'scope' | 'allowTokenSearch' | 'allowMetadataPredicates'> = {},
 ): TrustedSpanAggregatePlan {
   const request = parseSpanAggregateRequest(input);
   const issues: TraceQueryIssue[] = [];
   const where = request.where
-    ? planSpanQuerySelectionPredicate(request.where, issues, options.allowTokenSearch)
+    ? planSpanQuerySelectionPredicate(request.where, issues, options.allowTokenSearch, options.allowMetadataPredicates)
     : undefined;
   const plan = planAggregateGroups(request, issues, {
     isDimension: isSpanAggregateDimension,

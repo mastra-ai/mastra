@@ -58,16 +58,16 @@ export function UserMenu({ user }: UserMenuProps) {
           <UserAvatar user={user} size="sm" />
         </button>
       </PopoverTrigger>
-      <PopoverContent align="end" className="w-64 p-0">
+      <PopoverContent align="end" padding="flush" className="w-64">
         <div className="border-b border-border p-3">
           <div className="flex items-center gap-3">
             <UserAvatar user={user} size="md" />
             <div className="flex flex-col overflow-hidden">
-              <Txt variant="subheading" className="truncate">
+              <Txt variant="subheading" truncate>
                 {displayName}
               </Txt>
               {user.email && (
-                <Txt variant="caption" tone="muted" className="truncate">
+                <Txt variant="caption" tone="muted" truncate>
                   {user.email}
                 </Txt>
               )}
@@ -78,7 +78,7 @@ export function UserMenu({ user }: UserMenuProps) {
         {/* Preview as role section — only for admins with available roles */}
         {availableRoles && availableRoles.length > 0 && (
           <div className="border-b border-border p-2">
-            <Txt variant="meta" tone="muted" className="px-2 py-1 uppercase">
+            <Txt variant="eyebrow" tone="muted" className="mx-2 my-1">
               Preview as role
             </Txt>
             {availableRoles.map(role => {
@@ -100,11 +100,11 @@ export function UserMenu({ user }: UserMenuProps) {
                     isActive ? 'bg-fill-hover' : 'hover:bg-fill-subtle'
                   } ${isSwitching ? 'cursor-not-allowed opacity-50' : ''}`}
                 >
-                  {isSwitching && <IconLoadingCircle className="size-icon-sm animate-spin" />}
-                  <Txt as="span" variant="body" className="flex-1 capitalize">
+                  {isSwitching && <IconLoadingCircle spin className="size-icon-sm" />}
+                  <Txt as="span" variant="body" className="flex-1">
                     {role.name}
                   </Txt>
-                  {isActive && <IconCrossMedium className="size-icon-sm text-muted-foreground" />}
+                  {isActive && <IconCrossMedium tone="muted" className="size-icon-sm" />}
                 </button>
               );
             })}
@@ -121,7 +121,8 @@ export function UserMenu({ user }: UserMenuProps) {
             render={<Link to="/settings" />}
 
             variant="ghost"
-            className="w-full justify-start"
+            align="start"
+            className="w-full"
             onClick={() => setOpen(false)}
             icon={<IconSettingsGear5 />}
           >
@@ -131,7 +132,8 @@ export function UserMenu({ user }: UserMenuProps) {
             icon={<IconArrowBoxLeft />}
             variant="ghost"
             onClick={() => handleLogout()}
-            className="w-full justify-start"
+            align="start"
+            className="w-full"
             loading={isPending}
           >
             Sign out

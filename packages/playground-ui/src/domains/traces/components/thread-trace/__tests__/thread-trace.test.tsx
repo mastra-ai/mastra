@@ -3,11 +3,13 @@ import { act, fireEvent, render as renderUI, screen, waitFor, within } from '@te
 import { useState } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { renderRecordedToolCall } from '../../__tests__/recorded-tool-call';
 import { SpanDataPanel, SpanDataPanelSkeleton } from '../../span-data-panel';
 import type { TraceNavigation } from '../../trace-navigation';
 import { ThreadTrace, useThreadTrace, useThreadTraceRow } from '../index';
 import type { ThreadTraceRootProps, ThreadTraceRowProps, ThreadTraceSelectedSpan } from '../index';
 import { spanADetail, traceASpans, traceBSpans } from './fixtures/thread-trace';
+import { SessionExpired } from '@/domains/auth/components/session-expired';
 
 const TRACE_IDS = ['trace-a', 'trace-b'];
 
@@ -96,7 +98,7 @@ const spanDetail = (
       <SpanDataPanel.Details />
     </SpanDataPanel.Tab>
     <SpanDataPanel.Tab value="output">
-      <SpanDataPanel.Output />
+      <SpanDataPanel.Output renderToolCall={renderRecordedToolCall} />
     </SpanDataPanel.Tab>
   </ThreadTrace.SpanDetail>
 );
@@ -358,7 +360,11 @@ describe('ThreadTrace', () => {
     it('says so in its messages column', async () => {
       renderThread({
         traceIds: ['trace-a'],
-        rowProps: () => ({ messages: <ThreadTrace.TurnMessagesError error={new Error('store unavailable')} /> }),
+        rowProps: () => ({
+          messages: (
+            <ThreadTrace.TurnMessagesError sessionExpired={<SessionExpired />} error={new Error('store unavailable')} />
+          ),
+        }),
       });
 
       expect(await within(getRow('trace-a')).findByText('Failed to load partial thread')).toBeTruthy();
@@ -449,7 +455,7 @@ describe('ThreadTrace', () => {
             traceId="trace-a"
             label="Turn 1"
             link={<ThreadTrace.TraceLink />}
-            messages={<ThreadTrace.TurnMessages spans={spansOf('trace-a')} />}
+            messages={<ThreadTrace.TurnMessages renderToolCall={renderRecordedToolCall} spans={spansOf('trace-a')} />}
             scores={<p>Host scores</p>}
             spans={<ThreadTrace.Spans spans={spansOf('trace-a')} />}
             {...row}
@@ -507,7 +513,7 @@ describe('ThreadTrace', () => {
     });
 
     it('shows why the thread failed to load', () => {
-      renderUI(<ThreadTrace.Error error={new Error('store unavailable')} />);
+      renderUI(<ThreadTrace.Error sessionExpired={<SessionExpired />} error={new Error('store unavailable')} />);
 
       expect(screen.getByText('Failed to load traces')).toBeTruthy();
     });

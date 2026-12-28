@@ -3,12 +3,12 @@ import type { SpanRecord, TraceSpanRecord } from '../../types';
 import type { formatSpanToolCallMessages } from '../format-trace-thread-messages';
 import { ReadOnlyToolCallProvider } from '../read-only-tool-call-provider';
 import { getDelegatedToolOpener, useRecordNavigationOf, useTraceNavigation } from '../trace-navigation';
-import { useTraceToolCardRenderer } from '../trace-tool-calls';
 import type { TraceToolCallsProps } from '../trace-tool-calls';
 import { SpanPayloadList, SpanPayloadListName } from './span-payload-primitives';
 import type { SpanTool } from './span-payload-registry';
 import { RecordNavigationContext } from '@/domains/chat/context/record-navigation';
-import { MessageRow } from '@/domains/chat/messages/message-row';
+import { MessageRowView } from '@/domains/chat/messages/message-row-view';
+import { MessageGroup } from '@/ds/components/Message';
 import { Txt } from '@/ds/components/Txt';
 
 /** The tool registry as `listTools` returns it: tools by the key they are registered under. */
@@ -82,27 +82,22 @@ export interface SpanToolCallListProps extends TraceToolCallsProps {
 
 /** Each call opens on its input and result, like in the chat. */
 export function SpanToolCallList({ toolCalls, mcpAppTools, renderToolCall }: SpanToolCallListProps) {
-  const renderToolCard = useTraceToolCardRenderer({ mcpAppTools, renderToolCall });
   const recordNavigation = useRecordNavigationOf(useTraceNavigation());
   return (
-    // Tool rows carry their own vertical margins; strip them at the edges so the container is the only outer spacing.
-    <div
-      data-slot="span-tool-calls"
-      className="flex flex-col [&>[data-slot=message]:first-child]:mt-0 [&>[data-slot=message]:last-child]:mb-0"
-    >
+    <MessageGroup data-slot="span-tool-calls">
       <RecordNavigationContext.Provider value={recordNavigation}>
         <ReadOnlyToolCallProvider>
           {toolCalls.map(message => (
-            <MessageRow
+            <MessageRowView
               key={message.id}
               message={message}
               readOnly
               mcpAppTools={mcpAppTools}
-              renderToolCard={renderToolCard}
+              renderToolCard={renderToolCall}
             />
           ))}
         </ReadOnlyToolCallProvider>
       </RecordNavigationContext.Provider>
-    </div>
+    </MessageGroup>
   );
 }

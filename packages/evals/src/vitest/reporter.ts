@@ -23,7 +23,7 @@ function supportsColor(): boolean {
  * Vitest reporter that prints a per-test score table for every eval run
  * using `expectEval`/`expectEvals` (or any test that populates `task.meta.mastraEval`).
  *
- * Usage in `vitest.config.ts`:
+ * Usage in `vitest.config.ts` (import it from `@mastra/evals/vitest/reporter`):
  *   test: { reporters: ['default', new MastraEvalsReporter()] }
  */
 export class MastraEvalsReporter implements Reporter {

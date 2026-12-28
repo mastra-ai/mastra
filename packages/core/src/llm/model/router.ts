@@ -20,6 +20,7 @@ import type {
 import { defaultGateways } from './gateways/defaults.js';
 import { GatewayManager } from './gateways/index.js';
 import { gatewayServesObservationalMemory } from './gateways/mastra.js';
+import { ModelsDevGateway } from './gateways/models-dev.js';
 import { applyOpencodeCallTimeSessionHeader, applyOpencodeSessionHeader } from './gateways/opencode-session-header.js';
 
 import { createOpenAIWebSocketFetch } from './openai-websocket-fetch.js';
@@ -342,6 +343,37 @@ export class ModelRouterLanguageModel implements MastraLanguageModelV2 {
     return gatewayServesObservationalMemory(auth.apiKey);
   }
 
+  /**
+   * Whether this model calls its provider's own API: it is served by the built-in models.dev
+   * gateway, with no custom `url`, `<PROVIDER>_BASE_URL` or per-model API override. A custom
+   * gateway that reuses the `models.dev` id does not count.
+   * @internal
+   */
+  _callsProviderDirectly(): boolean {
+    return (
+      !this.config.url &&
+      this.gateway instanceof ModelsDevGateway &&
+      !this.gateway._hasEndpointOverride(this.config.routerId)
+    );
+  }
+
+  /**
+   * The API key this model sends to its provider, so provider-side token counting can use the
+   * same key. Returns undefined unless the model calls its provider's own API
+   * ({@link _callsProviderDirectly}): any other key does not belong to that API. A key that
+   * cannot be resolved also returns undefined.
+   * @internal
+   */
+  async _resolveProviderApiKey(): Promise<string | undefined> {
+    if (!this._callsProviderDirectly()) return undefined;
+    try {
+      const auth = await this.resolveAuth(this.provider, this.modelId);
+      return auth.apiKey || undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
   /** @internal */
   _getStreamTransport(): StreamTransport | undefined {
     return this.#lastStreamTransport;
@@ -647,11 +679,18 @@ export class ModelRouterLanguageModel implements MastraLanguageModelV2 {
     const cache = useInstanceCache ? this.instanceGatewayCache : this.getGatewayCache();
     // oxlint-disable-next-line typescript/no-unnecessary-template-expression -- Preserve string coercion at the model-cache key boundary.
     const authScopeKey = useInstanceCache ? `${auth.source ?? ''}` : '';
+    // These models must not outlive the environment-derived endpoint they were built for.
+    const gatewayUrl =
+      !this.config.url &&
+      (providerId === 'cloudflare-ai-gateway' || providerId === 'cohere') &&
+      this.gateway instanceof ModelsDevGateway
+        ? this.gateway.buildUrl(`${providerId}/${modelId}`)
+        : undefined;
     const key = ModelRouterLanguageModel.computeModelCacheKey({
       gatewayId: this.gatewayId,
       modelId,
       providerId,
-      url: this.config.url || '',
+      url: gatewayUrl ? `gateway:${gatewayUrl}` : this.config.url || '',
       apiKey,
       headersKey: stableHeaderKey(headers),
       resolvedTransport,

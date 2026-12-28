@@ -725,6 +725,131 @@ describe('CoreToolBuilder - Schema Compatibility in Validation', () => {
     });
   });
 
+  describe('maps sent as key/value entries', () => {
+    const responsesModel = {
+      provider: 'openai.responses',
+      modelId: 'gpt-5.4-mini',
+      specificationVersion: 'v2' as const,
+    } as const;
+    const runLabel = async (strict: boolean | undefined, input: unknown) => {
+      const execute = vi.fn(async (args: unknown) => args);
+      const tool = createTool({
+        id: 'label',
+        description: 'Labels an item',
+        inputSchema: z.object({ item: z.number(), tags: z.record(z.string(), z.string()) }),
+        ...(strict === undefined ? {} : { strict }),
+        execute,
+      });
+      const result = await buildCoreTool(tool, 'label', responsesModel).execute?.(input, {
+        abortSignal: new AbortController().signal,
+        toolCallId: 'label-1',
+        messages: [],
+      });
+      return { execute, result };
+    };
+    const entries = { item: 7, tags: [{ key: 'color', value: 'red' }] };
+
+    it('does not decode a map twice when AI SDK v4 passes validated arguments to execute', async () => {
+      const execute = vi.fn(async (args: unknown) => args);
+      const tool = createTool({
+        id: 'label',
+        description: 'Labels an item',
+        inputSchema: z.object({ item: z.number(), tags: z.object({}).passthrough() }),
+        execute,
+      });
+      const built = buildCoreTool(tool, 'label', {
+        ...responsesModel,
+        provider: 'openai.chat',
+        specificationVersion: 'v1',
+        supportsStructuredOutputs: true,
+      });
+      const parameters = built.parameters as { validate?: (input: unknown) => unknown };
+      const parsed = await parameters.validate?.(structuredClone(entries));
+      expect(parsed).toEqual({ success: true, value: { item: 7, tags: { color: 'red' } } });
+      if (!parsed || typeof parsed !== 'object' || !('value' in parsed)) throw new Error('Missing parsed arguments');
+      await built.execute?.(parsed.value, {
+        abortSignal: new AbortController().signal,
+        toolCallId: 'label-1',
+        messages: [],
+      });
+      expect(execute).toHaveBeenCalledWith({ item: 7, tags: { color: 'red' } }, expect.any(Object));
+    });
+
+    it('decodes entries only for a tool built strict', async () => {
+      const { execute } = await runLabel(true, entries);
+      expect(execute).toHaveBeenCalledWith({ item: 7, tags: { color: 'red' } }, expect.any(Object));
+    });
+
+    it('still passes a map sent as written to execute', async () => {
+      const { execute } = await runLabel(undefined, { item: 7, tags: { color: 'red' } });
+      expect(execute).toHaveBeenCalledWith({ item: 7, tags: { color: 'red' } }, expect.any(Object));
+    });
+
+    it('rejects a key sent twice instead of keeping one value', async () => {
+      const { execute, result } = await runLabel(true, {
+        item: 7,
+        tags: [
+          { key: 'color', value: 'red' },
+          { key: 'color', value: 'blue' },
+        ],
+      });
+      expect(execute).not.toHaveBeenCalled();
+      expect(JSON.stringify(result)).toContain('appears more than once');
+    });
+
+    // A strict request sends a tool whose whole input is a map as { entries: [...] }.
+    const runRootMap = async (strict: boolean | undefined, schema: z.ZodTypeAny, input: unknown) => {
+      const execute = vi.fn(async (args: unknown) => args);
+      const tool = createTool({
+        id: 'set_flags',
+        description: 'Sets flags',
+        inputSchema: schema,
+        ...(strict === undefined ? {} : { strict }),
+        execute,
+      });
+      const result = await buildCoreTool(tool, 'set_flags', responsesModel).execute?.(input, {
+        abortSignal: new AbortController().signal,
+        toolCallId: 'flags-1',
+        messages: [],
+      });
+      return { execute, result };
+    };
+    // A strict: true tool reads its own { entries } wrapper. For a tool built without strict, the AI SDK v5 model
+    // wrapper that applied the strict rewrite rebuilds the map from the call (see model.test.ts), so it arrives as a map.
+    it.each([
+      ['a tool that does not set strict', undefined, { color: 'red' }],
+      ['a strict: false tool', false, { color: 'red' }],
+      ['a strict: true tool', true, { entries: [{ key: 'color', value: 'red' }] }],
+    ])('passes a root map to execute for %s', async (_, strict, input) => {
+      const { execute, result } = await runRootMap(strict, z.record(z.string(), z.string()), input);
+      expect(result).not.toHaveProperty('error');
+      expect(execute).toHaveBeenCalledWith({ color: 'red' }, expect.any(Object));
+    });
+
+    it('keeps a real map key named entries when the map values can be lists', async () => {
+      const schema = z.record(z.string(), z.array(z.object({ key: z.string(), value: z.string() })));
+      const input = { entries: [{ key: 'a', value: 'b' }] };
+      const { execute } = await runRootMap(undefined, schema, input);
+      expect(execute).toHaveBeenCalledWith({ entries: [{ key: 'a', value: 'b' }] }, expect.any(Object));
+    });
+
+    it.each([undefined, false])('rejects entries without a request rewrite (strict: %s)', async strict => {
+      const { execute, result } = await runLabel(strict, entries);
+      expect(result).toHaveProperty('error', true);
+      expect(execute).not.toHaveBeenCalled();
+      const tool = createTool({
+        id: 'label',
+        description: 'Labels an item',
+        inputSchema: z.object({ item: z.number(), tags: z.record(z.string(), z.string()) }),
+        strict: false,
+        execute: async () => ({}),
+      });
+      const sent = (buildCoreTool(tool, 'label', responsesModel).parameters as any).jsonSchema;
+      expect(sent.properties.tags.type).toBe('object');
+      expect(sent.properties.tags.additionalProperties).toEqual({ type: 'string' });
+    });
+  });
+
   describe('strict: false opts out of strict-mode schema rewriting', () => {
     const openaiModelConfig = {
       provider: 'openai',
@@ -733,7 +858,7 @@ describe('CoreToolBuilder - Schema Compatibility in Validation', () => {
       supportsStructuredOutputs: true,
     } as const;
 
-    const requiredKeysFor = (strict?: boolean) => {
+    const buildFor = (strict?: boolean, model: Record<string, unknown> = openaiModelConfig) => {
       const tool = createTool({
         id: 'partial-update-tool',
         description: 'Accepts partial updates',
@@ -745,17 +870,62 @@ describe('CoreToolBuilder - Schema Compatibility in Validation', () => {
         execute: async () => ({ ok: true }),
       });
 
-      const coreTool = buildCoreTool(tool, 'partialUpdateTool', openaiModelConfig);
+      const coreTool = buildCoreTool(tool, 'partialUpdateTool', model);
       const jsonSchema = (coreTool.parameters as any).jsonSchema ?? coreTool.parameters;
-      return (jsonSchema.required as string[] | undefined) ?? [];
+      return { required: (jsonSchema.required as string[] | undefined) ?? [], strict: coreTool.strict };
     };
 
-    it('promotes optional properties to required by default on OpenAI strict mode', () => {
-      expect(requiredKeysFor(undefined)).toEqual(expect.arrayContaining(['name', 'city']));
+    it('keeps optional properties optional and sends strict: false when the tool does not ask for strict', () => {
+      expect(buildFor(undefined)).toEqual({ required: [], strict: false });
+    });
+
+    it('keeps optional properties optional for OpenAI reasoning models', () => {
+      expect(buildFor(undefined, { ...openaiModelConfig, modelId: 'o3' })).toEqual({ required: [], strict: false });
+    });
+
+    it('promotes optional properties to required when the tool sets strict: true', () => {
+      const { required, strict } = buildFor(true);
+      expect(required).toEqual(expect.arrayContaining(['name', 'city']));
+      expect(strict).toBe(true);
+    });
+
+    it('promotes optional properties to required on Groq, which validates tool calls strictly', () => {
+      const { required, strict } = buildFor(undefined, {
+        ...openaiModelConfig,
+        provider: 'groq',
+        modelId: 'openai/gpt-oss-120b',
+      });
+      expect(required).toEqual(expect.arrayContaining(['name', 'city']));
+      expect(strict).toBeUndefined();
+    });
+
+    it('promotes optional properties to required on AI SDK v4 OpenAI models that send every tool strict', () => {
+      const { required, strict } = buildFor(undefined, {
+        ...openaiModelConfig,
+        modelId: 'gpt-5.4-mini',
+        specificationVersion: 'v1',
+        supportsStructuredOutputs: true,
+      });
+      expect(required).toEqual(expect.arrayContaining(['name', 'city']));
+      expect(strict).toBeUndefined();
     });
 
     it('keeps optional properties optional when the tool sets strict: false', () => {
-      expect(requiredKeysFor(false)).toEqual([]);
+      expect(buildFor(false)).toEqual({ required: [], strict: false });
+    });
+
+    it('removes the emoji pattern OpenAI rejects and keeps the format it accepts when the tool is not strict', () => {
+      const tool = createTool({
+        id: 'emoji-tool',
+        description: 'Takes an emoji',
+        inputSchema: z.object({ icon: z.string().emoji().optional() }),
+        execute: async () => ({ ok: true }),
+      });
+      const coreTool = buildCoreTool(tool, 'emojiTool', openaiModelConfig);
+      const icon = ((coreTool.parameters as any).jsonSchema ?? coreTool.parameters).properties.icon;
+      // gpt-4.1-mini rejects the \p{...} regex syntax with or without strict mode; only strict mode checks formats.
+      expect(icon).not.toHaveProperty('pattern');
+      expect(icon.format).toBe('emoji');
     });
   });
 });

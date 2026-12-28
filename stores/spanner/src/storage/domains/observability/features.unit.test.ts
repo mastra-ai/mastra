@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { ObservabilitySpanner } from '.';
+import { ObservabilitySpanner } from './index';
 
 describe('ObservabilitySpanner features', () => {
   it('declares no optional features while metrics are disabled (the default)', () => {

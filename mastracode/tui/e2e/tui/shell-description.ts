@@ -27,12 +27,12 @@ export const shellDescriptionScenario: McE2eScenario = {
     await runtime.waitForScreenText(/compact-description-output/i, terminal, 5_000);
     const view = terminal.serialize().view;
     expect(view).not.toMatch(/\$ printf/);
-    // The output preview sits above the box's `$ <path>` header, which sits above the row
+    // The box's `$ <path>` header comes first, then the row, then the output preview at the bottom
     const previewAt = view.search(/│ compact-description-output/);
     const headerAt = view.search(/│ \$ /);
     const rowAt = view.search(/✓ Printing the compact description marker/);
-    if (!(previewAt >= 0 && previewAt < headerAt && headerAt < rowAt)) {
-      throw new Error(`Expected preview, then $ header, then row; got ${previewAt}, ${headerAt}, ${rowAt}\n\n${view}`);
+    if (!(headerAt >= 0 && headerAt < rowAt && rowAt < previewAt)) {
+      throw new Error(`Expected $ header, then row, then preview; got ${headerAt}, ${rowAt}, ${previewAt}\n\n${view}`);
     }
     runtime.printScreen('compact shell description', terminal);
 

@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { Fragment } from 'react';
 import { Badge } from '../Badge/Badge';
 import { Button } from '../Button/Button';
-import { Card } from '../Card/Card';
+import { Card, CardContent } from '../Card/Card';
 import { Table } from '../Table/Table';
 import { Txt } from '../Txt/Txt';
 import { BillingIllustration, billingIllustrationHoverGroup } from './billing-illustration';
@@ -10,7 +10,7 @@ import type { BillingIllustrationName } from './billing-illustration';
 import { cn } from '@/lib/utils';
 
 const meta = {
-  title: 'Elements/BillingIllustration',
+  title: 'Design System/Elements/BillingIllustration',
   component: BillingIllustration,
   parameters: {
     layout: 'centered',
@@ -134,37 +134,35 @@ export const CreditsCard: Story = {
     },
   },
   render: () => (
-    <Card className={cn(billingIllustrationHoverGroup, 'relative flex w-126 flex-col gap-4 overflow-clip p-5')}>
-      <BillingIllustration
-        name="credits"
-        tone="muted"
-        className="absolute top-1 right-1 h-21.5 w-auto mask-b-from-50% mask-l-from-50%"
-      />
-      <div className="flex flex-col gap-1">
-        <Txt variant="label" tone="muted">
-          Credits
-        </Txt>
-        <div className="flex items-baseline gap-2">
-          <Txt variant="display" className="tabular-nums">
-            $2.96
+    <Card clip className={cn(billingIllustrationHoverGroup, 'relative w-126')}>
+      <BillingIllustration name="credits" tone="muted" fade className="absolute top-1 right-1 h-21.5 w-auto" />
+      <CardContent>
+        <div className="flex flex-col gap-1">
+          <Txt variant="label" tone="muted">
+            Credits
           </Txt>
-          <Txt variant="body-sm" tone="muted">
-            $2.04 spent this month
+          <div className="flex items-baseline gap-2">
+            <Txt variant="display" numeric>
+              $2.96
+            </Txt>
+            <Txt variant="body-sm" tone="muted">
+              $2.04 spent this month
+            </Txt>
+          </div>
+          <Txt variant="caption" tone="muted">
+            Use with Mastra Gateway or usage beyond your allowance.
           </Txt>
         </div>
-        <Txt variant="caption" tone="muted">
-          Use with Mastra Gateway or usage beyond your allowance.
-        </Txt>
-      </div>
-      <div className="flex items-center justify-between gap-3">
-        <Button variant="primary">Add credits</Button>
-        <div className="flex items-center gap-1.5">
-          <Txt variant="body-sm" tone="muted">
-            Auto top-up
-          </Txt>
-          <Badge>Off</Badge>
+        <div className="flex items-center justify-between gap-3">
+          <Button variant="primary">Add credits</Button>
+          <div className="flex items-center gap-1.5">
+            <Txt variant="body-sm" tone="muted">
+              Auto top-up
+            </Txt>
+            <Badge>Off</Badge>
+          </div>
         </div>
-      </div>
+      </CardContent>
     </Card>
   ),
 };
@@ -180,8 +178,6 @@ const plans = [
     description: 'RBAC, SSO, audit logs and custom allowances.',
   },
 ] satisfies Array<{ name: BillingIllustrationName; label: string; price: string; description: string }>;
-
-const planFade = 'mask-b-from-50% mask-l-from-50%';
 
 export const PlanCards: Story = {
   parameters: {
@@ -200,15 +196,11 @@ export const PlanCards: Story = {
           <div
             className={cn(
               billingIllustrationHoverGroup,
-              'relative flex flex-1 flex-col gap-2 overflow-clip rounded-xl px-4 py-5',
+              'relative flex flex-1 flex-col gap-2 overflow-clip rounded-xl p-4',
               name === 'starter' && 'bg-fill-subtle',
             )}
           >
-            <BillingIllustration
-              name={name}
-              tone="faded"
-              className={cn(planFade, 'absolute -top-1.5 -right-1.5 size-28')}
-            />
+            <BillingIllustration name={name} tone="faded" fade className="absolute -top-1.5 -right-1.5 size-28" />
             <Txt variant="label">{label}</Txt>
             <Txt variant="display">{price}</Txt>
             <Txt variant="body-sm" tone="muted" className="max-w-48">
@@ -223,19 +215,19 @@ export const PlanCards: Story = {
 
 export const CurrentPlanCard: Story = {
   render: () => (
-    <Card className={cn(billingIllustrationHoverGroup, 'relative flex w-126 flex-col gap-1 overflow-clip p-5')}>
-      <BillingIllustration
-        name="starter"
-        tone="muted"
-        className={cn(planFade, 'absolute top-1 right-1 h-21.5 w-auto')}
-      />
-      <Txt variant="label" tone="muted">
-        Current plan
-      </Txt>
-      <Txt variant="display">Starter</Txt>
-      <Txt variant="body-sm" tone="muted">
-        1× Small included.
-      </Txt>
+    <Card clip className={cn(billingIllustrationHoverGroup, 'relative w-126')}>
+      <BillingIllustration name="starter" tone="muted" fade className="absolute top-1 right-1 h-21.5 w-auto" />
+      <CardContent>
+        <div className="flex flex-col gap-1">
+          <Txt variant="label" tone="muted">
+            Current plan
+          </Txt>
+          <Txt variant="display">Starter</Txt>
+          <Txt variant="body-sm" tone="muted">
+            1× Small included.
+          </Txt>
+        </div>
+      </CardContent>
     </Card>
   ),
 };

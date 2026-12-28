@@ -65,13 +65,13 @@ The model calls this tool with the following parameters:
 
 <PropertiesTable
   content={[
-  {
-    name: 'path',
-    type: 'string',
-    description: "Path to the plan markdown file on disk (e.g. '.mastracode/plans/add-dark-mode.md').",
-    isOptional: false,
-  },
-]}
+    {
+      name: 'path',
+      type: 'string',
+      description: "Path to the plan markdown file on disk (e.g. '.mastracode/plans/add-dark-mode.md').",
+      isOptional: false,
+    },
+  ]}
 />
 
 ## Suspend payload
@@ -80,29 +80,29 @@ The `tool-call-suspended` event carries a `suspendPayload`:
 
 <PropertiesTable
   content={[
-  {
-    name: 'toolId',
-    type: "'submit_plan'",
-    description: 'ID of the tool that suspended the run.',
-  },
-  {
-    name: 'path',
-    type: 'string',
-    description: 'Path to the plan file the agent wrote.',
-  },
-  {
-    name: 'title',
-    type: 'string',
-    description: 'Plan title, filled by the host after reading the file.',
-    isOptional: true,
-  },
-  {
-    name: 'plan',
-    type: 'string',
-    description: 'Plan body, filled by the host after reading the file.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'toolId',
+      type: "'submit_plan'",
+      description: 'ID of the tool that suspended the run.',
+    },
+    {
+      name: 'path',
+      type: 'string',
+      description: 'Path to the plan file the agent wrote.',
+    },
+    {
+      name: 'title',
+      type: 'string',
+      description: 'Plan title, filled by the host after reading the file.',
+      isOptional: true,
+    },
+    {
+      name: 'plan',
+      type: 'string',
+      description: 'Plan body, filled by the host after reading the file.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ## Resume data
@@ -111,38 +111,38 @@ Pass an object to `agent.resumeStream()`:
 
 <PropertiesTable
   content={[
-  {
-    name: 'action',
-    type: "'approved' | 'rejected'",
-    description: 'Whether the user approved or rejected the plan.',
-    isOptional: false,
-  },
-  {
-    name: 'feedback',
-    type: 'string',
-    description:
-      'Revision instructions when the plan is rejected. Surfaced to the model so it can revise and resubmit.',
-    isOptional: true,
-  },
-  {
-    name: 'path',
-    type: 'string',
-    description: 'The plan file path, echoed back for history replay.',
-    isOptional: true,
-  },
-  {
-    name: 'title',
-    type: 'string',
-    description: 'The plan title, echoed back for history replay.',
-    isOptional: true,
-  },
-  {
-    name: 'plan',
-    type: 'string',
-    description: 'The plan body, echoed back for history replay.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'action',
+      type: "'approved' | 'rejected'",
+      description: 'Whether the user approved or rejected the plan.',
+      isOptional: false,
+    },
+    {
+      name: 'feedback',
+      type: 'string',
+      description:
+        'Revision instructions when the plan is rejected. Surfaced to the model so it can revise and resubmit.',
+      isOptional: true,
+    },
+    {
+      name: 'path',
+      type: 'string',
+      description: 'The plan file path, echoed back for history replay.',
+      isOptional: true,
+    },
+    {
+      name: 'title',
+      type: 'string',
+      description: 'The plan title, echoed back for history replay.',
+      isOptional: true,
+    },
+    {
+      name: 'plan',
+      type: 'string',
+      description: 'The plan body, echoed back for history replay.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ## Approval behavior

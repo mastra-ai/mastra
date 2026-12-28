@@ -59,13 +59,16 @@ function createCtx() {
       },
       options: { inlineQuestions: true },
       pendingInlineQuestions: [],
+      inlinePromptChoices: new Map(),
       gradientAnimator: {
         start: vi.fn(),
         stop: vi.fn(),
       },
       ui: {
         requestRender: vi.fn(),
+        showOverlay: vi.fn(() => ({ hide: vi.fn() })),
       },
+      editor: { handleInput: vi.fn() },
       chatContainer: {
         addChild: vi.fn(),
         invalidate: vi.fn(),
@@ -229,8 +232,14 @@ function createPlanApprovalCtx(projectPath?: string) {
       }),
       invalidate: vi.fn(),
     },
-    ui: { requestRender: vi.fn(), setFocus: vi.fn(), hasOverlay: vi.fn(() => false) },
-    editor: {},
+    ui: {
+      requestRender: vi.fn(),
+      setFocus: vi.fn(),
+      hasOverlay: vi.fn(() => false),
+      showOverlay: vi.fn(() => ({ hide: vi.fn() })),
+    },
+    editor: { handleInput: vi.fn() },
+    inlinePromptChoices: new Map(),
     pendingSubmitPlanComponents: new Map(),
   } as any;
   const ctx = {
@@ -291,7 +300,7 @@ describe('handlePlanApproval goal mode', () => {
         plan: '1. Build\n2. Test',
       },
     });
-    expect(state.ui.setFocus).toHaveBeenLastCalledWith(state.editor);
+    expect(state.inlinePromptChoices.size).toBe(0);
     expect(ctx.addUserMessage).not.toHaveBeenCalled();
     expect(ctx.fireMessage).not.toHaveBeenCalled();
     // The goal handler does not send the "begin executing" reminder — the
@@ -402,7 +411,7 @@ describe('handlePlanApproval goal mode', () => {
     state.local = undefined;
 
     const { promise, component } = await renderPlanApproval(ctx, state, PLAN_PATH);
-    const rendered = component.render(80).join('\n');
+    const rendered = component.renderChoices(80).join('\n');
     expect(rendered).toContain('switch to Build mode and implement');
     expect(rendered).not.toContain('as a goal');
     await (component as any).onApprove();
@@ -441,7 +450,7 @@ describe('handlePlanApproval regular approval', () => {
 
     expect(ctx.showError).toHaveBeenCalledWith('Failed to start plan: model persistence failed');
     expect(state.activeInlinePlanApproval).toBe(component);
-    expect(state.ui.setFocus).toHaveBeenLastCalledWith(component);
+    expect(state.inlinePromptChoices.has(component)).toBe(true);
     expect(state.session.respondToToolSuspension).not.toHaveBeenCalled();
     expect(state.session.state.set).not.toHaveBeenCalled();
     expect(state.previousPlanSnapshot).toBeDefined();
@@ -477,10 +486,10 @@ describe('handlePlanApproval regular approval', () => {
 
     expect(state.chatContainer.children.filter((child: unknown) => child === streamedComponent)).toHaveLength(1);
     expect(state.activeInlinePlanApproval).toBe(streamedComponent);
-    expect(state.ui.setFocus).toHaveBeenCalledWith(streamedComponent);
+    expect(state.inlinePromptChoices.has(streamedComponent)).toBe(true);
     expect(state.chatContainer.invalidate).not.toHaveBeenCalled();
-    expect(streamedComponent.render(80).join('\n')).toContain('as a goal');
-    expect(streamedComponent.render(80).join('\n')).not.toContain('Use as /goal');
+    expect(streamedComponent.renderChoices(80).join('\n')).toContain('as a goal');
+    expect(streamedComponent.renderChoices(80).join('\n')).not.toContain('Use as /goal');
     // #20398: the notification now fires at event receipt in the subscription
     // listener, not inside the queued handler.
     expect(ctx.notify).not.toHaveBeenCalled();
@@ -532,7 +541,7 @@ describe('handlePlanApproval regular approval', () => {
         plan: 'Build the feature',
       },
     });
-    expect(state.ui.setFocus).toHaveBeenLastCalledWith(state.editor);
+    expect(state.inlinePromptChoices.size).toBe(0);
     expect(runPermissionResult).toHaveBeenCalledWith('plan_approval', 'plan-1', 'submit_plan', 'approved', {
       path: PLAN_PATH,
     });
@@ -567,7 +576,7 @@ describe('handlePlanApproval regular approval', () => {
     // and the flag suppresses the "Interrupted" UI.
     expect(state.session.abort).toHaveBeenCalledTimes(1);
     expect(state.planRejectionAbort).toBe(true);
-    expect(state.ui.setFocus).toHaveBeenLastCalledWith(state.editor);
+    expect(state.inlinePromptChoices.size).toBe(0);
     expect(state.activeInlinePlanApproval).toBeUndefined();
   });
 
@@ -649,49 +658,20 @@ describe('handlePlanApproval regular approval', () => {
   });
 });
 
-describe('handlePlanApproval with a command overlay open (#21139)', () => {
-  // Regression tests for the overlay focus-steal deadlock: a plan approval
-  // arriving while an overlay (e.g. the model pack selector) is focused must
-  // not steal focus, and resolving it must not force editor focus while an
-  // overlay is still up (pi-tui transfers its blocked overlay-restore state
-  // onto the editor, permanently deadlocking the overlay).
-
-  it('does not steal focus on arrival while an overlay is open; defers via pendingFocus', async () => {
-    const projectPath = createTmpProjectWithPlan(PLAN_TITLE, 'Build the feature');
-    const { state, ctx } = createPlanApprovalCtx(projectPath);
-    state.ui.hasOverlay.mockReturnValue(true);
-
-    const { component } = await renderPlanApproval(ctx, state, PLAN_PATH);
-
-    expect(state.ui.setFocus).not.toHaveBeenCalledWith(component);
-    expect(state.pendingFocus).toBe(component);
-  });
-
-  it.each([['onApprove'], ['onReject']])('does not force editor focus on %s while an overlay is open', async method => {
-    const projectPath = createTmpProjectWithPlan(PLAN_TITLE, 'Build the feature');
-    const { state, ctx } = createPlanApprovalCtx(projectPath);
-    state.ui.hasOverlay.mockReturnValue(true);
-
-    const { promise, component } = await renderPlanApproval(ctx, state, PLAN_PATH);
-    state.ui.setFocus.mockClear();
-
-    await (component as any)[method]();
-    await promise;
-
-    expect(state.ui.setFocus).not.toHaveBeenCalled();
-    expect(state.pendingFocus).toBeUndefined();
-  });
-
-  it('keeps the no-overlay behavior: arrival focuses the approval, approve focuses the editor', async () => {
+describe('handlePlanApproval choices in the prompt slot', () => {
+  it('opens the plan choices in place of the input and closes them once answered', async () => {
     const projectPath = createTmpProjectWithPlan(PLAN_TITLE, 'Build the feature');
     const { state, ctx } = createPlanApprovalCtx(projectPath);
 
     const { promise, component } = await renderPlanApproval(ctx, state, PLAN_PATH);
-    expect(state.ui.setFocus).toHaveBeenCalledWith(component);
-    expect(state.pendingFocus).toBeUndefined();
+    expect(state.ui.showOverlay).toHaveBeenCalled();
+    expect(state.inlinePromptChoices.has(component)).toBe(true);
+    // The plan stays in the chat; the choices are drawn in the slot.
+    expect(component.render(100).join('\n')).not.toContain('Request changes');
+    expect(component.renderChoices(100).join('\n')).toContain('Request changes');
 
     await (component as any).onApprove();
     await promise;
-    expect(state.ui.setFocus).toHaveBeenLastCalledWith(state.editor);
+    expect(state.inlinePromptChoices.size).toBe(0);
   });
 });

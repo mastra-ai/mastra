@@ -232,7 +232,7 @@ describe('KnowledgePageGraph', () => {
       expect(node.getAttribute('aria-label')).toBe('Internationalisation-and-localisation');
       const name = within(node).getByTestId('knowledge-circle-name');
       expect(name.textContent).toContain('\u2026');
-      expect(name.className).toContain('[overflow-wrap:normal]');
+      expect(name.closest('.knowledge-circle')?.className).toContain('[overflow-wrap:normal]');
     });
 
     it('uses smaller type and two lines in a small circle, and larger type and three in a full-size one', () => {
@@ -756,6 +756,47 @@ describe('KnowledgePageGraph', () => {
         expect(nodes.length).toBeGreaterThan(40);
         expect(untouched.length).toBeGreaterThanOrEqual(nodes.length - 6);
       });
+    });
+  });
+  describe('a sequence page', () => {
+    const sequences = [
+      page('org', null, { name: 'Acme' }),
+      page('log', 'org', { name: 'Release log', sequence: { orderBy: 'timeline', itemCount: 21 } }),
+      page('runbook', 'org', { name: 'Refund runbook', sequence: { orderBy: 'position', itemCount: 0 } }),
+      page('plain', 'org', { name: 'Plain' }),
+    ];
+    const node = (id: string) =>
+      document.querySelector(`[data-testid="knowledge-page-node"][data-page-id="${id}"]`) as HTMLElement;
+
+    it('names its order mode, counts its items and draws a stack behind the circle', async () => {
+      renderGraph({ pages: sequences });
+      await screen.findAllByTestId('knowledge-page-node');
+      expect(within(node('log')).getByTestId('knowledge-page-caption').textContent).toBe('Timeline');
+      expect(within(node('log')).getByTestId('knowledge-sequence-item-count').textContent).toBe('21 items');
+      expect(within(node('log')).getAllByTestId('knowledge-sequence-stack')).toHaveLength(2);
+      expect(within(node('runbook')).getByTestId('knowledge-page-caption').textContent).toBe('Ordered');
+      expect(within(node('runbook')).getByTestId('knowledge-sequence-item-count').textContent).toBe('0 items');
+      expect(node('log').dataset.pageType).toBe('sequence');
+    });
+
+    it('leaves an ordinary page as it was', async () => {
+      renderGraph({ pages: sequences });
+      await screen.findAllByTestId('knowledge-page-node');
+      expect(within(node('plain')).getByTestId('knowledge-page-caption').textContent).toBe('Page');
+      expect(within(node('plain')).queryByTestId('knowledge-sequence-item-count')).toBeNull();
+      expect(within(node('plain')).queryByTestId('knowledge-sequence-stack')).toBeNull();
+    });
+
+    it('explains the stack in the legend only when a sequence is drawn', async () => {
+      const { unmount } = renderGraph({ pages: sequences });
+      await screen.findAllByTestId('knowledge-page-node');
+      expect(
+        within(screen.getByRole('list', { name: 'Legend' })).getByTestId('knowledge-legend-sequence').textContent,
+      ).toBe('Timeline or ordered list: holds items, listed on the Page tab');
+      unmount();
+      renderGraph();
+      await screen.findAllByTestId('knowledge-page-node');
+      expect(screen.queryByTestId('knowledge-legend-sequence')).toBeNull();
     });
   });
 });

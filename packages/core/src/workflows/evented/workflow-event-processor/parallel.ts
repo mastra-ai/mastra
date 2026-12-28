@@ -1,10 +1,10 @@
-import type { SingleStepEntry, StepFlowEntry } from '../..';
 import { RequestContext } from '../../../di';
 import type { PubSub } from '../../../events';
+import type { SingleStepEntry, StepFlowEntry } from '../../index';
 import { getSingleStepEntryId } from '../../utils';
 import { resolveCurrentState } from '../helpers';
 import type { StepExecutor } from '../step-executor';
-import type { ProcessorArgs } from '.';
+import type { ProcessorArgs } from './index';
 
 export async function processWorkflowParallel(
   {

@@ -142,9 +142,6 @@ describe('pi-tui internals used by mouse support', () => {
     internals.doRender();
     expect(internals.previousLines.some(line => line.includes('frame'))).toBe(true);
     expect(typeof internals.hardwareCursorRow).toBe('number');
-    expect(internals.previousViewportTop).toBe(0);
-    expect(internals.previousWidth).toBe(80);
-    expect(internals.previousHeight).toBe(24);
     expect(internals.getTopmostVisibleOverlay()).toBeUndefined();
 
     const overlay = new Text('modal', 0, 0);

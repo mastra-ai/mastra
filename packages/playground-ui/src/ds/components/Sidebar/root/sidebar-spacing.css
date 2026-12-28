@@ -1,0 +1,9 @@
+/* The sidebar's spacing, which everything that lines up with its rows reads: the header's logo, section headings,
+ * Show more, and an app's own rows (such as its account button).
+ * --sidebar-outside  from the sidebar's edge to a row
+ * --sidebar-inside   from a row's edge to its icon or text
+ * Off the 4px spacing ladder on purpose: the sidebar is tighter than a page. */
+:root {
+  --sidebar-outside: 9px;
+  --sidebar-inside: 10px;
+}

@@ -12,7 +12,7 @@ export interface CsvImportCompleteProps {
 export function CsvImportComplete({ imported, onDone }: CsvImportCompleteProps) {
   return (
     <CsvImportStepFrame title="Import Complete" footer={<DialogAction onConfirm={onDone}>Done</DialogAction>}>
-      <div className="flex flex-col items-center gap-4 py-5">
+      <div className="flex flex-col items-center gap-4 py-6">
         <Txt as="p" variant="display">
           ✓
         </Txt>

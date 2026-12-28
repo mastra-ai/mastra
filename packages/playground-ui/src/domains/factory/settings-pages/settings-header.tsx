@@ -11,7 +11,7 @@ export function SettingsHeader({ title, autoFocus = false }: { title: string; au
 
   return (
     <div className="flex min-w-0 flex-1 items-center justify-between gap-3">
-      <Txt tone="ink" as="h1" variant="heading" ref={titleRef} tabIndex={-1} className="min-w-0 truncate md:hidden">
+      <Txt tone="ink" as="h1" variant="heading" ref={titleRef} tabIndex={-1} truncate className="min-w-0 md:hidden">
         {title}
       </Txt>
     </div>

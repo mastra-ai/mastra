@@ -34,7 +34,7 @@ import { PoolAdapter } from './client';
 import { ObservabilityPG } from './domains/observability';
 import { ObservabilityStoragePostgresVNext } from './domains/observability/v-next';
 import { TEST_CONFIG } from './test-utils';
-import { PostgresStore, PostgresStoreVNext } from '.';
+import { PostgresStore, PostgresStoreVNext } from './index';
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 

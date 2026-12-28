@@ -2,7 +2,7 @@ import { isHumanActorId } from '@internal/factory-contract';
 import type { WorkItem } from '@mastra/client-js';
 import { differenceInCalendarDays } from 'date-fns';
 
-import type { AuditEvent } from '..';
+import type { AuditEvent } from '../index';
 import { stageMoves, stageStays } from './stage-stays';
 import { formatDate } from '@/utils/date-format';
 

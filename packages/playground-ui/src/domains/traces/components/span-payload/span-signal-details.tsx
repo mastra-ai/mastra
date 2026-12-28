@@ -38,7 +38,7 @@ function SignalId({ id }: { id: string }) {
             />
           }
         >
-          <Badge variant="neutral" emphasis="subtle" size="sm" className="group-hover:bg-fill">
+          <Badge variant="neutral" emphasis="subtle" size="sm" interactive>
             <span className={badgeLabel}>Signal id</span>
             {id.slice(0, 6)}
             <Icon size="xs">{isCopied ? <IconCheckmark2Medium /> : <IconSquareBehindSquare1 />}</Icon>

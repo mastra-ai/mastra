@@ -29,8 +29,8 @@ export const Browser = ({ editable = true }: BrowserProps) => {
   const switchStyle: CSSProperties | undefined = browserEnabled ? { backgroundColor: agentColor.tint } : undefined;
 
   return (
-    <div className="flex h-full min-h-0 items-center justify-center px-4 py-5" data-testid="browser-detail-picker">
-      <div className="flex w-full max-w-[28rem] flex-col items-center gap-5 text-center">
+    <div className="flex h-full min-h-0 items-center justify-center p-4" data-testid="browser-detail-picker">
+      <div className="flex w-full max-w-[28rem] flex-col items-center gap-4 text-center">
         <div className="grid size-14 place-items-center rounded-full [&>svg]:size-7" style={iconStyle}>
           <IconGlobe />
         </div>
@@ -45,7 +45,7 @@ export const Browser = ({ editable = true }: BrowserProps) => {
           </Txt>
         </div>
 
-        <Field orientation="horizontal" disabled={!editable} className="mt-1 gap-3">
+        <Field orientation="horizontal" disabled={!editable} className="mt-1">
           <Switch
             checked={browserEnabled}
             onCheckedChange={handleCheckedChange}

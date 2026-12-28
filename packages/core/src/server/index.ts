@@ -62,8 +62,8 @@ export type {
   ISSOProvider,
   IUserProvider,
 } from './auth';
-export type { HonoRequestLike, MastraAuthRequest } from './request-types';
-export { getRequestHeader, getWebRequest } from './request-types';
+export type { HonoRequestLike, MastraAuthRequest } from '@internal/auth/types';
+export { getRequestHeader, getWebRequest } from '@internal/auth/types';
 export { CompositeAuth } from './composite-auth';
 export { MastraServerBase } from './base';
 export { SimpleAuth } from './simple-auth';

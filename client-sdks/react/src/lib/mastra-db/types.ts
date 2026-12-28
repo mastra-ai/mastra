@@ -24,6 +24,8 @@ export type SuspendedToolEntry = {
   args: ToolApprovalArgs;
   suspendPayload: unknown;
   runId?: string;
+  /** JSON Schema (as JSON text) of the resume data the tool accepts, as core stores it with the suspension. */
+  resumeSchema?: string;
 };
 
 export type PendingToolApprovalEntry = {

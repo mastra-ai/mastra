@@ -417,9 +417,14 @@ export class AgentVoice extends BaseResource {
    * Convert speech to text using the agent's voice provider
    * @param audio - Audio data to transcribe
    * @param options - Optional provider-specific options
+   * @param requestContext - Optional request context to pass as query parameter
    * @returns Promise containing the transcribed text
    */
-  listen(audio: Blob, options?: Record<string, any>): Promise<RouteResponse<'POST /agents/:agentId/voice/listen'>> {
+  listen(
+    audio: Blob,
+    options?: Record<string, any>,
+    requestContext?: RequestContext | Record<string, any>,
+  ): Promise<RouteResponse<'POST /agents/:agentId/voice/listen'>> {
     const formData = new FormData();
     formData.append('audio', audio);
 
@@ -427,7 +432,7 @@ export class AgentVoice extends BaseResource {
       formData.append('options', JSON.stringify(options));
     }
 
-    return this.request(`/agents/${this.agentId}/voice/listen`, {
+    return this.request(`/agents/${this.agentId}/voice/listen${requestContextQueryString(requestContext)}`, {
       method: 'POST',
       body: formData,
     });
@@ -3661,7 +3666,7 @@ export class Agent extends BaseResource {
   /**
    * Re-drives an orphaned RUNNING durable-agent run after a process restart.
    *
-   * Only supported when the target agent is a durable agent (createDurableAgent).
+   * Only supported when the target agent has a durable execution engine (`durable.executionEngine`).
    * The server rebuilds the runtime state from the persisted snapshot, replays
    * past chunks, and continues the loop to completion.
    *

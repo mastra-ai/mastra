@@ -113,7 +113,7 @@ describe.for([['pnpm'] as const])(`%s monorepo`, { concurrent: false }, ([pkgMan
           }
           await new Promise(resolve => setTimeout(resolve, 1_000));
           await removeOutputDir(isolatedFixturePath);
-          await rm(isolatedFixturePath, { recursive: true, force: true });
+          await rm(isolatedFixturePath, { recursive: true, force: true, maxRetries: 5, retryDelay: 1_000 });
         }
       },
       timeout,
@@ -234,7 +234,7 @@ describe.for([['pnpm'] as const])(`%s monorepo`, { concurrent: false }, ([pkgMan
           }
           await new Promise(resolve => setTimeout(resolve, 1_000));
           await removeOutputDir(isolatedFixturePath);
-          await rm(isolatedFixturePath, { recursive: true, force: true });
+          await rm(isolatedFixturePath, { recursive: true, force: true, maxRetries: 5, retryDelay: 1_000 });
         }
       },
       timeout,
@@ -412,7 +412,7 @@ describe.for([['pnpm'] as const])(`%s monorepo`, { concurrent: false }, ([pkgMan
           }
           await new Promise(resolve => setTimeout(resolve, 1_000));
           await removeOutputDir(isolatedFixturePath);
-          await rm(isolatedFixturePath, { recursive: true, force: true });
+          await rm(isolatedFixturePath, { recursive: true, force: true, maxRetries: 5, retryDelay: 1_000 });
         }
       },
       timeout,

@@ -147,6 +147,24 @@ function addModelRequestAttributes(
   Object.assign(attributes, formatUsageMetrics(attrs.usage));
 }
 
+/**
+ * Model settings left out of the `mastra.<span type>.parameters` JSON attribute: the ones with
+ * their own `gen_ai.request.*` attribute, request headers (they can carry credentials), and the
+ * abort signal (not data).
+ */
+const PARAMETERS_NOT_EXPORTED_AS_JSON = new Set([
+  'temperature',
+  'maxOutputTokens',
+  'topP',
+  'topK',
+  'presencePenalty',
+  'frequencyPenalty',
+  'stopSequences',
+  'seed',
+  'headers',
+  'abortSignal',
+]);
+
 /** Attributes of whichever span represents the model call. */
 type ModelCallAttributes = ModelGenerationAttributes & ModelInferenceAttributes;
 
@@ -367,6 +385,20 @@ export function getAttributes(span: AnyExportedSpan, options?: GenAISemanticsOpt
       if (modelAttrs.parameters.seed) {
         attributes[ATTR_GEN_AI_REQUEST_SEED] = modelAttrs.parameters.seed;
       }
+
+      const otherParameters = Object.fromEntries(
+        Object.entries(modelAttrs.parameters).filter(
+          ([key, value]) => value !== undefined && !PARAMETERS_NOT_EXPORTED_AS_JSON.has(key),
+        ),
+      );
+      if (Object.keys(otherParameters).length > 0) {
+        attributes[`mastra.${spanType}.parameters`] = JSON.stringify(otherParameters);
+      }
+    }
+
+    // Provider options (reasoning effort, thinking budget, ...) have no GenAI convention.
+    if (modelAttrs.providerOptions && Object.keys(modelAttrs.providerOptions).length > 0) {
+      attributes[`mastra.${spanType}.provider_options`] = JSON.stringify(modelAttrs.providerOptions);
     }
 
     // Completion start time (TTFT) - used by observability backends for time-to-first-token metrics

@@ -1,12 +1,12 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { Steps } from './steps';
+import { StepMarker, Steps } from './steps';
 import { Button } from '@/ds/components/Button';
 import { CodeBlock } from '@/ds/components/CodeBlock';
 import { IconArrowUpRight } from '@/ds/icons/central/IconArrowUpRight';
 import { IconKey2 } from '@/ds/icons/central/IconKey2';
 
 const meta: Meta<typeof Steps> = {
-  title: 'Navigation/Steps/Guide',
+  title: 'Design System/Navigation/Steps/Guide',
   component: Steps,
   parameters: {
     layout: 'padded',
@@ -74,5 +74,16 @@ export const ConditionalSteps: Story = {
       {false ? <Steps.Step title="Skipped step" /> : null}
       <Steps.Step title="Deploy the server" description="Numbers follow the steps that render." />
     </Steps>
+  ),
+};
+
+/** `StepMarker` on its own, beside a link that walks through steps (a sidebar of sections): done, current, to do. */
+export const Markers: Story = {
+  render: () => (
+    <div className="flex items-center gap-2">
+      <StepMarker number={1} done />
+      <StepMarker number={2} current />
+      <StepMarker number={3} />
+    </div>
   ),
 };

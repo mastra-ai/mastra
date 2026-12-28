@@ -17,7 +17,10 @@ export {
   UNTRUSTED_PULL_REQUESTS_KEY,
   workingPullRequest,
 } from '@internal/factory-contract';
-export type { BoardPhaseKind, FactoryPhaseTool } from '@internal/factory-contract';
+export type { BoardPhaseKind, FactoryCatalogTool, FactoryToolGroup } from '@internal/factory-contract';
+export { ICON_HUES } from '@internal/icons';
+export type { IconAppearance, IconName } from '@internal/icons';
+export { FACTORY_SESSION_TOOLS } from '@internal/factory-contract';
 export type { BoardAgent } from './board-agents.js';
 export { cardRuleFacts } from './card-facts.js';
 export type {
@@ -30,7 +33,6 @@ export type {
   BoardPhaseOutcome,
   BoardPhaseGoal,
   BoardPhaseRunner,
-  BoardSourceClosed,
   BoardToolResultRuleHandler,
   BoardToolRule,
   BoardToolRules,
@@ -39,10 +41,8 @@ export type {
 export {
   boardEventHandlers,
   awaitsAcceptance,
-  boardFlow,
   boardPhaseOutcomes,
   boardForWorkItem,
-  cardBoardFlow,
   boundChangeRequestNumber,
   eventBoardId,
   cardOwnsBranch,
@@ -50,7 +50,6 @@ export {
   isPullRequestReviewPhase,
   isTerminalWorkItem,
   newestOwnedOpenPullRequestNumber,
-  resolveBoardClosure,
   reviewedChangeRequest,
   sourceExternalId,
   reviewsPullRequest,
@@ -58,8 +57,14 @@ export {
   rulePhaseContext,
   rulePhaseField,
   resolvePhaseSemantics,
-  withBoardClosure,
-  withBoardFlow,
+  withPullRequestLoop,
+  changeRequestAuthorContext,
+  CHANGE_REQUEST_AUTHOR_METADATA_KEY,
+  closingPhases,
+  pullRequestReviewPhase,
+  authoringPhase,
+  triagePhase,
+  selfReviewPhase,
   intakeTarget,
   withIntakeTarget,
   workItemPhaseSemantics,

@@ -3,7 +3,7 @@
  */
 export const OBSERVATIONAL_MEMORY_DEFAULTS = {
   observation: {
-    model: 'google/gemini-2.5-flash',
+    model: 'google/gemini-3.5-flash-lite',
     messageTokens: 30_000,
     modelSettings: {
       temperature: 0.3,
@@ -12,7 +12,7 @@ export const OBSERVATIONAL_MEMORY_DEFAULTS = {
     providerOptions: {
       google: {
         thinkingConfig: {
-          thinkingBudget: 215,
+          thinkingLevel: 'low',
         },
       },
     },
@@ -23,7 +23,7 @@ export const OBSERVATIONAL_MEMORY_DEFAULTS = {
     bufferActivation: 0.8 as number | undefined, // Activate to retain 20% of threshold
   },
   reflection: {
-    model: 'google/gemini-2.5-flash',
+    model: 'google/gemini-3.5-flash-lite',
     observationTokens: 40_000,
     modelSettings: {
       temperature: 0, // Use 0 for maximum consistency in reflections
@@ -32,7 +32,7 @@ export const OBSERVATIONAL_MEMORY_DEFAULTS = {
     providerOptions: {
       google: {
         thinkingConfig: {
-          thinkingBudget: 1024,
+          thinkingLevel: 'low',
         },
       },
     },

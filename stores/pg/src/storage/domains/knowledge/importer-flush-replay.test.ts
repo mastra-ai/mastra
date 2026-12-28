@@ -44,7 +44,8 @@ const corpora = (process.env.KNOWLEDGE_IMPORTER_CORPUS || fixture).split(',').fi
 const timed = !!process.env.KNOWLEDGE_REPLAY_PG_URL;
 const connectionString = process.env.KNOWLEDGE_REPLAY_PG_URL || process.env.KNOWLEDGE_PG_URL || defaultConnectionString;
 const pool = new Pool({ connectionString });
-const MAX_STATEMENTS = 60;
+// One additional query for the per-instance structural lock key.
+const MAX_STATEMENTS = 60 + 1;
 const MAX_MS = 3_000;
 /** A whole request, settle slice included, through the proxy (plan v6, done-when 5). */
 const MAX_REQUEST_MS = 5_000;
@@ -153,6 +154,10 @@ async function replay(schemaName: string, flushes: CapturedFlush[]) {
       const total = query.mock.calls.length;
       const statements = settleAt ?? total;
       const saveMs = (settleStartedAt ?? at + ms) - at;
+      const structureLocks = query.mock.calls
+        .slice(0, statements)
+        .filter(call => String(call[0]).includes('pg_advisory_xact_lock_shared(hashtext($1)::bigint)'));
+      expect(structureLocks).toHaveLength(1);
       return { seq, ops: flush.ops.length, statements, settleStatements: total - statements, ms, saveMs, receipt };
     } finally {
       query.mockRestore();

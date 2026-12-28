@@ -1,16 +1,17 @@
 import type { RequestContext } from '@mastra/core/request-context';
 import type { ApiRoute } from '@mastra/core/server';
 import type { MastraWorker } from '@mastra/core/worker';
-
 import type { RouteAuth } from '../../routes/route.js';
+
+import { assertNoRuleOverrides } from '../../rules/event-rules.js';
 import type { IntakeStorage } from '../../storage/domains/intake/base.js';
 import type { FactoryProjectsStorage } from '../../storage/domains/projects/base.js';
 import type { FactoryIntegration, IntegrationContext, IntegrationTools } from '../base.js';
 import { IssueReconcileWorker } from '../issue-reconcile-worker.js';
 import { buildIncidentioAgentTools } from './agent-tools.js';
 import { IncidentioApiClient } from './api.js';
-import { resolveIncidentioRules } from './default-rules.js';
-import type { IncidentioEventRules, IncidentioRuleOverrides } from './default-rules.js';
+import { defaultIncidentioRules } from './default-rules.js';
+import type { IncidentioEventRules } from './default-rules.js';
 import { createIncidentioIntake, INCIDENTIO_FOLLOW_UPS_SOURCE_ID } from './intake.js';
 import { attachIncidentioIssueReconciler } from './issue-reconciler.js';
 import { incidentioReconciliationInterval } from './reconciliation-config.js';
@@ -20,8 +21,7 @@ export interface IncidentioIntegrationConfig {
   apiKey?: string;
   fetchImpl?: typeof fetch;
   baseUrl?: string;
-  /** Per-event replacements for the default Factory incident.io rules. */
-  rules?: IncidentioRuleOverrides;
+
 }
 
 const DIRECT_CONNECTION_TOKEN = 'incidentio-direct-api-key';
@@ -40,7 +40,8 @@ export class IncidentioIntegration implements FactoryIntegration {
   readonly #orgIdByResourceId = new Map<string, string | null>();
 
   constructor(config: IncidentioIntegrationConfig = {}) {
-    this.#rules = resolveIncidentioRules(config.rules);
+    assertNoRuleOverrides('IncidentioIntegration', config);
+    this.#rules = defaultIncidentioRules;
     const apiKey = config.apiKey?.trim() || process.env.INCIDENT_IO_API_KEY?.trim();
     if (!apiKey) {
       throw new Error('IncidentioIntegration: missing required INCIDENT_IO_API_KEY.');

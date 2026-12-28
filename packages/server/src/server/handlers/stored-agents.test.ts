@@ -1911,7 +1911,12 @@ describe('Stored Agents Handlers', () => {
     });
 
     describe('version publication lifecycle', () => {
-      const setupPublishedAgent = async (agentId: string, source?: 'code', modelList?: StorageModelListEntry[]) => {
+      const setupPublishedAgent = async (
+        agentId: string,
+        source?: 'code',
+        modelList?: StorageModelListEntry[],
+        modelName = 'gpt-4',
+      ) => {
         const storage = new InMemoryStore();
         const editor = createMockEditor();
         if (source) {
@@ -1927,7 +1932,7 @@ describe('Stored Agents Handlers', () => {
             id: agentId,
             name: 'Lifecycle Agent',
             instructions: 'Published instructions',
-            model: { name: 'gpt-4', provider: 'openai' },
+            model: { name: modelName, provider: 'openai' },
             modelList,
           },
         });
@@ -2054,6 +2059,81 @@ describe('Stored Agents Handlers', () => {
 
         expect(updated.modelList ?? []).toEqual([]);
         expect((await agentsStore.getLatestVersion(agentId))?.modelList ?? []).toEqual([]);
+      });
+
+      // Studio sends the single model and the list on every save; the run follows the list.
+      describe('when a save changes the model or the order of a saved model list', () => {
+        const saveModelAndList = async (
+          savedModel: string,
+          sentModel: string,
+          sentList: StorageModelListEntry[] | undefined,
+        ) => {
+          const agentId = `model-list-align-${savedModel}-${sentModel}`;
+          const { agentsStore, lifecycleMastra } = await setupPublishedAgent(
+            agentId,
+            undefined,
+            [modelEntry('gpt-6-luna'), modelEntry('gpt-6.2-sol')],
+            savedModel,
+          );
+          await useRealAutoVersioningOnce();
+          await UPDATE_STORED_AGENT_ROUTE.handler({
+            ...createTestContext(lifecycleMastra),
+            storedAgentId: agentId,
+            model: { provider: 'openai', name: sentModel },
+            modelList: sentList,
+          });
+          return agentsStore.getLatestVersion(agentId);
+        };
+
+        it('moves the model to the head of a reordered list', async () => {
+          const saved = await saveModelAndList('gpt-6-luna', 'gpt-6-luna', [
+            modelEntry('gpt-6.2-sol'),
+            modelEntry('gpt-6-luna'),
+          ]);
+
+          expect(saved?.model).toMatchObject({ provider: 'openai', name: 'gpt-6.2-sol' });
+          expect(saved?.modelList?.map(entry => entry.modelId)).toEqual(['gpt-6.2-sol', 'gpt-6-luna']);
+        });
+
+        it('moves an edited model that is in the list to its front', async () => {
+          const saved = await saveModelAndList('gpt-6-luna', 'gpt-6.2-sol', [
+            modelEntry('gpt-6-luna'),
+            modelEntry('gpt-6.2-sol'),
+          ]);
+
+          expect(saved?.model).toMatchObject({ name: 'gpt-6.2-sol' });
+          expect(saved?.modelList).toEqual([modelEntry('gpt-6.2-sol'), modelEntry('gpt-6-luna')]);
+        });
+
+        it('turns on an edited model whose entry was turned off', async () => {
+          const saved = await saveModelAndList('gpt-6-luna', 'gpt-6.2-sol', [
+            modelEntry('gpt-6-luna'),
+            { ...modelEntry('gpt-6.2-sol'), enabled: false },
+          ]);
+
+          expect(saved?.modelList).toEqual([modelEntry('gpt-6.2-sol'), modelEntry('gpt-6-luna')]);
+        });
+
+        it('turns on an edited model that is already first but turned off', async () => {
+          const list = [{ ...modelEntry('gpt-6-luna'), enabled: false }, modelEntry('gpt-6.2-sol')];
+          const saved = await saveModelAndList('gpt-6.2-sol', 'gpt-6-luna', list);
+
+          expect(saved?.modelList).toEqual([modelEntry('gpt-6-luna'), modelEntry('gpt-6.2-sol')]);
+        });
+
+        it('keeps an entry off when the save only turns it off', async () => {
+          const list = [{ ...modelEntry('gpt-6-luna'), enabled: false }, modelEntry('gpt-6.2-sol')];
+          const saved = await saveModelAndList('gpt-6-luna', 'gpt-6-luna', list);
+
+          expect(saved?.modelList).toEqual(list);
+        });
+
+        it('puts an edited model that is not in the list in front of it', async () => {
+          const saved = await saveModelAndList('gpt-6-luna', 'gpt-5-mini', undefined);
+
+          expect(saved?.modelList?.map(entry => entry.modelId)).toEqual(['gpt-5-mini', 'gpt-6-luna', 'gpt-6.2-sol']);
+          expect(saved?.modelList?.[0]).toMatchObject({ provider: 'openai', enabled: true, maxRetries: 0 });
+        });
       });
 
       it('auto-publishes a PATCH-created version when requested', async () => {

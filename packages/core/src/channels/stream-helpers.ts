@@ -6,6 +6,7 @@ import {
   formatArgsSummary,
   formatResult,
   formatToolApproval,
+  formatToolApprovalSettled,
   formatToolResult,
   formatToolRunning,
   stripToolPrefix,
@@ -28,6 +29,24 @@ export interface PendingApprovalRecord {
   args?: Record<string, unknown>;
   /** Platform user id of the person whose message triggered the tool call. */
   requesterId?: string;
+  /** Set once the card's Approve was pressed: who pressed it, for the settled card. */
+  approval?: { byUser?: string };
+}
+
+/**
+ * The approval card a tool display that shows no tool calls (`'hidden'`) ends
+ * on when an approved call's result or error arrives, or `null` when the call
+ * had no approved card to settle.
+ */
+export function settledApprovalCard(
+  record: PendingApprovalRecord | undefined,
+  { displayName, argsSummary, completed }: { displayName: string; argsSummary: string; completed: boolean },
+): { messageId: string; message: PostableMessage } | null {
+  if (!record?.approval || !record.messageId) return null;
+  return {
+    messageId: record.messageId,
+    message: formatToolApprovalSettled(displayName, argsSummary, completed, record.approval.byUser, false),
+  };
 }
 
 /**
@@ -211,7 +230,8 @@ export function extractErrorMessage(error: unknown): unknown {
  * call this after closing/flushing their active session so the error lands
  * after the streamed text. Honors a caller-supplied `formatError` to allow
  * adapters to customize the rendering; falls back to a plain `❌ Error: ...`
- * prefix otherwise.
+ * prefix otherwise. A `formatError` that returns `null` posts nothing, and one
+ * that returns `undefined` gets the default text.
  */
 export async function postStreamError(args: {
   chunk: Extract<AgentChunkType<any>, { type: 'error' }>;
@@ -243,9 +263,9 @@ export async function postStreamError(args: {
   const display =
     describeProviderError(message, rawError, 1000) ?? (message.length > 1000 ? message.slice(0, 1000) + '…' : message);
   logger?.error?.(`[${platform}] Stream completed with error`, { error: display, statusCode, requestId });
-  const postable = formatError
-    ? formatError(rawError instanceof Error ? rawError : new Error(display, { cause: rawError }))
-    : `❌ Error: ${display}`;
+  const formatted = formatError?.(rawError instanceof Error ? rawError : new Error(display, { cause: rawError }));
+  const postable = formatted === undefined ? `❌ Error: ${display}` : formatted;
+  if (postable === null) return;
   try {
     await chatThread.post(postable as Parameters<Thread['post']>[0]);
   } catch (postErr) {

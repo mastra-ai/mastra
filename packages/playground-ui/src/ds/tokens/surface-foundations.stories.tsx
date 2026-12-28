@@ -4,7 +4,7 @@ import { BorderColors, Colors } from './colors';
 import { FoundationPage, FoundationSection, Specimen, SpecimenGroup } from './foundations-layout';
 
 const meta: Meta = {
-  title: 'Foundations/Surface',
+  title: 'Design System/Foundations/Surface',
   parameters: {
     layout: 'fullscreen',
     docs: {
@@ -93,9 +93,9 @@ const FilledLadderRow = ({ ladder }: { ladder: { token: FillToken; use: string }
     {ladder.map(rung => (
       <Specimen key={rung.token} name={`--${rung.token}`} note={rung.use}>
         <div className="relative h-16 overflow-hidden rounded-md">
-          <Txt variant="body-sm" className="absolute inset-0 flex items-center justify-center">
-            Behind
-          </Txt>
+          <div className="absolute inset-0 flex items-center justify-center">
+            <Txt variant="body-sm">Behind</Txt>
+          </div>
           <div
             role="img"
             aria-label={`${rung.token} fill`}
@@ -135,7 +135,7 @@ export const SurfaceFoundations: Story = {
       title="Surface foundations"
       description="A fill is the body of anything raised above its parent surface; a boundary is its 1px edge. Those rungs are alphas, so the same rung holds on any surface — read both ladders twice below, once on the canvas and once on the sidebar. The opaque ladder is the exception, and is shown once: a control that carries its own colour must read the same everywhere by covering what is under it."
       aside={
-        <Txt variant="meta" font="mono" tone="muted" className="uppercase">
+        <Txt variant="eyebrow" font="mono" tone="muted">
           Mode / {context.globals.theme === 'light' ? 'Light' : 'Dark'}
         </Txt>
       }
@@ -238,15 +238,16 @@ export const SurfaceFoundations: Story = {
           </SpecimenGroup>
           <SpecimenGroup label="In a menu">
             <div className="flex flex-col rounded-xl bg-popover p-1 shadow-overlay">
-              <Txt variant="body-sm" className="rounded-md px-3 py-1.5">
-                Rest
-              </Txt>
-              <Txt variant="body-sm" className="rounded-md bg-surface-overlay-soft px-3 py-1.5">
-                Hovered
-              </Txt>
-              <Txt variant="body-sm" className="rounded-md bg-surface-overlay-strong px-3 py-1.5">
-                Selected
-              </Txt>
+              {/* Specimen rows: each paints its wash token, the point of this group. */}
+              <div className="rounded-md px-3 py-1.5">
+                <Txt variant="body-sm">Rest</Txt>
+              </div>
+              <div className="rounded-md bg-surface-overlay-soft px-3 py-1.5">
+                <Txt variant="body-sm">Hovered</Txt>
+              </div>
+              <div className="rounded-md bg-surface-overlay-strong px-3 py-1.5">
+                <Txt variant="body-sm">Selected</Txt>
+              </div>
             </div>
           </SpecimenGroup>
         </div>

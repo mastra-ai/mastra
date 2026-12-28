@@ -7,7 +7,7 @@ description: "Browse Powerspring model IDs, capabilities, context windows, and p
 
 # <img src="https://models.dev/logos/powerspring.svg" alt="Powerspring logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Powerspring
 
-Access 7 Powerspring models through Mastra's model router. Authentication is handled automatically using the `POWERSPRING_API_KEY` environment variable.
+Access 8 Powerspring models through Mastra's model router. Authentication is handled automatically using the `POWERSPRING_API_KEY` environment variable.
 
 Learn more in the [Powerspring documentation](https://powerspring.eu/models).
 
@@ -30,7 +30,7 @@ const response = await agent.generate("Hello!");
 
 // Stream a response
 const stream = await agent.stream("Tell me a story");
-for await (const chunk of stream) {
+for await (const chunk of stream.textStream) {
   console.log(chunk);
 }
 ```
@@ -113,7 +113,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 131000,
-    "maxOutput": 131000,
+    "maxOutput": 65536,
     "inputCost": 0.044208,
     "outputCost": 0.16578
   },
@@ -128,6 +128,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 500000,
     "inputCost": 0.1044414,
     "outputCost": 0.41660514
+  },
+  {
+    "model": "powerspring/qwen4-35b-a3b",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 65536,
+    "inputCost": 0.05686254,
+    "outputCost": 0.34697754
   }
 ]}
 />
@@ -144,6 +156,7 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "custom-agent",
   name: "custom-agent",
+  instructions: "You are a helpful assistant",
   model: {
     url: "https://api.powerspring.eu/v1",
     id: "powerspring/deepseek-v4.1-flash",
@@ -163,10 +176,11 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "dynamic-agent",
   name: "Dynamic Agent",
+  instructions: "You are a helpful assistant",
   model: ({ requestContext }) => {
-    const useAdvanced = requestContext.task === "complex";
+    const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
-      ? "powerspring/qwen3.8-27b"
+      ? "powerspring/qwen4-35b-a3b"
       : "powerspring/deepseek-v4.1-flash";
   }
 });

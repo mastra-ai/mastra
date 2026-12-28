@@ -505,6 +505,38 @@ describe('SpanConverter', () => {
       expect(attrs['gen_ai.response.finish_reasons']).toEqual(['stop']);
     });
 
+    it('should export provider options and unmapped parameters as JSON, without request headers', async () => {
+      const span: ExportedSpan<SpanType.MODEL_INFERENCE> = {
+        id: 'span-1',
+        traceId: 'trace-1',
+        name: 'llm-gen',
+        type: SpanType.MODEL_INFERENCE,
+        startTime: new Date(),
+        endTime: new Date(),
+        isEvent: false,
+        isRootSpan: false,
+        attributes: {
+          model: 'gpt-4',
+          provider: 'openai',
+          parameters: {
+            temperature: 0.7,
+            maxRetries: 1,
+            headers: { 'x-api-key': 'secret' },
+            abortSignal: new AbortController().signal,
+          },
+          providerOptions: { openai: { reasoningEffort: 'low' } },
+        } as ModelInferenceAttributes,
+      };
+
+      const attrs = (await converter.convertSpan(span)).attributes;
+
+      expect(JSON.parse(attrs['mastra.model_inference.provider_options'] as string)).toEqual({
+        openai: { reasoningEffort: 'low' },
+      });
+      expect(JSON.parse(attrs['mastra.model_inference.parameters'] as string)).toEqual({ maxRetries: 1 });
+      expect(attrs['gen_ai.request.temperature']).toBe(0.7);
+    });
+
     it('should include all OTEL Gen AI semantic conventions', async () => {
       const span: ExportedSpan<SpanType.MODEL_INFERENCE> = {
         id: 'span-1',

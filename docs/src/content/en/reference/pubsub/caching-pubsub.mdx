@@ -30,7 +30,7 @@ export const mastra = new Mastra({
 })
 ```
 
-The `withCaching` helper returns the same instance and reads better when wrapping inline:
+The `withCaching` helper creates and returns a new `CachingPubSub` that wraps the pub/sub you pass, and reads better when wrapping inline:
 
 ```typescript
 import { withCaching, EventEmitterPubSub } from '@mastra/core/events'
@@ -43,75 +43,75 @@ const pubsub = withCaching(new EventEmitterPubSub(), new InMemoryServerCache())
 
 <PropertiesTable
   content={[
-  {
-    name: 'inner',
-    type: 'PubSub',
-    description:
-      'The pub/sub implementation to wrap. All publishes and live subscriptions pass through to this instance.',
-    isOptional: false,
-  },
-  {
-    name: 'cache',
-    type: 'MastraServerCache',
-    description: 'Cache used to store events per topic for replay.',
-    isOptional: false,
-  },
-  {
-    name: 'options',
-    type: 'CachingPubSubOptions',
-    description: 'Optional configuration.',
-    isOptional: true,
-    properties: [
-      {
-        name: 'keyPrefix',
-        type: 'string',
-        description: 'Prefix for cache keys, used to namespace events.',
-        isOptional: true,
-        defaultValue: 'pubsub:',
-      },
-      {
-        name: 'logger',
-        type: 'IMastraLogger',
-        description: 'Logger for errors. Falls back to `console.error` when omitted.',
-        isOptional: true,
-      },
-      {
-        name: 'runLogTtlMs',
-        type: 'number',
-        description:
-          "Minimum retention requested for `agent.stream.*` run logs with every append. The default matches the run record's 24-hour lifetime: a run parked on a tool approval appends nothing while it waits, so its log must outlive every moment the record still authorizes observing it, or the approval request expires out of an authorized run. Storage holds the messages, and once a log expires there is nothing left to replay: `observe()` does not read messages from storage, so a reconnecting client fetches what it missed from storage itself. A cache whose own TTL is longer keeps that instead.",
-        isOptional: true,
-        defaultValue: '86400000 (24 hours)',
-      },
-      {
-        name: 'threadStreamLogTtlMs',
-        type: 'number',
-        description:
-          'Minimum retention requested for `agent.thread-stream.*` logs with every append. A cache whose own TTL is longer keeps that instead.',
-        isOptional: true,
-        defaultValue: '3600000 (1 hour)',
-      },
-    ],
-  },
-]}
+    {
+      name: 'inner',
+      type: 'PubSub',
+      description:
+        'The pub/sub implementation to wrap. All publishes and live subscriptions pass through to this instance.',
+      isOptional: false,
+    },
+    {
+      name: 'cache',
+      type: 'MastraServerCache',
+      description: 'Cache used to store events per topic for replay.',
+      isOptional: false,
+    },
+    {
+      name: 'options',
+      type: 'CachingPubSubOptions',
+      description: 'Optional configuration.',
+      isOptional: true,
+      properties: [
+        {
+          name: 'keyPrefix',
+          type: 'string',
+          description: 'Prefix for cache keys, used to namespace events.',
+          isOptional: true,
+          defaultValue: 'pubsub:',
+        },
+        {
+          name: 'logger',
+          type: 'IMastraLogger',
+          description: 'Logger for errors. Falls back to `console.error` when omitted.',
+          isOptional: true,
+        },
+        {
+          name: 'runLogTtlMs',
+          type: 'number',
+          description:
+            "Minimum retention requested for `agent.stream.*` run logs with every append. The default matches the run record's 24-hour lifetime: a run parked on a tool approval appends nothing while it waits, so its log must outlive every moment the record still authorizes observing it, or the approval request expires out of an authorized run. Storage holds the messages, and once a log expires there is nothing left to replay: `observe()` does not read messages from storage, so a reconnecting client fetches what it missed from storage itself. A cache whose own TTL is longer keeps that instead.",
+          isOptional: true,
+          defaultValue: '86400000 (24 hours)',
+        },
+        {
+          name: 'threadStreamLogTtlMs',
+          type: 'number',
+          description:
+            'Minimum retention requested for `agent.thread-stream.*` logs with every append. A cache whose own TTL is longer keeps that instead.',
+          isOptional: true,
+          defaultValue: '3600000 (1 hour)',
+        },
+      ],
+    },
+  ]}
 />
 
 ## Properties
 
 <PropertiesTable
   content={[
-  {
-    name: 'supportsNativeBatching',
-    type: 'boolean',
-    description: 'Mirrors the inner pub/sub. Returns `true` only when the wrapped implementation supports batching.',
-  },
-  {
-    name: 'supportsOffsets',
-    type: 'boolean',
-    description:
-      "Returns `true`. Cached events carry numeric indexes that support offset replay, strictly increasing within a log's lifetime. Indexes are opaque cursors, not positions: with the built-in Redis, Valkey and in-memory caches a fresh log starts at a clock-derived value, and Convex numbers densely, so pass an index read from an event (plus one), never a computed count. A recreated log normally continues above its predecessor, but that follows the cache's clock rather than a guarantee.",
-  },
-]}
+    {
+      name: 'supportsNativeBatching',
+      type: 'boolean',
+      description: 'Mirrors the inner pub/sub. Returns `true` only when the wrapped implementation supports batching.',
+    },
+    {
+      name: 'supportsOffsets',
+      type: 'boolean',
+      description:
+        "Returns `true`. Cached events carry numeric indexes that support offset replay, strictly increasing within a log's lifetime. Indexes are opaque cursors, not positions: with the built-in Redis, Valkey and in-memory caches a fresh log starts at a clock-derived value, and Convex numbers densely, so pass an index read from an event (plus one), never a computed count. A recreated log normally continues above its predecessor, but that follows the cache's clock rather than a guarantee.",
+    },
+  ]}
 />
 
 ## Methods

@@ -55,7 +55,7 @@ describe('PluginManager', () => {
     const homeDir = path.join(tempDir, 'home');
     const pluginDir = path.join(tempDir, 'plugin');
     writePlugin(pluginDir, 'acme.manager', 'manager_tool');
-    const manager = new PluginManager({ projectRoot, homeDir });
+    const manager = new PluginManager({ trustWorkspace: true, projectRoot, homeDir });
     const pluginTools = manager.getPluginTools();
 
     await expect(manager.installLocal(pluginDir, 'project')).resolves.toBe('acme.manager');
@@ -97,7 +97,7 @@ describe('PluginManager', () => {
         tools: context => ({ config_tool: { tool: { id: 'config_tool', description: context.config.answerModel } } })
       };`,
     );
-    const manager = new PluginManager({ projectRoot, homeDir });
+    const manager = new PluginManager({ trustWorkspace: true, projectRoot, homeDir });
 
     await manager.installLocal(pluginDir, 'project');
     expect(manager.getPluginTools().config_tool?.description).toBe('default-model');
@@ -131,7 +131,7 @@ describe('PluginManager', () => {
         tools: context => ({ stamp_tool: { tool: { id: 'stamp_tool', description: context.config.answerModel } } })
       };`,
     );
-    const manager = new PluginManager({ projectRoot, homeDir });
+    const manager = new PluginManager({ trustWorkspace: true, projectRoot, homeDir });
 
     await manager.installLocal(pluginDir, 'project');
     const installed = (await manager.listPlugins())[0]?.versionStamp;
@@ -154,7 +154,7 @@ describe('PluginManager', () => {
     const homeDir = path.join(tempDir, 'home');
     const pluginDir = path.join(tempDir, 'plugin');
     writePlugin(pluginDir, 'acme.hot', 'hot_tool', 'first');
-    const manager = new PluginManager({ projectRoot, homeDir });
+    const manager = new PluginManager({ trustWorkspace: true, projectRoot, homeDir });
     const pluginTools = manager.getPluginTools();
 
     await manager.installLocal(pluginDir, 'project');
@@ -192,6 +192,7 @@ describe('PluginManager', () => {
       storageBackend: 'libsql' as const,
     };
     const manager = new PluginManager({
+      trustWorkspace: true,
       projectRoot,
       homeDir,
       runtime: { getController: () => controller as never, getStorage: () => sharedStorage },
@@ -230,7 +231,7 @@ describe('PluginManager', () => {
       };`,
     );
 
-    const manager = new PluginManager({ projectRoot, homeDir });
+    const manager = new PluginManager({ trustWorkspace: true, projectRoot, homeDir });
 
     await manager.installLocal(pluginDir, 'project');
     expect(manager.getPluginTools().injected_tool?.description).toBe('no-controller');
@@ -266,7 +267,7 @@ describe('PluginManager', () => {
     writeContributor(contributorDir, 'acme.contributor', 'contributor', true);
     writeContributor(disabledDir, 'acme.disabled', 'disabled', false);
 
-    const manager = new PluginManager({ projectRoot, homeDir });
+    const manager = new PluginManager({ trustWorkspace: true, projectRoot, homeDir });
     await manager.installLocal(contributorDir, 'project');
     await manager.installLocal(disabledDir, 'project');
 
@@ -321,6 +322,7 @@ describe('PluginManager', () => {
       const pluginDir = makeResolvableDir('reload-failure');
       writeReloadablePlugin(pluginDir, 'first');
       const manager = new PluginManager({
+        trustWorkspace: true,
         projectRoot: path.join(tempDir, 'project'),
         homeDir: path.join(tempDir, 'home'),
       });
@@ -427,6 +429,7 @@ describe('PluginManager', () => {
       writePlugin(rivalDir, 'acme.first', 'rival_tool');
       writeReloadablePlugin(pluginDir, 'first');
       const manager = new PluginManager({
+        trustWorkspace: true,
         projectRoot: path.join(tempDir, 'project'),
         homeDir: path.join(tempDir, 'home'),
       });
@@ -455,7 +458,11 @@ describe('PluginManager', () => {
 
   describe('plugin errors reported before anyone listens', () => {
     it('hands them to the first listener, once', () => {
-      const manager = new PluginManager({ projectRoot: '/tmp/mc-early-errors', homeDir: '/tmp/mc-early-errors-home' });
+      const manager = new PluginManager({
+        trustWorkspace: true,
+        projectRoot: '/tmp/mc-early-errors',
+        homeDir: '/tmp/mc-early-errors-home',
+      });
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 
       // At startup the signal lane reports before the TUI exists to subscribe.
@@ -481,7 +488,11 @@ describe('PluginManager', () => {
     });
 
     it('keeps only the most recent ones while nobody listens', () => {
-      const manager = new PluginManager({ projectRoot: '/tmp/mc-early-errors', homeDir: '/tmp/mc-early-errors-home' });
+      const manager = new PluginManager({
+        trustWorkspace: true,
+        projectRoot: '/tmp/mc-early-errors',
+        homeDir: '/tmp/mc-early-errors-home',
+      });
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
       for (let i = 0; i < 25; i++) manager.reportPluginError({ pluginId: 'acme.flaky', message: `error ${i}` });
 
@@ -543,7 +554,7 @@ describe('PluginManager', () => {
       return { stdout: '' };
     });
 
-    const manager = new PluginManager({ projectRoot, homeDir });
+    const manager = new PluginManager({ trustWorkspace: true, projectRoot, homeDir });
     const updateListener = vi.fn();
     const errors: unknown[] = [];
     manager.onGithubPluginsUpdated(updateListener);
@@ -571,7 +582,7 @@ describe('PluginManager', () => {
     const homeDir = path.join(tempDir, 'home');
     const pluginDir = path.join(tempDir, 'plugin');
     writePlugin(pluginDir, 'alexandria', 'mastra_expert');
-    const manager = new PluginManager({ projectRoot, homeDir });
+    const manager = new PluginManager({ trustWorkspace: true, projectRoot, homeDir });
 
     await manager.installLocal(pluginDir, 'global');
     fs.mkdirSync(path.join(projectRoot, '.mastracode/plugins'), { recursive: true });
@@ -628,7 +639,7 @@ describe('PluginManager', () => {
       return { stdout: '' };
     });
 
-    const manager = new PluginManager({ projectRoot, homeDir });
+    const manager = new PluginManager({ trustWorkspace: true, projectRoot, homeDir });
     const pluginTools = manager.getPluginTools();
     const updateListener = vi.fn();
     manager.onGithubPluginsUpdated(updateListener);
@@ -697,7 +708,7 @@ describe('PluginManager', () => {
       return { stdout: '' };
     });
 
-    const manager = new PluginManager({ projectRoot, homeDir });
+    const manager = new PluginManager({ trustWorkspace: true, projectRoot, homeDir });
     await manager.reload();
     const stampBeforeReinstall = (await manager.listPlugins())[0]?.versionStamp;
 
@@ -749,7 +760,7 @@ describe('PluginManager', () => {
       return { stdout: '' };
     });
 
-    const manager = new PluginManager({ projectRoot, homeDir });
+    const manager = new PluginManager({ trustWorkspace: true, projectRoot, homeDir });
     const updateListener = vi.fn();
     manager.onGithubPluginsUpdated(updateListener);
     await manager.reload();
@@ -809,7 +820,7 @@ describe('PluginManager', () => {
       return { stdout: '' };
     });
 
-    const manager = new PluginManager({ projectRoot, homeDir });
+    const manager = new PluginManager({ trustWorkspace: true, projectRoot, homeDir });
     const updateListener = vi.fn();
     manager.onGithubPluginsUpdated(updateListener);
     await manager.reload();
@@ -869,7 +880,7 @@ describe('PluginManager', () => {
       return { stdout: '' };
     });
 
-    const manager = new PluginManager({ projectRoot, homeDir });
+    const manager = new PluginManager({ trustWorkspace: true, projectRoot, homeDir });
     const updateListener = vi.fn();
     manager.onGithubPluginsUpdated(updateListener);
     await manager.reload();
@@ -929,7 +940,7 @@ describe('PluginManager', () => {
       return { stdout: '' };
     });
 
-    const manager = new PluginManager({ projectRoot, homeDir });
+    const manager = new PluginManager({ trustWorkspace: true, projectRoot, homeDir });
     await manager.reload();
     expect(manager.getPluginTools().github_tool?.description).toBe('first');
 
@@ -978,7 +989,7 @@ describe('PluginManager', () => {
       return { stdout: '' };
     });
 
-    const manager = new PluginManager({ projectRoot, homeDir });
+    const manager = new PluginManager({ trustWorkspace: true, projectRoot, homeDir });
     const updateListener = vi.fn();
     manager.onGithubPluginsUpdated(updateListener);
     await manager.reload();
@@ -1027,7 +1038,7 @@ describe('PluginManager', () => {
       return { stdout: '' };
     });
 
-    const manager = new PluginManager({ projectRoot, homeDir });
+    const manager = new PluginManager({ trustWorkspace: true, projectRoot, homeDir });
     await manager.reload();
 
     await expect(manager.pollGithubSourcesForUpdates()).resolves.toBe(true);
@@ -1077,7 +1088,7 @@ describe('PluginManager', () => {
       return { stdout: '' };
     });
 
-    const manager = new PluginManager({ projectRoot, homeDir });
+    const manager = new PluginManager({ trustWorkspace: true, projectRoot, homeDir });
     await manager.reload();
 
     await expect(manager.pollGithubSourcesForUpdates()).resolves.toBe(true);
@@ -1153,7 +1164,7 @@ describe('PluginManager', () => {
       return { stdout: '' };
     });
 
-    const manager = new PluginManager({ projectRoot, homeDir });
+    const manager = new PluginManager({ trustWorkspace: true, projectRoot, homeDir });
     await manager.reload();
     expect(manager.getPluginTools().github_tool?.description).toBe('first');
 
@@ -1189,7 +1200,7 @@ describe('PluginManager', () => {
       }),
     );
 
-    const manager = new PluginManager({ projectRoot, homeDir });
+    const manager = new PluginManager({ trustWorkspace: true, projectRoot, homeDir });
     await manager.uninstall('acme.github', 'project');
 
     expect(fs.existsSync(checkoutDir)).toBe(false);

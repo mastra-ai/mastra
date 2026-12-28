@@ -10,7 +10,13 @@ import { MastraReactProvider } from '../../../mastra-react-provider';
 import { server } from '../../../test/msw-server';
 import { TEST_BASE_URL } from '../../../test/render';
 import { factoryKeys } from '../keys';
-import { useDeleteBoardMutation, useIntakeRouteWrites, useNotRoutedQuery, useRouteAgain } from '../use-board-settings';
+import {
+  useDeleteBoardMutation,
+  useIntakeRouteWriter,
+  useIntakeRouteWrites,
+  useNotRoutedQuery,
+  useRouteAgain,
+} from '../use-board-settings';
 
 const FP = 'fp-1';
 const API = `${TEST_BASE_URL}/web/factory/projects/${FP}`;
@@ -69,6 +75,40 @@ describe('Factory board settings hooks', () => {
       );
       expect(calls).toEqual(['create', 'delete 2', 'reorder {"ids":["r2"],"boardKey":"work"}']);
       expect(created).toEqual([{ id: 'r2' }]);
+    });
+  });
+
+  describe('when a rule is created through the writer', () => {
+    it('answers with the rules read after it, though no screen shows them', async () => {
+      server.use(
+        http.post(`${API}/intake-routes`, () => HttpResponse.json({ intakeRoute: { id: 'r2' } })),
+        http.get(`${API}/intake-routes`, () =>
+          HttpResponse.json({ intakeRoutes: [{ id: 'r1' }, { id: 'r2' }], canEdit: true }),
+        ),
+      );
+      const { queryClient, wrapper } = setup();
+      queryClient.setQueryData(factoryKeys.intakeRoutes(FP), { intakeRoutes: [{ id: 'r1' }], canEdit: true });
+      const { result } = renderHook(() => useIntakeRouteWriter(FP), { wrapper });
+
+      const written = await act(() => result.current([{ kind: 'create', route: {} as never }]));
+      expect(written).toEqual({ created: [{ id: 'r2' }], rules: [{ id: 'r1' }, { id: 'r2' }] });
+    });
+
+    it('answers without the rules when they fail to read, so the rule is not created twice', async () => {
+      let creates = 0;
+      server.use(
+        http.post(`${API}/intake-routes`, () => {
+          creates += 1;
+          return HttpResponse.json({ intakeRoute: { id: 'r2' } });
+        }),
+        http.get(`${API}/intake-routes`, () => HttpResponse.json({ error: 'unavailable' }, { status: 503 })),
+      );
+      const { wrapper } = setup();
+      const { result } = renderHook(() => useIntakeRouteWriter(FP), { wrapper });
+
+      const written = await act(() => result.current([{ kind: 'create', route: {} as never }]));
+      expect(written).toEqual({ created: [{ id: 'r2' }], rules: undefined });
+      expect(creates).toBe(1);
     });
   });
 

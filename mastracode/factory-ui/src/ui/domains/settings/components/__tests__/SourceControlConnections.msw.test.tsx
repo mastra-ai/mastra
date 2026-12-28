@@ -36,7 +36,7 @@ type GitLabProvider = 'gitlab' | 'gitlab-self-hosted';
 /** The platform's two GitLab providers: `gitlab` lists both kinds of connection, `gitlab-self-hosted` its own. */
 function gitlabAccounts(initial: GitLabConnection[]) {
   const connections = [...initial];
-  const minted: Array<{ provider: GitLabProvider; kind: 'connect' | 'reconnect'; id: string }> = [];
+  const minted: Array<{ provider: GitLabProvider; kind: 'connect' | 'reconnect'; id: string; hostname?: string }> = [];
   const listedBy = (provider: GitLabProvider) =>
     connections.filter(connection => provider === 'gitlab' || connection.integrationId === provider);
   const session = (provider: GitLabProvider, id: string) => ({
@@ -60,12 +60,22 @@ function gitlabAccounts(initial: GitLabConnection[]) {
     http.get(`${PLATFORM_URL}/:provider/connections`, ({ params }) =>
       HttpResponse.json({ connections: listedBy(params.provider as GitLabProvider) }),
     ),
-    http.post(`${PLATFORM_URL}/:provider/connect-session`, ({ params }) => {
+    http.post(`${PLATFORM_URL}/:provider/connect-session`, async ({ params, request }) => {
       const provider = params.provider as GitLabProvider;
+      // As the platform: a self-hosted session pins its instance, so the hostname must come with the mint request.
+      const text = await request.text();
+      const body = (text ? JSON.parse(text) : {}) as { params?: Record<string, string> };
+      const hostname = body.params?.hostname;
+      if (provider === 'gitlab-self-hosted' && !hostname) {
+        return HttpResponse.json(
+          { error: 'platform_request_failed', message: 'A GitLab instance hostname is required.' },
+          { status: 400 },
+        );
+      }
       const id = provider === 'gitlab' ? 'new-account' : 'new-self-hosted';
       const accountLabel = provider === 'gitlab' ? 'New account' : 'New instance';
       connections.push({ id, integrationId: provider, status: 'active', accountLabel });
-      minted.push({ provider, kind: 'connect', id });
+      minted.push({ provider, kind: 'connect', id, ...(hostname ? { hostname } : {}) });
       return HttpResponse.json(session(provider, id), { status: 201 });
     }),
     http.post(`${PLATFORM_URL}/:provider/connections/:id/reconnect-session`, ({ params }) => {
@@ -191,7 +201,9 @@ describe('Source control connections', () => {
     await userEvent.click(connect);
 
     expect(await within(sourceControl()).findByText('New instance')).toBeInTheDocument();
-    expect(minted).toEqual([{ provider: 'gitlab-self-hosted', kind: 'connect', id: 'new-self-hosted' }]);
+    expect(minted).toEqual([
+      { provider: 'gitlab-self-hosted', kind: 'connect', id: 'new-self-hosted', hostname: 'gitlab.example.com' },
+    ]);
     expect(authCalls).toEqual([
       {
         integrationId: 'gitlab-self-hosted',

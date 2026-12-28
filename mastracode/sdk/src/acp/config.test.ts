@@ -1,6 +1,40 @@
 import type { AgentSideConnection } from '@agentclientprotocol/sdk';
 import type { AgentController, AgentControllerEvent, Session } from '@mastra/core/agent-controller';
 import { describe, expect, it, vi } from 'vitest';
+
+// The generated model catalog is regenerated on a schedule and drops models as
+// providers retire them, so these tests pin the reasoning options of the models
+// they use instead of reading the live catalog.
+const { catalogReasoningOptions } = vi.hoisted(() => {
+  const effort = (...values: string[]) => ({ type: 'effort', values });
+  const toggle = { type: 'toggle' };
+  return {
+    catalogReasoningOptions: {
+      'anthropic/claude-opus-4-7': [toggle, effort('low', 'medium', 'high', 'xhigh', 'max')],
+      'anthropic/claude-sonnet-4-6': [
+        toggle,
+        effort('low', 'medium', 'high', 'max'),
+        { type: 'budget_tokens', min: 1024 },
+      ],
+      'google/gemini-2.0-flash': undefined,
+      'google/gemini-3-pro-preview': undefined,
+      'openai/gpt-5.1': [effort('none', 'low', 'medium', 'high')],
+      'openai/gpt-5.5': [effort('none', 'low', 'medium', 'high', 'xhigh')],
+      'openai/gpt-5.5-pro': [effort('medium', 'high', 'xhigh')],
+      'openai/gpt-5.6-sol': [effort('none', 'low', 'medium', 'high', 'xhigh', 'max')],
+      'openrouter/openai/gpt-4.1-mini': [],
+    } as Record<string, unknown[] | undefined>,
+  };
+});
+
+vi.mock('@mastra/core/llm', async importOriginal => ({
+  ...(await importOriginal<typeof import('@mastra/core/llm')>()),
+  getModelReasoningOptions: (modelId: string) => {
+    if (!(modelId in catalogReasoningOptions)) throw new Error(`Pin reasoning options for ${modelId} in this test`);
+    return catalogReasoningOptions[modelId];
+  },
+}));
+
 import type { ThinkingLevelSetting } from '../thinking.js';
 import { MastraCodeAcpAgent } from './agent.js';
 
@@ -123,8 +157,8 @@ describe('ACP session configuration', () => {
   it.each([
     ['anthropic/claude-opus-4-7', 'xhigh', 'anthropic/claude-sonnet-4-6', 'high'],
     ['anthropic/claude-opus-4-7', 'xhigh', 'google/gemini-3-pro-preview', 'high'],
-    ['openai/gpt-5.5', 'xhigh', 'openai/gpt-5', 'high'],
-    ['anthropic/claude-opus-4-7', 'medium', 'openai/gpt-5-pro', 'high'],
+    ['openai/gpt-5.5', 'xhigh', 'openai/gpt-5.1', 'high'],
+    ['anthropic/claude-opus-4-7', 'low', 'openai/gpt-5.5-pro', 'medium'],
   ] as const)(
     'keeps %s at %s after a round trip through %s, which runs it as %s',
     async (modelId, savedLevel, otherModelId, otherRunLevel) => {

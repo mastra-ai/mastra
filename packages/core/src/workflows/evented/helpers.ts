@@ -3,7 +3,11 @@
  */
 
 import { TripWire } from '../../agent/trip-wire';
+import type { Mastra } from '../../mastra';
+import { EntityType, SpanType, getOrCreateSpan } from '../../observability';
+import type { AnySpan, TracingContext, TracingPolicy } from '../../observability';
 import { MASTRA_AUTH_TOKEN_KEY } from '../../request-context';
+import type { RequestContext } from '../../request-context';
 import type { ProcessorArgs } from './workflow-event-processor';
 
 /**
@@ -42,6 +46,22 @@ export function markNonRedeliverable<T extends Error>(error: T): T {
 
 export function isNonRedeliverable(error: unknown): boolean {
   return typeof error === 'object' && error !== null && (error as any)[NON_REDELIVERABLE] === true;
+}
+
+/** Errors that rejected a run's start before its dispatch. Kept apart from the errors, so a frozen one counts too. */
+const undispatchedErrors = new WeakSet<object>();
+
+/**
+ * Marks an error that rejected a run's start before its `workflow.start` event was published. No worker got the run,
+ * so a caller that leaves the run's end to the workers has to end it itself. A non-object error cannot be marked.
+ */
+export function markUndispatched(error: unknown): void {
+  if (typeof error === 'object' && error !== null) undispatchedErrors.add(error);
+}
+
+/** Whether `error` rejected a run's start before any worker got the run. See {@link markUndispatched}. */
+export function isUndispatched(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && undispatchedErrors.has(error);
 }
 
 /**
@@ -146,4 +166,51 @@ export interface ResolveStateParams {
 export function resolveCurrentState(params: ResolveStateParams): Record<string, unknown> {
   const { stepResult, stepResults, state } = params;
   return (stepResult as any)?.__state ?? stepResults?.__state ?? state ?? {};
+}
+
+/**
+ * Opens the WORKFLOW_RUN span of an evented run. `EventedRun.start()` opens it for its caller. The event
+ * processor opens it for a run that reaches a worker without one (`startAsync()`, a scheduled fire).
+ */
+export function startWorkflowRunSpan({
+  workflowId,
+  runId,
+  resourceId,
+  ...options
+}: {
+  workflowId: string;
+  runId: string;
+  resourceId?: string;
+  input: unknown;
+  tracingPolicy?: TracingPolicy;
+  tracingContext?: TracingContext;
+  requestContext: RequestContext;
+  mastra?: Mastra;
+}) {
+  return getOrCreateSpan({
+    type: SpanType.WORKFLOW_RUN,
+    outcome: null,
+    name: `workflow run: '${workflowId}'`,
+    entityType: EntityType.WORKFLOW_RUN,
+    entityId: workflowId,
+    entityName: workflowId,
+    metadata: { resourceId, runId },
+    ...options,
+  });
+}
+
+/**
+ * Ends the whole span tree of a canceled run. A step that ignores `abortSignal` keeps running, so the
+ * engine may never unwind and no span in the tree would otherwise end.
+ */
+export function endCanceledRunSpan(span: AnySpan | undefined) {
+  // Older observability implementations may only support end({ endTree: true }).
+  const endTree = span?.endTree ?? span?.end;
+  endTree?.call(span, {
+    endTree: true,
+    outcome: 'abort',
+    stopReason: 'caller_cancelled',
+    stopReasonContext: null,
+    attributes: { status: 'canceled' },
+  });
 }

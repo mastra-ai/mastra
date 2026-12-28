@@ -45,6 +45,23 @@ describe('TraceScoresListView', () => {
     });
   });
 
+  describe('when a later page comes back empty', () => {
+    it('keeps Prev so the reader can go back', () => {
+      const onPageChange = vi.fn<(page: number) => void>();
+      renderWithProviders(
+        <TraceScoresListView
+          scores={scoresResponse([], false, 1)}
+          onScoreSelect={() => {}}
+          onPageChange={onPageChange}
+        />,
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: 'Prev' }));
+
+      expect(onPageChange).toHaveBeenCalledWith(0);
+    });
+  });
+
   describe('when the host has more scores to page through', () => {
     it('asks the host for the next page', () => {
       const onPageChange = vi.fn<(page: number) => void>();
@@ -62,9 +79,9 @@ describe('TraceScoresListView', () => {
     });
   });
 
-  describe('when the scores are still loading', () => {
+  describe('when the host is still loading the scores', () => {
     it('shows no empty state yet', () => {
-      renderWithProviders(<TraceScoresListView isLoading onScoreSelect={() => {}} onPageChange={() => {}} />);
+      renderWithProviders(<TraceScoresListView.Skeleton />);
 
       expect(screen.queryByText('No scores yet. Score this trace to see results here.')).toBeNull();
     });
@@ -103,6 +120,23 @@ describe('TraceScoresTabView', () => {
       fireEvent.click(screen.getByRole('button', { name: /^Score / }));
 
       expect(onScoreSelect).toHaveBeenCalledWith('score-42');
+    });
+  });
+
+  describe('when a later page comes back empty', () => {
+    it('keeps Prev so the reader can go back', () => {
+      const onPageChange = vi.fn<(page: number) => void>();
+      renderWithProviders(
+        <TraceScoresTabView
+          scores={scoresResponse([], false, 1)}
+          onScoreSelect={() => {}}
+          onPageChange={onPageChange}
+        />,
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: 'Prev' }));
+
+      expect(onPageChange).toHaveBeenCalledWith(0);
     });
   });
 

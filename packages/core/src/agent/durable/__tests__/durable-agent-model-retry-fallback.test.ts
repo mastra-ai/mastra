@@ -17,7 +17,7 @@
  * ladder treats as retryable (an `APICallError`-tagged Error with `isRetryable`), so the
  * recording model's own request array tells how many attempts the loop made.
  *
- * COR-1390 is declared below for `retry`, `call-time` and `fallback`, on durable and evented:
+ * Differences are declared below for `retry`, `call-time` and `fallback`, on durable and evented:
  * durable and evented own the retry loop, so every model attempt emits its own `step-start`;
  * plain injects a single `step-start` from the AI SDK's result callback. Each failed attempt
  * therefore adds one `step-start` chunk to the public stream that plain never streams
@@ -36,7 +36,7 @@
  *
  * `retry-zero` now runs through the same helper as the successful variants. Its
  * call-level failure produces an identical `finish.stepResult` on every engine,
- * so that COR-1390 declaration is not applicable to this scenario.
+ * so that declaration is not applicable to this scenario.
  */
 import type { LanguageModelV2 } from '@ai-sdk/provider-v5';
 import { describe, expect, it } from 'vitest';
@@ -143,7 +143,7 @@ async function runRetryZero() {
 }
 
 // ---------------------------------------------------------------------------
-// COR-1390 declarations (durable and evented)
+// Declared differences (durable and evented)
 // ---------------------------------------------------------------------------
 
 /**
@@ -177,7 +177,7 @@ function withExtraAttemptStarts(plain: EngineObservation, attempts: number): Eng
 function extraStepStartDifference(attempts: number): EngineDifference {
   return {
     reason:
-      `COR-1390: durable and evented own the retry loop, so each of the ${attempts} model attempts emits its own ` +
+      `durable and evented own the retry loop, so each of the ${attempts} model attempts emits its own ` +
       `step-start where plain injects a single one from the AI SDK's result callback: ${attempts - 1} extra ` +
       'step-start chunk(s) on the public stream, with the requests the model sees unchanged.',
     expect: plain => withExtraAttemptStarts(plain, attempts),
@@ -312,7 +312,7 @@ describe('T27 model retry and fallback (plain, durable, evented)', () => {
     expect(plain.text).toBe('recovered after retries');
     expect(plain.stepCount).toBe(1);
     expect(plain.usage).toEqual({ ...REPORTED_USAGE, raw: REPORTED_USAGE });
-    // The two extra step-starts durable and evented stream are the declared COR-1390 difference.
+    // The two extra step-starts durable and evented stream are the declared difference.
     expect(plain.chunkTypes).toEqual(PLAIN_SINGLE_STEP_CHUNK_TYPES);
   });
 
@@ -325,7 +325,7 @@ describe('T27 model retry and fallback (plain, durable, evented)', () => {
     const plain = turnOf(results, 'plain');
     expect(plain.text).toBe('recovered after retries');
     expect(plain.stepCount).toBe(1);
-    // The two extra step-starts durable and evented stream are the declared COR-1390 difference.
+    // The two extra step-starts durable and evented stream are the declared difference.
     expect(plain.chunkTypes).toEqual(PLAIN_SINGLE_STEP_CHUNK_TYPES);
   });
 
@@ -366,7 +366,7 @@ describe('T27 model retry and fallback (plain, durable, evented)', () => {
       expectHarnessSuccess(turn);
       expect(turn.text).toBe(FALLBACK_TEXT);
     }
-    // The single extra step-start durable and evented stream is the declared COR-1390 difference.
+    // The single extra step-start durable and evented stream is the declared difference.
     expect(turnOf(results, 'plain').chunkTypes).toEqual(PLAIN_SINGLE_STEP_CHUNK_TYPES);
   });
 });

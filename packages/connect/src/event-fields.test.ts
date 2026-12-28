@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
-import { eventFields, eventTypes, matchesConnectEventFields, unknownConnectEventFields } from './event-fields.js';
+import {
+  eventFieldOptions,
+  eventFields,
+  eventTypes,
+  matchesConnectEventFields,
+  unknownConnectEventFields,
+} from './event-fields.js';
 
 describe('eventFields', () => {
   it('lists the fields a GitHub pull request review can be filtered on', () => {
@@ -31,6 +37,22 @@ describe('eventFields', () => {
     expect(eventFields('github', 'not_an_event')).toBeUndefined();
     expect(eventFields('acme', 'order.created')).toBeUndefined();
     expect(eventFields('github', 'constructor')).toBeUndefined();
+  });
+});
+
+describe('eventFieldOptions', () => {
+  it('leaves a nested path open when another event allows arbitrary values at its parent', () => {
+    expect(eventFields('slack', 'reaction_added')).toContain('event.item.type');
+    expect(eventFieldOptions('slack', 'event.item.type')).toBeUndefined();
+  });
+
+  it('uses typed GitHub values without restricting open-ended fields', () => {
+    expect(eventFieldOptions('github', 'action')).toContain('opened');
+    expect(eventFieldOptions('github', 'pull_request.state')).toEqual(['closed', 'open']);
+    expect(eventFieldOptions('github', 'pull_request.merged')).toEqual([false, true]);
+    expect(eventFieldOptions('github', 'issue.labels[].name')).toBeUndefined();
+    expect(eventFieldOptions('github', 'repository.full_name')).toBeUndefined();
+    expect(eventFieldOptions('constructor', 'action')).toBeUndefined();
   });
 });
 

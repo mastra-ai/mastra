@@ -21,7 +21,7 @@ export const discordAgent = new Agent({
   name: 'Discord agent',
   instructions:
     'You help people send and manage messages, and manage channels, threads, roles, members, and webhooks in Discord.',
-  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  model: '__ROUTER_OPENAI_MODEL_LUNA__',
   tools: tools({ providers: ['discord'] }),
 })
 ```

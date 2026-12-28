@@ -19,16 +19,16 @@
 import type {
   CredentialTenant as SdkCredentialTenant,
   CredentialTenantResolver,
+  CredentialTenantResolverOptions,
 } from '@mastra/code-sdk/agents/credential-resolver';
 import {
   prepareCredentialTenant,
   resolveTenantFromRequestContext,
   setCredentialStoreProvider,
 } from '@mastra/code-sdk/agents/credential-resolver';
-import { getOAuthProvider, PROVIDER_DEFAULT_MODELS } from '@mastra/code-sdk/auth/storage';
+import { getOAuthProvider } from '@mastra/code-sdk/auth/storage';
 import type { AuthCredential, CredentialStore, OAuthAccountRecord, OAuthCredential } from '@mastra/code-sdk/auth/types';
-import { MASTRA_GATEWAY_PROVIDER } from '@mastra/code-sdk/onboarding/settings';
-import { MASTRA_GATEWAY_PREFIX } from '@mastra/code-sdk/providers/model-ids';
+import { BUILTIN_MODEL_PACKS } from '@mastra/code-sdk/onboarding/builtin-model-packs';
 import type { RequestContext } from '@mastra/core/request-context';
 import type { MiddlewareHandler } from 'hono';
 
@@ -337,11 +337,13 @@ function storeFor(tenant: SdkCredentialTenant, credentials: ModelCredentialsStor
  * the `loadStoredApiKeysIntoEnv` env side-channel. `deploymentProviders` are
  * the providers the operator opted in to authenticate with the server
  * process's own credentials (see `MastraFactoryConfig.deploymentModelProviders`).
+ * `resolverOptions` is passed to the SDK with `resolveTenant` (its policy reuse opt-in).
  */
 export function registerTenantCredentialResolver(
   credentials: ModelCredentialsStorage,
   deploymentProviders: ReadonlySet<string> = new Set(),
   resolveTenant?: CredentialTenantResolver,
+  resolverOptions?: CredentialTenantResolverOptions,
 ): void {
   registeredCredentials = credentials;
   registeredDeploymentProviders = deploymentProviders;
@@ -355,6 +357,7 @@ export function registerTenantCredentialResolver(
           return tenant;
         }
       : undefined,
+    resolverOptions,
   );
 }
 
@@ -387,10 +390,15 @@ export async function primeTenantCredentialsForTenant(tenant: SdkCredentialTenan
   }
 }
 
+function storeCanUseModel(store: TenantCredentialStore, modelId: string): boolean {
+  const provider = modelId.split('/')[0] ?? '';
+  return store.get(getAuthProviderId(provider)) !== undefined || store.allowsDeploymentCredentials(provider);
+}
+
 /**
  * The model a session should fall back to when its scope has no chosen default:
- * the provider default (`PROVIDER_DEFAULT_MODELS`) of the first provider the
- * tenant is connected to. Returns `undefined` when `currentModelId` is already
+ * the built-in Build model of the first connected provider in pack order.
+ * Gateway comes last. Returns `undefined` when `currentModelId` is already
  * usable, when no connected provider has a default, or before registration.
  */
 export async function resolveTenantProviderDefaultModel(
@@ -400,16 +408,18 @@ export async function resolveTenantProviderDefaultModel(
   if (!registeredCredentials) return undefined;
   const store = storeFor(tenant, registeredCredentials);
   await store.ensureFresh();
-  const usable = (modelId: string) => {
-    const provider = modelId.split('/')[0] ?? '';
-    return store.get(getAuthProviderId(provider)) !== undefined || store.allowsDeploymentCredentials(provider);
-  };
-  if (currentModelId && usable(currentModelId)) return undefined;
-  const providerDefault = Object.entries(PROVIDER_DEFAULT_MODELS).find(
-    ([provider]) => store.get(provider) !== undefined,
-  )?.[1];
-  if (providerDefault) return providerDefault;
-  return store.get(MASTRA_GATEWAY_PROVIDER) ? `${MASTRA_GATEWAY_PREFIX}anthropic/claude-opus-5.5` : undefined;
+  if (currentModelId && storeCanUseModel(store, currentModelId)) return undefined;
+  return Object.entries(BUILTIN_MODEL_PACKS).find(
+    ([provider, pack]) => pack.build && store.get(getAuthProviderId(provider)) !== undefined,
+  )?.[1].build;
+}
+
+/** Whether the tenant has a credential for the model's provider. Always true before registration. */
+export async function tenantCanUseModel(tenant: SdkCredentialTenant, modelId: string): Promise<boolean> {
+  if (!registeredCredentials) return true;
+  const store = storeFor(tenant, registeredCredentials);
+  await store.ensureFresh();
+  return storeCanUseModel(store, modelId);
 }
 
 /** Test hook: clear registration and cached tenant snapshots. */

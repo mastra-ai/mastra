@@ -187,7 +187,8 @@ describe('MemoryPG message paging round-trips', () => {
 
     expect(inFlight).toHaveLength(2);
     expect(inFlight.some(query => query.includes('AS "__total"'))).toBe(true);
-    expect(inFlight.some(query => query.includes('thread_id, "createdAt" FROM'))).toBe(true);
+    // An exact id with no context window is read in one keyed query (#33098).
+    expect(inFlight.some(query => query.includes('= ANY('))).toBe(true);
     expect(result.messages.map(message => message.id)).toEqual(['message-1', 'message-2', 'message-9']);
   });
 

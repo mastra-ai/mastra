@@ -22,6 +22,14 @@ describe('getResultOutputText', () => {
     });
   });
 
+  describe('when the result is an agent-controller result', () => {
+    it('returns the session text, in the list too', () => {
+      const result = { targetType: 'agent-controller' as const, output: { text: 'Fixed it.' } };
+      expect(getResultOutputText(result)).toBe('Fixed it.');
+      expect(getResultOutputPreview(result)).toBe('Fixed it.');
+    });
+  });
+
   describe('when the result is a workflow result', () => {
     it('returns undefined', () => {
       expect(getResultOutputText(workflowResult)).toBeUndefined();

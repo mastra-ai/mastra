@@ -8,7 +8,8 @@ export interface LogsToolbarProps {
   onRemoveAll?: () => void;
   onSave?: () => void;
   onRemoveSaved?: () => void;
-  isLoading?: boolean;
+  /** Turns the applied filters and their actions off, e.g. while the host loads the logs they select. */
+  disabled?: boolean;
   filterFields: PropertyFilterField[];
   filterTokens: PropertyFilterToken[];
   onFilterTokensChange: (tokens: PropertyFilterToken[]) => void;
@@ -20,7 +21,7 @@ export function LogsToolbar({
   onRemoveAll,
   onSave,
   onRemoveSaved,
-  isLoading,
+  disabled,
   filterFields,
   filterTokens,
   onFilterTokensChange,
@@ -38,13 +39,13 @@ export function LogsToolbar({
         fields={filterFields}
         tokens={filterTokens}
         onTokensChange={onFilterTokensChange}
-        disabled={isLoading}
+        disabled={disabled}
         autoFocusFieldId={autoFocusFilterFieldId}
       />
 
       {hasActiveFilters && (
         <PropertyFilterActions
-          disabled={isLoading}
+          disabled={disabled}
           onClear={hasNonDefaultFilter ? onClear : undefined}
           onRemoveAll={onRemoveAll}
           onSave={onSave}

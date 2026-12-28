@@ -1,4 +1,5 @@
 import type { StorageCreateAgentInput, StorageUpdateAgentInput } from '@mastra/core/storage';
+import { alignStoredAgentModelList } from '@mastra/core/storage';
 import type { z } from 'zod/v4';
 
 import { HTTPException } from '../http-exception';
@@ -946,6 +947,11 @@ export const UPDATE_STORED_AGENT_ROUTE: ServerRoute<
           mcpClients = undefined;
           toolProviders = undefined;
         }
+      }
+
+      if (!isCodeBackedAgent(codeAgentForUpdate) && (model !== undefined || modelList !== undefined)) {
+        const saved = await agentsStore.getByIdResolved(storedAgentId, { status: 'draft' });
+        ({ model, modelList } = alignStoredAgentModelList({ model, modelList }, saved ?? {}));
       }
 
       if (shouldValidateStoredInstructions) {

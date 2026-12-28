@@ -44,6 +44,13 @@ export function durableRunOptions<I, O, E>(
   if (!config.targetType || !config.targetId) {
     throw notDurable('targetType', 'targetType and targetId must name a registered target');
   }
+  if (config.targetType === 'agent-controller') {
+    // Session creation checks the caller's user, which a durable run never stores.
+    throw notDurable(
+      'targetType',
+      'agent-controller sessions run as the calling user, who only exists in the starting process',
+    );
+  }
   for (const hook of ['beforeAll', 'afterAll', 'beforeEach', 'afterEach'] as const) {
     if (config[hook]) throw notDurable(hook, 'hooks are functions and only run in the starting process');
   }

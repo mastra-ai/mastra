@@ -88,7 +88,7 @@ function Stream({ wrap, onLineClick }: StreamProps) {
 }
 
 const meta = {
-  title: 'DataDisplay/LogStream',
+  title: 'Design System/DataDisplay/LogStream',
   component: Stream,
   parameters: { layout: 'padded' },
   args: { onLineClick: fn() },

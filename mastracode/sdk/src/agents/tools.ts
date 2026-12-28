@@ -75,6 +75,11 @@ export class LazyNotificationsStorage extends NotificationsStorage {
     return (await this.getNotificationsStorage()).updateNotificationsStatus(input);
   }
 
+  /** Forwarded like every other method, so the wrapper stays a full pass-through to the store. */
+  override async createNotificationOnce(input: CreateNotificationInput & { id: string }) {
+    return (await this.getNotificationsStorage()).createNotificationOnce(input);
+  }
+
   async dangerouslyClearAll() {
     return (await this.getNotificationsStorage()).dangerouslyClearAll();
   }

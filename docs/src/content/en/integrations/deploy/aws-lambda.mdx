@@ -60,7 +60,7 @@ USER mastra
 # Adapter / app configuration
 ENV PORT=8080
 ENV NODE_ENV=production
-ENV AWS_LWA_READINESS_CHECK_PATH="/api"
+ENV AWS_LWA_READINESS_CHECK_PATH="/health"
 
 # Start the Mastra server
 CMD ["node", ".mastra/output/index.mjs"]
@@ -178,19 +178,20 @@ This Dockerfile uses npm. If you're using pnpm, yarn, or another package manager
 
 ## Verify your deployment
 
-<Steps>
-  <StepItem>
-    Copy the **Function URL** from the Lambda console and visit `<your-function-url>/api/agents` in your browser. The response is a JSON list of your agents.
-  </StepItem>
+Copy the **Function URL** from the Lambda console and call the health check and the agents endpoint:
 
-  <StepItem>
-    You can now call your Mastra endpoints over HTTP.
+```bash
+curl <your-function-url>/health
+curl <your-function-url>/api/agents
+```
 
-    :::warning
-    For production deployments, set up [authentication](/docs/auth/overview) before exposing your endpoints publicly, restrict CORS origins to your trusted domains, use AWS IAM roles for secure access to other AWS services, and store sensitive environment variables in AWS Secrets Manager or Parameter Store.
-    :::
-  </StepItem>
-</Steps>
+The health check returns `{"success":true}`. The agents endpoint returns a JSON object keyed by agent ID with one entry for each agent registered on your `Mastra` instance. If you configured authentication, add your credentials to the second request, for example an `Authorization: Bearer <token>` header. If a request fails or times out, check the function's logs in CloudWatch.
+
+You can now call your Mastra endpoints over HTTP.
+
+:::warning
+For production deployments, set up [authentication](/docs/auth/overview) before exposing your endpoints publicly, restrict CORS origins to your trusted domains, use AWS IAM roles for secure access to other AWS services, and store sensitive environment variables in AWS Secrets Manager or Parameter Store.
+:::
 
 ## Next steps
 

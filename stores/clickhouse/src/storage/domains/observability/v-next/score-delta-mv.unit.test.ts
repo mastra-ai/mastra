@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { MV_SCORE_EVENTS_DELTA, TABLE_SCORE_EVENTS_DELTA } from './ddl';
-import { reconcileScoreDeltaMv } from '.';
+import { reconcileScoreDeltaMv } from './index';
 
 const legacyMv = `CREATE MATERIALIZED VIEW ${MV_SCORE_EVENTS_DELTA} AS SELECT scoreId FROM mastra_score_events`;
 const currentMv = `${legacyMv} WHERE scoreId NOT IN (SELECT scoreId FROM ${TABLE_SCORE_EVENTS_DELTA})`;

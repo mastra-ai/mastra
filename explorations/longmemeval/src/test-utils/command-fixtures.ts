@@ -1,5 +1,5 @@
 import type { LongMemEvalQuestion } from '../data/types';
-import { MockLanguageModelV2 } from './mock-model';
+import { MockLanguageModelV3, createMockTextResult } from './mock-model';
 
 export const testQuestions: LongMemEvalQuestion[] = [
   {
@@ -42,15 +42,7 @@ export const testQuestions: LongMemEvalQuestion[] = [
 
 /** Text model that always answers `text`, standing in for remote LLMs in command tests. */
 export function createTextModel(text: string) {
-  return new MockLanguageModelV2({
-    doGenerate: async () => ({
-      rawCall: { rawPrompt: null, rawSettings: {} },
-      finishReason: 'stop',
-      usage: { inputTokens: 10, outputTokens: 20, totalTokens: 30 },
-      content: [{ type: 'text', text }],
-      warnings: [],
-    }),
-  });
+  return new MockLanguageModelV3({ doGenerate: async () => createMockTextResult(text) });
 }
 
 /** Spinner stand-in: every method is a no-op that returns the spinner. */

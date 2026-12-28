@@ -32,6 +32,7 @@ import type {
   StorageBrowserRef,
   StorageMemoryRef,
 } from '@mastra/core/storage';
+import { alignStoredAgentModelList } from '@mastra/core/storage';
 import { convertSchemaToZod } from '@mastra/schema-compat';
 
 import type { AgentVersion, CreateVersionInput } from '@mastra/core/storage/domains/agents';
@@ -63,16 +64,6 @@ function runtimeModelListEntry(entry: StorageModelListEntry) {
     maxRetries: entry.maxRetries,
     ...(providerOptions && { providerOptions }),
   };
-}
-
-/**
- * The models a stored agent runs, in order: its saved `model` first, then the rest of its saved list. `model` leads
- * even when the list was saved with another head, so editing only the model still changes what runs.
- */
-function runtimeModelList(model: string, modelList: StorageModelListEntry[]) {
-  const entries = modelList.map(runtimeModelListEntry);
-  const head = entries.find(entry => entry.model === model) ?? { id: model, model };
-  return [head, ...entries.filter(entry => entry !== head)];
 }
 
 type AgentEditorConfig =
@@ -309,6 +300,19 @@ export class EditorAgentNamespace extends CrudEditorNamespace<
     );
     if ('workspace' in providedConfig) {
       await this.ensureStoredWorkspaceRefs(providedConfig.workspace);
+    }
+
+    if (
+      (providedConfig.model !== undefined || providedConfig.modelList !== undefined) &&
+      !this.getCodeDefinedAgent(input.id)
+    ) {
+      const saved = await store.getByIdResolved(input.id, { status: 'draft' });
+      const { model, modelList } = alignStoredAgentModelList(
+        { model: providedConfig.model, modelList: providedConfig.modelList },
+        saved ?? {},
+      );
+      if (model !== undefined) providedConfig.model = model;
+      if (modelList !== undefined) providedConfig.modelList = modelList;
     }
 
     if (Object.keys(providedConfig).length > 0) {
@@ -1169,10 +1173,10 @@ export class EditorAgentNamespace extends CrudEditorNamespace<
       model = `${staticModelConfig.provider}/${staticModelConfig.name}`;
     }
 
-    // A conditional model keeps choosing per request; a saved list adds fallbacks to a static model only.
+    // A conditional model keeps choosing per request; a static model runs the saved list in its saved order.
     const modelList =
       typeof model === 'string' && storedAgent.modelList?.length
-        ? runtimeModelList(model, storedAgent.modelList)
+        ? storedAgent.modelList.map(runtimeModelListEntry)
         : undefined;
 
     // Default options (object): accumulate by merging from all matching variants.

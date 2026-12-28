@@ -66,6 +66,7 @@ export async function listSessionNotifications(
 ): Promise<NotificationRecord[]> {
   return notifications
     ? notifications.listNotifications({
+        order: 'newest',
         threadId,
         source: FACTORY_SESSION_NOTIFICATION_SOURCE,
         limit: SIDE_SESSION_NOTIFICATION_SCAN,

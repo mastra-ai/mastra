@@ -57,6 +57,17 @@ describe('experimental agent selection', () => {
   it('uses settings when the environment is unset', () => {
     expect(resolveExperimentalAgent({ experimentalAgent: 'durable' }, {})).toBe('durable');
   });
+
+  // A host such as Factory needs evented runs so a dead worker's step is redelivered,
+  // whatever the machine's env or settings pick.
+  it.each([
+    [{}, {}],
+    [{ MASTRACODE_EXPERIMENTAL_AGENT: 'durable' }, {}],
+    [{}, { experimentalAgent: 'durable' as const }],
+    [{ MASTRACODE_EXPERIMENTAL_AGENT: 'not-an-engine' }, {}],
+  ])('runs evented when the host asks for it (env %j, settings %j)', (env, settings) => {
+    expect(resolveExperimentalAgent(settings, env, 'evented')).toBe('evented');
+  });
 });
 
 describe('evented storage version', () => {

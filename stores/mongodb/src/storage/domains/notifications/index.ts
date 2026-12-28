@@ -109,6 +109,38 @@ function rowToNotification(row: Record<string, any>): NotificationRecord {
   };
 }
 
+/**
+ * The document a new notification starts as. `createNotification` and `createNotificationOnce`
+ * both insert it, so a field added here reaches both.
+ */
+function buildNotificationRecord(input: CreateNotificationInput, id: string): NotificationRecord {
+  const now = input.createdAt ?? new Date();
+  return {
+    id,
+    threadId: input.threadId,
+    source: input.source,
+    kind: input.kind,
+    priority: input.priority ?? 'medium',
+    status: 'pending',
+    summary: input.summary,
+    payload: cloneValue(input.payload),
+    resourceId: input.resourceId,
+    agentId: input.agentId,
+    sourceId: input.sourceId,
+    dedupeKey: input.dedupeKey,
+    coalesceKey: input.coalesceKey,
+    coalescedCount: 1,
+    attributes: cloneValue(input.attributes),
+    createdAt: now,
+    updatedAt: now,
+    deliverAt: input.deliverAt,
+    summaryAt: input.summaryAt,
+    deliveryReason: input.deliveryReason,
+    deliveryAttempts: 0,
+    metadata: cloneValue(input.metadata),
+  };
+}
+
 function recordToDocument(record: NotificationRecord): Record<string, unknown> {
   return {
     ...record,
@@ -250,37 +282,18 @@ export class NotificationsMongoDB extends NotificationsStorage {
       return updated;
     }
 
-    const now = input.createdAt ?? new Date();
-    const record: NotificationRecord = {
-      id: input.id ?? globalThis.crypto.randomUUID(),
-      threadId: input.threadId,
-      source: input.source,
-      kind: input.kind,
-      priority: input.priority ?? 'medium',
-      status: 'pending',
-      summary: input.summary,
-      payload: cloneValue(input.payload),
-      resourceId: input.resourceId,
-      agentId: input.agentId,
-      sourceId: input.sourceId,
-      dedupeKey: input.dedupeKey,
-      coalesceKey: input.coalesceKey,
-      coalescedCount: 1,
-      attributes: cloneValue(input.attributes),
-      createdAt: now,
-      updatedAt: now,
-      deliverAt: input.deliverAt,
-      summaryAt: input.summaryAt,
-      deliveryReason: input.deliveryReason,
-      deliveryAttempts: 0,
-      metadata: cloneValue(input.metadata),
-    };
+    const record = buildNotificationRecord(input, input.id ?? globalThis.crypto.randomUUID());
 
     await collection.insertOne(recordToDocument(record));
     return cloneRecord(record);
   }
 
   async listNotifications(input: ListNotificationsInput): Promise<NotificationRecord[]> {
+    const order = input.order ?? 'newest';
+    if (input.cursor && input.cursor.order !== order)
+      throw new Error('Notification cursor order must match request order');
+    const field = order === 'oldest' ? 'createdAt' : 'updatedAt';
+    const direction = order === 'oldest' ? 1 : -1;
     const filter: Filter<Record<string, any>> = { threadId: input.threadId };
     if (input.status) filter.status = Array.isArray(input.status) ? { $in: input.status } : input.status;
     if (input.priority) filter.priority = Array.isArray(input.priority) ? { $in: input.priority } : input.priority;
@@ -292,8 +305,20 @@ export class NotificationsMongoDB extends NotificationsStorage {
       filter.$or = [{ summary: { $regex: search, $options: 'i' } }, { kind: { $regex: search, $options: 'i' } }];
     }
 
+    if (input.cursor) {
+      const boundary = input.cursor.order === 'oldest' ? input.cursor.createdAt : input.cursor.updatedAt;
+      const comparison = order === 'oldest' ? '$gt' : '$lt';
+      filter.$and = [
+        {
+          $or: [{ [field]: { [comparison]: boundary } }, { [field]: boundary, id: { [comparison]: input.cursor.id } }],
+        },
+      ];
+    }
     const collection = await this.getCollection();
-    const cursor = collection.find(filter).sort({ updatedAt: -1 });
+    const cursor = collection
+      .find(filter)
+      .collation({ locale: 'simple' })
+      .sort({ [field]: direction, id: direction });
     if (input.limit) cursor.limit(input.limit);
     const rows = await cursor.toArray();
     return rows.map(row => rowToNotification(row));
@@ -378,6 +403,80 @@ export class NotificationsMongoDB extends NotificationsStorage {
       for (const row of rows) updated.push(rowToNotification(row));
     }
     return updated;
+  }
+
+  /**
+   * Reads the row first, so sends in sequence are collapsed even without the unique
+   * `{ threadId, id }` index (`skipDefaultIndexes` and no such index of your own). Racing sends
+   * are decided by that index: the losing `insertOne` fails with a duplicate-key error, and
+   * without the index both can store a row. An existing `failed` row is revived with one filtered
+   * `findOneAndUpdate`; any other row is returned as stored.
+   *
+   * The result type is inlined so this adapter's `.d.ts` stays valid against older
+   * @mastra/core versions that predate the method.
+   */
+  override async createNotificationOnce(
+    input: CreateNotificationInput & { id: string },
+  ): Promise<{ record: NotificationRecord; created: boolean }> {
+    const collection = await this.getCollection();
+
+    // Both lookups read from the primary: with secondary reads configured, replication lag could
+    // hide a row the primary already holds, and a duplicate send would then throw.
+    const readStored = () =>
+      collection.findOne({ threadId: input.threadId, id: input.id }, { readPreference: 'primary' });
+    // A row pruned between the conflict and the read is gone, so the insert is tried once more.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const stored = await readStored();
+      if (!stored) {
+        // Not stored, so a later `createNotification` with the same keys cannot fold into this row.
+        const record = buildNotificationRecord({ ...input, dedupeKey: undefined, coalesceKey: undefined }, input.id);
+        try {
+          await collection.insertOne(recordToDocument(record));
+          return { record: cloneRecord(record), created: true };
+        } catch (error) {
+          if ((error as { code?: unknown })?.code !== 11000) throw error;
+        }
+      }
+
+      const revived = await collection.findOneAndUpdate(
+        { threadId: input.threadId, id: input.id, status: 'failed' },
+        {
+          $set: {
+            source: input.source,
+            kind: input.kind,
+            summary: input.summary,
+            priority: input.priority ?? 'medium',
+            payload: cloneValue(input.payload) ?? null,
+            sourceId: input.sourceId ?? null,
+            attributes: cloneValue(input.attributes) ?? null,
+            metadata: cloneValue(input.metadata) ?? null,
+            deliverAt: input.deliverAt ?? null,
+            status: 'pending',
+            deliveryAttempts: 0,
+            lastDeliveryError: null,
+            lastDeliveryAttemptAt: null,
+            deliveredAt: null,
+            summaryAt: input.summaryAt ?? null,
+            summarySignalId: null,
+            agentId: input.agentId ?? null,
+            resourceId: input.resourceId ?? null,
+            deliveryReason: input.deliveryReason ?? null,
+            deliveredSignalId: null,
+            coalescedCount: 1,
+            // A revived row is a keyed row now, which never coalesces.
+            dedupeKey: null,
+            coalesceKey: null,
+            updatedAt: new Date(),
+          },
+        },
+        { returnDocument: 'after' },
+      );
+      if (revived) return { record: rowToNotification(revived), created: true };
+
+      const existing = await readStored();
+      if (existing) return { record: rowToNotification(existing), created: false };
+    }
+    throw new Error(`Notification ${input.id} could not be created for thread ${input.threadId}`);
   }
 
   private async findCoalescable(input: CreateNotificationInput): Promise<NotificationRecord | undefined> {

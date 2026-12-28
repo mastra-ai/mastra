@@ -180,6 +180,48 @@ describe('MemorySettings', () => {
     expect(screen.queryByRole('heading', { name: 'No models configured' })).not.toBeInTheDocument();
   });
 
+  it("shows a member the Factory's memory settings without letting them change them", async () => {
+    const writes: unknown[] = [];
+    server.use(
+      http.get(`${TEST_BASE_URL}/web/config/providers`, () =>
+        HttpResponse.json({ providers: [{ provider: 'openai', source: 'stored' }], orgKeyAdmin: false }),
+      ),
+      http.get(OM_URL, ({ request }) => {
+        const params = new URL(request.url).searchParams;
+        return HttpResponse.json({ config: omConfig(params.get('factoryId') === 'fp-1' ? 50_000 : 10_000) });
+      }),
+      http.put(`${OM_URL}/thresholds`, async ({ request }) => {
+        writes.push(await request.json());
+        return HttpResponse.json({ ok: true, config: omConfig(20_000) });
+      }),
+    );
+    const user = userEvent.setup();
+    renderMemory();
+
+    const factory = screen.getByRole('region', { name: 'Factory memory' });
+    expect(
+      await within(factory).findByText("Only organization admins can change the Factory's memory settings."),
+    ).toBeInTheDocument();
+    expect(within(factory).getByRole('textbox', { name: 'Observe after' })).toHaveValue('50,000');
+    expect(within(factory).getByRole('textbox', { name: 'Observe after' })).toBeDisabled();
+    expect(within(factory).getByRole('textbox', { name: 'Reflect after' })).toBeDisabled();
+    expect(within(factory).getByRole('combobox', { name: 'Observer model' })).toBeDisabled();
+    expect(within(factory).getByRole('combobox', { name: 'Reflector model' })).toBeDisabled();
+    for (const choice of within(factory).getAllByRole('radio')) {
+      expect(choice).toHaveAttribute('aria-disabled', 'true');
+    }
+
+    // Their own memory settings stay theirs to change.
+    const personal = screen.getByRole('region', { name: 'Personal memory' });
+    expect(within(personal).queryByText(/Only organization admins/)).not.toBeInTheDocument();
+    const personalThreshold = within(personal).getByRole('textbox', { name: 'Observe after' });
+    expect(personalThreshold).toBeEnabled();
+    await user.clear(personalThreshold);
+    await user.type(personalThreshold, '20000');
+    await user.tab();
+    await waitFor(() => expect(writes).toEqual([{ sessionId: 'session-1', observationThreshold: 20_000 }]));
+  });
+
   it('points to Models settings while no provider is connected', async () => {
     stubProviders([{ provider: 'openai', source: 'none' }]);
     renderMemory();

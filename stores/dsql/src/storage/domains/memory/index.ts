@@ -38,6 +38,7 @@ import type {
 import { withRetry } from '../../../shared/retry';
 import { DsqlDB, resolveDsqlConfig } from '../../db';
 import type { DsqlDomainConfig } from '../../db';
+import { normalizeDefaultIndexNames } from '../../db/constraint-utils';
 import { assertRunFence, DB_NOW_MS, isRetriableRunFenceWrite, withRunFence } from '../../db/run-fencing';
 import type { Queryable } from '../../db/run-fencing';
 import { getTableName, getSchemaName } from '../utils';
@@ -124,7 +125,7 @@ export class MemoryDSQL extends MemoryStorage {
    */
   getDefaultIndexDefinitions(): CreateIndexOptions[] {
     const schemaPrefix = this.#schema !== 'public' ? `${this.#schema}_` : '';
-    return [
+    return normalizeDefaultIndexNames([
       {
         name: `${schemaPrefix}mastra_threads_resourceid_createdat_idx`,
         table: TABLE_THREADS,
@@ -135,7 +136,7 @@ export class MemoryDSQL extends MemoryStorage {
         table: TABLE_MESSAGES,
         columns: ['thread_id', 'createdAt'],
       },
-    ];
+    ]);
   }
 
   /**

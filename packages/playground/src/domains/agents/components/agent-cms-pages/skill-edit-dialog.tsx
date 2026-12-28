@@ -269,12 +269,12 @@ export function SkillEditDialog({
       className="h-full"
     >
       <SideDialog.Top>
-        <SideDialog.Heading as="h2" className="flex-1 items-center">
+        <SideDialog.Heading as="h2" className="flex-1">
           {dialogTitle}
           {isViewMode && skill?.visibility === 'private' && (
             <Tooltip>
               <TooltipTrigger asChild>
-                <span className="shrink-0 text-muted-foreground" aria-label="Private skill">
+                <span className="shrink-0 self-center text-muted-foreground" aria-label="Private skill">
                   <Icon size="xs">
                     <IconLock />
                   </Icon>
@@ -304,7 +304,7 @@ export function SkillEditDialog({
             <>
               {authEnabled && (
                 <Select value={visibility} onValueChange={next => setVisibility(next)}>
-                  <SelectTrigger size="sm" aria-label="Visibility" className="w-fit gap-1.5">
+                  <SelectTrigger size="sm" aria-label="Visibility" className="w-fit">
                     <SelectValue placeholder="Visibility" />
                   </SelectTrigger>
                   <SelectContent>
@@ -338,7 +338,7 @@ export function SkillEditDialog({
         </div>
       </SideDialog.Top>
 
-      <SideDialog.Content className="h-full overflow-y-auto">
+      <SideDialog.Content className="h-full">
         {isReadOnly ? (
           /* View mode — just show the form */
           <SkillSimpleForm

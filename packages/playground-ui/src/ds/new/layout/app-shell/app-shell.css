@@ -6,6 +6,6 @@ html:has([data-slot='app-shell']) {
   overscroll-behavior-y: none;
 }
 
-[data-sidebar-reveal][data-sidebar-mobile-present='true'] [data-slot='app-shell'] {
+[data-sidebar-reveal][data-sidebar-mobile-present='true'] [data-slot='app-shell-frame'] {
   overflow-x: clip;
 }

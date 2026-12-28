@@ -220,6 +220,23 @@ describe('readEnvVars (server deploy)', () => {
     expect(prompts.log.step).toHaveBeenCalledWith('Using env file: .env.staging');
   });
 
+  it('ignores .example, *.local and .env.test files when picking the env file to deploy', async () => {
+    const { readdir, readFile } = await import('node:fs/promises');
+    vi.mocked(readdir).mockResolvedValue([
+      { name: '.env.local', isFile: () => true, isSymbolicLink: () => false },
+      { name: '.env.production.local', isFile: () => true, isSymbolicLink: () => false },
+      { name: '.env.test', isFile: () => true, isSymbolicLink: () => false },
+      { name: '.env.example', isFile: () => true, isSymbolicLink: () => false },
+      { name: '.env.production', isFile: () => true, isSymbolicLink: () => false },
+    ] as unknown as Awaited<ReturnType<typeof readdir>>);
+    vi.mocked(readFile).mockResolvedValue('PROD_ONLY=1');
+
+    const { readEnvVars } = await import('./deploy.js');
+
+    await expect(readEnvVars('/project', { autoAccept: true })).resolves.toEqual({ PROD_ONLY: '1' });
+    expect(vi.mocked(readFile)).toHaveBeenCalledWith(expect.stringMatching(/\.env\.production$/), 'utf-8');
+  });
+
   it('throws in auto-accept mode when multiple env files exist and no --env-file specified', async () => {
     const { readdir } = await import('node:fs/promises');
     vi.mocked(readdir).mockResolvedValue([
@@ -453,20 +470,23 @@ describe('serverDeployAction', () => {
     const { serverDeployAction } = await import('./deploy.js');
 
     await expect(serverDeployAction(undefined, {})).rejects.toThrow(
-      'MASTRA_ORG_ID and MASTRA_PROJECT_ID (or --org/--project flags, or .mastra-project.json) are required when MASTRA_API_TOKEN is set',
+      'MASTRA_ORG_ID (or --org or .mastra-project.json) and MASTRA_PROJECT_ID (or --project or .mastra-project.json) are required when MASTRA_API_TOKEN is set.',
     );
   });
 
   it('throws when headless mode missing project', async () => {
     process.env.MASTRA_API_TOKEN = 'headless-token';
-    process.env.MASTRA_ORG_ID = 'org-1';
+    process.env.MASTRA_ORG_ID = 'org_1';
     vi.resetModules();
 
     const { serverDeployAction } = await import('./deploy.js');
 
-    await expect(serverDeployAction(undefined, {})).rejects.toThrow(
-      'MASTRA_ORG_ID and MASTRA_PROJECT_ID (or --org/--project flags, or .mastra-project.json) are required when MASTRA_API_TOKEN is set',
+    const error = await serverDeployAction(undefined, {}).catch((e: Error) => e);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message.split('\n')[0]).toBe(
+      'MASTRA_PROJECT_ID (or --project or .mastra-project.json) is required when MASTRA_API_TOKEN is set.',
     );
+    expect((error as Error).message).toContain('https://mastra.ai/reference/cli/mastra#cicd-usage');
   });
 
   it('allows headless mode to rely on .mastra-project.json without env vars or flags', async () => {

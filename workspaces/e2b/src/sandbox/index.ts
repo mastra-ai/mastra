@@ -345,13 +345,13 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
     super({
       ...options,
       name: 'E2BSandbox',
-      processes: new E2BProcessManager({
-        defaultTimeout: options.timeout ?? 300_000,
-        user: options.user,
-      }),
+      // No default timeout: a background process like a dev server is meant to keep running.
+      processes: new E2BProcessManager({ user: options.user }),
     });
 
     this.id = options.id ?? this.generateId();
+    // How long E2B keeps the VM alive. It doesn't limit commands: one runs until
+    // it exits or its own `timeout`.
     this.timeout = options.timeout ?? 300_000; // 5 minutes;
     this.templateSpec = options.template;
     this.metadata = options.metadata ?? {};

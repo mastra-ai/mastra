@@ -7,7 +7,7 @@ description: "Browse Token Harbor model IDs, capabilities, context windows, and 
 
 # <img src="https://models.dev/logos/tokenharbor.svg" alt="Token Harbor logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Token Harbor
 
-Access 91 Token Harbor models through Mastra's model router. Authentication is handled automatically using the `TOKENHARBOR_API_KEY` environment variable.
+Access 93 Token Harbor models through Mastra's model router. Authentication is handled automatically using the `TOKENHARBOR_API_KEY` environment variable.
 
 Learn more in the [Token Harbor documentation](https://tokenharbor.ai/docs).
 
@@ -30,7 +30,7 @@ const response = await agent.generate("Hello!");
 
 // Stream a response
 const stream = await agent.stream("Tell me a story");
-for await (const chunk of stream) {
+for await (const chunk of stream.textStream) {
   console.log(chunk);
 }
 ```
@@ -308,6 +308,30 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 128000,
     "inputCost": 1.2,
     "outputCost": 4.8
+  },
+  {
+    "model": "tokenharbor/deepseek-v4.1-flash-1214",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 128000,
+    "inputCost": 0.15,
+    "outputCost": 0.6
+  },
+  {
+    "model": "tokenharbor/deepseek-v4.1-flash-1214-fast",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 128000,
+    "inputCost": 0.5,
+    "outputCost": 2
   },
   {
     "model": "tokenharbor/deepseek-v4.1-flash:free",
@@ -1152,6 +1176,7 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "custom-agent",
   name: "custom-agent",
+  instructions: "You are a helpful assistant",
   model: {
     url: "https://tokenharbor.ai/v1",
     id: "tokenharbor/claude-fable-5",
@@ -1171,8 +1196,9 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "dynamic-agent",
   name: "Dynamic Agent",
+  instructions: "You are a helpful assistant",
   model: ({ requestContext }) => {
-    const useAdvanced = requestContext.task === "complex";
+    const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
       ? "tokenharbor/qwen4-max"
       : "tokenharbor/claude-fable-5";

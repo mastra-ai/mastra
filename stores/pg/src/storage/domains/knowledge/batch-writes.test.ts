@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { connectionString as defaultConnectionString } from '../../test-utils';
 
-import { KnowledgePG } from '.';
+import { KnowledgePG } from './index';
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
@@ -189,6 +189,7 @@ describe('KnowledgePG batch writes', () => {
       unresolvedLinks: [],
       links: [{ sourceId: 's0', rel: null }],
       linkSection: null,
+      template: null,
       stub: false,
       adopted: false,
       unsettled: false,
@@ -210,6 +211,7 @@ describe('KnowledgePG batch writes', () => {
       unresolvedLinks: [],
       links,
       linkSection: null,
+      template: null,
       stub: false,
       adopted: false,
       unsettled: false,

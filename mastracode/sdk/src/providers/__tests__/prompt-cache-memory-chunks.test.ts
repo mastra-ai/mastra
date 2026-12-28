@@ -1,92 +1,21 @@
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { MessageList } from '@mastra/core/agent';
+import { AnthropicCacheProcessor } from '@mastra/core/processors';
 import { InMemoryStore } from '@mastra/core/storage';
-import { OBSERVATION_CONTEXT_PROMPT_THREAD, ObservationalMemory } from '@mastra/memory/processors';
+import { ObservationalMemory } from '@mastra/memory/processors';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { MastraCodeGateway } from '../../agents/mastracode-gateway.js';
 import type { CredentialStore } from '../../auth/types.js';
-import { createPromptCacheMiddleware } from '../claude-max.js';
+import { ANTHROPIC_PROMPT_CACHE_TTL } from '../anthropic-prompt-cache.js';
 
 // Observational memory renders each observation chunk as its own closed `<observations>` block and adds new
-// chunks after the older ones, then date hints, the current task and the suggested response. A mark on the
-// last chunk lets the next request read back every chunk that a memory update left unchanged.
-
-const chunkedMemoryPrompt = (chunks: string[], tail: string[]) => [
-  { role: 'system', content: 'Instructions' },
-  { role: 'system', content: 'Skills' },
-  { role: 'system', content: `${OBSERVATION_CONTEXT_PROMPT_THREAD}\n\nIMPORTANT: reference these observations.` },
-  ...chunks.map(chunk => ({ role: 'system', content: `<observations>\n${chunk}\n</observations>` })),
-  ...tail.map(content => ({ role: 'system', content })),
-  { role: 'user', content: [{ type: 'text', text: 'Next question' }] },
-];
-
-const cachedIndexes = (prompt: any[]) =>
-  prompt.flatMap((message, index) => {
-    const parts = typeof message.content === 'string' ? [message] : message.content;
-    return parts.some((part: any) => part.providerOptions?.anthropic?.cacheControl) ? [index] : [];
-  });
-
-const transform = async (scope: 'conversation' | 'system', prompt: any[]) =>
-  (await createPromptCacheMiddleware(scope).transformParams!({ params: { prompt }, type: 'stream' } as any))
-    .prompt as any[];
-
-describe('createPromptCacheMiddleware with observation chunks', () => {
-  const tail = ['<observation-date-hints>\nhint\n</observation-date-hints>', '<current-task>\nShip\n</current-task>'];
-
-  it('marks the last observation chunk, the message before memory, the last system message and the last message', async () => {
-    const out = await transform('conversation', chunkedMemoryPrompt(['chunk one', 'chunk two'], tail));
-
-    // 0 Instructions, 1 Skills, 2 preamble, 3-4 chunks, 5 date hints, 6 current task, 7 user.
-    expect(cachedIndexes(out)).toEqual([1, 4, 6, 7]);
-  });
-
-  it('marks the last chunk with the system scope too', async () => {
-    const out = await transform('system', chunkedMemoryPrompt(['chunk one', 'chunk two'], tail));
-
-    expect(cachedIndexes(out)).toEqual([1, 4, 6]);
-  });
-
-  it('adds no second mark when the last chunk is already the last system message', async () => {
-    const out = await transform('conversation', chunkedMemoryPrompt(['chunk one', 'chunk two'], []));
-
-    expect(cachedIndexes(out)).toEqual([1, 4, 5]);
-  });
-
-  it('leaves a system message that only looks like a chunk alone when no memory context precedes it', async () => {
-    const prompt = chunkedMemoryPrompt(['chunk one'], tail).filter((_, index) => index !== 2);
-    const out = await transform('conversation', prompt);
-
-    // 0 Instructions, 1 Skills, 2 chunk-like, 3 date hints, 4 current task, 5 user.
-    expect(cachedIndexes(out)).toEqual([4, 5]);
-  });
-
-  // Memory can name the end of its stable context with `providerOptions.mastra.cacheBoundary`. The hint replaces
-  // the text search for the last chunk; it is still the one optional mark.
-  const hintAt = (prompt: any[], index: number) =>
-    prompt.map((message, i) =>
-      i === index ? { ...message, providerOptions: { mastra: { cacheBoundary: true } } } : message,
-    );
-
-  it('marks the message memory hints as its cache boundary instead of searching for the last chunk', async () => {
-    const out = await transform('conversation', hintAt(chunkedMemoryPrompt(['chunk one', 'chunk two'], tail), 3));
-
-    // The hint sits on chunk one (3), so chunk two (4) is not marked.
-    expect(cachedIndexes(out)).toEqual([1, 3, 6, 7]);
-    expect(out[3].providerOptions.mastra).toEqual({ cacheBoundary: true });
-  });
-
-  it('ignores the hint when the request already has four marks', async () => {
-    const prompt = hintAt(chunkedMemoryPrompt(['chunk one', 'chunk two'], tail), 3);
-    prompt[0] = { ...prompt[0], providerOptions: { anthropic: { cacheControl: { type: 'ephemeral' } } } };
-    const out = await transform('conversation', prompt);
-
-    expect(cachedIndexes(out)).toEqual([0, 1, 6, 7]);
-  });
-});
+// chunks after the older ones, then date hints, the current task and the suggested response. The main agent's
+// cache processor marks the last chunk, so the next request reads back every chunk a memory update left unchanged.
+// Where each mark goes is specified in core's anthropic-cache.test.ts; this file checks what reaches Anthropic.
 
 // What reaches Anthropic when observational memory really renders the context, sent over HTTP to a local server.
-describe('cache_control sent for observational memory chunks', () => {
+describe('cache_control the main agent sends for observational memory chunks', () => {
   const bodies: any[] = [];
   let baseUrl = '';
   const server = createServer((req, res) => {
@@ -133,7 +62,6 @@ describe('cache_control sent for observational memory chunks', () => {
   const threeChunks = twoChunks + boundary('2026-11-20T10:05:00Z') + chunk('11:00', 'User adopted a cat');
 
   type Caller = {
-    scope?: 'conversation' | 'system';
     tools?: any[];
     markInstructions?: boolean;
     automatic?: boolean;
@@ -175,7 +103,6 @@ describe('cache_control sent for observational memory chunks', () => {
     const gateway = new MastraCodeGateway({
       mastraGatewayBaseUrl: baseUrl,
       routeThroughMastraGateway: true,
-      anthropicPromptCacheScope: caller.scope,
       credentialStore,
     });
     const model = gateway.resolveLanguageModel({ providerId: 'anthropic', modelId: 'claude-haiku-4-5', apiKey: 'k' });
@@ -187,9 +114,20 @@ describe('cache_control sent for observational memory chunks', () => {
         .lastIndexOf(true);
       prompt[last] = { ...prompt[last], providerOptions: { mastra: { cacheBoundary: true } } };
     }
+    // The main agent's model request, with the tools and request-level caching the call sends.
+    const processor = new AnthropicCacheProcessor({ ttl: ANTHROPIC_PROMPT_CACHE_TTL });
+    const marked = processor.processLLMRequest({
+      prompt,
+      model,
+      apiProviderId: model.provider,
+      messageList: list,
+      tools: Object.fromEntries((caller.tools ?? []).map(tool => [tool.name, tool])),
+      providerOptions: caller.automatic ? callerMark : undefined,
+      state: {},
+    } as any);
     const before = bodies.length;
     const result = await (model as any).doGenerate({
-      prompt,
+      prompt: marked?.prompt ?? prompt,
       tools: caller.tools,
       ...(caller.automatic ? { providerOptions: callerMark } : {}),
     });
@@ -270,29 +208,15 @@ describe('cache_control sent for observational memory chunks', () => {
     expect(capWarnings()).toEqual([]);
   });
 
-  it('still marks the chunk when a caller mark leaves room, with the system scope', async () => {
-    const body = await send(twoChunks, '2026-11-21T12:00:00Z', 'Pack the boxes', {
-      scope: 'system',
-      tools: [lookupTool],
-    });
-
-    expect(body.tools[0].cache_control).toBeDefined();
-    expect(body.system[lastChunkIndex(body)].cache_control).toBeDefined();
-    expect(breakpoints(body)).toBe(4);
-    expect(capWarnings()).toEqual([]);
-  });
-
   // Request-level `cacheControl` turns on Anthropic's automatic caching, which takes one of the four slots;
   // a request with no slot left for it is rejected.
-  it.each([
-    ['system', { tools: [lookupTool] }],
-    ['conversation', {}],
-  ] as const)('leaves a slot for automatic caching in %s scope', async (scope, extra) => {
-    const body = await send(twoChunks, '2026-11-21T12:00:00Z', 'Pack the boxes', { scope, automatic: true, ...extra });
+  it('leaves the latest message to automatic caching and gives its slot to the last chunk', async () => {
+    const body = await send(twoChunks, '2026-11-21T12:00:00Z', 'Pack the boxes', { automatic: true });
 
     expect(body.cache_control).toEqual({ type: 'ephemeral' });
     expect(breakpoints(body)).toBe(4);
-    expect(markedSystem(body)).not.toContain(lastChunkIndex(body));
+    expect(lastMessageMarked(body)).toBe(false);
+    expect(markedSystem(body)).toContain(lastChunkIndex(body));
     expect(capWarnings()).toEqual([]);
   });
 

@@ -16,7 +16,7 @@ import { IconCircleCheck } from '@/ds/icons/central/IconCircleCheck';
 import { IconLoadingCircle } from '@/ds/icons/central/IconLoadingCircle';
 
 const meta: Meta<typeof Breadcrumb> = {
-  title: 'Navigation/Breadcrumb',
+  title: 'Design System/Navigation/Breadcrumb',
   component: Breadcrumb,
   parameters: {
     layout: 'centered',
@@ -136,8 +136,8 @@ const Usage = ({ title, children }: { title: string; children: ReactNode }) => (
     <Txt variant="meta" tone="muted">
       {title}
     </Txt>
-    <Header className="h-10 min-h-10 w-220 gap-2 overflow-hidden px-2">
-      <Breadcrumb label="Breadcrumb" className="min-w-0 flex-1 overflow-hidden" listClassName="min-w-0">
+    <Header clip className="h-10 min-h-10 w-220">
+      <Breadcrumb label="Breadcrumb" className="flex-1">
         {children}
       </Breadcrumb>
     </Header>
@@ -193,10 +193,10 @@ export const AllAppUsages: Story = {
         <Crumb as="a" to="/experiments" icon={<DatasetsIcon />}>
           Experiments
         </Crumb>
-        <Crumb as="a" to="/experiments/nightly" icon={<IconCircleCheck className="text-success-indicator" />}>
+        <Crumb as="a" to="/experiments/nightly" icon={<IconCircleCheck tone="success" />}>
           Nightly regression
         </Crumb>
-        <Crumb as="span" isCurrent icon={<IconLoadingCircle className="animate-spin" />}>
+        <Crumb as="span" isCurrent icon={<IconLoadingCircle spin />}>
           item-0042
         </Crumb>
       </Usage>
@@ -250,13 +250,23 @@ export const AllAppUsages: Story = {
           A very long current label that should truncate at twenty rem and keep its ellipsis visible
         </Crumb>
       </Usage>
+
+      <Usage title="9. Name and chevron as one button — the whole crumb opens a menu (an organization switcher)">
+        <Crumb as="button" chevron>
+          Acme Organization
+        </Crumb>
+        <Crumb as="span" isCurrent>
+          Overview
+        </Crumb>
+      </Usage>
     </div>
   ),
 };
 
 /**
  * A span crumb, a link crumb, a link + switcher, a ghost/sm `Button` and a ghost
- * icon-sm `Button` side by side: same height, radius, padding and hover colors.
+ * icon-sm `Button` side by side: crumbs are 24px and squarish, centered on the 28px controls' row,
+ * with the same hover colors.
  */
 export const ControlAlignment: Story = {
   render: () => (

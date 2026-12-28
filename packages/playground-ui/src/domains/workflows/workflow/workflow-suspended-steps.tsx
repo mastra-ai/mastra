@@ -8,6 +8,7 @@ import type { SuspendedStep } from './use-workflow-trigger';
 import { WorkflowInputData } from './workflow-input-data';
 import { ActivityWick } from '@/ds/components/Activity';
 import { Badge } from '@/ds/components/Badge';
+import { Card } from '@/ds/components/Card';
 import { CodeEditor } from '@/ds/components/CodeEditor';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/ds/components/Collapsible';
 import { DisclosureChevron } from '@/ds/components/DisclosureChevron';
@@ -17,7 +18,6 @@ import { IconArrowUpRight } from '@/ds/icons/central/IconArrowUpRight';
 import { IconPause } from '@/ds/icons/central/IconPause';
 import { IconPlay } from '@/ds/icons/central/IconPlay';
 import { Icon } from '@/ds/icons/Icon';
-import { raisedSurfaceStyle } from '@/ds/primitives/raised-surface';
 import { jsonSchemaToZodRuntime } from '@/lib/form/json-schema-to-zod-runtime';
 import { cn } from '@/utils/cn';
 import { toast } from '@/utils/toast';
@@ -73,13 +73,15 @@ export function WorkflowSuspendedSteps({
       aria-label="Step suspended"
     >
       <div className="max-h-[calc(100cqh-64px)] overflow-y-auto overscroll-contain rounded-[inherit]">
-        <div className="flex items-center justify-between gap-3 border-b border-border bg-background px-5 py-4">
-          <Txt as="h2" variant="column" tone="ink" className="flex items-center gap-2">
-            <Icon>
+        <div className="flex items-center justify-between gap-3 border-b border-border bg-background p-4">
+          <h2 className="flex items-center gap-1.5">
+            <Icon tone="ink">
               <IconPause />
             </Icon>
-            Step suspended
-          </Txt>
+            <Txt as="span" variant="column" tone="ink">
+              Step suspended
+            </Txt>
+          </h2>
           <Badge variant="orange" emphasis="subtle">
             Needs input
           </Badge>
@@ -132,9 +134,9 @@ function SuspendedStepCard({ step, stepSchema, description, onResume }: Suspende
   };
 
   return (
-    <div className="space-y-5 p-5 [&+&]:border-t [&+&]:border-border">
+    <div className="space-y-4 p-4 [&+&]:border-t [&+&]:border-border">
       <div className="space-y-2">
-        <Txt as="p" variant="subheading" tone="ink" className="break-words">
+        <Txt as="p" variant="subheading" tone="ink" wrap="anywhere">
           {step.stepId}
         </Txt>
         {description && (
@@ -146,38 +148,38 @@ function SuspendedStepCard({ step, stepSchema, description, onResume }: Suspende
 
       {step.suspendPayload !== undefined && (
         <div className="space-y-2">
-          <Txt as="p" variant="caption" tone="muted" className="flex items-center gap-2">
-            <Icon>
+          <p className="flex items-center gap-1.5">
+            <Icon tone="muted">
               <IconArrowDownLeft />
             </Icon>
-            The step is asking
-          </Txt>
+            <Txt as="span" variant="caption" tone="muted">
+              The step is asking
+            </Txt>
+          </p>
 
           <Collapsible open={isPayloadOpen} onOpenChange={setIsPayloadOpen}>
-            <CollapsibleTrigger
-              className={cn(
-                raisedSurfaceStyle,
-                'flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2.5',
-              )}
-            >
-              <span className="flex min-w-0 items-center gap-2">
-                <Icon>
-                  <DisclosureChevron direction="right" className="text-muted-foreground" />
-                </Icon>
-                <Txt as="span" variant="body" tone="ink" className="truncate">
-                  {getPayloadLabel(step.suspendPayload, step.stepId)}
+            <Card>
+              <CollapsibleTrigger inset="sm" className="w-full">
+                <span className="flex min-w-0 items-center gap-2">
+                  <Icon>
+                    <DisclosureChevron direction="right" tone="muted" />
+                  </Icon>
+                  <Txt as="span" variant="body" tone="ink" truncate>
+                    {getPayloadLabel(step.suspendPayload, step.stepId)}
+                  </Txt>
+                </span>
+                <Txt as="span" variant="caption" tone="muted" className="ml-auto shrink-0">
+                  {formatPayloadSize(step.suspendPayload)}
                 </Txt>
-              </span>
-              <Txt as="span" variant="caption" tone="muted" className="shrink-0">
-                {formatPayloadSize(step.suspendPayload)}
-              </Txt>
-            </CollapsibleTrigger>
+              </CollapsibleTrigger>
+            </Card>
             <CollapsibleContent>
               <div data-testid="suspended-payload" className="pt-2">
                 <CodeEditor
                   value={JSON.stringify(step.suspendPayload, null, 2)}
                   editable={false}
-                  className="w-full overflow-x-auto p-2"
+                  variant="inset"
+                  className="w-full"
                   showCopyButton={false}
                 />
               </div>
@@ -187,14 +189,16 @@ function SuspendedStepCard({ step, stepSchema, description, onResume }: Suspende
       )}
 
       <div className="space-y-3">
-        <Txt as="p" variant="caption" tone="muted" className="flex items-center gap-2">
-          <Icon>
+        <p className="flex items-center gap-1.5">
+          <Icon tone="muted">
             <IconArrowUpRight />
           </Icon>
-          Your response
-        </Txt>
+          <Txt as="span" variant="caption" tone="muted">
+            Your response
+          </Txt>
+        </p>
 
-        <div className="-mx-5">
+        <div className="-mx-4">
           <WorkflowInputData
             schema={stepSchema}
             isSubmitLoading={isResuming}

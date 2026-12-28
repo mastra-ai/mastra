@@ -18,6 +18,9 @@ describe('stream execution cancellation over HTTP', () => {
   let starts: number;
   let holdHeaders: boolean;
   let finishedReason: boolean;
+  // Abort requests the client has issued. The server's `aborts` can trail this by one request that was
+  // already in flight when the client gave up, so "no more retries" is checked on this count.
+  let sentAborts: number;
 
   beforeEach(async () => {
     aborts = [];
@@ -29,6 +32,7 @@ describe('stream execution cancellation over HTTP', () => {
     starts = 0;
     holdHeaders = false;
     finishedReason = false;
+    sentAborts = 0;
     runId = '';
     server = createServer(async (req, res) => {
       if (req.url?.endsWith('/abort')) {
@@ -75,7 +79,15 @@ describe('stream execution cancellation over HTTP', () => {
     clientSignal?: AbortSignal,
     suppliedRunId?: string,
   ) {
-    const agent = new MastraClient({ baseUrl, retries: 0, abortSignal: clientSignal }).getAgent('agent');
+    const agent = new MastraClient({
+      baseUrl,
+      retries: 0,
+      abortSignal: clientSignal,
+      fetch: (input, init) => {
+        if (String(input).endsWith('/abort')) sentAborts++;
+        return fetch(input, init);
+      },
+    }).getAgent('agent');
     const options = { abortSignal: signal, runId: suppliedRunId ?? 'resume-run', toolCallId: 'tool' };
     switch (method) {
       case 'stream':
@@ -184,9 +196,9 @@ describe('stream execution cancellation over HTTP', () => {
       ac.abort();
       await expect(reading).rejects.toBeDefined();
       expect(aborts.length).toBeGreaterThan(0);
-      const count = aborts.length;
+      const count = sentAborts;
       await new Promise(resolve => setTimeout(resolve, 250));
-      expect(aborts).toHaveLength(count);
+      expect(sentAborts).toBe(count);
     },
     13_000,
   );
@@ -230,9 +242,9 @@ describe('stream execution cancellation over HTTP', () => {
       }),
     ).rejects.toThrow('handler failed');
     await new Promise(resolve => setTimeout(resolve, 10_500));
-    const count = aborts.length;
+    const count = sentAborts;
     await new Promise(resolve => setTimeout(resolve, 250));
-    expect(aborts).toHaveLength(count);
+    expect(sentAborts).toBe(count);
   }, 13_000);
 
   it('stops registration retries when the observer is cancelled', async () => {
@@ -242,8 +254,8 @@ describe('stream execution cancellation over HTTP', () => {
     ac.abort();
     await expect.poll(() => aborts.length).toBeGreaterThan(0);
     await response.body!.cancel().catch(() => {});
-    const count = aborts.length;
+    const count = sentAborts;
     await new Promise(resolve => setTimeout(resolve, 250));
-    expect(aborts).toHaveLength(count);
+    expect(sentAborts).toBe(count);
   });
 });

@@ -36,25 +36,10 @@ const DEFAULT_PREVIEW_STATE: ThreadRailPreviewState = {
 
 export interface ThreadRailProps {
   turns: ThreadRailTurn[];
-  currentAnchorId?: string;
-  visibleMessageIds?: string[];
-  label?: string;
   className?: string;
-  maxHeight?: string;
-  scrollAreaClassName?: string;
-  onSelect?: (turn: ThreadRailTurn) => void;
 }
 
-export function ThreadRail({
-  turns,
-  currentAnchorId,
-  visibleMessageIds,
-  label = 'Conversation timeline',
-  className,
-  maxHeight = 'calc(100dvh - 12rem)',
-  scrollAreaClassName,
-  onSelect,
-}: ThreadRailProps) {
+export function ThreadRail({ turns, className }: ThreadRailProps) {
   const railRef = React.useRef<HTMLElement>(null);
   const previewId = React.useId();
   const [previewState, setPreviewState] = React.useState<ThreadRailPreviewState>(DEFAULT_PREVIEW_STATE);
@@ -62,22 +47,16 @@ export function ThreadRail({
   const scrollerVisibility = useOptionalMessageScrollerVisibility();
 
   const fallbackMessageId = turns.at(-1)?.messageId;
-  const activeMessageId = currentAnchorId ?? scrollerVisibility?.currentAnchorId ?? fallbackMessageId;
-  const resolvedVisibleMessageIds =
-    visibleMessageIds ?? scrollerVisibility?.visibleMessageIds ?? (activeMessageId ? [activeMessageId] : []);
+  const activeMessageId = scrollerVisibility?.currentAnchorId ?? fallbackMessageId;
+  const resolvedVisibleMessageIds = scrollerVisibility?.visibleMessageIds ?? (activeMessageId ? [activeMessageId] : []);
   const visibleMessageIdSet = new Set(resolvedVisibleMessageIds);
   const previewHoverActive = previewState.phase === 'entering' || previewState.phase === 'visible';
   const hoveredIndex = previewHoverActive ? previewState.index : null;
   const selectTurn = React.useCallback(
     (turn: ThreadRailTurn) => {
-      if (onSelect) {
-        onSelect(turn);
-        return;
-      }
-
       messageScroller?.scrollToMessage(turn.messageId, { behavior: 'smooth', align: 'start' });
     },
-    [messageScroller, onSelect],
+    [messageScroller],
   );
 
   const showPreview = React.useCallback(
@@ -178,7 +157,7 @@ export function ThreadRail({
   return (
     <nav
       ref={railRef}
-      aria-label={label}
+      aria-label="Conversation timeline"
       data-testid="thread-rail"
       className={cn('relative w-8 py-2', className)}
       onMouseLeave={hidePreview}
@@ -187,11 +166,7 @@ export function ThreadRail({
         if (!(nextFocus instanceof Node) || !event.currentTarget.contains(nextFocus)) hidePreview();
       }}
     >
-      <ScrollArea
-        data-testid="thread-rail-scroll-area"
-        maxHeight={maxHeight}
-        className={cn('w-8', scrollAreaClassName)}
-      >
+      <ScrollArea data-testid="thread-rail-scroll-area" maxHeight="calc(100dvh - 12rem)" className="w-8">
         <ScrollAreaViewport className="pr-3">
           <div className="flex w-4 flex-col items-start gap-2 py-2">
             {turns.map((turn, index) => {
@@ -344,7 +319,7 @@ function ThreadRailPreview({
       style={{ ...previewHeightStyle, translate: `0 calc(${top}px - 50%)` }}
     >
       <div ref={previewSizerRef} data-testid="thread-rail-preview-sizer" aria-hidden className="invisible">
-        <ThreadRailPreviewContent turn={currentTurn} className="p-3.5" />
+        <ThreadRailPreviewContent turn={currentTurn} className="p-3" />
       </div>
       <div data-testid="thread-rail-preview-viewport" className="absolute inset-0">
         <div className="relative h-full">
@@ -355,7 +330,7 @@ function ThreadRailPreview({
               aria-hidden
               className={cn(layerClassName, phase === 'entering' ? visibleLayerClassName : hiddenLayerClassName)}
             >
-              <ThreadRailPreviewContent turn={previousTurn} className="p-3.5" />
+              <ThreadRailPreviewContent turn={previousTurn} className="p-3" />
             </div>
           )}
           <div
@@ -363,7 +338,7 @@ function ThreadRailPreview({
             data-testid="thread-rail-preview-current"
             className={cn(layerClassName, phase === 'visible' ? visibleLayerClassName : hiddenLayerClassName)}
           >
-            <ThreadRailPreviewContent turn={currentTurn} className="p-3.5" />
+            <ThreadRailPreviewContent turn={currentTurn} className="p-3" />
           </div>
         </div>
       </div>
@@ -385,7 +360,7 @@ function ThreadRailPreviewContent({
         </Txt>
       )}
       {(turn.files.length > 0 || turn.hiddenFileCount > 0) && (
-        <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-border pt-2.5">
+        <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-border pt-3">
           {turn.files.map(file => (
             <Txt
               as="span"
