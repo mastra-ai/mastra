@@ -66,6 +66,30 @@ function runtimeModelListEntry(entry: StorageModelListEntry) {
   };
 }
 
+type CodeModelEntry = Extract<ReturnType<Agent['__getOverridableFields']>['model'], unknown[]>[number];
+
+/**
+ * The provider options of a code entry saved with a thinking level: the level's options replace the same ones in code
+ * and the rest stay. Without a level that asks for thinking, code's options are left as they are.
+ */
+function withThinkingLevel({ providerOptions }: CodeModelEntry, entry: StorageModelListEntry) {
+  const levelOptions = runtimeModelListEntry(entry).providerOptions;
+  if (!levelOptions) return {};
+  const apply = (codeOptions: Record<string, Record<string, any>> = {}) => {
+    const merged = { ...codeOptions };
+    for (const [provider, options] of Object.entries(levelOptions)) {
+      merged[provider] = { ...codeOptions[provider], ...options };
+    }
+    return merged;
+  };
+  return {
+    providerOptions:
+      typeof providerOptions === 'function'
+        ? async (args: Parameters<typeof providerOptions>[0]) => apply(await providerOptions(args))
+        : apply(providerOptions),
+  };
+}
+
 type AgentEditorConfig =
   | false
   | {
@@ -686,6 +710,7 @@ export class EditorAgentNamespace extends CrudEditorNamespace<
             enabled: storedModel.enabled,
             maxRetries: storedModel.maxRetries,
             maxRetriesConfigured: true,
+            ...withThinkingLevel(codeModelEntry, storedModel),
           },
         ];
       });

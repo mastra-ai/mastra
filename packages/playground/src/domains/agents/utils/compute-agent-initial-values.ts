@@ -1,4 +1,5 @@
 import type { GetAgentResponse, StoredAgentResponse } from '@mastra/client-js';
+import { isThinkingLevelSetting } from '@mastra/core/llm/reasoning';
 import { parse as superjsonParse } from 'superjson';
 
 import type { AgentFormValues, EntityConfig } from '../components/agent-edit-page/utils/form-validation';
@@ -161,6 +162,7 @@ function normalizeModelList(modelList: unknown): AgentFormValues['modelList'] {
         },
         enabled: entry.enabled !== false,
         maxRetries: typeof entry.maxRetries === 'number' ? entry.maxRetries : 0,
+        thinkingLevel: isThinkingLevelSetting(entry.thinkingLevel) ? entry.thinkingLevel : undefined,
       },
     ];
   });

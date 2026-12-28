@@ -982,7 +982,10 @@ describe('Agent Handlers', () => {
         },
       } as never);
       vi.spyOn(mockMastra, 'getStorage').mockReturnValue({
-        getStore: vi.fn().mockResolvedValue({ getById: vi.fn().mockResolvedValue(null) }),
+        getStore: vi.fn().mockResolvedValue({
+          getById: vi.fn().mockResolvedValue(null),
+          getByIdResolved: vi.fn().mockResolvedValue(null),
+        }),
       } as never);
 
       await REORDER_AGENT_MODEL_LIST_ROUTE.handler({
@@ -1052,7 +1055,10 @@ describe('Agent Handlers', () => {
         },
       } as never);
       vi.spyOn(mockMastra, 'getStorage').mockReturnValue({
-        getStore: vi.fn().mockResolvedValue({ getById: vi.fn().mockResolvedValue({ id: 'editor-owned-models' }) }),
+        getStore: vi.fn().mockResolvedValue({
+          getById: vi.fn().mockResolvedValue({ id: 'editor-owned-models' }),
+          getByIdResolved: vi.fn().mockResolvedValue({ id: 'editor-owned-models' }),
+        }),
       } as never);
 
       await UPDATE_AGENT_MODEL_IN_MODEL_LIST_ROUTE.handler({
@@ -1107,7 +1113,10 @@ describe('Agent Handlers', () => {
         },
       } as never);
       vi.spyOn(mastra, 'getStorage').mockReturnValue({
-        getStore: vi.fn().mockResolvedValue({ getById: vi.fn().mockResolvedValue({ id: 'editor-owned-models' }) }),
+        getStore: vi.fn().mockResolvedValue({
+          getById: vi.fn().mockResolvedValue({ id: 'editor-owned-models' }),
+          getByIdResolved: vi.fn().mockResolvedValue({ id: 'editor-owned-models' }),
+        }),
       } as never);
 
       await REORDER_AGENT_MODEL_LIST_ROUTE.handler({
@@ -1309,7 +1318,10 @@ describe('Agent Handlers', () => {
         },
       } as never);
       vi.spyOn(mastra, 'getStorage').mockReturnValue({
-        getStore: vi.fn().mockResolvedValue({ getById: vi.fn().mockResolvedValue({ id: 'stored-only-agent' }) }),
+        getStore: vi.fn().mockResolvedValue({
+          getById: vi.fn().mockResolvedValue({ id: 'stored-only-agent' }),
+          getByIdResolved: vi.fn().mockResolvedValue({ id: 'stored-only-agent' }),
+        }),
       } as never);
 
       await REORDER_AGENT_MODEL_LIST_ROUTE.handler({
