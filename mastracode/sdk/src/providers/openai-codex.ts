@@ -254,8 +254,23 @@ export function stripCodexInputItemIds(body: string): string {
   return JSON.stringify(request);
 }
 
+/** The body of a plain Responses request with streaming on, or `undefined` when it already streams or is no such request. */
+function withStreamOn(body: string): string | undefined {
+  let request: unknown;
+  try {
+    request = JSON.parse(body);
+  } catch {
+    return undefined;
+  }
+  if (!request || typeof request !== 'object' || !('input' in request)) return undefined;
+  if ('stream' in request && request.stream === true) return undefined;
+  return JSON.stringify({ ...request, stream: true });
+}
+
 /**
  * Build a fetch function that handles OpenAI Codex OAuth.
+ * Codex only answers with a stream, so a plain request (a thread title, a prompt suggestion) is sent
+ * as a streamed one and its events are collected into the JSON body the caller expects.
  * Preserves non-authorization headers from init.
  * When rewriteUrl is true (default), rewrites /v1/responses and /chat/completions
  * to the Codex API endpoint. Set rewriteUrl: false for gateway usage where the
@@ -303,8 +318,12 @@ export function buildOpenAICodexOAuthFetch(
     const mediaType = headers.get('content-type')?.split(';')[0]?.trim().toLowerCase();
     const isJson = mediaType === 'application/json';
     let body: RequestInit['body'];
+    let collectStream = false;
     if (hasBody && isJson) {
-      body = stripCodexInputItemIds(await request.text());
+      const json = stripCodexInputItemIds(await request.text());
+      const streamed = withStreamOn(json);
+      collectStream = streamed !== undefined;
+      body = streamed ?? json;
       headers.delete('content-length');
     } else if (hasBody) {
       body = request.body!;
@@ -319,10 +338,14 @@ export function buildOpenAICodexOAuthFetch(
       ...(body instanceof ReadableStream ? ({ duplex: 'half' } as RequestInit) : {}),
     });
     try {
-      return await rejectUnauthorizedResponse(await fetch(finalRequest), {
+      const response = await rejectUnauthorizedResponse(await fetch(finalRequest), {
         providerName: CODEX_PROVIDER_NAME,
         requestUrl: finalUrl.toString(),
       });
+      if (!collectStream || !response.ok || response.headers.get('content-type')?.includes('application/json')) {
+        return response;
+      }
+      return new Response(await aggregateCodexStream(response), { headers: { 'content-type': 'application/json' } });
     } catch (error) {
       if (error && typeof error === 'object') {
         Object.assign(error as Record<string, unknown>, {
@@ -455,13 +478,15 @@ async function aggregateCodexStream(response: Response): Promise<string> {
         textBuffers.set(key, (textBuffers.get(key) ?? '') + (payload.delta ?? ''));
         break;
       }
-      case 'response.completed': {
+      case 'response.completed':
+      case 'response.incomplete': {
         finalResponse = payload.response ?? finalResponse;
         break;
       }
+      case 'response.failed':
       case 'response.error':
       case 'error': {
-        throw new Error(`Codex stream error: ${JSON.stringify(payload.error ?? payload)}`);
+        throw new Error(`Codex stream error: ${JSON.stringify(payload.response?.error ?? payload.error ?? payload)}`);
       }
       default:
         // Ignore reasoning / unknown events

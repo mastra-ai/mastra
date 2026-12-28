@@ -67,30 +67,65 @@ describe('Codex stateless input', () => {
   });
 });
 
-describe('Codex output cap', () => {
+/** Answers like the Codex API: refuses an output cap or a request that doesn't stream, and streams its reply. */
+async function codexApi(request: Request): Promise<Response> {
+  const body = JSON.parse(await request.text());
+  if ('max_output_tokens' in body) return Response.json({ detail: 'Unsupported parameter' }, { status: 400 });
+  if (body.stream !== true) return Response.json({ detail: 'Stream must be set to true' }, { status: 400 });
+  const response = { id: 'resp_1', created_at: 0, model: body.model, output: [] };
+  const item = { type: 'message', role: 'assistant', id: 'msg_1', status: 'completed' };
+  const content = (text: string) => [{ type: 'output_text', text, annotations: [] }];
+  const events = [
+    { type: 'response.created', response },
+    { type: 'response.output_item.added', output_index: 0, item: { ...item, content: [] } },
+    { type: 'response.output_text.delta', item_id: 'msg_1', output_index: 0, content_index: 0, delta: 'Run the ' },
+    { type: 'response.output_text.delta', item_id: 'msg_1', output_index: 0, content_index: 0, delta: 'tests' },
+    { type: 'response.output_item.done', output_index: 0, item: { ...item, content: content('Run the tests') } },
+    { type: 'response.completed', response: { ...response, usage: { input_tokens: 5, output_tokens: 3 } } },
+  ];
+  return new Response(events.map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(''), {
+    headers: { 'content-type': 'text/event-stream' },
+  });
+}
+
+describe('Codex plain requests', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
   });
 
-  it('sends no max_output_tokens, which the Codex API refuses', async () => {
-    let sentBody: any;
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (request: Request) => {
-        sentBody = JSON.parse(await request.text());
-        return new Response(JSON.stringify({ error: { message: 'stop here' } }), { status: 400 });
-      }),
-    );
+  it('get the whole reply of an API that only streams and takes no output cap', async () => {
+    vi.stubGlobal('fetch', vi.fn(codexApi));
     const openai = createOpenAI({
       apiKey: 'oauth-dummy-key',
       fetch: buildOpenAICodexOAuthFetch({ authStorage: storage as any }),
     });
     const model = wrapLanguageModel({ model: openai.responses('gpt-6-luna'), middleware: createCodexMiddleware() });
 
-    await expect(model.doGenerate({ prompt, maxOutputTokens: 1024 })).rejects.toThrow();
+    const result = await model.doGenerate({ prompt, maxOutputTokens: 1024 });
 
-    expect(sentBody.model).toBe('gpt-6-luna');
-    expect(sentBody).not.toHaveProperty('max_output_tokens');
+    expect(result.content).toMatchObject([{ type: 'text', text: 'Run the tests' }]);
+    expect(result.usage).toMatchObject({ inputTokens: { total: 5 }, outputTokens: { total: 3 } });
+  });
+
+  it('fail when the stream reports a failed response, instead of returning an empty reply', async () => {
+    const event = {
+      type: 'response.failed',
+      response: { id: 'resp_1', error: { code: 'server_error', message: 'x' } },
+    };
+    const headers = { 'content-type': 'text/event-stream' };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(`data: ${JSON.stringify(event)}\n\n`, { headers })),
+    );
+    const fetchWithOAuth = buildOpenAICodexOAuthFetch({ authStorage: storage as any });
+
+    await expect(
+      fetchWithOAuth('https://api.openai.com/v1/responses', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ model: 'gpt-6-luna', input: [] }),
+      }),
+    ).rejects.toThrow(/server_error/);
   });
 });
 
