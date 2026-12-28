@@ -340,7 +340,11 @@ export function getBranchingTests(name: string, createContext: () => Promise<Bra
     it.each(['completed', 'failed', 'cancelled', 'before', 'during', 'pair'] as const)(
       'keeps background work on the parent: %s',
       async mode => {
-        const { memory } = context;
+        // The completion turn does not inherit per-call memory options, so recent history must come from the instance.
+        const memory = new Memory({
+          storage: context.memory.storage,
+          options: { lastMessages: 20, generateTitle: false },
+        });
         let release!: () => void;
         const gate = new Promise<void>(r => {
           release = r;
@@ -421,7 +425,9 @@ export function getBranchingTests(name: string, createContext: () => Promise<Bra
             release();
             await vi.waitFor(async () => expect(JSON.stringify(await read('root'))).toContain('job-finished'));
             await vi.waitFor(() =>
-              expect(prompts.some(p => p.includes('placeholder has now been replaced'))).toBe(true),
+              expect(
+                prompts.some(p => p.includes('placeholder has now been replaced') && p.includes('job-finished')),
+              ).toBe(true),
             );
             await memory.settled();
             expect((await fork()).copiedMessageIds).toBeUndefined();
