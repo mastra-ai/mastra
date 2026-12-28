@@ -34,8 +34,12 @@ concurrency:
 jobs:
   sync-templates:
     name: Sync Template Repositories
+    # Runs after create-template-repos so it lists and fills repositories that job just made, and never pushes a
+    # first commit at the same time. !cancelled() keeps it running when that job is skipped (every push) or fails
+    # partway, so a repository created without its first commit still gets one.
+    needs: create-template-repos
     # Manual runs must come from main too: this job pushes the checked-out branch's templates to the public repositories.
-    if: ${{ github.repository == 'mastra-ai/mastra' && github.ref == 'refs/heads/main' }}
+    if: ${{ !cancelled() && github.repository == 'mastra-ai/mastra' && github.ref == 'refs/heads/main' }}
     runs-on: starsling-ubuntu-26.04
     permissions:
       contents: read
