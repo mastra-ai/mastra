@@ -512,8 +512,7 @@ jobs:
           exit "$status"
 
       # App tokens expire after an hour, and waiting for npm can take this job
-      # past that. A fresh token (also written to .netrc) for the tag push and
-      # the issue notifications.
+      # past that. A fresh token for the tag push and the issue notifications.
       - name: Dane App Auth (refresh)
         id: app-auth-refresh
         if: ${{ !inputs.dry_run }}
@@ -527,8 +526,17 @@ jobs:
 
       - name: Add tags
         if: ${{ !inputs.dry_run }}
+        run: pnpm changeset git-tag
+
+      - name: Push tags
+        if: ${{ !inputs.dry_run }}
+        env:
+          # A credential helper for this step only hands git the fresh token.
+          DANE_TOKEN: ${{ steps.app-auth-refresh.outputs.token }}
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: credential.https://github.com.helper
+          GIT_CONFIG_VALUE_0: '!f() { if [ "$1" = get ]; then echo username=x-access-token; echo "password=$DANE_TOKEN"; fi; }; f'
         run: |
-          pnpm changeset git-tag
           # GitHub validates rulesets per pushed ref and rejects the whole push with
           # "Timed out validating the rule" when a release has ~80 tags, so push the
           # release's tags in small batches and retry a batch that fails.
@@ -539,7 +547,7 @@ jobs:
             for tag in "${tags[@]:i:10}"; do refs+=("refs/tags/$tag:refs/tags/$tag"); done
             for attempt in 1 2 3; do
               # The empty value drops the header the re-checkout saved with the
-              # first token, so git authenticates through .netrc's fresh one.
+              # first token, so git authenticates through the helper's fresh one.
               if git -c http.https://github.com/.extraheader= push origin "${refs[@]}"; then break; fi
               if [[ $attempt == 3 ]]; then exit 1; fi
               sleep $((attempt * 15))

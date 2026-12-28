@@ -1,5 +1,5 @@
 name: 'Dane App Auth'
-description: 'Create GitHub App installation token, expose outputs, set .netrc'
+description: 'Create GitHub App installation token, expose outputs, configure git identity'
 inputs:
   client-id:
     description: 'GitHub App Client ID'
@@ -13,10 +13,6 @@ inputs:
   repositories:
     description: 'Optional list of repos to scope the token to'
     required: false
-  skip-token-revoke:
-    description: 'Do not revoke token at job end (optional)'
-    required: false
-    default: 'false'
   permission-contents:
     description: "Optional token permission for repository contents. Can be 'read' or 'write'."
     required: false
@@ -63,7 +59,6 @@ runs:
         private-key: ${{ inputs.private-key }}
         owner: ${{ inputs.owner }}
         repositories: ${{ inputs.repositories }}
-        skip-token-revoke: ${{ inputs['skip-token-revoke'] }}
         permission-contents: ${{ inputs['permission-contents'] }}
         permission-issues: ${{ inputs['permission-issues'] }}
         permission-pull-requests: ${{ inputs['permission-pull-requests'] }}
@@ -80,19 +75,6 @@ runs:
         echo "user-id=$(gh api "/users/${{ steps.app-token.outputs.app-slug }}[bot]" --jq .id)" >> "$GITHUB_OUTPUT"
       env:
         GH_TOKEN: ${{ steps.app-token.outputs.token }}
-
-    - name: Write .netrc for git and API
-      shell: bash
-      run: |
-        cat <<'EOF' > "$HOME/.netrc"
-        machine github.com
-          login x-access-token
-          password ${{ steps.app-token.outputs.token }}
-        machine api.github.com
-          login x-access-token
-          password ${{ steps.app-token.outputs.token }}
-        EOF
-        chmod 600 "$HOME/.netrc"
 
     - name: Configure git
       shell: bash
