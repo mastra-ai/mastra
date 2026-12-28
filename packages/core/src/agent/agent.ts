@@ -15631,7 +15631,12 @@ export class Agent<
     // The same options registerRun reads, so both name the same thread.
     const waited = await agentThreadStreamRuntime.waitForCrossAgentThreadRun(
       this as unknown as Agent<any, any, any, any>,
-      { memory: options?.memory, requestContext: options?.requestContext ?? new RequestContext(), runId },
+      {
+        memory: options?.memory,
+        requestContext: options?.requestContext ?? new RequestContext(),
+        runId,
+        workersClaimLease: this.#producesThreadStream(false),
+      },
       pubsub,
     );
     let reserved = waited === 'reserved';

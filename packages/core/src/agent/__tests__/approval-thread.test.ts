@@ -792,7 +792,11 @@ it.each(['plain', 'default', 'evented'] as const)('keeps a shared lease for an u
     const parent = await agent.stream('parent', { memory });
     await withTimeout(parent.consumeStream(), 'parent blocked', 2000);
     if (engine !== 'evented')
-      await vi.waitFor(() => expect([...bus.owners.values()].some(owner => owner.startsWith('child'))).toBe(true));
+      await vi.waitFor(async () =>
+        expect(
+          await agentThreadStreamRuntime.isRunHoldingThreadLease(bus, 'child', memory.thread, memory.resource),
+        ).toBe(true),
+      );
   } finally {
     finish.resolve();
   }

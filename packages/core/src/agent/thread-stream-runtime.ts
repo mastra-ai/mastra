@@ -8621,8 +8621,7 @@ export class AgentThreadStreamRuntime {
         } else if (this.#isReadOnlyWithoutLease(record)) {
           void this.#startWaitingInput(state, pubsub, key, record);
         } else if (record.hold.usesLease && state.nestedTurns.get(key)?.has(state.activeThreadRunIds.get(key) ?? '')) {
-          // The child will drain the queue. Do not leave the parent's lease blocking that drain.
-          if (!record.leaseNotAcquired) this.#releaseThreadLease(pubsub, key, record.runId, record.leaseOwner);
+          if (!record.leaseNotAcquired) void this.#passNestedLease(state, pubsub, key, record);
         } else if (record.hold.usesLease && this.#hasPendingThreadWork(state, key)) {
           // Without a lease to hand on, the check of storage below also starts the queued work.
           // A produced run's workers still finish it under the thread lease after this process read its end, and a
@@ -9859,6 +9858,7 @@ export class AgentThreadStreamRuntime {
     options: {
       memory?: AgentExecutionOptions<any>['memory'];
       requestContext?: RequestContext;
+      workersClaimLease?: boolean;
       runId?: string;
       /**
        * Also stop waiting once the run holding the thread parks on a prompt, and
@@ -9936,7 +9936,12 @@ export class AgentThreadStreamRuntime {
           // A processor or tool that awaits a nested call cannot wait for its own run to finish.
           const activeRun = state.preparedRunsById.get(activeRunId);
           if (activeRun && savingRuns.getStore()?.includes(activeRun)) return;
-          if (activeRun && belongsToRunningTool(activeRun.abortController.signal)) {
+          // Shared evented workers claim their own lease before dispatch. They cannot use their caller's.
+          if (
+            activeRun &&
+            belongsToRunningTool(activeRun.abortController.signal) &&
+            !(options.workersClaimLease && (await pickHold()).usesLease)
+          ) {
             const holdsTurn = () =>
               state.preparedRunsById.get(activeRunId) === activeRun &&
               (state.activeThreadRunIds.get(key) === activeRunId || state.nestedTurns.get(key)?.has(activeRunId));
@@ -10058,6 +10063,49 @@ export class AgentThreadStreamRuntime {
     const runId = this.getActiveThreadRunId(thread, pubsub);
     const entering = runId && this.#getState(pubsub).enteringRuns.get(runId);
     return entering ? { runId, ...entering } : undefined;
+  }
+
+  async #passNestedLease(
+    state: AgentThreadRuntimeState,
+    pubsub: PubSub | undefined,
+    key: string,
+    parent: AgentThreadRunRecord<any>,
+  ) {
+    // A sibling can finish or take the local slot during the round trip to the lease provider.
+    let previous = parent;
+    let deadline = Date.now() + AGENT_THREAD_LEASE_TTL_MS;
+    while (true) {
+      const id = state.activeThreadRunIds.get(key);
+      const child = id && state.nestedTurns.get(key)?.has(id) && state.threadRunsById.get(id);
+      if (!child || !child.hold.usesLease || !child.leaseNotAcquired) {
+        this.#releaseThreadLease(pubsub, key, previous.runId, previous.leaseOwner);
+        return;
+      }
+      const taken = await this.acquireOrTransferThreadLease(
+        pubsub,
+        key,
+        child.runId,
+        previous.runId,
+        previous.leaseOwner,
+      );
+      if (!taken.acquired) {
+        // A refused or failed transfer may have left the old owner in place. Never release it between attempts.
+        if ((taken.owner && taken.owner !== previous.leaseOwner) || Date.now() >= deadline) {
+          if (state.threadRunsById.get(child.runId) === child) this.#abortLeaseLostRun(state, child.runId);
+          this.#releaseThreadLease(pubsub, key, previous.runId, previous.leaseOwner);
+          return;
+        }
+        await new Promise(resolve => setTimeout(resolve, 100));
+        continue;
+      }
+      child.leaseOwner = state.leaseOwners.get(child.runId);
+      if (state.threadRunsById.get(child.runId) === child) {
+        child.leaseNotAcquired = false;
+        return;
+      }
+      previous = child;
+      deadline = Date.now() + AGENT_THREAD_LEASE_TTL_MS;
+    }
   }
 
   // Pass the slot before draining input, including when a durable child is still preparing.
