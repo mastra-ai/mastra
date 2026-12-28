@@ -2951,9 +2951,7 @@ export class MessageList {
       });
     }
 
-    const converted = convertInputToMastraDBMessage(message, messageSource, this.createAdapterContext());
-    // Two lists can receive the same stored object. Rotation must stamp only this list's copy.
-    const messageV2 = messageSource === 'memory' && converted.role === 'assistant' ? { ...converted } : converted;
+    const messageV2 = convertInputToMastraDBMessage(message, messageSource, this.createAdapterContext());
     if (messageDeclaresAuthoredTurn(message) && messageV2.role === 'user' && !messageDeclaresAuthoredTurn(messageV2)) {
       const metadata = messageV2.content.metadata ?? {};
       const mastra =
