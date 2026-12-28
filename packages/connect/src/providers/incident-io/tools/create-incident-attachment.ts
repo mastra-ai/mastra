@@ -11,7 +11,7 @@ export const createIncidentAttachmentInputSchema = z.object({
     resource: z
       .object({
         resource_type: z.enum(attachmentResourceTypes),
-        url: z.url().optional().describe('The URL of the resource. Provide this or external_id, not both.'),
+        url: z.string().url().optional().describe('The URL of the resource. Provide this or external_id, not both.'),
         external_id: z
           .string()
           .min(1)

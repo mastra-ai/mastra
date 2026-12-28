@@ -8,7 +8,7 @@ import { alertAttachmentSchema } from '../attachment.js';
 
 export const createAlertAttachmentInputSchema = z.object({
   body: z
-    .object({ ...alertTarget, url: z.url(), title: z.string().min(1).optional() })
+    .object({ ...alertTarget, url: z.string().url(), title: z.string().min(1).optional() })
     .refine(hasOneAlertTarget, alertTargetMessage),
 });
 
