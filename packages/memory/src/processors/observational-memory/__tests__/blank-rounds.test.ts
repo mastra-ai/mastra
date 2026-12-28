@@ -5,6 +5,7 @@ import { InMemoryStore } from '@mastra/core/storage';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { LibSQLStore } from '../../../../../../stores/libsql/src/storage';
 import { ObservationalMemory } from '../observational-memory';
+import type { ObservationalMemoryConfig } from '../types';
 
 const usage = { inputTokens: 1, outputTokens: 1, totalTokens: 2 };
 const reply = (text: string) => ({
@@ -31,6 +32,7 @@ describe.each(['memory', 'libsql'])('blank rounds on %s', adapter => {
     failurePolicy: 'abort' | 'continue' = 'abort',
     scope: 'resource' | 'thread' = 'thread',
     buffer = false,
+    hooks?: ObservationalMemoryConfig['hooks'],
   ) {
     const store = adapter === 'memory' ? new InMemoryStore() : new LibSQLStore({ id: randomUUID(), url: ':memory:' });
     await store.init();
@@ -60,6 +62,7 @@ describe.each(['memory', 'libsql'])('blank rounds on %s', adapter => {
           failurePolicy,
         },
         reflection: { model, observationTokens: 100000 },
+        hooks,
       });
     let engine = open();
     const messages: MastraDBMessage[] = [];
@@ -221,6 +224,22 @@ describe.each(['memory', 'libsql'])('blank rounds on %s', adapter => {
     expect(f.inputs).toHaveLength(2);
     expect(f.inputs[1]).not.toContain('pears pears');
   });
+  it.each(['thread', 'resource'] as const)(
+    'keeps notes an afterObservation hook adds to blank output (%s)',
+    async scope => {
+      const afterObservation = vi.fn(async ({ observations }: { observations: string }) => ({
+        observations: observations.trim() || '* Hook recorded apples',
+      }));
+      const f = await setup([], 'abort', scope, false, { afterObservation });
+      onTestFinished(f.close);
+      const a = await f.push('apples '.repeat(200));
+      const result = await f.observe();
+      expect(f.inputs).toHaveLength(2);
+      expect(result.record.activeObservations).toContain('Hook recorded apples');
+      expect(result.record.observedMessageIds).toEqual([a.id]);
+      expect(await f.metadata()).not.toHaveProperty(['mastra', 'om', 'blankRound']);
+    },
+  );
   it.each([true, false])('bounds 30 turns (buffering %s)', async buffer => {
     const f = await setup([], 'continue', 'thread', buffer);
     try {
