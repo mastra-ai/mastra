@@ -71,9 +71,10 @@ const lowercaseKeys = inputs =>
   Object.fromEntries(Object.entries(inputs ?? {}).map(([name, value]) => [name.toLowerCase(), value]));
 
 // `secrets` used as a whole rather than as `secrets.NAME` or `secrets['NAME']`,
-// e.g. `toJSON(secrets)`. That hands over every secret, the app private key
-// included, without naming it.
-const WHOLE_SECRETS = /\bsecrets\b(?!\s*(\.|\[))/;
+// e.g. `toJSON(secrets)` or `secrets[inputs.name]`. That hands over every
+// secret, the app private key included, without naming it. Only a literal name
+// is exempt; part of a longer name, like `inputs.my-secrets`, is not the context.
+const WHOLE_SECRETS = /(?<![\w.-])secrets(?![\w-])(?!\s*(\.\s*\w|\[\s*(['"])[^'"]+\2\s*\]))/;
 
 // Yields every string in `value` with the path of keys that leads to it.
 function* strings(value, keys = []) {

@@ -314,13 +314,18 @@ jobs:
         env:
           ALL: \${{ toJSON(secrets) }}
           SPACED: \${{ toJson( secrets ) }}
+          DYNAMIC: \${{ secrets[inputs.name] }}
           NAMED: \${{ secrets.NPM_TOKEN }}
           INDEXED: \${{ secrets['NPM_TOKEN'] }}
+          DOUBLE_QUOTED: \${{ secrets[ "NPM_TOKEN" ] }}
+          LONGER_NAME: \${{ inputs.my-secrets }}
+          PROPERTY: \${{ inputs.secrets }}
 `;
   const { problems } = checkWorkflow('whole.yml', text, new Map());
-  assert.equal(problems.length, 2, JSON.stringify(problems));
+  assert.equal(problems.length, 3, JSON.stringify(problems));
   assert.match(problems[0], /whole\.yml: `jobs\.dump\.steps\.0\.env\.ALL` passes the whole `secrets` context/);
   assert.match(problems[1], /`jobs\.dump\.steps\.0\.env\.SPACED` passes the whole/);
+  assert.match(problems[2], /`jobs\.dump\.steps\.0\.env\.DYNAMIC` passes the whole/);
 });
 
 test('rejects token actions and app-auth inside other composite actions', () => {
