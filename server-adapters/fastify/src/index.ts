@@ -555,7 +555,8 @@ export class MastraServer extends MastraServerBase<FastifyInstance, FastifyReque
     const handler: RouteHandlerMethod = async (request: FastifyRequest, reply: FastifyReply) => {
       // Check route-level authentication/authorization
       const authError = await this.checkRouteAuth(route, {
-        path: String(request.url.split('?')[0] || '/'),
+        // Match Fastify's URI decoding while preserving encoded separators and concrete parameter values.
+        path: decodeURI(request.url.split('?')[0] || '/'),
         method: String(request.method || 'GET'),
         getHeader: name => request.headers[name.toLowerCase()] as string | undefined,
         getQuery: name => (request.query as Record<string, string>)[name],
