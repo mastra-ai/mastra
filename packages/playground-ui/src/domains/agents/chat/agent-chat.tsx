@@ -72,7 +72,7 @@ export function AgentChat({
   if (emptyMessagesRef.current.threadId !== threadId) {
     emptyMessagesRef.current = { threadId, messages: [] };
   }
-  const messages = data?.messages ?? emptyMessagesRef.current.messages;
+  const messages = data?.messages ?? (isMessagesLoading ? undefined : emptyMessagesRef.current.messages);
   const loadOlderMessages = () => {
     if (!isFetchingNextPage) void fetchNextPage();
   };

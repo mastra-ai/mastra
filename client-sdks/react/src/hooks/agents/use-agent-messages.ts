@@ -17,6 +17,13 @@ export interface UseAgentMessagesProps<TData = AgentMessagesData> {
   queryOptions?: MastraInfiniteQueryOptions<AgentMessagesPage, TData, QueryKey, string>;
 }
 
+export const agentMessagesQueryKey = ({
+  threadId,
+  agentId,
+  requestContext,
+}: Pick<UseAgentMessagesProps, 'threadId' | 'agentId' | 'requestContext'>) =>
+  ['memory', 'messages', threadId, agentId, requestContext] as const;
+
 const PER_PAGE = 40;
 
 const NEWEST_PAGE = '';
@@ -35,7 +42,7 @@ export const useAgentMessages = <TData = AgentMessagesData>({
   const client = useMastraClient();
 
   return useInfiniteQuery({
-    queryKey: ['memory', 'messages', threadId, agentId, requestContext],
+    queryKey: agentMessagesQueryKey({ threadId, agentId, requestContext }),
     initialPageParam: NEWEST_PAGE,
     queryFn:
       memory && threadId

@@ -41,6 +41,31 @@ describe('arrival scope', () => {
     expect(arrives('handed')).toBe(false);
   });
 
+  it('counts what lands while the rest is still on its way as handed over', () => {
+    const { rerender } = render(
+      <ArrivalScope loading>
+        <Mark name="first" />
+      </ArrivalScope>,
+    );
+
+    rerender(
+      <ArrivalScope>
+        <Mark name="first" />
+        <Mark name="rest" />
+      </ArrivalScope>,
+    );
+    expect(arrives('rest')).toBe(false);
+
+    rerender(
+      <ArrivalScope>
+        <Mark name="first" />
+        <Mark name="rest" />
+        <Mark name="later" />
+      </ArrivalScope>,
+    );
+    expect(arrives('later')).toBe(true);
+  });
+
   it('lets a row carry its own contents in, then hands them their own entrance', () => {
     function Row({ detail }: { detail?: string }) {
       return (

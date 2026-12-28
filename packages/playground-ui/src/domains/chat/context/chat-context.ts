@@ -23,6 +23,8 @@ export interface ChatSendArgs {
 export interface MessagesContextValue {
   /** Live `useChat` messages merged with persisted-surviving stream errors. */
   messages: MastraDBMessage[];
+  /** True while the messages are the thread as it was last left, shown until its history loads. */
+  isPreview?: boolean;
 }
 
 export interface RunningContextValue {
@@ -77,6 +79,7 @@ export const ChatTasksContext = createContext<TasksContextValue>({ tasks: [] });
 export const ChatAgentContext = createContext<AgentContextValue | undefined>(undefined);
 
 export const useChatMessages = (): MastraDBMessage[] => useContext(ChatMessagesContext).messages;
+export const useIsChatPreview = (): boolean => useContext(ChatMessagesContext).isPreview ?? false;
 export const useChatRunning = (): RunningContextValue => useContext(ChatRunningContext);
 export const useChatSend = (): SendContextValue['send'] => useContext(ChatSendContext).send;
 export const useChatModelContext = (): SendContextValue['setModelContext'] =>

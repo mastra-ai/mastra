@@ -11,6 +11,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { UseMutationResult, UseQueryResult } from '@tanstack/react-query';
 import { useState, useEffect } from 'react';
 import { useMastraClient } from '../../mastra-client-context';
+import { dropAgentThreadPreviews } from '../agents/use-agent-thread-preview';
 import type { MastraMutationOptions, MastraQueryOptions } from '../shared/query-options';
 
 export interface MemorySearchParams {
@@ -153,7 +154,8 @@ export const useDeleteThread = ({
       return thread.delete({ requestContext });
     },
     onSuccess: (_, variables) => {
-      const { agentId } = variables;
+      const { agentId, threadId } = variables;
+      dropAgentThreadPreviews(queryClient, threadId);
       if (agentId) {
         void queryClient.invalidateQueries({ queryKey: ['memory', 'threads', agentId, agentId] });
       }

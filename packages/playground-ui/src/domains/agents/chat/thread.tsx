@@ -14,7 +14,7 @@ import { TaskPanel } from './task-panel';
 import { useComposerAutofocus } from './use-composer-autofocus';
 import { startViewTransition } from './view-transition';
 import { SaveFullConversationAction } from '@/domains/chat';
-import { useChatMessages, useChatRunning, useChatSend } from '@/domains/chat/context/chat-context';
+import { useChatMessages, useChatRunning, useChatSend, useIsChatPreview } from '@/domains/chat/context/chat-context';
 import { MessageRow } from '@/domains/chat/messages/message-row';
 
 import {
@@ -135,6 +135,7 @@ const ThreadContent = ({
   const LoadingSkeleton = features.slots?.LoadingSkeleton;
 
   const messages = useChatMessages();
+  const isPreview = useIsChatPreview();
   const { isRunning } = useChatRunning();
   const readAloud = features.readAloud;
   const browser = features.browser;
@@ -217,13 +218,19 @@ const ThreadContent = ({
                   <div className="py-4">{LoadingSkeleton ? <LoadingSkeleton /> : null}</div>
                 </ChatShell.Column>
               ) : landingShown ? null : (
-                <ChatShell.Transcript ref={messagesContainerRef} data-testid="thread-message-column" className="flex-1">
+                // What a preview offers to act on, such as an approval, may be settled by now.
+                <ChatShell.Transcript
+                  ref={messagesContainerRef}
+                  data-testid="thread-message-column"
+                  className="flex-1"
+                  inert={isPreview}
+                >
                   <div className="flex flex-1 flex-col gap-4 py-4">
                     <BracketOverlay containerRef={messagesContainerRef} />
                     {features.slots?.transcriptAnnotations ?? <TranscriptAnnotations />}
                     {features.slots?.transcriptStart}
                     {/* Everything already here when the reader arrived is theirs; what lands after fades in. */}
-                    <ArrivalScope>
+                    <ArrivalScope loading={isPreview}>
                       {turnGroups.map((group, index) => {
                         const isLiveTurn = index === turnGroups.length - 1;
                         // The first turn opens at the top already; room under it would only add empty scroll.

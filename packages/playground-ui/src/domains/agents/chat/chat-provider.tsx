@@ -2,6 +2,7 @@ import type { MastraDBMessage } from '@mastra/core/agent/message-list';
 import { RequestContext } from '@mastra/core/di';
 import { useMastraClient } from '@mastra/react';
 import { useChat } from '@mastra/react/chat';
+import { useAgentThreadPreview } from '@mastra/react/hooks/agents';
 import {
   memoryStatusQueryKey,
   memoryThreadMessagesQueryKey,
@@ -104,7 +105,7 @@ export function ChatProvider({
   }, [agentVersionId, requestContext]);
 
   const {
-    messages,
+    messages: liveMessages,
     tasks,
     sendMessage,
     cancelRun,
@@ -133,6 +134,15 @@ export function ChatProvider({
       threadSignalsUnsupportedRef.current = true;
       setThreadSignalsUnsupported(true);
     },
+  });
+
+  const { messages, isPreview } = useAgentThreadPreview({
+    agentId,
+    threadId,
+    requestContext,
+    isHistoryLoading: initialMessages === undefined,
+    messages: liveMessages,
+    activeRunId,
   });
 
   const refreshWorkingMemory = features.refreshWorkingMemory;
@@ -348,7 +358,10 @@ export function ChatProvider({
     threadSignalsUnsupported,
   });
 
-  const messagesValue = useMemo<MessagesContextValue>(() => ({ messages: renderMessages }), [renderMessages]);
+  const messagesValue = useMemo<MessagesContextValue>(
+    () => ({ messages: renderMessages, isPreview }),
+    [renderMessages, isPreview],
+  );
   const runningValue = useMemo<RunningContextValue>(
     () => ({ isRunning, activeRunId, cancelRun: cancel, canSendWhileStreaming }),
     [isRunning, activeRunId, cancel, canSendWhileStreaming],
