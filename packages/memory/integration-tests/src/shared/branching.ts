@@ -247,6 +247,71 @@ export function getBranchingTests(name: string, createContext: () => Promise<Bra
       expect(await read(child.thread.id)).toEqual(messages);
     });
 
+    it('accepts a repeated shared input but refuses real changes atomically', async () => {
+      const { memory } = context;
+      await memory.createThread({ threadId: 'root', resourceId: 'r' });
+      const first = message('a', 'root', 'r');
+      first.type = 'text';
+      first.content.parts.push({ type: 'text', text: 'tail' });
+      const second = message('b', 'root', 'r', 1);
+      await memory.saveMessages({ messages: [first, second] });
+      await memory.branchThread({ threadId: 'root', branchPointMessageId: 'b' });
+      const store = (await memory.storage.getStore('memory'))!;
+      const read = async () => (await store.listMessages({ threadId: 'root', perPage: false })).messages;
+      const before = structuredClone(await read());
+      const input = structuredClone(first);
+      delete input.type;
+      Object.assign(input.content, {
+        metadata: undefined,
+        reasoning: undefined,
+        experimental_attachments: undefined,
+        toolInvocations: undefined,
+      });
+      await memory.saveMessages({ messages: [input] });
+      expect(await read()).toStrictEqual(before);
+      const changes: ((row: MastraDBMessage) => void)[] = [
+        row => {
+          row.content.parts[0] = { type: 'text', text: 'changed' };
+        },
+        row => {
+          row.content.metadata = { label: 'changed' };
+        },
+        row => {
+          row.createdAt = new Date(baseTime.getTime() + 200);
+        },
+        row => {
+          row.role = 'assistant';
+        },
+        row => {
+          row.content.parts.push({ type: 'text', text: 'extra' });
+        },
+        row => {
+          row.content.parts.pop();
+        },
+        row => {
+          row.content.toolInvocations = [];
+        },
+        row => {
+          row.type = '';
+        },
+        row => {
+          row.type = 'tool-call';
+        },
+        row => {
+          Object.assign(row, { type: null });
+        },
+      ];
+      for (const change of changes) {
+        const row = structuredClone(input);
+        change(row);
+        await expect(memory.saveMessages({ messages: [row] })).rejects.toThrow(/referenced branch prefix/);
+      }
+      await expect(
+        memory.saveMessages({ messages: [input, message('new', 'root', 'r', 2), { ...second, type: 'other' }] }),
+      ).rejects.toThrow(/referenced branch prefix/);
+      expect(await read()).toStrictEqual(before);
+    });
+
     it('shares only the unavoidable first running row and isolates the next task', async () => {
       const { memory } = context;
       await memory.createThread({ threadId: 'root', resourceId: 'r' });
