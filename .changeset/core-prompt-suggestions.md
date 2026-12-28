@@ -12,4 +12,6 @@ const agent = new Agent({
 });
 ```
 
+Only runs that answer a user's message make a suggestion. Runs woken by a notification or another automated signal, and runs that answer in a channel such as Slack, never do.
+
 A run's `suggestNextPrompt` applies over the agent's default: `true` keeps the default's settings, `false` turns it off, and an object changes only the settings it passes.

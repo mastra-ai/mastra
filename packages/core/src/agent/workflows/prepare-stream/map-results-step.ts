@@ -24,6 +24,7 @@ import type { StepTripwireData, MastraOnFinishCallbackContext } from '../../../s
 import type { Step } from '../../../workflows/step';
 import type { InnerAgentExecutionOptions } from '../../agent.types';
 import type { MastraDBMessage, MessageList } from '../../message-list';
+import { runAnswersUser } from '../../prompt-suggestion/answers-user';
 import {
   addRunHookUsage,
   fireRunHooks,
@@ -107,6 +108,11 @@ export function createMapResultsStep<OUTPUT = undefined>({
     // through inputData because the evented engine JSON-serializes step outputs.
     const messageList = runScope.getOrThrow(MESSAGE_LIST_KEY);
     const convertedTools = runScope.get(CONVERTED_TOOLS_KEY);
+    // Decided at the start: a long run can drop its first messages from the list before it ends.
+    const suggestNextPrompt =
+      options.suggestNextPrompt && !runAnswersUser(messageList.getPersisted.input.db(), requestContext)
+        ? false
+        : options.suggestNextPrompt;
 
     let threadCreatedByStep = false;
 
@@ -654,7 +660,7 @@ export function createMapResultsStep<OUTPUT = undefined>({
                 suggestNextPrompt:
                   (context?.outputResultTripwire ?? payload.tripwire) || payload.finishReason === 'tripwire'
                     ? undefined
-                    : options.suggestNextPrompt,
+                    : suggestNextPrompt,
                 model: capabilities.llm.getModel(),
               });
             } catch (e) {
@@ -723,7 +729,7 @@ export function createMapResultsStep<OUTPUT = undefined>({
         },
         abortSignal: options.abortSignal,
         stepOwner: options.stepOwner,
-        suggestNextPrompt: options.suggestNextPrompt === undefined ? undefined : !!options.suggestNextPrompt,
+        suggestNextPrompt: suggestNextPrompt === undefined ? undefined : !!suggestNextPrompt,
         whileSavingReply: <T>(save: () => Promise<T>) =>
           agentThreadStreamRuntime.whileSavingReply(options.stepOwner as AbortSignal | undefined, save),
       },

@@ -23,7 +23,7 @@ The agent makes the suggestion itself, right after a run that asked for one. It 
 
 ## Turn on prompt suggestions
 
-Set `suggestNextPrompt` in the agent's `defaultOptions` to suggest after every run:
+Set `suggestNextPrompt` in the agent's `defaultOptions` to suggest after each reply to the user:
 
 ```typescript title="src/mastra/agents/support-agent.ts"
 import { Agent } from '@mastra/core/agent'
@@ -58,7 +58,12 @@ A run's value applies over the agent's default:
 | `false` | No suggestion |
 | An object | Suggests, with the run's settings over the default's |
 
-`defaultOptions` can be a function of the request context, so you can suggest only for some users or channels.
+`defaultOptions` can be a function of the request context, so you can suggest only for some users.
+
+Runs nobody would read a suggestion for never make one, whatever the option says:
+
+- A run started by a notification, a reminder, or another automated signal instead of a user's message
+- A run that answers in a [channel](/docs/channels) such as Slack, which has no composer to show it in
 
 The agent routes of `@mastra/server` and [`chatRoute()`](/reference/ai-sdk/chat-route) drop a `suggestNextPrompt` sent by a client, in the request body and in `streamOptions`. HTTP runs follow the agent's `defaultOptions`.
 
