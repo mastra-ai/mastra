@@ -21,8 +21,8 @@ const entry = (modelId: string, rest: Partial<StorageModelListEntry> = {}): Stor
 });
 
 /**
- * A stored agent saved with an ordered model list (Studio, or a managed agent on Platform) must run on that list:
- * the first model that answers wins. The model is aimock at the wire level, standing in for OpenAI.
+ * A stored agent runs its saved `model` first, then the other models of its saved list until one answers.
+ * The model is aimock at the wire level, standing in for OpenAI.
  */
 describe('stored agent with a model list', () => {
   let llm: LLMock;
@@ -83,9 +83,9 @@ describe('stored agent with a model list', () => {
     expect(modelsTried()).toEqual([PRIMARY, FALLBACK]);
   });
 
-  it('never calls a model whose entry is turned off', async () => {
+  it('never calls a fallback that is turned off', async () => {
     llm.on({ model: FALLBACK }, { content: FALLBACK_REPLY });
-    const agent = await storedAgent([entry(PRIMARY, { enabled: false }), entry(FALLBACK)]);
+    const agent = await storedAgent([entry(FALLBACK), entry(PRIMARY, { enabled: false })]);
 
     const result = await agent.generate('Summarize the release.');
 
@@ -93,18 +93,33 @@ describe('stored agent with a model list', () => {
     expect(modelsTried()).toEqual([FALLBACK]);
   });
 
-  // Older saves changed the model without the list, and such an agent ran only its model.
+  // `model` and the list are saved apart, so they can name a different first model.
   it.each([
-    ['is in the list', [entry(PRIMARY), entry(FALLBACK)]],
+    ['is second in the list', [entry(PRIMARY), entry(FALLBACK)]],
     ['is turned off in the list', [entry(PRIMARY), entry(FALLBACK, { enabled: false })]],
     ['is missing from the list', [entry(PRIMARY)]],
-  ])('keeps running the saved model of an older save whose list starts with another, when it %s', async (_, list) => {
+  ])('runs the saved model first when it %s', async (_, list) => {
     llm.on({ model: FALLBACK }, { content: FALLBACK_REPLY });
     const agent = await storedAgent(list, { provider: 'openai', name: FALLBACK });
 
     await agent.generate('Summarize the release.');
 
     expect(modelsTried()).toEqual([FALLBACK]);
+    expect(await agent.getModelList()).toMatchObject([
+      { model: { modelId: FALLBACK }, enabled: true },
+      { model: { modelId: PRIMARY }, enabled: true },
+    ]);
+  });
+
+  it('runs a new model first and keeps the saved list when an update changes only the model', async () => {
+    llm.on({ model: FALLBACK }, { content: FALLBACK_REPLY });
+    const editor = await saveStoredAgent([entry(PRIMARY), entry(FALLBACK)]);
+
+    const agent = await editor.agent.update({ id: 'release-notes', model: { provider: 'openai', name: FALLBACK } });
+    await agent.generate('Summarize the release.');
+
+    expect(modelsTried()).toEqual([FALLBACK]);
+    expect(agent.toRawConfig()?.modelList).toEqual([entry(PRIMARY), entry(FALLBACK)]);
   });
 
   it('keeps choosing a conditional model from the request context', async () => {
@@ -125,48 +140,10 @@ describe('stored agent with a model list', () => {
     expect(modelsTried()).toEqual([FALLBACK]);
   });
 
-  it('follows the list when editor.agent.create gets a model that is not its first entry', async () => {
-    llm.on({ model: PRIMARY }, { content: FALLBACK_REPLY });
-    const editor = new MastraEditor();
-    new Mastra({ logger: false, storage: new InMemoryStore(), editor });
+  it('is shown as a list that Studio cannot edit', async () => {
+    const agent = await storedAgent([entry(PRIMARY), entry(FALLBACK)]);
 
-    const agent = await editor.agent.create({
-      id: 'release-notes',
-      name: 'Release notes',
-      instructions: 'Be brief.',
-      model: { provider: 'openai', name: FALLBACK },
-      modelList: [entry(PRIMARY), entry(FALLBACK)],
-    });
-    await agent.generate('Summarize the release.');
-
-    expect(modelsTried()).toEqual([PRIMARY]);
-  });
-
-  describe('when editor.agent.update changes only the model', () => {
-    it('runs the new model first', async () => {
-      llm.on({ model: FALLBACK }, { content: FALLBACK_REPLY });
-      const editor = await saveStoredAgent([entry(PRIMARY), entry(FALLBACK)]);
-
-      const agent = await editor.agent.update({
-        id: 'release-notes',
-        model: { provider: 'openai', name: FALLBACK },
-      });
-      await agent.generate('Summarize the release.');
-
-      expect(modelsTried()).toEqual([FALLBACK]);
-    });
-
-    it('turns on the entry it selects', async () => {
-      llm.on({ model: FALLBACK }, { content: FALLBACK_REPLY });
-      const editor = await saveStoredAgent([entry(PRIMARY), entry(FALLBACK, { enabled: false })]);
-
-      const agent = await editor.agent.update({
-        id: 'release-notes',
-        model: { provider: 'openai', name: FALLBACK },
-      });
-      await agent.generate('Summarize the release.');
-
-      expect(modelsTried()).toEqual([FALLBACK]);
-    });
+    expect((await agent.getModelList())?.map(({ model }) => model.modelId)).toEqual([PRIMARY, FALLBACK]);
+    expect(agent.reorderModels([FALLBACK, PRIMARY])).toBe(false);
   });
 });

@@ -5314,9 +5314,6 @@ importers:
       '@internal/ai-v6':
         specifier: workspace:*
         version: link:../_vendored/ai_v6
-      '@internal/core':
-        specifier: workspace:*
-        version: link:../_internal-core
       '@mastra/core':
         specifier: workspace:*
         version: link:../core

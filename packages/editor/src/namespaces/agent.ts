@@ -1,4 +1,3 @@
-import { createStoredAgent, getStoredAgentRunList, updateStoredAgentConfig } from '@internal/core/stored-agents';
 import { Memory } from '@mastra/memory';
 import { Agent } from '@mastra/core/agent';
 import type { AgentInstructions, ToolsInput } from '@mastra/core/agent';
@@ -35,7 +34,7 @@ import type {
 } from '@mastra/core/storage';
 import { convertSchemaToZod } from '@mastra/schema-compat';
 
-import { deepEqual } from '@mastra/core/utils';
+import type { AgentVersion, CreateVersionInput } from '@mastra/core/storage/domains/agents';
 import type { MastraBrowser } from '@mastra/core/browser';
 
 import { RequestContext } from '@mastra/core/request-context';
@@ -48,16 +47,22 @@ import { hydrateProcessorGraph, selectFirstMatchingGraph } from '../processor-gr
 import { CrudEditorNamespace } from './base';
 import type { StorageAdapter } from './base';
 import { EditorMCPNamespace } from './mcp';
+import { createVersionFromSnapshotUpdate, getProvidedSnapshotFields } from './versioned-update';
 import { computeInlineWorkspaceIdentity } from './workspace-identity';
 
-/** The fallback entry an Agent runs for a saved model-list entry. */
-function runtimeModelListEntry(entry: StorageModelListEntry) {
-  return {
-    id: entry.id,
-    model: `${entry.provider}/${entry.modelId}`,
-    enabled: entry.enabled,
-    maxRetries: entry.maxRetries,
-  };
+/** What a stored agent runs: its saved `model` first, then the other models of its saved list, in order. */
+function modelThenSavedList(model: StorageModelConfig, modelList: StorageModelListEntry[]) {
+  const primary = `${model.provider}/${model.name}`;
+  const saved = modelList.map(({ id, provider, modelId, enabled, maxRetries }) => ({
+    id,
+    model: `${provider}/${modelId}`,
+    enabled,
+    maxRetries,
+  }));
+  return [
+    { ...saved.find(entry => entry.model === primary), model: primary, enabled: true },
+    ...saved.filter(entry => entry.model !== primary),
+  ];
 }
 
 type AgentEditorConfig =
@@ -178,10 +183,6 @@ function applyBuilderDefaults(
   return Object.keys(defaults).length > 0 ? { ...input, ...defaults } : input;
 }
 
-function getProvidedAgentConfigFields(input: StorageUpdateAgentInput): Partial<StorageUpdateAgentInput> {
-  return Object.fromEntries(AGENT_SNAPSHOT_CONFIG_FIELDS.map(field => [field, input[field]]));
-}
-
 function getProvidedAgentRecordFields(input: StorageUpdateAgentInput): StorageUpdateAgentInput | null {
   const { id, authorId, visibility, activeVersionId, metadata, status } = input;
   const recordFields: StorageUpdateAgentInput = { id };
@@ -236,8 +237,7 @@ export class EditorAgentNamespace extends CrudEditorNamespace<
     if (!store) throw new Error('Agents storage domain is not available');
 
     return {
-      create: input =>
-        createStoredAgent({ store, agent: input, codeDefined: this.getCodeDefinedAgent(input.id) !== undefined }),
+      create: input => store.create({ agent: input }),
       getByIdResolved: async (id, options) => {
         if (options?.versionId || options?.versionNumber !== undefined) {
           // Fetch the agent metadata first
@@ -293,17 +293,23 @@ export class EditorAgentNamespace extends CrudEditorNamespace<
       throw new Error(`Agent with id ${input.id} not found`);
     }
 
-    await this.ensureStoredWorkspaceRefs(input.workspace);
+    const providedConfig = getProvidedSnapshotFields<StorageAgentSnapshotType>(
+      input as Record<string, unknown>,
+      AGENT_SNAPSHOT_CONFIG_FIELDS,
+    );
+    if ('workspace' in providedConfig) {
+      await this.ensureStoredWorkspaceRefs(providedConfig.workspace);
+    }
 
-    const existingCodeAgent = this.getCodeDefinedAgent(input.id);
-    await updateStoredAgentConfig({
-      store,
-      agentId: input.id,
-      changes: getProvidedAgentConfigFields(input),
-      codeDefined: existingCodeAgent !== undefined,
-      getChangedFields: (saved, changes) =>
-        Object.keys(changes).filter(field => !deepEqual(saved[field], changes[field])),
-    });
+    if (Object.keys(providedConfig).length > 0) {
+      await createVersionFromSnapshotUpdate<AgentVersion, CreateVersionInput, StorageAgentSnapshotType>({
+        store,
+        parentId: input.id,
+        parentIdField: 'agentId',
+        snapshotFields: AGENT_SNAPSHOT_CONFIG_FIELDS,
+        providedConfig,
+      });
+    }
 
     const recordFields = getProvidedAgentRecordFields(input);
     if (recordFields) {
@@ -313,6 +319,7 @@ export class EditorAgentNamespace extends CrudEditorNamespace<
     this._cache.delete(input.id);
     this.onCacheEvict(input.id);
 
+    const existingCodeAgent = this.getCodeDefinedAgent(input.id);
     if (existingCodeAgent) {
       const hydrated = await this.applyStoredOverrides(existingCodeAgent, { status: 'draft' });
       this._cache.set(input.id, hydrated);
@@ -1151,10 +1158,11 @@ export class EditorAgentNamespace extends CrudEditorNamespace<
       }
       model = `${staticModelConfig.provider}/${staticModelConfig.name}`;
     }
-
-    // A conditional model keeps choosing per request; a static model runs the saved list.
-    const modelList =
-      staticModelConfig && getStoredAgentRunList(staticModelConfig, storedAgent.modelList)?.map(runtimeModelListEntry);
+    // A function, so Studio shows the list as read-only: an edit there would change the live agent without being saved.
+    const runList =
+      staticModelConfig && storedAgent.modelList?.length
+        ? modelThenSavedList(staticModelConfig, storedAgent.modelList)
+        : undefined;
 
     // Default options (object): accumulate by merging from all matching variants.
     // When the model is conditional, defaultOptions must also be dynamic so that
@@ -1259,7 +1267,7 @@ export class EditorAgentNamespace extends CrudEditorNamespace<
       description: storedAgent.description,
       metadata: storedAgent.metadata,
       instructions: instructions ?? '',
-      model: modelList ?? model,
+      model: runList ? () => runList : model,
       memory,
       tools,
       workflows,

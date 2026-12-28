@@ -1,4 +1,3 @@
-import { createStoredAgent, updateStoredAgentConfig } from '@internal/core/stored-agents';
 import type { StorageCreateAgentInput, StorageUpdateAgentInput } from '@mastra/core/storage';
 import type { z } from 'zod/v4';
 
@@ -40,7 +39,7 @@ import { handleError } from './error';
 import { enrichOrStripFavorites, prepareFavoritesEnrichment, stripFavoriteFields } from './favorites-enrichment';
 import { validateAgentInstructionReferences } from './validate-agent-instructions';
 import { validateMetadataAvatarUrl } from './validate-avatar';
-import { calculateChangedFields, enforceRetentionLimit } from './version-helpers';
+import { handleAutoVersioning } from './version-helpers';
 import type { VersionedStoreInterface } from './version-helpers';
 
 /**
@@ -690,7 +689,6 @@ export const CREATE_STORED_AGENT_ROUTE: ServerRoute<
       let createIntegrationTools = integrationTools;
       let createMcpClients = mcpClients;
       let createToolProviders = toolProviders;
-      let createModelList = modelList;
       let codeAgentForCreate: { __getEditorConfig?: () => unknown; source?: string } | undefined;
       try {
         codeAgentForCreate = mastra.getAgentById?.(id) as typeof codeAgentForCreate;
@@ -703,9 +701,6 @@ export const CREATE_STORED_AGENT_ROUTE: ServerRoute<
           assertOwnedInstructionsNotEmpty(createInstructions);
         } else {
           createInstructions = undefined;
-        }
-        if (!ownership.ownsModel) {
-          createModelList = undefined;
         }
         if (!ownership.ownsTools) {
           createTools = ownership.ownsToolDescriptionsOnly ? toolDescriptionsOnly(createTools) : undefined;
@@ -726,7 +721,7 @@ export const CREATE_STORED_AGENT_ROUTE: ServerRoute<
         description,
         instructions: createInstructions,
         model,
-        modelList: createModelList,
+        modelList,
         tools: createTools,
         defaultOptions,
         workflows,
@@ -743,7 +738,7 @@ export const CREATE_STORED_AGENT_ROUTE: ServerRoute<
         browser: resolvedBrowser,
         durable,
         requestContextSchema,
-      } satisfies Record<(typeof AGENT_SNAPSHOT_CONFIG_FIELDS)[number], unknown>;
+      };
       const snapshot =
         codeAgentForCreate?.source === 'code'
           ? { name, ...buildExportConfig(snapshotInput, codeAgentForCreate) }
@@ -762,11 +757,7 @@ export const CREATE_STORED_AGENT_ROUTE: ServerRoute<
         await editor.agent.create(input);
       } else {
         // Fallback to direct storage create
-        await createStoredAgent({
-          store: agentsStore,
-          agent: input,
-          codeDefined: isCodeBackedAgent(codeAgentForCreate),
-        });
+        await agentsStore.create({ agent: input });
       }
 
       // Publish the initial version so the agent is immediately usable. Without this the
@@ -962,8 +953,38 @@ export const UPDATE_STORED_AGENT_ROUTE: ServerRoute<
       const mergedMetadata: Record<string, unknown> = { ...(existing.metadata ?? {}), ...(metadata ?? {}) };
       const scopedMetadata = scopeStoredResourceMetadata(mergedMetadata, scope);
 
-      // The snapshot fields this PATCH sets. Typing it against the snapshot field list makes a field
-      // missing here a compile error, instead of a value the body accepts and the update drops.
+      // Update the agent with both metadata-level and config-level fields
+      // The storage layer handles separating these into agent-record updates vs new-version creation
+      // Cast needed because Zod's passthrough() output types don't exactly match the handwritten TS interfaces
+      const updatedAgent = await agentsStore.update({
+        id: storedAgentId,
+        authorId,
+        metadata: scopedMetadata,
+        visibility: resolvedVisibility,
+        name,
+        description,
+        instructions,
+        model,
+        modelList,
+        tools,
+        defaultOptions,
+        workflows,
+        agents,
+        integrationTools,
+        toolProviders,
+        mcpClients,
+        inputProcessors,
+        outputProcessors,
+        memory,
+        scorers,
+        skills,
+        workspace,
+        browser: resolvedBrowser,
+        durable,
+        requestContextSchema,
+      } as StorageUpdateAgentInput);
+
+      // Build the snapshot config for auto-versioning comparison
       const configFields = {
         name,
         description,
@@ -986,35 +1007,26 @@ export const UPDATE_STORED_AGENT_ROUTE: ServerRoute<
         browser: resolvedBrowser,
         durable,
         requestContextSchema,
-      } satisfies Record<(typeof AGENT_SNAPSHOT_CONFIG_FIELDS)[number], unknown>;
+      };
 
-      // The storage layer separates metadata-level fields from config-level fields, which go to a new version.
-      // Cast needed because Zod's passthrough() output types don't exactly match the handwritten TS interfaces
-      await agentsStore.update({
-        id: storedAgentId,
-        authorId,
-        metadata: scopedMetadata,
-        visibility: resolvedVisibility,
-        ...configFields,
-      } as StorageUpdateAgentInput);
+      // Filter out undefined values to get only the config fields that were provided
+      const providedConfigFields = Object.fromEntries(Object.entries(configFields).filter(([_, v]) => v !== undefined));
 
-      // This creates a new draft version if there are meaningful config changes. `activeVersionId` only moves when a
-      // version is published.
-      const newVersionId = await updateStoredAgentConfig({
-        store: agentsStore,
-        agentId: storedAgentId,
-        changes: configFields,
-        codeDefined: isCodeBackedAgent(codeAgentForUpdate),
-        getChangedFields: calculateChangedFields,
-        changeMessage,
-      });
-      if (newVersionId) {
-        await enforceRetentionLimit(
-          agentsStore as unknown as VersionedStoreInterface,
-          storedAgentId,
-          'agentId',
-          existing.activeVersionId || newVersionId,
-        );
+      // Handle auto-versioning with retry logic for race conditions
+      // This creates a new version if there are meaningful config changes.
+      const autoVersionResult = await handleAutoVersioning(
+        agentsStore as unknown as VersionedStoreInterface,
+        storedAgentId,
+        'agentId',
+        AGENT_SNAPSHOT_CONFIG_FIELDS,
+        existing,
+        updatedAgent,
+        providedConfigFields,
+        changeMessage ? { changeMessage } : undefined,
+      );
+
+      if (!autoVersionResult) {
+        throw new Error('handleAutoVersioning returned undefined');
       }
 
       // In code mode, local saves should overwrite the most recent saved
@@ -1025,7 +1037,7 @@ export const UPDATE_STORED_AGENT_ROUTE: ServerRoute<
       // When the user explicitly provides a changeMessage we treat that as a
       // commit and keep the new version as a discrete history entry.
       const isCodeSource = mastra.getEditor?.()?.getSource?.() === 'code';
-      if (isCodeSource && newVersionId && !changeMessage) {
+      if (isCodeSource && autoVersionResult.versionCreated && !changeMessage) {
         const { versions } = await agentsStore.listVersions({ agentId: storedAgentId, perPage: 2 });
         const previousVersion = versions[1];
         const isPublishedVersion = previousVersion?.id === existing.activeVersionId;
@@ -1037,7 +1049,7 @@ export const UPDATE_STORED_AGENT_ROUTE: ServerRoute<
       // Publication remains opt-in so Classic Studio can save drafts without moving the active version,
       // while Agent Builder can preserve immediate runtime updates by sending autoPublish: true.
       // This flag is a bridge until version creation and publication move to dedicated APIs.
-      if (newVersionId && autoPublish) {
+      if (autoVersionResult.versionCreated && autoPublish) {
         const { versions } = await agentsStore.listVersions({ agentId: storedAgentId, perPage: 1 });
         const latestVersion = versions[0];
         if (latestVersion) {
