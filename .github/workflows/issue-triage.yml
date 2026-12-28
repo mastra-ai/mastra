@@ -30,7 +30,7 @@ jobs:
         working-directory: scripts/gh-issue-triage
 
       - name: Label Issue
-        run: npx tsx index.ts
+        run: node index.ts
         working-directory: scripts/gh-issue-triage
         env:
           GITHUB_PERSONAL_ACCESS_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -39,6 +39,5 @@ jobs:
           ISSUE_NUMBER: ${{ github.event.issue.number }}
           MASTRA_BASE_URL: ${{ vars.MASTRA_CLOUD_BASE_URL }}
           SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
-          SLACK_TEAM_ID: ${{ secrets.SLACK_TEAM_ID }}
           CHANNEL_ID: ${{ secrets.CHANNEL_ID }}
           MASTRA_TRIAGE_JWT_KEY: ${{ secrets.MASTRA_TRIAGE_JWT_KEY }}
