@@ -70,7 +70,7 @@ export function BoardToolbarSkeleton() {
           </div>
         </>
       }
-      search={<Skeleton shape="pill" className="h-control-sm w-48 max-w-full flex-1 max-sm:min-w-0" />}
+      search={<Skeleton shape="circle" className="size-control-sm" />}
       aside={<Skeleton shape="circle" className="size-control-sm" />}
     />
   );
