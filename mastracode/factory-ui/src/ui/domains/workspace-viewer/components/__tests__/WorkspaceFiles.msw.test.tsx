@@ -354,7 +354,6 @@ describe('WorkspaceFiles', () => {
       await waitForMutationsIdle(client);
       await user.click(await screen.findByRole('button', { name: 'Show changes' }));
       await user.click(await screen.findByRole('button', { name: 'Changes, 0 files' }));
-      await user.click(screen.getByRole('tab', { name: 'Files' }));
 
       resizeChat(900);
       const card = screen.getByTestId('workspace-files-card');
@@ -365,7 +364,7 @@ describe('WorkspaceFiles', () => {
       expect(screen.getByTestId('workspace-files-card')).toBe(card);
       expect(card).not.toHaveAttribute('inert');
       expect(screen.getByRole('button', { name: 'Session panel' })).toHaveAttribute('aria-pressed', 'true');
-      expect(within(card).getByRole('tab', { name: 'Files' })).toHaveAttribute('aria-selected', 'true');
+      expect(within(card).getByRole('button', { name: 'Show changes' })).toBeInTheDocument();
     });
 
     it('unfolds the card open once a narrow chat widens past the threshold', async () => {

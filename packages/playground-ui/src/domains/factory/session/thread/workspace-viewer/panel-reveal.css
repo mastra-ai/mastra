@@ -1,6 +1,19 @@
-/* The session panel's one animated value: registered to interpolate, not inherited so animating it never restyles the transcript.
-   Unregistered, it has no initial value: every geometry that multiplies it is invalid while the panel is closed. */
+/* The session panel's animated values, 0 to 1: out of its folded pill, to the workspace's width, over the whole page.
+   Registered to interpolate, not inherited so animating them never restyles the transcript. Unregistered, they have
+   no initial value: every geometry that multiplies one is invalid until it is set. */
 @property --panel-reveal {
+  syntax: '<number>';
+  inherits: false;
+  initial-value: 0;
+}
+
+@property --panel-explore {
+  syntax: '<number>';
+  inherits: false;
+  initial-value: 0;
+}
+
+@property --panel-expand {
   syntax: '<number>';
   inherits: false;
   initial-value: 0;
