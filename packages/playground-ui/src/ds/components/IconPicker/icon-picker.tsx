@@ -172,7 +172,7 @@ export function IconPickerTrigger({ label, size = 'lg', variant = 'tile', classN
       className={cn(
         'inline-flex shrink-0 cursor-pointer hover:bg-fill-hover data-[popup-open]:bg-fill-hover',
         // The tile's radius plus the 2px between them, so the hover ring stays concentric with the tile.
-        plain ? 'rounded-md p-1' : 'rounded-[calc(var(--radius-md)+--spacing(0.5))] p-0.5',
+        plain ? 'rounded-md p-1' : 'rounded-[calc(var(--icon-tile-radius,var(--radius-md))+--spacing(0.5))] p-0.5',
         focusRing,
         className,
       )}

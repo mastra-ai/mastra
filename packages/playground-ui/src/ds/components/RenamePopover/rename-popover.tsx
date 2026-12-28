@@ -37,6 +37,9 @@ export interface RenamePopoverProps {
   children?: ReactNode;
 }
 
+/** The trigger's 4px overhang, less the 16px from the popover's edge to its text. */
+const NAME_ALIGN_OFFSET = -12;
+
 /**
  * Renames something where it is shown: a small popover with the name selected, ready to be typed over. Enter or Done
  * saves it; Escape or a click elsewhere drops it. Open it from the name with `RenamePopoverTrigger`, or from a menu
@@ -79,9 +82,13 @@ export function RenamePopover({
         anchor={anchor}
         side={side}
         align={align}
+        // Under a trigger, the field's text starts exactly where the name does.
+        alignOffset={children && align === 'start' && (side === 'bottom' || side === 'top') ? NAME_ALIGN_OFFSET : 0}
         padding="menu"
         aria-label={label}
-        className="w-76"
+        // The popover is the field. Its radius is Done's plus the padding around it: a pill on one line, whose corners
+        // keep their curve when a reason adds a second.
+        className="w-72 rounded-[calc(var(--spacing-control-sm)/2+--spacing(1))]"
         initialFocus={inputRef}
       >
         <RenameForm
@@ -122,13 +129,13 @@ function RenameForm({
   const [draft, setDraft] = useState(name);
   const [error, setError] = useState<string>();
   const next = draft.trim();
+  const changed = next !== name;
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     // React bubbles events through portals: a form around the trigger must not submit too.
     event.stopPropagation();
-    if (!next || pending) return;
-    if (next === name) return onDone();
+    if (!next || !changed || pending) return;
     onPendingChange(true);
     try {
       await onRename(next);
@@ -141,15 +148,17 @@ function RenameForm({
   };
 
   return (
-    <form className="flex flex-col gap-1" onSubmit={event => void submit(event)}>
+    <form onSubmit={event => void submit(event)}>
       <div className="flex items-center gap-1">
-        {icon}
+        {/* Round, like the end of the pill it sits in. */}
+        {icon ? <div className="flex shrink-0 [--icon-tile-radius:calc(infinity*1px)]">{icon}</div> : null}
         <Input
           ref={inputRef}
-          size="sm"
+          variant="unstyled"
+          textVariant="body-sm"
           aria-label={label}
           aria-invalid={error !== undefined || undefined}
-          className="min-w-0 flex-1"
+          className={cn('h-control-sm min-w-0 flex-1', !icon && 'pl-3')}
           value={draft}
           maxLength={maxLength}
           readOnly={pending}
@@ -161,21 +170,26 @@ function RenameForm({
             setError(undefined);
           }}
           onKeyDown={event => {
+            if (event.key !== 'Enter') return;
             // Enter that confirms an input-method candidate is not a save.
-            if (event.key === 'Enter' && (event.nativeEvent.isComposing || event.keyCode === 229)) {
+            if (event.nativeEvent.isComposing || event.keyCode === 229) return event.preventDefault();
+            // Browsers don't submit a form whose submit button is disabled, so a name left as it was closes here.
+            if (!changed) {
               event.preventDefault();
+              onDone();
             }
           }}
         />
         <Button
           type="submit"
-          variant="primary"
+          variant="subtle"
           size="sm"
           className="shrink-0"
-          disabled={!next}
+          disabled={!next || !changed}
           loading={pending}
           iconEnd={
-            <span aria-hidden>
+            // As wide as the loader that takes its place, so Done keeps its size while it saves.
+            <span aria-hidden className="flex size-icon-sm items-center justify-center">
               <KeyLabel>↵</KeyLabel>
             </span>
           }
@@ -184,7 +198,7 @@ function RenameForm({
         </Button>
       </div>
       {error ? (
-        <Txt as="p" variant="caption" tone="destructive" role="alert" className="px-2 pb-1">
+        <Txt as="p" variant="caption" tone="destructive" role="alert" className="px-3 pb-2">
           {error}
         </Txt>
       ) : null}

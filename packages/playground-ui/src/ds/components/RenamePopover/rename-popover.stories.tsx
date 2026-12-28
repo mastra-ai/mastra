@@ -27,7 +27,7 @@ const meta: Meta<typeof RenamePopover> = {
       description: {
         component: [
           'Renames something where it is shown: click its name, or pick "Rename" in its menu, type, and press Enter or Done.',
-          'Escape or a click elsewhere drops the typed name.',
+          'Done waits for a new name. Escape or a click elsewhere drops the typed one.',
           'A refused save keeps the popover open with the reason.',
         ].join(' '),
       },

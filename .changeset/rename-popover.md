@@ -2,7 +2,7 @@
 '@mastra/playground-ui': minor
 ---
 
-Added `RenamePopover`, a small popover that renames something where it is shown. The current name is selected, so typing replaces it. Enter or Done saves. Escape, or a click elsewhere, discards. If the save is refused, the popover stays open with the reason.
+Added `RenamePopover`, a small popover that renames something where it is shown. The current name is selected, so typing replaces it. Enter or Done saves, and Done is available once the name has changed. Escape, or a click elsewhere, discards. If the save is refused, the popover stays open with the reason.
 
 Wrap the name in a trigger, or open it from a menu with `open`, `onOpenChange` and `anchor`. `icon` puts an icon picker before the name.
 

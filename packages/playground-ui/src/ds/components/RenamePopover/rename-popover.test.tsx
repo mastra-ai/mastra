@@ -103,10 +103,19 @@ describe('RenamePopover', () => {
     const save = vi.fn(async (_name: string) => {});
     render(<Heading save={save} />);
 
-    await user.clear(await open(user));
+    const done = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Done' });
+
+    const input = await open(user);
+    expect(done().disabled).toBe(true);
+    await user.type(input, ' review');
+    expect(done().disabled).toBe(false);
+    await user.clear(input);
     await user.keyboard('   {Enter}');
-    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Done' }).disabled).toBe(true);
-    await user.keyboard('Planning {Enter}');
+    expect(done().disabled).toBe(true);
+    // Still open: the name is only the same again once typed back.
+    await user.keyboard('Planning ');
+    expect(done().disabled).toBe(true);
+    await user.keyboard('{Enter}');
     await closed();
     expect(save).not.toHaveBeenCalled();
   });
