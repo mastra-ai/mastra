@@ -45,6 +45,12 @@ export class ScorerDefinitionsLibSQL extends ScorerDefinitionsStorage {
 
   async init(): Promise<void> {
     await this.#db.createTable({ tableName: TABLE_SCORER_DEFINITIONS, schema: SCORER_DEFINITIONS_SCHEMA });
+    // Add tenancy columns for backwards compatibility (pre-tenancy installs)
+    await this.#db.alterTable({
+      tableName: TABLE_SCORER_DEFINITIONS,
+      schema: SCORER_DEFINITIONS_SCHEMA,
+      ifNotExists: ['organizationId', 'projectId'],
+    });
     await this.#db.createTable({
       tableName: TABLE_SCORER_DEFINITION_VERSIONS,
       schema: SCORER_DEFINITION_VERSIONS_SCHEMA,
