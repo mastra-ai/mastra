@@ -41,3 +41,10 @@ jobs:
 
       - name: Check app-auth token scope
         run: node .github/scripts/check-app-auth-scope.mjs .github/workflows .github/actions
+
+      # The union of permissions and repositories behind one private key is what
+      # the app has to be granted, and no single workflow shows it. Runs even
+      # when the check above fails, so the scope is in front of whoever fixes it.
+      - name: Report app-auth call sites
+        if: ${{ !cancelled() }}
+        run: node .github/scripts/check-app-auth-scope.mjs --inventory .github/workflows >> "$GITHUB_STEP_SUMMARY"

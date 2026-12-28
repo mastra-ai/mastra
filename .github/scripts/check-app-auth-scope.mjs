@@ -14,6 +14,11 @@
 //   workflow outside .github/workflows, or the whole `secrets` context in an
 //   expression such as `toJSON(secrets)`.
 // Input names are compared in lowercase, as the runner matches them.
+//
+// `--inventory` prints what each credential pair is asked for across the whole
+// tree instead: the union of permissions and repositories behind one private
+// key is what an app has to be granted, and reading it off the workflows keeps
+// it right as they change.
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -303,10 +308,191 @@ export function checkWorkflows(directory, exceptions = SCOPE_EXCEPTIONS) {
   return { problems, used: [...used] };
 }
 
+const PERMISSION_PREFIX = 'permission-';
+
+// `${{ secrets.DANE_APP_PRIVATE_KEY }}` identifies the credential as
+// `DANE_APP_PRIVATE_KEY`; anything else is reported as written.
+const credentialName = value => {
+  const expression = String(value ?? '').match(/^\s*\$\{\{\s*(?:vars|secrets)\.([A-Za-z0-9_]+)\s*\}\}\s*$/i);
+  return expression ? expression[1] : isBlank(value) ? '' : String(value).trim();
+};
+
+const trimmed = value => (isBlank(value) ? '' : String(value).trim());
+
+const workflowNames = directory =>
+  readdirSync(directory)
+    .filter(name => /\.ya?ml$/.test(name))
+    .sort();
+
+// Every app-auth step in one workflow, with the scope it asks for. Only
+// permissions that grant something are listed; the check above is what fails a
+// step that declares none.
+export function collectCallSites(file, body) {
+  let workflow;
+  try {
+    workflow = parse(body, { merge: true });
+  } catch (error) {
+    return { sites: [], parseError: `${file}: could not parse YAML: ${error.message.split('\n')[0]}` };
+  }
+  const sites = [];
+  for (const [jobId, job] of Object.entries(workflow?.jobs ?? {})) {
+    for (const [index, step] of (job?.steps ?? []).entries()) {
+      if (!usesAppAuth(step)) continue;
+      const inputs = lowercaseKeys(step.with);
+      const permissions = {};
+      for (const [input, value] of Object.entries(inputs)) {
+        if (input.startsWith(PERMISSION_PREFIX) && !isBlank(value)) {
+          permissions[input.slice(PERMISSION_PREFIX.length)] = trimmed(value);
+        }
+      }
+      sites.push({
+        file,
+        job: jobId,
+        step: step.name ?? step.id ?? `#${index + 1}`,
+        clientId: credentialName(inputs['client-id']),
+        privateKey: credentialName(inputs['private-key']),
+        owner: trimmed(inputs.owner),
+        repositories: trimmed(inputs.repositories),
+        permissions,
+      });
+    }
+  }
+  return { sites, parseError: null };
+}
+
+// Every app-auth step in the directory, in file then step order.
+export function collectWorkflows(directory) {
+  const sites = [];
+  const parseErrors = [];
+  for (const name of workflowNames(directory)) {
+    const file = path.join(directory, name);
+    const result = collectCallSites(file, readFileSync(file, 'utf8'));
+    sites.push(...result.sites);
+    if (result.parseError) parseErrors.push(result.parseError);
+  }
+  return { sites, parseErrors };
+}
+
+// `write` wins over `read`; an unrecognised value is kept so it shows up rather
+// than being silently ranked.
+const PERMISSION_RANK = { read: 1, write: 2 };
+const widest = (a, b) => ((PERMISSION_RANK[b] ?? 3) > (PERMISSION_RANK[a] ?? 3) ? b : a);
+
+// One table row per site: a multi-line `repositories: |` value would otherwise split it.
+const cell = value =>
+  String(value)
+    .replace(/\s*\r?\n\s*/g, ' ')
+    .replaceAll('|', '\\|');
+
+// What one credential pair has to be granted is the union over its call sites,
+// which is the number an app owner needs and the one nobody can read off a
+// single workflow.
+export function summarizeCredentials(sites) {
+  const groups = new Map();
+  for (const site of sites) {
+    const key = `${site.privateKey || '(no private-key input)'} + ${site.clientId || '(no client-id input)'}`;
+    if (!groups.has(key)) {
+      groups.set(key, {
+        key,
+        sites: [],
+        permissions: {},
+        repositories: new Set(),
+        owners: new Set(),
+        orgWide: false,
+        // A step with neither owner nor repositories gets only its own repository.
+        currentRepository: false,
+        // A step that declares no permission gets every permission the app has.
+        allPermissions: false,
+      });
+    }
+    const group = groups.get(key);
+    group.sites.push(site);
+    for (const [name, level] of Object.entries(site.permissions)) {
+      group.permissions[name] = group.permissions[name] ? widest(group.permissions[name], level) : level;
+    }
+    if (site.repositories) group.repositories.add(site.repositories);
+    if (site.owner) group.owners.add(site.owner);
+    if (site.owner && !site.repositories) group.orgWide = true;
+    if (!site.owner && !site.repositories) group.currentRepository = true;
+    if (Object.keys(site.permissions).length === 0) group.allPermissions = true;
+  }
+  return [...groups.values()].sort((a, b) => a.key.localeCompare(b.key));
+}
+
+const permissionList = permissions =>
+  Object.entries(permissions)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([name, level]) => `${name}: ${level}`);
+
+const permissionSummary = (group, permissions) => {
+  const listed = permissions.map(entry => `**${entry}**`).join(', ');
+  if (!group.allPermissions) return listed;
+  return (
+    '**every permission the app has** (a step below declares none)' +
+    (listed ? `; the other steps ask for ${listed}` : '')
+  );
+};
+
+export function formatInventory(sites, parseErrors = []) {
+  const groups = summarizeCredentials(sites);
+  const files = new Set(sites.map(site => site.file));
+  const lines = [
+    '## app-auth call sites',
+    '',
+    `${sites.length} app-auth step${sites.length === 1 ? '' : 's'} across ${files.size} workflow${files.size === 1 ? '' : 's'}, ` +
+      'grouped by the credential pair each one authenticates with. The union under a heading is what ' +
+      'an app behind that pair has to be granted.',
+    '',
+    'A token can never exceed what the app installation is granted, and a step that names no ' +
+      'permission gets all of it. The installation grants are set in the app settings, not here, so ' +
+      'check them against these totals.',
+  ];
+  for (const error of parseErrors) lines.push('', `> Could not read: ${error}`);
+  if (groups.length === 0) lines.push('', 'No app-auth steps found.');
+  for (const group of groups) {
+    const permissions = permissionList(group.permissions);
+    const scope = group.orgWide
+      ? `**every repository in ${[...group.owners].join(', ') || 'the org'}** (\`owner:\` with no \`repositories:\`)`
+      : [
+          ...[...group.repositories].map(value => `\`${cell(value)}\``),
+          ...(group.currentRepository ? ['the repository the workflow runs in'] : []),
+        ].join(', ');
+    lines.push(
+      '',
+      `### ${group.key}`,
+      '',
+      `- Permissions: ${permissionSummary(group, permissions)}`,
+      `- Repository access: ${scope}`,
+      '',
+      '| Workflow | Job | Step | Repositories | Permissions |',
+      '| --- | --- | --- | --- | --- |',
+    );
+    for (const site of group.sites) {
+      const repositories = site.repositories
+        ? `\`${cell(site.repositories)}\``
+        : site.owner
+          ? `_org-wide (\`owner: ${cell(site.owner)}\`)_`
+          : '_this repository_';
+      lines.push(
+        `| \`${cell(path.basename(site.file))}\` | \`${cell(site.job)}\` | ${cell(site.step)} | ${repositories} | ` +
+          `${permissionList(site.permissions).map(cell).join(', ') || '_(none: every permission the app has)_'} |`,
+      );
+    }
+  }
+  return lines.join('\n');
+}
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const directory = process.argv[2] ?? '.github/workflows';
+  const args = process.argv.slice(2).filter(argument => !argument.startsWith('--'));
+  const directory = args[0] ?? '.github/workflows';
+  if (process.argv.includes('--inventory')) {
+    const { sites, parseErrors } = collectWorkflows(directory);
+    // Reporting only. A workflow that cannot be parsed is the check's to fail.
+    console.log(formatInventory(sites, parseErrors));
+    process.exit(0);
+  }
   // Actions are checked when named, or by default when no workflow directory is.
-  const actions = process.argv[3] ?? (process.argv[2] ? undefined : '.github/actions');
+  const actions = args[1] ?? (args[0] ? undefined : '.github/actions');
   const { problems, used } = checkWorkflows(directory);
   if (actions) problems.push(...checkActions(actions));
   if (problems.length > 0) {
