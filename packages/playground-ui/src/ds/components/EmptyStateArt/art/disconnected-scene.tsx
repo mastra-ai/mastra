@@ -1,4 +1,5 @@
 import type { SceneProps } from './scene-style';
+import './disconnected-scene.css';
 
 export function DisconnectedScene({ id }: SceneProps) {
   return (

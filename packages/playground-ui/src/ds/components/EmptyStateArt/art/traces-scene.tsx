@@ -1,5 +1,6 @@
 import { s } from './scene-style';
 import type { SceneProps } from './scene-style';
+import './traces-scene.css';
 
 export function TracesScene({ id }: SceneProps) {
   return (
