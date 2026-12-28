@@ -9,8 +9,7 @@ vi.mock('./acceptance-labels.js', () => ({
 import type { FactoryReviewStatusEvent } from '../../rules/dispatcher.js';
 import {
   createGithubReviewStatusReporter,
-  DEFAULT_REVIEW_STATUS_GIF_DARK_URL,
-  DEFAULT_REVIEW_STATUS_GIF_URL,
+  DEFAULT_REVIEW_STATUS_ANIMATION,
   reviewStatusAnimationFromEnv,
 } from './review-status-reporter.js';
 
@@ -74,8 +73,11 @@ function setup(
     workItems: { get: async () => item as never },
     reviewerName: 'Shipyard',
     ...(options.now ? { now: options.now } : {}),
-    gifUrl: 'https://assets.test/reviewing.gif',
-    gifDarkUrl: 'https://assets.test/reviewing-dark.gif',
+    animation: {
+      url: 'https://assets.test/reviewing.gif',
+      darkUrl: 'https://assets.test/reviewing-dark.gif',
+      width: 204,
+    },
   });
   return { report, versionControl, comments, checks };
 }
@@ -447,30 +449,30 @@ describe('the review check', () => {
 });
 
 describe('reviewStatusAnimationFromEnv', () => {
-  it('serves both theme variants from the repository by default', () => {
-    expect(reviewStatusAnimationFromEnv({})).toEqual({
-      gifUrl: DEFAULT_REVIEW_STATUS_GIF_URL,
-      gifDarkUrl: DEFAULT_REVIEW_STATUS_GIF_DARK_URL,
-    });
-    for (const url of [DEFAULT_REVIEW_STATUS_GIF_URL, DEFAULT_REVIEW_STATUS_GIF_DARK_URL]) {
-      const path = url.split('/mastra-ai/mastra/main/mastracode/factory/')[1]!;
-      expect(existsSync(fileURLToPath(new URL(`../../../${path}`, import.meta.url)))).toBe(true);
+  it('serves every variant from a file in this repository by default', () => {
+    expect(reviewStatusAnimationFromEnv({})).toEqual(DEFAULT_REVIEW_STATUS_ANIMATION);
+    const { width, ...urls } = DEFAULT_REVIEW_STATUS_ANIMATION;
+    expect(width).toBe(204);
+    expect(Object.values(urls)).toHaveLength(4);
+    for (const url of Object.values(urls)) {
+      const path = url.split('/mastra-ai/mastra/main/')[1]!;
+      expect(existsSync(fileURLToPath(new URL(`../../../../../${path}`, import.meta.url)))).toBe(true);
     }
   });
 
-  it('never pairs a self-hosted image with a stock variant', () => {
+  it('never pairs a self-hosted image with a stock variant, and keeps its width', () => {
     expect(reviewStatusAnimationFromEnv({ FACTORY_REVIEW_STATUS_GIF_URL: ' https://a.test/l.gif ' })).toEqual({
-      gifUrl: 'https://a.test/l.gif',
+      url: 'https://a.test/l.gif',
+      width: 360,
     });
     expect(
       reviewStatusAnimationFromEnv({
         FACTORY_REVIEW_STATUS_GIF_URL: 'https://a.test/l.gif',
         FACTORY_REVIEW_STATUS_GIF_DARK_URL: 'https://a.test/d.gif',
       }),
-    ).toEqual({ gifUrl: 'https://a.test/l.gif', gifDarkUrl: 'https://a.test/d.gif' });
-    expect(reviewStatusAnimationFromEnv({ FACTORY_REVIEW_STATUS_GIF_DARK_URL: 'https://a.test/d.gif' })).toEqual({
-      gifUrl: DEFAULT_REVIEW_STATUS_GIF_URL,
-      gifDarkUrl: DEFAULT_REVIEW_STATUS_GIF_DARK_URL,
-    });
+    ).toEqual({ url: 'https://a.test/l.gif', darkUrl: 'https://a.test/d.gif', width: 360 });
+    expect(reviewStatusAnimationFromEnv({ FACTORY_REVIEW_STATUS_GIF_DARK_URL: 'https://a.test/d.gif' })).toEqual(
+      DEFAULT_REVIEW_STATUS_ANIMATION,
+    );
   });
 });
