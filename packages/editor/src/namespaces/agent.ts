@@ -1,3 +1,4 @@
+import { alignStoredAgentModelList } from '@internal/core/stored-agents';
 import { Memory } from '@mastra/memory';
 import { Agent } from '@mastra/core/agent';
 import type { AgentInstructions, ToolsInput } from '@mastra/core/agent';
@@ -301,6 +302,11 @@ export class EditorAgentNamespace extends CrudEditorNamespace<
       await this.ensureStoredWorkspaceRefs(providedConfig.workspace);
     }
 
+    if (('model' in providedConfig || 'modelList' in providedConfig) && !this.getCodeDefinedAgent(input.id)) {
+      const saved = await store.getByIdResolved(input.id, { status: 'draft' });
+      Object.assign(providedConfig, alignStoredAgentModelList(providedConfig, saved ?? {}));
+    }
+
     if (Object.keys(providedConfig).length > 0) {
       await createVersionFromSnapshotUpdate<AgentVersion, CreateVersionInput, StorageAgentSnapshotType>({
         store,
@@ -365,7 +371,7 @@ export class EditorAgentNamespace extends CrudEditorNamespace<
       return existingCodeAgent;
     }
 
-    return super.create(finalInput);
+    return super.create({ ...finalInput, ...alignStoredAgentModelList(finalInput, {}) });
   }
 
   /**

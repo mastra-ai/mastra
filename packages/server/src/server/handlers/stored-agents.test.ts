@@ -1336,6 +1336,33 @@ describe('Stored Agents Handlers', () => {
       expect(version).not.toHaveProperty('tools');
     });
 
+    it('should put the model first in the model list when they disagree and there is no editor', async () => {
+      const storage = new InMemoryStore();
+      const agentsStore = await storage.getStore('agents');
+      const mastra = createMockMastra({ storage: storage as unknown as MockStorage });
+      const [luna, sol] = ['gpt-6-luna', 'gpt-6.2-sol'].map(modelId => ({
+        id: modelId,
+        provider: 'openai',
+        modelId,
+        enabled: true,
+        maxRetries: 0,
+      }));
+
+      await CREATE_STORED_AGENT_ROUTE.handler({
+        ...createTestContext(mastra),
+        id: 'mismatched-agent',
+        name: 'Mismatched Agent',
+        instructions: 'Be brief.',
+        model: { name: 'gpt-6.2-sol', provider: 'openai' },
+        modelList: [luna, sol],
+      });
+
+      expect(await agentsStore.getLatestVersion('mismatched-agent')).toMatchObject({
+        model: { name: 'gpt-6.2-sol', provider: 'openai' },
+        modelList: [sol, luna],
+      });
+    });
+
     it('should strip code-owned fields when creating an override for a file-based agent', async () => {
       const mastra = createMockMastra({
         storage: mockStorage,
@@ -2071,12 +2098,19 @@ describe('Stored Agents Handlers', () => {
 
         expect(await agentsStore.getLatestVersion(agentId)).toMatchObject({
           instructions: 'Prompt B',
+          model: save.model,
           modelList: [modelEntry('gpt-6.2-sol')],
         });
       });
 
-      it('leaves the saved model list alone when a PATCH changes only the model', async () => {
-        const agentId = 'model-only-update-test';
+      it.each([
+        ['the list when a PATCH changes only the model', { model: { provider: 'openai', name: 'gpt-6.2-sol' } }],
+        [
+          'the model when a PATCH changes only the list',
+          { modelList: [modelEntry('gpt-6.2-sol'), modelEntry('gpt-6-luna')] },
+        ],
+      ])('lines up %s', async (_, update) => {
+        const agentId = 'model-alignment-test';
         const modelList = [modelEntry('gpt-6-luna'), modelEntry('gpt-6.2-sol')];
         const { agentsStore, lifecycleMastra } = await setupPublishedAgent(agentId, undefined, modelList);
 
@@ -2084,12 +2118,12 @@ describe('Stored Agents Handlers', () => {
         await UPDATE_STORED_AGENT_ROUTE.handler({
           ...createTestContext(lifecycleMastra),
           storedAgentId: agentId,
-          model: { provider: 'openai', name: 'gpt-6.2-sol' },
+          ...update,
         });
 
         expect(await agentsStore.getLatestVersion(agentId)).toMatchObject({
           model: { provider: 'openai', name: 'gpt-6.2-sol' },
-          modelList,
+          modelList: [modelEntry('gpt-6.2-sol'), modelEntry('gpt-6-luna')],
         });
       });
 
