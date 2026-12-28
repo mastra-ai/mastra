@@ -156,9 +156,9 @@ export async function compareExperiments(mastra: Mastra, config: CompareExperime
     const statsA = computeScorerStats(scoresArrayA, DEFAULT_PASS_THRESHOLD);
     const statsB = computeScorerStats(scoresArrayB, DEFAULT_PASS_THRESHOLD);
 
-    // Compute delta and check regression
-    const delta = statsB.avgScore - statsA.avgScore;
-    const regressed = isRegression(delta, threshold, direction);
+    // Compute delta and check regression. A side with no score has nothing to compare.
+    const delta = statsA.scoreCount > 0 && statsB.scoreCount > 0 ? statsB.avgScore - statsA.avgScore : null;
+    const regressed = delta !== null && isRegression(delta, threshold, direction);
 
     if (regressed) {
       hasRegression = true;
