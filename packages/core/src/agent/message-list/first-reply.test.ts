@@ -29,3 +29,33 @@ it.each([99, 100])('keeps a first reply separate when the question at %i sorts b
   expect(list.get.all.db().find(m => m.id === 'parked')?.content).toEqual(before.content);
   expect(list.drainUnsavedMessages().map(m => m.id)).toEqual(['answer']);
 });
+
+it('does not claim a changed parked row after saving and reloading the question', () => {
+  const list = new MessageList({ threadId: 't' });
+  list.add(message('question', 'user', 99), 'input');
+  list.add(message('parked', 'assistant', 100), 'memory');
+  expect(list.drainUnsavedMessages().map(m => m.id)).toEqual(['question']);
+  const changed = message('parked', 'assistant', 100);
+  changed.content.parts.push({ type: 'text', text: 'completed' });
+  list.add(changed, 'memory');
+  list.add(message('answer', 'assistant', 101), 'response');
+  expect(list.get.response.db().map(m => m.id)).toEqual(['answer']);
+});
+
+it.each(['old', 'new'])('recognizes a changed stored copy of the %s response ID after rotation', which => {
+  const list = new MessageList({ threadId: 't' });
+  list.add(message('before', 'assistant', 100), 'response');
+  const next = list.rotateResponseMessageId('before');
+  if (which === 'new') list.add(message(next, 'assistant', 101), 'response');
+  const saved = list.drainUnsavedMessages().at(-1)!;
+  const copy = structuredClone(saved);
+  copy.content.parts.push({ type: 'text', text: 'updated' });
+  list.add(copy, 'memory');
+  if (which === 'old') {
+    list.add(message('other', 'assistant', 102), 'memory');
+    list.add(message(next, 'assistant', 103), 'response');
+  } else {
+    list.add(message('later-step', 'assistant', 103), 'response');
+  }
+  expect(list.get.response.db().map(m => m.id)).toEqual([next]);
+});
