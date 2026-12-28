@@ -1,4 +1,4 @@
-import { alignStoredAgentModelList } from '@internal/core/stored-agents';
+import { createStoredAgent, updateStoredAgentConfig } from '@internal/core/stored-agents';
 import type { StorageCreateAgentInput, StorageUpdateAgentInput } from '@mastra/core/storage';
 import type { z } from 'zod/v4';
 
@@ -40,7 +40,7 @@ import { handleError } from './error';
 import { enrichOrStripFavorites, prepareFavoritesEnrichment, stripFavoriteFields } from './favorites-enrichment';
 import { validateAgentInstructionReferences } from './validate-agent-instructions';
 import { validateMetadataAvatarUrl } from './validate-avatar';
-import { handleAutoVersioning } from './version-helpers';
+import { calculateChangedFields, enforceRetentionLimit } from './version-helpers';
 import type { VersionedStoreInterface } from './version-helpers';
 
 /**
@@ -690,7 +690,6 @@ export const CREATE_STORED_AGENT_ROUTE: ServerRoute<
       let createIntegrationTools = integrationTools;
       let createMcpClients = mcpClients;
       let createToolProviders = toolProviders;
-      let createModel = model;
       let createModelList = modelList;
       let codeAgentForCreate: { __getEditorConfig?: () => unknown; source?: string } | undefined;
       try {
@@ -714,8 +713,6 @@ export const CREATE_STORED_AGENT_ROUTE: ServerRoute<
           createMcpClients = undefined;
           createToolProviders = undefined;
         }
-      } else {
-        createModel = alignStoredAgentModelList({ model, modelList }, {}).model;
       }
 
       await validateAgentInstructionReferences({
@@ -728,7 +725,7 @@ export const CREATE_STORED_AGENT_ROUTE: ServerRoute<
         name,
         description,
         instructions: createInstructions,
-        model: createModel,
+        model,
         modelList: createModelList,
         tools: createTools,
         defaultOptions,
@@ -765,7 +762,11 @@ export const CREATE_STORED_AGENT_ROUTE: ServerRoute<
         await editor.agent.create(input);
       } else {
         // Fallback to direct storage create
-        await agentsStore.create({ agent: input });
+        await createStoredAgent({
+          store: agentsStore,
+          agent: input,
+          codeDefined: isCodeBackedAgent(codeAgentForCreate),
+        });
       }
 
       // Publish the initial version so the agent is immediately usable. Without this the
@@ -952,11 +953,6 @@ export const UPDATE_STORED_AGENT_ROUTE: ServerRoute<
         }
       }
 
-      if (!isCodeBackedAgent(codeAgentForUpdate) && (model !== undefined || modelList !== undefined)) {
-        const saved = await agentsStore.getByIdResolved(storedAgentId, { status: 'draft' });
-        ({ model, modelList } = alignStoredAgentModelList({ model, modelList }, saved ?? {}));
-      }
-
       if (shouldValidateStoredInstructions) {
         const effectiveInstructions =
           instructions ?? (await agentsStore.getByIdResolved(storedAgentId, { status: 'draft' }))?.instructions;
@@ -994,7 +990,7 @@ export const UPDATE_STORED_AGENT_ROUTE: ServerRoute<
 
       // The storage layer separates metadata-level fields from config-level fields, which go to a new version.
       // Cast needed because Zod's passthrough() output types don't exactly match the handwritten TS interfaces
-      const updatedAgent = await agentsStore.update({
+      await agentsStore.update({
         id: storedAgentId,
         authorId,
         metadata: scopedMetadata,
@@ -1002,24 +998,23 @@ export const UPDATE_STORED_AGENT_ROUTE: ServerRoute<
         ...configFields,
       } as StorageUpdateAgentInput);
 
-      // Filter out undefined values to get only the config fields that were provided
-      const providedConfigFields = Object.fromEntries(Object.entries(configFields).filter(([_, v]) => v !== undefined));
-
-      // Handle auto-versioning with retry logic for race conditions
-      // This creates a new version if there are meaningful config changes.
-      const autoVersionResult = await handleAutoVersioning(
-        agentsStore as unknown as VersionedStoreInterface,
-        storedAgentId,
-        'agentId',
-        AGENT_SNAPSHOT_CONFIG_FIELDS,
-        existing,
-        updatedAgent,
-        providedConfigFields,
-        changeMessage ? { changeMessage } : undefined,
-      );
-
-      if (!autoVersionResult) {
-        throw new Error('handleAutoVersioning returned undefined');
+      // This creates a new draft version if there are meaningful config changes. `activeVersionId` only moves when a
+      // version is published.
+      const newVersionId = await updateStoredAgentConfig({
+        store: agentsStore,
+        agentId: storedAgentId,
+        changes: configFields,
+        codeDefined: isCodeBackedAgent(codeAgentForUpdate),
+        getChangedFields: calculateChangedFields,
+        changeMessage,
+      });
+      if (newVersionId) {
+        await enforceRetentionLimit(
+          agentsStore as unknown as VersionedStoreInterface,
+          storedAgentId,
+          'agentId',
+          existing.activeVersionId || newVersionId,
+        );
       }
 
       // In code mode, local saves should overwrite the most recent saved
@@ -1030,7 +1025,7 @@ export const UPDATE_STORED_AGENT_ROUTE: ServerRoute<
       // When the user explicitly provides a changeMessage we treat that as a
       // commit and keep the new version as a discrete history entry.
       const isCodeSource = mastra.getEditor?.()?.getSource?.() === 'code';
-      if (isCodeSource && autoVersionResult.versionCreated && !changeMessage) {
+      if (isCodeSource && newVersionId && !changeMessage) {
         const { versions } = await agentsStore.listVersions({ agentId: storedAgentId, perPage: 2 });
         const previousVersion = versions[1];
         const isPublishedVersion = previousVersion?.id === existing.activeVersionId;
@@ -1042,7 +1037,7 @@ export const UPDATE_STORED_AGENT_ROUTE: ServerRoute<
       // Publication remains opt-in so Classic Studio can save drafts without moving the active version,
       // while Agent Builder can preserve immediate runtime updates by sending autoPublish: true.
       // This flag is a bridge until version creation and publication move to dedicated APIs.
-      if (autoVersionResult.versionCreated && autoPublish) {
+      if (newVersionId && autoPublish) {
         const { versions } = await agentsStore.listVersions({ agentId: storedAgentId, perPage: 1 });
         const latestVersion = versions[0];
         if (latestVersion) {

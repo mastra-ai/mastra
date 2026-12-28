@@ -12,6 +12,8 @@ await client.getStoredAgent('release-notes').update({ model: { provider: 'openai
 // saved: model gpt-6.2-sol, modelList [gpt-6.2-sol, gpt-6-luna]
 ```
 
-Creating an agent applies the same rule: if `model` and `modelList` disagree, the list's first entry becomes the `model`.
+Creating an agent applies the same rule: if `model` and `modelList` disagree, the list's first entry becomes the `model`. This works the same with or without an editor configured.
+
+An update no longer drops a saved `skillsFormat`. When two updates race for the same version, the second one now builds on the first instead of overwriting its changes.
 
 Reordering or editing a stored agent's live model list (`POST /agents/:agentId/models/reorder` and `POST /agents/:agentId/models/:modelConfigId`) now needs edit access to that agent, as swapping its model already did. Before, anyone with `agents:write` who could run a public stored agent could change its models for every caller.
