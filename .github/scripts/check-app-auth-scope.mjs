@@ -10,6 +10,10 @@
 // - a token is minted any other way: a GitHub App token action used directly,
 //   or an app private key referenced anywhere but an app-auth step. Those
 //   would bypass every rule above.
+// - every secret is handed over without being named: `secrets: inherit` to a
+//   workflow outside .github/workflows, or the whole `secrets` context in an
+//   expression such as `toJSON(secrets)`.
+// Input names are compared in lowercase, as the runner matches them.
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -59,6 +63,17 @@ const isBlank = value => value === undefined || value === null || String(value).
 const exceptionKey = (file, jobId) => `${path.basename(file)}:${jobId}`;
 
 const usesAppAuth = step => String(step?.uses ?? '').replace(/\/+$/, '') === APP_AUTH;
+
+// The runner matches `with:` names regardless of case, and app-auth forwards
+// them in lowercase, so `Permission-Administration:` still requests
+// administration. Compare names in lowercase too.
+const lowercaseKeys = inputs =>
+  Object.fromEntries(Object.entries(inputs ?? {}).map(([name, value]) => [name.toLowerCase(), value]));
+
+// `secrets` used as a whole rather than as `secrets.NAME` or `secrets['NAME']`,
+// e.g. `toJSON(secrets)`. That hands over every secret, the app private key
+// included, without naming it.
+const WHOLE_SECRETS = /\bsecrets\b(?!\s*(\.|\[))/;
 
 // Yields every string in `value` with the path of keys that leads to it.
 function* strings(value, keys = []) {
@@ -147,6 +162,22 @@ function checkPrivateKeys(file, workflow) {
   return problems;
 }
 
+// Only expressions are checked: `secrets` in plain text, such as a step name, is
+// harmless.
+function checkWholeSecrets(file, workflow) {
+  const problems = [];
+  for (const [value, keys] of strings(workflow)) {
+    const expressions = value.match(/\$\{\{[\s\S]*?\}\}/g) ?? [];
+    if (expressions.some(expression => WHOLE_SECRETS.test(expression))) {
+      problems.push(
+        `${file}: \`${keys.join('.')}\` passes the whole \`secrets\` context, which includes the app private key. ` +
+          'Name only the secrets it needs.',
+      );
+    }
+  }
+  return problems;
+}
+
 export function checkWorkflow(file, text, exceptions = SCOPE_EXCEPTIONS) {
   let workflow;
   try {
@@ -161,13 +192,22 @@ export function checkWorkflow(file, text, exceptions = SCOPE_EXCEPTIONS) {
     for (const [index, step] of (job?.steps ?? []).entries()) {
       if (!usesAppAuth(step)) continue;
       const key = exceptionKey(file, jobId);
-      const result = checkAppAuthStep(where(step, index), step.with ?? {}, exceptions.has(key));
+      const result = checkAppAuthStep(where(step, index), lowercaseKeys(step.with), exceptions.has(key));
       problems.push(...result.problems);
       if (result.used) used.push(key);
     }
     problems.push(...checkTokenActions(where, job?.steps));
+    // A local reusable workflow is scanned as its own file; any other callee is
+    // never read, so it must not receive every secret.
+    if (job?.secrets === 'inherit' && !String(job?.uses ?? '').startsWith('./.github/workflows/')) {
+      problems.push(
+        `${file}: job "${jobId}" passes \`secrets: inherit\` to ${job?.uses ?? 'a workflow'}, which this check does not read, ` +
+          'so it gets the app private key. Pass only the secrets it needs.',
+      );
+    }
   }
   problems.push(...checkPrivateKeys(file, workflow));
+  problems.push(...checkWholeSecrets(file, workflow));
   return { problems, used };
 }
 

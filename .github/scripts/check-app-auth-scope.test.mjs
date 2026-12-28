@@ -250,6 +250,79 @@ test("allows the private key only as app-auth's private-key input", () => {
   );
 });
 
+test('reads input names regardless of case, as the runner does', () => {
+  const ownerOnlyCased = workflow(['Owner: mastra-ai', 'permission-contents: write']);
+  assert.match(checkWorkflow('cased.yml', ownerOnlyCased, new Map()).problems.join('\n'), /without `repositories:`/);
+
+  const administrationCased = workflow([
+    'repositories: mastra',
+    'permission-contents: read',
+    'Permission-Administration: write',
+  ]);
+  assert.match(
+    checkWorkflow('cased.yml', administrationCased, new Map()).problems.join('\n'),
+    /`permission-administration: write` lets the token create/,
+  );
+
+  const membersCased = workflow(['repositories: mastra', 'PERMISSION-MEMBERS: write']);
+  assert.match(
+    checkWorkflow('cased.yml', membersCased, new Map()).problems.join('\n'),
+    /`permission-members: write` is not allowed/,
+  );
+
+  const repositoriesCased = workflow(['owner: mastra-ai', 'Repositories: mastra', 'permission-contents: write']);
+  assert.deepEqual(checkWorkflow('cased.yml', repositoriesCased, new Map()).problems, []);
+});
+
+const caller = (uses, secrets) => `name: Fixture
+on: push
+jobs:
+  call:
+    uses: ${uses}
+    secrets: ${secrets}
+`;
+
+test('rejects secrets: inherit to a workflow the check does not read', () => {
+  for (const uses of [
+    'some-org/repo/.github/workflows/release.yml@v1',
+    'mastra-ai/mastra/.github/workflows/x.yml@main',
+  ]) {
+    const { problems } = checkWorkflow('inherit.yml', caller(uses, 'inherit'), new Map());
+    assert.equal(problems.length, 1, JSON.stringify(problems));
+    assert.match(problems[0], /inherit\.yml: job "call" passes `secrets: inherit` to/);
+  }
+});
+
+test('allows secrets: inherit to a local workflow and named secrets to any', () => {
+  assert.deepEqual(
+    checkWorkflow('ok.yml', caller('./.github/workflows/release.yml', 'inherit'), new Map()).problems,
+    [],
+  );
+  const named = caller('some-org/repo/.github/workflows/release.yml@v1', '\n      TOKEN: ${{ secrets.NPM_TOKEN }}');
+  assert.deepEqual(checkWorkflow('ok.yml', named, new Map()).problems, []);
+});
+
+test('rejects the whole secrets context in an expression', () => {
+  const text = `name: Fixture
+on: push
+jobs:
+  dump:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Keep the secrets step name
+        run: ./use.sh
+        env:
+          ALL: \${{ toJSON(secrets) }}
+          SPACED: \${{ toJson( secrets ) }}
+          NAMED: \${{ secrets.NPM_TOKEN }}
+          INDEXED: \${{ secrets['NPM_TOKEN'] }}
+`;
+  const { problems } = checkWorkflow('whole.yml', text, new Map());
+  assert.equal(problems.length, 2, JSON.stringify(problems));
+  assert.match(problems[0], /whole\.yml: `jobs\.dump\.steps\.0\.env\.ALL` passes the whole `secrets` context/);
+  assert.match(problems[1], /`jobs\.dump\.steps\.0\.env\.SPACED` passes the whole/);
+});
+
 test('rejects token actions and app-auth inside other composite actions', () => {
   const action = `name: Other
 runs:
