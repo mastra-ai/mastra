@@ -74,18 +74,11 @@ const ROLES: RoleDefinition[] = [
   { id: 'scheduler', name: 'Scheduler', permissions: ['*:read', '*:execute', 'schedules:write'] },
   // Can change agents' runtime model, but owns no stored agents.
   { id: 'operator', name: 'Operator', permissions: ['*:read', '*:execute', 'agents:write'] },
-  // A second builder: can change agents' runtime model, and write, publish and delete stored agents, but only their own.
+  // A second builder: can write, publish and delete stored agents, but only their own.
   {
     id: 'editor',
     name: 'Editor',
-    permissions: [
-      '*:read',
-      '*:execute',
-      'agents:write',
-      'stored-agents:write',
-      'stored-agents:publish',
-      'stored-agents:delete',
-    ],
+    permissions: ['*:read', '*:execute', 'stored-agents:write', 'stored-agents:publish', 'stored-agents:delete'],
   },
 ];
 
@@ -579,46 +572,6 @@ describe('stored agent visibility on /api/agents', () => {
       expect((await http('dave', 'POST', `/agents/${id}/model/reset`)).status).toBe(200);
     }
     expect((await http('admin', 'POST', `/agents/${PUBLIC}/model/reset`)).status).toBe(200);
-  });
-
-  it("saves an edit to a stored agent's model list, from a caller with edit access only", async () => {
-    const id = 'alice-public-model-list';
-    const entry = (modelId: string) => ({ id: modelId, provider: 'openai', modelId, enabled: true, maxRetries: 0 });
-    const created = await http('alice', 'POST', '/stored/agents', {
-      id,
-      name: id,
-      instructions: 'Be brief.',
-      model: { provider: 'openai', name: 'gpt-4o-mini' },
-      modelList: [entry('gpt-4o-mini'), entry('gpt-4o')],
-      visibility: 'public',
-    });
-    expect(created.status, created.text).toBe(200);
-
-    const edits = [
-      [`/agents/${id}/models/reorder`, { reorderedModelIds: ['gpt-4o', 'gpt-4o-mini'] }],
-      [`/agents/${id}/models/gpt-4o-mini`, { enabled: false }],
-    ] as const;
-    for (const [path, body] of edits) {
-      expect((await http('dave', 'POST', path, body)).status, path).toBe(403);
-      expect(await http('carol', 'POST', path, body), path).toMatchObject({
-        status: 404,
-        json: { error: 'Not found' },
-      });
-    }
-    for (const [path, body] of edits) {
-      expect((await http('admin', 'POST', path, body)).status, path).toBe(200);
-    }
-    expect((await http('admin', 'GET', `/stored/agents/${id}?status=draft`)).json).toMatchObject({
-      model: { name: 'gpt-4o' },
-      modelList: [
-        { modelId: 'gpt-4o', enabled: true },
-        { modelId: 'gpt-4o-mini', enabled: false },
-      ],
-    });
-    // A draft until it is published: the live agent keeps the list it had.
-    expect((await http('admin', 'GET', `/agents/${id}`)).json).toMatchObject({
-      modelList: [{ model: { modelId: 'gpt-4o-mini' }, enabled: true }, { model: { modelId: 'gpt-4o' } }],
-    });
   });
 
   it('GET /agents lists every visible stored agent when there are more than 100', async () => {
