@@ -1,10 +1,6 @@
 import { BoardItemsSkeleton } from './board-items-skeleton';
 import type { BoardLayout } from './board-layout';
-import {
-  BOARD_LIST_GROUP_HEADER_LAYOUT_CLASS,
-  BOARD_LIST_GROUP_HEADER_SURFACE_CLASS,
-  BOARD_SCROLL_SURFACE_CLASS,
-} from './board-layout';
+import { BOARD_LIST_GROUP_HEADER_LAYOUT_CLASS, BOARD_SCROLL_SURFACE_CLASS } from './board-layout';
 import { BoardViewControlsLayout } from './board-view-controls-layout';
 import { Skeleton } from '@/ds/components/Skeleton';
 import { cn } from '@/lib/utils';
@@ -25,9 +21,7 @@ export function BoardLoadingSkeleton({ layout }: { layout: BoardLayout }) {
             <div className="flex items-start gap-2 px-4 lg:gap-3">
               {Array.from({ length: 3 }, (_, index) => (
                 <div key={index} className="flex h-8 w-80 shrink-0 items-center gap-2">
-                  <Skeleton className="size-4 shrink-0" />
-                  <Skeleton className="h-3.5 w-24" />
-                  <Skeleton shape="pill" className="h-6 w-12" />
+                  <Skeleton shape="pill" className="h-7 w-32" />
                 </div>
               ))}
             </div>
@@ -37,11 +31,8 @@ export function BoardLoadingSkeleton({ layout }: { layout: BoardLayout }) {
           {Array.from({ length: 3 }, (_, index) => (
             <div key={index} className={cn('flex flex-col', layout === 'board' && 'w-80 shrink-0')}>
               {layout === 'list' && (
-                <div className={cn(BOARD_LIST_GROUP_HEADER_LAYOUT_CLASS, BOARD_LIST_GROUP_HEADER_SURFACE_CLASS)}>
-                  <Skeleton className="size-3.5 shrink-0" />
-                  <Skeleton className="size-4 shrink-0" />
-                  <Skeleton className="h-3.5 w-24" />
-                  <Skeleton className="h-4 w-5" />
+                <div className={BOARD_LIST_GROUP_HEADER_LAYOUT_CLASS}>
+                  <Skeleton shape="pill" className="h-7 w-32" />
                   <Skeleton shape="circle" className="ml-auto size-control-sm shrink-0" />
                 </div>
               )}

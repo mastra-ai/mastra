@@ -11,12 +11,10 @@ export interface IconPaint {
   style: CSSProperties | undefined;
   /** The glyph's ink. A toned glyph keeps it inside a control, which inks every other glyph. */
   tone: IconTone;
-  /** A quiet fill behind the glyph: a tile, a lane. */
+  /** A quiet fill behind the glyph: a tile, a lane, a phase's pill. */
   tile: string;
   /** A stronger fill, for the lane under the pointer. */
   strongTile: string;
-  /** Where a gradient tint starts, for a lane header. */
-  fadeFrom: string;
   /** A solid dot of the color, for a swatch. */
   swatch: string;
 }
@@ -28,7 +26,6 @@ const NEUTRAL_PAINT: IconPaint = {
   tone: 'muted',
   tile: 'bg-fill-subtle',
   strongTile: 'bg-fill-strong',
-  fadeFrom: 'from-fill-subtle',
   swatch: 'bg-muted-foreground',
 };
 
@@ -41,7 +38,6 @@ export function iconPaint(hue: number | undefined): IconPaint {
     tone: 'hue',
     tile: 'bg-icon-hue-subtle',
     strongTile: 'bg-icon-hue-strong',
-    fadeFrom: 'from-icon-hue-subtle',
     swatch: 'bg-icon-hue',
   };
 }
