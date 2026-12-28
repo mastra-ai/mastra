@@ -16,6 +16,14 @@ function assistantMessage(id: string, text: string): MastraDBMessage {
 }
 
 describe('MessageList response message rotation', () => {
+  it('keeps a recalled boundary when the stored message is loaded again', () => {
+    const list = new MessageList();
+    list.add(assistantMessage('previous', 'old'), 'memory');
+    list.rotateResponseMessageId();
+    list.add(assistantMessage('previous', 'updated'), 'memory');
+    expect(list.get.all.db()[0]?.content.metadata?.mastra).toMatchObject({ responseBoundary: true });
+  });
+
   it.each([
     ['Given a rotated response id, When the next response arrives, Then it lands in its own message', 'response-1'],
     [

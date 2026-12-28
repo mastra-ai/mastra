@@ -1,6 +1,8 @@
 import type { MastraDBMessage, MessageList } from '../../agent';
+import { filterHistoryResaves, mergeStoredToolOutcomes } from '../../agent/filter-history-resaves';
 import { filterMessagesForPersistence } from '../../agent/filter-messages-for-persistence';
 import { noteThreadMessagesSaved } from '../../agent/thread-saves';
+import type { IMastraLogger } from '../../logger';
 import { loadMessageHistory, parseMemoryRequestContext } from '../../memory';
 import type { StorageThreadType } from '../../memory';
 import { getMemoryTokenBoundary, isAfterMemoryTokenBoundary } from '../../memory/message-history-config';
@@ -20,6 +22,8 @@ const CONTINUATION_SCAN_MAX_PAGES = 10;
  */
 export interface MessageHistoryOptions {
   storage: MemoryStorage;
+  /** @internal */
+  logger?: IMastraLogger;
   lastMessages?: number | false;
   tokenLimit?: { maxTokens: number; atMaxRemoveTokens: number };
   tokenCounter?: { countMessage(message: MastraDBMessage): number | Promise<number> };
@@ -78,6 +82,7 @@ export class MessageHistory implements Processor {
     operationType: MEMORY_PHASE_OPERATION[phase] ?? 'recall',
   });
   private storage: MemoryStorage;
+  private logger?: IMastraLogger;
   private lastMessages?: number | false;
   private tokenLimit?: MessageHistoryOptions['tokenLimit'];
   private tokenCounter?: MessageHistoryOptions['tokenCounter'];
@@ -87,6 +92,7 @@ export class MessageHistory implements Processor {
 
   constructor(options: MessageHistoryOptions) {
     this.storage = options.storage;
+    this.logger = options.logger;
     this.lastMessages = options.lastMessages;
     this.tokenLimit = options.tokenLimit;
     this.tokenCounter = options.tokenCounter;
@@ -333,16 +339,28 @@ export class MessageHistory implements Processor {
     // payload to storage whenever this save lands after the redacting
     // save-queue flush (last-writer-wins on the message id).
     // Stored messages OM marked for resave (their token counts changed) go back with them.
-    const resaveIds = new Set(persistenceMessageList.getMessagesToResave().map(message => message.id));
     const newIds = new Set([...newInput, ...newOutput].map(message => message.id));
-    const resaved = persistenceMessageList.get.all
-      .db()
-      .filter(message => resaveIds.has(message.id) && !newIds.has(message.id));
-    const messagesToSave = persistenceMessageList.transformMessagesForTranscript([
-      ...newInput,
-      ...newOutput,
-      ...resaved,
-    ]);
+    const marked = persistenceMessageList.getMessagesToResave().filter(message => !newIds.has(message.id));
+    const resaved = marked.length
+      ? await filterHistoryResaves(
+          persistenceMessageList,
+          marked,
+          marked,
+          [],
+          threadId,
+          async ids => (await this.storage.listMessagesById?.({ messageIds: ids }))?.messages,
+          this.logger,
+        )
+      : [];
+    const messagesToSave = persistenceMessageList.transformMessagesForTranscript(
+      await mergeStoredToolOutcomes(
+        persistenceMessageList,
+        [...newInput, ...newOutput, ...resaved],
+        threadId,
+        async ids => (await this.storage.listMessagesById?.({ messageIds: ids }))?.messages,
+        this.logger,
+      ),
+    );
 
     if (messagesToSave.length === 0) {
       return messageList;

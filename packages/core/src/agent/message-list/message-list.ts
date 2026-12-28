@@ -72,6 +72,7 @@ import { mergeToolResultProviderMetadata } from './utils/response-item-metadata'
 import { stampPart, stampToolPartUpdate } from './utils/stamp-part';
 import {
   advancesToolInvocationState,
+  advancesToolPart,
   isClientToolInvocationUpdate,
   isTerminalToolInvocationState,
 } from './utils/tool-invocation-state';
@@ -170,15 +171,6 @@ function mergeBackgroundTasks(
       isPlainRecord(existingTask) && isPlainRecord(incomingTask) ? { ...existingTask, ...incomingTask } : incomingTask;
   }
   return merged;
-}
-
-function advancesToolPart(current: MastraToolInvocationPart, incoming: MastraToolInvocationPart): boolean {
-  if (advancesToolInvocationState(current.toolInvocation.state, incoming.toolInvocation.state)) return true;
-  const currentTask = current.providerMetadata?.mastra?.backgroundTask as { status?: string } | undefined;
-  const incomingTask = incoming.providerMetadata?.mastra?.backgroundTask as { status?: string } | undefined;
-  return (
-    currentTask?.status === 'running' && (incomingTask?.status === 'completed' || incomingTask?.status === 'failed')
-  );
 }
 
 /** Whether `incoming` holds an earlier state of a tool call that `current` has already moved past. */
@@ -2654,13 +2646,25 @@ export class MessageList {
       return false;
     }
 
-    message.content.metadata = {
-      ...(message.content.metadata ?? {}),
-      mastra: {
-        ...((message.content.metadata?.mastra as Record<string, unknown> | undefined) ?? {}),
-        responseBoundary: true,
+    message.content = {
+      ...message.content,
+      metadata: {
+        ...message.content.metadata,
+        mastra: {
+          ...(message.content.metadata?.mastra as Record<string, unknown> | undefined),
+          responseBoundary: true,
+        },
       },
     };
+
+    // Rotation can fall back to another turn's last reply before this turn has one.
+    // Keep the boundary for merging, but don't turn recalled history into new output.
+    if (
+      this.memoryMessages.has(message) &&
+      !Array.from(this.newResponseMessagesPersisted).some(m => m.id === message.id)
+    ) {
+      return true;
+    }
 
     if (!this.stateManager.isResponseMessage(message)) {
       this.stateManager.removeMessage(message);
@@ -2982,6 +2986,20 @@ export class MessageList {
     const latestMessageIsAfterSealedBoundary = !latestMessage || !MessageMerger.isSealed(latestMessage);
 
     const replacementTarget = exists && id ? this.getMessageById(id) : undefined;
+
+    // Rotation can stamp recalled history without saving it, so a stored copy loaded later lacks
+    // the stamp. Carry it over, or the reply under the rotated ID would merge into this row.
+    const heldMastra = replacementTarget?.content.metadata?.mastra as { responseBoundary?: boolean } | undefined;
+    if (messageSource === 'memory' && heldMastra?.responseBoundary) {
+      const metadata = messageV2.content.metadata;
+      messageV2.content = {
+        ...messageV2.content,
+        metadata: {
+          ...metadata,
+          mastra: { ...(metadata?.mastra as Record<string, unknown> | undefined), responseBoundary: true },
+        },
+      };
+    }
 
     // Stored history loads as the base layer, underneath whatever this run already holds.
     // When a stored row shares an id with a live message (client input, or a response part

@@ -1,4 +1,4 @@
-import type { MastraToolInvocation } from '../state/types';
+import type { MastraToolInvocation, MastraToolInvocationPart } from '../state/types';
 
 type ToolInvocationState = MastraToolInvocation['state'];
 
@@ -29,4 +29,18 @@ export function advancesToolInvocationState(stored: ToolInvocationState, incomin
   return (
     !isTerminalToolInvocationState(stored) && TOOL_INVOCATION_STATE_RANK[incoming] > TOOL_INVOCATION_STATE_RANK[stored]
   );
+}
+
+export function advancesToolPart(current: MastraToolInvocationPart, incoming: MastraToolInvocationPart): boolean {
+  if (advancesToolInvocationState(current.toolInvocation.state, incoming.toolInvocation.state)) return true;
+  const currentTask = current.providerMetadata?.mastra?.backgroundTask as { status?: string } | undefined;
+  const incomingTask = incoming.providerMetadata?.mastra?.backgroundTask as { status?: string } | undefined;
+  return (
+    currentTask?.status === 'running' && (incomingTask?.status === 'completed' || incomingTask?.status === 'failed')
+  );
+}
+
+export function isUnfinishedToolPart(part: MastraToolInvocationPart): boolean {
+  const task = part.providerMetadata?.mastra?.backgroundTask as { status?: string } | undefined;
+  return !isTerminalToolInvocationState(part.toolInvocation.state) || task?.status === 'running';
 }

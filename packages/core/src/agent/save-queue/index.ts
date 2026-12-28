@@ -3,6 +3,7 @@ import type { MemoryConfigInternal } from '../../memory';
 import { persistGeneratedMessages } from '../../memory/internal';
 import type { MastraMemory } from '../../memory/memory';
 import { isRunFenceConflictError } from '../../storage/run-fencing';
+import { filterHistoryResaves, mergeStoredToolOutcomes } from '../filter-history-resaves';
 import { filterMessagesForPersistence } from '../filter-messages-for-persistence';
 import type { MastraDBMessage, MessageList } from '../message-list';
 import { noteThreadMessagesSaved } from '../thread-saves';
@@ -157,8 +158,9 @@ export class SaveQueueManager {
     messageList: MessageList,
     memoryConfig?: MemoryConfigInternal,
   ) {
+    const marked = messageList.getMessagesToResave();
     const drained = messageList.drainUnsavedMessagesForSave();
-    const newMessages = filterMessagesForPersistence(drained.messages);
+    let newMessages = filterMessagesForPersistence(drained.messages);
     if (newMessages.length > 0 && this.memory) {
       const savedAt = Date.now();
       // Only IDs that survived filtering may be reported as generated.
@@ -166,6 +168,31 @@ export class SaveQueueManager {
       const generatedMessageIds = drained.generatedMessageIds.filter(id => compactedIds.has(id));
       let saved: Awaited<ReturnType<MastraMemory['saveMessages']>>;
       try {
+        if (marked.length) {
+          newMessages = await filterHistoryResaves(
+            messageList,
+            marked,
+            newMessages,
+            generatedMessageIds,
+            threadId,
+            async ids => {
+              const store = await this.memory!.storage.getStore('memory');
+              return (await store?.listMessagesById?.({ messageIds: ids }))?.messages;
+            },
+            this.logger,
+          );
+          if (!newMessages.length) return;
+        }
+        newMessages = await mergeStoredToolOutcomes(
+          messageList,
+          newMessages,
+          threadId,
+          async ids => {
+            const store = await this.memory!.storage?.getStore('memory');
+            return (await store?.listMessagesById?.({ messageIds: ids }))?.messages;
+          },
+          this.logger,
+        );
         saved = await persistGeneratedMessages(
           this.memory,
           {
