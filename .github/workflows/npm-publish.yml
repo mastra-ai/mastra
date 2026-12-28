@@ -143,10 +143,10 @@ jobs:
         uses: actions/download-artifact@484a0b528fb4d7bd804637ccb632e47a0e638317
         with:
           name: prerelease-build-output
-          path: ${{ runner.temp }}
+          path: ${{ runner.temp }}/prerelease-build
 
       - name: Unpack build output
-        run: tar -xzf "$RUNNER_TEMP/build-output.tgz"
+        run: tar -xzf "$RUNNER_TEMP/prerelease-build/build-output.tgz"
 
       # Tarballs packed by an earlier attempt of this run, so a re-run uploads
       # the bytes npm or Google may already have instead of a fresh pack. If
@@ -270,6 +270,12 @@ jobs:
           fetch-tags: true
           persist-credentials: false
 
+      - name: Setup Node.js 24.x
+        uses: actions/setup-node@04be95cf3511ea51ebf9f224ddfb99cc7ab87cd4
+        with:
+          node-version: 24.22.1
+          package-manager-cache: false
+
       # "Re-run" keeps the dispatched (alpha) commit. If an earlier attempt already
       # pushed the stable version commit on top of it, build on that commit instead
       # of versioning again (a second version commit could not be pushed). Any other
@@ -287,11 +293,11 @@ jobs:
           fi
           if [[ "$head" != "$GITHUB_SHA" ]]; then
             # Only the stable version commit an earlier attempt pushed may sit on top:
-            # it leaves prerelease mode and changes nothing but versions.
-            others=$(git diff --name-only "$GITHUB_SHA" "$head" \
-              | grep -vE '(^|/)package\.json$|(^|/)CHANGELOG\.md$|^\.changeset/' || true)
-            if git cat-file -e "$head:.changeset/pre.json" 2>/dev/null || [[ -n "$others" ]]; then
-              echo "::error::$head on top of $GITHUB_SHA is not the stable version commit${others:+ (it changes ${others//$'\n'/, })}; stable only ships the approved commit."
+            # it leaves prerelease mode and changes nothing but versions. The check runs
+            # from the dispatched commit, before the child is checked out.
+            if git cat-file -e "$head:.changeset/pre.json" 2>/dev/null \
+              || ! node .github/scripts/check-version-changes.mjs "$GITHUB_SHA" "$head"; then
+              echo "::error::$head on top of $GITHUB_SHA is not the stable version commit; stable only ships the approved commit."
               exit 1
             fi
             echo "Re-run: building on the version commit $head an earlier attempt pushed."
@@ -314,12 +320,6 @@ jobs:
         name: Install pnpm
         with:
           run_install: false
-
-      - name: Setup Node.js 24.x
-        uses: actions/setup-node@04be95cf3511ea51ebf9f224ddfb99cc7ab87cd4
-        with:
-          node-version: 24.22.1
-          package-manager-cache: false
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -449,6 +449,19 @@ jobs:
           repositories: ${{ github.event.repository.name }}
           permission-contents: write
 
+      # The re-checkout replaces the workflow's files, so keep the check from the
+      # dispatched commit.
+      - name: Keep the version check
+        run: |
+          mkdir -p "$RUNNER_TEMP/trusted"
+          cp .github/scripts/check-version-changes.mjs "$RUNNER_TEMP/trusted/"
+
+      - name: Setup Node.js 24.x
+        uses: actions/setup-node@04be95cf3511ea51ebf9f224ddfb99cc7ab87cd4
+        with:
+          node-version: 24.22.1
+          package-manager-cache: false
+
       - name: Re-checkout
         uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
         timeout-minutes: 20
@@ -473,10 +486,9 @@ jobs:
           git fetch --quiet origin "refs/heads/$branch"
           head=$(git rev-parse FETCH_HEAD)
           if [[ "$BASE" != "$GITHUB_SHA" ]]; then
-            others=$(git diff --name-only "$GITHUB_SHA" "$BASE" \
-              | grep -vE '(^|/)package\.json$|(^|/)CHANGELOG\.md$|^\.changeset/' || true)
             if [[ "$BASE" != "$head" || "$(git rev-parse "$BASE^")" != "$GITHUB_SHA" ]] \
-              || git cat-file -e "$BASE:.changeset/pre.json" 2>/dev/null || [[ -n "$others" ]]; then
+              || git cat-file -e "$BASE:.changeset/pre.json" 2>/dev/null \
+              || ! node "$RUNNER_TEMP/trusted/check-version-changes.mjs" "$GITHUB_SHA" "$BASE"; then
               echo "::error::$BASE is neither the dispatched commit $GITHUB_SHA nor its stable version commit on $branch."; exit 1
             fi
           elif ! git merge-base --is-ancestor "$BASE" "$head"; then
@@ -488,60 +500,13 @@ jobs:
         uses: actions/download-artifact@484a0b528fb4d7bd804637ccb632e47a0e638317
         with:
           name: stable-build-output
-          path: ${{ runner.temp }}
-
-      - name: Setup Node.js 24.x
-        if: env.PUSH == 'true'
-        uses: actions/setup-node@04be95cf3511ea51ebf9f224ddfb99cc7ab87cd4
-        with:
-          node-version: 24.22.1
-          package-manager-cache: false
+          path: ${{ runner.temp }}/stable-build
 
       - name: Apply and check the version changes
         if: env.PUSH == 'true'
         run: |
-          git apply --index "$RUNNER_TEMP/version.patch"
-          fail() { echo "::error::$1"; exit 1; }
-          json=()
-          while IFS=$'\t' read -r status path; do
-            case "$status:$path" in
-              M:package.json | M:*/package.json) json+=("$path") ;;
-              [AM]:CHANGELOG.md | [AM]:*/CHANGELOG.md) ;;
-              D:.changeset/*) ;;
-              *) fail "The version patch changes $path ($status); only package.json versions, CHANGELOG.md and consumed .changeset files may change." ;;
-            esac
-          done < <(git diff --cached --name-status --no-renames)
-          while read -r _ mode _ _ status path; do
-            if [[ "$status" != D && "$mode" != 100644 ]]; then fail "The version patch gives $path mode $mode."; fi
-          done < <(git diff --cached --raw --no-renames --no-abbrev | sed 's/^://')
-          if (( ${#json[@]} )); then
-            node -e '
-              const { execFileSync } = require("node:child_process");
-              const read = spec => JSON.parse(execFileSync("git", ["show", spec], { encoding: "utf8" }));
-              const deps = new Set(["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"]);
-              const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-              const sortedKeys = o => Object.keys(o ?? {}).sort();
-              for (const file of process.argv.slice(1)) {
-                const before = read(`HEAD:${file}`), after = read(`:${file}`);
-                const ok =
-                  same(sortedKeys(before), sortedKeys(after)) &&
-                  Object.keys(before).every(key =>
-                    key === "version"
-                      ? /^[0-9A-Za-z.+-]+$/.test(after.version)
-                      : deps.has(key)
-                        ? same(sortedKeys(before[key]), sortedKeys(after[key])) &&
-                          Object.keys(before[key] ?? {}).every(
-                            dep => before[key][dep] === after[key][dep] || /^(workspace:)?[0-9A-Za-z.^~<>=|* -]+$/.test(after[key][dep]),
-                          )
-                        : same(before[key], after[key]),
-                  );
-                if (!ok) {
-                  console.log(`::error::The version patch changes more than versions and dependency ranges in ${file}.`);
-                  process.exit(1);
-                }
-              }' "${json[@]}"
-          fi
-          echo "Version patch checked: ${#json[@]} package.json files, versions and dependency ranges only."
+          git apply --index "$RUNNER_TEMP/stable-build/version.patch"
+          node "$RUNNER_TEMP/trusted/check-version-changes.mjs" HEAD :index
 
       # app-auth set the app's git identity.
       - name: Commit the version changes
@@ -594,14 +559,14 @@ jobs:
         uses: actions/download-artifact@484a0b528fb4d7bd804637ccb632e47a0e638317
         with:
           name: stable-build-output
-          path: ${{ runner.temp }}
+          path: ${{ runner.temp }}/stable-build
 
       # stable_version pushed the version commit unless this is a dry run. A dry run
       # applies it here so it publishes what a real run would.
       - name: Commit the version changes (dry run)
         if: needs.stable_build.outputs.versioned == 'true' && inputs.dry_run
         run: |
-          git apply --index "$RUNNER_TEMP/version.patch"
+          git apply --index "$RUNNER_TEMP/stable-build/version.patch"
           git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
             commit -m 'chore: version - exit prerelease mode' --no-verify
 
@@ -633,7 +598,7 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Unpack build output
-        run: tar -xzf "$RUNNER_TEMP/build-output.tgz"
+        run: tar -xzf "$RUNNER_TEMP/stable-build/build-output.tgz"
 
       # On a release branch, publish under pre-latest so users see nothing while
       # this runs or if it fails, then move latest once npm serves every version
@@ -1113,10 +1078,10 @@ jobs:
         uses: actions/download-artifact@484a0b528fb4d7bd804637ccb632e47a0e638317
         with:
           name: ${{ inputs.publish_type }}-build-output
-          path: ${{ runner.temp }}
+          path: ${{ runner.temp }}/snapshot-build
 
       - name: Unpack build output
-        run: tar -xzf "$RUNNER_TEMP/build-output.tgz"
+        run: tar -xzf "$RUNNER_TEMP/snapshot-build/build-output.tgz"
 
       - name: Version snapshot packages
         run: |
