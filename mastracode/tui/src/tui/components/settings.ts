@@ -392,8 +392,9 @@ export class SettingsComponent extends Container implements Focusable, MenuChrom
       },
       {
         id: 'promptSuggestions',
-        label: 'Prompt suggestions',
-        description: 'After a reply, show a likely next message in the empty input box. Tab fills it in.',
+        label: 'Prompt suggestions (experimental)',
+        description:
+          'After a reply, show a likely next message in the empty input box. Tab fills it in. Makes one extra low-cost model call per reply.',
         currentValue: config.promptSuggestions ? 'On' : 'Off',
         submenu: (_currentValue, done) =>
           new SelectSubmenu(

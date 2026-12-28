@@ -856,11 +856,17 @@ Custom model packs can also set a memory model in `/models`. The pack's memory m
 
 ## Prompt suggestions
 
-When a reply ends, Mastra Code predicts the message you're likely to send next and shows it dimmed in the input. Press `Tab` to fill it in, then edit it or press `Enter` to send it. Typing hides it, and it comes back once the input is empty again, until your next message.
+::::note
+
+Prompt suggestions are experimental and off by default.
+
+::::
+
+Run `/settings` and set **Prompt suggestions (experimental)** to **On** to use them, which saves `preferences.promptSuggestions: true` in the global settings file. The setting applies from your next message. Turning it off again hides the current suggestion at once.
+
+When a reply ends, Mastra Code then predicts the message you're likely to send next and shows it dimmed in the input. Press `Tab` to fill it in, then edit it or press `Enter` to send it. Typing hides it, and it comes back once the input is empty again, until your next message.
 
 The prediction comes from the same low-cost model the automatic memory roles pick for the active main model, with thinking off, and uses the credentials you already set up. When the provider has no low-cost model, the main model writes it. It's made right after each reply. A prediction for a thread you've left, or for an older reply, isn't shown. Resuming a thread offers the suggestion saved on it.
-
-Suggestions are on by default. Run `/settings` and set **Prompt suggestions** to **Off** to stop them, which saves `preferences.promptSuggestions: false` in the global settings file. Suggestions stop showing at once. The setting applies from your next message.
 
 ## Color theme
 

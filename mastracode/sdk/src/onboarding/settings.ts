@@ -366,7 +366,7 @@ export interface GlobalSettings {
     mouseDialogs: boolean;
     /** Opt-in mouse mode for the TUI input box: clicks and drags edit the prompt while typing. */
     mouseInput: boolean;
-    /** Show a predicted next message in the empty input box after each reply; Tab fills it in. */
+    /** Experimental opt-in: show a predicted next message in the empty input box after each reply; Tab fills it in. */
     promptSuggestions: boolean;
   };
   // Storage backend configuration
@@ -546,7 +546,7 @@ const DEFAULTS: GlobalSettings = {
     webSearchProvider: 'auto',
     mouseDialogs: false,
     mouseInput: false,
-    promptSuggestions: true,
+    promptSuggestions: false,
   },
   storage: { ...STORAGE_DEFAULTS },
   customModelPacks: [],
@@ -737,7 +737,7 @@ function parsePreferences(rawPreferences: unknown): GlobalSettings['preferences'
     webSearchProvider: parseWebSearchProvider(raw.webSearchProvider),
     mouseDialogs: raw.mouseDialogs === true,
     mouseInput: raw.mouseInput === true,
-    promptSuggestions: raw.promptSuggestions !== false,
+    promptSuggestions: raw.promptSuggestions === true,
   };
 }
 
