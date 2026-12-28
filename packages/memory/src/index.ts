@@ -274,7 +274,7 @@ function threadListComparator(
 }
 
 // A flush can repeat shared rows alongside the result. Stores fill in the default type and
-// drop undefined fields, and Observational Memory stamps its own seal times and token counts.
+// drop undefined fields, and Observational Memory adds seals, response boundaries and token counts.
 function comparableBranchInput(message: MastraDBMessage, storedType?: string) {
   // Match only OM's own metadata paths, never same-named keys in app data or tool payloads.
   const clean = (value: unknown, path: (string | null)[] = []): unknown => {
@@ -283,6 +283,11 @@ function comparableBranchInput(message: MastraDBMessage, storedType?: string) {
     const entries = Object.entries(value).filter(([, item]) => item !== undefined);
     const kept = [];
     for (const [key, item] of entries) {
+      if (
+        (key === 'sealed' || key === 'responseBoundary') &&
+        isDeepStrictEqual(path, ['content', 'metadata', 'mastra'])
+      )
+        continue;
       if (key === 'sealedAt' && isDeepStrictEqual(path, ['content', 'parts', null, 'metadata', 'mastra'])) continue;
       if (
         key === 'tokenEstimate' &&
