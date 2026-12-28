@@ -46,8 +46,8 @@ import type {
   StreamTextResult,
 } from '../llm/model/base.types';
 import { validateModelTimeoutSettings } from '../llm/model/model-settings';
-import { MastraLLMVNext } from '../llm/model/model.loop';
 import { withThinkingLevel } from '../llm/model/model-thinking';
+import { MastraLLMVNext } from '../llm/model/model.loop';
 import type { ProviderOptions } from '../llm/model/provider-options';
 import { mergeProviderOptions } from '../llm/model/provider-options';
 import { ModelRouterLanguageModel } from '../llm/model/router';

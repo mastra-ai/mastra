@@ -7,6 +7,7 @@ import type { MastraScorer, MastraScorers, ScoringFilter, ScoringSamplingConfig 
 import type { SystemMessage } from '../llm';
 import type { ProviderOptions } from '../llm/model/provider-options';
 import type { MastraLanguageModel, MastraModelConfig } from '../llm/model/shared.types';
+import type { ThinkingLevelSetting } from '../llm/reasoning/thinking';
 import type { CompletionConfig, CompletionRunResult } from '../loop/network/validation';
 import type {
   AgentLoopResumeClaim,
@@ -17,7 +18,6 @@ import type {
 } from '../loop/types';
 import type { VersionOverrides } from '../mastra/types';
 import type { ObservabilityContext, TracingOptions } from '../observability';
-import type { ThinkingLevelSetting } from '../llm/reasoning/thinking';
 import type { ErrorProcessorOrWorkflow, InputProcessorOrWorkflow, OutputProcessorOrWorkflow } from '../processors';
 import type { RequestContext } from '../request-context';
 import type { MastraModelOutput } from '../stream/base/output';
