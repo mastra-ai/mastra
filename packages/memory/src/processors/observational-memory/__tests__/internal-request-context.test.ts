@@ -1,3 +1,4 @@
+import { MockLanguageModelV2 } from '@internal/ai-sdk-v5/test';
 import type { MastraDBMessage } from '@mastra/core/agent';
 import type { ObservabilityContext } from '@mastra/core/observability';
 import { createObservabilityContext } from '@mastra/core/observability';
@@ -35,7 +36,7 @@ function createObserverRunner(extractors?: Extractor<any>[]) {
       ...(extractors ? { extractors } : {}),
     } as any,
     observedMessageIds: new Set(),
-    resolveModel: () => ({ model: 'mock/model' as any }),
+    resolveModel: async () => ({ model: 'mock/model' as any }),
     tokenCounter: {
       countMessages: () => 1,
     } as any,
@@ -63,7 +64,7 @@ function createReflectorRunner(extractors?: Extractor<any>[]) {
     persistMarkerToStorage: vi.fn(),
     persistMarkerToMessage: vi.fn(),
     getCompressionStartLevel: async () => 0,
-    resolveModel: () => ({ model: 'mock/model' as any }),
+    resolveModel: async () => ({ model: 'mock/model' as any }),
   });
 }
 
@@ -308,6 +309,11 @@ describe('OM internal agent request contexts', () => {
 describe('multi-thread observer failure state', () => {
   it('keeps failed messages eligible for a later observation cycle', async () => {
     const observedMessageIds = new Set<string>(['previously-observed']);
+    const model = new MockLanguageModelV2({
+      doStream: async () => {
+        throw new TypeError('fetch failed');
+      },
+    });
     const observer = new ObserverRunner({
       observationConfig: {
         model: 'mock/model',
@@ -319,13 +325,8 @@ describe('multi-thread observer failure state', () => {
         failurePolicy: 'continue',
       } as any,
       observedMessageIds,
-      resolveModel: () => ({ model: 'mock/model' as any }),
+      resolveModel: async () => ({ model }),
       tokenCounter: { countMessages: () => 1 } as any,
-    });
-
-    vi.spyOn(observer as any, 'createAgent').mockReturnValue({
-      id: 'observational-memory-observer',
-      stream: vi.fn().mockRejectedValue(new TypeError('fetch failed')),
     });
 
     const messagesByThread = new Map([
@@ -353,7 +354,7 @@ describe('multi-thread observer failure state', () => {
         maxRetries: 0,
       } as any,
       observedMessageIds,
-      resolveModel: () => ({ model: 'mock/model' as any }),
+      resolveModel: async () => ({ model: 'mock/model' as any }),
       tokenCounter: { countMessages: () => 1 } as any,
     });
 
@@ -388,7 +389,7 @@ describe('multi-thread structured-extractor branch', () => {
         ],
       } as any,
       observedMessageIds,
-      resolveModel: () => ({ model: 'mock/model' as any }),
+      resolveModel: async () => ({ model: 'mock/model' as any }),
       tokenCounter: { countMessages: () => 1 } as any,
     });
 
@@ -422,7 +423,7 @@ describe('multi-thread structured-extractor branch', () => {
         ],
       } as any,
       observedMessageIds,
-      resolveModel: () => ({ model: 'mock/model' as any }),
+      resolveModel: async () => ({ model: 'mock/model' as any }),
       tokenCounter: { countMessages: () => 1 } as any,
     });
 

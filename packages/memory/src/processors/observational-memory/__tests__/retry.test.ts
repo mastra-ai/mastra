@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   assertCompleteModelResponse,
   computeDelay,
+  hasAbortInChain,
   isExhaustedAccountError,
   isTransientLLMError,
   OmIncompleteResponseError,
@@ -457,4 +458,14 @@ describe('withRetry idleTimeoutMs', () => {
     await vi.advanceTimersByTimeAsync(30_000);
     expect(state).toEqual({ status: 'resolved', value: 'slow' });
   });
+});
+
+it('finds aborts under error, cause, or both without treating other errors as aborts', () => {
+  const abort = new DOMException('timeout', 'AbortError');
+  expect(hasAbortInChain({ error: abort })).toBe(true);
+  expect(hasAbortInChain({ error: { cause: abort } })).toBe(true);
+  expect(hasAbortInChain({ cause: new Error('wrapper'), error: abort })).toBe(true);
+  expect(hasAbortInChain({ cause: { error: abort } })).toBe(true);
+  expect(hasAbortInChain({ details: abort })).toBe(false);
+  expect(hasAbortInChain(new Error('schema validation failed'))).toBe(false);
 });

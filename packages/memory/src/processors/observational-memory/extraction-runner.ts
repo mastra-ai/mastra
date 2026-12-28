@@ -4,6 +4,7 @@ import type { ObservabilityContext } from '@mastra/core/observability';
 import type { RequestContext } from '@mastra/core/request-context';
 import { z } from 'zod';
 
+import { OmModelExecutionError, recordModelFailure } from './error';
 import type { Extractor, ExtractorSource } from './extractor';
 import { buildExtractorPriorLines } from './extractor';
 import { hasAbortInChain, isTransientLLMError, RETRY_CONFIG, withRetry } from './retry';
@@ -91,15 +92,25 @@ ${extractorInstructions}${priorLines.length > 0 ? `\n\n## Prior Extracted Values
     abortSignal: AbortSignal,
     onActivity: OnAttemptActivity,
   ) => {
-    const output = await opts.agent.stream(prompt, {
-      structuredOutput: { schema, ...(jsonPromptInjection ? { jsonPromptInjection } : {}) },
-      ...(opts.memory ? { memory: opts.memory } : {}),
-      abortSignal,
-      onChunk: onActivity,
-      ...(opts.requestContext ? { requestContext: opts.requestContext } : {}),
-      ...opts.observabilityContext,
-    });
-    const object = await output.object;
+    const attempt = recordModelFailure();
+    let object;
+    try {
+      const output = await opts.agent.stream(prompt, {
+        errorProcessors: attempt.errorProcessors,
+        maxProcessorRetries: 0,
+        structuredOutput: { schema, ...(jsonPromptInjection ? { jsonPromptInjection } : {}) },
+        ...(opts.memory ? { memory: opts.memory } : {}),
+        abortSignal,
+        onChunk: onActivity,
+        ...(opts.requestContext ? { requestContext: opts.requestContext } : {}),
+        ...opts.observabilityContext,
+      });
+      object = await output.object;
+    } catch (error) {
+      // Ordinary extraction failures still use the field-level fallback.
+      if (opts.abortSignal?.aborted || !attempt.failed() || !hasAbortInChain(error)) throw error;
+      throw new OmModelExecutionError(`${opts.source}-model`, error);
+    }
 
     if (object === undefined) {
       throw new Error('structuredOutput object is undefined');

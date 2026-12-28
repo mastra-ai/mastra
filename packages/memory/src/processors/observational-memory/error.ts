@@ -1,34 +1,32 @@
 import * as coreObservability from '@mastra/core/observability';
 import type { AnySpan, ObserverFailureMetadata } from '@mastra/core/observability';
-import { hasAbortInChain, isTransientLLMError } from './retry';
-
-const AI_API_CALL_ERROR_MARKER = Symbol.for('vercel.ai.error.AI_APICallError');
+import { OmModelCallTimeoutError } from './retry';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
 
-export function isOmModelExecutionFailure(error: unknown): boolean {
-  // Cancellation wins over every other signal, even when a wrapper's message
-  // looks transient ("request timeout") — an aborted turn must never be
-  // absorbed by `failurePolicy: 'continue'`.
-  if (hasAbortInChain(error)) return false;
+// An Agent stream also runs user processors and writes workflow snapshots. Only the API error
+// hook identifies provider failures. Keep this state local to one attempt, not the shared Agent.
+export function recordModelFailure() {
+  let failed = false;
+  return {
+    errorProcessors: [
+      {
+        id: 'om-model-failure' as const,
+        processAPIError: () => {
+          failed = true;
+        },
+      },
+    ],
+    failed: () => failed,
+  };
+}
 
-  if (isTransientLLMError(error)) return true;
-
-  const visited = new Set<object>();
-  let current: unknown = error;
-  while (isRecord(current) && !visited.has(current)) {
-    visited.add(current);
-
-    if (Object.prototype.hasOwnProperty.call(current, AI_API_CALL_ERROR_MARKER)) {
-      return Reflect.get(current, AI_API_CALL_ERROR_MARKER) === true;
-    }
-
-    current = current.cause ?? current.error;
-  }
-
-  return false;
+// The idle timer races the model call, so it can reject outside the stream's catch.
+export function rethrowModelTimeout(error: unknown, kind: OmFailureKind, signal?: AbortSignal): never {
+  if (!signal?.aborted && error instanceof OmModelCallTimeoutError) throw new OmModelExecutionError(kind, error);
+  throw error;
 }
 
 export type OmFailurePolicy = 'abort' | 'continue';
