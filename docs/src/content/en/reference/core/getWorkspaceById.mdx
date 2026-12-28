@@ -28,32 +28,32 @@ if (!existing) {
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: 'string',
-    description: 'The ID of the workspace to return.',
-  },
-  {
-    name: 'options',
-    type: '{ optional?: boolean }',
-    description:
-      'Set `optional` to `true` to return `undefined` for an unknown ID instead of logging and throwing an error.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'id',
+      type: 'string',
+      description: 'The ID of the workspace to return.',
+    },
+    {
+      name: 'options',
+      type: '{ optional?: boolean }',
+      description:
+        'Set `optional` to `true` to return `undefined` for an unknown ID instead of logging and throwing an error.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ## Returns
 
 <PropertiesTable
   content={[
-  {
-    name: 'workspace',
-    type: 'Workspace | undefined',
-    description:
-      'The registered workspace. `undefined` only when `optional` is `true` and no workspace exists for the ID.',
-  },
-]}
+    {
+      name: 'workspace',
+      type: 'Workspace | undefined',
+      description:
+        'The registered workspace. `undefined` only when `optional` is `true` and no workspace exists for the ID.',
+    },
+  ]}
 />
 
 ## Related

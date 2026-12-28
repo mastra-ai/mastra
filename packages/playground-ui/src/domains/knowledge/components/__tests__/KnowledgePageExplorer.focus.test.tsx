@@ -111,6 +111,7 @@ describe('KnowledgePageExplorer scope focus', () => {
   it('shows only the clicked scope and its pages in the tree and graph, until All scopes', async () => {
     renderWithProviders(<Host />);
     await screen.findAllByTestId('knowledge-page-node');
+    fireEvent.click(within(tree()).getByRole('button', { name: 'Expand Acme' }));
     fireEvent.click(within(tree()).getByText('Support team'));
 
     const focus = screen.getByTestId('knowledge-scope-focus');

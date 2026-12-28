@@ -3,8 +3,8 @@ import { TABLE_NOTIFICATIONS } from '@mastra/core/storage';
 import { MongoClient } from 'mongodb';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { MongoDBStore } from '../..';
 import type { ConnectorHandler } from '../../connectors/base';
+import { MongoDBStore } from '../../index';
 import { NotificationsMongoDB } from './index';
 
 const TEST_URI = process.env.MONGODB_URL || 'mongodb://localhost:27017';
@@ -402,11 +402,13 @@ describe('NotificationsMongoDB', () => {
       deliverAt,
       summaryAt,
     });
+    const claim = () => store.claimNotificationSummary({ threadId: 'thread-1', id: 'summary-then-deliver', now });
+    // Of overlapping claims, only one clears the due summary.
+    expect((await Promise.all([claim(), claim()])).filter(Boolean)).toHaveLength(1);
 
     const updated = await store.updateNotification({
       id: 'summary-then-deliver',
       threadId: 'thread-1',
-      summaryAt: null,
       summarySignalId: 'summary-signal-1',
     });
 

@@ -18,6 +18,7 @@ import type {
   SendAgentNotificationSignalOptions,
   SendAgentNotificationSignalResult,
   SendAgentSignalAccepted,
+  SuspendedRunVisibilityWaiter,
   ToolsetsInput,
 } from '../agent/types';
 import { getErrorFromUnknown, MastraError } from '../error';
@@ -608,8 +609,12 @@ export interface SessionMachinery {
      */
     threadId?: string;
   }): Promise<Record<string, unknown>>;
-  /** The run budget every initial stream and resume must carry (maxSteps, provider fallbacks, …). */
-  buildSharedRunOptions(requestContext?: RequestContext): SharedRunOptions;
+  /**
+   * The run budget every initial stream and resume must carry (maxSteps, provider fallbacks, …).
+   * Given the run's agent, it also binds the run to the controller in `requestContext`, so the
+   * controller's run hooks record the run's usage and title in whichever process runs it.
+   */
+  buildSharedRunOptions(requestContext?: RequestContext, run?: { agentId: string; modeId?: string }): SharedRunOptions;
   /**
    * The `activeTools` allowlist of `modeId` (the session's current mode when
    * omitted or unknown), or `undefined` when the mode does not restrict tools.
@@ -3459,11 +3464,15 @@ export class SessionModel {
    * and emits `model_changed` with the current thinking level. When
    * `thinkingLevel` is provided it is applied and persisted with the model
    * (through the session-state preference, which also survives restarts).
+   * `metadata` is saved on the thread in the same write as the model; an `undefined` value removes its key.
    * Rejects if a thread change cancels the switch before any selection is committed.
    */
   async switch(
     modelId: string,
-    { thinkingLevel }: { thinkingLevel?: AgentControllerThinkingLevel } = {},
+    {
+      thinkingLevel,
+      metadata,
+    }: { thinkingLevel?: AgentControllerThinkingLevel; metadata?: Record<string, unknown> } = {},
   ): Promise<void> {
     const store = this.#store();
     const threadId = store?.getThreadId();
@@ -3474,6 +3483,7 @@ export class SessionModel {
         const commit = async () => {
           if (threadId) {
             await store?.setModelOn(threadId, {
+              ...metadata,
               currentModelId: modelId,
               [MODEL_PERSISTENCE_VERSION_KEY]: MODEL_PERSISTENCE_VERSION,
               ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
@@ -4074,6 +4084,9 @@ class SessionState<TState = unknown> {
       source.threadId = input!.threadId;
       source.persistSetting = input!.persistSetting;
       source.selection = input!.selection;
+    } else if (input && source !== this.#source) {
+      // An earlier run can still hold this source, with the mode and model the thread had then.
+      source.selection = input.selection;
     }
     const retainedSource = source;
     if (source === this.#source) this.captureSelection();
@@ -7194,8 +7207,33 @@ export class Session<TState = unknown> {
     const scope = this.machinery.getRunScope(address.runId);
     const warm = suspension && (scope?.get(SUSPENDED_RUN_AGENT_KEY) ?? this.#suspensionAgents.get(suspension));
     if (warm) return warm;
+    const agents = [...(this.machinery.getAgents?.() ?? [this.machinery.getAgent()])];
+    let owners = await this.#findSuspensionOwners(agents, address);
+    if (owners.size === 0) {
+      // Some durable engines report the suspension before their snapshot is
+      // listable. Wait on the agents that opt in, then rescan every candidate.
+      const waits = agents.flatMap(agent => {
+        const wait = (agent as Partial<SuspendedRunVisibilityWaiter>).__waitForSuspendedRunVisibility;
+        return typeof wait === 'function' ? [wait.call(agent, address)] : [];
+      });
+      if (waits.length > 0 && (await Promise.all(waits)).some(Boolean)) {
+        owners = await this.#findSuspensionOwners(agents, address);
+      }
+    }
+    if (owners.size !== 1) throw new Error("Cannot uniquely identify the suspended run's owning agent");
+    const [agent, toolName] = owners.entries().next().value!;
+    if (!suspension) {
+      this.suspensions.register({ ...address, toolName });
+      suspension = this.suspensions.get(address)!;
+    }
+    this.#suspensionAgents.set(suspension, agent);
+    scope?.set(SUSPENDED_RUN_AGENT_KEY, agent);
+    return agent;
+  }
+
+  async #findSuspensionOwners(agents: Agent[], address: SuspensionAddress): Promise<Map<Agent, string>> {
     const owners = new Map<Agent, string>();
-    for (const agent of this.machinery.getAgents?.() ?? [this.machinery.getAgent()]) {
+    for (const agent of agents) {
       const perPage = 100;
       for (let page = 0; ; page++) {
         const { runs, total } = await agent.listSuspendedRuns({
@@ -7217,15 +7255,7 @@ export class Session<TState = unknown> {
         if ((page + 1) * perPage >= total) break;
       }
     }
-    if (owners.size !== 1) throw new Error("Cannot uniquely identify the suspended run's owning agent");
-    const [agent, toolName] = owners.entries().next().value!;
-    if (!suspension) {
-      this.suspensions.register({ ...address, toolName });
-      suspension = this.suspensions.get(address)!;
-    }
-    this.#suspensionAgents.set(suspension, agent);
-    scope?.set(SUSPENDED_RUN_AGENT_KEY, agent);
-    return agent;
+    return owners;
   }
 
   /**
@@ -7591,7 +7621,7 @@ export class Session<TState = unknown> {
       // Without the shared budget the resumed run falls back to the agent's
       // default maxSteps (~5) and ends mid-task as "complete".
       streamOptions: {
-        ...this.machinery.buildSharedRunOptions(requestContext),
+        ...this.machinery.buildSharedRunOptions(requestContext, { agentId: agent.id, modeId: runModeId }),
         onStepFinish: this.#resumeUsageRecorder(agent, runId, requestContext),
         // Without it the continuation sees every agent tool, not the mode's subset.
         ...(activeTools !== undefined && { activeTools }),
@@ -7684,7 +7714,7 @@ export class Session<TState = unknown> {
       // Without the shared budget the resumed run falls back to the agent's
       // default maxSteps (~5) and ends mid-task as "complete".
       streamOptions: {
-        ...this.machinery.buildSharedRunOptions(requestContext),
+        ...this.machinery.buildSharedRunOptions(requestContext, { agentId: agent.id, modeId: runModeId }),
         onStepFinish: this.#resumeUsageRecorder(agent, runId, requestContext),
         // Without it the continuation sees every agent tool, not the mode's subset.
         ...(activeTools !== undefined && { activeTools }),
@@ -8002,7 +8032,7 @@ export class Session<TState = unknown> {
       if (!sourceIsActive()) observer = await this.observeSourceResume(agent, address, requestContext);
       this.suspensions.delete(address);
       this.displayState.deletePendingSuspension(address);
-      const sharedOptions = this.machinery.buildSharedRunOptions(requestContext);
+      const sharedOptions = this.machinery.buildSharedRunOptions(requestContext, { agentId: agent.id, modeId });
       sharedOptions.onStepFinish = this.#resumeUsageRecorder(agent, suspension.runId, requestContext);
       const activeTools = this.machinery.resolveModeActiveTools(modeId, requestContext);
       await agent.sendStreamResume({

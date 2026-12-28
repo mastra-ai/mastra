@@ -5,6 +5,7 @@ import type {
   ListScoresByRunIdInput,
   ListScoresByScorerIdInput,
   ListScoresBySpanInput,
+  ListScoresByTraceInput,
   ScoreTenancyFilters,
 } from '../../types';
 import { StorageDomain } from '../base';
@@ -39,6 +40,15 @@ export abstract class ScoresStorage extends StorageDomain {
       domain: ErrorDomain.STORAGE,
       category: ErrorCategory.SYSTEM,
       details: { traceId, spanId },
+    });
+  }
+
+  async listScoresByTrace({ traceId }: ListScoresByTraceInput): Promise<ListScoresResponse> {
+    throw new MastraError({
+      id: 'SCORES_STORAGE_LIST_SCORES_BY_TRACE_NOT_IMPLEMENTED',
+      domain: ErrorDomain.STORAGE,
+      category: ErrorCategory.SYSTEM,
+      details: { traceId },
     });
   }
 }

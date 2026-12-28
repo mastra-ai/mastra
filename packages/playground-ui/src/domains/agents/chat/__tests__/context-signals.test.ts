@@ -48,12 +48,12 @@ describe('withContextSignalsInReplies', () => {
     expect(first).toBe(user);
     expect(rest).toEqual([]);
     expect(second?.id).toBe('a1');
-    expect(second?.content.metadata).toEqual({ runId: 'run-1' });
+    expect(second?.content.metadata).toEqual({ runId: 'run-1', clientMessageId: 's1' });
     expect(partTypes(second)).toEqual(['data-signal', 'data-signal', 'tool-invocation', 'text']);
     expect(second?.content.parts[0]).toMatchObject({ data: { id: 's1', type: 'state', tagName: 'knowledge-scopes' } });
   });
 
-  it('keeps a signal with no reply after it as its own row, with no text a copy could pick up', () => {
+  it('keeps a signal with no reply after it as its own row', () => {
     const shown = withContextSignalsInReplies([user, scopes]);
 
     expect(shown[1]).toMatchObject({ id: 's1', role: 'assistant' });

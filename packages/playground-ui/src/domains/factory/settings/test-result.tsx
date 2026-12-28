@@ -1,7 +1,7 @@
 import type { InstalledBoardInfo, IntakeTestResponse } from '@mastra/client-js';
 import type { ReactNode } from 'react';
 
-import { IntakeTestResult, phaseName } from '..';
+import { IntakeTestResult, phaseName } from '../index';
 import { useBoardSettingsHost } from './board-settings-host';
 import { eventLabel, moveRuleVerdictLabel, moveVerdictLabel, ruleVerdictLabel } from './intake-check-copy';
 

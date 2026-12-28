@@ -126,6 +126,8 @@ ACP agents may expose selectable models. Pass `model` in the ACP configuration t
 
 See the [AcpAgent model management methods](/reference/acp/acp-agent#model-management) for examples.
 
+ACP agents can also advertise other session settings, such as reasoning effort. Use `AcpAgent.getConfigOptions()` and `AcpAgent.setConfigOption()` to read and change them before prompting. See the [AcpAgent config option methods](/reference/acp/acp-agent#config-options).
+
 ## Session lifecycle
 
 `AcpAgent` starts the configured command on first use and creates an ACP session. By default, `persistSession` is `true`. The child process stays alive across calls. Set `persistSession: false` when each prompt should run in an isolated process.

@@ -28,35 +28,35 @@ new MastraEditor({
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: 'string',
-    description: 'Unique provider identifier (for example, `"s3"`).',
-  },
-  {
-    name: 'name',
-    type: 'string',
-    description: 'Human-readable name for UI display.',
-  },
-  {
-    name: 'description',
-    type: 'string',
-    description: 'Short description.',
-    isOptional: true,
-  },
-  {
-    name: 'configSchema',
-    type: 'Record<string, unknown>',
-    description: 'JSON Schema describing provider-specific configuration. Used by the UI to render config forms.',
-    isOptional: true,
-  },
-  {
-    name: 'createBlobStore',
-    type: '(config: TConfig) => BlobStore | Promise<BlobStore>',
-    description:
-      'Create a runtime `BlobStore` instance from the stored config. Called when the editor resolves a blob store via `MastraEditor.resolveBlobStore(providerId, config)`.',
-  },
-]}
+    {
+      name: 'id',
+      type: 'string',
+      description: 'Unique provider identifier (for example, `"s3"`).',
+    },
+    {
+      name: 'name',
+      type: 'string',
+      description: 'Human-readable name for UI display.',
+    },
+    {
+      name: 'description',
+      type: 'string',
+      description: 'Short description.',
+      isOptional: true,
+    },
+    {
+      name: 'configSchema',
+      type: 'Record<string, unknown>',
+      description: 'JSON Schema describing provider-specific configuration. Used by the UI to render config forms.',
+      isOptional: true,
+    },
+    {
+      name: 'createBlobStore',
+      type: '(config: TConfig) => BlobStore | Promise<BlobStore>',
+      description:
+        'Create a runtime `BlobStore` instance from the stored config. Called when the editor resolves a blob store via `MastraEditor.resolveBlobStore(providerId, config)`.',
+    },
+  ]}
 />
 
 ## Implementing a provider

@@ -126,6 +126,7 @@ export async function* processA2AStream<T = A2AStreamEventData>(
       }
     }
   } finally {
+    void reader.cancel().catch(() => {});
     reader.releaseLock();
   }
 }

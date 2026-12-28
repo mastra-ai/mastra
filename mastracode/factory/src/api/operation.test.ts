@@ -90,6 +90,7 @@ function toolsFor(access: 'read' | 'write' | 'admin') {
     context: () => ({
       tenant: { orgId: 'org1', userId: 'u1' },
       authEnabled: true,
+      surface: 'mcp',
       isAdmin: async () => access === 'admin',
       audit: async () => {},
       origin: () => ({ actorProfile: undefined, context: {} }),
@@ -165,6 +166,7 @@ describe('an operation over HTTP and over MCP', () => {
         context: () => ({
           tenant: { orgId: 'org1', userId: 'u1' },
           authEnabled: true,
+          surface: 'mcp',
           isAdmin: async () => false,
           audit: async () => {},
           origin: () => ({ actorProfile: undefined, context: {} }),
@@ -198,6 +200,7 @@ describe('an operation over HTTP and over MCP', () => {
         context: () => ({
           tenant: { orgId: 'org1', userId: 'u1' },
           authEnabled: true,
+          surface: 'mcp',
           isAdmin: async () => false,
           audit: async () => {},
           origin: () => ({ actorProfile: undefined, context: {} }),
@@ -225,6 +228,7 @@ describe('an operation over HTTP and over MCP', () => {
         context: () => ({
           tenant: { orgId: 'org1', userId: 'u1' },
           authEnabled: true,
+          surface: 'mcp',
           isAdmin: async () => false,
           audit: async () => {},
           origin: () => ({ actorProfile: undefined, context: {} }),
@@ -289,6 +293,7 @@ describe('an admin-only operation over HTTP and over MCP', () => {
         context: () => ({
           tenant: { orgId, userId },
           authEnabled: true,
+          surface: 'mcp',
           isAdmin: async (org: string) => admin && org === orgId,
           audit: (emitter: AuditEmitter, input: EmitAuditInput) =>
             emitter.emitAs({ tenant: { orgId, userId }, user: { workosId: userId, organizationId: orgId }, input }),
@@ -387,6 +392,7 @@ describe('a revalidated read over HTTP and over MCP', () => {
         context: () => ({
           tenant: { orgId: 'org1', userId: 'u1' },
           authEnabled: true,
+          surface: 'mcp',
           isAdmin: async () => false,
           audit: async () => {},
           origin: () => ({ actorProfile: undefined, context: {} }),

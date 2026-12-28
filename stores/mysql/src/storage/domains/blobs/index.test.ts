@@ -2,7 +2,7 @@ import { createPool } from 'mysql2/promise';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { StoreOperationsMySQL } from '../operations';
-import { BlobsMySQL } from '.';
+import { BlobsMySQL } from './index';
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
@@ -12,6 +12,7 @@ const pool = createPool({
   port: Number(process.env.MYSQL_PORT) || 3306,
   user: process.env.MYSQL_USER || 'mastra',
   password: process.env.MYSQL_PASSWORD || 'mastra',
+  allowPublicKeyRetrieval: true,
   database,
   connectionLimit: 10,
 });

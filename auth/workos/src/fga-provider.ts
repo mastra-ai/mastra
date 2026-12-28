@@ -123,7 +123,7 @@ export class MastraFGAWorkos implements IFGAManager<WorkOSUser> {
       );
     }
 
-    this.workos = new WorkOS(apiKey, { clientId });
+    this.workos = new WorkOS(apiKey, { ...options.clientOptions, clientId });
     this.organizationId = options.organizationId;
     this.resourceMapping = options.resourceMapping ?? {};
     this.permissionMapping = options.permissionMapping ?? {};

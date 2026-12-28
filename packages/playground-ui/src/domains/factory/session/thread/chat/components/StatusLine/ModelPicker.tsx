@@ -152,7 +152,6 @@ function ModelMenu({
         const modelId = findPickerModel(catalog, { provider, model })?.id;
         if (modelId) modelSwitch.pickModel(modelId);
       }}
-      renderProviderIcon={renderProviderIcon}
       header={
         <>
           <ModelCredentialSummary modelId={activeModelId} />

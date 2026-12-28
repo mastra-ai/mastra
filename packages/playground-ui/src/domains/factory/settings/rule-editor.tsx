@@ -24,8 +24,8 @@ import {
   phaseOptions,
   intakeRouteFacts,
   boardParts,
-} from '..';
-import type { RuleTargetBoard, RuleEvent } from '..';
+} from '../index';
+import type { RuleTargetBoard, RuleEvent } from '../index';
 
 import { useBoardSettingsHost } from './board-settings-host';
 import type { CanvasFocus } from './canvas-focus';

@@ -6,7 +6,7 @@ import { createClient } from '@libsql/client';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { LIBSQL_SEQUENCE_ITEM_CHUNK } from './sequences';
-import { KnowledgeLibSQL } from '.';
+import { KnowledgeLibSQL } from './index';
 
 const dir = mkdtempSync(join(tmpdir(), 'knowledge-sequence-batch-'));
 const client = createClient({ url: `file:${join(dir, 'knowledge.db')}` });

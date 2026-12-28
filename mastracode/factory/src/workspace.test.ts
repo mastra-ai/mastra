@@ -846,7 +846,7 @@ describe('bundled Factory skill assets', () => {
       "Don't send either to the conversation yet",
       'gh pr review <number> --approve --body-file',
       'gh pr review <number> --request-changes --body-file',
-      'Then make your terminal `factory_report_outcome` call',
+      'Then, unless `source_control_review_change_request` ended the phase, make your terminal `factory_report_outcome` call',
       'post the **session handoff**',
       'as your final conversation message',
     );
@@ -906,7 +906,7 @@ describe('bundled Factory skill assets', () => {
     // qualify as follow-up work — both rules inside the follow-up procedure.
     const followUps = section(
       'Non-blocking follow-ups become a PR, not homework',
-      'Then make your terminal `factory_report_outcome` call',
+      'Then, unless `source_control_review_change_request` ended the phase, make your terminal `factory_report_outcome` call',
     );
     expect(followUps).toContain('Never mix blocking findings into a follow-up PR');
     expect(followUps).toContain(

@@ -1,3 +1,4 @@
+import { MastraClient } from '@mastra/client-js';
 import type { MastraDBMessage } from '@mastra/core/agent/message-list';
 import type { ChunkType } from '@mastra/core/stream';
 import {
@@ -245,7 +246,7 @@ describe('ChatProvider', () => {
     });
 
     afterEach(() => {
-      vi.mocked(window.matchMedia).mockRestore();
+      vi.restoreAllMocks();
     });
 
     describe.each(['signals-live', 'legacy-live', 'signals-history', 'legacy-history', 'generate-history'])(
@@ -260,6 +261,18 @@ describe('ChatProvider', () => {
             Object.assign(window, { MASTRA_AGENT_SIGNALS: signals ? 'true' : 'false' });
             const requests: Captured[] = [];
             const gates = [createDeferred(), createDeferred()];
+            // Keeps each approval request's promise, so a check can wait until the chat has handled the acknowledgement.
+            const acknowledgements: Promise<unknown>[] = [];
+            const agentResource = Object.getPrototypeOf(new MastraClient({ baseUrl: BASE_URL }).getAgent('agent-1'));
+            const sendToolApproval = agentResource.sendToolApproval;
+            vi.spyOn(agentResource, 'sendToolApproval').mockImplementation(function (
+              this: unknown,
+              ...args: unknown[]
+            ) {
+              const acknowledgement = sendToolApproval.apply(this, args);
+              acknowledgements.push(acknowledgement);
+              return acknowledgement;
+            });
             let stream: ReadableStreamDefaultController<Uint8Array> | undefined;
             let subscribed = false;
             let sent = false;
@@ -353,7 +366,18 @@ describe('ChatProvider', () => {
               else expect(requests[index].body).toMatchObject({ runId: 'parent-run' });
               expect(screen.getByTestId('approval-request-state').textContent).toBe('running');
               await act(async () => gates[index].resolve());
-              await waitFor(() => expect(screen.getByTestId('approval-request-state').textContent).toBe('idle'));
+              // On a thread subscription the last decision resumes the run, so the chat stays running
+              // until the subscription reports the resumed run's status.
+              const resumesRun = signals && index === 1;
+              if (resumesRun) {
+                expect(acknowledgements).toHaveLength(index + 1);
+                await act(async () => {
+                  await acknowledgements[index];
+                });
+                expect(screen.getByTestId('approval-request-state').textContent).toBe('running');
+              } else {
+                await waitFor(() => expect(screen.getByTestId('approval-request-state').textContent).toBe('idle'));
+              }
               expect(within(cards[index]).getByRole('status').textContent).toBe(`${action}d`);
               expect(within(cards[index]).queryByRole('button', { name: /^(Approve|Decline) / })).toBeNull();
               if (live) {
@@ -369,6 +393,19 @@ describe('ChatProvider', () => {
                 const cardAfterResume = screen.getAllByTestId(kind === 'nested' ? 'agent-badge' : 'tool-badge')[index];
                 expect(cardAfterResume).toBe(cards[index]);
                 expect(within(cardAfterResume).getByRole('status').textContent).toBe(`${action}d`);
+              }
+              if (resumesRun) {
+                const settled = {
+                  type: 'thread-run-status',
+                  runId: 'parent-run',
+                  from: 'AGENT',
+                  payload: { status: 'success' },
+                };
+                await act(async () =>
+                  stream?.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(settled)}\n\n`)),
+                );
+                await waitFor(() => expect(screen.getByTestId('approval-request-state').textContent).toBe('idle'));
+                expect(within(cards[index]).getByRole('status').textContent).toBe(`${action}d`);
               }
               if (index === 0)
                 expect(

@@ -179,7 +179,7 @@ describe('AgentController FGA', () => {
     const controller = createController();
     const session = await controller.createSession({ resourceId: 'resource-1' });
     const provider = createProvider(true);
-    controller.__registerMastra({ getServer: () => ({ fga: provider }) } as any);
+    controller.__registerMastra({ getServer: () => ({ fga: provider }), getStorage: () => undefined } as any);
 
     await expect(controller.getSession('resource-1', createRequestContext())).resolves.toBe(session);
     expect(provider.require).toHaveBeenCalledWith(

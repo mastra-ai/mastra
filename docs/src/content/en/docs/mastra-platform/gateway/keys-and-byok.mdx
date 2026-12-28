@@ -1,6 +1,6 @@
 ---
 title: "Keys and BYOK | Gateway"
-description: "Gateway API key types, regions, model restrictions, rotation, deployment keys, and bring-your-own-key provider connections."
+description: "Gateway API key types, regions, zero data retention, model restrictions, rotation, deployment keys, and bring-your-own-key provider connections."
 ---
 
 # Keys and BYOK
@@ -64,6 +64,27 @@ Things to know about EU keys:
 - **BYOK**: A [BYOK connection](#bring-your-own-key) isn't tied to a region, even when you use an EU key. OpenAI, Anthropic, and Google connections send requests to that provider's own API. Only a custom HTTPS endpoint connection lets you choose where requests go. To keep BYOK traffic in the EU, use a custom endpoint that processes requests in the EU, and confirm that it doesn't forward them to a provider outside the EU.
 
 Keys created before regions existed are US keys. [Deployment keys](#deployment-keys) follow the region the deploy runs in, so a deploy in an EU region gets an EU key.
+
+## Zero data retention
+
+Gateway doesn't store prompts or completions, but the provider that serves a request has its own retention terms. Zero data retention (ZDR) limits routing to providers that keep no prompt or response after the request ends.
+
+You can turn on ZDR at two levels:
+
+- **Organization**: Open **Gateway** > **Settings** in [projects.mastra.ai](https://projects.mastra.ai) and select **Turn on** under **Zero data retention**. It applies to every key in the organization, including existing keys.
+- **Key**: Turn on **Zero data retention** when you create a key, or pass `--zero-data-retention` to [`mastra gateway keys create`](/reference/cli/mastra#mastra-gateway). A key keeps ZDR for life and can't have it added later.
+
+Keys under ZDR, from either level, show a **ZDR** badge in the keys list.
+
+Under ZDR, Gateway only uses routes on providers that hold a verified ZDR agreement and serve the model without retaining data. `/v1/models` lists only those models, and failover stays within them. ZDR covers [Chat Completions](/docs/mastra-platform/gateway/api/chat-completions), [Responses](/docs/mastra-platform/gateway/api/responses), and [Messages](/docs/mastra-platform/gateway/api/messages). Gateway refuses these requests:
+
+- Embeddings, images, audio, video, and rerank requests.
+- Requests for a model with no ZDR route. These return `403` with `no_compliant_route`.
+- Requests a provider can't serve without retaining data. These return `400` with `zero_data_retention_unavailable` and aren't retried on another route.
+
+ZDR doesn't apply to [BYOK](#bring-your-own-key) routes, which send requests to your own provider account under your agreement with that provider. A key created with ZDR can't have BYOK connections attached.
+
+To ask for ZDR on a single Chat Completions request without changing a key or organization setting, set `provider.zdr` to `true` in the request body.
 
 ## Rotate and revoke
 

@@ -1,5 +1,5 @@
 import { createUIMessageStreamResponse as createPinnedResponse } from '@internal/ai-v7';
-import type { UIMessage as PinnedUIMessage } from '@internal/ai-v7';
+import type { InferUIMessageChunk as PinnedInferUIMessageChunk, UIMessage as PinnedUIMessage } from '@internal/ai-v7';
 import type { Mastra } from '@mastra/core/mastra';
 import { createUIMessageStreamResponse } from 'ai-v7-consumer';
 import type { UIMessage } from 'ai-v7-consumer';
@@ -18,6 +18,7 @@ import type {
 type Metadata = { trace: string };
 type Data = { sample: { value: number } };
 type PinnedAppMessage = PinnedUIMessage<Metadata, Data>;
+type PinnedChunk = PinnedInferUIMessageChunk<PinnedAppMessage>;
 declare const mastra: Mastra;
 const options = { mastra, agentId: 'agent' };
 
@@ -72,8 +73,15 @@ describe('v7 UIMessage compatibility', () => {
     });
     const network = await handleNetworkStream({ ...options, version: 'v7', params });
 
-    expectTypeOf(chat).toEqualTypeOf<V7UIMessageStream<PinnedAppMessage>>();
-    expectTypeOf(network).toEqualTypeOf<V7UIMessageStream<PinnedAppMessage>>();
+    // Assert the chunk contract rather than type identity: when the consumer's `ai` matches the pinned version,
+    // its own UIMessage is kept and is a distinct (but equivalent) declaration from the pinned copy.
+    for (const stream of [chat, network]) {
+      type Chunk = typeof stream extends ReadableStream<infer C> ? C : never;
+      expectTypeOf<Chunk['type']>().toEqualTypeOf<PinnedChunk['type']>();
+      expectTypeOf<Extract<Chunk, { type: 'start' }>['messageMetadata']>().toEqualTypeOf<Metadata | undefined>();
+      expectTypeOf<Extract<Chunk, { type: 'data-sample' }>['data']>().toEqualTypeOf<Data['sample']>();
+      createPinnedResponse({ stream });
+    }
   });
 
   it('still rejects malformed messages and preserves v5 and v6 overloads', async () => {

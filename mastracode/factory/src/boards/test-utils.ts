@@ -39,6 +39,20 @@ function migratedSelfReviewSeed() {
 }
 
 /**
+ * Work as stored before `work-review-exit-v1`, or a board shaped like it: Review has no exit tool,
+ * so its session reports approve or request-changes with factory_report_outcome.
+ */
+export const reportedReviewWorkBoard: InstalledBoard = (() => {
+  const row = boardDefinitionOf(workBoard);
+  const phases = row.phases.map(phase => {
+    if (phase.key !== 'pr-review') return phase;
+    const { exitTool: _exitTool, ...review } = phase;
+    return { ...review, outcomes: phase.outcomes?.filter(outcome => outcome.key !== 'author-changes') };
+  });
+  return compileStoredBoard({ ...row, phases }, workBoard);
+})();
+
+/**
  * `boards` with every working phase starting on its own for every card: what the
  * `auto-run-switch-v1` board migration gives a project that had the retired auto-run switch on.
  */

@@ -1,7 +1,11 @@
 import type { MastraDBMessage, MastraMessagePart } from '@mastra/core/agent-controller';
 import { describe, expect, it } from 'vitest';
 
-import { channelOrigin, messageAuthor, sentByOther } from '../message-author';
+import {
+  channelOrigin,
+  messageAuthor,
+  sentByOther,
+} from '@mastra/playground-ui/domains/chat/transcript/services/message-author';
 
 type MastraOptions = NonNullable<MastraDBMessage['content']['providerMetadata']>[string];
 

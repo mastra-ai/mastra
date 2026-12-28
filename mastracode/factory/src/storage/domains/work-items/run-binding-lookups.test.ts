@@ -30,7 +30,7 @@ interface PgPool {
 }
 
 interface QueryProbe {
-  bindingReads(): Statement[];
+  reads(table: string): Statement[];
   indexKeys(statement: Statement): Promise<string[]>;
 }
 
@@ -54,10 +54,8 @@ function probeLibSQL(storage: FactoryStorage): QueryProbe {
   const execute = vi.spyOn(clientClass, 'execute');
   onTestFinished(() => execute.mockRestore());
   return {
-    bindingReads: () =>
-      execute.mock.calls
-        .map(([statement]) => statement)
-        .filter(({ sql }) => sql.includes('FROM "factory_run_bindings"')),
+    reads: table =>
+      execute.mock.calls.map(([statement]) => statement).filter(({ sql }) => sql.includes(`FROM "${table}"`)),
     async indexKeys({ sql, args }) {
       const { rows } = await client.execute({ sql: `EXPLAIN QUERY PLAN ${sql}`, args });
       return Array.from(rows).flatMap(row => {
@@ -75,10 +73,10 @@ function probePostgres(storage: FactoryStorage): QueryProbe {
   const query = vi.spyOn(pool, 'query');
   onTestFinished(() => query.mockRestore());
   return {
-    bindingReads: () =>
+    reads: table =>
       query.mock.calls
         .map(([sql, args]) => ({ sql, args: args ?? [] }))
-        .filter(({ sql }) => sql.includes('FROM "factory_run_bindings"')),
+        .filter(({ sql }) => sql.includes(`FROM "${table}"`)),
     async indexKeys({ sql, args }) {
       const client = await pool.connect();
       try {
@@ -98,7 +96,7 @@ function probePostgres(storage: FactoryStorage): QueryProbe {
   };
 }
 
-describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('run binding lookups by thread on %s', backend => {
+describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('run binding lookups on %s', backend => {
   async function setup() {
     const storage =
       backend === 'postgres'
@@ -125,7 +123,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('run binding loo
       });
     }
     const probe = backend === 'postgres' ? probePostgres(storage) : probeLibSQL(storage);
-    return { workItems, probe };
+    return { storage, workItems, probe };
   }
 
   const address = { orgId: 'org-2', threadId: 'thread-10', resourceId: 'project-0', sessionId: 'session-10' };
@@ -136,7 +134,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('run binding loo
     const binding = await workItems.findActiveRunBindingByThread(address);
 
     expect(binding).toMatchObject({ workItemId: 'item-10', status: 'active' });
-    const [read] = probe.bindingReads();
+    const [read] = probe.reads('factory_run_bindings');
     expect(await probe.indexKeys(read!)).toEqual(expect.arrayContaining(THREAD_ADDRESS));
   });
 
@@ -146,7 +144,29 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('run binding loo
     const binding = await workItems.findRunBindingByThread(address);
 
     expect(binding).toMatchObject({ workItemId: 'item-10' });
-    const [read] = probe.bindingReads();
+    const [read] = probe.reads('factory_run_bindings');
     expect(await probe.indexKeys(read!)).toEqual(expect.arrayContaining(THREAD_ADDRESS));
+  });
+
+  it("lists a work item's bindings through an index on the work item", async () => {
+    const { workItems, probe } = await setup();
+
+    const bindings = await workItems.listRunBindings('org-2', 'project-0', 'item-10');
+
+    expect(bindings).toMatchObject([{ workItemId: 'item-10' }]);
+    const [read] = probe.reads('factory_run_bindings');
+    expect(await probe.indexKeys(read!)).toEqual(
+      expect.arrayContaining(['org_id', 'factory_project_id', 'work_item_id']),
+    );
+  });
+
+  it('finds the pending start of a binding through an index on the binding', async () => {
+    const { storage, probe } = await setup();
+
+    // The same filter markPendingStart uses.
+    await storage.ops.findOne('factory_pending_starts', { binding_id: 'binding-1' });
+
+    const [read] = probe.reads('factory_pending_starts');
+    expect(await probe.indexKeys(read!)).toEqual(['binding_id']);
   });
 });

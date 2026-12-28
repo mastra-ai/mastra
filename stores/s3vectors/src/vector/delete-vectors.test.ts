@@ -1,6 +1,6 @@
 import { DeleteVectorsCommand } from '@aws-sdk/client-s3vectors';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { S3Vectors } from './';
+import { S3Vectors } from './index';
 
 describe('S3Vectors.deleteVectors', () => {
   let store: S3Vectors;

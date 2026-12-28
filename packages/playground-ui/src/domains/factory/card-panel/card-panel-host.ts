@@ -1,7 +1,7 @@
 import type { InstalledBoardInfo, PullRequestStatus, WorkItem } from '@mastra/client-js';
 import { createContext, useContext } from 'react';
 import type { ReactNode } from 'react';
-import type { BoardNavigation } from '..';
+import type { BoardNavigation } from '../index';
 
 /** The repository a card's session works in. */
 export interface CardPanelRepository {

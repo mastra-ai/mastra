@@ -1,6 +1,6 @@
 import { Pool } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { PostgresStore } from '..';
+import { PostgresStore } from '../index';
 import { TEST_CONFIG } from '../test-utils';
 
 const { host, port, user, password, database } = TEST_CONFIG as any;

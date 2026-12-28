@@ -30,10 +30,9 @@ import { SessionComposer } from '@/domains/chat/transcript';
 import { ComposerAnnotations, formatAnnotatedMessage, useChatAnnotations } from '@/ds/components/ai/annotations';
 import type { ChatAnnotation } from '@/ds/components/ai/annotations';
 import { useComposerCommands } from '@/ds/components/Composer';
-import type { ComposerInputProps } from '@/ds/components/Composer';
 import { useOptionalMessageScroller } from '@/ds/components/MessageScroller';
 
-type ComposerProps = Pick<ComposerInputProps, 'variant'> & {
+type ComposerProps = {
   /** Leads the status row below the composer, e.g. who is steering this session. */
   statusLead?: ReactNode;
 };
@@ -51,7 +50,7 @@ function sendTitleFor(state: {
   return undefined;
 }
 
-export function Composer({ variant = 'inline', statusLead }: ComposerProps) {
+export function Composer({ statusLead }: ComposerProps) {
   const { sessionId, sessionEnabled, baseUrl, factorySessionState } = useChatSessionContext();
   const { routeKind, navigate, links, composerPlaceholder, data } = useSessionHost();
   const { voice } = data;
@@ -318,8 +317,7 @@ export function Composer({ variant = 'inline', statusLead }: ComposerProps) {
         onAcceptSuggestion: updateDraft,
         disabled: textareaDisabled,
         readOnly: preview !== undefined || startingDraft,
-        style: preview ? { height: preview.height } : undefined,
-        variant,
+        style: preview ? { minHeight: preview.height } : undefined,
       }}
       actions={
         <>

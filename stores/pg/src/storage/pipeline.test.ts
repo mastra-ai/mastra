@@ -17,7 +17,7 @@ import type { DbClient, TransactionClient, TxClient } from './client';
 import type { Queryable } from './db/run-fencing';
 import type { ObservabilityStoragePostgresVNext } from './domains/observability/v-next';
 import { connectionString, TEST_CONFIG, txClientWithoutFlight } from './test-utils';
-import { PostgresStore, PostgresStoreVNext } from '.';
+import { PostgresStore, PostgresStoreVNext } from './index';
 
 /** `t.savepoint`, which the transactions of `tx` have and `TxClient` does not declare. */
 const savepointOf =

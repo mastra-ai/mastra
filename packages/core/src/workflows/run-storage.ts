@@ -18,6 +18,8 @@ import { waitForSuspendedSnapshot } from './utils';
  */
 export interface RunStorage {
   loadHeader(): Promise<WorkflowRunHeader | null>;
+  /** Only the run's stored status, without reading its snapshot where the store allows. */
+  loadStatus(): Promise<WorkflowRunStatus | null>;
   /** The run's header as stored after the update, or null when the compare-and-set didn't apply. */
   updateHeader(opts: UpdateWorkflowStateOptions): Promise<WorkflowRunHeader | null>;
   /** What resume needs. v2 returns successful steps as stubs. `wait` polls while running/pending. */
@@ -171,6 +173,22 @@ class RunStorageV1 implements RunStorage {
 
   async loadHeader(): Promise<WorkflowRunHeader | null> {
     return this.#load(await this.#getStore());
+  }
+
+  async loadStatus(): Promise<WorkflowRunStatus | null> {
+    const store = await this.#getStore();
+    // Older adapters ignore storageVersion and could return a v2 run's status for the same id.
+    const versioned = store as { supportsVersionedRunStatus?: () => boolean } | undefined;
+    if (store && versioned?.supportsVersionedRunStatus?.() !== true) {
+      return (await this.#load(store))?.status ?? null;
+    }
+    return (
+      (await store?.loadWorkflowRunStatus({
+        workflowName: this.#workflowName,
+        runId: this.#runId,
+        storageVersion: 1,
+      })) ?? null
+    );
   }
 
   async updateHeader(opts: UpdateWorkflowStateOptions): Promise<WorkflowRunHeader | null> {
@@ -385,6 +403,10 @@ class RunStorageV2 implements RunStorage {
     const stored = await store?.loadWorkflowRunHeader({ workflowName: this.#workflowName, runId: this.#runId });
     if (stored?.runToken !== undefined) headerRunTokens.set(stored.header, stored.runToken);
     return stored?.header ?? null;
+  }
+
+  async loadStatus(): Promise<WorkflowRunStatus | null> {
+    return (await this.loadHeader())?.status ?? null;
   }
 
   async updateHeader(opts: UpdateWorkflowStateOptions): Promise<WorkflowRunHeader | null> {

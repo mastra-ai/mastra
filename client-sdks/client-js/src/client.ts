@@ -35,6 +35,8 @@ import type {
   LegacyGetTracesResponse,
   LegacyTracesPaginatedArg,
   ListScoresBySpanParams,
+  ListScoresByTraceParams,
+  GetTraceScoreParams,
   QuerySpansInput,
   QuerySpansResult,
   QueryTraceThreadsInput,
@@ -78,6 +80,7 @@ import type {
   DeleteTracesRequest,
   DeleteTracesResponse,
   ListScoresResponse,
+  GetTraceScoreResponse,
   Trajectory,
   ListLogsArgs,
   ListLogsResponse,
@@ -261,6 +264,8 @@ import type {
   ListSchedulesParams,
   ListSchedulesResponse,
   ScheduleResponse,
+  SubmitVaultCredentialRequestParams,
+  SubmitVaultCredentialRequestResponse,
   ListScheduleTriggersParams,
   ListScheduleTriggersResponse,
   CreateScheduleInput,
@@ -1471,6 +1476,14 @@ export class MastraClient extends BaseResource {
 
   listScoresBySpan(params: ListScoresBySpanParams): Promise<ListScoresResponse> {
     return this.observability.listScoresBySpan(params);
+  }
+
+  listScoresByTrace(params: ListScoresByTraceParams): Promise<ListScoresResponse> {
+    return this.observability.listScoresByTrace(params);
+  }
+
+  getTraceScore(params: GetTraceScoreParams): Promise<GetTraceScoreResponse> {
+    return this.observability.getTraceScore(params);
   }
 
   /**
@@ -2902,6 +2915,11 @@ export class MastraClient extends BaseResource {
     if (params.name) searchParams.set('name', params.name);
     const qs = searchParams.toString();
     return this.request(`/schedules${qs ? `?${qs}` : ''}`);
+  }
+
+  /** Stores what the user entered for a credential request. `ticket` comes from the suspended tool call. */
+  public submitVaultRequest(body: SubmitVaultCredentialRequestParams): Promise<SubmitVaultCredentialRequestResponse> {
+    return this.request('/vault/requests/submit', { method: 'POST', body });
   }
 
   /**

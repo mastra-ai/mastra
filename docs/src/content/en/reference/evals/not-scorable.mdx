@@ -45,13 +45,13 @@ export const refundJudge = createScorer({
 
 <PropertiesTable
   content={[
-  {
-    name: 'reason',
-    type: 'string',
-    isOptional: true,
-    description: 'Why the run is not scorable. Surfaced on the run result and experiment results.',
-  },
-]}
+    {
+      name: 'reason',
+      type: 'string',
+      isOptional: true,
+      description: 'Why the run is not scorable. Surfaced on the run result and experiment results.',
+    },
+  ]}
 />
 
 **Returns:** `NotScorable`. An opaque value recognized by the scorer pipeline. Return it directly from the step. Don't wrap it in another object.

@@ -165,7 +165,7 @@ describe('ModelsDevGateway', () => {
             api: 'https://api.openai.com/v1',
             npm: '@ai-sdk/openai',
             models: {
-              'gpt-4o': { id: 'gpt-4o', release_date: '2024-05-13' },
+              'gpt-4o': { id: 'gpt-4o', release_date: '2024-05-13', status: 'deprecated' },
               'gpt-5': { id: 'gpt-5', release_date: '2025-08-07' },
               custom: { id: 'custom' },
             },
@@ -173,10 +173,10 @@ describe('ModelsDevGateway', () => {
         }),
       });
       const catalog = await new GatewayManager([gateway]).listAvailableModels();
-      expect(catalog.map(({ id, releaseDate }) => ({ id, releaseDate }))).toEqual([
-        { id: 'openai/custom', releaseDate: undefined },
-        { id: 'openai/gpt-4o', releaseDate: '2024-05-13' },
-        { id: 'openai/gpt-5', releaseDate: '2025-08-07' },
+      expect(catalog.map(({ id, releaseDate, deprecated }) => ({ id, releaseDate, deprecated }))).toEqual([
+        { id: 'openai/custom', releaseDate: undefined, deprecated: undefined },
+        { id: 'openai/gpt-4o', releaseDate: '2024-05-13', deprecated: true },
+        { id: 'openai/gpt-5', releaseDate: '2025-08-07', deprecated: undefined },
       ]);
     });
 

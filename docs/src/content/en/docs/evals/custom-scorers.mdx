@@ -162,7 +162,7 @@ const glutenCheckerScorer = createScorer(...)
 })
 ```
 
-**Data Flow:** Results are available to subsequent steps as `results.preprocessStepResult`
+**Data Flow:** Results are available to subsequent steps as `results.preprocessStepResult`. Return an object where possible: saved scores store any other value wrapped as `{ value: <result> }`.
 
 ### `analyze` step (optional)
 

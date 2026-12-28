@@ -2,6 +2,22 @@ import { describe, it, expect } from 'vitest';
 import { MarkdownHeaderTransformer, MarkdownTransformer } from './markdown';
 
 describe('MarkdownHeaderTransformer', () => {
+  it.each(['#### Note', '#1 rule', '#hashtag'])(
+    'does not merge a section ending in "%s" into the next section (#33406)',
+    lastLine => {
+      const transformer = new MarkdownHeaderTransformer([
+        ['#', 'h1'],
+        ['##', 'h2'],
+      ]);
+      const text = `# Guide\nIntro text.\n${lastLine}\n## Setup\nRun it.`;
+
+      expect(transformer.splitText({ text }).map(doc => [doc.text, doc.metadata])).toEqual([
+        [`Intro text.\n${lastLine}`, { h1: 'Guide' }],
+        ['Run it.', { h1: 'Guide', h2: 'Setup' }],
+      ]);
+    },
+  );
+
   describe('table support', () => {
     it('splits pipe-containing headings without treating them as table rows (#29178)', () => {
       const transformer = new MarkdownHeaderTransformer([

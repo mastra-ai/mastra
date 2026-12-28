@@ -11,12 +11,10 @@ import {
   ActivityLabel,
   ActivityHeadline,
   ActivityItem,
-  ActivitySpacer,
   ActivitySummary,
   ActivityTrailing,
   ActivityTrigger,
   ActivityWorkingDirectory,
-  ActivityAppearanceProvider,
 } from './activity';
 import { ArrivalScope } from '@/ds/components/Arrival';
 import { IconMagnifyingGlass } from '@/ds/icons/central/IconMagnifyingGlass';
@@ -47,7 +45,6 @@ const Example = ({
         <ActivityLabel>Ran command</ActivityLabel>
         <ActivityDetail>pnpm test</ActivityDetail>
         <ActivitySummary>2 files</ActivitySummary>
-        <ActivitySpacer />
         <ActivityTrailing>Done</ActivityTrailing>
         <ActivityDisclosure data-testid="disclosure" />
       </ActivityHeader>
@@ -206,44 +203,6 @@ describe('ActivityHeadline', () => {
 
     expect(screen.getByRole('img', { name: 'Failed' })).toBeTruthy();
   });
-
-  it('seats a leading slot ahead of the label', () => {
-    render(
-      <Activity>
-        <ActivityTrigger>
-          <ActivityHeadline
-            icon={<IconMagnifyingGlass aria-hidden />}
-            label="Searched files"
-            leading={<time>3:42:05 PM</time>}
-          />
-        </ActivityTrigger>
-      </Activity>,
-    );
-
-    const leading = screen.getByText('3:42:05 PM');
-    const label = screen.getByText('Searched files');
-    expect(leading.compareDocumentPosition(label) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  });
-
-  it('opens the line from a click on its leading slot', () => {
-    render(
-      <Activity>
-        <ActivityTrigger>
-          <ActivityHeadline
-            icon={<IconMagnifyingGlass aria-hidden />}
-            label="Searched files"
-            leading={<time>3:42:05 PM</time>}
-          />
-        </ActivityTrigger>
-        <ActivityContent>3 matches</ActivityContent>
-      </Activity>,
-    );
-
-    fireEvent.click(screen.getByText('3:42:05 PM'));
-
-    expect(screen.getByRole('button', { name: /Searched files/ }).getAttribute('aria-expanded')).toBe('true');
-    expect(screen.getByText('3 matches')).toBeTruthy();
-  });
 });
 
 describe('ActivityDetail arrival', () => {
@@ -304,17 +263,6 @@ describe('ActivityItem', () => {
     );
 
     expect(screen.queryByRole('button')).toBeNull();
-  });
-
-  it('shows a body inline when folding is turned off', () => {
-    render(
-      <ActivityItem icon={<IconMagnifyingGlass aria-hidden />} label="Skill" collapsible={false} aria-label="Skill">
-        Instructions
-      </ActivityItem>,
-    );
-
-    expect(screen.queryByRole('button')).toBeNull();
-    expect(screen.getByText('Instructions')).toBeTruthy();
   });
 });
 
@@ -430,34 +378,5 @@ describe('ActivityDetail inside a working directory', () => {
     renderDetail('cat /etc/hosts', '/');
 
     expect(screen.getByText('cat /etc/hosts')).toBeTruthy();
-  });
-});
-
-describe('ActivityAppearanceProvider', () => {
-  const Line = ({ name, appearance }: { name: string; appearance?: 'row' | 'inline' }) => (
-    <Activity aria-label={name} appearance={appearance}>
-      <ActivityTrigger>
-        <ActivityHeader>
-          <ActivityLabel>{name}</ActivityLabel>
-        </ActivityHeader>
-      </ActivityTrigger>
-    </Activity>
-  );
-  const appearanceOf = (name: string) => screen.getByRole('group', { name }).getAttribute('data-appearance');
-
-  it('draws every line below it in its appearance unless the line sets its own', () => {
-    render(
-      <>
-        <Line name="outside" />
-        <ActivityAppearanceProvider value="inline">
-          <Line name="inside" />
-          <Line name="pinned" appearance="row" />
-        </ActivityAppearanceProvider>
-      </>,
-    );
-
-    expect(appearanceOf('outside')).toBe('row');
-    expect(appearanceOf('inside')).toBe('inline');
-    expect(appearanceOf('pinned')).toBe('row');
   });
 });

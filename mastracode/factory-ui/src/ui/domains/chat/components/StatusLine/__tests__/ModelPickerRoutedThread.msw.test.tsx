@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { Link, MemoryRouter, Route, Routes, useParams } from 'react-router';
 import { RouterSessionHost } from '../../../context/RouterSessionHost';
-import { afterEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 
 import { server } from '../../../../../../../e2e/ui/msw-server';
 import { TEST_BASE_URL, renderWithProviders } from '../../../../../../../e2e/ui/render';
@@ -62,7 +62,6 @@ function RoutedThread() {
 
 function renderRoute(initialThreadId: string, stream?: ReturnType<typeof modelFallbackStream>) {
   const requestedThreads: string[] = [];
-  window.__MASTRACODE_CONFIG__ = { authEnabled: true };
   server.use(
     http.get(`${TEST_BASE_URL}/auth/me`, () =>
       HttpResponse.json({ authenticated: true, user: { id: 'viewer-1', organizationId: 'org-1' } }),
@@ -196,10 +195,6 @@ async function expectInteractiveCatalog(user: ReturnType<typeof userEvent.setup>
   expect(screen.getByRole('link', { name: 'Connect a provider' })).toBeInTheDocument();
   await user.keyboard('{Escape}');
 }
-
-afterEach(() => {
-  delete window.__MASTRACODE_CONFIG__;
-});
 
 describe('ModelPicker on a routed thread', () => {
   it('does not carry a fallback to another thread with the same pack members', async () => {

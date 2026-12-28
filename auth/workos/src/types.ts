@@ -10,7 +10,7 @@ import type {
   RoleMapping,
 } from '@internal/auth/ee';
 import type { JwtPayload } from '@mastra/auth';
-import type { User, OrganizationMembership } from '@workos-inc/node';
+import type { User, OrganizationMembership, WorkOSOptions } from '@workos-inc/node';
 
 // ============================================================================
 // User Types
@@ -114,6 +114,11 @@ export interface MastraAuthWorkosOptions {
   apiKey?: string;
   /** WorkOS Client ID (defaults to WORKOS_CLIENT_ID env var) */
   clientId?: string;
+  /**
+   * Options forwarded to the WorkOS SDK client constructor.
+   * Credentials are configured through `apiKey` and `clientId` instead.
+   */
+  clientOptions?: Omit<WorkOSOptions, 'apiKey' | 'clientId'>;
   /** OAuth redirect URI (defaults to WORKOS_REDIRECT_URI env var) */
   redirectUri?: string;
   /** SSO configuration */
@@ -192,6 +197,11 @@ export interface MastraRBACWorkosOptions {
   apiKey?: string;
   /** WorkOS Client ID (defaults to WORKOS_CLIENT_ID env var) */
   clientId?: string;
+  /**
+   * Options forwarded to the WorkOS SDK client constructor.
+   * Credentials are configured through `apiKey` and `clientId` instead.
+   */
+  clientOptions?: Omit<WorkOSOptions, 'apiKey' | 'clientId'>;
 
   /**
    * Map WorkOS organization roles to Mastra permissions.
@@ -280,6 +290,11 @@ export interface MastraFGAWorkosOptions {
   apiKey?: string;
   /** WorkOS Client ID (defaults to WORKOS_CLIENT_ID env var) */
   clientId?: string;
+  /**
+   * Options forwarded to the WorkOS SDK client constructor.
+   * Credentials are configured through `apiKey` and `clientId` instead.
+   */
+  clientOptions?: Omit<WorkOSOptions, 'apiKey' | 'clientId'>;
   /**
    * Organization ID to scope FGA checks to.
    * When a user has multiple organization memberships, this determines

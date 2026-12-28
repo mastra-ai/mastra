@@ -9,7 +9,7 @@ import type { ProcessorContext } from '@mastra/core/processors';
 import type { RequestContext } from '@mastra/core/request-context';
 import type { ProviderMetadata } from '@mastra/core/stream';
 
-import type { Memory } from '../..';
+import type { Memory } from '../../index';
 import { omDebug } from './debug';
 import { formatOmError, isOmModelExecutionFailure, OmModelExecutionError } from './error';
 import { getBuiltInExtractedValues, mergeExtractedValues, mergeExtractionFailures } from './extracted-values';

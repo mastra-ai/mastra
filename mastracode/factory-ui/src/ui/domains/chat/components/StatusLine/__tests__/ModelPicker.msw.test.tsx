@@ -61,6 +61,12 @@ const models: AvailableModelOption[] = [
   },
 ];
 
+/** Switches the open picker to another provider, from the menu under its list. */
+async function showProvider(user: ReturnType<typeof userEvent.setup>, name: string) {
+  await user.click(screen.getByRole('button', { name: /^Provider/ }));
+  await user.click(await screen.findByRole('menuitem', { name: new RegExp(name) }));
+}
+
 interface SessionPacks {
   modelPacks: ModelPack[];
   defaultModelPackId: string | null;
@@ -208,7 +214,6 @@ function renderPicker({
     ),
   );
   if (modelScope) {
-    window.__MASTRACODE_CONFIG__ = { authEnabled: true };
     server.use(
       http.get(`${TEST_BASE_URL}/auth/me`, () =>
         HttpResponse.json({ authenticated: true, user: { id: 'user-1', organizationId: 'org-1' } }),
@@ -269,7 +274,6 @@ function renderPicker({
 }
 
 afterEach(() => {
-  delete window.__MASTRACODE_CONFIG__;
   server.events.removeAllListeners('response:mocked');
 });
 
@@ -309,7 +313,7 @@ describe('ModelPicker', () => {
 
     await user.click(await screen.findByLabelText(/^Session model/));
 
-    expect(await screen.findByText('No Gateway credits left')).toBeInTheDocument();
+    expect(await screen.findByText('No credits left')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Add credits' })).toHaveAttribute(
       'href',
       'https://projects.mastra.ai/add-credits/org1',
@@ -457,14 +461,15 @@ describe('ModelPicker', () => {
     expect(screen.queryByRole('link', { name: 'Add an organization credential' })).not.toBeInTheDocument();
   });
 
-  it('shows only provider-grouped models and no model-row Default badge', async () => {
+  it("lists one provider's models at a time, with no model-row Default badge", async () => {
     const user = userEvent.setup();
     renderPicker({ packs: everydayPack('anthropic/claude-sonnet-4-6') });
 
     await user.click(await screen.findByLabelText('Session model'));
 
-    expect(screen.getByText('Anthropic')).toBeInTheDocument();
-    expect(screen.getByText('OpenAI')).toBeInTheDocument();
+    const list = await screen.findByRole('listbox');
+    expect(within(list).queryByRole('option', { name: /Claude Sonnet 4\.6/ })).not.toBeInTheDocument();
+    await showProvider(user, 'Anthropic');
     const defaultPackModel = screen.getByRole('option', { name: /Claude Sonnet 4\.6/ });
     expect(within(defaultPackModel).queryByText('Default')).not.toBeInTheDocument();
   });
@@ -529,6 +534,7 @@ describe('ModelPicker', () => {
     });
 
     await openThinking(user, 'Thinking: Max (this session)');
+    await showProvider(user, 'OpenAI');
     await user.click(screen.getByRole('option', { name: /GPT-5/ }));
     await waitForMutationsIdle(client);
 
@@ -626,6 +632,7 @@ describe('ModelPicker', () => {
     const { client } = renderPicker({ modelId: 'anthropic/claude-sonnet-4-6', thinkingLevel: 'high', modelSwitched });
 
     await openThinking(user, 'Thinking: High (this session)');
+    await showProvider(user, 'OpenAI');
     await user.click(screen.getByRole('option', { name: /GPT-5/ }));
 
     const sessionModel = screen.getByRole('button', { name: 'Session model' });
@@ -653,6 +660,7 @@ describe('ModelPicker', () => {
 
     await waitFor(() => expect(screen.getByRole('button', { name: 'Change model' })).toBeEnabled());
     await user.click(screen.getByRole('button', { name: 'Change model' }));
+    await showProvider(user, 'OpenAI');
     await user.click(screen.getByRole('option', { name: /GPT-5/ }));
 
     const sessionModel = await screen.findByRole('button', { name: 'Session model' });

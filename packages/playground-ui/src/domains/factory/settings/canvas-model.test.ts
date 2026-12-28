@@ -10,8 +10,8 @@ import {
   ruleNotes,
   sessionSpans,
   triggerFallback,
-} from '..';
-import type { CanvasModel, StoredPhaseInfo } from '..';
+} from '../index';
+import type { CanvasModel, StoredPhaseInfo } from '../index';
 import { movesOnItsOwn } from './canvas-model';
 
 let seq = 0;

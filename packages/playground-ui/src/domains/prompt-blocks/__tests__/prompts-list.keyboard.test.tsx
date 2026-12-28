@@ -2,7 +2,7 @@
 import type { StoredPromptBlockResponse } from '@mastra/client-js';
 import { describe, expect, it } from 'vitest';
 
-import { PromptsList } from '..';
+import { PromptsList } from '../index';
 import { expectArrowNavigation, expectRovingTabindex, interactiveRows } from '@/test/keyboard';
 import { TestLinkProvider } from '@/test/link-provider';
 import { renderWithProviders } from '@/test/render';

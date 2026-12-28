@@ -18,10 +18,8 @@ import { Agent } from '@mastra/core/agent'
 
 // Initialize a real-time voice provider
 const voice = new OpenAIRealtimeVoice({
-  realtimeConfig: {
-    model: '__AI_SDK_OPENAI_MODEL_REALTIME__',
-    apiKey: process.env.OPENAI_API_KEY,
-  },
+  model: '__AI_SDK_OPENAI_MODEL_REALTIME__',
+  apiKey: process.env.OPENAI_API_KEY,
 })
 
 // Create an agent with the voice provider
@@ -52,13 +50,13 @@ await voice.connect()
 
 <PropertiesTable
   content={[
-  {
-    name: 'instructions',
-    type: 'string',
-    description: "Instructions to guide the voice model's behavior",
-    isOptional: true,
-  },
-]}
+    {
+      name: 'instructions',
+      type: 'string',
+      description: "Instructions to guide the voice model's behavior",
+      isOptional: true,
+    },
+  ]}
 />
 
 ## Return value

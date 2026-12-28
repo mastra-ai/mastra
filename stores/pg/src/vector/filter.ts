@@ -61,7 +61,8 @@ export class PGFilterTranslator extends BaseFilterTranslator<PGVectorFilter> {
     const withPath = (result: any) => (currentPath ? { [currentPath]: result } : result);
 
     // Handle primitives
-    if (this.isPrimitive(node)) {
+    // A Date has no own keys, so the object branch below would drop it from the filter.
+    if (this.isPrimitive(node) || node instanceof Date) {
       return withPath({ $eq: this.normalizeComparisonValue(node) });
     }
 

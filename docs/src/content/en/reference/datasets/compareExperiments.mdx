@@ -45,20 +45,20 @@ for (const item of comparison.items) {
 
 <PropertiesTable
   content={[
-  {
-    name: 'experimentIds',
-    type: 'string[]',
-    description:
-      'Array of experiment IDs to compare. Duplicate IDs are removed before the 2-ID minimum is checked, so the list must contain at least 2 distinct IDs.',
-  },
-  {
-    name: 'baselineId',
-    type: 'string',
-    isOptional: true,
-    description:
-      'ID of the baseline experiment. Must be one of `experimentIds`. Defaults to the first ID in `experimentIds`.',
-  },
-]}
+    {
+      name: 'experimentIds',
+      type: 'string[]',
+      description:
+        'Array of experiment IDs to compare. Duplicate IDs are removed before the 2-ID minimum is checked, so the list must contain at least 2 distinct IDs.',
+    },
+    {
+      name: 'baselineId',
+      type: 'string',
+      isOptional: true,
+      description:
+        'ID of the baseline experiment. Must be one of `experimentIds`. Defaults to the first ID in `experimentIds`.',
+    },
+  ]}
 />
 
 ## Returns
@@ -70,57 +70,57 @@ Throws a `MastraError` with ID `COMPARE_INVALID_INPUT` when:
 
 <PropertiesTable
   content={[
-  {
-    name: 'result',
-    type: 'Promise<object>',
-    description: 'Comparison results.',
-    properties: [
-      {
-        type: 'object',
-        parameters: [
-          {
-            name: 'baselineId',
-            type: 'string',
-            description: 'ID of the baseline experiment used for comparison.',
-          },
-          {
-            name: 'items',
-            type: 'Array<object>',
-            description: 'Per-item comparison data.',
-            properties: [
-              {
-                type: 'object',
-                parameters: [
-                  {
-                    name: 'itemId',
-                    type: 'string',
-                    description: 'ID of the dataset item.',
-                  },
-                  {
-                    name: 'input',
-                    type: 'unknown | null',
-                    description: 'Input data for the item.',
-                  },
-                  {
-                    name: 'groundTruth',
-                    type: 'unknown | null',
-                    description: 'Ground truth for the item.',
-                  },
-                  {
-                    name: 'results',
-                    type: 'Record<string, { output: unknown; scores: Record<string, number | null> } | null>',
-                    description:
-                      'Results keyed by experiment ID, with an entry for every experiment in `experimentIds`. Each entry contains the output and scorer results for that experiment, or `null` when that experiment did not run the item.',
-                  },
-                ],
-              },
-            ],
-          },
-        ],
-      },
-    ],
-  },
-]}
+    {
+      name: 'result',
+      type: 'Promise<object>',
+      description: 'Comparison results.',
+      properties: [
+        {
+          type: 'object',
+          parameters: [
+            {
+              name: 'baselineId',
+              type: 'string',
+              description: 'ID of the baseline experiment used for comparison.',
+            },
+            {
+              name: 'items',
+              type: 'Array<object>',
+              description: 'Per-item comparison data.',
+              properties: [
+                {
+                  type: 'object',
+                  parameters: [
+                    {
+                      name: 'itemId',
+                      type: 'string',
+                      description: 'ID of the dataset item.',
+                    },
+                    {
+                      name: 'input',
+                      type: 'unknown | null',
+                      description: 'Input data for the item.',
+                    },
+                    {
+                      name: 'groundTruth',
+                      type: 'unknown | null',
+                      description: 'Ground truth for the item.',
+                    },
+                    {
+                      name: 'results',
+                      type: 'Record<string, { output: unknown; scores: Record<string, number | null> } | null>',
+                      description:
+                        'Results keyed by experiment ID, with an entry for every experiment in `experimentIds`. Each entry contains the output and scorer results for that experiment, or `null` when that experiment did not run the item.',
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+  ]}
 />
 
 ## HTTP route

@@ -36,32 +36,32 @@ All parameters are the same as [`Run.timeTravel()`](../../workflows/run-methods/
 
 <PropertiesTable
   content={[
-  {
-    name: 'output',
-    type: 'WorkflowRunOutput<WorkflowResult<TState, TInput, TOutput, TSteps>>',
-    description: 'An object containing both the stream and result promise',
-  },
-  {
-    name: 'output.fullStream',
-    type: 'ReadableStream<WorkflowRunOutputChunk>',
-    description: 'A readable stream of workflow events and any custom `data-*` chunks emitted by steps',
-  },
-  {
-    name: 'output.result',
-    type: 'Promise<WorkflowResult<TState, TInput, TOutput, TSteps>>',
-    description: 'A promise that resolves to the final workflow execution result',
-  },
-  {
-    name: 'output.runId',
-    type: 'string',
-    description: 'The ID of the workflow run',
-  },
-  {
-    name: 'output.workflowId',
-    type: 'string',
-    description: 'The ID of the workflow',
-  },
-]}
+    {
+      name: 'output',
+      type: 'WorkflowRunOutput<WorkflowResult<TState, TInput, TOutput, TSteps>>',
+      description: 'An object containing both the stream and result promise',
+    },
+    {
+      name: 'output.fullStream',
+      type: 'ReadableStream<WorkflowRunOutputChunk>',
+      description: 'A readable stream of workflow events and any custom `data-*` chunks emitted by steps',
+    },
+    {
+      name: 'output.result',
+      type: 'Promise<WorkflowResult<TState, TInput, TOutput, TSteps>>',
+      description: 'A promise that resolves to the final workflow execution result',
+    },
+    {
+      name: 'output.runId',
+      type: 'string',
+      description: 'The ID of the workflow run',
+    },
+    {
+      name: 'output.workflowId',
+      type: 'string',
+      description: 'The ID of the workflow',
+    },
+  ]}
 />
 
 ## Stream events

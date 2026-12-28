@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test';
 import { test, expect } from '@playwright/test';
-import { modelTrigger, pickModel } from '../../../__utils__/model-picker';
+import { modelTrigger, pickModel, showProvider } from '../../../__utils__/model-picker';
 import { resetStorage } from '../../../__utils__/reset-storage';
 import { expectCurrentBreadcrumb } from '../../../__utils__/route-header';
 
@@ -298,9 +298,10 @@ test.describe('CMS create scorer page', () => {
       await page.goto('/cms/scorers/create');
 
       await modelTrigger(page).click();
-      await page.getByPlaceholder('Search models').fill('OpenAI gpt-4');
+      await showProvider(page, 'OpenAI');
+      await page.getByPlaceholder('Search models').fill('gpt-4');
 
-      await expect(page.locator('[role="option"][title^="gpt-4"]').first()).toBeVisible();
+      await expect(page.locator('[role="option"][title^="openai/gpt-4"]').first()).toBeVisible();
     });
   });
 });

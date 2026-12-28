@@ -1,4 +1,4 @@
-import { analytics, origin } from '../..';
+import { analytics, origin } from '../../index';
 import { build } from '../build/build';
 
 export const buildProject = async (args: {

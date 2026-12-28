@@ -1,7 +1,10 @@
-import { createMessagesListIncludeResourceScopeTest } from '@internal/storage-test-utils';
+import {
+  createMessagesListIncludeManyTests,
+  createMessagesListIncludeResourceScopeTest,
+} from '@internal/storage-test-utils';
 import type { Client } from '@libsql/client';
 import { createClient } from '@libsql/client';
-import { afterEach, beforeEach, describe } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe } from 'vitest';
 
 import { MemoryLibSQL } from './index';
 
@@ -22,4 +25,21 @@ describe('MemoryLibSQL', () => {
   });
 
   createMessagesListIncludeResourceScopeTest({ getMemoryStorage: () => store });
+});
+
+describe('MemoryLibSQL include with many ids', () => {
+  let client: Client;
+  let store: MemoryLibSQL;
+
+  beforeAll(async () => {
+    client = createClient({ url: ':memory:' });
+    store = new MemoryLibSQL({ client, maxRetries: 1, initialBackoffMs: 10 });
+    await store.init();
+  });
+
+  afterAll(() => {
+    client.close();
+  });
+
+  createMessagesListIncludeManyTests({ getMemoryStorage: () => store });
 });

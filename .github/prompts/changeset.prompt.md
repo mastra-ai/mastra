@@ -12,14 +12,14 @@ Create a changeset using the CLI. The goal of changesets is to use it for genera
 Run the CLI with the following command to create a changeset:
 
 ```bash
-pnpm changeset -s -m "your changeset message" (--major | --minor | --patch) pkg-name
+pnpm changeset add -m "your changeset message" (--major | --minor | --patch) pkg-name
 ```
 
 For each package that has changes, run the CLI once and specify the appropriate version bump type (`--major`, `--minor`, or `--patch`) and message for that package. This will create a separate changeset file for each package, which is important for generating accurate changelogs.
 
 **Arguments:**
 
-- `-s` or `--skipPrompt`: Run non-interactively; requires at least one of `--major`, `--minor`, or `--patch` (required for automation)
+- `add`: With a message and bump flags, include only the specified packages without prompting.
 - `-m "message"` or `--message "message"`: The changeset message (required)
 - `--major pkg-name`: Packages that should have a major version bump
 - `--minor pkg-name`: Packages that should have a minor version bump
@@ -28,7 +28,7 @@ For each package that has changes, run the CLI once and specify the appropriate 
 **Notes:**
 
 - The bump type must be specified explicitly for each package; use `--major` or `--minor` for non-patch bumps
-- Multiple packages can be specified by repeating the flag: `--minor @mastra/core --minor mastra`
+- Multiple packages can be specified with a comma-separated list: `--minor @mastra/core,mastra`
 
 ## Version Bump Types
 

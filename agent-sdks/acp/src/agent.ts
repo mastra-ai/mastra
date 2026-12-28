@@ -1,6 +1,6 @@
 import { ReadableStream } from 'node:stream/web';
 
-import type { ModelInfo, SessionUpdate } from '@agentclientprotocol/sdk';
+import type { ModelInfo, SessionConfigOption, SessionUpdate } from '@agentclientprotocol/sdk';
 import type {
   AgentGenerateOptions,
   AgentInstructions,
@@ -93,6 +93,14 @@ export class AcpAgent<
 
   async setModel(modelId: string): Promise<void> {
     return this.connection.setModel(modelId);
+  }
+
+  async getConfigOptions(): Promise<SessionConfigOption[]> {
+    return this.connection.getConfigOptions();
+  }
+
+  async setConfigOption(configId: string, value: string | boolean): Promise<SessionConfigOption[]> {
+    return this.connection.setConfigOption(configId, value);
   }
 
   async generate(messages: MessageListInput, options?: AgentGenerateOptions): Promise<SubAgentGenerateResult> {

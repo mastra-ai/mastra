@@ -159,191 +159,191 @@ export const mastra = new Mastra({
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: 'string',
-    description: 'Unique identifier for this storage instance.',
-    isOptional: false,
-  },
-  {
-    name: 'default',
-    type: 'MastraCompositeStore',
-    description:
-      "Default storage adapter. Domains not explicitly specified in `domains` will use this storage's domains as fallbacks.",
-    isOptional: true,
-  },
-  {
-    name: 'editor',
-    type: 'MastraCompositeStore',
-    description:
-      'Storage adapter for Editor-owned domains, including agents, prompt blocks, scorers, MCP clients and servers, workspaces, and skills. Takes precedence over default storage but not explicit domain overrides.',
-    isOptional: true,
-  },
-  {
-    name: 'disableInit',
-    type: 'boolean',
-    description: 'When true, automatic initialization is disabled. You must call init() explicitly.',
-    isOptional: true,
-  },
-  {
-    name: 'domains',
-    type: 'object',
-    description:
-      'Individual domain overrides. Each domain can come from a different storage adapter. These take precedence over both `editor` and `default` storage. Set a domain to `false` to disable it entirely; a disabled domain does not fall back to `editor` or `default`.',
-    isOptional: true,
-    properties: [
-      {
-        type: 'object',
-        parameters: [
-          {
-            name: 'memory',
-            type: 'MemoryStorage',
-            description: 'Storage for threads, messages, and resources.',
-            isOptional: true,
-          },
-          {
-            name: 'workflows',
-            type: 'WorkflowsStorage',
-            description: 'Storage for workflow snapshots.',
-            isOptional: true,
-          },
-          {
-            name: 'scores',
-            type: 'ScoresStorage',
-            description: 'Storage for evaluation scores.',
-            isOptional: true,
-          },
-          {
-            name: 'observability',
-            type: 'ObservabilityStorage',
-            description: 'Storage for traces and spans.',
-            isOptional: true,
-          },
-          {
-            name: 'agents',
-            type: 'AgentsStorage',
-            description: 'Storage for stored agent configurations.',
-            isOptional: true,
-          },
-          {
-            name: 'datasets',
-            type: 'DatasetsStorage',
-            description: 'Storage for dataset metadata, dataset items, and dataset versions.',
-            isOptional: true,
-          },
-          {
-            name: 'experiments',
-            type: 'ExperimentsStorage',
-            description: 'Storage for experiment runs and per-item experiment results.',
-            isOptional: true,
-          },
-          {
-            name: 'workflowDefinitions',
-            type: 'WorkflowDefinitionsStorage',
-            description: 'Storage for persisted workflow definitions.',
-            isOptional: true,
-          },
-          {
-            name: 'promptBlocks',
-            type: 'PromptBlocksStorage',
-            description: 'Storage for stored prompt blocks and their versions.',
-            isOptional: true,
-          },
-          {
-            name: 'scorerDefinitions',
-            type: 'ScorerDefinitionsStorage',
-            description: 'Storage for stored scorer definitions and their versions.',
-            isOptional: true,
-          },
-          {
-            name: 'mcpClients',
-            type: 'MCPClientsStorage',
-            description: 'Storage for stored MCP client configurations and their versions.',
-            isOptional: true,
-          },
-          {
-            name: 'mcpServers',
-            type: 'MCPServersStorage',
-            description: 'Storage for stored MCP server configurations and their versions.',
-            isOptional: true,
-          },
-          {
-            name: 'workspaces',
-            type: 'WorkspacesStorage',
-            description: 'Storage for stored workspace configurations and their versions.',
-            isOptional: true,
-          },
-          {
-            name: 'skills',
-            type: 'SkillsStorage',
-            description: 'Storage for stored skill definitions and their versions.',
-            isOptional: true,
-          },
-          {
-            name: 'favorites',
-            type: 'FavoritesStorage',
-            description: 'Storage for user favorites on stored entities.',
-            isOptional: true,
-          },
-          {
-            name: 'blobs',
-            type: 'BlobStore',
-            description: 'Content-addressable storage for file contents used by skill versioning.',
-            isOptional: true,
-          },
-          {
-            name: 'backgroundTasks',
-            type: 'BackgroundTasksStorage',
-            description: 'Storage for background task state.',
-            isOptional: true,
-          },
-          {
-            name: 'schedules',
-            type: 'SchedulesStorage',
-            description: 'Storage for schedules that the scheduler fires.',
-            isOptional: true,
-          },
-          {
-            name: 'channels',
-            type: 'ChannelsStorage',
-            description: 'Storage for channel installations and configuration.',
-            isOptional: true,
-          },
-          {
-            name: 'harness',
-            type: 'HarnessStorage',
-            description: 'Storage for harness sessions.',
-            isOptional: true,
-          },
-          {
-            name: 'toolProviderConnections',
-            type: 'ToolProviderConnectionsStorage',
-            description: 'Storage for authorized tool provider connections.',
-            isOptional: true,
-          },
-          {
-            name: 'notifications',
-            type: 'NotificationsStorage',
-            description: 'Storage for notifications and their delivery state.',
-            isOptional: true,
-          },
-          {
-            name: 'threadState',
-            type: 'ThreadStateStorage',
-            description: 'Storage for per-thread agent state, such as task lists and goals.',
-            isOptional: true,
-          },
-          {
-            name: 'knowledge',
-            type: 'KnowledgeStorage',
-            description: 'Storage for knowledge nodes and records. Experimental.',
-            isOptional: true,
-          },
-        ],
-      },
-    ],
-  },
-]}
+    {
+      name: 'id',
+      type: 'string',
+      description: 'Unique identifier for this storage instance.',
+      isOptional: false,
+    },
+    {
+      name: 'default',
+      type: 'MastraCompositeStore',
+      description:
+        "Default storage adapter. Domains not explicitly specified in `domains` will use this storage's domains as fallbacks.",
+      isOptional: true,
+    },
+    {
+      name: 'editor',
+      type: 'MastraCompositeStore',
+      description:
+        'Storage adapter for Editor-owned domains, including agents, prompt blocks, scorers, MCP clients and servers, workspaces, and skills. Takes precedence over default storage but not explicit domain overrides.',
+      isOptional: true,
+    },
+    {
+      name: 'disableInit',
+      type: 'boolean',
+      description: 'When true, automatic initialization is disabled. You must call init() explicitly.',
+      isOptional: true,
+    },
+    {
+      name: 'domains',
+      type: 'object',
+      description:
+        'Individual domain overrides. Each domain can come from a different storage adapter. These take precedence over both `editor` and `default` storage. Set a domain to `false` to disable it entirely; a disabled domain does not fall back to `editor` or `default`.',
+      isOptional: true,
+      properties: [
+        {
+          type: 'object',
+          parameters: [
+            {
+              name: 'memory',
+              type: 'MemoryStorage',
+              description: 'Storage for threads, messages, and resources.',
+              isOptional: true,
+            },
+            {
+              name: 'workflows',
+              type: 'WorkflowsStorage',
+              description: 'Storage for workflow snapshots.',
+              isOptional: true,
+            },
+            {
+              name: 'scores',
+              type: 'ScoresStorage',
+              description: 'Storage for evaluation scores.',
+              isOptional: true,
+            },
+            {
+              name: 'observability',
+              type: 'ObservabilityStorage',
+              description: 'Storage for traces and spans.',
+              isOptional: true,
+            },
+            {
+              name: 'agents',
+              type: 'AgentsStorage',
+              description: 'Storage for stored agent configurations.',
+              isOptional: true,
+            },
+            {
+              name: 'datasets',
+              type: 'DatasetsStorage',
+              description: 'Storage for dataset metadata, dataset items, and dataset versions.',
+              isOptional: true,
+            },
+            {
+              name: 'experiments',
+              type: 'ExperimentsStorage',
+              description: 'Storage for experiment runs and per-item experiment results.',
+              isOptional: true,
+            },
+            {
+              name: 'workflowDefinitions',
+              type: 'WorkflowDefinitionsStorage',
+              description: 'Storage for persisted workflow definitions.',
+              isOptional: true,
+            },
+            {
+              name: 'promptBlocks',
+              type: 'PromptBlocksStorage',
+              description: 'Storage for stored prompt blocks and their versions.',
+              isOptional: true,
+            },
+            {
+              name: 'scorerDefinitions',
+              type: 'ScorerDefinitionsStorage',
+              description: 'Storage for stored scorer definitions and their versions.',
+              isOptional: true,
+            },
+            {
+              name: 'mcpClients',
+              type: 'MCPClientsStorage',
+              description: 'Storage for stored MCP client configurations and their versions.',
+              isOptional: true,
+            },
+            {
+              name: 'mcpServers',
+              type: 'MCPServersStorage',
+              description: 'Storage for stored MCP server configurations and their versions.',
+              isOptional: true,
+            },
+            {
+              name: 'workspaces',
+              type: 'WorkspacesStorage',
+              description: 'Storage for stored workspace configurations and their versions.',
+              isOptional: true,
+            },
+            {
+              name: 'skills',
+              type: 'SkillsStorage',
+              description: 'Storage for stored skill definitions and their versions.',
+              isOptional: true,
+            },
+            {
+              name: 'favorites',
+              type: 'FavoritesStorage',
+              description: 'Storage for user favorites on stored entities.',
+              isOptional: true,
+            },
+            {
+              name: 'blobs',
+              type: 'BlobStore',
+              description: 'Content-addressable storage for file contents used by skill versioning.',
+              isOptional: true,
+            },
+            {
+              name: 'backgroundTasks',
+              type: 'BackgroundTasksStorage',
+              description: 'Storage for background task state.',
+              isOptional: true,
+            },
+            {
+              name: 'schedules',
+              type: 'SchedulesStorage',
+              description: 'Storage for schedules that the scheduler fires.',
+              isOptional: true,
+            },
+            {
+              name: 'channels',
+              type: 'ChannelsStorage',
+              description: 'Storage for channel installations and configuration.',
+              isOptional: true,
+            },
+            {
+              name: 'harness',
+              type: 'HarnessStorage',
+              description: 'Storage for harness sessions.',
+              isOptional: true,
+            },
+            {
+              name: 'toolProviderConnections',
+              type: 'ToolProviderConnectionsStorage',
+              description: 'Storage for authorized tool provider connections.',
+              isOptional: true,
+            },
+            {
+              name: 'notifications',
+              type: 'NotificationsStorage',
+              description: 'Storage for notifications and their delivery state.',
+              isOptional: true,
+            },
+            {
+              name: 'threadState',
+              type: 'ThreadStateStorage',
+              description: 'Storage for per-thread agent state, such as task lists and goals.',
+              isOptional: true,
+            },
+            {
+              name: 'knowledge',
+              type: 'KnowledgeStorage',
+              description: 'Storage for knowledge nodes and records. Experimental.',
+              isOptional: true,
+            },
+          ],
+        },
+      ],
+    },
+  ]}
 />
 
 ## Initialization

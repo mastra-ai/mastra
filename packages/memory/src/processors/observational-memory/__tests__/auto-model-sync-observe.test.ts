@@ -57,7 +57,7 @@ describe("'auto' model on the turn's sync observation", () => {
     vi.unstubAllEnvs();
   });
 
-  it('uses the actor model provider instead of falling back to Gemini when Google is unusable', async () => {
+  async function observeStep(provider: string, modelId: string, withResolver: boolean) {
     vi.stubEnv('GOOGLE_GENERATIVE_AI_API_KEY', '');
     const threadId = 'auto-sync-thread';
     const resourceId = 'auto-sync-resource';
@@ -70,8 +70,8 @@ describe("'auto' model on the turn's sync observation", () => {
     const om = new ObservationalMemory({
       storage,
       scope: 'thread',
-      canUseProvider: providerId => providerId === 'anthropic',
-      resolveModel,
+      canUseProvider: providerId => provider === 'anthropic' && providerId === 'anthropic',
+      resolveModel: withResolver ? resolveModel : undefined,
       observation: { model: 'auto', messageTokens: 500, bufferTokens: false },
       reflection: { model: 'auto', observationTokens: 50_000 },
     });
@@ -92,7 +92,7 @@ describe("'auto' model on the turn's sync observation", () => {
       );
     }
 
-    const actorModel = Object.assign(createObserverModel('claude-sonnet-4-5'), { id: 'anthropic/claude-sonnet-4-5' });
+    const actorModel = Object.assign(createObserverModel(modelId), { provider, id: `${provider}/${modelId}` });
     // No `agent`: the agentic loop's input-step runner does not pass one.
     await processor.processInputStep({
       messageList,
@@ -110,11 +110,21 @@ describe("'auto' model on the turn's sync observation", () => {
       abortSignal: new AbortController().signal,
     });
 
+    const record = await storage.getObservationalMemory(threadId, resourceId);
+    expect(record?.activeObservations).toContain('User discussed topic X');
+    return resolveModel;
+  }
+
+  it('uses the actor model provider instead of falling back to Gemini when Google is unusable', async () => {
+    const resolveModel = await observeStep('anthropic', 'claude-sonnet-4-5', true);
     const pickedModelIds = resolveModel.mock.calls.map(([modelId]) => modelId);
     expect(pickedModelIds).toContain('anthropic/claude-haiku-5-5');
     expect(pickedModelIds.filter(modelId => modelId.startsWith('google/'))).toEqual([]);
-    const record = await storage.getObservationalMemory(threadId, resourceId);
-    expect(record?.activeObservations).toContain('User discussed topic X');
+  });
+
+  it.each([true, false])('observes with the actor for constructor/model (resolver: %s)', async withResolver => {
+    const resolveModel = await observeStep('constructor', 'model', withResolver);
+    expect(resolveModel).not.toHaveBeenCalled();
   });
 
   it('uses an identity-only currentModel passed to observe() when Google is unusable', async () => {

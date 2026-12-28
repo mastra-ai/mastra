@@ -5,7 +5,7 @@ import type { StepFlowEntry } from '../../types';
 import type { Workflow } from '../../workflow';
 import { StepExecutor } from '../step-executor';
 import { processWorkflowSleep, processWorkflowSleepUntil } from './sleep';
-import type { ProcessorArgs } from '.';
+import type { ProcessorArgs } from './index';
 
 const thirtyDays = 30 * 24 * 60 * 60 * 1000;
 

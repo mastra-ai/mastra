@@ -56,4 +56,62 @@ describe('emitKnowledgeChanges', () => {
     expect(reported).toEqual(['p1', 'p2']);
     expect(errors).toHaveLength(1);
   });
+
+  it('reports sequence page creation and item writes once each, in or out of a transaction', async () => {
+    const storage = new InMemoryKnowledgeStorage({ db: new InMemoryDB() });
+    const { scope } = await storage.materializeScope({
+      address: 'org:acme',
+      declaration: 'org:$orgId',
+      name: 'Acme',
+      parentId: null,
+      provenance,
+    });
+    const changes: unknown[] = [];
+    const watched = emitKnowledgeChanges(
+      storage,
+      change => void changes.push(change),
+      () => true,
+      error => {
+        throw error;
+      },
+    );
+    const log = await watched.createSequencePage({
+      page: { parentId: scope.id, key: 'log', name: 'Log', provenance },
+      sequence: { orderBy: 'timeline' },
+    });
+    expect(changes).toEqual([{ kind: 'page', op: 'create', pageId: log.id, scopeId: scope.id }]);
+
+    const upsert = (body: string) => ({
+      pageId: log.id,
+      read: 'all' as const,
+      expect: { scopeId: scope.id },
+      write: {
+        op: 'upsert' as const,
+        items: [
+          {
+            externalId: 'a',
+            occurredAt: new Date('2025-11-15T09:30:00Z'),
+            body,
+            writtenBy: 'agent:sam',
+            resolvedSchema: null,
+          },
+        ],
+      },
+    });
+    changes.length = 0;
+    const created = await watched.writeSequenceItems(upsert('first'));
+    const itemId = created.results[0]!.item!.id;
+    await watched.transaction(tx => tx.writeSequenceItems(upsert('second')));
+    await watched.writeSequenceItems({
+      pageId: log.id,
+      read: 'all',
+      expect: { scopeId: scope.id },
+      write: { op: 'remove', items: [{ externalId: 'a', writtenBy: 'agent:sam' }] },
+    });
+    expect(changes).toEqual([
+      { kind: 'item', op: 'create', pageId: log.id, itemId },
+      { kind: 'item', op: 'update', pageId: log.id, itemId },
+      { kind: 'item', op: 'remove', pageId: log.id, itemId },
+    ]);
+  });
 });

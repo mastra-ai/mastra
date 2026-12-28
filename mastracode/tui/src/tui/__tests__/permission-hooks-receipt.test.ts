@@ -379,7 +379,7 @@ describe('runId edge with a real HookManager (#20861, Risk R1)', () => {
       }),
     );
 
-    const manager = new HookManager(tmpProject, 'session-runid-test', '.mastracode', tmpHome);
+    const manager = new HookManager(tmpProject, 'session-runid-test', '.mastracode', tmpHome, undefined, true);
     // Sanity: the injected config actually loaded — otherwise the hooks-empty
     // bail would mask the runId bail and this test would pass vacuously.
     expect(manager.getConfig().PermissionRequest).toHaveLength(1);
@@ -433,7 +433,7 @@ describe('runId edge with a real HookManager (#20861, Risk R1)', () => {
       }),
     );
 
-    const manager = new HookManager(tmpProject, 'session-runid-test', '.mastracode', tmpHome);
+    const manager = new HookManager(tmpProject, 'session-runid-test', '.mastracode', tmpHome, undefined, true);
     expect(manager.getConfig().PermissionRequest).toHaveLength(1);
     expect(manager.getRunId()).toBeUndefined();
 
@@ -485,7 +485,7 @@ describe('runId edge with a real HookManager (#20861, Risk R1)', () => {
         ],
       }),
     );
-    const manager = new HookManager(tmpProject, 'session-runid-test', '.mastracode', tmpHome);
+    const manager = new HookManager(tmpProject, 'session-runid-test', '.mastracode', tmpHome, undefined, true);
     expect(manager.getConfig().PermissionResult).toHaveLength(1);
 
     const answer = createDeferred<void>();

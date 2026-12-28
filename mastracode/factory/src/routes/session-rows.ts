@@ -127,6 +127,7 @@ export function sessionRowOperations(deps: SessionRowRouteDependencies): Factory
               runningSessionIds: viewer.runningSessionIds,
               parkedSessionIds: viewer.parkedSessionIds,
               cardStatuses: index.cardStatuses(viewer),
+              sessionStatuses: index.sessionStatuses(viewer),
             }),
           ),
         );

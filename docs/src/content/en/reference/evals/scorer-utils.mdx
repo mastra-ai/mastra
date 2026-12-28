@@ -59,13 +59,13 @@ const scorer = createScorer({
 
 <PropertiesTable
   content={[
-  {
-    name: 'output',
-    type: 'ScorerRunOutputForAgent',
-    isOptional: true,
-    description: 'The scorer run output (array of MastraDBMessage)',
-  },
-]}
+    {
+      name: 'output',
+      type: 'ScorerRunOutputForAgent',
+      isOptional: true,
+      description: 'The scorer run output (array of MastraDBMessage)',
+    },
+  ]}
 />
 
 **Returns:** `string | undefined` - The assistant message text, or undefined if no assistant message is found.
@@ -83,13 +83,13 @@ Extracts the text content from the first user message in the run input.
 
 <PropertiesTable
   content={[
-  {
-    name: 'input',
-    type: 'ScorerRunInputForAgent',
-    isOptional: true,
-    description: 'The scorer run input containing input messages',
-  },
-]}
+    {
+      name: 'input',
+      type: 'ScorerRunInputForAgent',
+      isOptional: true,
+      description: 'The scorer run input containing input messages',
+    },
+  ]}
 />
 
 **Returns:** `string | undefined` - The user message text, or undefined if no user message is found.
@@ -173,13 +173,13 @@ const reasoningQualityScorer = createScorer({
 
 <PropertiesTable
   content={[
-  {
-    name: 'output',
-    type: 'ScorerRunOutputForAgent',
-    isOptional: true,
-    description: 'The scorer run output (array of MastraDBMessage)',
-  },
-]}
+    {
+      name: 'output',
+      type: 'ScorerRunOutputForAgent',
+      isOptional: true,
+      description: 'The scorer run output (array of MastraDBMessage)',
+    },
+  ]}
 />
 
 **Returns:** `string | undefined` - The reasoning text, or undefined if no reasoning is present.

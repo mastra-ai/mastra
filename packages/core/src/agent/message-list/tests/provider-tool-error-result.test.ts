@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import type { MastraDBMessage } from '../';
 import { getToolResultInvocationState } from '../../../loop/workflows/agentic-execution/provider-tool-result-state';
+import type { MastraDBMessage } from '../index';
 import { MessageList } from '../index';
 
 // Shape emitted by @ai-sdk/anthropic for a failed native tool search (issue #26526).

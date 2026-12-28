@@ -14,7 +14,7 @@ describe('DataPartRenderer', () => {
 
     render(<DataPartRenderer part={part} />);
 
-    expect(screen.getByText('cart')).toBeTruthy();
+    expect(screen.getByText('Cart')).toBeTruthy();
   });
 
   it('renders nothing for a non-signal data part', () => {

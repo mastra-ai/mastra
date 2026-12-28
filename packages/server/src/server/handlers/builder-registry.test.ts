@@ -98,7 +98,7 @@ describe('GET /editor/builder/registries/:registryId/search', () => {
   it('proxies to upstream when registry is enabled', async () => {
     mockFetch.mockResolvedValueOnce({
       ok: true,
-      json: async () => ({ skills: [], total: 0 }),
+      json: async () => ({ skills: [], count: 0 }),
     });
     const mastra = buildMastra();
     const result = (await BUILDER_REGISTRY_SEARCH_ROUTE.handler({
@@ -160,7 +160,7 @@ describe('GET /editor/builder/registries/:registryId/preview', () => {
   it('returns content when registry is enabled', async () => {
     mockFetch.mockResolvedValueOnce({
       ok: true,
-      json: async () => ({ instructions: '# hello' }),
+      json: async () => ({ files: [{ path: 'SKILL.md', contents: '# hello' }] }),
     });
     const mastra = buildMastra();
     const result = (await BUILDER_REGISTRY_PREVIEW_ROUTE.handler({
@@ -238,13 +238,9 @@ Body content.`;
     mockFetch.mockResolvedValueOnce({
       ok: true,
       json: async () => ({
-        skillId: 'demo-skill',
-        owner: 'a',
-        repo: 'b',
-        branch: 'main',
         files: [
-          { path: 'SKILL.md', content: skillMd, encoding: 'utf-8' },
-          { path: 'references/notes.md', content: 'extra', encoding: 'utf-8' },
+          { path: 'SKILL.md', contents: skillMd },
+          { path: 'references/notes.md', contents: 'extra' },
         ],
       }),
     });
@@ -289,11 +285,7 @@ Body content.`;
     mockFetch.mockResolvedValueOnce({
       ok: true,
       json: async () => ({
-        skillId: 'plain-skill',
-        owner: 'a',
-        repo: 'b',
-        branch: 'main',
-        files: [{ path: 'README.md', content: 'no frontmatter here', encoding: 'utf-8' }],
+        files: [{ path: 'README.md', contents: 'no frontmatter here' }],
       }),
     });
 
@@ -319,11 +311,7 @@ Body content.`;
     mockFetch.mockResolvedValueOnce({
       ok: true,
       json: async () => ({
-        skillId: 'no-frontmatter-skill',
-        owner: 'a',
-        repo: 'b',
-        branch: 'main',
-        files: [{ path: 'SKILL.md', content: skillMd, encoding: 'utf-8' }],
+        files: [{ path: 'SKILL.md', contents: skillMd }],
       }),
     });
 
@@ -343,11 +331,7 @@ Body content.`;
     mockFetch.mockResolvedValueOnce({
       ok: true,
       json: async () => ({
-        skillId: 'taken',
-        owner: 'a',
-        repo: 'b',
-        branch: 'main',
-        files: [{ path: 'SKILL.md', content: '# taken', encoding: 'utf-8' }],
+        files: [{ path: 'SKILL.md', contents: '# taken' }],
       }),
     });
 
@@ -368,11 +352,7 @@ Body content.`;
     mockFetch.mockResolvedValueOnce({
       ok: true,
       json: async () => ({
-        skillId: 'evil',
-        owner: 'a',
-        repo: 'b',
-        branch: 'main',
-        files: [{ path: '../../escape.txt', content: 'pwned', encoding: 'utf-8' }],
+        files: [{ path: '../../escape.txt', contents: 'pwned' }],
       }),
     });
 

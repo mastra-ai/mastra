@@ -169,10 +169,13 @@ export function getWorkflowResumeTracingContext(
   const lineage = getResumeTracingContext(span);
   if (!lineage) return { sampled: false };
   const traceState = 'exportSpan' in span ? span.traceState : (span as SpanSnapshot<SpanType>).traceState;
-  if (!traceState) return { ...lineage, sampled: true };
+  // Only when `spanId` names this span: an internal span saves the id of an exported ancestor.
+  const startTime = lineage.spanId === span.id ? new Date(span.startTime).getTime() : NaN;
+  const saved = { ...lineage, sampled: true, ...(Number.isFinite(startTime) && { startTime }) };
+  if (!traceState) return saved;
   // `nestedUnderParent` describes the original call's own parent; a resume supplies its own.
   const { nestedUnderParent: _nested, ...ownTraceState } = traceState;
-  return { ...lineage, sampled: true, traceState: ownTraceState };
+  return { ...saved, traceState: ownTraceState };
 }
 
 function resumeInSavedTrace(saved: ResumeTracingContext | undefined, targetTraceId: string | undefined) {

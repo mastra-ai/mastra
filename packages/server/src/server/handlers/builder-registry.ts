@@ -96,15 +96,13 @@ async function requireEnabledRegistry(mastra: Mastra, registryId: string): Promi
 // =============================================================================
 
 /**
- * Convert a flat list of `{ path, content, encoding }` entries into the
+ * Convert a flat list of `{ path, content }` entries into the
  * `StorageSkillFileNode` tree shape expected by the stored-skills create path.
  *
  * Each path is validated via `assertSafeFilePath` to prevent traversal from
  * upstream-controlled responses. Folder nodes are created on demand.
  */
-function buildFileTree(
-  files: Array<{ path: string; content: string; encoding: 'utf-8' | 'base64' }>,
-): StorageSkillFileNode[] {
+function buildFileTree(files: Array<{ path: string; content: string }>): StorageSkillFileNode[] {
   const root: StorageSkillFileNode[] = [];
 
   for (const file of files) {
@@ -125,8 +123,7 @@ function buildFileTree(
     }
 
     const fileName = segments[segments.length - 1]!;
-    const content = file.encoding === 'base64' ? Buffer.from(file.content, 'base64').toString('utf-8') : file.content;
-    cursor.push({ name: fileName, type: 'file', content });
+    cursor.push({ name: fileName, type: 'file', content: file.content });
   }
 
   return root;
@@ -151,14 +148,11 @@ type ParsedSkillSnapshot = {
   instructions: string;
 };
 
-function parseSkillSnapshot(
-  files: Array<{ path: string; content: string; encoding: 'utf-8' | 'base64' }>,
-): ParsedSkillSnapshot | null {
+function parseSkillSnapshot(files: Array<{ path: string; content: string }>): ParsedSkillSnapshot | null {
   const skillMd = files.find(f => f.path === 'SKILL.md');
   if (!skillMd) return null;
 
-  const raw =
-    skillMd.encoding === 'base64' ? Buffer.from(skillMd.content, 'base64').toString('utf-8') : skillMd.content;
+  const raw = skillMd.content;
 
   const fmMatch = raw.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
   if (!fmMatch) {

@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { connectionString as defaultConnectionString } from '../../test-utils';
 
 import { PG_SEQUENCE_ITEM_CHUNK } from './sequences';
-import { KnowledgePG } from '.';
+import { KnowledgePG } from './index';
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
@@ -307,8 +307,7 @@ describe('PostgreSQL bulk sequence item writes', () => {
         ],
       })
       .catch(e => e);
-    expect(batch).toBeInstanceOf(Error);
-    expect(batch.name).not.toBe('KnowledgeSequenceItemInvalidError');
+    expect(batch).toMatchObject({ name: 'KnowledgeSequenceItemInvalidError', field: 'body' });
     expect(batch.message).toBe(single.message);
     // Ordinary batches don't pay for it: the invalid item alone still refuses as invalid.
     const invalid = await store

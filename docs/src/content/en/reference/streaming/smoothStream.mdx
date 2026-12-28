@@ -82,34 +82,34 @@ for await (const chunk of result.fullStream) {
 
 <PropertiesTable
   content={[
-  {
-    name: 'options',
-    type: 'SmoothStreamOptions',
-    description: 'Controls the delay and chunk boundaries for the transformed stream.',
-    isOptional: true,
-    properties: [
-      {
-        type: 'SmoothStreamOptions',
-        parameters: [
-          {
-            name: 'delayInMs',
-            type: 'number | null',
-            description: 'Delay in milliseconds after each emitted chunk. Set this value to null to disable the delay.',
-            isOptional: true,
-            defaultValue: '10',
-          },
-          {
-            name: 'chunking',
-            type: "'word' | 'line' | RegExp | SmoothStreamChunkDetector | Intl.Segmenter",
-            description: 'Controls how buffered text and reasoning are divided into chunks.',
-            isOptional: true,
-            defaultValue: "'word'",
-          },
-        ],
-      },
-    ],
-  },
-]}
+    {
+      name: 'options',
+      type: 'SmoothStreamOptions',
+      description: 'Controls the delay and chunk boundaries for the transformed stream.',
+      isOptional: true,
+      properties: [
+        {
+          type: 'SmoothStreamOptions',
+          parameters: [
+            {
+              name: 'delayInMs',
+              type: 'number | null',
+              description: 'Delay in milliseconds after each emitted chunk. Set this value to null to disable the delay.',
+              isOptional: true,
+              defaultValue: '10',
+            },
+            {
+              name: 'chunking',
+              type: "'word' | 'line' | RegExp | SmoothStreamChunkDetector | Intl.Segmenter",
+              description: 'Controls how buffered text and reasoning are divided into chunks.',
+              isOptional: true,
+              defaultValue: "'word'",
+            },
+          ],
+        },
+      ],
+    },
+  ]}
 />
 
 The `chunking` option accepts:

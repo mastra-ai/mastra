@@ -1,13 +1,17 @@
 {
   "name": "mastra-docs",
-  "version": "0.0.99",
+  "version": "0.0.101",
   "private": true,
   "repository": "https://github.com/mastra-ai/mastra",
   "homepage": "https://mastra.ai",
   "bugs": "https://github.com/mastra-ai/mastra",
+  "engines": {
+    "node": "24.x"
+  },
   "scripts": {
     "docusaurus": "docusaurus",
     "generate:gateway-api": "tsx scripts/gateway-api/generate.ts",
+    "refresh:gateway-api-snapshot": "tsx scripts/gateway-api/refresh-snapshot.ts",
     "dev": "pnpm generate:gateway-api && docusaurus start",
     "build": "pnpm generate:gateway-api && docusaurus build",
     "swizzle": "docusaurus swizzle",
@@ -71,8 +75,8 @@
     "algoliasearch": "^5.53.0",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
-    "docusaurus-plugin-openapi-docs": "^5.2.0",
-    "docusaurus-theme-openapi-docs": "^5.2.0",
+    "docusaurus-plugin-openapi-docs": "5.3.0",
+    "docusaurus-theme-openapi-docs": "5.3.0",
     "dotenv": "^17.4.2",
     "fs-extra": "^11.4.1",
     "hast-util-select": "^6.0.4",

@@ -12,6 +12,7 @@ const TEST_CONFIG: MySQLStoreConfig = {
   port: Number(process.env.MYSQL_PORT) || 3306,
   user: process.env.MYSQL_USER || 'mastra',
   password: process.env.MYSQL_PASSWORD || 'mastra',
+  allowPublicKeyRetrieval: true,
   database: process.env.MYSQL_DB || 'mastra',
   max: 5,
 };
@@ -41,6 +42,7 @@ describe('MySQL run fencing: a takeover racing an in-flight write', () => {
       port: TEST_CONFIG.port,
       user: 'root',
       password: process.env.MYSQL_ROOT_PASSWORD || 'root',
+      allowPublicKeyRetrieval: true,
       connectionLimit: 1,
     });
     await monitor.query(`CREATE DATABASE IF NOT EXISTS \`${DATABASE}\``);
@@ -50,6 +52,7 @@ describe('MySQL run fencing: a takeover racing an in-flight write', () => {
       port: TEST_CONFIG.port,
       user: TEST_CONFIG.user,
       password: TEST_CONFIG.password,
+      allowPublicKeyRetrieval: true,
       database: DATABASE,
       connectionLimit: 2,
     });

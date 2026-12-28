@@ -701,6 +701,9 @@ export class ObservabilityMSSQL extends ObservabilityStorage {
 
       const sortField = orderBy?.field ?? 'startedAt';
       const sortDirection = orderBy?.direction ?? 'DESC';
+      // A running trace has no endedAt and counts as the newest. SQL Server sorts NULL lowest.
+      const runningFirst =
+        sortField === 'endedAt' ? `CASE WHEN r.[endedAt] IS NULL THEN 1 ELSE 0 END ${sortDirection}, ` : '';
 
       // Get total count
       const countRequest = this.pool.request();
@@ -745,7 +748,7 @@ export class ObservabilityMSSQL extends ObservabilityStorage {
           r.[startedAt], r.[endedAt], r.[createdAt], r.[updatedAt]
         FROM ${tableName} r
         ${whereClause}
-        ORDER BY r.[${sortField}] ${sortDirection}
+        ORDER BY ${runningFirst}r.[${sortField}] ${sortDirection}
         OFFSET @offset ROWS FETCH NEXT @limit ROWS ONLY`,
       );
 

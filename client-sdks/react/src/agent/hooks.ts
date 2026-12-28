@@ -446,6 +446,8 @@ export const useChat = ({
 }: MastraChatProps) => {
   const threadSignalsDisabled = enableThreadSignals === false;
   const _currentRunId = useRef<string | undefined>(undefined);
+  // Bumped on every send so a cancel acknowledged after a newer send leaves that send alone.
+  const _sendSeq = useRef(0);
   const _onChunk = useRef<((chunk: ChunkType) => Promise<void>) | undefined>(undefined);
   const _networkRunId = useRef<string | undefined>(undefined);
   const _onNetworkChunk = useRef<((chunk: NetworkChunkType) => Promise<void>) | undefined>(undefined);
@@ -508,6 +510,11 @@ export const useChat = ({
     undefined,
   );
   const historyKey = `${agentId}:${resourceId ?? ''}:${threadId ?? ''}`;
+  // The thread this hook currently shows, so a late generate response for another thread is dropped (#33176).
+  const historyKeyRef = useRef(historyKey);
+  historyKeyRef.current = historyKey;
+  // Bumped by every generate, approval and decline so a late reply can tell it was superseded.
+  const generateOpRef = useRef(0);
   const historyConfigKey = !withInitialHistory
     ? ''
     : withInitialHistory === true
@@ -1070,6 +1077,7 @@ export const useChat = ({
     clientTools,
     clientToolsResolver,
   }: GenerateArgs) => {
+    const op = generateOpRef.current;
     const {
       frequencyPenalty,
       presencePenalty,
@@ -1101,6 +1109,7 @@ export const useChat = ({
 
     const runId = uuid();
     _currentRunId.current = runId;
+    const requestHistoryKey = historyKeyRef.current;
 
     const response = await agent.generate(coreUserMessages, {
       model,
@@ -1125,6 +1134,13 @@ export const useChat = ({
       clientTools: resolvedClientTools,
       clientToolsResolver,
     });
+
+    // A newer request or a thread switch happened while this one was in flight; drop its reply.
+    if (_currentRunId.current !== runId || generateOpRef.current !== op) return;
+    if (historyKeyRef.current !== requestHistoryKey) {
+      setIsRunning(false);
+      return;
+    }
 
     // Check if suspended for tool approval
     if (response.finishReason === 'suspended' && response.suspendPayload) {
@@ -1521,6 +1537,7 @@ export const useChat = ({
 
   const handleCancelRun = () => {
     const runId = _currentRunId.current;
+    const sendSeq = _sendSeq.current;
     const agent = baseClient?.getAgent(agentId);
     const threadSubscription = _threadSubscriptionRef.current;
     const streamAbort = _streamAbortRef.current;
@@ -1545,30 +1562,62 @@ export const useChat = ({
           await new Promise(resolve => setTimeout(resolve, 100));
         }
       }
-      await threadSubscription?.abort?.();
+      // A send made while the abort was pending now streams over this subscription; keep it open.
+      if (_sendSeq.current === sendSeq) await threadSubscription?.abort?.();
     })()
       .catch(error => {
         // Older servers and non-durable agents still stop when their HTTP request is aborted.
         if (isObject(error) && (error.status === 404 || error.status === 501)) return;
         throw error;
       })
-      .finally(() => {
-        clearTimeout(timeout);
-        streamAbort?.abort();
-        if (_streamAbortRef.current === streamAbort) _streamAbortRef.current = null;
-      });
+      .then(
+        () => {
+          clearTimeout(timeout);
+          streamAbort?.abort();
+          if (_streamAbortRef.current === streamAbort) _streamAbortRef.current = null;
+        },
+        error => {
+          clearTimeout(timeout);
+          // Without a subscription to keep watching, the HTTP stream is the only way left to stop the run.
+          if (!(threadSubscription && runId)) {
+            streamAbort?.abort();
+            if (_streamAbortRef.current === streamAbort) _streamAbortRef.current = null;
+          }
+          throw error;
+        },
+      );
     void cancellation.catch(error => console.error('[useChat] Failed to abort agent run', error));
-    closeThreadSubscription();
-    setMessages(prev => finishStreamingAssistantMessage(prev));
-    liveRunFinished.current = true;
-    pendingToolApprovalIdsRef.current.clear();
-    setIsAwaitingToolApproval(false);
-    setIsRunning(false);
-    _currentRunId.current = undefined;
-    _onChunk.current = undefined;
-    _networkRunId.current = undefined;
-    _onNetworkChunk.current = undefined;
-    _activeContinuation.current = {};
+    const resetRun = () => {
+      closeThreadSubscription();
+      setMessages(prev => finishStreamingAssistantMessage(prev));
+      liveRunFinished.current = true;
+      pendingToolApprovalIdsRef.current.clear();
+      setIsAwaitingToolApproval(false);
+      setIsRunning(false);
+      _currentRunId.current = undefined;
+      _onChunk.current = undefined;
+      _networkRunId.current = undefined;
+      _onNetworkChunk.current = undefined;
+      _activeContinuation.current = {};
+    };
+    // With a live thread subscription the run keeps going until the server applies the abort. Stay
+    // running and keep streaming its steps until then, so side effects it still performs are shown.
+    if (!(threadSubscription && runId)) {
+      resetRun();
+      return cancellation;
+    }
+    const resetIfStillOurs = () => {
+      if (
+        _sendSeq.current === sendSeq &&
+        _currentRunId.current === runId &&
+        _threadSubscriptionRef.current === threadSubscription
+      ) {
+        resetRun();
+      }
+    };
+    // An abort the server never confirmed may leave the run executing, so keep observing it over the
+    // subscription until a terminal event arrives. The rejection is reported once, by the catch above.
+    void cancellation.then(resetIfStillOurs, () => {});
     return cancellation;
   };
 
@@ -1599,7 +1648,9 @@ export const useChat = ({
         liveApprovalIds.current.add(toolCallId);
         pendingToolApprovalIdsRef.current.delete(toolCallId);
         setIsAwaitingToolApproval(pendingToolApprovalIdsRef.current.size > 0);
-        setIsRunning(false);
+        // The acknowledgement only means the decision was accepted. Once no approvals are pending the run resumes,
+        // and its stream settles running; a restarted server may not stream a new `start` for it.
+        if (pendingToolApprovalIdsRef.current.size > 0) setIsRunning(false);
       } catch (error) {
         setToolCallApprovals(prev => {
           const next = { ...prev };
@@ -1668,7 +1719,7 @@ export const useChat = ({
         liveApprovalIds.current.add(toolCallId);
         pendingToolApprovalIdsRef.current.delete(toolCallId);
         setIsAwaitingToolApproval(pendingToolApprovalIdsRef.current.size > 0);
-        setIsRunning(false);
+        if (pendingToolApprovalIdsRef.current.size > 0) setIsRunning(false);
       } catch (error) {
         setToolCallApprovals(prev => {
           const next = { ...prev };
@@ -1718,12 +1769,19 @@ export const useChat = ({
     setToolCallApprovals(prev => ({ ...prev, [toolCallId]: { status: 'approved' } }));
 
     const agent = baseClient.getAgent(agentId, undefined, { stream: streamPath });
+    const op = ++generateOpRef.current;
     try {
+      const requestHistoryKey = historyKeyRef.current;
       const response = await agent.approveToolCallGenerate({
         runId: currentRunId,
         toolCallId,
         ...continuation,
       });
+      if (generateOpRef.current !== op) return;
+      if (historyKeyRef.current !== requestHistoryKey) {
+        setIsRunning(false);
+        return;
+      }
 
       if (response && 'uiMessages' in response.response && response.response.uiMessages) {
         const dbMessages = dbFromServerUiMessages(response.response.uiMessages, { mode: 'generate' });
@@ -1739,7 +1797,7 @@ export const useChat = ({
         delete next[toolCallId];
         return next;
       });
-      setIsRunning(false);
+      if (generateOpRef.current === op) setIsRunning(false);
       throw error;
     }
   };
@@ -1757,12 +1815,19 @@ export const useChat = ({
     setToolCallApprovals(prev => ({ ...prev, [toolCallId]: { status: 'declined' } }));
 
     const agent = baseClient.getAgent(agentId, undefined, { stream: streamPath });
+    const op = ++generateOpRef.current;
     try {
+      const requestHistoryKey = historyKeyRef.current;
       const response = await agent.declineToolCallGenerate({
         runId: currentRunId,
         toolCallId,
         ...continuation,
       });
+      if (generateOpRef.current !== op) return;
+      if (historyKeyRef.current !== requestHistoryKey) {
+        setIsRunning(false);
+        return;
+      }
 
       if (response && 'uiMessages' in response.response && response.response.uiMessages) {
         const dbMessages = dbFromServerUiMessages(response.response.uiMessages, { mode: 'generate' });
@@ -1778,7 +1843,7 @@ export const useChat = ({
         delete next[toolCallId];
         return next;
       });
-      setIsRunning(false);
+      if (generateOpRef.current === op) setIsRunning(false);
       throw error;
     }
   };
@@ -1880,6 +1945,7 @@ export const useChat = ({
   };
 
   const sendMessage = async ({ mode = 'stream', metadata: userMetadata, attributes, ...args }: SendMessageArgs) => {
+    _sendSeq.current += 1;
     if (!isRunning && !isAwaitingToolApproval) _currentRunId.current = undefined;
     const coreUserMessages = [createUserMessage(args.message, args.coreUserMessages)];
 
@@ -1913,6 +1979,7 @@ export const useChat = ({
       setMessages(s => [...s, withClientMessageKey(dbUserMessage, requestedClientMessageId)]);
     }
 
+    const generateOp = mode === 'generate' ? ++generateOpRef.current : undefined;
     try {
       if (mode === 'generate') {
         await generate({ ...args, coreUserMessages });
@@ -1934,7 +2001,9 @@ export const useChat = ({
         !!liveRunId.current &&
         !liveRunFinished.current &&
         pendingToolApprovalIdsRef.current.size === 0;
-      if (!replyGoesOn) setIsRunning(false);
+      // A generate superseded by a newer one leaves the running state to the newer request.
+      const superseded = generateOp !== undefined && generateOpRef.current !== generateOp;
+      if (!replyGoesOn && !superseded) setIsRunning(false);
       // Drop the optimistic bubble instead of leaving it pending until reload
       // (issue #26831). If the server did accept the turn before the response
       // was lost, the message can still reappear through the live subscription

@@ -5,7 +5,7 @@ import type { RunFence, RunFenceScope, WorkflowRunHeader, WorkflowsStorage } fro
 import type { WorkflowRunState } from '@mastra/core/workflows';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { PostgresStore } from '../..';
+import { PostgresStore } from '../../index';
 import { TEST_CONFIG } from '../../test-utils';
 
 const LEASE_MS = 15_000;

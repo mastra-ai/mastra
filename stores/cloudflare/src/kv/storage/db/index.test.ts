@@ -4,7 +4,7 @@ import type Cloudflare from 'cloudflare';
 import { Miniflare } from 'miniflare';
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 
-import { CloudflareKVDB } from '.';
+import { CloudflareKVDB } from './index';
 
 describe('CloudflareKVDB listKV pagination (Workers binding)', () => {
   let mf: Miniflare;

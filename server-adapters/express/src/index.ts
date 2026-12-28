@@ -535,10 +535,8 @@ export class MastraServer extends MastraServerBase<Application, Request, Respons
 
         // Return 400 Bad Request if body parsing failed (e.g., malformed multipart data)
         if (params.bodyParseError) {
-          return res.status(400).json({
-            error: 'Invalid request body',
-            issues: [{ field: 'body', message: params.bodyParseError.message }],
-          });
+          const { status, body } = this.resolveBodyParseError(route, params.bodyParseError);
+          return res.status(status).json(body);
         }
 
         if (params.queryParams) {
@@ -567,7 +565,7 @@ export class MastraServer extends MastraServerBase<Application, Request, Respons
               error: error instanceof Error ? { message: error.message, stack: error.stack } : error,
             });
             if (isZodError(error)) {
-              const { status, body } = this.resolveValidationError(route, error, 'body');
+              const { status, body } = this.resolveValidationError(route, error, 'body', params.body);
               return res.status(status).json(body);
             }
             return res.status(400).json({

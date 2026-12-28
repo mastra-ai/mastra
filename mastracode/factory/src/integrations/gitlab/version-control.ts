@@ -79,6 +79,13 @@ export function buildGitLabVersionControl(deps: GitLabVersionControlDependencies
     }
   };
 
+  // Factory opens merge requests as the connection's own account.
+  const isFactoryAuthor: VersionControl['isFactoryAuthor'] = async ({ connection, login }) => {
+    const context = await deps.contextForConnection(connection);
+    const { username } = await context.api.getCurrentUser();
+    return username.trim().toLowerCase() === login.trim().toLowerCase();
+  };
+
   const createPullRequest: VersionControl['createPullRequest'] = async input => {
     const context = await deps.contextForConnection(input.connection);
     const title = input.draft && !/^(?:draft:|\[draft\])/i.test(input.title) ? `Draft: ${input.title}` : input.title;
@@ -558,6 +565,7 @@ export function buildGitLabVersionControl(deps: GitLabVersionControlDependencies
     },
     listPullRequests,
     getPullRequest,
+    isFactoryAuthor,
     createPullRequest,
     updatePullRequest,
     closePullRequest,

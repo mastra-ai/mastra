@@ -3,7 +3,7 @@ import { z } from 'zod/v4';
 import { EventEmitterPubSub } from '../../events/event-emitter';
 import { Mastra } from '../../mastra';
 import { InMemoryStore } from '../../storage';
-import { createStep, createWorkflow } from '.';
+import { createStep, createWorkflow } from './index';
 
 describe('evented terminal snapshot pruning', () => {
   it('returns the successful result when best-effort terminal cleanup cannot be saved', async () => {

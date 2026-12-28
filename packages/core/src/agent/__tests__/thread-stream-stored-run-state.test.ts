@@ -13,7 +13,7 @@ import { Agent } from '../agent';
 import { createDurableAgent } from '../durable';
 import { DurableStepIds } from '../durable/constants';
 import { agentThreadStreamRuntime } from '../thread-stream-runtime';
-import { AGENT_THREAD_KEY_SEPARATOR, createHarness, setupRuntime } from './thread-stream-test-utils';
+import { AGENT_THREAD_KEY_SEPARATOR, collectThread, createHarness, setupRuntime } from './thread-stream-test-utils';
 import type { ThreadStreamHarness } from './thread-stream-test-utils';
 
 // Lease-watch cases drive the thread-stream runtime directly with pubsub events,
@@ -170,6 +170,46 @@ describe('thread stream runtime reads stored run state', () => {
     ]);
 
     expect(types).toEqual(['start', 'text-delta']);
+  });
+
+  it('keeps following a run while storage is down, and ends its stream once storage says it is gone', async () => {
+    vi.useFakeTimers();
+    const harness = createHarness('stored-claim-outage');
+    const storage = await storeWithRun(harness.runId, 'running');
+    const workflows = (await storage.getStore('workflows'))!;
+    const outage = async () => {
+      throw new Error('database unavailable');
+    };
+    const claimRead = vi.spyOn(workflows, 'getRunOwnership').mockImplementation(outage);
+    const statusRead = vi.spyOn(workflows, 'loadWorkflowRunStatus').mockImplementation(outage);
+    withStorage(harness, storage);
+    const { runtime, pubsub, emit, streamPart } = setupRuntime(harness);
+    // The run holds its thread through storage, so nothing holds the lease later.
+    const key = [harness.resourceId, harness.threadId].join(AGENT_THREAD_KEY_SEPARATOR);
+    pubsub.owners.set(key, harness.runId);
+    const { subscription, collected, consumed } = await collectThread(harness, runtime, pubsub);
+    const { runId, streamId } = harness;
+    await emit({ type: 'run-registered', runId, streamId, streamSeq: 1, generation: 1 });
+    pubsub.owners.delete(key);
+
+    await vi.advanceTimersByTimeAsync(LEASE_TTL_MS * 2);
+    expect(statusRead).toHaveBeenCalled();
+    await streamPart({ type: 'text-delta', payload: { text: 'still here' } });
+    await flush();
+    expect(collected.map(part => part.type)).toEqual(['text-delta']);
+
+    // The status says `running`, which can't tell a working run from a dead one while its claim can't be read.
+    statusRead.mockRestore();
+    await vi.advanceTimersByTimeAsync(LEASE_TTL_MS * 2);
+    await streamPart({ type: 'text-delta', payload: { text: 'and still here' } });
+    await flush();
+    expect(collected.map(part => part.type)).toEqual(['text-delta', 'text-delta']);
+
+    claimRead.mockRestore();
+    await vi.advanceTimersByTimeAsync(LEASE_TTL_MS * 2);
+    subscription.unsubscribe();
+    await consumed;
+    expect(collected.map(part => part.type)).toContain('error');
   });
 
   it('reads only the stored run status, not the whole run snapshot', async () => {

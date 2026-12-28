@@ -1,9 +1,10 @@
 import type { FactoryCatalogTool, FactoryToolCatalog } from '@internal/factory-contract';
 import { RequestContext } from '@mastra/core/request-context';
 import type { ApiRoute } from '@mastra/core/server';
-import { registerApiRoute } from '@mastra/core/server';
 
-import { loose } from './route.js';
+import { operationRoute } from '../api/http.js';
+import { defineOperation, json } from '../api/operation.js';
+import type { FactoryOperation } from '../api/operation.js';
 import type { RouteAuth } from './route.js';
 
 /** Where the tool catalog's entries come from. */
@@ -42,29 +43,29 @@ function descriptionOf(tool: unknown): string | null {
 }
 
 /**
- * Lists every tool a Factory session gets, for the phase editor and Settings › Tools: Factory's own
- * tools, then its integrations' tools, then the configured or Connect tools. A tool whose name an
- * earlier source already uses isn't listed, as sessions never get it; an integration reusing a name is
- * reported in `problem`, since sessions can't get both. When some tools can't be
+ * Lists every tool a Factory session gets, for the phase editor, Settings › Tools, MCP clients and the
+ * CLI: Factory's own tools, then its integrations' tools, then the configured or Connect tools. A tool
+ * whose name an earlier source already uses isn't listed, as sessions never get it; an integration
+ * reusing a name is reported in `problem`, since sessions can't get both. When some tools can't be
  * resolved, the rest are still listed and `problem` says why.
  */
 export function buildToolCatalogRoute(auth: RouteAuth, source: ToolCatalogSource): ApiRoute {
-  return registerApiRoute('/web/factory/tools', {
-    method: 'GET',
-    requiresAuth: false,
-    handler: async rawContext => {
-      const c = loose(rawContext);
-      if (auth.enabled()) {
-        await auth.ensureUser(c);
-        if (!auth.tenant(c)) return c.json({ error: 'unauthorized' }, 401);
-      }
+  return operationRoute(toolCatalogOperation(source), { auth });
+}
+
+function toolCatalogOperation(source: ToolCatalogSource): FactoryOperation {
+  return defineOperation('toolCatalog', {
+    access: 'read',
+    effect: 'read',
+    handle: async (_input, ctx) => {
+      if (ctx.authEnabled && !ctx.tenant) return json({ error: 'unauthorized' }, 401);
       const builtins = [...source.builtins()];
       const taken = new Set(builtins.map(tool => tool.id));
       const catalog: FactoryToolCatalog = { tools: builtins };
       const problems: string[] = [];
-      const requestContext = (c.get('requestContext' as never) as RequestContext | undefined) ?? new RequestContext();
+      const requestContext = ctx.requestContext ?? new RequestContext();
       // Resolve as the caller's sessions do, under the signed-in user, never an identity the client sent.
-      const tenant = auth.enabled() ? auth.tenant(c) : undefined;
+      const tenant = ctx.authEnabled ? ctx.tenant : undefined;
       if (tenant) requestContext.set('user', { workosId: tenant.userId, organizationId: tenant.orgId });
       // Sessions merge integration tools after Factory's own, then the configured or Connect tools,
       // skipping a name an earlier source took; the catalog lists what that leaves.
@@ -143,7 +144,7 @@ export function buildToolCatalogRoute(auth: RouteAuth, source: ToolCatalogSource
         }
       }
       if (problems.length > 0) catalog.problem = problems.join(' ');
-      return c.json(catalog);
+      return json(catalog);
     },
   });
 }

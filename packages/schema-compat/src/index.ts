@@ -42,6 +42,8 @@ export { DeepSeekSchemaCompatLayer } from './provider-compats/deepseek';
 export { GoogleSchemaCompatLayer } from './provider-compats/google';
 export { MetaSchemaCompatLayer } from './provider-compats/meta';
 export { OpenAISchemaCompatLayer } from './provider-compats/openai';
+export type { OpenAISchemaCompatOptions } from './provider-compats/openai';
+export { OpenAISchemaLimitError, isOpenAIStrictRootMap } from './provider-compats/openai-schema';
 export { OpenAIReasoningSchemaCompatLayer } from './provider-compats/openai-reasoning';
 
 export { type ModelInformation } from './types';

@@ -530,7 +530,11 @@ export async function searchMessagesForResource({
   if (compactCount > 0) {
     sections.push(
       `Showing ${freshCount} excerpts and ${compactCount} already-in-context references.` +
-        (freshCount < clampedTopK ? ' Backfill is bounded; fewer excerpts do not mean history is exhausted.' : ''),
+        (freshCount === 0
+          ? ' Every match this search found is already in context. Use those references or read their source messages before searching again.'
+          : freshCount < clampedTopK
+            ? ' Backfill is bounded; fewer excerpts do not mean history is exhausted.'
+            : ''),
     );
   }
   for (let i = 0; i < ordered.length; i++) {
@@ -927,7 +931,11 @@ function recallAttachmentToModelOutput(output: unknown): unknown {
   };
 }
 
-export function formatMessageParts(msg: MastraDBMessage, detail: RecallDetail): FormattedPart[] {
+export function formatMessageParts(
+  msg: MastraDBMessage,
+  detail: RecallDetail,
+  maxToolResultTokens = HIGH_DETAIL_TOOL_RESULT_TOKENS,
+): FormattedPart[] {
   const parts: FormattedPart[] = [];
 
   if (typeof msg.content === 'string') {
@@ -970,7 +978,7 @@ export function formatMessageParts(msg: MastraDBMessage, detail: RecallDetail): 
               inv.result,
             );
             const resultStr = formatToolResultForObserver(omitInlineMediaPayloads(resultValue), {
-              maxTokens: HIGH_DETAIL_TOOL_RESULT_TOKENS,
+              maxTokens: maxToolResultTokens,
             });
             const fullText = `[Tool Result: ${inv.toolName}]\n${resultStr}`;
             parts.push(makePart(msg, i, 'tool-result', fullText, detail, inv.toolName));
@@ -1000,7 +1008,7 @@ export function formatMessageParts(msg: MastraDBMessage, detail: RecallDetail): 
         if (toolName) {
           const rawResult = (part as any).output ?? (part as any).result;
           const resultStr = formatToolResultForObserver(omitInlineMediaPayloads(rawResult), {
-            maxTokens: HIGH_DETAIL_TOOL_RESULT_TOKENS,
+            maxTokens: maxToolResultTokens,
           });
           const fullText = `[Tool Result: ${toolName}]\n${resultStr}`;
           parts.push(makePart(msg, i, 'tool-result', fullText, detail, toolName));
@@ -1236,7 +1244,8 @@ export async function recallPart({
     throw new Error(resolved.hint);
   }
 
-  const allParts = formatMessageParts(resolved, 'high');
+  // Paging needs the whole tool result: chunkTextByTokens applies the token budget.
+  const allParts = formatMessageParts(resolved, 'high', Infinity);
 
   if (allParts.length === 0) {
     throw new Error(
@@ -1247,7 +1256,7 @@ export async function recallPart({
   const target = [...allParts].reverse().find(p => p.partIndex === partIndex);
 
   if (!target) {
-    const availableIndices = allParts.map(p => p.partIndex).join(', ');
+    const availableIndices = [...new Set(allParts.map(p => p.partIndex))].join(', ');
     const highestVisiblePartIndex = Math.max(...allParts.map(p => p.partIndex));
 
     if (partIndex > highestVisiblePartIndex) {
@@ -1259,7 +1268,7 @@ export async function recallPart({
       });
 
       if (nextMessage) {
-        const nextParts = formatMessageParts(nextMessage, 'high');
+        const nextParts = formatMessageParts(nextMessage, 'high', Infinity);
         const firstNextPart = nextParts[0];
 
         if (firstNextPart) {
@@ -1739,7 +1748,6 @@ export const recallTool = (
               },
               threadId: {
                 type: 'string',
-                minLength: 1,
                 description:
                   'Browse a different thread, or "current" for the active thread. Use mode="threads" first to discover thread IDs.',
               },
@@ -1775,12 +1783,10 @@ export const recallTool = (
                 : {}),
               query: {
                 type: 'string',
-                minLength: 1,
                 description: 'Search query for mode="search". Finds messages semantically similar to this text.',
               },
               groupId: {
                 type: 'string',
-                minLength: 1,
                 description:
                   'Observation group ID to page around, for mode="observations". Copy it exactly from the "observation group:" line of a search result or a continuation call.',
               },
@@ -1794,7 +1800,6 @@ export const recallTool = (
           : {}),
         cursor: {
           type: 'string',
-          minLength: 1,
           description:
             'A message ID to use as the pagination cursor. For mode="messages", omit both cursor and threadId to browse the current thread. If only cursor is provided, it must belong to the current thread. Extract it from the start or end of an observation group range.',
         },
@@ -1832,7 +1837,6 @@ export const recallTool = (
         },
         toolName: {
           type: 'string',
-          minLength: 1,
           description:
             'Filter results to only include tool-call and tool-result parts matching this tool name. Only applies to mode="messages".',
         },
@@ -1856,6 +1860,15 @@ export const recallTool = (
       },
     } satisfies JSONSchema7,
     execute: async (inputData, context) => {
+      if (typeof inputData !== 'object' || inputData === null) {
+        throw new Error('Recall arguments must be an object');
+      }
+      // Strict-schema callers can supply null; blank optional strings also mean absent.
+      const normalizedInput = Object.fromEntries(
+        Object.entries(inputData).filter(
+          ([, value]) => value != null && !(typeof value === 'string' && value.trim() === ''),
+        ),
+      );
       const {
         mode,
         query,
@@ -1874,7 +1887,7 @@ export const recallTool = (
         before,
         after,
         viewAttachment,
-      } = inputData as {
+      } = normalizedInput as {
         mode?: 'messages' | 'threads' | 'search' | 'observations';
         query?: string;
         groupId?: string;

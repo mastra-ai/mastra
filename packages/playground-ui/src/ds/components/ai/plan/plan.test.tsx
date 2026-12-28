@@ -19,7 +19,6 @@ import {
   PlanControls,
   PlanCopyButton,
   PlanExpandButton,
-  PlanFile,
   PlanHeader,
   PlanHeaderActions,
   PlanIntro,
@@ -140,21 +139,6 @@ describe('Plan', () => {
     expect(overrideClick).not.toHaveBeenCalled();
   });
 
-  it('renders the path fallback when markdown content is unavailable', () => {
-    renderPlan(
-      <Plan>
-        <PlanBody>
-          <PlanTitle>Submitted plan</PlanTitle>
-          <PlanFile>/workspace/.mastra/plans/review.md</PlanFile>
-        </PlanBody>
-      </Plan>,
-    );
-
-    expect(screen.getByText('Submitted plan')).toBeTruthy();
-    expect(screen.getByText('Plan file')).toBeTruthy();
-    expect(screen.getByText('/workspace/.mastra/plans/review.md')).toBeTruthy();
-  });
-
   it('renders composed status and action slots', () => {
     renderPlan(
       <Plan>
@@ -251,11 +235,11 @@ describe('Plan', () => {
     expect(screen.queryByRole('button', { name: /expand plan/i })).toBeNull();
   });
 
-  it('measures against a custom collapsed height', () => {
-    stubContentHeight(150);
+  it('clips content taller than the collapsed height', () => {
+    stubContentHeight(300);
 
     renderPlan(
-      <Plan collapsedHeight={100}>
+      <Plan>
         <PlanBody>
           <PlanMain>
             <PlanContent>{'## Steps\n\n- Move data'}</PlanContent>
@@ -267,30 +251,6 @@ describe('Plan', () => {
 
     expect(document.querySelector('[data-slot="plan-content"][data-clipped]')).toBeTruthy();
     expect(screen.getByRole('button', { name: /expand plan/i })).toBeTruthy();
-  });
-
-  it('remeasures when the collapsed height changes', () => {
-    stubContentHeight(150);
-
-    const { rerender } = renderPlan(
-      <Plan collapsedHeight={220}>
-        <PlanContent>{'## Steps\n\n- Move data'}</PlanContent>
-        <PlanControls />
-      </Plan>,
-    );
-
-    expect(screen.queryByRole('button', { name: 'Expand plan' })).toBeNull();
-
-    rerender(
-      <TooltipProvider>
-        <Plan collapsedHeight={100}>
-          <PlanContent>{'## Steps\n\n- Move data'}</PlanContent>
-          <PlanControls />
-        </Plan>
-      </TooltipProvider>,
-    );
-
-    expect(screen.getByRole('button', { name: 'Expand plan' })).toBeTruthy();
   });
 
   it('observes content resizing and disconnects the observer on unmount', () => {

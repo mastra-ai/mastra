@@ -29,95 +29,95 @@ const result = await memory.summarizeThread({
 
 <PropertiesTable
   content={[
-  {
-    name: 'threadId',
-    type: 'string',
-    description: 'The unique identifier of the thread to summarize.',
-    isOptional: false,
-  },
-  {
-    name: 'model',
-    type: 'string | LanguageModel | DynamicModel',
-    description: "Model that runs the summarization, such as a router string like 'openai/gpt-6-luna'.",
-    isOptional: false,
-  },
-  {
-    name: 'resourceId',
-    type: 'string',
-    description:
-      'ID of the resource that owns the thread. If provided, validates thread ownership. Also passed to extractor contexts.',
-    isOptional: true,
-  },
-  {
-    name: 'lastMessages',
-    type: 'number',
-    description:
-      'Only summarize the last N messages of the thread. By default the whole thread is loaded, bounded by `maxInputTokens`.',
-    isOptional: true,
-  },
-  {
-    name: 'maxInputTokens',
-    type: 'number',
-    description:
-      'Stop loading older messages once the collected messages exceed this estimated token count. The newest message is always included.',
-    isOptional: true,
-    defaultValue: '1000000',
-  },
-  {
-    name: 'instructions',
-    type: 'string',
-    description:
-      "Extra guidance appended to the summarizer's system prompt, such as what to focus on or who the summary is for.",
-    isOptional: true,
-  },
-  {
-    name: 'extract',
-    type: 'Extractor[]',
-    description:
-      "Extractors to run over the conversation. Extractors with a Zod schema run as a follow-up structured output call; schema-less extractors are extracted inline. Each extractor's `onExtracted` hook fires with the extracted value.",
-    isOptional: true,
-  },
-  {
-    name: 'requestContext',
-    type: 'RequestContext',
-    description: 'Request context forwarded to the summarizer model and extractor hooks.',
-    isOptional: true,
-  },
-  {
-    name: 'abortSignal',
-    type: 'AbortSignal',
-    description: 'Signal to cancel the summarization call.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'threadId',
+      type: 'string',
+      description: 'The unique identifier of the thread to summarize.',
+      isOptional: false,
+    },
+    {
+      name: 'model',
+      type: 'string | LanguageModel | DynamicModel',
+      description: "Model that runs the summarization, such as a router string like 'openai/gpt-6-luna'.",
+      isOptional: false,
+    },
+    {
+      name: 'resourceId',
+      type: 'string',
+      description:
+        'ID of the resource that owns the thread. If provided, validates thread ownership. Also passed to extractor contexts.',
+      isOptional: true,
+    },
+    {
+      name: 'lastMessages',
+      type: 'number',
+      description:
+        'Only summarize the last N messages of the thread. By default the whole thread is loaded, bounded by `maxInputTokens`.',
+      isOptional: true,
+    },
+    {
+      name: 'maxInputTokens',
+      type: 'number',
+      description:
+        'Stop loading older messages once the collected messages exceed this estimated token count. The newest message is always included.',
+      isOptional: true,
+      defaultValue: '1000000',
+    },
+    {
+      name: 'instructions',
+      type: 'string',
+      description:
+        "Extra guidance appended to the summarizer's system prompt, such as what to focus on or who the summary is for.",
+      isOptional: true,
+    },
+    {
+      name: 'extract',
+      type: 'Extractor[]',
+      description:
+        "Extractors to run over the conversation. Extractors with a Zod schema run as a follow-up structured output call; schema-less extractors are extracted inline. Each extractor's `onExtracted` hook fires with the extracted value.",
+      isOptional: true,
+    },
+    {
+      name: 'requestContext',
+      type: 'RequestContext',
+      description: 'Request context forwarded to the summarizer model and extractor hooks.',
+      isOptional: true,
+    },
+    {
+      name: 'abortSignal',
+      type: 'AbortSignal',
+      description: 'Signal to cancel the summarization call.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ## Returns
 
 <PropertiesTable
   content={[
-  {
-    name: 'summary',
-    type: 'string',
-    description: 'The distilled observations produced from the conversation, in dense bullet form.',
-  },
-  {
-    name: 'extracted',
-    type: 'Record<string, unknown>',
-    description: 'Values produced by `extract` extractors, keyed by extractor slug.',
-  },
-  {
-    name: 'extractionFailures',
-    type: '{ slug: string; error: string }[]',
-    description:
-      'Extractors that failed to produce a valid value, with the reason. Only present when at least one extractor failed.',
-  },
-  {
-    name: 'usage',
-    type: '{ inputTokens?: number; outputTokens?: number; totalTokens?: number }',
-    description: 'Token usage of the summarization call.',
-  },
-]}
+    {
+      name: 'summary',
+      type: 'string',
+      description: 'The distilled observations produced from the conversation, in dense bullet form.',
+    },
+    {
+      name: 'extracted',
+      type: 'Record<string, unknown>',
+      description: 'Values produced by `extract` extractors, keyed by extractor slug.',
+    },
+    {
+      name: 'extractionFailures',
+      type: '{ slug: string; error: string }[]',
+      description:
+        'Extractors that failed to produce a valid value, with the reason. Only present when at least one extractor failed.',
+    },
+    {
+      name: 'usage',
+      type: '{ inputTokens?: number; outputTokens?: number; totalTokens?: number }',
+      description: 'Token usage of the summarization call.',
+    },
+  ]}
 />
 
 ## Extended usage example

@@ -34,30 +34,30 @@ branchThread(input: BranchThreadInput): Promise<BranchThreadOutput>
 
 <PropertiesTable
   content={[
-  {
-    name: 'threadId',
-    type: 'string',
-    description: 'ID of the source thread. The source may be a root thread or another ready branch.',
-  },
-  {
-    name: 'branchPointMessageId',
-    type: 'string',
-    description: 'ID of the last inherited message. The fork boundary is inclusive.',
-  },
-  {
-    name: 'title',
-    type: 'string',
-    description: "Optional child title. Defaults to the source thread's title.",
-    isOptional: true,
-  },
-  {
-    name: 'metadata',
-    type: 'Record<string, unknown>',
-    description:
-      "Optional metadata for the child. Source metadata isn't merged. The reserved branch metadata key and `workingMemory` aren't accepted.",
-    isOptional: true,
-  },
-]}
+    {
+      name: 'threadId',
+      type: 'string',
+      description: 'ID of the source thread. The source may be a root thread or another ready branch.',
+    },
+    {
+      name: 'branchPointMessageId',
+      type: 'string',
+      description: 'ID of the last inherited message. The fork boundary is inclusive.',
+    },
+    {
+      name: 'title',
+      type: 'string',
+      description: "Optional child title. Defaults to the source thread's title.",
+      isOptional: true,
+    },
+    {
+      name: 'metadata',
+      type: 'Record<string, unknown>',
+      description:
+        "Optional metadata for the child. Source metadata isn't merged. The reserved branch metadata key and `workingMemory` aren't accepted.",
+      isOptional: true,
+    },
+  ]}
 />
 
 `branchPointMessageId` must be reachable from the selected source thread. For a nested branch, it may identify a message inherited from any ancestor on that branch's path.

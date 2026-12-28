@@ -7,6 +7,7 @@
 
 import type {
   NotificationPriority,
+  NotificationRecord,
   NotificationsStorage,
   SendNotificationSignalInput,
 } from '@mastra/core/notifications';
@@ -34,6 +35,95 @@ export const FACTORY_REPORT_FORMS: Record<
 
 /** How many recent `factory-session` notifications on a recipient thread the final-report check reads. */
 const FINAL_REPORT_SCAN = 100;
+
+/**
+ * How long a follower can go without being woken by a session that keeps
+ * reporting progress. Progress is `low` so it doesn't wake an idle follower on
+ * every plan step, but a follower talking to a person (a Slack thread) then
+ * says nothing for as long as the work takes, and people nudge it to ask why.
+ */
+export const PROGRESS_WAKE_INTERVAL_MS = 15 * 60 * 1000;
+
+/** Priorities that wake an idle follower. */
+export const WAKING_PRIORITIES: NotificationPriority[] = ['urgent', 'high', 'medium'];
+
+/**
+ * Whether a progress report should wake the follower on `recipientThreadId`:
+ * no session has put a report there that could wake it (anything not `low`)
+ * for {@link PROGRESS_WAKE_INTERVAL_MS}, and the sender started at least that
+ * long ago. Counting every sender keeps a follower running many sessions to
+ * one progress wake per interval. When the sender's start isn't known, it
+ * doesn't wake.
+ */
+export async function progressWakesFollower(
+  notifications: FactoryReporting['notifications'],
+  {
+    recipientThreadId,
+    senderStartedAt,
+    now = Date.now(),
+  }: { recipientThreadId: string; senderStartedAt?: Date; now?: number },
+): Promise<boolean> {
+  if (!senderStartedAt || now - senderStartedAt.getTime() < PROGRESS_WAKE_INTERVAL_MS) return false;
+  return !(await reachedSince(notifications, {
+    threadId: recipientThreadId,
+    // A wake exactly one interval ago no longer holds the next one back.
+    since: new Date(now - PROGRESS_WAKE_INTERVAL_MS + 1),
+  }));
+}
+
+/**
+ * When a notification reached its thread: delivered in full, taken mid-run in
+ * a summary, or read from the inbox. One still waiting in the queue, such as a
+ * report held past the signal cap, hasn't, whatever its scheduled time.
+ */
+export function reachedAt(
+  record: Pick<
+    NotificationRecord,
+    'deliveredAt' | 'summarySignalId' | 'lastDeliveryAttemptAt' | 'updatedAt' | 'seenAt'
+  >,
+): Date | undefined {
+  if (record.deliveredAt) return record.deliveredAt;
+  if (record.summarySignalId) return record.lastDeliveryAttemptAt ?? record.updatedAt;
+  return record.seenAt;
+}
+
+/**
+ * Whether a Factory session notification that could wake `threadId` (not
+ * `low`) and matches `match` reached it at or after `since`. Reads the most
+ * recently updated first and stops at the first record last updated before
+ * `since`: a record is updated when it reaches the thread, so nothing older
+ * can match, and records still queued can't push a delivered one out of the
+ * scan. It reads only what was updated since `since`, so it ends without a
+ * page cap; a cap would let enough newer records hide a delivered one.
+ */
+export async function reachedSince(
+  notifications: FactoryReporting['notifications'],
+  {
+    threadId,
+    since,
+    match = () => true,
+  }: { threadId: string; since: Date; match?: (record: NotificationRecord) => boolean },
+): Promise<boolean> {
+  let cursor: { order: 'newest'; updatedAt: Date; id: string } | undefined;
+  for (;;) {
+    const records = await notifications.listNotifications({
+      order: 'newest',
+      threadId,
+      source: FACTORY_SESSION_NOTIFICATION_SOURCE,
+      priority: WAKING_PRIORITIES,
+      limit: FINAL_REPORT_SCAN,
+      ...(cursor ? { cursor } : {}),
+    });
+    for (const record of records) {
+      if (record.updatedAt < since) return false;
+      const at = reachedAt(record);
+      if (at && at >= since && match(record)) return true;
+    }
+    const last = records.at(-1);
+    if (!last || records.length < FINAL_REPORT_SCAN) return false;
+    cursor = { order: 'newest', updatedAt: last.updatedAt, id: last.id };
+  }
+}
 
 export interface FactoryReportSender {
   sessionId: string;

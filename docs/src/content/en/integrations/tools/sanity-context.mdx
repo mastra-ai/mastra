@@ -14,7 +14,7 @@ Connect a Sanity Context endpoint to a Mastra agent with [`MCPClient`](/referenc
 ## Before you begin
 
 - Node.js `v22.13.0` or later
-- A Sanity Context MCP endpoint. In the [Sanity Dashboard](https://www.sanity.io/manage), open **Context**, create an endpoint from a Knowledge Base or a dataset, and copy its URL. You can also use the Sanity CLI. See [Connect Sanity Context with Mastra](https://www.sanity.io/docs/context/connect-mastra).
+- A Sanity Context MCP endpoint. In the [Sanity Dashboard](https://www.sanity.io/manage), open **Context**, create an endpoint from a Knowledge Base or a dataset, and copy its URL. You can also use the Sanity CLI. See [Connect Sanity Context with Mastra](https://www.sanity.io/docs/context/connect-mastra?utm_source=partner\&utm_medium=referral\&utm_campaign=mastra-sanity-context\&utm_content=listing).
 - An organization API token with Context access. In [Manage](https://www.sanity.io/manage), create a token under your organization's **API > Tokens** and set **Context** to **Viewer**. Use an organization token, because project tokens don't have Context access.
 - An API key from a supported [model provider](/models)
 - An existing Mastra project. Follow [Get started](/docs) to create one.
@@ -32,7 +32,7 @@ npm install @mastra/mcp@latest
 Add the endpoint URL and token to the `.env` file in your project root:
 
 ```bash title=".env"
-SANITY_CONTEXT_MCP_URL=https://api.sanity.io/v2026-11-03/context/organizations/<organization-id>/mcp/<endpoint-name>
+SANITY_CONTEXT_MCP_URL=https://api.sanity.io/v2026-12-10/context/organizations/<organization-id>/mcp/<endpoint-name>
 SANITY_ORGANIZATION_TOKEN=<organization-token>
 ```
 
@@ -160,7 +160,7 @@ What the endpoint serves decides which tools the agent gets:
 
 | Endpoint serves | Initial context | Tools |
 | - | - | - |
-| Knowledge Bases | Outline of each Knowledge Base | `sanity_knowledge_base_search`, `sanity_knowledge_base_read` |
+| Knowledge Bases | Outline of each Knowledge Base | `sanity_kb_search`, `sanity_kb_read`, `sanity_kb_read_source` |
 | A dataset | Schema overview | `sanity_groq_query`, `sanity_schema_explorer`, `sanity_array_field_reader` |
 
 An endpoint with both a dataset and Knowledge Bases gets both sets of tools, and its initial context includes both.
@@ -183,7 +183,7 @@ npx skills add sanity-io/context --all
 
 ## Related
 
-- [Sanity Context documentation](https://www.sanity.io/docs/ai/sanity-context)
-- [Connect Sanity Context with Mastra](https://www.sanity.io/docs/context/connect-mastra): CLI setup, a standalone script, and one agent per endpoint
+- [Sanity Context documentation](https://www.sanity.io/docs/ai/sanity-context?utm_source=partner\&utm_medium=referral\&utm_campaign=mastra-sanity-context\&utm_content=listing)
+- [Connect Sanity Context with Mastra](https://www.sanity.io/docs/context/connect-mastra?utm_source=partner\&utm_medium=referral\&utm_campaign=mastra-sanity-context\&utm_content=listing): CLI setup, a standalone script, and one agent per endpoint
 - [Build a Knowledge Base for Agents (with Sanity)](https://www.youtube.com/watch?v=SNM36g2t5Wk): Mastra workshop recording
 - [`MCPClient` reference](/reference/tools/mcp-client)

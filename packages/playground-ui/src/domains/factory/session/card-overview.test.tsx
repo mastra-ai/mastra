@@ -30,9 +30,9 @@ describe('CardOverview', () => {
 
 describe('CardDescription', () => {
   it('reads the upstream body first and labels the card’s own under it', () => {
-    render(<CardDescription source="Upstream body" own="Own note" ownLabel="Added on the card" />);
+    render(<CardDescription source="Upstream body" own="Own note" />);
     expect(screen.getByText('Upstream body')).toBeTruthy();
-    expect(screen.getByRole('heading', { name: 'Added on the card' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Added in Factory' })).toBeTruthy();
     expect(screen.getByText('Own note')).toBeTruthy();
   });
 

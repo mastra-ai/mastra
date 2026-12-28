@@ -5,8 +5,8 @@ import type { ReactElement, ReactNode } from 'react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { Mock } from 'vitest';
 
-import { PromptBlockEdit, PromptBlockEditLayout } from '..';
-import type { PromptBlockEditSource } from '..';
+import { PromptBlockEdit, PromptBlockEditLayout } from '../index';
+import type { PromptBlockEditSource } from '../index';
 import { TooltipProvider } from '@/ds/components/Tooltip';
 import { Toaster, toast } from '@/lib/toast';
 

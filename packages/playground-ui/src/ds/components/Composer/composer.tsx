@@ -19,7 +19,6 @@ import './composer-status.css';
 export type ComposerProps = ComponentProps<'form'>;
 
 export interface ComposerInputProps extends ComponentProps<'textarea'> {
-  variant?: 'inline' | 'textarea';
   maxHeight?: string;
   /**
    * A message the user is likely to send next. It stands in for the placeholder while the draft is empty, and Tab
@@ -73,8 +72,6 @@ export function ComposerBox({ children, className, sendingPulseKey = 0, ...props
   );
 }
 
-export type ComposerTone = 'default' | 'green' | 'purple' | 'orange';
-
 export interface ComposerRingProps extends ComponentProps<'div'> {
   busy?: boolean;
 }
@@ -122,7 +119,6 @@ export function ComposerAttachments({ className, ...props }: ComponentProps<'div
 export function ComposerInput({
   ref,
   className,
-  variant = 'inline',
   maxHeight,
   autoComplete,
   placeholder,
@@ -145,14 +141,12 @@ export function ComposerInput({
     ownRef.current?.dispatchEvent(new Event(COMPOSER_FIT_EVENT, { bubbles: true }));
   }, [props.value, shownPlaceholder]);
   return (
-    <ScrollArea maxHeight={maxHeight ?? (variant === 'textarea' ? '16rem' : '13rem')}>
+    <ScrollArea maxHeight={maxHeight ?? '13rem'}>
       <textarea
         ref={inputRef}
         data-slot="composer-input"
-        data-variant={variant}
         className={cn(
-          'field-sizing-content w-full resize-none overflow-hidden bg-transparent px-3 pt-3 pb-2 text-body-sm zoom-safe-text text-muted-foreground outline-hidden placeholder:text-placeholder focus:outline-hidden disabled:cursor-not-allowed disabled:opacity-50',
-          variant === 'textarea' ? 'min-h-28' : 'min-h-10',
+          'field-sizing-content min-h-10 w-full resize-none overflow-hidden bg-transparent px-3 pt-3 pb-2 text-body-sm zoom-safe-text text-muted-foreground outline-hidden placeholder:text-placeholder focus:outline-hidden disabled:cursor-not-allowed disabled:opacity-50',
           className,
         )}
         // A blank placeholder keeps `:placeholder-shown`, which the one-line layout reads as "no draft".
@@ -291,18 +285,3 @@ const ComposerSendingPulse = ({ pulseKey }: { pulseKey: number }) => {
     </div>
   );
 };
-
-export interface ComposerToneLabelProps extends ComponentProps<'span'> {
-  tone: ComposerTone;
-}
-
-/** A mode's name in its tone, with the mode's icon before it when one is given. */
-export function ComposerToneLabel({ tone, className, ...props }: ComposerToneLabelProps) {
-  return (
-    <span
-      data-composer-tone={tone}
-      className={cn('composer-tone-label inline-flex items-center gap-1.5', className)}
-      {...props}
-    />
-  );
-}

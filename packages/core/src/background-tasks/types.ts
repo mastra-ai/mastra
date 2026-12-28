@@ -717,5 +717,10 @@ export interface BackgroundTaskHandle {
     timeoutMs?: number;
     onProgress?: (elapsedMs: number) => void;
     abortSignal?: AbortSignal;
+    /**
+     * Also settle when the task suspends, returning the `suspended` task. A suspension this
+     * handle resumed doesn't count: the row reads `suspended` until a worker picks the resume up.
+     */
+    settleOnSuspend?: boolean;
   }): Promise<BackgroundTask>;
 }

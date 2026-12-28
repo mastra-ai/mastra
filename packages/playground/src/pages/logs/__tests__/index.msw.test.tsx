@@ -3,7 +3,7 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse } from 'msw';
 import { useLocation } from 'react-router';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import LogsPage from '..';
+import LogsPage from '../index';
 import {
   emptyEntityNames,
   emptyFeedback,
@@ -117,7 +117,7 @@ const renderPage = (initialEntry = '/logs') =>
 const useDrawerHandlers = () => {
   useHandlers([]);
   server.use(
-    http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/:spanId/scores`, () =>
+    http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/scores`, () =>
       HttpResponse.json(emptyTraceSpanScores),
     ),
     http.get(`${TEST_BASE_URL}/api/observability/feedback`, () => HttpResponse.json(emptyFeedback)),

@@ -1,4 +1,5 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
+import { expect, within } from 'storybook/test';
 import type { KnowledgeNotePayload, KnowledgePagePayload } from '../pageTypes';
 import { KnowledgePageDetail } from './KnowledgePageDetail';
 
@@ -197,5 +198,46 @@ export const LongImportedRefs: Story = {
         stampScopeIds: ['lin-scope'],
       },
     ],
+  },
+};
+
+/** A mention written by a user through an MCP client: the long author id stays inside the card. */
+export const LongMentionAuthor: Story = {
+  args: {
+    ...LongImportedRefs.args,
+    notes: [],
+    mentionedBy: [
+      {
+        ...note(
+          'm-user',
+          `See [[${LINEAR_SCOPE}#linear/${investigation.key}]] before the next deploy.`,
+          'user:user_01KQWPBYGGDW0C5GX22G1E5REP via mcp:Mozilla',
+          21,
+          ['mobs'],
+        ),
+        pageId: 'benchmarks',
+      },
+    ],
+  },
+  // As narrow as the details column beside an open page.
+  decorators: [
+    Story => (
+      <div className="flex h-screen w-72 p-4">
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-border bg-background">
+          <Story />
+        </div>
+      </div>
+    ),
+  ],
+  play: async ({ canvasElement }) => {
+    const mentioned = within(canvasElement).getByRole('region', { name: 'Mentioned in' });
+    const card = within(mentioned).getByRole('listitem');
+    const bounds = card.getBoundingClientRect();
+    for (const element of card.querySelectorAll('*')) {
+      await expect(element.getBoundingClientRect().right).toBeLessThanOrEqual(bounds.right + 0.5);
+    }
+    const link = within(card).getByRole('button', { name: benchmarks.name });
+    await expect(link).toBeVisible();
+    await expect(link.parentElement?.textContent?.replace(benchmarks.name, '')).toMatch(/\S.* on $/);
   },
 };

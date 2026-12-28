@@ -355,13 +355,15 @@ describe('workflow run cancellation tracing', () => {
         await expect
           .poll(async () => (await workflow.getWorkflowRunById(run.runId))?.status)
           .toBe(fail ? 'failed' : 'success');
-        expect(endedSpans().filter(span => span.type === SpanType.WORKFLOW_RUN)).toEqual([]);
+        // The worker that took the start owns the run span and ends it with the run.
+        await expect.poll(() => endedSpans().some(span => span.type === SpanType.WORKFLOW_RUN)).toBe(true);
         expect(host.__getRunTracingContext(run.runId)).toBeUndefined();
-        return;
+        expectParentsPresent();
+      } else {
+        const result = await run.start({ inputData: {} });
+        expect(result.status).toBe(fail ? 'failed' : 'success');
+        if (fail) expectPublicWorkflowError(result);
       }
-      const result = await run.start({ inputData: {} });
-      expect(result.status).toBe(fail ? 'failed' : 'success');
-      if (fail) expectPublicWorkflowError(result);
       const roots = endedSpans().filter(span => span.type === SpanType.WORKFLOW_RUN);
       expectWorkflowOutcome(endedSpans(), fail ? 'error' : 'success');
       // A late cancel cannot rewrite an already completed execution.
@@ -409,13 +411,12 @@ describe('workflow run cancellation tracing', () => {
         await expect
           .poll(async () => (await workflow.getWorkflowRunById(run.runId))?.status)
           .toBe(mode === 'tripwire' ? 'failed' : 'success');
-        if (mode === 'retry') expect(attempts()).toBe(2);
-        expect(endedSpans().filter(span => span.type === SpanType.WORKFLOW_RUN)).toEqual([]);
+        await expect.poll(() => endedSpans().some(span => span.type === SpanType.WORKFLOW_RUN)).toBe(true);
         expect(host.__getRunTracingContext(run.runId)).toBeUndefined();
-        return;
+      } else {
+        const result = await run.start({ inputData: {} });
+        expect(result.status).toBe(mode === 'tripwire' ? 'tripwire' : 'success');
       }
-      const result = await run.start({ inputData: {} });
-      expect(result.status).toBe(mode === 'tripwire' ? 'tripwire' : 'success');
       if (mode === 'retry') expect(attempts()).toBe(2);
       expectWorkflowOutcome(endedSpans(), mode);
       expectNoDanglingSpans();
@@ -1123,13 +1124,13 @@ describe('workflow run cancellation tracing', () => {
     });
   };
 
-  it('closes the tree on the evented engine', async () => {
-    const mastra = buildEventedMastra('evented');
+  it.each(['start', 'startAsync'] as const)('closes the tree of an evented %s() run', async method => {
+    const mastra = buildEventedMastra(`evented-${method}`);
     await mastra.startWorkers();
 
     try {
       const run = await mastra.getWorkflow('eventedWorkflow').createRun();
-      run.start({ inputData: {} }).catch(() => {});
+      run[method]({ inputData: {} }).catch(() => {});
       await tick(500);
       await run.cancel();
       await tick(200);
@@ -1146,29 +1147,6 @@ describe('workflow run cancellation tracing', () => {
       expect(deaf?.attributes).toMatchObject({ status: 'canceled' });
 
       expect(deaf).toMatchObject({ outcome: 'interrupted', stopReason: 'caller_cancelled' });
-    } finally {
-      // deafStep ignores cancellation, so there is nothing for the worker
-      // drain to wait on; skip it instead of burning the default budget.
-      await mastra.stopWorkers({ drainTimeout: 0 });
-    }
-  });
-
-  it('leaves nothing open when an evented startAsync run is canceled', async () => {
-    const mastra = buildEventedMastra('eventedAsync');
-    await mastra.startWorkers();
-
-    try {
-      const run = await mastra.getWorkflow('eventedWorkflow').createRun();
-      await run.startAsync({ inputData: {} });
-      await tick(500);
-      await run.cancel();
-      await tick(200);
-
-      expectNoDanglingSpans();
-      expectSingleEndPerSpan();
-      expectParentsPresent();
-      expect(endedSpans().filter(span => span.type === SpanType.WORKFLOW_RUN)).toEqual([]);
-      expect(mastra.__getRunTracingContext(run.runId)).toBeUndefined();
     } finally {
       // deafStep ignores cancellation, so there is nothing for the worker
       // drain to wait on; skip it instead of burning the default budget.
