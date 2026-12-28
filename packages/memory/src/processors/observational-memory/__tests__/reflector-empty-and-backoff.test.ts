@@ -174,20 +174,23 @@ describe('reflector empty-output guard', () => {
     await expect(runner.call(SOURCE_OBSERVATIONS)).rejects.toThrow(/empty/i);
   });
 
-  it('keeps degenerate sync reflection failures fatal without committing a generation', async () => {
+  it('continues after degenerate output without committing or retrying unchanged input', async () => {
     const scripted = createScriptedModel([DEGENERATE_OUTPUT]);
     const { runner, createReflectionGeneration } = createReflectorRunner(scripted.model, {
       reflectionConfig: { failurePolicy: 'continue' },
     });
 
-    await expect(
+    const reflect = () =>
       runner.maybeReflect({
         record: makeRecord(),
         observationTokens: SOURCE_OBSERVATIONS.length,
         threadId: 'thread-1',
-      }),
-    ).rejects.toThrow(/empty|degenerate/i);
-
+      });
+    await reflect();
+    const attempts = scripted.callCount;
+    expect(attempts).toBeGreaterThan(0);
+    await reflect();
+    expect(scripted.callCount).toBe(attempts);
     expect(createReflectionGeneration).not.toHaveBeenCalled();
   });
 
