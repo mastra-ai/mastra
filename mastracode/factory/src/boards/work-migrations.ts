@@ -1,6 +1,7 @@
 import { CREATE_CHANGE_REQUEST_TOOL, HAND_OFF_CHANGE_REQUEST_TOOL } from '@internal/factory-contract';
 import { ICON_HUES } from '@internal/icons';
 import type { IconAppearance, StoredIcon } from '@internal/icons';
+import { REVIEW_EXIT_OUTCOMES } from '../review-verdict.js';
 import type {
   BoardMigrationContext,
   StoredBoardInput,
@@ -14,7 +15,7 @@ import { MAX_OUTCOMES, RETIRED_PHASE_TOOLS, REVIEW_CONTEXT } from './define-boar
 import type { OutcomeCounts } from './phase-outcomes.js';
 import { boardDefinitionOf, storedNextPhases } from './stored-board.js';
 import { workSeedWithTriage } from './work-seeds.js';
-import { BUILD_OBJECTIVE, OWN_CARD_HAND_OFF, workBoard } from './work.js';
+import { BUILD_OBJECTIVE, OWN_CARD_HAND_OFF, REVIEW_CHANGE_REQUEST_TOOL, workBoard } from './work.js';
 
 const MIGRATED_FIELDS = ['runner', 'exitTool', 'tools', 'autoStart', 'autoStartWhen', 'nextPhases'] as const;
 type MigratedField = (typeof MIGRATED_FIELDS)[number];
@@ -119,7 +120,7 @@ export function workSeedWithSelfReview(): StoredBoardInput {
   const phases = seed.phases.flatMap((phase): StoredPhaseInput[] => {
     if (phase.key === 'pr-review') {
       // Pull request review still ended with the retired verdict tool, which it was granted.
-      const { outcomes: _outcomes, ...review } = phase;
+      const { outcomes: _outcomes, exitTool: _exitTool, ...review } = phase;
       return [{ ...review, tools: ['factory_record_review_verdict', 'factory_review_source'] }];
     }
     if (phase.key !== 'execute') return [phase];
@@ -327,6 +328,39 @@ function reviewPhases<Phase extends StoredPhaseInput>(board: { phases: readonly 
 }
 
 /**
+ * `phase` without outcomes into the `removed` phase: they go to `fallback` when the phase moves
+ * there and no other outcome does, else they are dropped, along with the exit tool's use of them.
+ */
+function withoutOutcomesInto(phase: StoredPhaseInput, removed: string, fallback: string | undefined): StoredPhaseInput {
+  const next = { ...phase };
+  // The exit tool names outcomes when the phase has them, and next phases when it does not.
+  let gone = new Set([removed]);
+  if (phase.outcomes?.length) {
+    const canFallBack = fallback !== undefined && (phase.nextPhases?.includes(fallback) ?? true);
+    const outcomes: typeof phase.outcomes = [];
+    let covered = !canFallBack || phase.outcomes.some(({ to }) => to === fallback);
+    gone = new Set();
+    for (const outcome of phase.outcomes) {
+      if (outcome.to !== removed) outcomes.push(outcome);
+      else if (!covered) {
+        outcomes.push({ ...outcome, to: fallback! });
+        covered = true;
+      } else gone.add(outcome.key);
+    }
+    next.outcomes = outcomes.length > 0 ? outcomes : null;
+  }
+  if (phase.exitTool) {
+    const { approved, refused, ...exitTool } = phase.exitTool;
+    next.exitTool = {
+      ...exitTool,
+      ...(approved !== undefined && !gone.has(approved) ? { approved } : {}),
+      ...(refused !== undefined && !gone.has(refused) ? { refused } : {}),
+    };
+  }
+  return next;
+}
+
+/**
  * Carries a project's retired self-review switch into its boards: with the switch off, a card went
  * past any board's self-review phase, so the phase goes, with every move into it. A board is left
  * as it is, with a warning, when its code board declares the phase (without it the board would run
@@ -365,7 +399,7 @@ export function migrateSelfReviewSwitch(
     .map(record => {
       const next = toInput(record);
       if (next.nextPhases) next.nextPhases = next.nextPhases.filter(key => key !== phase);
-      return next;
+      return withoutOutcomesInto(next, phase, pullRequestReview?.key);
     });
   // Without self-review no phase grants opening change requests, so every phase may, as before.
   const phases = remaining;
@@ -716,6 +750,51 @@ export const WORK_PHASE_ICONS_MIGRATION: StoredBoardMigration = {
   migrate: board => migrateWorkPhaseIcons(board),
 };
 
+/** Skills Factory ships for Work's Review, which publish their verdict through its exit tool. */
+const REVIEW_EXIT_SKILLS = new Set(['factory-review', 'factory-gitlab-review']);
+
+/**
+ * Ends a stored Work board's Review with the published review, as Work's own does: its review
+ * tool becomes the exit tool, and requested changes on a pull request Factory didn't open keep the
+ * card in Review. Only a Review still as Factory wrote it changes: run by Factory's review skill,
+ * granted the review tool, with no exit tool and exactly its approve and request-changes outcomes.
+ */
+export function migrateWorkReviewExit(board: StoredBoardRecord): ReturnType<StoredBoardMigration['migrate']> {
+  const filled: string[] = [];
+  const phases = board.phases.map((record): StoredPhaseInput => {
+    const phase = toInput(record);
+    if (phase.key !== 'pr-review' || phase.kind !== 'working' || phase.exitTool) return phase;
+    if (phase.runner?.context !== REVIEW_CONTEXT || !REVIEW_EXIT_SKILLS.has(phase.runner.skill ?? '')) return phase;
+    if (!phase.tools?.includes(REVIEW_CHANGE_REQUEST_TOOL)) return phase;
+    const outcomes = phase.outcomes ?? [];
+    const as = (key: string, to: string) => outcomes.some(outcome => outcome.key === key && outcome.to === to);
+    if (
+      outcomes.length !== 2 ||
+      !as(REVIEW_EXIT_OUTCOMES.approve, phase.key) ||
+      !as(REVIEW_EXIT_OUTCOMES.requestChanges, 'execute')
+    ) {
+      return phase;
+    }
+    filled.push('pr-review.exitTool', 'pr-review.outcomes');
+    return {
+      ...phase,
+      exitTool: { id: REVIEW_CHANGE_REQUEST_TOOL },
+      outcomes: [
+        ...outcomes,
+        { key: REVIEW_EXIT_OUTCOMES.authorChanges, label: 'Changes requested from the author', to: phase.key },
+      ],
+    };
+  });
+  if (filled.length === 0) return undefined;
+  return { board: { name: board.name, description: board.description, icon: board.icon, phases }, filled };
+}
+
+export const WORK_REVIEW_EXIT_MIGRATION: StoredBoardMigration = {
+  key: 'work-review-exit-v1',
+  boardKey: workBoard.id,
+  migrate: board => migrateWorkReviewExit(board),
+};
+
 /** The board migrations each project gets once, in order. */
 export const BOARD_MIGRATIONS: readonly StoredBoardMigration[] = [
   WORK_PHASE_RUNNERS_MIGRATION,
@@ -726,4 +805,5 @@ export const BOARD_MIGRATIONS: readonly StoredBoardMigration[] = [
   WORK_REVIEW_TOOLS_MIGRATION,
   WORK_BUILD_HAND_OFF_MIGRATION,
   WORK_PHASE_ICONS_MIGRATION,
+  WORK_REVIEW_EXIT_MIGRATION,
 ];

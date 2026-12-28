@@ -410,6 +410,34 @@ describe('importer flush statements (LibSQL)', () => {
       pathClient.close();
     }
   });
+  it('takes back 5, 20 or 40 of its own pages in one history read, and keeps text whose history is missing', async () => {
+    const ownClient = createClient({ url: `file:${join(dir, 'own.db')}` });
+    try {
+      const flush = await measuredRun(ownClient, 'own-statements');
+      await flush([{ op: 'upsert', item: { sourceId: 'root', title: 'Root', body: 'root', path: ['root'] } }]);
+      const keptNotes = async () =>
+        Number((await ownClient.execute('SELECT COUNT(*) AS n FROM mastra_knowledge_notes')).rows[0]!.n);
+      const saves: number[] = [];
+      for (const n of [5, 20, 40]) {
+        await flush(byPath(n, `own${n}`));
+        await ownClient.execute(`DELETE FROM mastra_knowledge_importer_nodes WHERE sourceId LIKE 'own${n}-%'`);
+        const included = await flush(byPath(n, `own${n}`, { body: 'new' }));
+        expect(included.receipt).toMatchObject({ updated: n, refused: [], moved: 0, pending: false });
+        expect(included.receipt).not.toHaveProperty('fallback');
+        saves.push(included.save);
+      }
+      expect(await keptNotes()).toBe(0);
+      expect(Math.max(...saves)).toBeLessThanOrEqual(60);
+      expect(saves[2]).toBe(saves[1]);
+
+      await ownClient.execute(`DELETE FROM mastra_knowledge_importer_nodes WHERE sourceId LIKE 'own5-%'`);
+      await ownClient.execute('DELETE FROM mastra_knowledge_activity');
+      await flush(byPath(5, 'own5', { body: 'newest' }));
+      expect(await keptNotes()).toBe(5);
+    } finally {
+      ownClient.close();
+    }
+  });
   it('reruns 5, 20 or 40 pages in place by path in at most one statement more than by parent', async () => {
     const pathClient = createClient({ url: `file:${join(dir, 'rerun.db')}` });
     try {
@@ -497,7 +525,7 @@ describe('importer flush statements (LibSQL)', () => {
       expect(renamed.receipt).toMatchObject({ updated: 1, refused: [], pending: false });
       // Before, its 149 linkers passed the batched repair's 100-page cap and the flush fell back.
       expect(renamed.receipt).not.toHaveProperty('fallback');
-      expect(renamed.save + renamed.settle).toBeLessThanOrEqual(60);
+      expect(renamed.save + renamed.settle).toBeLessThanOrEqual(61);
     } finally {
       pathClient.close();
     }

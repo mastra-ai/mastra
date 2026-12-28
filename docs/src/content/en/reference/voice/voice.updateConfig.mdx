@@ -16,10 +16,8 @@ import { OpenAIRealtimeVoice } from '@mastra/voice-openai-realtime'
 
 // Initialize a real-time voice provider
 const voice = new OpenAIRealtimeVoice({
-  realtimeConfig: {
-    model: '__AI_SDK_OPENAI_MODEL_REALTIME__',
-    apiKey: process.env.OPENAI_API_KEY,
-  },
+  model: '__AI_SDK_OPENAI_MODEL_REALTIME__',
+  apiKey: process.env.OPENAI_API_KEY,
   speaker: 'alloy',
 })
 
@@ -46,13 +44,13 @@ await voice.speak('Hello with my new voice!')
 
 <PropertiesTable
   content={[
-  {
-    name: 'options',
-    type: 'Record<string, unknown>',
-    description: 'Configuration options to update. The specific properties depend on the voice provider.',
-    isOptional: false,
-  },
-]}
+    {
+      name: 'options',
+      type: 'Record<string, unknown>',
+      description: 'Configuration options to update. The specific properties depend on the voice provider.',
+      isOptional: false,
+    },
+  ]}
 />
 
 ## Return value
@@ -69,19 +67,19 @@ Different voice providers support different configuration options:
 
 <PropertiesTable
   content={[
-  {
-    name: 'voice',
-    type: 'string',
-    description: "Voice ID to use for speech synthesis (e.g., 'alloy', 'echo', 'nova')",
-    isOptional: true,
-  },
-  {
-    name: 'turn_detection',
-    type: '{ type: string, threshold?: number, silence_duration_ms?: number }',
-    description: 'Configuration for detecting when a user has finished speaking',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'voice',
+      type: 'string',
+      description: "Voice ID to use for speech synthesis (e.g., 'alloy', 'echo', 'nova')",
+      isOptional: true,
+    },
+    {
+      name: 'turn_detection',
+      type: '{ type: string, threshold?: number, silence_duration_ms?: number }',
+      description: 'Configuration for detecting when a user has finished speaking',
+      isOptional: true,
+    },
+  ]}
 />
 
 ## Notes

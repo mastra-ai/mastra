@@ -11,7 +11,7 @@ import { InMemoryStore } from '@mastra/core/storage';
 import { describe, it, expect, vi } from 'vitest';
 import { z } from 'zod';
 
-import { Memory } from '../../..';
+import { Memory } from '../../../index';
 import { Extractor } from '../extractor';
 import { summarizeConversation } from '../summarize';
 

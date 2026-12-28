@@ -180,8 +180,7 @@ function toStoredModelList(
 ): StorageModelListEntry[] {
   return modelList.map(model => ({
     id: model.id,
-    provider: model.model.provider,
-    modelId: model.model.modelId,
+    ...getModelListEntryRef(model.model),
     enabled: model.enabled,
     maxRetries: model.maxRetries,
   }));
@@ -797,12 +796,12 @@ export interface SerializedAgentWithId extends SerializedAgent {
   id: string;
 }
 
-function getAgentModelRef(agentModel: Agent['model'], llm: Awaited<ReturnType<Agent['getLLM']>> | undefined) {
-  if (typeof agentModel === 'string') {
-    const { provider, modelId } = parseModelString(agentModel);
-    return { provider: provider ?? llm?.getProvider(), modelId };
-  }
-  const model = llm?.getModel();
+/**
+ * Custom gateways that route to several providers must stay in the reference, or
+ * `provider/modelId` re-resolves through the default gateway. Such models are reported as
+ * `provider: <gatewayId>` and `modelId: <provider>/<model>`.
+ */
+function getGatewayQualifiedModelRef(model: unknown): { provider: string; modelId: string } | undefined {
   if (
     model instanceof ModelRouterLanguageModel &&
     model.gatewayId !== 'models.dev' &&
@@ -810,7 +809,22 @@ function getAgentModelRef(agentModel: Agent['model'], llm: Awaited<ReturnType<Ag
   ) {
     return { provider: model.gatewayId, modelId: `${model.provider}/${model.modelId}` };
   }
-  return { provider: llm?.getProvider(), modelId: llm?.getModelId() };
+  return undefined;
+}
+
+function getModelListEntryRef(model: NonNullable<Awaited<ReturnType<Agent['getModelList']>>>[number]['model']): {
+  provider: string;
+  modelId: string;
+} {
+  return getGatewayQualifiedModelRef(model) ?? { provider: model.provider, modelId: model.modelId };
+}
+
+function getAgentModelRef(agentModel: Agent['model'], llm: Awaited<ReturnType<Agent['getLLM']>> | undefined) {
+  if (typeof agentModel === 'string') {
+    const { provider, modelId } = parseModelString(agentModel);
+    return { provider: provider ?? llm?.getProvider(), modelId };
+  }
+  return getGatewayQualifiedModelRef(llm?.getModel()) ?? { provider: llm?.getProvider(), modelId: llm?.getModelId() };
 }
 
 export async function getSerializedAgentTools(
@@ -1217,8 +1231,7 @@ async function formatAgentList({
   const modelList = models?.map(md => ({
     ...md,
     model: {
-      modelId: md.model.modelId,
-      provider: md.model.provider,
+      ...getModelListEntryRef(md.model),
       modelVersion: md.model.specificationVersion,
     },
   }));
@@ -1588,8 +1601,7 @@ async function formatAgent({
   const modelList = models?.map(md => ({
     ...md,
     model: {
-      modelId: md.model.modelId,
-      provider: md.model.provider,
+      ...getModelListEntryRef(md.model),
       modelVersion: md.model.specificationVersion,
     },
   }));
@@ -2691,7 +2703,28 @@ async function validateSignalRunOwnership(
  * status). Run/generation errors never reject `accepted`; they surface on the
  * `wake` output stream instead.
  */
+/**
+ * A `blocked` decision means the runtime did not take the signal, so it must not be
+ * reported as accepted (#32665). 409 carries the reason and the blocking run.
+ */
+function rejectBlockedSignal(settled: unknown): void {
+  const decision = settled as { action?: unknown; reason?: unknown; runId?: unknown } | undefined;
+  if (decision?.action !== 'blocked') return;
+  const message = `Signal not accepted${decision.reason ? `: ${String(decision.reason)}` : ''} (blocking run ${String(decision.runId)})`;
+  throw new HTTPException(409, {
+    message,
+    res: new Response(
+      JSON.stringify({ error: message, accepted: false, reason: decision.reason, runId: decision.runId }),
+      {
+        status: 409,
+        headers: { 'Content-Type': 'application/json' },
+      },
+    ),
+  });
+}
+
 function handleSignalRoutingError(error: unknown, defaultMessage: string): never {
+  if (error instanceof HTTPException) throw error;
   if (
     error instanceof MastraError &&
     error.category === ErrorCategory.USER &&
@@ -2704,6 +2737,18 @@ function handleSignalRoutingError(error: unknown, defaultMessage: string): never
 }
 
 const sendAgentMessageResponseSchema = sendAgentSignalResponseSchema;
+
+const blockedSignalResponses = {
+  409: {
+    description: 'The runtime blocked the signal; nothing was delivered',
+    schema: z.object({
+      error: z.string(),
+      accepted: z.literal(false),
+      reason: z.string().optional(),
+      runId: z.string(),
+    }),
+  },
+};
 
 export const SEND_AGENT_SIGNAL_ROUTE: ServerRoute<
   InferParams<typeof agentIdPathParams, undefined, typeof sendAgentSignalBodySchema>,
@@ -2724,6 +2769,7 @@ export const SEND_AGENT_SIGNAL_ROUTE: ServerRoute<
   pathParamSchema: agentIdPathParams,
   bodySchema: sendAgentSignalBodySchema,
   responseSchema: sendAgentSignalResponseSchema,
+  errorResponses: blockedSignalResponses,
   summary: 'Send agent signal',
   description: 'Sends a signal to an active agent run or starts a memory thread run when the thread is idle',
   tags: ['Agents', 'Streaming'],
@@ -2801,6 +2847,7 @@ export const SEND_AGENT_SIGNAL_ROUTE: ServerRoute<
         // never start a run, so we fall back to the caller's `runId` to keep the wire
         // contract (`runId: string`) stable.
         const settled = await result.accepted;
+        rejectBlockedSignal(settled);
         const settledRunId = 'runId' in settled ? settled.runId : runId;
         return result.signal === undefined
           ? { accepted: true as const, runId: settledRunId }
@@ -2821,6 +2868,7 @@ export const SEND_AGENT_SIGNAL_ROUTE: ServerRoute<
       // `persist`/`discard` never start a run; the stored-message id (`result.signal.id`)
       // is the correlatable id for those, keeping the wire contract (`runId: string`) stable.
       const settled = await result.accepted;
+      rejectBlockedSignal(settled);
       const settledRunId = 'runId' in settled ? settled.runId : result.signal?.id;
       return result.signal === undefined
         ? { accepted: true as const, runId: settledRunId }
@@ -2902,8 +2950,11 @@ async function handleAgentMessageRoute({
       ...(effectiveResourceId ? { resourceId: effectiveResourceId } : {}),
       ...(effectiveThreadId ? { threadId: effectiveThreadId } : {}),
       ...(ifActive ? { ifActive } : {}),
+      // Queued input never joins the run it names. It gets a turn of its own, which runs as this caller.
+      ...(methodName === 'sendMessage' ? {} : ifIdleWithContext),
     } as SendAgentSignalOptions);
     const settled = await result.accepted;
+    rejectBlockedSignal(settled);
     const settledRunId: string = settled && 'runId' in settled ? settled.runId : runId;
     return result.signal === undefined
       ? { accepted: true as const, runId: settledRunId }
@@ -2921,6 +2972,7 @@ async function handleAgentMessageRoute({
     ...ifIdleWithContext,
   } as SendAgentSignalOptions);
   const settled = await result.accepted;
+  rejectBlockedSignal(settled);
   const settledRunId: string = settled && 'runId' in settled ? settled.runId : result.signal?.id;
   return result.signal === undefined
     ? { accepted: true as const, runId: settledRunId }
@@ -2934,6 +2986,7 @@ export const SEND_AGENT_MESSAGE_ROUTE = createRoute({
   pathParamSchema: agentIdPathParams,
   bodySchema: sendAgentMessageBodySchema,
   responseSchema: sendAgentMessageResponseSchema,
+  errorResponses: blockedSignalResponses,
   summary: 'Send agent message',
   description: 'Sends a user message to an active agent run or starts a memory thread run when the thread is idle',
   tags: ['Agents', 'Streaming'],
@@ -2963,6 +3016,7 @@ export const QUEUE_AGENT_MESSAGE_ROUTE = createRoute({
   pathParamSchema: agentIdPathParams,
   bodySchema: queueAgentMessageBodySchema,
   responseSchema: sendAgentMessageResponseSchema,
+  errorResponses: blockedSignalResponses,
   summary: 'Queue agent message',
   description:
     'Queues a user message to run after the active thread run completes, or starts a memory thread run when idle',
@@ -2993,6 +3047,7 @@ export const QUEUE_AGENT_SIGNAL_ROUTE = createRoute({
   pathParamSchema: agentIdPathParams,
   bodySchema: queueAgentSignalBodySchema,
   responseSchema: sendAgentSignalResponseSchema,
+  errorResponses: blockedSignalResponses,
   summary: 'Queue agent signal',
   description:
     'Queues a typed signal to run after the active thread run completes, or starts a memory thread run when idle',
@@ -3265,6 +3320,7 @@ export const ABORT_AGENT_THREAD_ROUTE = createRoute({
         threadId: effectiveThreadId,
         ...(clearPendingSignals === undefined ? {} : { clearPendingSignals }),
         expectedRunId,
+        requestContext: serverRequestContext,
       };
       // The run may execute on another server, which only the async variant can reach and report on.
       const aborted =
@@ -3582,8 +3638,11 @@ export const SUBSCRIBE_AGENT_THREAD_ROUTE = createRoute({
       const subscription = await agent.subscribeToThread({
         resourceId: effectiveResourceId,
         threadId: effectiveThreadId,
-        ...(withInitialHistory ? { withInitialHistory, requestContext: serverRequestContext } : {}),
+        // A memory function needs it to find the thread's run on another server.
+        requestContext: serverRequestContext,
+        ...(withInitialHistory ? { withInitialHistory } : {}),
         ...(withRunStatus ? { withRunStatus } : {}),
+        abortSignal,
       });
 
       let cleanedUp = false;
@@ -3623,6 +3682,11 @@ export const SUBSCRIBE_AGENT_THREAD_ROUTE = createRoute({
               scheduleHeartbeat();
             }, 25_000);
           };
+          // The client may have disconnected while subscribeToThread was loading history.
+          if (abortSignal?.aborted) {
+            cleanup(controller);
+            return;
+          }
           const abortCleanup = () => cleanup(controller);
           abortSignal?.addEventListener('abort', abortCleanup, { once: true });
           scheduleHeartbeat();
@@ -3646,6 +3710,8 @@ export const SUBSCRIBE_AGENT_THREAD_ROUTE = createRoute({
         },
       });
     } catch (error) {
+      // The client disconnected during setup, so there is nobody to report an error to.
+      if (abortSignal?.aborted) return new ReadableStream({ start: controller => controller.close() });
       return handleError(error, 'error subscribing to agent thread');
     }
   },
@@ -4371,7 +4437,7 @@ export const RECOVER_ROUTE = createRoute({
   responseSchema: streamResponseSchema,
   summary: 'Recover an orphaned durable agent run',
   description:
-    'Re-drives an orphaned RUNNING durable-agent run after a process restart. Only supported on durable agents (createDurableAgent). Returns a stream that replays past chunks and continues the loop to completion.',
+    'Re-drives an orphaned RUNNING durable-agent run after a process restart. Only supported on agents with a durable execution engine (`durable.executionEngine`). Returns a stream that replays past chunks and continues the loop to completion.',
   tags: ['Agents'],
   requiresAuth: true,
   requiresPermission: MastraFGAPermissions.AGENTS_EXECUTE,

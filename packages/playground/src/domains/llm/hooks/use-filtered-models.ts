@@ -1,6 +1,5 @@
 import type { Provider } from '@mastra/client-js';
 import { cleanProviderId } from '@mastra/playground-ui/domains/llm';
-import { compareModelReleaseDates } from '@mastra/playground-ui/utils/model';
 import { useMemo } from 'react';
 
 export interface ModelInfo {
@@ -49,30 +48,4 @@ export const providerMatches = (modelProvider: string, targetProvider: string): 
   }
 
   return false;
-};
-
-/**
- * Hook to filter models by provider and search term
- */
-export const useFilteredModels = (
-  allModels: ModelInfo[],
-  currentProvider: string,
-  searchTerm: string,
-  isSearching: boolean,
-): ModelInfo[] => {
-  return useMemo(() => {
-    let filtered = allModels;
-
-    if (currentProvider) {
-      filtered = filtered.filter(m => providerMatches(m.provider, currentProvider));
-    }
-
-    if (isSearching && searchTerm) {
-      filtered = filtered.filter(m => m.model.toLowerCase().includes(searchTerm.toLowerCase()));
-    }
-
-    return [...filtered].sort(
-      (a, b) => compareModelReleaseDates(a.releaseDate, b.releaseDate) || a.model.localeCompare(b.model),
-    );
-  }, [allModels, searchTerm, currentProvider, isSearching]);
 };

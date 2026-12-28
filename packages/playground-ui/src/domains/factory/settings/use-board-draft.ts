@@ -1,8 +1,8 @@
 import { createContext, useContext } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
 
-import type { StoredBoardInfo, BoardDraft } from '..';
-import { draftOf } from '..';
+import type { StoredBoardInfo, BoardDraft } from '../index';
+import { draftOf } from '../index';
 
 export interface StoredDraft {
   key: string;

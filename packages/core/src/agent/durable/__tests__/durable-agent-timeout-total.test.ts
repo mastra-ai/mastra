@@ -119,6 +119,7 @@ describe('DurableAgent modelSettings.timeout.totalMs (#21724)', () => {
     model: LanguageModelV2 | Array<{ model: LanguageModelV2; maxRetries: number }>,
     tools?: any,
     storage = new InMemoryStore(),
+    config: Partial<ConstructorParameters<typeof Agent>[0]> = {},
   ) {
     const baseAgent = new Agent({
       id: 'timeout-agent',
@@ -126,6 +127,7 @@ describe('DurableAgent modelSettings.timeout.totalMs (#21724)', () => {
       instructions: 'You are a helpful agent.',
       model: model as any,
       ...(tools ? { tools } : {}),
+      ...config,
     });
     const durableAgent = createDurableAgent({ agent: baseAgent, pubsub });
     new Mastra({
@@ -163,46 +165,65 @@ describe('DurableAgent modelSettings.timeout.totalMs (#21724)', () => {
     });
   });
 
-  it('delivers an expired deadline once the pubsub subscription becomes ready', async () => {
-    const durableAgent = setup(hangingModel());
-    const runId = crypto.randomUUID();
-    const subscribing = Promise.withResolvers<void>();
-    const releaseSubscription = Promise.withResolvers<void>();
-    const originalSubscribe = pubsub.subscribe.bind(pubsub);
-    const subscribeSpy = vi.spyOn(pubsub, 'subscribe').mockImplementation(async (topic, callback, options) => {
-      if (topic === AGENT_STREAM_TOPIC(runId)) {
-        subscribing.resolve();
-        await releaseSubscription.promise;
+  it.each(['call', 'defaultOptions'] as const)(
+    'delivers an expired deadline once the pubsub subscription becomes ready, reporting it once (onError passed with the %s)',
+    async where => {
+      const onError = vi.fn();
+      const runHookOnError = vi.fn();
+      const durableAgent = setup(hangingModel(), undefined, undefined, {
+        runHooks: { onError: runHookOnError },
+        ...(where === 'defaultOptions' ? { defaultOptions: { onError } } : {}),
+      });
+      const runId = crypto.randomUUID();
+      const subscribing = Promise.withResolvers<void>();
+      const releaseSubscription = Promise.withResolvers<void>();
+      const originalSubscribe = pubsub.subscribe.bind(pubsub);
+      const subscribeSpy = vi.spyOn(pubsub, 'subscribe').mockImplementation(async (topic, callback, options) => {
+        if (topic === AGENT_STREAM_TOPIC(runId)) {
+          subscribing.resolve();
+          await releaseSubscription.promise;
+        }
+        return originalSubscribe(topic, callback, options);
+      });
+      const pending = durableAgent.stream('hello', {
+        runId,
+        modelSettings: { timeout: { totalMs: 150 } },
+        ...(where === 'call' ? { onError } : {}),
+      });
+      try {
+        await subscribing.promise;
+        const entry = globalRunRegistry.get(runId);
+        const signal = entry?.abortSignal;
+        if (!signal) throw new Error('Missing timeout signal');
+        if (!signal.aborted) {
+          await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+        }
+        // Settlement must complete without waiting for the reader to subscribe.
+        await vi.waitFor(() =>
+          expect(entry?.executionFence?.deadlineError).toMatchObject({ name: 'MastraTimeoutError' }),
+        );
+        await entry?.executionFence?.whenSettled;
+        releaseSubscription.resolve();
+        const result = await pending;
+        const chunks = await drain(result.fullStream);
+        expect(chunks.filter(chunk => chunk.type === 'error')).toHaveLength(1);
+        expect(findTimeoutErrorChunk(chunks)).toBeDefined();
+        // Settlement reported the deadline; delivering it to the late subscriber, which publishes it again, doesn't
+        // report it again.
+        await vi.waitFor(async () =>
+          expect(
+            (await durableAgent.pubsub.getHistory(AGENT_STREAM_TOPIC(runId))).filter(event => event.type === 'error'),
+          ).toHaveLength(2),
+        );
+        expect(runHookOnError).toHaveBeenCalledTimes(1);
+        expect(onError).toHaveBeenCalledTimes(1);
+        result.cleanup();
+      } finally {
+        releaseSubscription.resolve();
+        subscribeSpy.mockRestore();
       }
-      return originalSubscribe(topic, callback, options);
-    });
-    const onError = vi.fn();
-    const pending = durableAgent.stream('hello', { runId, modelSettings: { timeout: { totalMs: 150 } }, onError });
-    try {
-      await subscribing.promise;
-      const entry = globalRunRegistry.get(runId);
-      const signal = entry?.abortSignal;
-      if (!signal) throw new Error('Missing timeout signal');
-      if (!signal.aborted) {
-        await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
-      }
-      // Settlement must complete without waiting for the reader to subscribe.
-      await vi.waitFor(() =>
-        expect(entry?.executionFence?.deadlineError).toMatchObject({ name: 'MastraTimeoutError' }),
-      );
-      await entry?.executionFence?.whenSettled;
-      releaseSubscription.resolve();
-      const result = await pending;
-      const chunks = await drain(result.fullStream);
-      expect(chunks.filter(chunk => chunk.type === 'error')).toHaveLength(1);
-      expect(findTimeoutErrorChunk(chunks)).toBeDefined();
-      await vi.waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
-      result.cleanup();
-    } finally {
-      releaseSubscription.resolve();
-      subscribeSpy.mockRestore();
-    }
-  });
+    },
+  );
 
   it('does not publish a timeout after successful settlement has already started', async () => {
     const storage = new InMemoryStore();

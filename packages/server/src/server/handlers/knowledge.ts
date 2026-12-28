@@ -323,7 +323,7 @@ export const GET_KNOWLEDGE_PAGE_ROUTE = createRoute({
   responseSchema: knowledgePageResponseSchema,
   summary: 'Get a Knowledge page',
   description:
-    'Returns one page with its ancestors, a page of its notes, its pin, the pages its notes reference and notes elsewhere that mention it; 404 when it does not exist',
+    'Returns one page with its optional schema, type and properties, its ancestors, a page of its notes, its pin, the pages its notes reference and notes elsewhere that mention it; 404 when it does not exist',
   tags: ['Knowledge'],
   requiresAuth: true,
   handler: async ({ mastra, requestContext, knowledgeKey, pageId, noteCursor, noteLimit }) => {
@@ -342,7 +342,7 @@ export const GET_KNOWLEDGE_PAGE_ROUTE = createRoute({
       return {
         ...view,
         ...(sequence ? { sequence } : {}),
-        page: label(view.page),
+        page: { ...label(view.page) },
         ancestors: view.ancestors.map(label),
         related: view.related.map(label),
       };

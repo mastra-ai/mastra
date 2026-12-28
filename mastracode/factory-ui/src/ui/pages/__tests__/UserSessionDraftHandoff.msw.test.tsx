@@ -296,6 +296,8 @@ describe('a user session draft on the real thread route', () => {
       expect(screen.queryByText('fix the login bug', { selector: 'main p' })).not.toBeInTheDocument(),
     );
     await router.navigate(`/factories/${FACTORY_ID}/user/threads/${DRAFT_SESSION_ID}`);
+    // A draft's composer is a thread composer too: type only once the other draft has left the page.
+    await waitFor(() => expect(screen.queryByRole('heading', { name: /What should we ship/ })).not.toBeInTheDocument());
     const composer = await screen.findByRole('region', { name: 'Thread composer' });
     await user.type(within(composer).getByRole('textbox', { name: 'Message' }), 'and the logout one');
     finishCreate();

@@ -114,7 +114,13 @@ export const supportAgent = new Agent({
 
 `tools: true` gives the agent tools to search and read pages (`knowledge_search`, `knowledge_read`) and to write them (`knowledge_page`, `knowledge_note`). Leave `tools` out for a read-only agent. To learn how agents use these tools, see [Agents and tools](/docs/knowledge/agents-and-tools).
 
-Set `scopes` on the agent, not on `PlatformKnowledge`. The platform owns the scope declarations, so `PlatformKnowledge` doesn't accept a `scopes` option.
+To edit, move, merge, or delete a page, an agent must pass the `expectedVersion` it read, so it can't replace a change it never saw. Creating a page needs no version. An admin can turn this off for an instance by setting `requireExpectedVersion: false` in its agent tool options.
+
+Set `scopes` on the agent, not on `PlatformKnowledge`. The platform owns the scope declarations, so `PlatformKnowledge` doesn't accept a `scopes` option. To declare your app's own scopes, apply them from code.
+
+## Declare scopes in code
+
+Declare your app's scopes and property schemas with `defineKnowledgeConfig()`, then apply them to the instance with `mastra knowledge scopes apply`. Starting a server never changes who has access. See [Apply to hosted Knowledge](/reference/knowledge/define-knowledge-config#apply-to-hosted-knowledge).
 
 ## Environment variables
 

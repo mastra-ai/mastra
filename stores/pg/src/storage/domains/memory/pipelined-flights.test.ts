@@ -12,7 +12,7 @@ import { isRunFenceConflictError, setRunFenceContext, TABLE_MEMORY_RUN_FENCES } 
 import type { MemoryStorage, RunFence, RunFenceScope } from '@mastra/core/storage';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { PostgresStore } from '../..';
+import { PostgresStore } from '../../index';
 import { connectionString, recordSent, roundTrips, TEST_CONFIG } from '../../test-utils';
 import type { Sent } from '../../test-utils';
 
@@ -347,22 +347,32 @@ describe.each([
       expect((await messageIdsOf(thread.id)).sort()).toEqual(messages.map(m => m.id).sort());
     });
 
-    it('updates each thread of a save across threads in the commit flight', async () => {
-      const first = await storedThread();
-      const second = await storedThread();
-
-      const { trips, error } = await tripsOf(() =>
-        memory.saveMessages({ messages: [message(first), message(second)] }),
+    it('updates every thread of a save across threads with one statement in the commit flight', async () => {
+      // Stored with an old updatedAt so the save's stamp is later on every thread.
+      const longAgo = new Date('2020-01-01T00:00:00.000Z');
+      const saved = await Promise.all(
+        [1, 2, 3].map(async () => {
+          const thread = createSampleThread({ date: longAgo });
+          await memory.saveThread({ thread });
+          return thread;
+        }),
       );
+      const savedAt = Date.now();
+
+      const { trips, error } = await tripsOf(() => memory.saveMessages({ messages: saved.map(t => message(t)) }));
 
       expect(error).toBeUndefined();
       expect(beforeBegin(sent)).toEqual([]);
       expect(trips).toEqual(
         expectedKinds([
           ['BEGIN', 'lock'],
-          ['upsert', 'update', 'update', 'COMMIT'],
+          ['upsert', 'update', 'COMMIT'],
         ]),
       );
+      for (const thread of saved) {
+        const stored = await memory.getThreadById({ threadId: thread.id });
+        expect(new Date(stored!.updatedAt).getTime()).toBeGreaterThanOrEqual(savedAt);
+      }
     });
 
     it("rejects a stale writer's fence once and saves nothing", async () => {
@@ -571,6 +581,73 @@ describe.each([
       );
       expect(claimed.map(m => m.id)).toEqual([signal.id]);
       expect(await memory.listPendingSignals({ threadId: thread.id })).toEqual([]);
+    });
+
+    it('an admitted run: the fence and the lock go together in its admission, claim, close and takeover', async () => {
+      const thread = await storedThread();
+      const { id: threadId, resourceId } = thread;
+      const raiseFence = async () => {
+        const fence: RunFence = { runId: `run-${randomUUID()}`, ownerId: 'owner', generation: 1 };
+        await memory.raiseRunFence(fence);
+        return fence;
+      };
+      const first = await raiseFence();
+      const second = await raiseFence();
+      const third = await raiseFence();
+
+      const admitted = await tripsOf(() => memory.tryAdmitSignalRun!({ threadId, resourceId, fence: first }));
+      expect(admitted.trips).toEqual(
+        expectedKinds([
+          ['BEGIN', 'fence', 'lock'],
+          ['update', 'move', 'COMMIT'],
+        ]),
+      );
+      expect(await signalRunOf(threadId)).toBe(first.runId);
+
+      const claimed = await tripsOf(() =>
+        memory.claimPendingSignals({ threadId, runId: first.runId, consumedIds: [], fence: first }),
+      );
+      expect(claimed.trips).toEqual(
+        expectedKinds([
+          ['BEGIN', 'fence', 'lock'],
+          ['move', 'read', 'COMMIT'],
+        ]),
+      );
+
+      // The raise of the predecessor's fence is a write, so it waits for the reply to BEGIN.
+      const predecessor = { fence: { ...first, ownerId: 'other', generation: 2 }, consumedIds: [] };
+      const tookOver = await tripsOf(() =>
+        memory.tryAdmitSignalRun!({ threadId, resourceId, fence: second, predecessor }),
+      );
+      expect(tookOver.trips).toEqual(
+        expectedKinds([['BEGIN'], ['fence', 'fence', 'lock'], ['settle', 'move', 'update', 'update', 'COMMIT']]),
+      );
+      expect(await signalRunOf(threadId)).toBe(second.runId);
+
+      const refused = await tripsOf(() =>
+        memory.closeSignalRun({ threadId, runId: first.runId, consumedIds: [], fence: first }),
+      );
+      expect(isRunFenceConflictError(refused.error)).toBe(true);
+      expect(await signalRunOf(threadId)).toBe(second.runId);
+
+      const closed = await tripsOf(() =>
+        memory.closeSignalRun({ threadId, runId: second.runId, consumedIds: [], fence: second }),
+      );
+      expect(closed.trips).toEqual(
+        expectedKinds([
+          ['BEGIN', 'fence', 'lock'],
+          ['settle', 'move', 'update', 'COMMIT'],
+        ]),
+      );
+
+      // The number of rows taken decides whether an admission with input commits, so its COMMIT waits for it.
+      const signal = await pendingSignal(thread);
+      const answering = await tripsOf(() =>
+        memory.tryAdmitSignalRun!({ threadId, resourceId, fence: third, inputIds: [signal.id] }),
+      );
+      expect(answering.trips).toEqual(
+        expectedKinds([['BEGIN', 'fence', 'lock'], ['update', 'move', 'move'], ['COMMIT']]),
+      );
     });
 
     it('claimPendingSignals for another run takes nothing', async () => {

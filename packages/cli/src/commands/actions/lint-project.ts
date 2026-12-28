@@ -1,6 +1,6 @@
 import * as p from '@clack/prompts';
 import pc from 'picocolors';
-import { analytics, origin } from '../..';
+import { analytics, origin } from '../../index';
 import { emitLintJson, lint, printLintReport } from '../lint';
 
 export const lintProject = async (args: {

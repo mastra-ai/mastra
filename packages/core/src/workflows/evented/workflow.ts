@@ -35,6 +35,7 @@ import { executionFailureTermination } from '../../observability/execution-outco
 import { executeWithContext } from '../../observability/utils';
 import type { OutputResult, Processor, ProcessorStreamWriter } from '../../processors';
 import { PROCESSOR_ABORT_SIGNAL } from '../../processors/abort-signal-scope';
+import { readOnlyDurableState } from '../../processors/durable-state';
 import {
   OUTPUT_STREAM_HOOK_DURATION_KEY_PREFIX,
   ProcessorRunner,
@@ -89,10 +90,11 @@ import type {
   StepMetadata,
   CreateWorkflowParams,
   InferSchemaOutput,
+  InferWorkflowInput,
   NestedWorkflowParent,
   InferWorkflowRequestContext,
 } from '../../workflows/types';
-import { PUBSUB_SYMBOL, STREAM_FORMAT_SYMBOL } from '../constants';
+import { PUBSUB_SYMBOL, STREAM_FORMAT_SYMBOL, TERMINAL_WORKFLOW_RUN_STATUSES } from '../constants';
 import { resolveLegacyAgent } from '../entry-executors';
 import type { ClassifierStepOutput } from '../entry-executors';
 import { workflowTermination, completeWorkflowSpan } from '../execution-outcome';
@@ -109,8 +111,10 @@ import { EventedExecutionEngine } from './execution-engine';
 import {
   isTripwireChunk,
   createTripWireFromChunk,
+  endCanceledRunSpan,
   getTextDeltaFromChunk,
   markUndispatched,
+  startWorkflowRunSpan,
   withoutAuthToken,
 } from './helpers';
 import type { TripwireChunk } from './helpers';
@@ -134,11 +138,34 @@ export function cloneWorkflow<
     EventedEngineType
   >[],
   TPrevSchema = TInput,
+  TStartInput = TInput,
 >(
-  workflow: Workflow<EventedEngineType, TSteps, string, TState, TInput, TOutput, TPrevSchema>,
+  workflow: Workflow<
+    EventedEngineType,
+    TSteps,
+    string,
+    TState,
+    TInput,
+    TOutput,
+    TPrevSchema,
+    unknown,
+    any,
+    TStartInput
+  >,
   opts: { id: TWorkflowId },
-): Workflow<EventedEngineType, TSteps, TWorkflowId, TState, TInput, TOutput, TPrevSchema> {
-  const wf: Workflow<EventedEngineType, TSteps, TWorkflowId, TState, TInput, TOutput, TPrevSchema> = new Workflow({
+): Workflow<EventedEngineType, TSteps, TWorkflowId, TState, TInput, TOutput, TPrevSchema, unknown, any, TStartInput> {
+  const wf: Workflow<
+    EventedEngineType,
+    TSteps,
+    TWorkflowId,
+    TState,
+    TInput,
+    TOutput,
+    TPrevSchema,
+    unknown,
+    any,
+    TStartInput
+  > = new Workflow({
     id: opts.id,
     inputSchema: workflow.inputSchema,
     outputSchema: workflow.outputSchema,
@@ -147,7 +174,8 @@ export function cloneWorkflow<
     options: workflow.options,
   });
 
-  wf.setStepFlow(workflow.stepGraph);
+  wf.steps = { ...workflow.steps };
+  wf.setStepFlow([...workflow.stepGraph], [...workflow.serializedStepGraph]);
   wf.commit();
   return wf;
 }
@@ -830,6 +858,8 @@ function createStepFromProcessor<TProcessorId extends string>(
       // we need access to all possible properties
       const input = inputData as ProcessorStepOutput & {
         processorStates?: Map<string, ProcessorState>;
+        /** Set by a runner whose processors' durableState no step saves, so writes to it throw. */
+        readOnlyDurableState?: boolean;
         lateSignalSink?: ProcessorLateSignalSink;
       };
       const {
@@ -842,6 +872,7 @@ function createStepFromProcessor<TProcessorId extends string>(
         part,
         streamParts,
         state,
+        durableState,
         result: outputResult,
         finishReason,
         providerMetadata,
@@ -869,6 +900,7 @@ function createStepFromProcessor<TProcessorId extends string>(
         providerExecuted,
         // Shared processor states map for accessing persisted state
         processorStates,
+        readOnlyDurableState: durableStateIsReadOnly,
         // Receives sendSignal calls made after the creating durable step returned
         lateSignalSink,
       } = input;
@@ -1098,6 +1130,7 @@ function createStepFromProcessor<TProcessorId extends string>(
       // If processorStates map is provided (from ProcessorRunner), use it to get this processor's state
       // Otherwise fall back to the state passed in inputData
       let processorState: Record<string, unknown>;
+      let processorDurableState: Record<string, unknown>;
       if (processorStates) {
         // Get or create the ProcessorState for this processor
         let ps = processorStates.get(processor.id);
@@ -1106,9 +1139,12 @@ function createStepFromProcessor<TProcessorId extends string>(
           processorStates.set(processor.id, ps);
         }
         processorState = ps.customState;
+        processorDurableState = ps.durableState;
       } else {
         processorState = state ?? {};
+        processorDurableState = durableState ?? {};
       }
+      if (durableStateIsReadOnly) processorDurableState = readOnlyDurableState(processorDurableState);
 
       // Base context for all processor methods - includes requestContext for memory processors
       // and observabilityContext for proper span nesting when processors call internal agents
@@ -1134,6 +1170,7 @@ function createStepFromProcessor<TProcessorId extends string>(
         requestContext,
         ...processorObservabilityContext,
         state: processorState,
+        durableState: processorDurableState,
         writer: processorWriter,
         abortSignal,
         messageId: currentMessageId,
@@ -1163,7 +1200,9 @@ function createStepFromProcessor<TProcessorId extends string>(
         systemMessages,
         streamParts,
         state: processorState,
+        durableState: processorDurableState,
         processorStates,
+        readOnlyDurableState: durableStateIsReadOnly,
         result: outputResult,
         finishReason,
         providerMetadata,
@@ -1653,6 +1692,7 @@ function createStepFromProcessor<TProcessorId extends string>(
 
               const result = await processor.processToolResult({
                 ...baseContext,
+                durableState: readOnlyDurableState(processorDurableState),
                 messages: messages as MastraDBMessage[],
                 messageList: passThrough.messageList,
                 stepNumber: stepNumber ?? 0,
@@ -1787,7 +1827,8 @@ export function createWorkflow<
     InferPublicSchema<TInputSchema>,
     InferPublicSchema<TOutputSchema>,
     InferPublicSchema<TInputSchema>,
-    TStorageVersion
+    TStorageVersion,
+    InferWorkflowInput<TInputSchema>
   >({
     ...(params as any),
     executionEngine,
@@ -1803,7 +1844,19 @@ export class EventedWorkflow<
   TOutput = unknown,
   TPrevSchema = TInput,
   TStorageVersion extends 1 | 2 = any,
-> extends Workflow<TEngineType, TSteps, TWorkflowId, TState, TInput, TOutput, TPrevSchema, unknown, TStorageVersion> {
+  TStartInput = TInput,
+> extends Workflow<
+  TEngineType,
+  TSteps,
+  TWorkflowId,
+  TState,
+  TInput,
+  TOutput,
+  TPrevSchema,
+  unknown,
+  TStorageVersion,
+  TStartInput
+> {
   constructor(params: WorkflowConfig<TWorkflowId, TState, TInput, TOutput, TSteps, unknown, TStorageVersion>) {
     super(params);
     this.engineType = 'evented';
@@ -1818,7 +1871,7 @@ export class EventedWorkflow<
     runId?: string;
     resourceId?: string;
     disableScorers?: boolean;
-  }): Promise<Run<TEngineType, TSteps, TState, TInput, TOutput, unknown, TStorageVersion>> {
+  }): Promise<Run<TEngineType, TSteps, TState, TInput, TOutput, unknown, TStorageVersion, TStartInput>> {
     // Taken before the first await: concurrent parent runs share this workflow instance, so a
     // later execute() would otherwise swap in its own input and state.
     const nestedRun = this.takeNestedRun();
@@ -1893,9 +1946,14 @@ export class EventedWorkflow<
 
       // Read again after the storage await: a held instance may have been evicted meanwhile.
       const hooks = this.runCacheHooks(runIdToUse, () => run);
-      const run: Run<TEngineType, TSteps, TState, TInput, TOutput, unknown, TStorageVersion> =
-        this.liveRun(runIdToUse) ??
-        new EventedRun({
+      const reused = this.liveRun(runIdToUse);
+      // A cached run takes the resourceId passed here, as a rebuilt one does.
+      if (reused && options?.resourceId !== undefined) {
+        (reused as { resourceId?: string }).resourceId = options.resourceId;
+      }
+      const run: Run<TEngineType, TSteps, TState, TInput, TOutput, unknown, TStorageVersion, TStartInput> =
+        reused ??
+        (new EventedRun({
           workflowId: this.id,
           runId: runIdToUse,
           parentWorkflow: stored?.parentWorkflow,
@@ -1915,17 +1973,7 @@ export class EventedWorkflow<
           workflowEngineType: this.engineType,
           tracingPolicy: this.options?.tracingPolicy,
           storageVersion,
-        });
-
-      const wasCached = this.runs.get(runIdToUse) === run;
-      this.cacheRun(run);
-
-      // Sync status from storage to in-memory run (fixes status tracking across workflow instances)
-      if (stored) {
-        run.workflowRunStatus = stored.status;
-      }
-      // A reopen does not execute, so no later settle would evict a run stored as suspended.
-      if (stored?.status === 'suspended' && !wasCached) hooks.registration.evict();
+        }) as unknown as Run<TEngineType, TSteps, TState, TInput, TOutput, unknown, TStorageVersion, TStartInput>);
 
       if (!existsInStorage && shouldPersistSnapshot) {
         const initialSnapshot: WorkflowRunState = {
@@ -1950,6 +1998,21 @@ export class EventedWorkflow<
           options?.resourceId,
         );
       }
+
+      // A cancel during the write above already released this handle, so do not cache it again.
+      if (reused && this.liveRun(runIdToUse) !== reused) return reused;
+
+      // Publish the handle only once its initial write succeeds. A failed open must not
+      // leave a pending run or a persistence override behind for the next caller.
+      const wasCached = this.runs.get(runIdToUse) === run;
+      this.cacheRun(run);
+
+      // Sync status from storage to in-memory run (fixes status tracking across workflow instances)
+      if (stored) {
+        run.workflowRunStatus = stored.status;
+      }
+      // A reopen does not execute, so no later settle would evict a run stored as suspended.
+      if (stored?.status === 'suspended' && !wasCached) hooks.registration.evict();
 
       return run;
     };
@@ -2137,15 +2200,11 @@ export class EventedRun<
     // carry the non-serializable AISpan. Create the WORKFLOW_RUN span here and
     // hold it on Mastra keyed by runId; the event processor nests each step's
     // spans under it (see `WorkflowEventProcessor.resolveRunTracingContext`).
-    const workflowSpan = getOrCreateSpan({
-      type: SpanType.WORKFLOW_RUN,
-      outcome: null,
-      name: `workflow run: '${this.workflowId}'`,
-      entityType: EntityType.WORKFLOW_RUN,
-      entityId: this.workflowId,
-      entityName: this.workflowId,
+    const workflowSpan = startWorkflowRunSpan({
+      workflowId: this.workflowId,
+      runId: this.runId,
+      resourceId: this.resourceId,
       input: inputDataToUse,
-      metadata: { resourceId: this.resourceId, runId: this.runId },
       tracingPolicy: this.tracingPolicy,
       tracingContext,
       requestContext,
@@ -2341,6 +2400,7 @@ export class EventedRun<
 
     // Dispatch-only callers do not own execution spans; the worker may run in
     // another process, so no local span or tracing registry entry is created here.
+    // The worker that takes the start opens the run span (see `processWorkflowStart`).
     // execute() still waits for the worker's finish event in the background so the
     // workflow's onFinish/onError callbacks run, as they do for start(). (#29391)
     let markDispatched!: () => void;
@@ -3046,6 +3106,7 @@ export class EventedRun<
           resumePath,
           forEachIndex: params.forEachIndex ?? snapshotResumeLabel?.foreachIndex,
         },
+        runTracingContext: resumeTracingContext,
         pubsub: resumePubsub,
         requestContext,
         actor: params.actor,
@@ -3161,21 +3222,12 @@ export class EventedRun<
     await published;
 
     // Update storage directly for immediate status update (same pattern as Inngest)
-    await this.runStorage.updateHeader({ status: 'canceled' });
+    await this.storeCanceled();
+    // The run finished while the cancel was being published: it keeps its final status.
+    if (this.workflowRunStatus !== 'canceled' && TERMINAL_WORKFLOW_RUN_STATUSES.has(this.workflowRunStatus)) return;
     this.markCanceled();
 
-    // End the whole span tree now: a step that ignores abortSignal keeps running, so the
-    // execution engine may never unwind and no span in the tree would otherwise be ended.
-    const span = this.workflowRunSpan;
-    // Older observability implementations may only support end({ endTree: true }).
-    const endTree = span?.endTree ?? span?.end;
-    endTree?.call(span, {
-      endTree: true,
-      outcome: 'abort',
-      stopReason: 'caller_cancelled',
-      stopReasonContext: null,
-      attributes: { status: 'canceled' },
-    });
+    endCanceledRunSpan(this.workflowRunSpan);
 
     await this.cancelSuspendedNestedRuns();
   }

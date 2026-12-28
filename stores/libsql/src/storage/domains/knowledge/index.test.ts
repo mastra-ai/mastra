@@ -9,6 +9,7 @@ import {
   createKnowledgeImporterExportDDLTests,
   createKnowledgeImporterHostTests,
   createKnowledgeHostedImporterHostTests,
+  createKnowledgeImporterReadbackTests,
   createKnowledgeImportersStorageTests,
   createKnowledgeLegacyUpgradeTests,
   createKnowledgeSchemaResetTests,
@@ -17,7 +18,10 @@ import {
   createKnowledgeItemTypeTests,
   createKnowledgePersonaScopeTests,
   createKnowledgeHostWriteTests,
+  checkKnowledgeManifestUpgrade,
   createKnowledgePageStoreTests,
+  createKnowledgeSchemaDefinitionTests,
+  createKnowledgeTypedPageTests,
   createKnowledgeSequenceTests,
   createKnowledgeTransactionTests,
   createKnowledgeUnicodeCaseSearchTests,
@@ -40,7 +44,7 @@ import { afterAll, describe, expect, it, vi } from 'vitest';
 import { withClientWriteLock } from '../../db/write-lock';
 import { LibSQLStore } from '../../index';
 import { LIBSQL_KNOWLEDGE_SEQUENCE_TABLES } from './sequences';
-import { getLibSQLKnowledgeIsolationKey, KnowledgeLibSQL, libsqlKnowledgeTransaction } from '.';
+import { getLibSQLKnowledgeIsolationKey, KnowledgeLibSQL, libsqlKnowledgeTransaction } from './index';
 
 const COMPAT_CONSTANTS = [
   'KNOWLEDGE_STORAGE_CONTRACT_VERSION',
@@ -65,6 +69,72 @@ describe('Knowledge Core compatibility', () => {
   });
 });
 
+it('skips counting frequencies for one distinct word while keeping field priority', async () => {
+  const client = createClient({ url: 'file::memory:' });
+  try {
+    const store = new KnowledgeLibSQL({ client });
+    await store.init();
+    const provenance = { author: 'host' };
+    const { scope } = await store.materializeScope({
+      address: 'docs:acme',
+      declaration: 'docs:$id',
+      name: 'Acme',
+      provenance,
+    });
+    const description = await store.createPage({
+      parentId: scope.id,
+      name: 'First',
+      description: 'Zebra',
+      body: '',
+      provenance,
+    });
+    const body = await store.createPage({ parentId: scope.id, name: 'Second', body: 'zebra', provenance });
+    const execute = vi.spyOn(client, 'execute');
+    const hits = await store.searchPages({ query: 'ZEBRA zebra', read: 'all' });
+    expect(hits.map(hit => hit.page.id)).toEqual([description.id, body.id]);
+    expect(execute).toHaveBeenCalledTimes(2);
+  } finally {
+    client.close();
+  }
+});
+
+it('propagates a failed definitions CREATE like other startup failures', async () => {
+  const client = createClient({ url: 'file::memory:' });
+  try {
+    await new KnowledgeLibSQL({ client }).init();
+    await client.execute('DROP TABLE mastra_knowledge_schema_definitions');
+    await client.execute('CREATE INDEX mastra_knowledge_schema_definitions ON mastra_knowledge_pages(id)');
+    await expect(new KnowledgeLibSQL({ client }).init()).rejects.toThrow(/index/i);
+  } finally {
+    client.close();
+  }
+});
+
+it('keeps pages if clearing definitions fails', async () => {
+  const client = createClient({ url: 'file::memory:' });
+  try {
+    const store = new KnowledgeLibSQL({ client });
+    await store.init();
+    const { scope } = await store.materializeScope({
+      address: 'docs:acme',
+      name: 'Acme',
+      declaration: 'docs:$id',
+      provenance: { author: 'host' },
+    });
+    const page = await store.createPage({ parentId: scope.id, name: 'Book', provenance: { author: 'host' } });
+    await client.execute('DROP TABLE mastra_knowledge_schema_definitions');
+    await expect(store.dangerouslyClearAll()).rejects.toThrow(/mastra_knowledge_schema_definitions/);
+    expect(await store.getPage({ id: page.id, read: 'all' })).toMatchObject({ name: 'Book' });
+  } finally {
+    client.close();
+  }
+});
+
+createKnowledgeSchemaDefinitionTests(
+  () => new KnowledgeLibSQL({ url: 'file::memory:?cache=shared' }),
+  () => createClient({ url: 'file::memory:?cache=shared' }).execute('DROP TABLE mastra_knowledge_schema_definitions'),
+);
+createKnowledgeTypedPageTests(() => new KnowledgeLibSQL({ url: 'file::memory:?cache=shared' }));
 createKnowledgePageStoreTests(() => new KnowledgeLibSQL({ url: 'file::memory:?cache=shared' }));
 createKnowledgeHostWriteTests(() => new KnowledgeLibSQL({ url: 'file::memory:?cache=shared' }));
 createKnowledgeHeldScopeTests(() => new KnowledgeLibSQL({ url: 'file::memory:?cache=shared' }));
@@ -250,8 +320,11 @@ createKnowledgeSchemaResetTests(async () => {
       expect(names).toEqual(
         new Set([
           ...KNOWLEDGE_PAGES_TABLE_NAMES,
+          'mastra_knowledge_index_manifest',
           'mastra_knowledge_pin_audiences',
           'mastra_knowledge_page_links',
+          'mastra_knowledge_importer_page_fills',
+          'mastra_knowledge_schema_definitions',
           ...Object.values(LIBSQL_KNOWLEDGE_SEQUENCE_TABLES),
         ]),
       );
@@ -319,6 +392,9 @@ createKnowledgeImportersStorageTests(async () => {
     reader: new KnowledgeLibSQL({ client: readerClient }),
     unprovisioned: {
       store: new KnowledgeLibSQL({ client: unprovisionedClient }),
+      dropRefusals: async () => {
+        await unprovisionedClient.execute('DROP TABLE mastra_knowledge_importer_refusals');
+      },
       importerTablesExist: async () =>
         Number(
           (
@@ -326,7 +402,7 @@ createKnowledgeImportersStorageTests(async () => {
               "SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name LIKE 'mastra\\_knowledge\\_importer\\_%' ESCAPE '\\'",
             )
           ).rows[0]!.n,
-        ) === 8,
+        ) === 10,
     },
     // One client's write transactions are serialized, which is what the lock tests observe.
     concurrentTransactions: true,
@@ -352,6 +428,7 @@ const importerHostFixture = async () => {
 };
 createKnowledgeImporterHostTests(importerHostFixture);
 createKnowledgeHostedImporterHostTests(importerHostFixture);
+createKnowledgeImporterReadbackTests(importerHostFixture);
 
 createKnowledgeImporterExportDDLTests(async () => {
   const dir = mkdtempSync(join(tmpdir(), 'knowledge-importer-export-'));
@@ -716,3 +793,14 @@ async function hostWritesWithoutSequenceTables(storage: MastraCompositeStore) {
     warn.mockRestore();
   }
 }
+
+it('adds the manifest to existing schema 4 without resetting pages', async () => {
+  const client = createClient({ url: 'file::memory:?cache=shared' });
+  try {
+    await checkKnowledgeManifestUpgrade(new KnowledgeLibSQL({ client }), () =>
+      client.execute('DROP TABLE mastra_knowledge_index_manifest'),
+    );
+  } finally {
+    client.close();
+  }
+});

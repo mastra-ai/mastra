@@ -81,28 +81,20 @@ vi.mock('../pkg/getPackageJson.js', () => {
     },
   };
 });
-vi.mock('@changesets/config', () => {
+vi.mock('@changesets/config', async () => {
+  const actual = await vi.importActual<typeof import('@changesets/config')>('@changesets/config');
   return {
-    read: () => {
-      return {
-        access: 'public',
-        commit: false,
-        fixed: [['@mastra/core', '@mastra/server']],
-        ignore: [],
-        linked: [],
-        baseBranch: 'main',
-        changedFilePatterns: ['**'],
-        updateInternalDependencies: 'patch',
-        bumpVersionsWithWorkspaceProtocolOnly: true,
-        snapshot: { prereleaseTemplate: null, useCalculatedVersion: false },
-        ___experimentalUnsafeOptions_WILL_CHANGE_IN_PATCH: {
-          onlyUpdatePeerDependentsWhenOutOfRange: false,
-          updateInternalDependents: 'out-of-range',
+    readConfig: async (_cwd: string, packages: Parameters<typeof actual.validateConfig>[1]) =>
+      actual.validateConfig(
+        {
+          access: 'public',
+          commit: false,
+          fixed: [['@mastra/core', '@mastra/server']],
+          updateInternalDependencies: 'patch',
+          bumpVersionsWithWorkspaceProtocolOnly: true,
         },
-        prettier: true,
-        privatePackages: { version: false, tag: false },
-      };
-    },
+        packages,
+      ),
   };
 });
 vi.mock('fs');
@@ -110,6 +102,10 @@ vi.mock('node:fs');
 vi.mock('@changesets/write');
 
 describe('updatePeerDependencies', () => {
+  it('propagates release plan failures instead of skipping peer updates', async () => {
+    await expect(updatePeerDependencies({ '@mastra/unknown': 'major' })).rejects.toThrow(/@mastra\/unknown/);
+  });
+
   it('should update nothing when core got bumped to minor', async () => {
     const versionBumps: VersionBumps = {
       '@mastra/core': 'minor',

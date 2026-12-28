@@ -64,11 +64,11 @@ function BodyRef({ node, ...props }: ComponentProps<'span'> & ExtraProps) {
   const pageId = refIds.get(ref);
   return pageId ? (
     <KnowledgePageLink pageId={pageId} className={MENTION_LINK_CLASS}>
-      {ref}
+      {props.children}
     </KnowledgePageLink>
   ) : (
     <span className="text-foreground" data-testid="knowledge-unresolved-mention">
-      {ref}
+      {props.children}
     </span>
   );
 }

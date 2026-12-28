@@ -1,6 +1,6 @@
 import sql from 'mssql';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { WorkflowsMSSQL } from '.';
+import { WorkflowsMSSQL } from './index';
 
 /**
  * Two first writes of a run can both take MERGE's `WHEN NOT MATCHED`; the

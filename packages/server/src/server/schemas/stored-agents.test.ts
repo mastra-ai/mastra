@@ -47,7 +47,7 @@ describe('stored-agent durable migration', () => {
           durable: { cleanupTimeoutMs: 0, ...legacy },
         });
         expect(result.success).toBe(false);
-        expect(result.error?.message).toContain('createDurableAgent');
+        expect(result.error?.message).toContain('Define the agent in code');
       }
     },
   );

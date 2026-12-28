@@ -2049,6 +2049,39 @@ describe('audit trail', () => {
     expect((await seed.workItems.get({ orgId: 'org-1', id: item.id }))?.stages).toEqual(item.stages);
   });
 
+  it.each(['awaiting_start', 'awaiting_approval', 'probing', 'resting'] as const)(
+    'rejects multi-stage Retry of a phase whose run is %s, not one the board gave up on',
+    async state => {
+      const seed = await createFactoryStorageForTests();
+      const item = await createItem(seed.workItems, { stages: ['planning', 'execute'] });
+      const service = new FactoryTransitionService({ storage: seed.workItems, configVersion: 'retry-test' });
+      const retry = request(item, { stage: 'execute', identity: 'board-retry' });
+      const result = await service.transition(
+        { ...retry, cause: 'card_action', reenter: true },
+        { state, board: retry.board, phase: 'execute' },
+      );
+      expect(result).toMatchObject({ status: 'rejected', code: 'invalid_transition' });
+      expect((await seed.workItems.get({ orgId: 'org-1', id: item.id }))?.stages).toEqual(item.stages);
+    },
+  );
+
+  // Whatever made the board give up, a never-retry failure included, a person may run the phase again.
+  it.each([
+    { failure: 'run_failed', reason: 'The agent run failed.' },
+    { failure: 'repository_git_missing', reason: 'Git is missing from the sandbox.' },
+    { failure: 'run_overdue', reason: 'The agent run took too long.' },
+    { reason: 'Stopped by a person.' },
+    { reason: 'The run ended without an outcome.' },
+  ])('reenters a multi-stage phase the board gave up on (%j)', async gaveUp => {
+    const seed = await createFactoryStorageForTests();
+    const item = await createItem(seed.workItems, { stages: ['planning', 'execute'] });
+    const service = new FactoryTransitionService({ storage: seed.workItems, configVersion: 'retry-test' });
+    const retry = request(item, { stage: 'execute', identity: 'board-retry' });
+    const runState = { state: 'needs_attention' as const, board: retry.board, phase: 'execute', ...gaveUp };
+    const result = await service.transition({ ...retry, cause: 'card_action', reenter: true }, runState);
+    expect(result).toMatchObject({ status: 'accepted', stage: 'execute' });
+  });
+
   it('records a re-entry onto the stage the card already holds', async () => {
     const seed = await createFactoryStorageForTests();
     const item = await createItem(seed.workItems, { stages: ['planning'] });

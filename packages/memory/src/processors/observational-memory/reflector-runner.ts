@@ -10,7 +10,7 @@ import type { RequestContext } from '@mastra/core/request-context';
 import type { MemoryStorage, ObservationalMemoryRecord } from '@mastra/core/storage';
 import type { ProviderMetadata } from '@mastra/core/stream';
 
-import type { Memory } from '../..';
+import type { Memory } from '../../index';
 import { getMarkerActivationTTL, resolveActivationTTL } from './activation-ttl';
 import { publishBufferedReflectionValues, stageBufferedReflectionValues } from './buffered-reflection-values';
 import { BufferingCoordinator } from './buffering-coordinator';

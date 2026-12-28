@@ -3,8 +3,8 @@ vi.hoisted(() => {
 });
 
 import { afterAll, beforeAll, describe, vi } from 'vitest';
-import { PostgresStore } from '../..';
 import { describeRecoveryExitCases } from '../../../../../../packages/core/src/mastra/test-utils/recovery-exit-cases';
+import { PostgresStore } from '../../index';
 import { TEST_CONFIG } from '../../test-utils';
 
 // Instances on one schema, as pods share one database (#28712).

@@ -10,6 +10,7 @@
 
 import type {
   TracingEvent,
+  SpanFilteredEvent,
   AnyExportedSpan,
   ModelGenerationAttributes,
   ToolCallAttributes,
@@ -242,6 +243,17 @@ export class SentryExporter extends BaseExporter {
     }
   }
 
+  /** The end of a span Sentry saw start was dropped. End the Sentry span, so it does not stay open. */
+  async onSpanFilteredEvent(event: SpanFilteredEvent): Promise<void> {
+    this.skippedSpans.delete(event.spanId);
+
+    const spanData = this.spanMap.get(event.spanId);
+    if (!spanData) return;
+
+    spanData.span.end(event.endTime.getTime());
+    this.spanMap.delete(event.spanId);
+  }
+
   private handleEventSpan(span: AnyExportedSpan): void {
     Sentry.addBreadcrumb({
       type: 'default',
@@ -319,7 +331,7 @@ export class SentryExporter extends BaseExporter {
         if (parentData?.spanType === SpanType.AGENT_RUN) {
           const modelAttr = span.attributes as ModelGenerationAttributes;
           parentData.generation = {
-            model: modelAttr.model,
+            model: modelAttr.responseModel || modelAttr.model,
             output: span.output,
             usage: modelAttr.usage,
           };

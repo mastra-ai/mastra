@@ -187,7 +187,7 @@ function isEmbeddable(message: MastraDBMessage): boolean {
 /**
  * Text of a message as semantic recall embeds it, or `null` when the message is not embedded.
  * System messages and transient signals are never stored, working-memory tags are removed,
- * and text parts are joined with a space.
+ * and text parts are joined with a space. A message without text falls back to its tool results.
  *
  * @internal
  */
@@ -212,6 +212,18 @@ export function extractMessageEmbeddingText(message: MastraDBMessage): string | 
       .filter(Boolean)
       .join(' ');
     if (text) return text;
+
+    // A message with no text (e.g. only a tool result) is indexed by its tool results instead.
+    const toolText = content.parts
+      .map(part => {
+        if (part?.type !== 'tool-invocation' || part.toolInvocation?.state !== 'result') return '';
+        const { toolName, result } = part.toolInvocation;
+        const value = typeof result === 'string' ? result : JSON.stringify(result);
+        return value ? `${toolName}: ${value}` : '';
+      })
+      .filter(Boolean)
+      .join(' ');
+    if (toolText) return toolText;
   }
 
   return null;
@@ -267,6 +279,12 @@ export function resolveMaxChunkChars({
   maxChunkChars?: number;
   embedder?: unknown;
 }): number {
+  const maxInputTokens = (embedder as MessageEmbeddingModelLimits | undefined)?.maxInputTokens;
+  const embedderLimit =
+    typeof maxInputTokens === 'number' && Number.isSafeInteger(maxInputTokens) && maxInputTokens > 0
+      ? Math.max(1, Math.floor(maxInputTokens * MESSAGE_EMBEDDING_CHARS_PER_TOKEN * EMBEDDER_LIMIT_HEADROOM))
+      : undefined;
+
   if (maxChunkChars !== undefined) {
     if (!Number.isSafeInteger(maxChunkChars) || maxChunkChars <= 0) {
       throw new MastraError({
@@ -276,15 +294,10 @@ export function resolveMaxChunkChars({
         text: `semanticRecall.maxChunkChars must be a positive integer, received ${String(maxChunkChars)}.`,
       });
     }
-    return maxChunkChars;
+    return embedderLimit === undefined ? maxChunkChars : Math.min(maxChunkChars, embedderLimit);
   }
 
-  const maxInputTokens = (embedder as MessageEmbeddingModelLimits | undefined)?.maxInputTokens;
-  if (typeof maxInputTokens === 'number' && Number.isSafeInteger(maxInputTokens) && maxInputTokens > 0) {
-    return Math.max(1, Math.floor(maxInputTokens * MESSAGE_EMBEDDING_CHARS_PER_TOKEN * EMBEDDER_LIMIT_HEADROOM));
-  }
-
-  return DEFAULT_MESSAGE_EMBEDDING_MAX_CHUNK_CHARS;
+  return embedderLimit ?? DEFAULT_MESSAGE_EMBEDDING_MAX_CHUNK_CHARS;
 }
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -378,7 +391,8 @@ export async function buildMessageEmbeddingRows({
           : null;
     if (!text) continue;
 
-    const recordKey = `${indexName ?? ''}\u0000${message.id}`;
+    // Stored in run snapshots: PostgreSQL strips NUL from jsonb keys, so the key must not contain one.
+    const recordKey = JSON.stringify([indexName ?? '', message.id]);
     const textHash = await hash64(text);
     if (embeddedMessages?.get(recordKey) === textHash) continue;
 

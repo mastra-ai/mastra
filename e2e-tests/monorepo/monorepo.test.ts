@@ -137,6 +137,37 @@ console.log(JSON.stringify({ reads, routes: server.apiRoutes.map(route => route.
     }
   });
 
+  it('bundles the module that declares Knowledge scopes with its aliases and workspace sources', async () => {
+    const appDir = join(fixturePath, 'apps', 'custom');
+    const files = {
+      [join(appDir, 'src', 'mastra', 'knowledge-roles.ts')]: `export const role = 'viewer' as const;`,
+      [join(appDir, 'src', 'mastra', 'knowledge.scopes.ts')]: `
+import { defineKnowledgeConfig } from '@mastra/core/knowledge';
+import * as rawTs from '@inner/raw-ts';
+import { z } from 'zod';
+import { role } from '@/knowledge-roles';
+if (!Object.keys(rawTs).length) throw new Error('The workspace package did not load');
+export const knowledge = defineKnowledgeConfig({
+  scopes: { 'team:$teamId': { access: [{ principal: 'self', role }] } },
+  propertySchemas: { support: { strict: true, types: { ticket: z.strictObject({ subject: z.string() }) } } },
+});`,
+    };
+    const output = join(appDir, 'knowledge-definitions.json');
+    try {
+      for (const [file, text] of Object.entries(files)) await writeFile(file, text);
+      await execa(
+        pkgManager,
+        ['exec', 'mastra', 'knowledge', 'scopes', 'apply', '--app', 'support', '--generate', output],
+        { cwd: appDir },
+      );
+      const { knowledge } = JSON.parse(await readFile(output, 'utf8'));
+      expect(knowledge.scopes).toEqual({ 'team:$teamId': { access: [{ principal: 'self', role: 'viewer' }] } });
+      expect(knowledge.propertySchemas.support.types.ticket.propertiesSchema.required).toEqual(['subject']);
+    } finally {
+      await Promise.all([...Object.keys(files), output].map(file => rm(file, { force: true })));
+    }
+  }, 120_000);
+
   function runApiTests(port: number) {
     it('should resolve api routes', async () => {
       const res = await fetch(`http://localhost:${port}/test`);
@@ -1036,6 +1067,19 @@ export const optimizedDependenciesRoute = registerApiRoute('/optimized-dependenc
 
       expect(bundleFiles.length).toBeGreaterThan(0);
       expect(output).not.toMatch(/['"]lodash\/kebabCase(\.js)?['"]/);
+    });
+
+    it('should not depend on hono-openapi at runtime', async () => {
+      const outputDir = join(fixturePath, 'apps', 'custom', '.mastra', 'output');
+      const bundleFiles = await glob('**/*.mjs', { cwd: outputDir, ignore: ['node_modules/**'] });
+      const output = (await Promise.all(bundleFiles.map(file => readFile(join(outputDir, file), 'utf-8')))).join('\n');
+      const packageJson = JSON.parse(await readFile(join(outputDir, 'package.json'), 'utf-8'));
+
+      // The deployer tags routes with its own `describeRoute`, so the built server must neither import
+      // `hono-openapi` nor install it (it pins Hono 4 as a peer dependency).
+      expect(bundleFiles.length).toBeGreaterThan(0);
+      expect(output).not.toMatch(/from\s*['"]hono-openapi['"]|import\(\s*['"]hono-openapi['"]\s*\)/);
+      expect(packageJson.dependencies ?? {}).not.toHaveProperty('hono-openapi');
     });
 
     it('should retain the custom-route request retention through production bundling (#31937)', async () => {

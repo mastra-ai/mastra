@@ -19,6 +19,7 @@ import { MASTRA_GATEWAY_PROVIDER } from '@mastra/code-sdk/onboarding/settings';
 import { getCredentialProviderId } from '@mastra/code-sdk/providers/model-ids';
 import type { Context } from 'hono';
 
+import type { OperationCaller } from '../api/operation.js';
 import { factoryUserOrgId } from '../auth.js';
 import { providerDisplayName } from '../provider-display-name.js';
 import { secretKeyMismatchHint } from '../secret-encryption.js';
@@ -174,13 +175,11 @@ export async function resolveCredentialContext({
  * so the settings page still renders.
  */
 export async function listTenantCredentialsForRequest({
-  c,
-  auth,
+  caller,
   credentials,
   userId,
 }: {
-  c: Context;
-  auth: RouteAuth;
+  caller: OperationCaller;
   /** Tenant credential domain handle; absent in local (no-DB) mode. */
   credentials?: ModelCredentialsStorage;
   /**
@@ -189,9 +188,8 @@ export async function listTenantCredentialsForRequest({
    */
   userId?: string;
 }): Promise<CredentialRecord[] | undefined> {
-  await auth.ensureUser(c);
-  const tenant = auth.tenant(c);
-  if (!tenant) return auth.enabled() ? [] : undefined;
+  const { tenant } = caller;
+  if (!tenant) return caller.authEnabled ? [] : undefined;
   const storage = await getTenantCredentialsStorage(credentials);
   if (!storage) return [];
   return storage.listCredentials(tenantOrgId(tenant), userId ?? tenant.userId);

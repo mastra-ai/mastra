@@ -458,13 +458,41 @@ export class ScoresStorageClickhouse extends ScoresStorage {
     pagination: StoragePagination;
     filters?: ScoreTenancyFilters;
   }): Promise<ListScoresResponse> {
+    return this.listScoresByTraceAndSpan({ traceId, spanId, pagination, filters });
+  }
+
+  async listScoresByTrace({
+    traceId,
+    pagination,
+    filters,
+  }: {
+    traceId: string;
+    pagination: StoragePagination;
+    filters?: ScoreTenancyFilters;
+  }): Promise<ListScoresResponse> {
+    return this.listScoresByTraceAndSpan({ traceId, pagination, filters });
+  }
+
+  private async listScoresByTraceAndSpan({
+    traceId,
+    spanId,
+    pagination,
+    filters,
+  }: {
+    traceId: string;
+    spanId?: string;
+    pagination: StoragePagination;
+    filters?: ScoreTenancyFilters;
+  }): Promise<ListScoresResponse> {
     const tenancy = buildTenancyFilter(filters);
+    const spanSql = spanId === undefined ? '' : ' AND spanId = {var_spanId:String}';
+    const spanParams = spanId === undefined ? {} : { var_spanId: spanId };
     try {
       const countResult = await this.client.query({
-        query: `SELECT COUNT(*) as count FROM ${TABLE_SCORERS} WHERE traceId = {var_traceId:String} AND spanId = {var_spanId:String}${tenancy.sql}`,
+        query: `SELECT COUNT(*) as count FROM ${TABLE_SCORERS} WHERE traceId = {var_traceId:String}${spanSql}${tenancy.sql}`,
         query_params: {
           var_traceId: traceId,
-          var_spanId: spanId,
+          ...spanParams,
           ...tenancy.params,
         },
         format: 'JSONEachRow',
@@ -496,10 +524,10 @@ export class ScoresStorageClickhouse extends ScoresStorage {
       const end = perPageInput === false ? total : start + perPage;
 
       const result = await this.client.query({
-        query: `SELECT * FROM ${TABLE_SCORERS} WHERE traceId = {var_traceId:String} AND spanId = {var_spanId:String}${tenancy.sql} ORDER BY createdAt DESC LIMIT {var_limit:Int64} OFFSET {var_offset:Int64}`,
+        query: `SELECT * FROM ${TABLE_SCORERS} WHERE traceId = {var_traceId:String}${spanSql}${tenancy.sql} ORDER BY createdAt DESC LIMIT {var_limit:Int64} OFFSET {var_offset:Int64}`,
         query_params: {
           var_traceId: traceId,
-          var_spanId: spanId,
+          ...spanParams,
           var_limit: limitValue,
           var_offset: start,
           ...tenancy.params,
@@ -528,10 +556,14 @@ export class ScoresStorageClickhouse extends ScoresStorage {
     } catch (error: any) {
       throw new MastraError(
         {
-          id: createStorageErrorId('CLICKHOUSE', 'LIST_SCORES_BY_SPAN', 'FAILED'),
+          id: createStorageErrorId(
+            'CLICKHOUSE',
+            spanId === undefined ? 'LIST_SCORES_BY_TRACE' : 'LIST_SCORES_BY_SPAN',
+            'FAILED',
+          ),
           domain: ErrorDomain.STORAGE,
           category: ErrorCategory.THIRD_PARTY,
-          details: { traceId, spanId },
+          details: { traceId, ...(spanId !== undefined && { spanId }) },
         },
         error,
       );

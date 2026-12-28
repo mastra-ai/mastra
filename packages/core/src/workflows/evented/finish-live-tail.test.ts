@@ -11,7 +11,7 @@ import { EventEmitterPubSub } from '../../events/event-emitter';
 import type { Event, EventCallback, SubscribeOptions } from '../../events/types';
 import { Mastra } from '../../mastra';
 import { MockStore } from '../../storage/mock';
-import { createStep, createWorkflow } from '.';
+import { createStep, createWorkflow } from './index';
 
 /** EventEmitterPubSub that replays retained history unless `startFrom: 'latest'`. */
 class ReplayingPubSub extends EventEmitterPubSub {

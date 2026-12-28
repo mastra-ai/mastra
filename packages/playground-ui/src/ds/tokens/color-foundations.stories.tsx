@@ -335,6 +335,7 @@ const textRows: TokenRow[] = [
   { token: 'placeholder', use: <span className="text-placeholder">Input placeholders, disabled labels</span> },
   { token: 'icon', use: <span className="text-icon">Icon beside foreground text</span> },
   { token: 'muted-icon', use: <span className="text-muted-icon">Icon beside muted text</span> },
+  { token: 'hint-icon', use: <span className="text-hint-icon">An icon that only hints there's more</span> },
   {
     token: 'control-icon-rest',
     use: <span className="text-(color:--control-icon-rest)">Icons inside a control, at rest</span>,

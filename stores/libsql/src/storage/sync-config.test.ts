@@ -28,7 +28,8 @@ describe('LibSQLStore embedded-replica sync config', () => {
       syncInterval: 60,
     });
 
-    expect(createClientMock).toHaveBeenCalledTimes(1);
+    expect(createClientMock).toHaveBeenCalledTimes(2);
+    expect(createClientMock).toHaveBeenCalledWith({ url: 'libsql://my-db.turso.io', authToken: 'test-token' });
     expect(createClientMock).toHaveBeenCalledWith({
       url: 'file:./replica.db',
       authToken: 'test-token',

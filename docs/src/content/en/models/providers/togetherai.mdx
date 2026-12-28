@@ -7,7 +7,7 @@ description: "Browse Together AI model IDs, capabilities, context windows, and p
 
 # <img src="https://models.dev/logos/togetherai.svg" alt="Together AI logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Together AI
 
-Access 25 Together AI models through Mastra's model router. Authentication is handled automatically using the `TOGETHER_API_KEY` environment variable.
+Access 22 Together AI models through Mastra's model router. Authentication is handled automatically using the `TOGETHER_API_KEY` environment variable.
 
 Learn more in the [Together AI documentation](https://docs.together.ai/docs/serverless-models).
 
@@ -86,6 +86,42 @@ for await (const chunk of stream.textStream) {
     "maxOutput": 384000,
     "inputCost": 0.2,
     "outputCost": 0.8
+  },
+  {
+    "model": "togetherai/deepseek-ai/DeepSeek-V4.1-Flash-1214",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 384000,
+    "inputCost": 0.24,
+    "outputCost": 0.96
+  },
+  {
+    "model": "togetherai/deepseek-ai/DeepSeek-V4.1-Flash-1214-fast",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 384000,
+    "inputCost": 0.48,
+    "outputCost": 1.92
+  },
+  {
+    "model": "togetherai/deepseek-ai/DeepSeek-V4.1-Flash-1214-spot",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 384000,
+    "inputCost": 0.06,
+    "outputCost": 0.24
   },
   {
     "model": "togetherai/elorian-labs/glimpse-1.0",
@@ -182,66 +218,6 @@ for await (const chunk of stream.textStream) {
     "maxOutput": 65536,
     "inputCost": 0.17,
     "outputCost": 0.25
-  },
-  {
-    "model": "togetherai/Qwen/Qwen3.6-Plus",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1000000,
-    "maxOutput": 65536,
-    "inputCost": 0.5,
-    "outputCost": 3
-  },
-  {
-    "model": "togetherai/Qwen/Qwen3.7-Max",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1000000,
-    "maxOutput": 131072,
-    "inputCost": 2.5,
-    "outputCost": 7.5
-  },
-  {
-    "model": "togetherai/Qwen/Qwen3.7-Plus",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1000000,
-    "maxOutput": 131072,
-    "inputCost": 0.32,
-    "outputCost": 1.28
-  },
-  {
-    "model": "togetherai/Qwen/Qwen3.8-Flash",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": true,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1000000,
-    "maxOutput": 131072,
-    "inputCost": 0.15,
-    "outputCost": 0.47
-  },
-  {
-    "model": "togetherai/Qwen/Qwen4-Max",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": true,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1000000,
-    "maxOutput": 262144,
-    "inputCost": 1.5,
-    "outputCost": 4.5
   },
   {
     "model": "togetherai/ricursive-ai/Ripple-65B-Preview",

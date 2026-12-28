@@ -28,21 +28,21 @@ new OtelBridge(config?: OtelBridgeConfig)
 
 <PropertiesTable
   props={[
-  {
-    name: 'tracerProvider',
-    type: 'TracerProvider',
-    description:
-      "OpenTelemetry tracer provider used to create spans. Pass it when your provider isn't registered globally, for example when a framework creates the provider without calling `trace.setGlobalTracerProvider()`. Defaults to the globally registered provider.",
-    isOptional: true,
-  },
-  {
-    name: 'loggerProvider',
-    type: 'LoggerProvider',
-    description:
-      'OpenTelemetry logger provider used to forward Mastra log events. Defaults to the globally registered provider.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'tracerProvider',
+      type: 'TracerProvider',
+      description:
+        "OpenTelemetry tracer provider used to create spans. Pass it when your provider isn't registered globally, for example when a framework creates the provider without calling `trace.setGlobalTracerProvider()`. Defaults to the globally registered provider.",
+      isOptional: true,
+    },
+    {
+      name: 'loggerProvider',
+      type: 'LoggerProvider',
+      description:
+        'OpenTelemetry logger provider used to forward Mastra log events. Defaults to the globally registered provider.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ## Methods
@@ -57,19 +57,19 @@ Executes an async function within the OTEL context of a Mastra span. OTEL-instru
 
 <PropertiesTable
   props={[
-  {
-    name: 'spanId',
-    type: 'string',
-    description: 'The ID of the Mastra span to use as context',
-    required: true,
-  },
-  {
-    name: 'fn',
-    type: '() => Promise<T>',
-    description: 'The async function to execute within the span context',
-    required: true,
-  },
-]}
+    {
+      name: 'spanId',
+      type: 'string',
+      description: 'The ID of the Mastra span to use as context',
+      required: true,
+    },
+    {
+      name: 'fn',
+      type: '() => Promise<T>',
+      description: 'The async function to execute within the span context',
+      required: true,
+    },
+  ]}
 />
 
 **Returns:** `Promise<T>` - The result of the function execution.
@@ -84,19 +84,19 @@ Executes a synchronous function within the OTEL context of a Mastra span.
 
 <PropertiesTable
   props={[
-  {
-    name: 'spanId',
-    type: 'string',
-    description: 'The ID of the Mastra span to use as context',
-    required: true,
-  },
-  {
-    name: 'fn',
-    type: '() => T',
-    description: 'The synchronous function to execute within the span context',
-    required: true,
-  },
-]}
+    {
+      name: 'spanId',
+      type: 'string',
+      description: 'The ID of the Mastra span to use as context',
+      required: true,
+    },
+    {
+      name: 'fn',
+      type: '() => T',
+      description: 'The synchronous function to execute within the span context',
+      required: true,
+    },
+  ]}
 />
 
 **Returns:** `T` - The result of the function execution.
@@ -117,13 +117,13 @@ If no `LoggerProvider` is registered globally, emission is a silent no-op.
 
 <PropertiesTable
   props={[
-  {
-    name: 'event',
-    type: 'LogEvent',
-    description: 'The Mastra log event to forward, as delivered by the observability bus',
-    required: true,
-  },
-]}
+    {
+      name: 'event',
+      type: 'LogEvent',
+      description: 'The Mastra log event to forward, as delivered by the observability bus',
+      required: true,
+    },
+  ]}
 />
 
 ### `flush`

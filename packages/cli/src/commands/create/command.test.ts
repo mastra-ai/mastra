@@ -155,6 +155,14 @@ describe('shared create Commander wiring', () => {
     expect(help).toContain('-l, --llm <provider>');
   });
 
+  it('explains what skipping skills costs in help output', () => {
+    const help = createRoot(vi.fn()).helpInformation().replaceAll(/\s+/g, ' ');
+
+    expect(help).toContain(
+      '--no-skills Skip installing Mastra skills. Coding agents use them for current Mastra APIs and model IDs; keep them unless you install skills another way',
+    );
+  });
+
   it('applies the create defaults', async () => {
     const action = vi.fn();
     await parseRoot(['project'], action);

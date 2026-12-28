@@ -740,7 +740,20 @@ export class DatasetsSpanner extends DatasetsStorage {
     }
   }
 
+  protected override supportsItemVersionCheck(): boolean {
+    return true;
+  }
+
   protected async _doUpdateItem(args: UpdateDatasetItemInput): Promise<DatasetItem> {
+    if (args.expectedItemVersion !== undefined && typeof this.assertItemVersion !== 'function') {
+      throw new MastraError({
+        id: 'DATASET_ITEM_VERSION_UNSUPPORTED',
+        domain: ErrorDomain.STORAGE,
+        category: ErrorCategory.USER,
+        text: 'Upgrade @mastra/core to check for newer edits to this dataset item.',
+      });
+    }
+
     try {
       const now = new Date();
       let updated: DatasetItem | null = null;
@@ -774,6 +787,10 @@ export class DatasetsSpanner extends DatasetsStorage {
                 details: { datasetId: args.datasetId, itemId: args.id },
                 text: `Purged dataset item cannot be updated: ${args.id}`,
               });
+            }
+
+            if (args.expectedItemVersion !== undefined) {
+              this.assertItemVersion(args, existing.datasetVersion);
             }
 
             const merged = {

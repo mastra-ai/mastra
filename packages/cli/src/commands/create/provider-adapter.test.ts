@@ -59,7 +59,7 @@ beforeEach(() => {
 
 const expectedAdaptations = {
   mastra: {
-    primaryModel: 'mastra/openai/gpt-6.1-sol',
+    primaryModel: 'mastra/openai/gpt-6.2-sol',
     observationalModel: 'mastra/openai/gpt-6-luna',
   },
   anthropic: {
@@ -67,8 +67,8 @@ const expectedAdaptations = {
     observationalModel: 'anthropic/claude-haiku-5-5',
   },
   google: {
-    primaryModel: 'google/gemini-3.8-flash',
-    observationalModel: 'google/gemini-3.8-flash',
+    primaryModel: 'google/gemini-4-neon',
+    observationalModel: 'google/gemini-4-neon',
   },
   xai: {
     primaryModel: 'xai/grok-4.7',

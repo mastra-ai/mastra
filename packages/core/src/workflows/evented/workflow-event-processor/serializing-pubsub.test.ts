@@ -1,12 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod/v4';
-import { createStep, createWorkflow } from '..';
-import type { Workflow } from '../..';
 import type { PubSub } from '../../../events';
 import { EventEmitterPubSub } from '../../../events/event-emitter';
 import type { Event } from '../../../events/types';
 import { Mastra } from '../../../mastra';
 import { MockStore } from '../../../storage/mock';
+import type { Workflow } from '../../index';
+import { createStep, createWorkflow } from '../index';
 import { WorkflowEventProcessor } from './index';
 
 /**

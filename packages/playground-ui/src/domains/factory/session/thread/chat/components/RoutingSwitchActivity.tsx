@@ -8,12 +8,5 @@ export function RoutingSwitchPart({ part }: { part: DataPart }) {
   const accountSwitch = part.type === ACCOUNT_SWITCH_PART_TYPE ? parseAccountSwitchPart(part.data) : null;
   if (!accountSwitch) return <ModelFallbackPart part={part} />;
   const label = accountSwitchNoticeText(accountSwitch);
-  return (
-    <ActivityItem
-      appearance="inline"
-      icon={<IconArrowsRepeatRightLeft aria-hidden />}
-      label={label}
-      aria-label={label}
-    />
-  );
+  return <ActivityItem icon={<IconArrowsRepeatRightLeft aria-hidden />} label={label} aria-label={label} />;
 }

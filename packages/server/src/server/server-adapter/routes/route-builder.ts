@@ -1,4 +1,5 @@
 import type { FGARouteConfig, MastraFGAPermissionInput } from '@mastra/core/auth/ee';
+import type { PublicSchema } from '@mastra/core/schema';
 import type { ValidationErrorHook } from '@mastra/core/server';
 import type { ZodRawShape, ZodTypeAny } from 'zod/v4';
 import { z, ZodObject, ZodOptional, ZodNullable, ZodArray, ZodRecord } from 'zod/v4';
@@ -165,6 +166,8 @@ interface RouteConfig<
   summary?: string;
   description?: string;
   tags?: string[];
+  /** Non-2xx responses documented in OpenAPI, keyed by status code. */
+  errorResponses?: Record<number, { description: string; schema: PublicSchema<unknown> }>;
   deprecated?: boolean;
   maxBodySize?: number;
   requiresAuth?: boolean; // Explicit auth requirement for this route
@@ -182,6 +185,8 @@ interface RouteConfig<
    */
   fga?: FGARouteConfig;
   onValidationError?: ValidationErrorHook;
+  /** Builds the response when the request body cannot be parsed (e.g. malformed JSON). */
+  onBodyParseError?: ServerRoute['onBodyParseError'];
   /** Exposes this route as a tool on the built-in Mastra MCP server. */
   mcp?: RouteMCPConfig;
   /** Accept credentials only from the `Authorization` header (see `ServerRoute.authTransport`). */
@@ -265,8 +270,17 @@ export function createRoute<
   TMethod,
   TPath
 > & { readonly _mastraSchemaRoute: true } {
-  const { summary, description, tags, deprecated, requiresAuth, requiresPermission, onValidationError, ...baseRoute } =
-    config;
+  const {
+    summary,
+    description,
+    tags,
+    errorResponses,
+    deprecated,
+    requiresAuth,
+    requiresPermission,
+    onValidationError,
+    ...baseRoute
+  } = config;
 
   // Generate OpenAPI specification from the route config
   // Skip OpenAPI generation for 'ALL' method as it doesn't map to OpenAPI
@@ -282,6 +296,7 @@ export function createRoute<
           queryParamSchema: config.queryParamSchema,
           bodySchema: config.bodySchema,
           responseSchema: config.responseSchema,
+          errorResponses,
           deprecated,
         })
       : undefined;

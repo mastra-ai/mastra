@@ -22,6 +22,7 @@ import {
   normalizeMessageHistoryConfig,
   resolveMaxChunkChars,
   upsertMessageVectors,
+  extractMessageEmbeddingText,
 } from '@mastra/core/memory';
 import type {
   MessageEmbeddingItem,
@@ -62,7 +63,7 @@ import type {
 } from '@mastra/core/storage';
 import type { ToolAction } from '@mastra/core/tools';
 import { generateEmptyFromSchema } from '@mastra/core/utils';
-import type { VectorFilter } from '@mastra/core/vector';
+import type { QueryResult, VectorFilter } from '@mastra/core/vector';
 import { isStandardSchemaWithJSON, toStandardSchema } from '@mastra/schema-compat/schema';
 import { Mutex } from 'async-mutex';
 import type { JSONSchema7 } from 'json-schema';
@@ -107,7 +108,7 @@ import {
   resolveThreadBranchSegments,
 } from './branching/query';
 import type { ThreadBranchSegment } from './branching/query';
-import { queryReachableVectorResults } from './branching/semantic-recall';
+import { queryDistinctMessages, queryReachableVectorResults } from './branching/semantic-recall';
 import type { ObservationalMemory, ObservationalMemoryConfig } from './processors/observational-memory';
 import { withDurableObservationCursor } from './processors/observational-memory/message-utils';
 import { remapObservationalMemoryRecord } from './processors/observational-memory/remap-record';
@@ -116,6 +117,7 @@ import type {
   SummarizeConversationOptions,
   SummarizeConversationResult,
 } from './processors/observational-memory/summarize';
+import { removeThreadObservationState } from './processors/observational-memory/thread-state';
 import { TokenCounter } from './processors/observational-memory/token-counter';
 import type { WidenedObservationalMemoryModel } from './processors/observational-memory/types';
 import { WorkingMemoryExtractor } from './processors/observational-memory/working-memory-extractor';
@@ -208,6 +210,11 @@ type RuntimeMemoryConfig = Omit<MemoryConfig, 'observationalMemory'> & {
 
 type NormalizedObservationalMemoryConfig = MemoryObservationalMemoryOptions & {
   retrieval?: boolean | { vector?: boolean; scope?: 'thread' | 'resource'; instructions?: string };
+};
+
+type GeneratedMessages = {
+  ids: readonly string[];
+  timestampSource?: GeneratedMessagePersistenceInput['generatedTimestampSource'];
 };
 
 type MessageMutationOperation<T> = (
@@ -1052,18 +1059,24 @@ export class Memory extends MastraMemory {
         const scopeFilter = resourceScope ? { resource_id: resourceId } : { thread_id: threadId };
         const userFilter = typeof config.semanticRecall === 'object' ? config.semanticRecall.filter : undefined;
         const combinedFilter = userFilter ? { $and: [scopeFilter, userFilter] } : scopeFilter;
+        const recallThreshold = typeof config.semanticRecall === 'object' ? config.semanticRecall.threshold : undefined;
+        // Checked before counting toward topK, so a store that ignores filters cannot let an
+        // out-of-scope or below-threshold hit take an eligible message's slot.
+        const isEligibleHit = (r: QueryResult) =>
+          (recallThreshold === undefined || r.score >= recallThreshold) &&
+          (resourceScope ? r.metadata?.resource_id === resourceId : r.metadata?.thread_id === threadId);
 
         if (this.isSelfEmbedding) {
           const { indexName } = await this.createEmbeddingIndex(undefined, config);
           // `queryText` is accepted only by self-embedding stores, which is the only kind
           // reached here, so it is not on the shared QueryVectorParams.
           vectorResults.push(
-            ...(await this.vector.query({
-              indexName,
-              queryText: vectorSearchString,
-              topK: vectorConfig.topK,
-              filter: combinedFilter,
-            } as never)),
+            ...(await queryDistinctMessages(
+              vectorConfig.topK,
+              topK =>
+                this.vector!.query({ indexName, queryText: vectorSearchString, topK, filter: combinedFilter } as never),
+              isEligibleHit,
+            )),
           );
         } else {
           const result = await this.embedMessageContent(vectorSearchString!);
@@ -1101,12 +1114,11 @@ export class Memory extends MastraMemory {
                 );
               } else {
                 vectorResults.push(
-                  ...(await this.vector.query({
-                    indexName,
-                    queryVector: embedding,
-                    topK: vectorConfig.topK,
-                    filter: combinedFilter,
-                  })),
+                  ...(await queryDistinctMessages(
+                    vectorConfig.topK,
+                    topK => this.vector!.query({ indexName, queryVector: embedding, topK, filter: combinedFilter }),
+                    isEligibleHit,
+                  )),
                 );
               }
             }),
@@ -1371,7 +1383,7 @@ export class Memory extends MastraMemory {
     memoryStore: MemoryStorage,
     messages: MastraDBMessage[],
     operation: MessageMutationOperation<T>,
-    generatedMessageIds: readonly string[] = [],
+    generated: GeneratedMessages = { ids: [] },
     threadToCreate?: StorageThreadType,
     requireThreadCreation = false,
   ): Promise<T> {
@@ -1379,7 +1391,7 @@ export class Memory extends MastraMemory {
     // in a branch tree, batches that do not fit that attempt, and thread creation, done under the locks.
     let foundBranchTree: { existingMessages: MastraDBMessage[] } | undefined;
     if (!threadToCreate) {
-      const attempt = await this.mutateThreadsOutsideBranchTree(memoryStore, messages, operation, generatedMessageIds);
+      const attempt = await this.mutateThreadsOutsideBranchTree(memoryStore, messages, operation, generated);
       if (attempt.kind === 'applied') return attempt.result;
       if (attempt.kind === 'found-branch-tree') foundBranchTree = attempt;
     }
@@ -1403,7 +1415,7 @@ export class Memory extends MastraMemory {
       const threadById = await this.loadThreadsById(memoryStore, lockScope.ownerThreadIds);
       if (
         !threadToCreate &&
-        generatedMessageIds.length === 0 &&
+        generated.ids.length === 0 &&
         !(await this.anyThreadInBranchTree(memoryStore, threadById))
       ) {
         return operation(messages, initialExistingById);
@@ -1436,7 +1448,7 @@ export class Memory extends MastraMemory {
       const validatedMessages = await this.validateMessageMutation({
         memoryStore,
         messages,
-        generatedMessageIds,
+        generated,
         threadById,
         readyChildBranchPoints,
         existingById,
@@ -1572,7 +1584,7 @@ export class Memory extends MastraMemory {
     memoryStore: MemoryStorage,
     messages: MastraDBMessage[],
     operation: MessageMutationOperation<T>,
-    generatedMessageIds: readonly string[],
+    generated: GeneratedMessages,
   ): Promise<OutsideBranchTreeAttempt<T>> {
     const owners = this.ownersClaimedByMessages(messages);
     if (!owners) return NOT_ELIGIBLE;
@@ -1589,14 +1601,14 @@ export class Memory extends MastraMemory {
       }
 
       const existingById = new Map(storedRows.map(message => [message.id, message]));
-      if (generatedMessageIds.length === 0) {
+      if (generated.ids.length === 0) {
         const result = await operation(messages, existingById);
         return { kind: 'applied', result };
       }
       const validatedMessages = await this.validateMessageMutation({
         memoryStore,
         messages,
-        generatedMessageIds,
+        generated,
         threadById,
         readyChildBranchPoints: new Map(), // no thread here has a branch
         existingById,
@@ -1674,17 +1686,34 @@ export class Memory extends MastraMemory {
     );
   }
 
+  // An earlier save may have shifted a reply past the branch point without changing its live timestamp.
+  private async branchReplyFloor(memoryStore: MemoryStorage, threadId: string, start: Date): Promise<number> {
+    const limit = 64;
+    const { messages, hasMore } = await memoryStore.listMessages({
+      threadId,
+      page: 0,
+      perPage: limit,
+      includeTotal: false,
+      filter: { dateRange: { start } },
+      orderBy: { field: 'createdAt', direction: 'DESC' },
+    });
+    // A full page can hide a shifted reply. Append after the newest row instead of paging
+    // through signals. On a complete, shorter page only replies constrain the next reply.
+    const floor = hasMore || messages.length >= limit ? messages[0] : messages.find(row => row.role === 'assistant');
+    return floor ? new Date(floor.createdAt).getTime() : -Infinity;
+  }
+
   private async validateMessageMutation({
     memoryStore,
     messages,
-    generatedMessageIds,
+    generated: { ids: generatedMessageIds, timestampSource },
     threadById,
     readyChildBranchPoints,
     existingById,
   }: {
     memoryStore: MemoryStorage;
     messages: MastraDBMessage[];
-    generatedMessageIds: readonly string[];
+    generated: GeneratedMessages;
     threadById: Map<string, StorageThreadType>;
     /** The branch points of each thread's ready branches; rows at or before one are referenced. */
     readyChildBranchPoints: Map<string, InternalThreadBranchMetadata[]>;
@@ -1694,7 +1723,9 @@ export class Memory extends MastraMemory {
     const mixedTrustedBatch = generatedIds.size > 0 && generatedIds.size < messages.length;
     const latestTupleByThread = new Map<string, { createdAt: Date; id: string }>();
     const latestGeneratedTupleByThread = new Map<string, { createdAt: Date; id: string }>();
-    const generatedLowerBoundByThread = new Map<string, number>();
+    const storedTailByThread = new Map<string, number>();
+    const checkedBranchReplies = new Set<string>();
+    const listedTimesByThread = new Map<string, Set<number>>();
     const validatedMessages: MastraDBMessage[] = [];
 
     for (const inputMessage of messages) {
@@ -1729,30 +1760,41 @@ export class Memory extends MastraMemory {
       if (generatedIds.has(message.id)) {
         if (existing) {
           message = { ...message, createdAt: existing.createdAt };
-        } else if (participatesInBranchTree || mixedTrustedBatch) {
-          if (!generatedLowerBoundByThread.has(message.threadId)) {
-            const tail = await memoryStore.listMessages({
-              threadId: message.threadId,
-              page: 0,
-              perPage: 1,
-              orderBy: { field: 'createdAt', direction: 'DESC' },
-            });
-            const latest = tail.messages[0];
-            let lowerBound = latest ? new Date(latest.createdAt).getTime() : -Infinity;
-            if (ownerBranch) lowerBound = Math.max(lowerBound, ownerBranch.branchPointCreatedAt.getTime());
-            for (const child of ownerReadyChildren) {
-              lowerBound = Math.max(lowerBound, child.branchPointCreatedAt.getTime());
+        } else if (participatesInBranchTree || mixedTrustedBatch || timestampSource === 'server') {
+          // Only a message list records when a reply started relative to later signals. Server defaults
+          // must append even when the entire request lacks timestamps and the stored clock is ahead.
+          let branchPointTime = ownerBranch ? ownerBranch.branchPointCreatedAt.getTime() : -Infinity;
+          for (const child of ownerReadyChildren) {
+            branchPointTime = Math.max(branchPointTime, child.branchPointCreatedAt.getTime());
+          }
+          let time = message.createdAt.getTime();
+          if (timestampSource !== 'message-list' || time <= branchPointTime) {
+            if (!storedTailByThread.has(message.threadId)) {
+              const tail = await memoryStore.listMessages({
+                threadId: message.threadId,
+                page: 0,
+                perPage: 1,
+                orderBy: { field: 'createdAt', direction: 'DESC' },
+              });
+              const latest = tail.messages[0];
+              storedTailByThread.set(message.threadId, latest ? new Date(latest.createdAt).getTime() : -Infinity);
             }
-            generatedLowerBoundByThread.set(message.threadId, lowerBound);
+            const listedBefore = latestTupleByThread.get(message.threadId)?.createdAt.getTime() ?? -Infinity;
+            time = Math.max(
+              time,
+              Math.max(branchPointTime, storedTailByThread.get(message.threadId)!, listedBefore) + 1,
+            );
+          } else if (participatesInBranchTree && Number.isFinite(time) && !checkedBranchReplies.has(message.threadId)) {
+            const floor = await this.branchReplyFloor(memoryStore, message.threadId, message.createdAt);
+            time = Math.max(time, floor + 1);
+            checkedBranchReplies.add(message.threadId);
           }
-          const previousAccepted = latestTupleByThread.get(message.threadId);
-          const minimumTimestamp = Math.max(
-            generatedLowerBoundByThread.get(message.threadId)! + 1,
-            (previousAccepted?.createdAt.getTime() ?? -Infinity) + 1,
-          );
-          if (message.createdAt.getTime() < minimumTimestamp) {
-            message = { ...message, createdAt: new Date(minimumTimestamp) };
-          }
+          const generatedBefore = latestGeneratedTupleByThread.get(message.threadId)?.createdAt.getTime() ?? -Infinity;
+          time = Math.max(time, generatedBefore + 1);
+          // On a shared time the ids decide the order, so step past the rows listed before this one.
+          // Only safe integers advance by exactly one millisecond. Reject invalid dates below.
+          while (Number.isSafeInteger(time) && listedTimesByThread.get(message.threadId)?.has(time)) time++;
+          if (time !== message.createdAt.getTime()) message = { ...message, createdAt: new Date(time) };
         }
       }
 
@@ -1760,6 +1802,10 @@ export class Memory extends MastraMemory {
       // old timestamp. Keep the stored one, since some adapters overwrite it and others ignore it.
       if (existing && mixedTrustedBatch && !generatedIds.has(message.id)) {
         message = { ...message, createdAt: existing.createdAt };
+      }
+
+      if (!Number.isFinite(message.createdAt.getTime())) {
+        throw createThreadBranchError('BRANCH_INVALID_REQUEST', 'Message createdAt must be a valid date.');
       }
 
       const previousAccepted = latestTupleByThread.get(message.threadId!);
@@ -1800,6 +1846,9 @@ export class Memory extends MastraMemory {
           });
         }
       }
+
+      const listedTimes = listedTimesByThread.get(message.threadId!) ?? new Set<number>();
+      listedTimesByThread.set(message.threadId!, listedTimes.add(message.createdAt.getTime()));
 
       if (ownerBranch) {
         const lowerBound = {
@@ -2620,6 +2669,28 @@ export class Memory extends MastraMemory {
     if (this.vector) {
       this.trackVectorCleanup(this.deleteThreadVectors(threadId));
     }
+    await this.deleteThreadState(threadId);
+  }
+
+  /**
+   * Thread state is its own domain, so the memory store's deleteThread cannot reach it. Agents
+   * write it to the Mastra store, which can differ from this memory's store, so clear both.
+   */
+  private async deleteThreadState(threadId: string): Promise<void> {
+    const stores = new Set(
+      await Promise.all([
+        this.storage.getStore('threadState'),
+        this._mastraInstance?.getStorage()?.getStore('threadState'),
+      ]),
+    );
+    await Promise.all(
+      [...stores].map(store => {
+        if (!store) return;
+        // The peer range still admits @mastra/core versions without deleteAllStates.
+        if (typeof store.deleteAllStates === 'function') return store.deleteAllStates({ threadId });
+        return Promise.all(['task', 'goal'].map(type => store.deleteState({ threadId, type })));
+      }),
+    );
   }
 
   /**
@@ -2999,6 +3070,14 @@ ${workingMemory}`;
     return chunkMessageText(text, tokenSize * MESSAGE_EMBEDDING_CHARS_PER_TOKEN);
   }
 
+  /** Splits text the way message saves do, so each chunk fits the embedder's input limit. */
+  private chunkForEmbedder(text: string) {
+    return chunkMessageText(
+      text,
+      resolveMaxChunkChars({ maxChunkChars: this.configuredMaxChunkChars, embedder: this.embedder }),
+    );
+  }
+
   private hasher = xxhash();
 
   // Embedding is computationally expensive, so cache content -> embeddings/chunks.
@@ -3014,17 +3093,18 @@ ${workingMemory}`;
     }
   >({ max: DEFAULT_EMBEDDING_CACHE_MAX_SIZE });
   private firstEmbed: Promise<any> | undefined;
-  protected async embedMessageContent(content: string) {
+  protected async embedMessageContent(content: string, { observationChunks = false } = {}) {
     // Key by the content hash (not the content itself) to keep keys small. Use the
     // 64-bit hash: h32 is only 32 bits, so distinct contents collide after ~tens of
     // thousands of entries, which would return another message's cached embeddings.
-    const key = (await this.hasher).h64(content);
+    // Observation rows keep their original fixed-size chunks so replays overwrite the same rows.
+    const key = (await this.hasher).h64(JSON.stringify([observationChunks, content]));
     const cached = this.embeddingCache.get(key);
     if (cached) {
       this.logger.debug('Embedding cache hit', { contentHash: key.toString(), chunks: cached.chunks.length });
       return cached;
     }
-    const chunks = this.chunkText(content);
+    const chunks = observationChunks ? this.chunkText(content) : this.chunkForEmbedder(content);
     const { embeddings, usage } = await this.embedValues(chunks);
 
     const result = {
@@ -3250,6 +3330,7 @@ ${workingMemory}`;
       thread,
       requireThreadCreation,
       skipVectors,
+      generatedTimestampSource,
     }: GeneratedMessagePersistenceInput,
     generatedMessageIds: readonly string[],
   ): Promise<{ messages: MastraDBMessage[]; usage?: { tokens: number } }> {
@@ -3284,7 +3365,7 @@ ${workingMemory}`;
       const result = await this.writeValidatedMessages(
         memoryStore,
         dbMessages,
-        generatedMessageIds,
+        { ids: generatedMessageIds, timestampSource: generatedTimestampSource },
         phasesMs,
         thread,
         requireThreadCreation,
@@ -3333,7 +3414,7 @@ ${workingMemory}`;
   private writeValidatedMessages(
     memoryStore: MemoryStorage,
     messages: MastraDBMessage[],
-    generatedMessageIds: readonly string[],
+    generated: GeneratedMessages,
     phasesMs: { mutationChecks: number; write: number; validate: number },
     thread?: StorageThreadType,
     requireThreadCreation?: boolean,
@@ -3365,7 +3446,7 @@ ${workingMemory}`;
           else phasesMs.validate = Date.now() - validateStartedAt;
         }
       },
-      generatedMessageIds,
+      generated,
       thread,
       requireThreadCreation,
     ).finally(() => {
@@ -3742,7 +3823,8 @@ ${workingMemory}`;
     let messages: MastraDBMessage[];
     if (omEngine && omRecord) {
       const boundary = omRecord.lastObservedAt ? new Date(omRecord.lastObservedAt).toISOString() : '';
-      const loadMessages = () => omEngine.loadUnobservedMessages({ threadId, resourceId });
+      const record = omRecord;
+      const loadMessages = () => omEngine.loadUnobservedMessages({ threadId, resourceId, record });
       const scopeKey =
         omEngine.scope === 'resource' && resourceId
           ? `resource:${resourceId}:thread:${threadId}`
@@ -3787,6 +3869,7 @@ ${workingMemory}`;
           messages: messageList.get.all.db(),
           systemMessages: messageList.getAllSystemMessages(),
           state: {},
+          durableState: {},
           retryCount: 0,
           abort: reason => {
             throw new Error(reason);
@@ -3841,7 +3924,8 @@ ${workingMemory}`;
       await this.writeValidatedMessages(
         memoryStore,
         persistableMessages,
-        generatedMessageIds.filter(messageId => persistedIds.has(messageId)),
+        // Sealed responses come from the live message list, before the normal step save.
+        { ids: generatedMessageIds.filter(messageId => persistedIds.has(messageId)), timestampSource: 'message-list' },
         phasesMs,
       );
       endMemorySpan(span, { output: { success: true }, metadata: { phasesMs } });
@@ -4356,7 +4440,7 @@ Notes:
         return;
       }
     } else {
-      const embedResult = await this.embedMessageContent(text);
+      const embedResult = await this.embedMessageContent(text, { observationChunks: true });
       ({ chunks, embeddings, dimension } = embedResult);
       if (embeddings.length === 0 || dimension === undefined) {
         return;
@@ -4710,7 +4794,18 @@ Notes:
           const text =
             textOf(projected.content, patched) ??
             (textOf(update.content, patched) ? textOf(projected.content, omitted) : null);
-          textForEmbeddingById.set(update.id, text);
+          // A message with no text is indexed by its tool results, as on save (#33674).
+          const toolText =
+            text === null
+              ? extractMessageEmbeddingText({
+                  ...effective,
+                  content: {
+                    format: 2,
+                    parts: (projected.content.parts ?? []).filter(part => part.type === 'tool-invocation'),
+                  },
+                } as MastraDBMessage)
+              : null;
+          textForEmbeddingById.set(update.id, text ?? toolText);
         }
         return [{ ...update, content }];
       });
@@ -4910,7 +5005,9 @@ Notes:
    * @param args.options - Options for filtering which messages to include. Without a filter or
    *   limit, every message is copied.
    * @param args.options.messageLimit - Maximum number of messages to copy (from most recent)
-   * @param args.options.messageFilter - Filter messages by date range or specific IDs
+   * @param args.options.messageFilter - Filter messages by date range or specific IDs. With a filter
+   *   or limit, the source thread's observations are not copied, since they also cover messages
+   *   that were left out.
    * @param args.options.contextWindowOnly - With observational memory, copy only the messages after
    *   `lastObservedAt`, the ones still in the context window. Can't be combined with `messageFilter`
    *   or `messageLimit`.
@@ -5050,7 +5147,15 @@ Notes:
     // Resource-scoped: only clone when the resourceId changes (same resourceId shares OM naturally).
     if (memoryStore.supportsObservationalMemory && sourceResourceId) {
       try {
-        await this.cloneObservationalMemory(memoryStore, args.sourceThreadId, sourceResourceId, result, contextOM);
+        const partialCopy = args.options?.messageFilter !== undefined || !!args.options?.messageLimit;
+        await this.cloneObservationalMemory(
+          memoryStore,
+          args.sourceThreadId,
+          sourceResourceId,
+          result,
+          contextOM,
+          partialCopy,
+        );
       } catch (error) {
         await this.rollbackCopiedThread(memoryStore, result.thread, 'OM clone', false, priorDestinationResourceWm);
         throw error;
@@ -5461,6 +5566,8 @@ Notes:
    * Thread-scoped: always cloned to the new thread.
    * Resource-scoped: cloned only when the resourceId changes (same resourceId shares OM naturally).
    * All stored message/thread IDs are remapped to the cloned IDs.
+   * Not cloned for a `partialCopy` (the caller's own filter or limit): the observations would
+   * describe messages the copy leaves out, and they can't be trimmed to the copied ones.
    */
   private async cloneObservationalMemory(
     memoryStore: MemoryStorage,
@@ -5468,6 +5575,7 @@ Notes:
     sourceResourceId: string,
     result: StorageCopyThreadOutput,
     contextOM: ObservationalMemoryRecord | null,
+    partialCopy: boolean,
   ): Promise<void> {
     // Copy the record that set the message cutoff, so the clone's observations match its messages
     // even if the source changes during the copy. Without a configured engine, look up
@@ -5487,6 +5595,11 @@ Notes:
 
     // Resource-scoped OM with same resourceId: shared naturally, no clone needed
     if (sourceOM.scope === 'resource' && !resourceChanged) return;
+
+    if (partialCopy) {
+      await removeThreadObservationState(memoryStore, clonedThreadId, { extractedValues: true });
+      return;
+    }
 
     // Build source → clone message ID map
     const messageIdMap = result.messageIdMap ?? {};

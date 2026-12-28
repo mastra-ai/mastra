@@ -33,10 +33,9 @@
       "cache": false,
       "persistent": true
     },
-    // The watch rebuilds dist from scratch, so it cannot run while `build` writes the same directory, nor while a
-    // dependent's build reads it (mcp-apps-components bundles playground-ui components).
+    // The watch rebuilds dist from scratch, so it cannot run while `build` writes the same directory.
     "@mastra/playground-ui#dev": {
-      "dependsOn": ["^build", "@mastra/playground-ui#build", "@mastra/mcp-apps-components#build"],
+      "dependsOn": ["^build", "@mastra/playground-ui#build"],
       "cache": false,
       "persistent": true
     },

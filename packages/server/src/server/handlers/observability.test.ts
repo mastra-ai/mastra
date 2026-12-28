@@ -1,6 +1,7 @@
 import { createSampleScore } from '@internal/storage-test-utils';
-import type { Mastra } from '@mastra/core/mastra';
+import { Mastra } from '@mastra/core/mastra';
 import { EntityType, SpanType } from '@mastra/core/observability';
+import { InMemoryStore, ScoresStorage } from '@mastra/core/storage';
 import type {
   MastraCompositeStore,
   TraceRecord,
@@ -23,6 +24,8 @@ import {
   DELETE_TRACES_ROUTE,
   SCORE_TRACES_ROUTE,
   LIST_SCORES_BY_SPAN_ROUTE,
+  LIST_SCORES_BY_TRACE_ROUTE,
+  GET_TRACE_SCORE_ROUTE,
 } from './observability';
 import { LIST_METRICS, NEW_ROUTES } from './observability-new-endpoints';
 import { NO_OBSERVABILITY_STORAGE_CAPABILITIES } from './observability-shared';
@@ -86,6 +89,7 @@ const createMockObservabilityStore = () => ({
 // Mock scores store
 const createMockScoresStore = () => ({
   listScoresBySpan: vi.fn(),
+  getScoreById: vi.fn(),
 });
 
 // Mock storage with getStore method
@@ -1382,6 +1386,88 @@ describe('Observability Handlers', () => {
       ).rejects.toThrow();
 
       expect(handleErrorSpy).toHaveBeenCalledWith(storageError, 'Error getting scores by span');
+    });
+  });
+
+  describe('LIST_SCORES_BY_TRACE_ROUTE', () => {
+    it("returns the trace's scores whichever of its spans they were saved on", async () => {
+      const storage = new InMemoryStore();
+      const scoresStore = (await storage.getStore('scores'))!;
+      await scoresStore.saveScore(createSampleScore({ scorerId: 'scorer', traceId: 'trace-x', spanId: 'root' }));
+      await scoresStore.saveScore(createSampleScore({ scorerId: 'scorer', traceId: 'trace-x', spanId: 'child' }));
+      await scoresStore.saveScore(createSampleScore({ scorerId: 'scorer', traceId: 'trace-y', spanId: 'root' }));
+
+      const result = await LIST_SCORES_BY_TRACE_ROUTE.handler({
+        ...createTestServerContext({ mastra: new Mastra({ storage, logger: false }) }),
+        traceId: 'trace-x',
+        page: 0,
+        perPage: 10,
+      });
+
+      expect(result.scores.map(score => score.spanId).sort()).toEqual(['child', 'root']);
+      expect(result.pagination.total).toBe(2);
+    });
+
+    it("lists the root span's scores when the store predates listScoresByTrace", async () => {
+      const storage = new InMemoryStore();
+      const scoresStore = (await storage.getStore('scores'))!;
+      // An older store package inherits the base method, which throws NOT_IMPLEMENTED.
+      scoresStore.listScoresByTrace = ScoresStorage.prototype.listScoresByTrace;
+      await (await storage.getStore('observability'))!.createSpan({
+        span: createSampleSpan({ traceId: 'trace-x', spanId: 'root' }),
+      });
+      await scoresStore.saveScore(createSampleScore({ scorerId: 'scorer', traceId: 'trace-x', spanId: 'root' }));
+      await scoresStore.saveScore(createSampleScore({ scorerId: 'scorer', traceId: 'trace-x', spanId: 'child' }));
+
+      const result = await LIST_SCORES_BY_TRACE_ROUTE.handler({
+        ...createTestServerContext({ mastra: new Mastra({ storage, logger: false }) }),
+        traceId: 'trace-x',
+        page: 0,
+        perPage: 10,
+      });
+
+      expect(result.scores.map(score => score.spanId)).toEqual(['root']);
+    });
+  });
+
+  describe('GET_TRACE_SCORE_ROUTE', () => {
+    it("returns a score saved on any of the trace's spans", async () => {
+      const score = createSampleScore({ traceId: 'test-trace-1', spanId: 'child-span', scorerId: 'test-scorer' });
+      (mockScoresStore.getScoreById as ReturnType<typeof vi.fn>).mockResolvedValue(score);
+
+      const result = await GET_TRACE_SCORE_ROUTE.handler({
+        ...createTestServerContext({ mastra: mockMastra }),
+        traceId: 'test-trace-1',
+        scoreId: score.id,
+      });
+
+      expect(mockScoresStore.getScoreById).toHaveBeenCalledWith({ id: score.id });
+      expect(result).toEqual({ score });
+    });
+
+    it('returns no score when the ID belongs to another trace', async () => {
+      const score = createSampleScore({ traceId: 'other-trace', spanId: 'span-1', scorerId: 'test-scorer' });
+      (mockScoresStore.getScoreById as ReturnType<typeof vi.fn>).mockResolvedValue(score);
+
+      const result = await GET_TRACE_SCORE_ROUTE.handler({
+        ...createTestServerContext({ mastra: mockMastra }),
+        traceId: 'test-trace-1',
+        scoreId: score.id,
+      });
+
+      expect(result).toEqual({ score: null });
+    });
+
+    it('returns no score when the ID is unknown', async () => {
+      (mockScoresStore.getScoreById as ReturnType<typeof vi.fn>).mockResolvedValue(null);
+
+      const result = await GET_TRACE_SCORE_ROUTE.handler({
+        ...createTestServerContext({ mastra: mockMastra }),
+        traceId: 'test-trace-1',
+        scoreId: 'missing-score',
+      });
+
+      expect(result).toEqual({ score: null });
     });
   });
 

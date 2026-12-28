@@ -169,6 +169,24 @@ describe('workflow transform', () => {
     expect(result).not.toContain('.parallel(["child"])');
   });
 
+  it.each([
+    ['branch', '.branch([[check, child]])'],
+    ['dowhile', '.dowhile(child, check)'],
+    ['dountil', '.dountil(child, check)'],
+    ['foreach', '.foreach(child, { concurrency: 2 })'],
+  ])('preserves child workflows passed to %s', async (_method, call) => {
+    const result = await transform(`
+      import { createStep, createWorkflow } from '@mastra/core/workflows';
+
+      const childStep = createStep({ id: 'child-step', execute: async () => ({}) });
+      const child = createWorkflow({ id: 'child' }).then(childStep).commit();
+      const check = async () => true;
+      export const parent = createWorkflow({ id: 'parent' })${call}.commit();
+    `);
+
+    expect(result).toMatch(/type: "childWorkflow",\s*workflowType: "childWorkflow",\s*id: "child"/);
+  });
+
   it('resolves steps returned by factory functions', async () => {
     const result = await transform(`
       import { createStep, createWorkflow } from '@mastra/core/workflows';

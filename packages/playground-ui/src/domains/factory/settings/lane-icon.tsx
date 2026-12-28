@@ -1,6 +1,6 @@
-import { isOpenedLane, LANE_EVENTS, laneText } from '..';
+import { isOpenedLane, LANE_EVENTS, laneText } from '../index';
 
-import type { RuleEvent } from '..';
+import type { RuleEvent } from '../index';
 import { cn } from '@/lib/utils';
 
 /** A trigger's icon, the same one its label on the board canvas wears. */

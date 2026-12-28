@@ -4,7 +4,7 @@ import { createLLMMock, setupDummyApiKeys } from '@internal/test-utils';
 import { beforeAll, afterAll, describe, it, expect } from 'vitest';
 import type { TestCase } from '../../utils';
 import { createAgentTestRun, createTestMessage, isCloserTo } from '../../utils';
-import { createAnswerRelevancyScorer } from '.';
+import { createAnswerRelevancyScorer } from './index';
 
 const MODE = getLLMTestMode();
 setupDummyApiKeys(MODE, ['openai']);

@@ -281,14 +281,22 @@ export interface PendingPhaseOutcome {
   exitTool?: string;
 }
 
+function reportedByBinding(report: ReportedPhaseOutcome, bindingId: string, exitTool: string | undefined): boolean {
+  if (report.source !== 'reported' || report.bindingId !== bindingId) return false;
+  if (report.exitTool === undefined) return true;
+  return report.exitTool === exitTool && typeof report.toolCallId === 'string' && report.toolCallId.length > 0;
+}
+
 /**
  * The outcome the session working the card reported on its current phase, latest first: a
  * reported outcome, or the one the phase's exit tool reports by succeeding. Undefined when there
  * is none, or when the reported one no longer names an outcome the phase allows.
+ * A hosted run requires a report from its binding. A bare exit stamp carries no binding.
  */
 export function pendingPhaseOutcome(
   board: OutcomeBoard,
   item: Pick<Card, 'metadata' | 'stageHistory' | 'stages'>,
+  requiredBindingId?: string,
 ): PendingPhaseOutcome | undefined {
   if (item.stages.length !== 1) return undefined;
   const stage = item.stages[0]!;
@@ -302,6 +310,7 @@ export function pendingPhaseOutcome(
     : undefined;
   const exitAt = exitStamp === undefined ? undefined : Date.parse(exitStamp);
   if (reported && (exitAt === undefined || Date.parse(reported.at) >= exitAt)) {
+    if (requiredBindingId !== undefined && !reportedByBinding(reported, requiredBindingId, exitTool)) return undefined;
     // A verdict names its destination; a reported outcome must still be one the phase allows.
     const declared = phaseOutcomes(board, stage).find(outcome => outcome.key === reported.outcome);
     if (reported.source === 'verdict') {
@@ -324,7 +333,7 @@ export function pendingPhaseOutcome(
         }
       : undefined;
   }
-  if (exitStamp === undefined) return undefined;
+  if (requiredBindingId !== undefined || exitStamp === undefined) return undefined;
   const implicit = exitResultOutcome(board, stage, 'approved');
   return implicit
     ? {

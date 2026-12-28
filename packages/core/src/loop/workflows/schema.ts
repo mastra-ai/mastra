@@ -189,6 +189,7 @@ export const toolCallInputSchema = z.object({
   toolCallId: z.string(),
   toolName: z.string(),
   args: z.record(z.string(), z.any()),
+  argsParseError: z.string().optional(),
   providerMetadata: z.record(z.string(), z.any()).optional(),
   providerExecuted: z.boolean().optional(),
   output: z.any().optional(),

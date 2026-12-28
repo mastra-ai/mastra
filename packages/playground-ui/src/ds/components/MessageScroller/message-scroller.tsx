@@ -3,9 +3,9 @@ import * as React from 'react';
 import './message-scroller-button.css';
 import {
   AUTO_SCROLL_ATTACH_THRESHOLD,
-  DEFAULT_REACH_START_THRESHOLD,
-  DEFAULT_SCROLL_EDGE_THRESHOLD,
-  DEFAULT_SCROLL_MARGIN,
+  REACH_START_THRESHOLD,
+  SCROLL_EDGE_THRESHOLD,
+  SCROLL_MARGIN,
   DEFAULT_SCROLL_PREVIOUS_ITEM_PEEK,
   DEFAULT_SCROLLABLE,
   DEFAULT_VISIBILITY,
@@ -88,9 +88,6 @@ export interface MessageScrollerProviderProps {
   onReachStart?: () => void;
   /** Hold the reading position when older items are added above the current ones. */
   preserveScrollOnPrepend?: boolean;
-  reachStartThreshold?: number;
-  scrollEdgeThreshold?: number;
-  scrollMargin?: number;
   scrollPreviousItemPeek?: number;
 }
 
@@ -100,9 +97,6 @@ export function MessageScrollerProvider({
   defaultScrollPosition = 'end',
   onReachStart,
   preserveScrollOnPrepend = false,
-  reachStartThreshold = DEFAULT_REACH_START_THRESHOLD,
-  scrollEdgeThreshold = DEFAULT_SCROLL_EDGE_THRESHOLD,
-  scrollMargin = DEFAULT_SCROLL_MARGIN,
   scrollPreviousItemPeek = DEFAULT_SCROLL_PREVIOUS_ITEM_PEEK,
 }: MessageScrollerProviderProps) {
   const itemsRef = React.useRef<Map<string, MessageScrollerItemRecord> | null>(null);
@@ -195,10 +189,16 @@ export function MessageScrollerProvider({
       if (!item || !viewportElement) return undefined;
       return Math.max(
         0,
-        getScrollTarget({ align: 'start', contentElement, element: item.element, scrollMargin, viewportElement }),
+        getScrollTarget({
+          align: 'start',
+          contentElement,
+          element: item.element,
+          scrollMargin: SCROLL_MARGIN,
+          viewportElement,
+        }),
       );
     },
-    [contentElement, itemsRegistry, scrollMargin, viewportElement],
+    [contentElement, itemsRegistry, viewportElement],
   );
 
   // The motion's destination, never the decision's: the room under a fresh turn is
@@ -240,13 +240,13 @@ export function MessageScrollerProvider({
       }
 
       publishScrollable({
-        start: scrollTop > scrollEdgeThreshold,
-        end: remainingScroll > scrollEdgeThreshold && !(autoScroll && followingRef.current),
+        start: scrollTop > SCROLL_EDGE_THRESHOLD,
+        end: remainingScroll > SCROLL_EDGE_THRESHOLD && !(autoScroll && followingRef.current),
       });
 
       return wentBack;
     },
-    [autoScroll, followTarget, publishScrollable, scrollEdgeThreshold, viewportElement],
+    [autoScroll, followTarget, publishScrollable, viewportElement],
   );
 
   const getLastAnchorId = React.useCallback(
@@ -278,7 +278,7 @@ export function MessageScrollerProvider({
     const visibleMessageIds = new Set<string>();
 
     if (typeof IntersectionObserver === 'undefined') {
-      const visibilityTop = viewportRect.top + scrollMargin + scrollPreviousItemPeek;
+      const visibilityTop = viewportRect.top + SCROLL_MARGIN + scrollPreviousItemPeek;
       items.forEach(([messageId, item]) => {
         const rect = item.element.getBoundingClientRect();
         if (rect.bottom > visibilityTop && rect.top < viewportRect.bottom) visibleMessageIds.add(messageId);
@@ -295,7 +295,7 @@ export function MessageScrollerProvider({
       currentAnchorId: getCurrentAnchorId({
         fallbackAnchorId,
         items,
-        scrollMargin,
+        scrollMargin: SCROLL_MARGIN,
         scrollPreviousItemPeek,
         visibleMessageIds,
         viewportElement,
@@ -308,7 +308,6 @@ export function MessageScrollerProvider({
     getOrderedItems,
     intersectingMessageIds,
     publishVisibility,
-    scrollMargin,
     scrollPreviousItemPeek,
     viewportElement,
   ]);
@@ -328,7 +327,7 @@ export function MessageScrollerProvider({
 
     if (!reachStartArmedRef.current) return;
     if (!wasScrollable) return;
-    if (viewportElement.scrollTop > reachStartThreshold) {
+    if (viewportElement.scrollTop > REACH_START_THRESHOLD) {
       reachStartFiredRef.current = false;
       return;
     }
@@ -344,22 +343,15 @@ export function MessageScrollerProvider({
       };
     }
     onReachStartRef.current();
-  }, [preserveScrollOnPrepend, reachStartThreshold, updateScrollable, updateVisibility, viewportElement]);
+  }, [preserveScrollOnPrepend, updateScrollable, updateVisibility, viewportElement]);
 
   const scrollToElement = React.useCallback(
-    (
-      element: HTMLElement,
-      {
-        align = 'start',
-        behavior = 'auto',
-        scrollMargin: optionScrollMargin = scrollMargin,
-      }: MessageScrollerScrollOptions = {},
-    ) => {
+    (element: HTMLElement, { align = 'start', behavior = 'auto' }: MessageScrollerScrollOptions = {}) => {
       if (!viewportElement || !contentElement?.contains(element)) return false;
 
       const nextScrollTop = Math.max(
         0,
-        getScrollTarget({ align, contentElement, element, scrollMargin: optionScrollMargin, viewportElement }),
+        getScrollTarget({ align, contentElement, element, scrollMargin: SCROLL_MARGIN, viewportElement }),
       );
 
       if (Math.abs(viewportElement.scrollTop - nextScrollTop) <= VISIBILITY_EPSILON) {
@@ -372,7 +364,7 @@ export function MessageScrollerProvider({
       scheduleScrollSync(syncAfterScroll);
       return true;
     },
-    [contentElement, scrollMargin, syncAfterScroll, viewportElement],
+    [contentElement, syncAfterScroll, viewportElement],
   );
 
   const scrollToStart = React.useCallback(
@@ -491,7 +483,7 @@ export function MessageScrollerProvider({
       },
       {
         root: viewportElement,
-        rootMargin: `${-(scrollMargin + scrollPreviousItemPeek)}px 0px 0px 0px`,
+        rootMargin: `${-(SCROLL_MARGIN + scrollPreviousItemPeek)}px 0px 0px 0px`,
         threshold: [0, 0.01, 0.5, 1],
       },
     );
@@ -505,7 +497,6 @@ export function MessageScrollerProvider({
     intersectingMessageIds,
     itemsRegistry,
     itemsVersion,
-    scrollMargin,
     scrollPreviousItemPeek,
     updateVisibility,
     viewportElement,

@@ -2,7 +2,7 @@ import { createClient } from '@libsql/client';
 import type { KnowledgeSequencesStorage } from '@mastra/core/storage';
 import { expect, it, vi } from 'vitest';
 
-import { KnowledgeLibSQL } from '.';
+import { KnowledgeLibSQL } from './index';
 
 it('looks up exact and item refs through indexes instead of scanning all item links', async () => {
   const client = createClient({ url: ':memory:' });

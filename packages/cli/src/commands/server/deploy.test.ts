@@ -220,6 +220,23 @@ describe('readEnvVars (server deploy)', () => {
     expect(prompts.log.step).toHaveBeenCalledWith('Using env file: .env.staging');
   });
 
+  it('ignores .example, *.local and .env.test files when picking the env file to deploy', async () => {
+    const { readdir, readFile } = await import('node:fs/promises');
+    vi.mocked(readdir).mockResolvedValue([
+      { name: '.env.local', isFile: () => true, isSymbolicLink: () => false },
+      { name: '.env.production.local', isFile: () => true, isSymbolicLink: () => false },
+      { name: '.env.test', isFile: () => true, isSymbolicLink: () => false },
+      { name: '.env.example', isFile: () => true, isSymbolicLink: () => false },
+      { name: '.env.production', isFile: () => true, isSymbolicLink: () => false },
+    ] as unknown as Awaited<ReturnType<typeof readdir>>);
+    vi.mocked(readFile).mockResolvedValue('PROD_ONLY=1');
+
+    const { readEnvVars } = await import('./deploy.js');
+
+    await expect(readEnvVars('/project', { autoAccept: true })).resolves.toEqual({ PROD_ONLY: '1' });
+    expect(vi.mocked(readFile)).toHaveBeenCalledWith(expect.stringMatching(/\.env\.production$/), 'utf-8');
+  });
+
   it('throws in auto-accept mode when multiple env files exist and no --env-file specified', async () => {
     const { readdir } = await import('node:fs/promises');
     vi.mocked(readdir).mockResolvedValue([

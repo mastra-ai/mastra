@@ -518,14 +518,14 @@ describe('ExperimentTriggerDialog', () => {
   });
 
   describe('model override', () => {
-    /** Opens the picker, filters to the provider unless it already is, and picks the model. */
+    /** Opens the picker, switches to the provider in the menu under the list, and picks the model. */
     async function pickModel(providerName: string, model: string) {
       fireEvent.click(modelTrigger());
-      const filter = await screen.findByRole('button', { name: providerName });
-      if (filter.getAttribute('aria-pressed') !== 'true') fireEvent.click(filter);
+      fireEvent.click(await screen.findByRole('button', { name: /^Provider/ }));
+      fireEvent.click(await screen.findByRole('menuitem', { name: new RegExp(providerName) }));
       // An option's title is its model id; its name is the readable one ("GPT-4o").
       const options = await screen.findAllByRole('option');
-      const option = options.find(candidate => candidate.getAttribute('title') === model);
+      const option = options.find(candidate => candidate.getAttribute('title')?.endsWith(`/${model}`));
       if (!option) throw new Error(`No ${model} option`);
       fireEvent.click(option);
       await waitFor(() => expect(modelTrigger().title).toMatch(new RegExp(`/${model}$`)));

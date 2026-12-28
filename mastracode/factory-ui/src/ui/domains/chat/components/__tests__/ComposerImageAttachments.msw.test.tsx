@@ -3,7 +3,7 @@ import type { FormEventHandler } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
 import { renderWithProviders } from '../../../../../../e2e/ui/render';
-import { ComposerImageAttachments } from '../ComposerImageAttachments';
+import { ComposerImageAttachments } from '@mastra/playground-ui/domains/chat/transcript';
 
 describe('composer image attachments', () => {
   describe('when two images are attached', () => {

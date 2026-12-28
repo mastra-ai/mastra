@@ -62,6 +62,53 @@ describe('IntakeSection github', () => {
     });
   });
 
+  describe('managing the GitHub connection', () => {
+    const manageControls = () => [
+      ...screen.queryAllByRole('button', { name: /GitHub connection/ }),
+      ...screen.queryAllByRole('link', { name: /GitHub app connection/ }),
+    ];
+
+    it('manages a self-managed GitHub App from Factory as before', async () => {
+      seedGithubProject();
+      useIntakeHandlers();
+      renderIntakeSection();
+
+      expect(await screen.findByRole('button', { name: 'Manage GitHub connection' })).toBeInTheDocument();
+    });
+
+    it('offers nothing for the legacy app on an org that has not switched to the GitHub app', async () => {
+      seedGithubProject();
+      useIntakeHandlers({ githubStatus: { ...githubReadyStatus, mode: 'legacy' } });
+      renderIntakeSection();
+
+      // The GitHub card is in, with no way to install or manage the legacy app.
+      expect(await screen.findByRole('button', { name: 'Configure GitHub' })).toBeInTheDocument();
+      expect(manageControls()).toEqual([]);
+      expect(screen.queryByRole('button', { name: 'Connect GitHub' })).not.toBeInTheDocument();
+    });
+
+    it("links a switched org to the GitHub app's connection on the platform", async () => {
+      seedGithubProject();
+      useIntakeHandlers({
+        githubStatus: {
+          ...githubReadyStatus,
+          mode: 'connect',
+          platformProjectId: 'proj_1',
+          installations: [
+            { installationId: 1, accountLogin: 'acme', accountType: 'Organization', connectionId: 'conn-github' },
+          ],
+        },
+      });
+      renderIntakeSection();
+
+      expect(await screen.findByRole('link', { name: 'Manage GitHub app connection' })).toHaveAttribute(
+        'href',
+        expect.stringContaining('/projects/proj_1/settings/connect/conn-github'),
+      );
+      expect(screen.queryByRole('button', { name: 'Manage GitHub connection' })).not.toBeInTheDocument();
+    });
+  });
+
   describe('when a GitHub repository is picked', () => {
     it('persists an explicit repository selection under sourceIds', async () => {
       seedGithubProject();

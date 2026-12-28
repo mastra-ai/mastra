@@ -2,7 +2,7 @@ import { getThreadOMMetadata, setThreadOMMetadata } from '@mastra/core/memory';
 import type { ProcessorContext, ProcessorStreamWriter } from '@mastra/core/processors';
 import type { RequestContext } from '@mastra/core/request-context';
 
-import type { Memory } from '../..';
+import type { Memory } from '../../index';
 import type { BuiltInExtractorSlug, Extractor, ExtractorSource } from './extractor';
 import { BUILT_IN_EXTRACTOR_SLUGS, isBuiltInExtractorSlug } from './extractor';
 

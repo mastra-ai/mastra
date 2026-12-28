@@ -74,6 +74,10 @@ export class ElasticSearchFilterTranslator extends BaseFilterTranslator<ElasticS
 
     // Process field conditions
     const fieldConditionQueries = fieldConditions.map(([key, value]) => {
+      if (value instanceof Date) {
+        return this.translateOperator('$eq', value, `metadata.${key}`);
+      }
+
       // Handle nested objects
       if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
         // Check if the object contains operators
@@ -138,6 +142,10 @@ export class ElasticSearchFilterTranslator extends BaseFilterTranslator<ElasticS
       // Check if this is an operator in a nested field
       if (this.isOperator(subField)) {
         return this.translateOperator(subField as QueryOperator, subValue, field);
+      }
+
+      if (subValue instanceof Date) {
+        return this.translateOperator('$eq', subValue, fullField);
       }
 
       if (typeof subValue === 'object' && subValue !== null && !Array.isArray(subValue)) {
@@ -499,4 +507,16 @@ export class ElasticSearchFilterTranslator extends BaseFilterTranslator<ElasticS
 
     return { range: { [field]: rangeParams } };
   }
+}
+
+/** Whether a translated query has no effective conditions, so it would apply to every document. */
+export function matchesEveryDocument(query: any): boolean {
+  if (!query || 'match_all' in query) return true;
+  if (!query.bool) return false;
+  return Object.entries(query.bool).every(([clause, conditions]) => {
+    if (!Array.isArray(conditions)) return clause === 'minimum_should_match';
+    if (clause === 'must') return conditions.every(matchesEveryDocument);
+    if (clause === 'should') return conditions.some(matchesEveryDocument);
+    return clause === 'must_not' && conditions.length === 0;
+  });
 }

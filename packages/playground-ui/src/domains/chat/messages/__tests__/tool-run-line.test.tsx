@@ -112,15 +112,6 @@ describe('the words line while a call runs', () => {
     renderReply([read('a', 'src/a.ts'), running('b', 'pnpm test'), stdout], true);
     expect(screen.getByRole('group', { name: 'Running pnpm test' })).toBeTruthy();
   });
-
-  it("draws in the chat's appearance: rows by default, inline when the chat asks", () => {
-    const { unmount } = renderReply([read('a', 'src/a.ts'), read('b', 'src/b.ts')], false);
-    expect(screen.getByRole('group', { name: 'Read files' }).getAttribute('data-appearance')).toBe('row');
-    unmount();
-
-    renderReply([read('a', 'src/a.ts'), read('b', 'src/b.ts')], false, { ...WORDS, activityAppearance: 'inline' });
-    expect(screen.getByRole('group', { name: 'Read files' }).getAttribute('data-appearance')).toBe('inline');
-  });
 });
 
 describe('a context signal beside the calls', () => {

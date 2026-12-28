@@ -206,6 +206,22 @@ export async function emitFinishEvent(pubsub: PubSub, runId: string, data: Agent
 }
 
 /**
+ * The fields of an error that cross the pubsub in an `ERROR` event: identity, message, and the HTTP-style
+ * `status`, `code` and `expose` a server uses to tell a refusal from a crash.
+ */
+export function errorEventFieldsOf(error: Error): AgentErrorEventData['error'] {
+  const { status, code, expose } = error as { status?: unknown; code?: unknown; expose?: unknown };
+  return {
+    ...(error instanceof MastraError ? { id: error.id } : {}),
+    name: error.name,
+    message: error.message,
+    ...(typeof status === 'number' ? { status } : {}),
+    ...(typeof code === 'string' || typeof code === 'number' ? { code } : {}),
+    ...(typeof expose === 'boolean' ? { expose } : {}),
+  };
+}
+
+/**
  * Helper to emit an error event to pubsub
  */
 export async function emitErrorEvent(
@@ -219,12 +235,8 @@ export async function emitErrorEvent(
     type: AgentStreamEventTypes.ERROR,
     runId,
     data: {
-      error: {
-        ...(error instanceof MastraError ? { id: error.id } : {}),
-        name: error.name,
-        message: error.message,
-        // stack intentionally omitted — avoid leaking internals through external pubsub
-      },
+      // stack intentionally omitted — avoid leaking internals through external pubsub
+      error: errorEventFieldsOf(error),
       ...(delivery ? { delivery } : {}),
     },
     ...generationTag(runId, generation),

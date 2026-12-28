@@ -53,13 +53,13 @@ const speakers = await googleVoice.getSpeakers({ languageCode: 'en-US' })
 
 <PropertiesTable
   content={[
-  {
-    name: 'Promise<Array<{ voiceId: string } & TSpeakerMetadata>>',
-    type: 'Promise',
-    description:
-      'A promise that resolves to an array of voice options, where each option contains at least a voiceId property and may include additional provider-specific metadata.',
-  },
-]}
+    {
+      name: 'Promise<Array<{ voiceId: string } & TSpeakerMetadata>>',
+      type: 'Promise',
+      description:
+        'A promise that resolves to an array of voice options, where each option contains at least a voiceId property and may include additional provider-specific metadata.',
+    },
+  ]}
 />
 
 ## Provider-specific metadata
@@ -70,195 +70,195 @@ Different voice providers return different metadata for their voices:
   <TabItem value="OpenAI">
     <PropertiesTable
       content={[
-  {
-    name: 'voiceId',
-    type: 'string',
-    description: "Unique identifier for the voice (e.g., 'alloy', 'echo', 'fable', 'onyx', 'nova', 'shimmer')",
-  },
-]}
+    {
+      name: 'voiceId',
+      type: 'string',
+      description: "Unique identifier for the voice (e.g., 'alloy', 'echo', 'fable', 'onyx', 'nova', 'shimmer')",
+    },
+  ]}
     />
   </TabItem>
 
   <TabItem value="OpenAI Realtime">
     <PropertiesTable
       content={[
-  {
-    name: 'voiceId',
-    type: 'string',
-    description: "Unique identifier for the voice (e.g., 'alloy', 'echo', 'fable', 'onyx', 'nova', 'shimmer')",
-  },
-]}
+    {
+      name: 'voiceId',
+      type: 'string',
+      description: "Unique identifier for the voice (e.g., 'alloy', 'echo', 'fable', 'onyx', 'nova', 'shimmer')",
+    },
+  ]}
     />
   </TabItem>
 
   <TabItem value="Deepgram">
     <PropertiesTable
       content={[
-  {
-    name: 'voiceId',
-    type: 'string',
-    description: 'Unique identifier for the voice',
-  },
-]}
+    {
+      name: 'voiceId',
+      type: 'string',
+      description: 'Unique identifier for the voice',
+    },
+  ]}
     />
   </TabItem>
 
   <TabItem value="ElevenLabs">
     <PropertiesTable
       content={[
-  {
-    name: 'voiceId',
-    type: 'string',
-    description: 'Unique identifier for the voice',
-  },
-  {
-    name: 'name',
-    type: 'string',
-    description: 'Human-readable name of the voice',
-  },
-  {
-    name: 'language',
-    type: 'string',
-    description: "Language from the voice labels (e.g., 'en'), defaulting to 'en'",
-  },
-  {
-    name: 'gender',
-    type: 'string',
-    description: "Gender from the voice labels (e.g., 'female'), defaulting to 'neutral'",
-  },
-]}
+    {
+      name: 'voiceId',
+      type: 'string',
+      description: 'Unique identifier for the voice',
+    },
+    {
+      name: 'name',
+      type: 'string',
+      description: 'Human-readable name of the voice',
+    },
+    {
+      name: 'language',
+      type: 'string',
+      description: "Language from the voice labels (e.g., 'en'), defaulting to 'en'",
+    },
+    {
+      name: 'gender',
+      type: 'string',
+      description: "Gender from the voice labels (e.g., 'female'), defaulting to 'neutral'",
+    },
+  ]}
     />
   </TabItem>
 
   <TabItem value="Google">
     <PropertiesTable
       content={[
-  {
-    name: 'voiceId',
-    type: 'string',
-    description: 'Unique identifier for the voice',
-  },
-  {
-    name: 'languageCodes',
-    type: 'string[]',
-    description: "Array of language codes supported by the voice (e.g., ['en-US'])",
-  },
-]}
+    {
+      name: 'voiceId',
+      type: 'string',
+      description: 'Unique identifier for the voice',
+    },
+    {
+      name: 'languageCodes',
+      type: 'string[]',
+      description: "Array of language codes supported by the voice (e.g., ['en-US'])",
+    },
+  ]}
     />
   </TabItem>
 
   <TabItem value="Azure">
     <PropertiesTable
       content={[
-  {
-    name: 'voiceId',
-    type: 'string',
-    description: 'Unique identifier for the voice',
-  },
-  {
-    name: 'language',
-    type: 'string',
-    description: "Language code extracted from the voice ID (e.g., 'en')",
-  },
-  {
-    name: 'region',
-    type: 'string',
-    description: "Region code extracted from the voice ID (e.g., 'US')",
-  },
-]}
+    {
+      name: 'voiceId',
+      type: 'string',
+      description: 'Unique identifier for the voice',
+    },
+    {
+      name: 'language',
+      type: 'string',
+      description: "Language code extracted from the voice ID (e.g., 'en')",
+    },
+    {
+      name: 'region',
+      type: 'string',
+      description: "Region code extracted from the voice ID (e.g., 'US')",
+    },
+  ]}
     />
   </TabItem>
 
   <TabItem value="Murf">
     <PropertiesTable
       content={[
-  {
-    name: 'voiceId',
-    type: 'string',
-    description: 'Unique identifier for the voice',
-  },
-  {
-    name: 'name',
-    type: 'string',
-    description: 'Name of the voice (same as voiceId)',
-  },
-  {
-    name: 'language',
-    type: 'string',
-    description: "Language code extracted from the voice ID (e.g., 'en')",
-  },
-  {
-    name: 'gender',
-    type: 'string',
-    description: "Gender of the voice (always 'neutral' in current implementation)",
-  },
-]}
+    {
+      name: 'voiceId',
+      type: 'string',
+      description: 'Unique identifier for the voice',
+    },
+    {
+      name: 'name',
+      type: 'string',
+      description: 'Name of the voice (same as voiceId)',
+    },
+    {
+      name: 'language',
+      type: 'string',
+      description: "Language code extracted from the voice ID (e.g., 'en')",
+    },
+    {
+      name: 'gender',
+      type: 'string',
+      description: "Gender of the voice (always 'neutral' in current implementation)",
+    },
+  ]}
     />
   </TabItem>
 
   <TabItem value="PlayAI">
     <PropertiesTable
       content={[
-  {
-    name: 'voiceId',
-    type: 'string',
-    description: 'Unique identifier for the voice (S3 URL to manifest.json)',
-  },
-  {
-    name: 'name',
-    type: 'string',
-    description: "Human-readable name of the voice (e.g., 'Angelo', 'Arsenio')",
-  },
-  {
-    name: 'accent',
-    type: 'string',
-    description: "Accent of the voice (e.g., 'US', 'Irish', 'US African American')",
-  },
-  {
-    name: 'gender',
-    type: 'string',
-    description: "Gender of the voice ('M' or 'F')",
-  },
-  {
-    name: 'age',
-    type: 'string',
-    description: "Age category of the voice (e.g., 'Young', 'Middle')",
-  },
-  {
-    name: 'style',
-    type: 'string',
-    description: "Speaking style of the voice (e.g., 'Conversational')",
-  },
-]}
+    {
+      name: 'voiceId',
+      type: 'string',
+      description: 'Unique identifier for the voice (S3 URL to manifest.json)',
+    },
+    {
+      name: 'name',
+      type: 'string',
+      description: "Human-readable name of the voice (e.g., 'Angelo', 'Arsenio')",
+    },
+    {
+      name: 'accent',
+      type: 'string',
+      description: "Accent of the voice (e.g., 'US', 'Irish', 'US African American')",
+    },
+    {
+      name: 'gender',
+      type: 'string',
+      description: "Gender of the voice ('M' or 'F')",
+    },
+    {
+      name: 'age',
+      type: 'string',
+      description: "Age category of the voice (e.g., 'Young', 'Middle')",
+    },
+    {
+      name: 'style',
+      type: 'string',
+      description: "Speaking style of the voice (e.g., 'Conversational')",
+    },
+  ]}
     />
   </TabItem>
 
   <TabItem value="Speechify">
     <PropertiesTable
       content={[
-  {
-    name: 'voiceId',
-    type: 'string',
-    description: 'Unique identifier for the voice',
-  },
-  {
-    name: 'name',
-    type: 'string',
-    description: 'Name of the voice, matching the voice ID',
-  },
-]}
+    {
+      name: 'voiceId',
+      type: 'string',
+      description: 'Unique identifier for the voice',
+    },
+    {
+      name: 'name',
+      type: 'string',
+      description: 'Name of the voice, matching the voice ID',
+    },
+  ]}
     />
   </TabItem>
 
   <TabItem value="Sarvam">
     <PropertiesTable
       content={[
-  {
-    name: 'voiceId',
-    type: 'string',
-    description: 'Unique identifier for the voice',
-  },
-]}
+    {
+      name: 'voiceId',
+      type: 'string',
+      description: 'Unique identifier for the voice',
+    },
+  ]}
     />
   </TabItem>
 </Tabs>

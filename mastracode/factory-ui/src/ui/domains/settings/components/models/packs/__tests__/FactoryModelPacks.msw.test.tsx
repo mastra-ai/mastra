@@ -122,7 +122,10 @@ describe('FactoryModelPacks', () => {
     fireEvent.change(newModelThinking, { target: { value: '3' } });
     fireEvent.keyUp(newModelThinking);
     expect(newModelThinking).toHaveAttribute('aria-valuetext', 'High');
-    await user.type(screen.getByPlaceholderText('Search models'), 'codex GPT-5.5');
+    // OpenAI's own key and the Codex sign-in are two providers; the second lists the Codex models.
+    await user.click(screen.getByRole('button', { name: /^Provider/ }));
+    await user.click((await screen.findAllByRole('menuitem', { name: /OpenAI/ }))[1]);
+    await user.type(screen.getByPlaceholderText('Search models'), 'GPT-5.5');
     await user.click(await screen.findByRole('option', { name: /GPT-5\.5/ }));
     await waitForMutationsIdle(client);
     expect(patches[0]).toEqual({

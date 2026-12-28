@@ -146,9 +146,10 @@ describe('workflow resume span linkage', () => {
     },
   );
 
-  // startAsync() only dispatches; it creates no WORKFLOW_RUN span because the worker may run in another process.
-  it.each(['default', 'evented'] as const)('%s ends suspension before a distinct resumed execution', async engine => {
-    const workflow = makeWorkflow(engine);
+  // startAsync() only dispatches: the worker that takes the start opens the WORKFLOW_RUN span.
+  const starts = ['default', 'evented', 'evented-async'] as const;
+  it.each(starts)('%s ends suspension before a distinct resumed execution', async engine => {
+    const workflow = makeWorkflow(engine === 'default' ? 'default' : 'evented');
     const host = new Mastra({
       logger: false,
       storage: new MockStore(),
@@ -160,9 +161,10 @@ describe('workflow resume span linkage', () => {
     try {
       if (engine !== 'default') await host.startWorkers();
       const run = await workflow.createRun();
-      expect((await run.start({ inputData: {} })).status).toBe('suspended');
+      if (engine === 'evented-async' && 'startAsync' in run) await run.startAsync({ inputData: {} });
+      else expect((await run.start({ inputData: {} })).status).toBe('suspended');
+      await expect.poll(() => endedSpans().filter(span => span.type === SpanType.WORKFLOW_RUN).length).toBe(1);
       const suspended = endedSpans().filter(span => span.type === SpanType.WORKFLOW_RUN);
-      expect(suspended).toHaveLength(1);
       expect(suspended[0]).toMatchObject({ outcome: 'suspend' });
       const originalId = suspended[0]!.id;
 

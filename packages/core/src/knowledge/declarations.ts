@@ -10,7 +10,9 @@
 import { knowledgePageKeyProblem } from '@internal/core/knowledge-compat';
 import { MAX_KNOWLEDGE_PIN_LIST_DEPTH, parseKnowledgePageRef } from '../storage/domains/knowledge/pages';
 import { KNOWLEDGE_SEQUENCE_ITEM_TYPE, MAX_KNOWLEDGE_SEQUENCE_ITEM_TYPES } from '../storage/domains/knowledge/schemas';
+import { knowledgePageKeySeparatorProblem } from './page-path';
 import { decodeKnowledgeScopeValue, encodeKnowledgeScopeValue } from './scope-address';
+import { KnowledgeToolInputError } from './tool-input-error';
 
 /** @experimental */
 export type KnowledgeRole = 'viewer' | 'contributor' | 'editor' | 'owner';
@@ -172,9 +174,12 @@ export interface KnowledgePageTemplate {
 export type KnowledgeScopeDeclarations = Record<string, KnowledgeScopeDeclaration>;
 
 /** @experimental */
-export class KnowledgeDeclarationError extends Error {
-  constructor(message: string) {
-    super(message);
+export class KnowledgeDeclarationError extends KnowledgeToolInputError {
+  constructor(
+    message: string,
+    id: 'KNOWLEDGE_UNDECLARED_SCOPE' | 'KNOWLEDGE_INVALID_DECLARATION' = 'KNOWLEDGE_INVALID_DECLARATION',
+  ) {
+    super(id, message);
     this.name = 'KnowledgeDeclarationError';
   }
 }
@@ -581,9 +586,15 @@ function checkKeepApart(
  * declared type with params the target can bind, and every rule reach indexable (an address prefix
  * or a `belongsTo` parent).
  *
+ * `checkReferences: false` accepts principals, `belongsTo` and pins on scope types that aren't declared
+ * here, for declarations that will be combined with others before they run.
+ *
  * @experimental
  */
-export function compileKnowledgeScopes(declarations: KnowledgeScopeDeclarations): CompiledKnowledgeScopes {
+export function compileKnowledgeScopes(
+  declarations: KnowledgeScopeDeclarations,
+  { checkReferences = true }: { checkReferences?: boolean } = {},
+): CompiledKnowledgeScopes {
   const byType = new Map<string, CompiledKnowledgeDeclaration[]>();
   const all = new Map<string, CompiledKnowledgeDeclaration>();
   const concreteEntries: Array<[string, KnowledgeScopeDeclaration]> = [];
@@ -653,7 +664,7 @@ export function compileKnowledgeScopes(declarations: KnowledgeScopeDeclarations)
   const checkTemplates = (owner: string, templates: KnowledgePageTemplate[] | undefined, under: string) => {
     const keys = new Set<string>();
     for (const template of templates ?? []) {
-      const problem = knowledgePageKeyProblem(template.key);
+      const problem = knowledgePageKeyProblem(template.key) ?? knowledgePageKeySeparatorProblem(template.key);
       if (problem) throw new KnowledgeDeclarationError(`${problem} (page template on "${owner}").`);
       if (keys.has(template.key)) {
         throw new KnowledgeDeclarationError(
@@ -742,7 +753,7 @@ export function compileKnowledgeScopes(declarations: KnowledgeScopeDeclarations)
 
   const principalPattern = (principal: string, target: string): KnowledgeScopePattern => {
     const pattern = typedPattern(principal, `Knowledge rule principal on "${target}"`);
-    if (!compiledScopes.match(sampleAddress(pattern))) {
+    if (checkReferences && !compiledScopes.match(sampleAddress(pattern))) {
       throw new KnowledgeDeclarationError(
         `Knowledge rule principal "${principal}" on "${target}" is not a declared scope type; declare it or fix the typo.`,
       );
@@ -836,7 +847,7 @@ export function compileKnowledgeScopes(declarations: KnowledgeScopeDeclarations)
     const parentDeclaration = compiled.child?.parent.declaration ?? compiled.declaration;
     if (!compiled.child && parentDeclaration.belongsTo) {
       const belongsTo = typedPattern(parentDeclaration.belongsTo, `Knowledge belongsTo on "${compiled.key}"`);
-      if (!compiledScopes.match(sampleAddress(belongsTo))) {
+      if (checkReferences && !compiledScopes.match(sampleAddress(belongsTo))) {
         throw new KnowledgeDeclarationError(
           `Knowledge belongsTo "${parentDeclaration.belongsTo}" on "${compiled.key}" is not a declared scope type.`,
         );
@@ -879,7 +890,7 @@ export function compileKnowledgeScopes(declarations: KnowledgeScopeDeclarations)
         );
       }
       const pattern = typedPattern(parsed.scope, `Knowledge pinnedContext scope on "${owner}"`);
-      if (!compiledScopes.match(sampleAddress(pattern))) {
+      if (checkReferences && !compiledScopes.match(sampleAddress(pattern))) {
         throw new KnowledgeDeclarationError(
           `Knowledge pinnedContext entry "${ref}" on "${owner}" points at an undeclared scope type; declare it or fix the typo.`,
         );

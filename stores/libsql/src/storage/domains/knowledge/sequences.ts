@@ -25,6 +25,8 @@ import type {
 import type { SqliteInValue as InValue, SqliteResultSet as ResultSet } from '../../db/client';
 import { escapeLike, itemReadable, KNOWLEDGE_PAGE_TABLES, pageReadable, typeHidden } from './pages';
 
+import { LibSQLKnowledgeSchemaDefinitions } from './schema-definitions';
+
 interface Executor {
   execute(statement: string | { sql: string; args?: InValue[] }): Promise<ResultSet>;
 }
@@ -965,6 +967,7 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
   async searchItems(input: SearchKnowledgeSequenceItemsInput): Promise<KnowledgeSequenceItemRecord[]> {
     const { checkKnowledgeSequenceReadLimit, knowledgeSequenceTypeFilter } = await loadCore();
     checkKnowledgeSequenceReadLimit(input.limit);
+    if (input.properties !== undefined) (await loadCore()).checkKnowledgeSearchProperties(input.properties);
     const typeFilter = knowledgeSequenceTypeFilter(input);
     const words = knowledgeSearchWords(input.query);
     if (!words.length) return [];
@@ -1003,10 +1006,28 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
       where.push(filter.sql);
       args.push(...filter.args);
     }
+    if (input.properties) {
+      // json_each keeps literal keys and distinguishes missing, JSON null, false and zero.
+      where.push(`NOT EXISTS (SELECT 1 FROM json_each(?) f WHERE NOT EXISTS (
+        SELECT 1 FROM json_each(e.properties) v WHERE v.key = f.key AND v.atom IS f.atom
+        AND (v.type = f.type OR (v.type IN ('integer','real') AND f.type IN ('integer','real')))
+      ))`);
+      args.push(JSON.stringify(input.properties));
+    }
     const matched = words.map(() => `(CASE WHEN ${has} THEN 1 ELSE 0 END)`).join(' + ');
+    const from = `FROM "${T.items}" e JOIN "${T.sequences}" t ON t.pageId = e.sequenceId JOIN "${PAGES}" p ON p.id = e.sequenceId WHERE ${where.join(' AND ')}`;
+    const order = `(${matched}) DESC, CASE WHEN t."orderBy" = 'timeline' THEN e.occurredAt END DESC, e.position IS NULL, e.position ASC, e.id ASC`;
+    // Locate the anchor only among visible matches. Rank ids, not whole item bodies.
+    const sql =
+      input.cursor === undefined
+        ? `SELECT e.* ${from} ORDER BY ${order}`
+        : `WITH ranked AS (SELECT e.id, ROW_NUMBER() OVER (ORDER BY ${order}) AS n ${from})
+       SELECT e.* FROM ranked r JOIN "${T.items}" e ON e.id = r.id
+       WHERE r.n > (SELECT n FROM ranked WHERE id = ?) ORDER BY r.n`;
     const { rows } = await this.#read.execute({
-      sql: `SELECT e.* FROM "${T.items}" e JOIN "${T.sequences}" t ON t.pageId = e.sequenceId JOIN "${PAGES}" p ON p.id = e.sequenceId WHERE ${where.join(' AND ')} ORDER BY (${matched}) DESC, CASE WHEN t."orderBy" = 'timeline' THEN e.occurredAt END DESC, e.position IS NULL, e.position ASC, e.id ASC LIMIT ?`,
-      args: [...args, ...likes, input.limit],
+      sql: `${sql} LIMIT ?`,
+      args:
+        input.cursor === undefined ? [...args, ...likes, input.limit] : [...likes, ...args, input.cursor, input.limit],
     });
     return rows.map(toItem);
   }
@@ -1020,10 +1041,7 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
   }
 
   /** A LibSQL write transaction holds the database's one write lock, so saves already serialize. */
-  async saveImporterSchemas(input: {
-    importer: string;
-    plan: (stored: Record<string, unknown>) => Record<string, KnowledgePropertySchema>;
-  }): Promise<void> {
+  async saveImporterSchemas(input: Parameters<KnowledgeSequencesStorage['saveImporterSchemas']>[0]): Promise<void> {
     await this.#transaction(async tx => {
       const { rows } = await tx.execute({
         sql: `SELECT name, schema FROM "${T.schemas}" WHERE importer = ?`,
@@ -1034,7 +1052,13 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
         rows.map(row => [String(row.name).slice(prefix.length), JSON.parse(String(row.schema))]),
       );
       const savedAt = Date.now();
-      for (const [name, schema] of Object.entries(input.plan(stored))) {
+      const history = new Map<string, KnowledgePropertySchema[]>();
+      for (const name of input.historyFor ?? [])
+        history.set(
+          name,
+          (await new LibSQLKnowledgeSchemaDefinitions(tx).list({ name })).map(entry => entry.definition),
+        );
+      for (const [name, schema] of Object.entries(input.plan(stored, history))) {
         await tx.execute({
           sql: `INSERT INTO "${T.schemas}" (name, importer, schema, savedAt) VALUES (?, ?, ?, ?) ON CONFLICT (name) DO UPDATE SET schema = excluded.schema, savedAt = excluded.savedAt`,
           args: [`${prefix}${name}`, input.importer, JSON.stringify(schema), savedAt],

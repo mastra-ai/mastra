@@ -1,8 +1,7 @@
 import type { InstalledBoardInfo, IntakeRouteInfo } from '@mastra/client-js';
-import { boardName, phaseName } from '..';
-import type { FlowRuleLine, OtherBoardMove } from '..';
-
 import { OtherBoards as SharedOtherBoards } from '../canvas';
+import { boardName, phaseName } from '../index';
+import type { FlowRuleLine, OtherBoardMove } from '../index';
 import { useBoardSettingsHost } from './board-settings-host';
 import type { Emphasis, RuleLine } from './canvas-model';
 import { flowIncomingRule, flowRuleLine } from './flow-lines';

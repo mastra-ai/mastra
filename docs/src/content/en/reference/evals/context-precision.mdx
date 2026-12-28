@@ -33,40 +33,40 @@ Use when optimizing context selection for:
 
 <PropertiesTable
   content={[
-  {
-    name: 'model',
-    type: 'MastraModelConfig',
-    description: 'The language model to use for evaluating context relevance',
-    required: true,
-  },
-  {
-    name: 'options',
-    type: 'ContextPrecisionMetricOptions',
-    description: 'Configuration options for the scorer',
-    required: true,
-    children: [
-      {
-        name: 'context',
-        type: 'string[]',
-        description: 'Array of context pieces to evaluate for relevance',
-        required: false,
-      },
-      {
-        name: 'contextExtractor',
-        type: '(input, output) => string[]',
-        description: 'Function to dynamically extract context from the run input and output',
-        required: false,
-      },
-      {
-        name: 'scale',
-        type: 'number',
-        description:
-          'Positive scale factor to multiply the final score by (default: 1). The score ranges from 0 to scale.',
-        required: false,
-      },
-    ],
-  },
-]}
+    {
+      name: 'model',
+      type: 'MastraModelConfig',
+      description: 'The language model to use for evaluating context relevance',
+      required: true,
+    },
+    {
+      name: 'options',
+      type: 'ContextPrecisionMetricOptions',
+      description: 'Configuration options for the scorer',
+      required: true,
+      children: [
+        {
+          name: 'context',
+          type: 'string[]',
+          description: 'Array of context pieces to evaluate for relevance',
+          required: false,
+        },
+        {
+          name: 'contextExtractor',
+          type: '(input, output) => string[]',
+          description: 'Function to dynamically extract context from the run input and output',
+          required: false,
+        },
+        {
+          name: 'scale',
+          type: 'number',
+          description:
+            'Positive scale factor to multiply the final score by (default: 1). The score ranges from 0 to scale.',
+          required: false,
+        },
+      ],
+    },
+  ]}
 />
 
 Either `context` or `contextExtractor` must be provided. `contextExtractor` is only called when the run input and output have agent shapes: the input has `inputMessages`, `rememberedMessages` and `systemMessages` arrays plus a `taggedSystemMessages` object, and the output is an array of messages. For any other input/output shape the scorer uses `context`. When neither is provided, the scorer throws.
@@ -77,17 +77,17 @@ If you pass `context`, the array must be non-empty. The constructor throws `Cont
 
 <PropertiesTable
   content={[
-  {
-    name: 'score',
-    type: 'number',
-    description: 'Mean Average Precision score between 0 and scale (default 0-1). Assumes a positive scale.',
-  },
-  {
-    name: 'reason',
-    type: 'string',
-    description: 'Human-readable explanation of the context precision evaluation',
-  },
-]}
+    {
+      name: 'score',
+      type: 'number',
+      description: 'Mean Average Precision score between 0 and scale (default 0-1). Assumes a positive scale.',
+    },
+    {
+      name: 'reason',
+      type: 'string',
+      description: 'Human-readable explanation of the context precision evaluation',
+    },
+  ]}
 />
 
 ## Scoring details

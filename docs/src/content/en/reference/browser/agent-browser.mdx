@@ -37,81 +37,81 @@ then interact with elements using their refs (e.g., @e5).`,
 
 <PropertiesTable
   content={[
-  {
-    name: 'headless',
-    type: 'boolean',
-    description: 'Whether to run the browser in headless mode (no visible UI).',
-    isOptional: true,
-    defaultValue: 'true',
-  },
-  {
-    name: 'viewport',
-    type: "{ width: number; height: number } | 'window'",
-    description: "Browser viewport dimensions, or 'window' to match the real browser window instead of a fixed size.",
-    isOptional: true,
-    defaultValue: '{ width: 1280, height: 720 }',
-  },
-  {
-    name: 'timeout',
-    type: 'number',
-    description: 'Default timeout in milliseconds for browser operations.',
-    isOptional: true,
-    defaultValue: '30000',
-  },
-  {
-    name: 'args',
-    type: 'string[]',
-    description:
-      'Additional Chromium launch arguments, applied when AgentBrowser launches a local browser in shared or thread scope. Ignored when connecting over cdpUrl. These are trusted application configuration, not model or request input.',
-    isOptional: true,
-  },
-  {
-    name: 'cdpUrl',
-    type: 'string | (() => string | Promise<string>)',
-    description: 'CDP WebSocket URL for connecting to an existing browser. Useful for cloud browser providers.',
-    isOptional: true,
-  },
-  {
-    name: 'scope',
-    type: "'shared' | 'thread'",
-    description:
-      "Browser instance scope. 'shared' shares one browser across all threads. 'thread' gives each thread its own browser.",
-    isOptional: true,
-    defaultValue: "'thread' (or 'shared' when cdpUrl is provided)",
-  },
-  {
-    name: 'onLaunch',
-    type: '(args: { browser: MastraBrowser }) => void | Promise<void>',
-    description: 'Callback invoked after the browser is ready.',
-    isOptional: true,
-  },
-  {
-    name: 'onClose',
-    type: '(args: { browser: MastraBrowser }) => void | Promise<void>',
-    description: 'Callback invoked before the browser closes.',
-    isOptional: true,
-  },
-  {
-    name: 'screencast',
-    type: 'ScreencastOptions',
-    description: 'Configuration for streaming browser frames to Studio.',
-    isOptional: true,
-  },
-  {
-    name: 'recording',
-    type: 'BrowserRecordingOptions',
-    description:
-      'Beta option for adding browser recording tools. Provide outputDir to add browser_record and browser_record_caption to the toolset. You can also set maxDurationMs, maxWidth, and maxHeight as defaults for every recording.',
-    isOptional: true,
-  },
-  {
-    name: 'excludeTools',
-    type: 'BrowserToolName[]',
-    description:
-      'Tool names to exclude from the browser toolset. Use this to disable specific tools for models that do not support certain capabilities, such as vision.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'headless',
+      type: 'boolean',
+      description: 'Whether to run the browser in headless mode (no visible UI).',
+      isOptional: true,
+      defaultValue: 'true',
+    },
+    {
+      name: 'viewport',
+      type: "{ width: number; height: number } | 'window'",
+      description: "Browser viewport dimensions, or 'window' to match the real browser window instead of a fixed size.",
+      isOptional: true,
+      defaultValue: '{ width: 1280, height: 720 }',
+    },
+    {
+      name: 'timeout',
+      type: 'number',
+      description: 'Default timeout in milliseconds for browser operations.',
+      isOptional: true,
+      defaultValue: '30000',
+    },
+    {
+      name: 'args',
+      type: 'string[]',
+      description:
+        'Additional Chromium launch arguments, applied when AgentBrowser launches a local browser in shared or thread scope. Ignored when connecting over cdpUrl. These are trusted application configuration, not model or request input.',
+      isOptional: true,
+    },
+    {
+      name: 'cdpUrl',
+      type: 'string | (() => string | Promise<string>)',
+      description: 'CDP WebSocket URL for connecting to an existing browser. Useful for cloud browser providers.',
+      isOptional: true,
+    },
+    {
+      name: 'scope',
+      type: "'shared' | 'thread'",
+      description:
+        "Browser instance scope. 'shared' shares one browser across all threads. 'thread' gives each thread its own browser.",
+      isOptional: true,
+      defaultValue: "'thread' (or 'shared' when cdpUrl is provided)",
+    },
+    {
+      name: 'onLaunch',
+      type: '(args: { browser: MastraBrowser }) => void | Promise<void>',
+      description: 'Callback invoked after the browser is ready.',
+      isOptional: true,
+    },
+    {
+      name: 'onClose',
+      type: '(args: { browser: MastraBrowser }) => void | Promise<void>',
+      description: 'Callback invoked before the browser closes.',
+      isOptional: true,
+    },
+    {
+      name: 'screencast',
+      type: 'ScreencastOptions',
+      description: 'Configuration for streaming browser frames to Studio.',
+      isOptional: true,
+    },
+    {
+      name: 'recording',
+      type: 'BrowserRecordingOptions',
+      description:
+        'Beta option for adding browser recording tools. Provide outputDir to add browser_record and browser_record_caption to the toolset. You can also set maxDurationMs, maxWidth, and maxHeight as defaults for every recording.',
+      isOptional: true,
+    },
+    {
+      name: 'excludeTools',
+      type: 'BrowserToolName[]',
+      description:
+        'Tool names to exclude from the browser toolset. Use this to disable specific tools for models that do not support certain capabilities, such as vision.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ## Tools

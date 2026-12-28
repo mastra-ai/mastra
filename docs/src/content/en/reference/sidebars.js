@@ -212,6 +212,7 @@ const sidebars = {
         { type: 'doc', id: 'connect/credential', label: 'credential()' },
         { type: 'doc', id: 'connect/event-fields', label: 'Event fields' },
         { type: 'doc', id: 'connect/providers', label: 'Provider toolsets' },
+        { type: 'doc', id: 'connect/slack-channel-tools', label: 'slackChannelTools()' },
         { type: 'doc', id: 'connect/tools', label: 'tools()' },
       ],
     },
@@ -419,6 +420,7 @@ const sidebars = {
       label: 'Knowledge',
       collapsed: true,
       items: [
+        { type: 'doc', id: 'knowledge/define-knowledge-config', label: 'defineKnowledgeConfig()' },
         { type: 'doc', id: 'knowledge/knowledge-class', label: 'Knowledge Class' },
         { type: 'doc', id: 'knowledge/knowledge-tools', label: 'Knowledge Tools' },
         { type: 'doc', id: 'knowledge/knowledge-memory-scopes', label: 'knowledgeMemoryScopes()' },

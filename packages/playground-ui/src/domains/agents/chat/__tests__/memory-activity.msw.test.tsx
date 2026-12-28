@@ -105,8 +105,8 @@ describe('a chat with memory activity hidden', () => {
 
     expect(await screen.findByText('Warehouse execute sql')).toBeTruthy();
     expect(screen.getByText('42 orders shipped last week.')).toBeTruthy();
-    expect(screen.getByText('knowledge-scopes')).toBeTruthy();
-    expect(screen.queryByText('current-time')).toBeNull();
+    expect(screen.getByText('Knowledge scopes')).toBeTruthy();
+    expect(screen.queryByText('Current time')).toBeNull();
     expect(screen.queryByText(/observ/i)).toBeNull();
     expect(container.querySelector('[data-om-badge]')).toBeNull();
     expect(history).toEqual(before);
@@ -116,7 +116,7 @@ describe('a chat with memory activity hidden', () => {
     const { container } = renderThread(false);
 
     expect(await screen.findByText('Warehouse execute sql')).toBeTruthy();
-    expect(screen.getByText('current-time')).toBeTruthy();
+    expect(screen.getByText('Current time')).toBeTruthy();
     expect(container.querySelectorAll('[data-om-badge]')).toHaveLength(2);
   });
 });

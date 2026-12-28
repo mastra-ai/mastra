@@ -192,6 +192,7 @@ export const sessionReadHandlers = [
         runningSessionIds: viewer.runningSessionIds,
         parkedSessionIds: viewer.parkedSessionIds,
         cardStatuses: index.cardStatuses(viewer),
+        sessionStatuses: index.sessionStatuses(viewer),
       }),
     );
   }),

@@ -36,73 +36,73 @@ The result row is saved before its scores. If a score can't be saved, for exampl
 
 <PropertiesTable
   content={[
-  {
-    name: 'experimentId',
-    type: 'string',
-    description: 'ID of the target-less experiment.',
-  },
-  {
-    name: 'itemId',
-    type: 'string',
-    description: 'ID of the dataset item this result belongs to.',
-  },
-  {
-    name: 'attempt',
-    type: 'number',
-    isOptional: true,
-    description:
-      'Attempt number for repeated trials. Defaults to `0`. Same `(experimentId, itemId, attempt)` upserts the existing row.',
-  },
-  {
-    name: 'input',
-    type: 'unknown',
-    isOptional: true,
-    description: "Input the worker ran. Defaults to the dataset item's input at the pinned version.",
-  },
-  {
-    name: 'output',
-    type: 'unknown',
-    isOptional: true,
-    description: 'Output produced by the external worker.',
-  },
-  {
-    name: 'groundTruth',
-    type: 'unknown',
-    isOptional: true,
-    description: "Expected output. Defaults to the dataset item's ground truth at the pinned version.",
-  },
-  {
-    name: 'error',
-    type: 'object | null',
-    isOptional: true,
-    description: 'Error details (`message`, optional `stack` and `code`) when the item failed.',
-  },
-  {
-    name: 'startedAt',
-    type: 'Date',
-    isOptional: true,
-    description: 'When the worker started this item.',
-  },
-  {
-    name: 'completedAt',
-    type: 'Date',
-    isOptional: true,
-    description: 'When the worker finished this item.',
-  },
-  {
-    name: 'traceId',
-    type: 'string',
-    isOptional: true,
-    description: 'Trace ID linking the result to observability data.',
-  },
-  {
-    name: 'scores',
-    type: 'array',
-    isOptional: true,
-    description:
-      'Externally computed scores (`scorerId`, `score`, optional `scorerName`, `reason`, `metadata`). Persisted to the scores store under the experiment, so they appear in comparisons alongside native scorer runs. Scores that fail to save are returned in `scoreFailures`.',
-  },
-]}
+    {
+      name: 'experimentId',
+      type: 'string',
+      description: 'ID of the target-less experiment.',
+    },
+    {
+      name: 'itemId',
+      type: 'string',
+      description: 'ID of the dataset item this result belongs to.',
+    },
+    {
+      name: 'attempt',
+      type: 'number',
+      isOptional: true,
+      description:
+        'Attempt number for repeated trials. Defaults to `0`. Same `(experimentId, itemId, attempt)` upserts the existing row.',
+    },
+    {
+      name: 'input',
+      type: 'unknown',
+      isOptional: true,
+      description: "Input the worker ran. Defaults to the dataset item's input at the pinned version.",
+    },
+    {
+      name: 'output',
+      type: 'unknown',
+      isOptional: true,
+      description: 'Output produced by the external worker.',
+    },
+    {
+      name: 'groundTruth',
+      type: 'unknown',
+      isOptional: true,
+      description: "Expected output. Defaults to the dataset item's ground truth at the pinned version.",
+    },
+    {
+      name: 'error',
+      type: 'object | null',
+      isOptional: true,
+      description: 'Error details (`message`, optional `stack` and `code`) when the item failed.',
+    },
+    {
+      name: 'startedAt',
+      type: 'Date',
+      isOptional: true,
+      description: 'When the worker started this item.',
+    },
+    {
+      name: 'completedAt',
+      type: 'Date',
+      isOptional: true,
+      description: 'When the worker finished this item.',
+    },
+    {
+      name: 'traceId',
+      type: 'string',
+      isOptional: true,
+      description: 'Trace ID linking the result to observability data.',
+    },
+    {
+      name: 'scores',
+      type: 'array',
+      isOptional: true,
+      description:
+        'Externally computed scores (`scorerId`, `score`, optional `scorerName`, `reason`, `metadata`). Persisted to the scores store under the experiment, so they appear in comparisons alongside native scorer runs. Scores that fail to save are returned in `scoreFailures`.',
+    },
+  ]}
 />
 
 ## Returns
@@ -111,13 +111,13 @@ Returns a `Promise<ExperimentResult & { scoreFailures }>`: the persisted result 
 
 <PropertiesTable
   content={[
-  {
-    name: 'scoreFailures',
-    type: 'Array<{ scorerId: string; error: string }>',
-    description:
-      'Scores that could not be saved, with the reason for each. Empty when every score was saved. The result row is saved either way.',
-  },
-]}
+    {
+      name: 'scoreFailures',
+      type: 'Array<{ scorerId: string; error: string }>',
+      description:
+        'Scores that could not be saved, with the reason for each. Empty when every score was saved. The result row is saved either way.',
+    },
+  ]}
 />
 
 ## Related

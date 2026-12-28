@@ -246,7 +246,8 @@ export class PgVector extends MastraVector<PGVectorFilter> {
                 type: info.type,
                 vectorType: info.vectorType,
               });
-              if (invalidated.has(indexName)) return;
+              // A createIndex that finished meanwhile cached its own request key; keep it.
+              if (invalidated.has(indexName) || this.createdIndexes.has(indexName)) return;
               this.createdIndexes.set(indexName, key);
               this.indexVectorTypes.set(indexName, info.vectorType);
             }),
@@ -1104,11 +1105,13 @@ export class PgVector extends MastraVector<PGVectorFilter> {
     type,
     vectorType = 'vector',
     metadataIndexes,
+    indexConfig,
   }: Omit<CreateIndexParams, 'metric'> & {
     metric?: PgMetric;
     type: IndexType | undefined;
     vectorType?: VectorType;
     metadataIndexes?: string[];
+    indexConfig?: IndexConfig;
   }) {
     const input = JSON.stringify([
       indexName,
@@ -1117,6 +1120,8 @@ export class PgVector extends MastraVector<PGVectorFilter> {
       type || 'ivfflat',
       vectorType,
       metadataIndexes?.toSorted() ?? [],
+      // The requested config, so an omitted type and an explicit IVFFlat, or changed HNSW/IVF params, get distinct keys
+      indexConfig ?? null,
     ]);
     return (await this.hasher).h32(input);
   }
@@ -1173,6 +1178,16 @@ export class PgVector extends MastraVector<PGVectorFilter> {
     }
 
     await this.setupSchemaPromise;
+  }
+
+  /** @internal Knowledge builds indexed vectors and owns their storage precision. */
+  knowledgeIndexOptions(dimension: number): Pick<PgCreateIndexParams, 'vectorType'> {
+    if (dimension > 4000) {
+      throw new Error(
+        `Knowledge received ${dimension} dimensions. PgVector indexes support at most 4000 dimensions with halfvec. Use a smaller embedding dimension.`,
+      );
+    }
+    return { vectorType: dimension > 2000 ? 'halfvec' : 'vector' };
   }
 
   async createIndex({
@@ -1242,6 +1257,7 @@ export class PgVector extends MastraVector<PGVectorFilter> {
       metric,
       vectorType,
       metadataIndexes,
+      indexConfig,
     });
     if (this.cachedIndexExists(indexName, indexCacheKey) && this.namespaceReadyIndexes.has(indexName)) {
       // we already saw this index get created and reconciled since the process started
@@ -1333,11 +1349,13 @@ export class PgVector extends MastraVector<PGVectorFilter> {
           if (await this.reconcileNamespace(indexName, client)) {
             this.namespaceReadyIndexes.add(indexName);
           }
-          this.createdIndexes.set(indexName, indexCacheKey);
           this.indexVectorTypes.set(indexName, vectorType);
 
+          this.createdIndexes.set(indexName, indexCacheKey);
+
           if (buildIndex) {
-            await this.setupIndex({ indexName, metric, indexConfig, vectorType }, client);
+            // setupIndex caches this request's key when it keeps an existing index, so the same call hits next time
+            await this.setupIndex({ indexName, metric, indexConfig, vectorType }, client, indexCacheKey);
           }
 
           if (metadataIndexes?.length) {
@@ -1396,6 +1414,7 @@ export class PgVector extends MastraVector<PGVectorFilter> {
   private async setupIndex(
     { indexName, metric, indexConfig, vectorType = 'vector' }: PgDefineIndexParams,
     client: pg.PoolClient,
+    requestCacheKey?: number,
   ) {
     const mutex = this.getMutexByName(`build-${indexName}`);
     // Use async-mutex instead of advisory lock for perf (over 2x as fast)
@@ -1451,13 +1470,15 @@ export class PgVector extends MastraVector<PGVectorFilter> {
             this.logger?.debug(
               `Index ${vectorIndexName} already exists (type: ${existingIndexInfo.type}, metric: ${existingIndexInfo.metric}), preserving existing configuration`,
             );
-            const cacheKey = await this.getIndexCacheKey({
-              indexName,
-              dimension,
-              type: existingIndexInfo.type,
-              metric: existingIndexInfo.metric,
-              vectorType: existingIndexInfo.vectorType,
-            });
+            const cacheKey =
+              requestCacheKey ??
+              (await this.getIndexCacheKey({
+                indexName,
+                dimension,
+                type: existingIndexInfo.type,
+                metric: existingIndexInfo.metric,
+                vectorType: existingIndexInfo.vectorType,
+              }));
             this.createdIndexes.set(indexName, cacheKey);
             this.indexVectorTypes.set(indexName, existingIndexInfo.vectorType);
             return;
@@ -1480,13 +1501,15 @@ export class PgVector extends MastraVector<PGVectorFilter> {
         if (configMatches) {
           this.logger?.debug(`Index ${vectorIndexName} already exists with same configuration, skipping recreation`);
           // Update cache with the existing configuration
-          const cacheKey = await this.getIndexCacheKey({
-            indexName,
-            dimension,
-            type: existingIndexInfo.type,
-            metric: existingIndexInfo.metric,
-            vectorType: existingIndexInfo.vectorType,
-          });
+          const cacheKey =
+            requestCacheKey ??
+            (await this.getIndexCacheKey({
+              indexName,
+              dimension,
+              type: existingIndexInfo.type,
+              metric: existingIndexInfo.metric,
+              vectorType: existingIndexInfo.vectorType,
+            }));
           this.createdIndexes.set(indexName, cacheKey);
           this.indexVectorTypes.set(indexName, existingIndexInfo.vectorType);
           return;
@@ -1496,6 +1519,8 @@ export class PgVector extends MastraVector<PGVectorFilter> {
         this.logger?.info(`Index ${vectorIndexName} configuration changed, rebuilding index`);
         await client.query(`DROP INDEX IF EXISTS ${vectorIndexName}`);
         this.invalidateIndexCaches(indexName);
+        // A standalone buildIndex rebuild makes any cached createIndex request stale.
+        if (requestCacheKey === undefined) this.createdIndexes.delete(indexName);
       } catch {
         this.logger?.debug(`Index ${indexName} doesn't exist yet, will create it`);
       }
@@ -2159,6 +2184,22 @@ export class PgVector extends MastraVector<PGVectorFilter> {
     } finally {
       client?.release();
     }
+  }
+
+  // Upserts require an existing index; deletion serializes with them.
+  async disposeKnowledgeIndex({ indexName }: { indexName: string }) {
+    await this.deleteIndex({ indexName });
+    if ((await this.listIndexes()).includes(indexName)) throw new Error('Knowledge index still present');
+  }
+
+  async hasKnowledgeVectors({ indexName, ids }: { indexName: string; ids: string[] }) {
+    await this.ensureNamespaceReady(indexName);
+    const { tableName } = this.getTableName(indexName);
+    const result = await this.pool.query(
+      `SELECT 1 FROM ${tableName} WHERE namespace = $1 AND vector_id = ANY($2::text[]) LIMIT 1`,
+      [DEFAULT_NAMESPACE, ids],
+    );
+    return result.rows.length > 0;
   }
 
   /**

@@ -43,46 +43,46 @@ const typedDataset = await mastra.datasets.create({
 
 <PropertiesTable
   content={[
-  {
-    name: 'name',
-    type: 'string',
-    description: 'Display name for the dataset.',
-  },
-  {
-    name: 'description',
-    type: 'string',
-    isOptional: true,
-    description: 'Description of the dataset.',
-  },
-  {
-    name: 'inputSchema',
-    type: 'StandardJSONSchemaV1',
-    isOptional: true,
-    description: 'Standard JSON Schema for item inputs.',
-  },
-  {
-    name: 'groundTruthSchema',
-    type: 'StandardJSONSchemaV1',
-    isOptional: true,
-    description: 'Standard JSON Schema for item ground truths.',
-  },
-  {
-    name: 'metadata',
-    type: 'Record<string, unknown>',
-    isOptional: true,
-    description: 'Arbitrary metadata.',
-  },
-]}
+    {
+      name: 'name',
+      type: 'string',
+      description: 'Display name for the dataset.',
+    },
+    {
+      name: 'description',
+      type: 'string',
+      isOptional: true,
+      description: 'Description of the dataset.',
+    },
+    {
+      name: 'inputSchema',
+      type: 'StandardJSONSchemaV1',
+      isOptional: true,
+      description: 'Standard JSON Schema for item inputs.',
+    },
+    {
+      name: 'groundTruthSchema',
+      type: 'StandardJSONSchemaV1',
+      isOptional: true,
+      description: 'Standard JSON Schema for item ground truths.',
+    },
+    {
+      name: 'metadata',
+      type: 'Record<string, unknown>',
+      isOptional: true,
+      description: 'Arbitrary metadata.',
+    },
+  ]}
 />
 
 ## Returns
 
 <PropertiesTable
   content={[
-  {
-    name: 'result',
-    type: 'Promise<Dataset>',
-    description: 'A Dataset instance for the newly created dataset.',
-  },
-]}
+    {
+      name: 'result',
+      type: 'Promise<Dataset>',
+      description: 'A Dataset instance for the newly created dataset.',
+    },
+  ]}
 />

@@ -109,9 +109,11 @@ describe('runTui', () => {
         'disableMcp',
         'promptSuggestions',
         'subagents',
+        'trustWorkspace',
         'unixSocketPubSub',
       ].sort(),
     );
+    expect(config.trustWorkspace).toBeTypeOf('function');
   });
 
   it('starts the session without the latest thread for --new', async () => {

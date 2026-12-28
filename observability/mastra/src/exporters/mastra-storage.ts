@@ -2,7 +2,9 @@ import type { Mastra } from '@mastra/core';
 import { MastraError, ErrorDomain, ErrorCategory } from '@mastra/core/error';
 import type { IMastraLogger } from '@mastra/core/logger';
 import type {
+  AnyExportedSpan,
   TracingEvent,
+  SpanFilteredEvent,
   InitExporterOptions,
   MetricEvent,
   LogEvent,
@@ -127,6 +129,8 @@ export class MastraStorageExporter extends BaseExporter {
   #retryTimer?: NodeJS.Timeout;
   /** Storage writes (timer, size trigger, or flush()) that haven't finished yet */
   #inFlightFlushes = new Set<Promise<void>>();
+  /** Span updates and ends that running flushes took from the buffer, and when each flush has handled its updates */
+  #flushingUpdates = new Map<BufferedEvent[], Promise<void>>();
   #pendingAnnotations = new Set<Promise<void>>();
   #feedbackWrites = new KeyedQueue();
   #emitDropEvent?: (event: ObservabilityDropEvent) => void;
@@ -458,7 +462,7 @@ export class MastraStorageExporter extends BaseExporter {
    * When `isEnd` is true, successfully flushed spans are removed from tracking.
    */
   private async flushSpanUpdates(
-    events: (TracingEvent & RetryCount)[],
+    events: (TracingEvent & RetryCount & { closeOnly?: true })[],
     deferredUpdates: BufferedEvent[],
     isEnd: boolean,
   ): Promise<FlushResult> {
@@ -478,14 +482,17 @@ export class MastraStorageExporter extends BaseExporter {
     const sent: (TracingEvent & RetryCount)[] = [];
     for (const event of events) {
       const span = event.exportedSpan;
-      const canSend = batchUpdateUnendedSpans
+      const created = batchUpdateUnendedSpans
         ? !this.#eventBuffer.isAwaitingCreate(span)
         : this.#eventBuffer.spanExists(span);
+      // A close-only end has no span data. Hold it behind the span's updates that
+      // wait for a retry, because a store rejects an update of an ended span.
+      const canSend = created && !(event.closeOnly && this.#eventBuffer.hasBufferedUpdate(span));
       if (canSend) {
         partials.push({
           traceId: span.traceId,
           spanId: span.id,
-          updates: buildUpdateSpanRecord(span),
+          updates: event.closeOnly ? { endedAt: span.endTime ?? null } : buildUpdateSpanRecord(span),
         });
         sent.push(event);
       } else {
@@ -534,6 +541,21 @@ export class MastraStorageExporter extends BaseExporter {
       this.emitDrop('tracing', 'retry-exhausted', dropped.length, error);
       return { failed: true, retryAttempt };
     }
+  }
+
+  /**
+   * Waits for the other flushes that still write an update of a span these ends close.
+   * A close-only end has no span data, and a store rejects an update of an ended span.
+   */
+  private async waitForUpdatesInFlight(ends: (TracingEvent & { closeOnly?: true })[]): Promise<void> {
+    const closed = ends.filter(end => end.closeOnly).map(end => end.exportedSpan);
+    if (closed.length === 0) return;
+    const isUpdateOfClosed = (event: BufferedEvent) =>
+      event.type === TracingEventType.SPAN_UPDATED &&
+      closed.some(span => span.id === event.exportedSpan.id && span.traceId === event.exportedSpan.traceId);
+    await Promise.all(
+      [...this.#flushingUpdates].filter(([batch]) => batch.some(isUpdateOfClosed)).map(([, handled]) => handled),
+    );
   }
 
   /**
@@ -657,6 +679,8 @@ export class MastraStorageExporter extends BaseExporter {
       throw new Error(message);
     }
     if (!this.#byteTracker) this.#eventBuffer.reset();
+    let updatesHandled!: () => void;
+    this.#flushingUpdates.set(updates, new Promise<void>(resolve => (updatesHandled = resolve)));
     try {
       const createFeedbackEvents: (FeedbackEvent & RetryCount)[] = [];
       const createLogEvents: (LogEvent & RetryCount)[] = [];
@@ -737,6 +761,9 @@ export class MastraStorageExporter extends BaseExporter {
       const deferredUpdates: BufferedEvent[] = [];
 
       flushResults.push(await this.flushSpanUpdates(updateSpanEvents, deferredUpdates, false));
+      this.#flushingUpdates.delete(updates);
+      updatesHandled();
+      await this.waitForUpdatesInFlight(endSpanEvents);
       flushResults.push(await this.flushSpanUpdates(endSpanEvents, deferredUpdates, true));
 
       let deferredDropCount = 0;
@@ -771,6 +798,8 @@ export class MastraStorageExporter extends BaseExporter {
         });
       }
     } finally {
+      this.#flushingUpdates.delete(updates);
+      updatesHandled();
       this.#eventBuffer.releaseByteBatch([...creates, ...updates]);
     }
   }
@@ -796,6 +825,32 @@ export class MastraStorageExporter extends BaseExporter {
 
     this.fallBackFromRealtimeUnderDurableExecution();
     this.#eventBuffer.addEvent({ ...event, exportedSpan: withSpanPreviews(event.exportedSpan) });
+    await this.handleBatchedFlush();
+  }
+
+  /**
+   * The end of a span whose start is stored was not exported. Set the span's
+   * end time, so it does not stay open. Strategies that write no row for a
+   * span's start have nothing to close.
+   */
+  async onSpanFilteredEvent(event: SpanFilteredEvent): Promise<void> {
+    await this.ensureInitialized();
+    if (!this.#observabilityStorage) return;
+
+    this.fallBackFromRealtimeUnderDurableExecution();
+    if (this.#resolvedStrategy !== 'realtime' && this.#resolvedStrategy !== 'batch-with-updates') return;
+
+    // Ride the span end path, so the close waits for the span's create and is retried the same way.
+    this.#eventBuffer.addEvent({
+      type: TracingEventType.SPAN_ENDED,
+      exportedSpan: {
+        id: event.spanId,
+        traceId: event.traceId,
+        endTime: event.endTime,
+        isEvent: false,
+      } as AnyExportedSpan,
+      closeOnly: true,
+    });
     await this.handleBatchedFlush();
   }
 

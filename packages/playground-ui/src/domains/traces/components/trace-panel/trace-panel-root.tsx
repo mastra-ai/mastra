@@ -108,9 +108,12 @@ export function TracePanelRoot({
   const [ownMainView, setOwnMainView] = useState<TraceMainView>('spans');
   const [isScoring, setScoring] = useState(false);
   const [isScoresOpen, setScoresOpen] = useState(false);
+  // The span the reader just closed, and on which trace: another trace never shows it.
+  const [closedSpan, setClosedSpan] = useState<{ traceId?: string; spanId: string }>();
 
   const rootSpan = getTraceRootSpan(spans, anchorSpanId);
   const layoutKey = rootSpan ? (rootSpan.entityType ?? 'unknown') : entityType === null ? 'unknown' : entityType;
+  const resolvedSpanId = resolveSelectedSpanId(selectedSpanId, ownSelectedSpanId);
 
   const value: TracePanelContextValue = {
     traceId: traceId ?? '',
@@ -118,12 +121,15 @@ export function TracePanelRoot({
     anchorSpanId,
     rootSpan,
     layoutKey,
-    selectedSpanId: resolveSelectedSpanId(selectedSpanId, ownSelectedSpanId),
+    selectedSpanId: resolvedSpanId,
     keepSpan,
     selectSpan: spanId => {
+      setClosedSpan(!spanId && resolvedSpanId ? { traceId, spanId: resolvedSpanId } : undefined);
       setOwnSelectedSpanId(spanId);
       onSpanSelect?.(spanId);
     },
+    closedSpanId: closedSpan && closedSpan.traceId === traceId ? closedSpan.spanId : undefined,
+    clearClosedSpan: () => setClosedSpan(undefined),
     query: searchQuery ?? ownQuery,
     setQuery: query => {
       setOwnQuery(query);

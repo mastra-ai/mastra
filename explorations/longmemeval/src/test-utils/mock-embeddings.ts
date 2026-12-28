@@ -1,3 +1,4 @@
+import type { EmbeddingModelV3 } from '@ai-sdk/provider';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 
@@ -14,9 +15,14 @@ try {
 /**
  * Mock embedding function that returns fixture embeddings or generates random ones
  */
-export function createMockEmbedding() {
+export function createMockEmbedding(): EmbeddingModelV3 {
   return {
-    doEmbed: async ({ values }: { values: string[] }) => {
+    specificationVersion: 'v3',
+    provider: 'fixture',
+    modelId: 'fixture-embedding',
+    maxEmbeddingsPerCall: undefined,
+    supportsParallelCalls: true,
+    doEmbed: async ({ values }) => {
       const embeddings = values.map(text => {
         // Return fixture embedding if available
         if (fixtureEmbeddings[text]) {
@@ -34,7 +40,7 @@ export function createMockEmbedding() {
         return embedding;
       });
 
-      return { embeddings };
+      return { embeddings, warnings: [] };
     },
   };
 }

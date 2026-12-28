@@ -3,6 +3,7 @@ import type { MastraDBMessage } from '../memory/types';
 import { MASTRA_INHERITED_MEMORY_KEY } from '../request-context';
 import type { RequestContext } from '../request-context';
 import type { MemoryStorage } from '../storage/domains/memory/base';
+import type { AdmissionAnswer } from './durable/thread-hold/thread-store-lookup';
 import { mastraDBMessageToSignal } from './signals';
 import type { CreatedAgentSignal } from './signals';
 
@@ -15,20 +16,27 @@ export type ThreadSignalsStore = { store: MemoryStorage; threadId: string; resou
 type SignalQueueOwner = {
   id: string;
   __usesSharedRunLog?: () => boolean;
+  __hasDurableExecution?: () => boolean;
+  __hasFixedMemory?: () => boolean;
+  __findThreadStore?: () => AdmissionAnswer;
   hasOwnMemory?: () => boolean;
   getMemory: (options: { requestContext?: RequestContext }) => Promise<MastraMemory | undefined>;
 };
 
-/** The memory domain of `memory`'s storage, when it keeps pending signals. */
-export async function pendingSignalsStoreOf(memory: MastraMemory | undefined): Promise<MemoryStorage | undefined> {
+/** `memory`'s storage, or `undefined` for a memory without storage, which keeps nothing. */
+export function memoryStorageOf(memory: MastraMemory | undefined): MastraMemory['storage'] | undefined {
   if (!memory) return undefined;
-  let storage: MastraMemory['storage'];
   try {
-    storage = memory.storage;
+    return memory.storage;
   } catch {
-    // A memory without storage keeps nothing.
     return undefined;
   }
+}
+
+/** The memory domain of `memory`'s storage, when it keeps pending signals. */
+export async function pendingSignalsStoreOf(memory: MastraMemory | undefined): Promise<MemoryStorage | undefined> {
+  const storage = memoryStorageOf(memory);
+  if (!storage) return undefined;
   const store = await storage.getStore('memory');
   return store?.supportsPendingSignals ? store : undefined;
 }
@@ -55,12 +63,21 @@ export function storedRowsToSignals(
 /**
  * Whether a run this agent starts on a thread may keep its signals in memory
  * storage, from what is known without resolving its memory: it runs on the
- * evented engine and has memory. Runs that fail this keep their signals in the
- * thread runtime's in-process queues.
+ * evented engine and has memory, or its memory store holds its threads. Runs
+ * that fail this keep their signals in the thread runtime's in-process queues.
  */
 export function maySignalsBeStored(agent: unknown, requestContext?: RequestContext): boolean {
   const owner = agent as SignalQueueOwner | undefined;
-  if (typeof owner?.__usesSharedRunLog !== 'function' || !owner.__usesSharedRunLog()) return false;
+  if (typeof owner?.__usesSharedRunLog !== 'function') return false;
+  // Only the run's request context tells which memory a function returns.
+  const hasFunctionMemory = owner.hasOwnMemory?.() && owner.__hasFixedMemory?.() === false;
+  if (hasFunctionMemory) return owner.__hasDurableExecution?.() === true;
+
+  const store = owner.__findThreadStore?.();
+  const isKnown = !(store instanceof Promise);
+  if (store && isKnown) return true;
+
+  if (!owner.__usesSharedRunLog()) return false;
   if (owner.hasOwnMemory?.()) return true;
   const inherited = requestContext?.getRaw(MASTRA_INHERITED_MEMORY_KEY) as { agentId?: string } | undefined;
   return inherited?.agentId === owner.id;

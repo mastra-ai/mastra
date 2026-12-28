@@ -206,7 +206,13 @@ export class E2BFactorySandbox extends FactorySandbox<E2BFactorySandboxSettings>
   }
 
   async #getBuild(compositeId: string, logsOffset?: number): Promise<FactorySandboxBuild> {
-    const { templateId, buildId } = splitBuildId(compositeId);
+    const parts = splitBuildId(compositeId);
+    // An id recorded under another sandbox provider cannot name an E2B build.
+    // Let Factory replace it instead of blocking every build on the stale id.
+    if (parts === null) {
+      return { buildId: compositeId, status: 'unknown' };
+    }
+    const { templateId, buildId } = parts;
     if (buildId === EXISTING_BUILD) {
       return { buildId: compositeId, templateId, status: 'ready' };
     }
@@ -263,10 +269,10 @@ function describeApiError(error: unknown): string {
 }
 
 /** `<templateId>:<buildId>`, split on the last colon because a template ref itself carries one (`name:sha-<head>`). */
-function splitBuildId(compositeId: string): { templateId: string; buildId: string } {
+function splitBuildId(compositeId: string): { templateId: string; buildId: string } | null {
   const at = compositeId.lastIndexOf(':');
   if (at <= 0 || at === compositeId.length - 1) {
-    throw new Error(`Invalid E2B build id "${compositeId}": expected "<templateId>:<buildId>"`);
+    return null;
   }
   return { templateId: compositeId.slice(0, at), buildId: compositeId.slice(at + 1) };
 }

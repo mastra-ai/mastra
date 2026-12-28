@@ -2,8 +2,11 @@ import type { PubSub } from '../events/pubsub';
 import type { IMastraLogger } from '../logger';
 import type { Mastra } from '../mastra';
 import type { ExtendedRunRegistry } from './durable/run-registry';
+import type { AdmissionAnswer } from './durable/thread-hold/thread-store-lookup';
 import type { AgentStreamBus } from './streams/bus';
 import type { AgentRunRecord } from './streams/run-records';
+import { LeaseThreadHold } from './thread-hold/lease-thread-hold';
+import type { PickedThreadHold, ThreadHoldOptions } from './thread-hold/thread-hold';
 
 /** The resource and thread a run belongs to, which the server authorizes callers against. */
 export interface AgentRunOwner {
@@ -37,7 +40,8 @@ export interface SuspendedRequestContextLookup {
  * engine (default or evented). Engines are hostless: they take explicit inputs and return
  * outcomes, and never hold or call back into the Agent.
  *
- * This module only has type imports, so it always finishes loading before an engine extends it.
+ * Keep imports here to types and to modules that import only types, so that this one always finishes loading before an
+ * engine extends it.
  */
 export abstract class AgentExecutionEngine {
   constructor(
@@ -92,4 +96,9 @@ export abstract class AgentExecutionEngine {
 
   /** The value of `key` in the request context a suspended run saved, or undefined. */
   abstract getSuspendedRequestContextValue(lookup: SuspendedRequestContextLookup): Promise<unknown>;
+
+  /** How this agent's runs hold a thread. `_findStore` finds the memory store that could do it. */
+  threadHold(options: ThreadHoldOptions, _findStore: () => AdmissionAnswer): PickedThreadHold {
+    return new LeaseThreadHold(options);
+  }
 }

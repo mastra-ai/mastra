@@ -1,6 +1,11 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { standardSchemaToJSONSchema } from '../../schema';
 import type { KnowledgeStorage, KnowledgeSequencesStorage } from '../../storage/domains/knowledge';
+import {
+  KNOWLEDGE_SEQUENCE_POSITION,
+  MAX_KNOWLEDGE_SEQUENCE_ITEM_LINKS,
+  MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE,
+} from '../../storage/domains/knowledge';
 import { InMemoryStore } from '../../storage/mock';
 import { knowledgeMemoryScopes } from '../declarations';
 import { Knowledge } from '../index';
@@ -9,7 +14,6 @@ import { KnowledgeSchemaRuntime } from '../schema-runtime';
 import { agentRunContext } from './agent-run-context';
 
 type Result = Record<string, any>;
-const minutes = (n: number) => new Date(Date.now() + n * 60_000).toISOString();
 
 describe('knowledge_sequence: agents write their own items', () => {
   let storage: InMemoryStore;
@@ -70,6 +74,68 @@ describe('knowledge_sequence: agents write their own items', () => {
 
     const read = await sam()('knowledge_read', { page: appended.item.ref });
     expect(read.item).toMatchObject({ ref: appended.item.ref, title: 'Shipped v2', version: 1 });
+  });
+
+  it('states the item title, link title, link count and position limits Core enforces', () => {
+    const properties = propertiesOf('knowledge_sequence') as Record<string, any>;
+    expect(properties.title).toMatchObject({ maxLength: MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE });
+    expect(properties.title.description).toContain(`at most ${MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE} UTF-16 code units`);
+    expect(properties.links).toMatchObject({ maxItems: MAX_KNOWLEDGE_SEQUENCE_ITEM_LINKS });
+    expect(properties.links.items.properties.title).toMatchObject({ maxLength: MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE });
+    expect(properties.links.description).toContain(`at most ${MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE} UTF-16 code units`);
+    expect(properties.position).toMatchObject({ pattern: KNOWLEDGE_SEQUENCE_POSITION.source });
+  });
+
+  it('refuses an over-long title at the tool boundary', async () => {
+    const log = await sequence('Deploys');
+    const result = await sam()('knowledge_sequence', {
+      op: 'append',
+      in: log.ref,
+      title: 'x'.repeat(MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE + 1),
+    });
+    expect(result).toMatchObject({ error: true });
+    expect((await sequences.listItems({ sequenceId: log.id, read: 'all' as never, limit: 10 })).items).toHaveLength(0);
+  });
+
+  it('measures both title fields in UTF-16 code units, as storage does', async () => {
+    const log = await sequence('Deploys');
+    const fits = '😀'.repeat(MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE / 2);
+    const over = '😀'.repeat(MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE / 2 + 1);
+    expect([fits.length, [...over].length]).toEqual([MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE, 151]);
+    const url = 'https://example.com';
+
+    const accepted = await sam()('knowledge_sequence', {
+      op: 'append',
+      in: log.ref,
+      title: fits,
+      links: [{ url, title: fits }],
+    });
+    expect(accepted.error).toBeUndefined();
+    expect(accepted.item.title).toBe(fits);
+
+    for (const input of [{ title: over }, { links: [{ url, title: over }] }]) {
+      const refused = await sam()('knowledge_sequence', { op: 'append', in: log.ref, ...input });
+      expect(refused).toMatchObject({ error: true });
+      expect(refused.message).toContain(`at most ${MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE} UTF-16 code units`);
+    }
+    expect((await sequences.listItems({ sequenceId: log.id, read: 'all' as never, limit: 10 })).items).toHaveLength(1);
+  });
+
+  it('attributes activity to each host caller without transferring agent ownership', async () => {
+    const log = await sequence('Deploys');
+    const write = async (author: string, input: Record<string, unknown>) => {
+      const tool = knowledge.createTools({ author }).knowledge_sequence!;
+      return (await tool.execute!(input as never, agentRunContext('sam', ['org:acme']) as never)) as Result;
+    };
+    const first = 'user:alex via client:one';
+    const second = 'user:lee via client:two';
+    const { item } = await write(first, { op: 'append', in: log.ref, body: 'first' });
+    const edited = await write(second, { op: 'edit', item: item.ref, version: item.version, body: 'second' });
+    const [stored] = (await sequences.listItems({ sequenceId: log.id, read: 'all' as never, limit: 10 })).items;
+    expect(stored!.writtenBy).toBe('agent:sam');
+    expect(stored!.externalId).toMatch(/^agent:sam\//);
+    await write(first, { op: 'remove', item: item.ref, version: edited.item.version });
+    expect((await events(log.id)).map(event => event.provenance.author).sort()).toEqual([first, first, second]);
   });
 
   it('edits and removes an item with only the version a read returned', async () => {
@@ -274,12 +340,13 @@ describe('knowledge_sequence: agents write their own items', () => {
 
   it('writes nothing when the page ref for the response cannot be read', async () => {
     const log = await sequence('Deploys');
-    const getPages = store.getPages.bind(store);
-    store.getPages = async () => {
-      throw new Error('read failed');
-    };
-    await expect(sam()('knowledge_sequence', { op: 'append', in: log.id, body: 'x' })).rejects.toThrow(/read failed/);
-    store.getPages = getPages;
+    const chains = vi.spyOn(store, 'getPageChains').mockRejectedValueOnce(new Error('read failed'));
+    try {
+      await expect(sam()('knowledge_sequence', { op: 'append', in: log.id, body: 'x' })).rejects.toThrow(/read failed/);
+      expect(chains).toHaveBeenCalledOnce();
+    } finally {
+      chains.mockRestore();
+    }
     expect((await sequences.listItems({ sequenceId: log.id, read: 'all' as never, limit: 10 })).items).toEqual([]);
   });
 
@@ -356,22 +423,36 @@ describe('knowledge_sequence: agents write their own items', () => {
     await expect(sam()('knowledge_sequence', { op: 'remove', item: ref, version: 1 })).rejects.toThrow(/not found/i);
   });
 
-  it('keeps occurredAt within a minute ahead and a day back', async () => {
-    const log = await sequence('Deploys');
-    await expect(
-      sam()('knowledge_sequence', { op: 'append', in: log.ref, body: 'future', occurredAt: minutes(2) }),
-    ).rejects.toThrow(/occurredAt/);
-    await expect(
-      sam()('knowledge_sequence', { op: 'append', in: log.ref, body: 'old', occurredAt: minutes(-25 * 60) }),
-    ).rejects.toThrow(/occurredAt/);
-    const inside = await sam()('knowledge_sequence', {
-      op: 'append',
-      in: log.ref,
-      body: 'ok',
-      occurredAt: minutes(-60),
-    });
-    expect(inside.item.body).toBe('ok');
-  });
+  it.each(['2026-10-01T00:00:00Z', '2100-01-01T00:00:00Z'])(
+    'accepts occurredAt %s and preserves it through edits and timeline reads',
+    async occurredAt => {
+      const log = await sequence('Deploys');
+      const dates = [occurredAt, '2026-12-01T00:00:00Z'];
+      for (const date of dates) {
+        const { item } = await sam()('knowledge_sequence', {
+          op: 'append',
+          in: log.ref,
+          body: 'event',
+          occurredAt: date,
+        });
+        expect(item.occurredAt).toBe(new Date(date).toISOString());
+        const edited = await sam()('knowledge_sequence', {
+          op: 'edit',
+          item: item.ref,
+          version: item.version,
+          body: 'edited',
+        });
+        expect(edited.item.occurredAt).toBe(item.occurredAt);
+      }
+      const read = await sam()('knowledge_read', { page: log.ref });
+      expect(read.sequence.items.map((item: Result) => item.occurredAt)).toEqual(
+        dates
+          .map(date => new Date(date).toISOString())
+          .sort()
+          .reverse(),
+      );
+    },
+  );
 
   it('preserves metadata from the version being edited after the preflight read goes stale', async () => {
     const log = await sequence('Deploys');

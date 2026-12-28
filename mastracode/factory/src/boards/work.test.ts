@@ -78,17 +78,19 @@ describe('the Work board seed', () => {
       },
       'pr-review': {
         runner: { agentId: 'code-agent', skill: 'factory-review', context: 'review' },
-        exitTool: undefined,
+        exitTool: { id: 'source_control_review_change_request', autoApprove: false },
         autoStart: undefined,
         autoStartWhen: undefined,
         nextPhases: ['intake', 'planning', 'execute', 'done', 'canceled'],
       },
     });
     expect(workBoard.tools).toEqual({});
-    // Pull request review ends with an outcome: approval keeps the card, requested changes send it back to Building.
+    // Pull request review ends with the published review: approval keeps the card, requested changes
+    // send it back to Building, and changes for someone else's pull request keep it for its author.
     expect(workBoard.phases['pr-review']!.outcomes).toEqual([
       { key: 'approve', label: 'Approved', to: 'pr-review' },
       { key: 'request-changes', label: 'Changes requested', to: 'execute' },
+      { key: 'author-changes', label: 'Changes requested from the author', to: 'pr-review' },
     ]);
   });
 
