@@ -393,16 +393,17 @@ jobs:
           permission-issues: write
 
       # The commit stable_build built (it checked that it is the approved one).
-      - name: Re-checkout with app token
+      # Dependencies are installed below with scripts on, so the token is not saved in git
+      # config. Only the push steps get it, through a credential helper.
+      - name: Re-checkout
         uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
         timeout-minutes: 20
         with:
-          token: ${{ steps.app-auth.outputs.token }}
           ref: ${{ needs.stable_build.outputs.base }}
           fetch-depth: 0
           filter: blob:none
           fetch-tags: true
-          persist-credentials: true
+          persist-credentials: false
 
       - name: Download build output
         uses: actions/download-artifact@484a0b528fb4d7bd804637ccb632e47a0e638317
@@ -437,7 +438,8 @@ jobs:
           package-manager-cache: false
 
       - name: Ensure npm 11.5.1+ for OIDC
-        run: npm install -g npm@latest
+        # Pinned: this job can publish to npm. Keep in step with setup-pnpm-node.
+        run: npm install -g npm@11.21.3
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -454,7 +456,11 @@ jobs:
         if: needs.stable_build.outputs.versioned == 'true' && !inputs.dry_run
         run: git push origin "HEAD:refs/heads/$PUSH_BRANCH"
         env:
-          GITHUB_TOKEN: ${{ steps.app-auth.outputs.token }}
+          # A credential helper for this step only hands git the token.
+          DANE_TOKEN: ${{ steps.app-auth.outputs.token }}
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: credential.https://github.com.helper
+          GIT_CONFIG_VALUE_0: '!f() { if [ "$1" = get ]; then echo username=x-access-token; echo "password=$DANE_TOKEN"; fi; }; f'
           PUSH_BRANCH: ${{ env.RELEASE_BRANCH == 'true' && github.ref_name || 'main' }}
 
       # On a release branch, publish under pre-latest so users see nothing while
@@ -542,9 +548,7 @@ jobs:
             refs=()
             for tag in "${tags[@]:i:10}"; do refs+=("refs/tags/$tag:refs/tags/$tag"); done
             for attempt in 1 2 3; do
-              # The empty value drops the header the re-checkout saved with the
-              # first token, so git authenticates through the helper's fresh one.
-              if git -c http.https://github.com/.extraheader= push origin "${refs[@]}"; then break; fi
+              if git push origin "${refs[@]}"; then break; fi
               if [[ $attempt == 3 ]]; then exit 1; fi
               sleep $((attempt * 15))
             done
@@ -628,15 +632,16 @@ jobs:
           repositories: ${{ github.event.repository.name }}
           permission-contents: write
 
-      - name: Re-checkout with app token
+      # setup-pnpm-node installs dependencies with scripts on, so the token is not saved in
+      # git config. Only the push step gets it, through a credential helper.
+      - name: Re-checkout
         uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
         timeout-minutes: 20
         with:
-          token: ${{ steps.app-auth.outputs.token }}
           fetch-depth: 0
           # Partial clone: full history without every historical file version.
           filter: blob:none
-          persist-credentials: true
+          persist-credentials: false
 
       - name: Setup pnpm and Node.js
         uses: ./.github/actions/setup-pnpm-node
@@ -662,7 +667,10 @@ jobs:
           git rebase origin/main
           git push origin HEAD:main
         env:
-          GITHUB_TOKEN: ${{ steps.app-auth.outputs.token }}
+          DANE_TOKEN: ${{ steps.app-auth.outputs.token }}
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: credential.https://github.com.helper
+          GIT_CONFIG_VALUE_0: '!f() { if [ "$1" = get ]; then echo username=x-access-token; echo "password=$DANE_TOKEN"; fi; }; f'
 
   # ===========================================
   # SNAPSHOT & PLAYGROUND SNAPSHOT: Manual trigger only (non-main branches)

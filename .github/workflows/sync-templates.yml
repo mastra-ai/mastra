@@ -166,6 +166,7 @@ jobs:
           private-key: ${{ secrets.DANE_APP_PRIVATE_KEY }}
           # Org-wide on purpose: a token cannot be scoped to a repository that does not exist yet,
           # and the same token must be able to push the first commit to the repository it creates.
+          allow-org-wide: 'true'
           owner: mastra-ai
           permission-contents: write
           permission-administration: write

@@ -13,6 +13,10 @@ inputs:
   repositories:
     description: 'Optional list of repos to scope the token to'
     required: false
+  allow-org-wide:
+    description: "Set to 'true' to allow owner without repositories, which mints a token for every repository the app can reach. An empty repositories value fails otherwise."
+    required: false
+    default: 'false'
   permission-contents:
     description: "Optional token permission for repository contents. Can be 'read' or 'write'."
     required: false
@@ -52,6 +56,19 @@ outputs:
 runs:
   using: 'composite'
   steps:
+    # A repositories list computed at run time can come out empty. With owner set, that would
+    # silently widen the token to the whole org, so stop unless the caller opted in.
+    - name: Refuse an org-wide token unless asked for
+      if: ${{ inputs.owner != '' && inputs.allow-org-wide != 'true' }}
+      shell: bash
+      env:
+        REPOSITORIES: ${{ inputs.repositories }}
+      run: |
+        if [ -z "${REPOSITORIES//[[:space:],]/}" ]; then
+          echo "::error::owner is set but repositories is empty, which would mint a token for every repository in the org. Pass repositories, or allow-org-wide: 'true' if that is intended."
+          exit 1
+        fi
+
     - id: app-token
       uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1
       with:
