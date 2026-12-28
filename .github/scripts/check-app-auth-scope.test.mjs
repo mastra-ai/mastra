@@ -283,11 +283,12 @@ jobs:
 `;
 
 test('rejects secrets: inherit to a workflow the check does not read', () => {
-  for (const uses of [
-    'some-org/repo/.github/workflows/release.yml@v1',
-    'mastra-ai/mastra/.github/workflows/x.yml@main',
+  for (const [uses, secrets] of [
+    ['some-org/repo/.github/workflows/release.yml@v1', 'inherit'],
+    ['mastra-ai/mastra/.github/workflows/x.yml@main', 'inherit'],
+    ['some-org/repo/.github/workflows/release.yml@v1', 'Inherit'],
   ]) {
-    const { problems } = checkWorkflow('inherit.yml', caller(uses, 'inherit'), new Map());
+    const { problems } = checkWorkflow('inherit.yml', caller(uses, secrets), new Map());
     assert.equal(problems.length, 1, JSON.stringify(problems));
     assert.match(problems[0], /inherit\.yml: job "call" passes `secrets: inherit` to/);
   }
@@ -315,6 +316,9 @@ jobs:
           ALL: \${{ toJSON(secrets) }}
           SPACED: \${{ toJson( secrets ) }}
           DYNAMIC: \${{ secrets[inputs.name] }}
+          CASED_DYNAMIC: \${{ Secrets[inputs.name] }}
+          CASED_ALL: \${{ toJSON(SECRETS) }}
+          CASED_NAMED: \${{ Secrets.NPM_TOKEN }}
           NAMED: \${{ secrets.NPM_TOKEN }}
           INDEXED: \${{ secrets['NPM_TOKEN'] }}
           DOUBLE_QUOTED: \${{ secrets[ "NPM_TOKEN" ] }}
@@ -322,10 +326,12 @@ jobs:
           PROPERTY: \${{ inputs.secrets }}
 `;
   const { problems } = checkWorkflow('whole.yml', text, new Map());
-  assert.equal(problems.length, 3, JSON.stringify(problems));
+  assert.equal(problems.length, 5, JSON.stringify(problems));
   assert.match(problems[0], /whole\.yml: `jobs\.dump\.steps\.0\.env\.ALL` passes the whole `secrets` context/);
   assert.match(problems[1], /`jobs\.dump\.steps\.0\.env\.SPACED` passes the whole/);
   assert.match(problems[2], /`jobs\.dump\.steps\.0\.env\.DYNAMIC` passes the whole/);
+  assert.match(problems[3], /`jobs\.dump\.steps\.0\.env\.CASED_DYNAMIC` passes the whole/);
+  assert.match(problems[4], /`jobs\.dump\.steps\.0\.env\.CASED_ALL` passes the whole/);
 });
 
 test('rejects token actions and app-auth inside other composite actions', () => {

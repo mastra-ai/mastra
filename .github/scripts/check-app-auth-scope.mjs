@@ -74,7 +74,8 @@ const lowercaseKeys = inputs =>
 // e.g. `toJSON(secrets)` or `secrets[inputs.name]`. That hands over every
 // secret, the app private key included, without naming it. Only a literal name
 // is exempt; part of a longer name, like `inputs.my-secrets`, is not the context.
-const WHOLE_SECRETS = /(?<![\w.-])secrets(?![\w-])(?!\s*(\.\s*\w|\[\s*(['"])[^'"]+\2\s*\]))/;
+// The runner reads context names regardless of case, so `SECRETS` counts too.
+const WHOLE_SECRETS = /(?<![\w.-])secrets(?![\w-])(?!\s*(\.\s*\w|\[\s*(['"])[^'"]+\2\s*\]))/i;
 
 // Yields every string in `value` with the path of keys that leads to it.
 function* strings(value, keys = []) {
@@ -200,7 +201,10 @@ export function checkWorkflow(file, text, exceptions = SCOPE_EXCEPTIONS) {
     problems.push(...checkTokenActions(where, job?.steps));
     // A local reusable workflow is scanned as its own file; any other callee is
     // never read, so it must not receive every secret.
-    if (job?.secrets === 'inherit' && !String(job?.uses ?? '').startsWith('./.github/workflows/')) {
+    if (
+      String(job?.secrets ?? '').toLowerCase() === 'inherit' &&
+      !String(job?.uses ?? '').startsWith('./.github/workflows/')
+    ) {
       problems.push(
         `${file}: job "${jobId}" passes \`secrets: inherit\` to ${job?.uses ?? 'a workflow'}, which this check does not read, ` +
           'so it gets the app private key. Pass only the secrets it needs.',
