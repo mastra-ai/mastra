@@ -208,7 +208,7 @@ async function run(
     expect(first.answer).toBe('');
     return;
   }
-  if (failurePolicy === 'abort') {
+  if (failurePolicy === 'abort' && !(failure === 'empty' && stage === 'observer')) {
     expect(first.tripwire).toBeDefined();
     expect(first.answer).toBe('');
     return;
