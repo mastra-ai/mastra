@@ -46,9 +46,15 @@ jobs:
           if [ -z "$PR_NUMBER" ]; then
             CANDIDATE=$(printf '%s\n' "${COMMIT_SUBJECT%%$'\n'*}" | sed -nE 's/.*\(#([0-9]+)\)$/\1/p')
             if [ -n "$CANDIDATE" ]; then
-              # A "(#N)" that is an issue, not a PR, returns 404: treat it as no match.
-              PR_NUMBER=$({ gh api "repos/${GITHUB_REPOSITORY}/pulls/${CANDIDATE}" 2>/dev/null || true; } \
-                | jq -r --arg sha "$GITHUB_SHA" "${merged_as_this_commit} | .number")
+              # A "(#N)" that is an issue, not a PR, returns 404: treat it as no
+              # match. Any other error fails the run rather than ending in a warning.
+              gh_err=$(mktemp)
+              if PR_JSON=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${CANDIDATE}" 2>"$gh_err"); then
+                PR_NUMBER=$(jq -r --arg sha "$GITHUB_SHA" "${merged_as_this_commit} | .number" <<<"$PR_JSON")
+              elif ! grep -q 'HTTP 404' "$gh_err"; then
+                cat "$gh_err" >&2
+                exit 1
+              fi
             fi
           fi
 
