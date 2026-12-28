@@ -30,6 +30,7 @@ import type { Agent } from '../../agent';
 import { convertMessages, coreContentToString, MessageList } from '../../message-list';
 import type { SerializedMessageListState } from '../../message-list/state';
 import { isTerminalToolInvocationState } from '../../message-list/utils/tool-invocation-state';
+import { mergeSuggestNextPrompt, resolveSuggestNextPrompt } from '../../prompt-suggestion/types';
 import { runHookEventId } from '../../run-hooks';
 import { undoSavedResponseMessages } from '../../save-queue/undo-saved-response-messages';
 import { restoreRunAgentScopes } from '../../scopes';
@@ -45,7 +46,7 @@ import { leavesOutputProcessorsToCaller } from '../utils/call-output-processors'
 import { applyCarriedProcessorState } from '../utils/carried-processor-state';
 import { fireDurableRunHooks } from '../utils/fire-run-hooks';
 import { installOutputProcessors } from '../utils/output-pipeline';
-import { resolveRuntimeDependencies } from '../utils/resolve-runtime';
+import { resolveRunAgent, resolveRuntimeDependencies } from '../utils/resolve-runtime';
 import { foldBackgroundResults } from './shared/background-results';
 import { hydrateMessageListState } from './shared/message-list-state';
 
@@ -86,6 +87,11 @@ export interface DurableFinishSideEffectsResult {
    * before FINISH so the chunk lands first, matching the in-process loop.
    */
   titleForStream?: Promise<string | undefined>;
+  /**
+   * Predicts, saves and pushes the user's next message, when the run asked for it. Never throws. Await it
+   * last: after FINISH, so no caller waits for it, and inside the step, so no worker abandons it.
+   */
+  suggestNextPrompt?: () => Promise<void>;
   /** Chunks from the `structuredOutput.model` structuring pass, to publish before FINISH. */
   structuredOutputChunks?: ChunkType[];
   /** The validated `structuredOutput` object, when the run asked for one. */
@@ -635,31 +641,42 @@ export async function runDurableFinishSideEffects({
       });
   }
 
-  // Not awaited, so it never holds FINISH. Durable runs carry no `serverless.waitUntil`
-  // (see durable-parity.test-d.ts), so nothing keeps it alive on serverless.
-  // A regular run already passed the memory write check above. An OM run skipped it, so like its
-  // title, a denied suggestion is skipped rather than failing the completed turn.
-  const startPromptSuggestion = registryEntry?.startPromptSuggestion;
-  const finishReason = outputResult?.finishReason;
+  let suggestNextPrompt: (() => Promise<void>) | undefined;
   if (
-    startPromptSuggestion &&
+    initData.options?.suggestNextPrompt &&
     durableState?.threadId &&
     durableState?.resourceId &&
     !durableState.memoryConfig?.readOnly &&
-    finishReason !== 'abort' &&
-    finishReason !== 'error' &&
-    finishReason !== 'suspended'
+    !['abort', 'error', 'suspended', 'tripwire'].includes(outputResult?.finishReason ?? '')
   ) {
     const { threadId, resourceId, observationalMemory } = durableState;
-    void (async () => {
-      if (observationalMemory) {
-        await authorizeMemory!(MastraFGAPermissions.MEMORY_READ);
-        await authorizeMemory!(MastraFGAPermissions.MEMORY_WRITE);
+    // Read now: once FINISH is out, the caller can drop the run's registry entry.
+    const generatePromptSuggestion = registryEntry?.generatePromptSuggestion;
+    const suggestionArgs = { runId, threadId, resourceId, requestContext: effectiveRequestContext, tracingContext };
+    suggestNextPrompt = async () => {
+      try {
+        // A regular run already passed the memory write check above. An OM run skipped it, so like its
+        // title, a denied suggestion is skipped rather than failing the completed turn.
+        if (observationalMemory) {
+          await authorizeMemory!(MastraFGAPermissions.MEMORY_READ);
+          await authorizeMemory!(MastraFGAPermissions.MEMORY_WRITE);
+        }
+        if (generatePromptSuggestion) {
+          await generatePromptSuggestion(suggestionArgs);
+        } else if (mastra) {
+          // This process did not prepare the run, so it only has the settings of the agent's defaults.
+          const agent = await resolveRunAgent(mastra as Mastra, initData.agentId, runId, initData.agentVersionId);
+          const defaults = await agent.getDefaultOptions({ requestContext: effectiveRequestContext });
+          const config = resolveSuggestNextPrompt(mergeSuggestNextPrompt(true, defaults.suggestNextPrompt));
+          const agentMemory = memory ?? (await agent.getMemory({ requestContext: effectiveRequestContext }));
+          if (config && agentMemory) {
+            await agent.__suggestNextPromptAfterRun({ ...suggestionArgs, config, memory: agentMemory });
+          }
+        }
+      } catch (error) {
+        effectiveLogger.warn('[DurableAgent] Skipped the prompt suggestion', { runId, error });
       }
-      await startPromptSuggestion({ threadId, resourceId, requestContext: effectiveRequestContext });
-    })().catch(error => {
-      effectiveLogger.warn('[DurableAgent] Skipped the prompt suggestion', { runId, error });
-    });
+    };
   }
 
   return {
@@ -670,6 +687,7 @@ export async function runDurableFinishSideEffects({
     rewrittenStepTexts,
     titleGeneration,
     titleForStream,
+    suggestNextPrompt,
     structuredOutputChunks,
     object,
     outputResultChunks,

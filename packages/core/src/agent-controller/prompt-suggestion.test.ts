@@ -1,9 +1,12 @@
 import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-sdk-v5/test';
 import { describe, expect, it, vi } from 'vitest';
+import { z } from 'zod/v4';
 import { Agent } from '../agent';
+import type { ToolsInput } from '../agent';
 import { MockMemory } from '../memory/mock';
 import { getThreadPromptSuggestion } from '../memory/types';
 import { InMemoryStore } from '../storage/mock';
+import { createTool } from '../tools';
 import { AgentController } from './agent-controller';
 import { createMockWorkspace } from './test-utils';
 import type { AgentControllerEvent } from './types';
@@ -35,8 +38,37 @@ function createTextModel(text: string) {
   });
 }
 
+/** Calls a tool, then answers `text`. */
+function createToolThenTextModel(toolName: string, input: unknown, text: string) {
+  return new MockLanguageModelV2({
+    doStream: async ({ prompt }) => ({
+      rawCall: { rawPrompt: null, rawSettings: {} },
+      warnings: [],
+      stream: convertArrayToReadableStream([
+        { type: 'stream-start', warnings: [] },
+        ...(prompt.some(message => message.role === 'tool')
+          ? [
+              { type: 'text-start' as const, id: 'text-1' },
+              { type: 'text-delta' as const, id: 'text-1', delta: text },
+              { type: 'text-end' as const, id: 'text-1' },
+              { type: 'finish' as const, finishReason: 'stop' as const, usage },
+            ]
+          : [
+              { type: 'tool-call' as const, toolCallId: 'call-1', toolName, input: JSON.stringify(input) },
+              { type: 'finish' as const, finishReason: 'tool-calls' as const, usage },
+            ]),
+      ]),
+    }),
+  });
+}
+
+const QUESTION = 'Do you want the 2-day or the 3-day itinerary?';
+
 /** A controller whose agent asks the user a question and suggests next prompts by default. */
-async function startSession() {
+async function startSession({
+  model = createTextModel(QUESTION),
+  tools,
+}: { model?: MockLanguageModelV2; tools?: ToolsInput } = {}) {
   const storage = new InMemoryStore();
   const memory = new MockMemory({ storage });
   const suggestionModel = createTextModel('The 3-day one');
@@ -44,7 +76,8 @@ async function startSession() {
     id: 'planner',
     name: 'planner',
     instructions: 'You plan trips.',
-    model: createTextModel('Do you want the 2-day or the 3-day itinerary?'),
+    model,
+    tools,
     memory,
     defaultOptions: { suggestNextPrompt: { model: suggestionModel } },
   });
@@ -58,12 +91,17 @@ async function startSession() {
   const session = await controller.createSession({ id: 'traveller', ownerId: 'owner' });
 
   const events: AgentControllerEvent[] = [];
-  session.subscribe(event => events.push(event));
+  session.subscribe(event => {
+    events.push(event);
+    if (event.type === 'tool_approval_required') {
+      session.respondToToolApproval({ decision: 'approve', toolCallId: event.toolCallId });
+    }
+  });
 
   await session.sendMessage({ content: 'Plan a weekend in Lisbon for me.' });
   await vi.waitFor(() => expect(events.some(event => event.type === 'agent_end')).toBe(true), { timeout: 10_000 });
 
-  return { session, memory, events };
+  return { session, memory, events, suggestionModel };
 }
 
 describe('AgentController prompt suggestions', () => {
@@ -84,6 +122,26 @@ describe('AgentController prompt suggestions', () => {
       text: 'The 3-day one',
       afterMessageId: saved!.afterMessageId,
     });
+  });
+
+  it('emits prompt_suggestion once a turn the user had to approve ends', async () => {
+    const { events } = await startSession({
+      model: createToolThenTextModel('book', {}, QUESTION),
+      tools: {
+        book: createTool({
+          id: 'book',
+          description: 'Books the trip',
+          inputSchema: z.object({}),
+          requireApproval: true,
+          execute: async () => ({ booked: true }),
+        }),
+      },
+    });
+
+    await vi.waitFor(() => expect(events.some(event => event.type === 'prompt_suggestion')).toBe(true), {
+      timeout: 10_000,
+    });
+    expect(events.some(event => event.type === 'tool_approval_required')).toBe(true);
   });
 
   it('leaves the session idle once the suggestion arrives after the turn', async () => {

@@ -952,6 +952,8 @@ export async function createNetworkLoop({
                 lastMessages: 0,
               },
             },
+            // The network answers the user, not this step.
+            suggestNextPrompt: false,
             onStepFinish,
             onError,
             abortSignal,
@@ -967,6 +969,8 @@ export async function createNetworkLoop({
                 lastMessages: 0,
               },
             },
+            // The network answers the user, not this step.
+            suggestNextPrompt: false,
             onStepFinish,
             onError,
             abortSignal,

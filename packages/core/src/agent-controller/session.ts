@@ -7795,7 +7795,7 @@ export class Session<TState = unknown> {
     const promise = (async () => {
       try {
         for await (const chunk of subscription.stream) {
-          // Not run output: the session gets the suggestion as a `prompt_suggestion` event.
+          // Not run output: the session's own thread subscription emits it as `prompt_suggestion`.
           if (chunk.type === 'data-prompt-suggestion') continue;
           const marker = subscription.__getCurrentRunRequestContext?.()?.get(markerKey);
           // Durable runs deliver their last chunks after the run's request context is released.

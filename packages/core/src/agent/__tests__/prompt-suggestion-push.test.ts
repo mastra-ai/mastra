@@ -9,6 +9,7 @@ import { Mastra } from '../../mastra';
 import { MockMemory } from '../../memory/mock';
 import { getThreadPromptSuggestion } from '../../memory/types';
 import type { StorageThreadType } from '../../memory/types';
+import { createTool } from '../../tools';
 import { Agent } from '../agent';
 import { createDurableAgent } from '../durable/create-durable-agent';
 import { createEventedAgent } from '../durable/create-evented-agent';
@@ -52,6 +53,42 @@ function textModel(text: string, ready: Promise<void> = Promise.resolve()) {
     },
   });
 }
+
+/** A model that says it books, calls the `book` tool, then answers `text`. */
+function bookingModel(text: string) {
+  return new MockLanguageModelV2({
+    doStream: async ({ prompt }) => ({
+      rawCall: { rawPrompt: null, rawSettings: {} },
+      warnings: [],
+      stream: convertArrayToReadableStream(
+        prompt.some(message => message.role === 'tool')
+          ? [
+              { type: 'stream-start' as const, warnings: [] },
+              { type: 'text-start' as const, id: 'text-1' },
+              { type: 'text-delta' as const, id: 'text-1', delta: text },
+              { type: 'text-end' as const, id: 'text-1' },
+              { type: 'finish' as const, finishReason: 'stop' as const, usage },
+            ]
+          : [
+              { type: 'stream-start' as const, warnings: [] },
+              { type: 'text-start' as const, id: 'text-0' },
+              { type: 'text-delta' as const, id: 'text-0', delta: 'Booking it now.' },
+              { type: 'text-end' as const, id: 'text-0' },
+              { type: 'tool-call' as const, toolCallId: 'call-book', toolName: 'book', input: '{}' },
+              { type: 'finish' as const, finishReason: 'tool-calls' as const, usage },
+            ],
+      ),
+    }),
+  });
+}
+
+const bookTool = createTool({
+  id: 'book',
+  description: 'Books the trip',
+  inputSchema: z.object({}),
+  requireApproval: true,
+  execute: async () => ({ booked: true }),
+});
 
 /** A suggestion model that answers only once the test releases it. */
 function slowSuggestionModel(text = 'The 3-day one') {
@@ -162,11 +199,9 @@ describe('prompt suggestions after a run', () => {
     const { agent, memory, suggestion } = setup();
     const threadId = 'pushed';
     const chunks = await watchThread(agent, threadId);
-    const onPromptSuggestion = vi.fn();
 
     const result = await agent.stream('Plan a weekend in Lisbon.', {
       suggestNextPrompt: { model: suggestion.model },
-      onPromptSuggestion,
       memory: { thread: threadId, resource: RESOURCE },
     });
     const parts = await drain(result);
@@ -174,20 +209,46 @@ describe('prompt suggestions after a run', () => {
     // The run finished while the suggestion model is still waiting.
     expect(parts.map(part => part.type)).toContain('finish');
     await vi.waitFor(() => expect(suggestion.calls()).toBe(1));
-    expect(onPromptSuggestion).not.toHaveBeenCalled();
+    expect(await savedSuggestion(memory, threadId)).toBeUndefined();
 
     suggestion.release();
 
     const afterMessageId = await lastAssistantMessageId(memory, threadId);
-    await vi.waitFor(() => expect(onPromptSuggestion).toHaveBeenCalledWith({ text: 'The 3-day one', afterMessageId }));
-    expect(await savedSuggestion(memory, threadId)).toEqual({ text: 'The 3-day one', afterMessageId });
     await vi.waitFor(() =>
       expect(chunks).toContainEqual({
         type: 'data-prompt-suggestion',
+        runId: result.runId,
+        from: 'AGENT',
         data: { threadId, text: 'The 3-day one', afterMessageId },
         transient: true,
       }),
     );
+    expect(await savedSuggestion(memory, threadId)).toEqual({ text: 'The 3-day one', afterMessageId });
+  });
+
+  it('gives the saved suggestion to a client that opens the thread later', async () => {
+    const { agent, memory, suggestion } = setup();
+    suggestion.release();
+    const thread = { threadId: 'opened-later', resourceId: RESOURCE };
+    await agent.generate('Plan a weekend in Lisbon.', {
+      suggestNextPrompt: { model: suggestion.model },
+      memory: { thread: thread.threadId, resource: RESOURCE },
+    });
+    await vi.waitFor(async () => expect(await savedSuggestion(memory, thread.threadId)).toBeDefined());
+
+    const subscription = await agent.subscribeToThread({ ...thread, withInitialHistory: true });
+    subscriptions.push(subscription);
+    const first = await subscription.stream[Symbol.asyncIterator]().next();
+
+    expect(first.value).toMatchObject({
+      type: 'thread-history',
+      payload: {
+        promptSuggestion: {
+          text: 'The 3-day one',
+          afterMessageId: await lastAssistantMessageId(memory, thread.threadId),
+        },
+      },
+    });
   });
 
   it.each(ENGINES)('does not call the suggestion model when the %s run did not ask for a suggestion', async engine => {
@@ -206,32 +267,81 @@ describe('prompt suggestions after a run', () => {
     const { runner, memory, suggestion } = setup(engine, { model: textModel('{"days":3}') });
     suggestion.release();
     const threadId = `structured-${engine}`;
-    const onPromptSuggestion = vi.fn();
 
     await drain(
       await runner.stream('Plan a weekend in Lisbon.', {
         structuredOutput: { schema: z.object({ days: z.number() }) },
         suggestNextPrompt: { model: suggestion.model },
-        onPromptSuggestion,
         memory: { thread: threadId, resource: RESOURCE },
       }),
     );
     await settle();
 
     expect(suggestion.calls()).toBe(0);
-    expect(onPromptSuggestion).not.toHaveBeenCalled();
     expect(await savedSuggestion(memory, threadId)).toBeUndefined();
+  });
+
+  it.each(ENGINES)('suggests nothing after a %s run whose answer a processor rejected', async engine => {
+    const { runner, memory, suggestion } = setup(engine, {
+      model: bookingModel(QUESTION),
+      tools: { book: { ...bookTool, requireApproval: false } },
+      outputProcessors: [
+        {
+          id: 'guard',
+          processOutputStep: ({ stepNumber, messages, abort }) => (stepNumber === 1 ? abort('blocked') : messages),
+        },
+      ],
+    });
+    suggestion.release();
+    const threadId = `rejected-${engine}`;
+
+    const parts = await drain(
+      await runner.stream('Plan a weekend in Lisbon.', {
+        suggestNextPrompt: { model: suggestion.model },
+        memory: { thread: threadId, resource: RESOURCE },
+      }),
+    );
+    await settle();
+
+    const finish = parts.find(part => part.type === 'finish');
+    expect(finish).toMatchObject({ payload: { stepResult: { reason: 'tripwire' } } });
+    expect(suggestion.calls()).toBe(0);
+    expect(await savedSuggestion(memory, threadId)).toBeUndefined();
+  });
+
+  it.each(ENGINES)("keeps a %s run's own choice when its tool call is approved", async engine => {
+    const asked = textModel('The 3-day one');
+    const { runner, memory } = setup(engine, {
+      model: bookingModel(QUESTION),
+      tools: { book: bookTool },
+      defaultOptions: { suggestNextPrompt: { model: asked } },
+    });
+    const bookTrip = async (threadId: string, suggestNextPrompt: boolean) => {
+      const result = await runner.stream('Book a weekend in Lisbon.', {
+        suggestNextPrompt,
+        memory: { thread: threadId, resource: RESOURCE },
+      });
+      for await (const chunk of result.fullStream) if (chunk.type === 'tool-call-approval') break;
+      await drain(await runner.approveToolCall({ runId: result.runId, toolCallId: 'call-book' }));
+    };
+
+    await bookTrip(`approved-off-${engine}`, false);
+    await settle();
+    expect(asked.doGenerateCalls).toHaveLength(0);
+
+    await bookTrip(`approved-on-${engine}`, true);
+    await vi.waitFor(async () =>
+      expect((await savedSuggestion(memory, `approved-on-${engine}`))?.text).toBe('The 3-day one'),
+    );
   });
 
   it('suggests nothing after an aborted run', async () => {
     const { agent, memory, suggestion } = setup();
     suggestion.release();
-    const onPromptSuggestion = vi.fn();
     const controller = new AbortController();
 
     const result = await agent.stream('Plan a weekend in Lisbon.', {
       suggestNextPrompt: { model: suggestion.model },
-      onPromptSuggestion,
       abortSignal: controller.signal,
       memory: { thread: 'aborted', resource: RESOURCE },
     });
@@ -240,7 +350,6 @@ describe('prompt suggestions after a run', () => {
     await settle();
 
     expect(suggestion.calls()).toBe(0);
-    expect(onPromptSuggestion).not.toHaveBeenCalled();
     expect(await savedSuggestion(memory, 'aborted')).toBeUndefined();
   });
 
@@ -258,13 +367,11 @@ describe('prompt suggestions after a run', () => {
         });
       const silentModel = new MockLanguageModelV2({ doGenerate: neverAnswer, doStream: neverAnswer });
       const { agent, memory } = setup();
-      const onPromptSuggestion = vi.fn();
       const background: Promise<unknown>[] = [];
       let settled = false;
 
       await agent.generate('Plan a weekend in Lisbon.', {
         suggestNextPrompt: { model: silentModel },
-        onPromptSuggestion,
         serverless: { waitUntil: promise => background.push(promise) },
         memory: { thread: 'silent-model', resource: RESOURCE },
       });
@@ -279,7 +386,6 @@ describe('prompt suggestions after a run', () => {
       await vi.advanceTimersByTimeAsync(1_000);
       await vi.waitFor(() => expect(settled).toBe(true));
       expect(silentModel.doGenerateCalls[0]!.abortSignal?.aborted).toBe(true);
-      expect(onPromptSuggestion).not.toHaveBeenCalled();
       expect(await savedSuggestion(memory, 'silent-model')).toBeUndefined();
     });
   });
@@ -355,12 +461,10 @@ describe('prompt suggestions after a run', () => {
     it.each(ENGINES)('stops the suggestion still being made for the previous %s run', async engine => {
       const { runner, memory, suggestion } = setup(engine);
       const threadId = `superseded-${engine}`;
-      const onPromptSuggestion = vi.fn();
       const reply = async (options: { suggestNextPrompt?: { model: MockLanguageModelV2 } }) =>
         drain(
           await runner.stream('Plan a weekend in Lisbon.', {
             ...options,
-            onPromptSuggestion,
             memory: { thread: threadId, resource: RESOURCE },
           }),
         );
@@ -375,19 +479,16 @@ describe('prompt suggestions after a run', () => {
 
       suggestion.release();
       await settle();
-      expect(onPromptSuggestion).not.toHaveBeenCalled();
       expect(await savedSuggestion(memory, threadId)).toBeUndefined();
     });
 
     it("keeps the owner's suggestion when the run is refused for another resource", async () => {
       const { agent, memory, suggestion } = setup();
       const threadId = 'owned';
-      const onPromptSuggestion = vi.fn();
 
       await drain(
         await agent.stream('Plan a weekend in Lisbon.', {
           suggestNextPrompt: { model: suggestion.model },
-          onPromptSuggestion,
           memory: { thread: threadId, resource: RESOURCE },
         }),
       );
@@ -398,8 +499,9 @@ describe('prompt suggestions after a run', () => {
       ).rejects.toThrow();
       suggestion.release();
 
-      await vi.waitFor(() => expect(onPromptSuggestion).toHaveBeenCalled());
-      expect(await savedSuggestion(memory, threadId)).toEqual(expect.objectContaining({ text: 'The 3-day one' }));
+      await vi.waitFor(async () =>
+        expect(await savedSuggestion(memory, threadId)).toEqual(expect.objectContaining({ text: 'The 3-day one' })),
+      );
     });
   });
 
@@ -414,58 +516,56 @@ describe('prompt suggestions after a run', () => {
         id: `planner-defaults-${engine}`,
         defaultOptions: { suggestNextPrompt: { model: defaultModel, maxLength: 20 } },
       });
-      const onPromptSuggestion = vi.fn();
       const reply = async (
         threadId: string,
-        options: { suggestNextPrompt?: boolean | { model: MockLanguageModelV2 } },
+        options: { suggestNextPrompt?: boolean | { model: MockLanguageModelV2; maxLength?: number } },
       ) =>
         drain(
           await runner.stream('Plan a weekend in Lisbon.', {
             ...options,
-            onPromptSuggestion,
             memory: { thread: threadId, resource: RESOURCE },
           }),
         );
-      return { memory, defaultModel, callerModel, onPromptSuggestion, reply };
+      return { memory, defaultModel, callerModel, reply };
     }
 
     it.each([
       ['unset', {}],
       ['true', { suggestNextPrompt: true }],
     ])("suggests with the default's settings when the run's value is %s", async (value, options) => {
-      const { memory, defaultModel, onPromptSuggestion, reply } = setupDefaults();
+      const { memory, defaultModel, reply } = setupDefaults();
       const threadId = `defaults-${value}-${engine}`;
 
       await reply(threadId, options);
 
-      await vi.waitFor(() => expect(onPromptSuggestion).toHaveBeenCalled());
       const expected = { text: 'The 3-day one', afterMessageId: await lastAssistantMessageId(memory, threadId) };
-      expect(onPromptSuggestion).toHaveBeenCalledWith(expected);
-      expect(await savedSuggestion(memory, threadId)).toEqual(expected);
+      await vi.waitFor(async () => expect(await savedSuggestion(memory, threadId)).toEqual(expected));
       expect(defaultModel.doGenerateCalls).toHaveLength(1);
     });
 
     it('suggests nothing when the run passes false', async () => {
-      const { memory, defaultModel, onPromptSuggestion, reply } = setupDefaults();
+      const { memory, defaultModel, reply } = setupDefaults();
       const threadId = `defaults-false-${engine}`;
 
       await reply(threadId, { suggestNextPrompt: false });
       await settle();
 
       expect(defaultModel.doGenerateCalls).toHaveLength(0);
-      expect(onPromptSuggestion).not.toHaveBeenCalled();
       expect(await savedSuggestion(memory, threadId)).toBeUndefined();
     });
 
-    it("replaces the default's settings when the run passes its own", async () => {
-      const { defaultModel, callerModel, onPromptSuggestion, reply } = setupDefaults();
+    it("keeps the default's settings the run doesn't pass", async () => {
+      const { memory, defaultModel, callerModel, reply } = setupDefaults();
 
-      await reply(`defaults-object-${engine}`, { suggestNextPrompt: { model: callerModel } });
+      await reply(`defaults-model-${engine}`, { suggestNextPrompt: { model: callerModel } });
+      await vi.waitFor(() => expect(callerModel.doGenerateCalls).toHaveLength(1));
+      await settle();
+      // The default's 20-character limit still applies, so the caller model's longer guess is dropped.
+      expect(await savedSuggestion(memory, `defaults-model-${engine}`)).toBeUndefined();
 
-      // The caller's suggestion is longer than the default's 20 characters, so it lands only if
-      // the default's `maxLength` was dropped along with its model.
-      await vi.waitFor(() => expect(onPromptSuggestion).toHaveBeenCalled());
-      expect(onPromptSuggestion).toHaveBeenCalledWith(expect.objectContaining({ text: CALLER_TEXT }));
+      const threadId = `defaults-limit-${engine}`;
+      await reply(threadId, { suggestNextPrompt: { model: callerModel, maxLength: 100 } });
+      await vi.waitFor(async () => expect((await savedSuggestion(memory, threadId))?.text).toBe(CALLER_TEXT));
       expect(defaultModel.doGenerateCalls).toHaveLength(0);
     });
   });

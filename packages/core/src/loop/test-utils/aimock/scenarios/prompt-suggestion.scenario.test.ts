@@ -1,6 +1,5 @@
 import { createOpenAI } from '@ai-sdk/openai-v5';
 import { expect, it, vi } from 'vitest';
-import type { PromptSuggestion } from '../../../../agent';
 import { MockMemory } from '../../../../memory/mock';
 import { getThreadPromptSuggestion } from '../../../../memory/types';
 import { describeForAllEngines, runLoopScenario, useLoopScenarioAimock } from '../aimock-scenario';
@@ -8,9 +7,9 @@ import type { EngineVariant, RunLoopScenarioOptions } from '../types';
 
 /**
  * A chat composer shows the user's likely next message as the input's placeholder once a reply
- * lands. A run that passes `suggestNextPrompt: true` predicts it after it ends, saves it as
- * `thread.metadata.mastra.promptSuggestion` and calls `onPromptSuggestion`. These scenarios
- * run a real turn and check what the suggestion model was sent and what was saved.
+ * lands. A run that passes `suggestNextPrompt: true` predicts it after it ends and saves it as
+ * `thread.metadata.mastra.promptSuggestion`. These scenarios run a real turn and check what the
+ * suggestion model was sent and what was saved.
  */
 
 const RESOURCE = 'traveler-1';
@@ -32,7 +31,6 @@ describeForAllEngines('Next-prompt suggestions', (engine: EngineVariant) => {
     memory?: MockMemory;
   }) {
     const memory = opts.memory ?? new MockMemory();
-    const onPromptSuggestion = vi.fn<(suggestion: PromptSuggestion) => void>();
     const result = await runLoopScenario({
       engine,
       llm: getMock(),
@@ -41,7 +39,6 @@ describeForAllEngines('Next-prompt suggestions', (engine: EngineVariant) => {
       resourceId: RESOURCE,
       prompt: PROMPT,
       ...(opts.suggestNextPrompt !== undefined ? { suggestNextPrompt: opts.suggestNextPrompt } : {}),
-      onPromptSuggestion,
       ...(opts.model ? { model: opts.model } : {}),
       fixtures: llm => {
         // The suggestion request quotes the user's prompt, so match it before the agent's turn.
@@ -58,25 +55,23 @@ describeForAllEngines('Next-prompt suggestions', (engine: EngineVariant) => {
       const thread = await memory.getThreadById({ threadId: opts.threadId });
       return getThreadPromptSuggestion(thread?.metadata);
     };
-    return { ...result, memory, onPromptSuggestion, suggestionRequests, savedSuggestion };
+    return { ...result, memory, suggestionRequests, savedSuggestion };
   }
 
   it('offers the answer to the question the agent just asked', async () => {
     const threadId = `lisbon-answer-${engine}`;
-    const { memory, onPromptSuggestion, suggestionRequests, savedSuggestion } = await askAboutLisbon({
+    const { memory, suggestionRequests, savedSuggestion } = await askAboutLisbon({
       threadId,
       suggestNextPrompt: true,
       suggestion: '"The 3-day one, please."',
     });
 
-    await vi.waitFor(() => expect(onPromptSuggestion).toHaveBeenCalledTimes(1));
     const { messages } = await memory.recall({ threadId, resourceId: RESOURCE });
     const expected = {
       text: 'The 3-day one, please.',
       afterMessageId: messages.findLast(message => message.role === 'assistant')!.id,
     };
-    expect(onPromptSuggestion).toHaveBeenCalledWith(expected);
-    expect(await savedSuggestion()).toEqual(expected);
+    await vi.waitFor(async () => expect(await savedSuggestion()).toEqual(expected));
 
     const sent = suggestionRequests();
     expect(sent).toHaveLength(1);
@@ -91,7 +86,7 @@ describeForAllEngines('Next-prompt suggestions', (engine: EngineVariant) => {
   it('asks a reasoning model to think as little as it can', async () => {
     const threadId = `lisbon-effort-${engine}`;
     const openai = createOpenAI({ apiKey: 'aimock-test-key', baseURL: `${getMock().url}/v1` });
-    const { onPromptSuggestion, suggestionRequests } = await askAboutLisbon({
+    const { suggestionRequests, savedSuggestion } = await askAboutLisbon({
       threadId,
       suggestNextPrompt: true,
       suggestion: 'The 3-day one',
@@ -99,8 +94,7 @@ describeForAllEngines('Next-prompt suggestions', (engine: EngineVariant) => {
       model: () => openai.chat('gpt-5.4-mini'),
     });
 
-    await vi.waitFor(() => expect(onPromptSuggestion).toHaveBeenCalledTimes(1));
-    expect(onPromptSuggestion.mock.calls[0]![0].text).toBe('The 3-day one');
+    await vi.waitFor(async () => expect((await savedSuggestion())?.text).toBe('The 3-day one'));
     const [sent] = suggestionRequests();
     expect(sent!.body.model).toBe('gpt-5.4-mini');
     expect(sent!.body).toMatchObject({ reasoning_effort: 'none' });
@@ -108,14 +102,13 @@ describeForAllEngines('Next-prompt suggestions', (engine: EngineVariant) => {
 
   it('offers nothing when the model sees no likely next message', async () => {
     const threadId = `lisbon-none-${engine}`;
-    const { onPromptSuggestion, suggestionRequests, savedSuggestion } = await askAboutLisbon({
+    const { suggestionRequests, savedSuggestion } = await askAboutLisbon({
       threadId,
       suggestNextPrompt: true,
     });
 
     await vi.waitFor(() => expect(suggestionRequests()).toHaveLength(1));
     await settle();
-    expect(onPromptSuggestion).not.toHaveBeenCalled();
     expect(await savedSuggestion()).toBeUndefined();
   });
 

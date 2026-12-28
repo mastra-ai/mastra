@@ -409,6 +409,8 @@ Use this tool when:
           abortSignal,
           requireToolApproval: false,
           requestContext: subagentRequestContext,
+          // A fork runs the parent agent on a thread no person writes in.
+          suggestNextPrompt: false,
           ...(streamMemory && { memory: streamMemory }),
           ...(forkedToolsets && { toolsets: forkedToolsets }),
           ...(context?.tracingContext && { tracingContext: context.tracingContext }),

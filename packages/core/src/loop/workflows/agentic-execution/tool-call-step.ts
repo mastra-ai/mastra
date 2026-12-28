@@ -139,6 +139,7 @@ export function createToolCallStep<Tools extends ToolSet = ToolSet, OUTPUT = und
 }: OuterLLMRun<Tools, OUTPUT>) {
   // Shared by every suspension of the run, so parallel suspends verify recalled messages once.
   const memoryMessageRefs = new MemoryMessageRefs();
+  const suggestNextPrompt = options?.suggestNextPrompt;
   return createStep({
     id: 'toolCallStep',
     inputSchema: toolCallInputSchema,
@@ -819,6 +820,7 @@ export function createToolCallStep<Tools extends ToolSet = ToolSet, OUTPUT = und
                 // whose resume adopts the supplied scopes instead of rejecting them.
                 __resolvedScopes: resolvedScopes ?? [],
                 ...(returnScorerData !== undefined ? { __returnScorerData: returnScorerData } : {}),
+                ...(suggestNextPrompt !== undefined ? { __suggestNextPrompt: suggestNextPrompt } : {}),
                 // The run's own setting, so a resume that leaves it out keeps it, in any process. (#30190)
                 ...(autoResumeSuspendedTools !== undefined
                   ? { __autoResumeSuspendedTools: autoResumeSuspendedTools }
@@ -886,6 +888,7 @@ export function createToolCallStep<Tools extends ToolSet = ToolSet, OUTPUT = und
               // whose resume adopts the supplied scopes instead of rejecting them.
               __resolvedScopes: resolvedScopes ?? [],
               ...(returnScorerData !== undefined ? { __returnScorerData: returnScorerData } : {}),
+              ...(suggestNextPrompt !== undefined ? { __suggestNextPrompt: suggestNextPrompt } : {}),
               // The run's own setting, so a resume that leaves it out keeps it, in any process. (#30190)
               ...(autoResumeSuspendedTools !== undefined
                 ? { __autoResumeSuspendedTools: autoResumeSuspendedTools }
@@ -1016,6 +1019,7 @@ export function createToolCallStep<Tools extends ToolSet = ToolSet, OUTPUT = und
                 // whose resume adopts the supplied scopes instead of rejecting them.
                 __resolvedScopes: resolvedScopes ?? [],
                 ...(returnScorerData !== undefined ? { __returnScorerData: returnScorerData } : {}),
+                ...(suggestNextPrompt !== undefined ? { __suggestNextPrompt: suggestNextPrompt } : {}),
                 // The run's own setting, so a resume that leaves it out keeps it, in any process. (#30190)
                 ...(autoResumeSuspendedTools !== undefined
                   ? { __autoResumeSuspendedTools: autoResumeSuspendedTools }

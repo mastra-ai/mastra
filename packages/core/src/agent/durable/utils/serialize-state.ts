@@ -314,6 +314,7 @@ export function serializeDurableOptions(options: {
   requireToolApproval?: boolean;
   toolCallConcurrency?: ToolCallConcurrency;
   autoResumeSuspendedTools?: boolean;
+  suggestNextPrompt?: boolean;
   maxProcessorRetries?: number;
   includeRawChunks?: boolean;
   returnScorerData?: boolean;
@@ -357,6 +358,7 @@ export function serializeDurableOptions(options: {
     requireToolApproval: options.requireToolApproval,
     toolCallConcurrency: options.toolCallConcurrency,
     autoResumeSuspendedTools: options.autoResumeSuspendedTools,
+    suggestNextPrompt: options.suggestNextPrompt,
     maxProcessorRetries: options.maxProcessorRetries,
     includeRawChunks: options.includeRawChunks,
     returnScorerData: options.returnScorerData,
