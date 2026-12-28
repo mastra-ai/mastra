@@ -34,26 +34,17 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Dane App Auth
-        id: app-auth
-        uses: ./.github/actions/app-auth
-        with:
-          client-id: ${{ vars.DANE_CLIENT_ID }}
-          private-key: ${{ secrets.DANE_APP_PRIVATE_KEY }}
-          repositories: ${{ github.event.repository.name }}
-          permission-contents: write
-          permission-pull-requests: write
-
-      - name: Re-checkout with app token
+      # Dependencies install and the generators run before any app token exists, and the
+      # checkout keeps no credentials, so neither can reach a token that writes to the repo.
+      - name: Re-checkout with full history
         uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
         timeout-minutes: 20
         with:
           ref: main
-          token: ${{ steps.app-auth.outputs.token }}
           fetch-depth: 0
           # Partial clone: full history without every historical file version.
           filter: blob:none
-          persist-credentials: true
+          persist-credentials: false
 
       - name: Setup pnpm and Node.js
         uses: ./.github/actions/setup-pnpm-node
@@ -141,6 +132,17 @@ jobs:
             echo "PRICING_CHANGESET_FILE=${PRICING_CHANGESET_FILE}" >> $GITHUB_ENV
           fi
 
+      # Minted only now, for the two steps below that push and call the API.
+      - name: Dane App Auth
+        id: app-auth
+        uses: ./.github/actions/app-auth
+        with:
+          client-id: ${{ vars.DANE_CLIENT_ID }}
+          private-key: ${{ secrets.DANE_APP_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+
       # Generated output lands through a PR so CI checks it. Each run rebuilds the branch from main
       # and force-pushes it, so there is always at most one open regeneration PR.
       - name: Open or update the regeneration pull request
@@ -149,6 +151,15 @@ jobs:
           GH_TOKEN: ${{ steps.app-auth.outputs.token }}
           BRANCH: ci/regenerate-provider-registry
         run: |
+          # An approval covers what the reviewer saw. Replacing an approved PR's contents would
+          # leave that approval standing on changes nobody reviewed, so wait for it to merge.
+          APPROVALS=$(gh pr list --head "${BRANCH}" --state open --json latestReviews \
+            --jq '[.[].latestReviews[] | select(.state == "APPROVED")] | length')
+          if [ "${APPROVALS:-0}" -gt 0 ]; then
+            echo "::notice::The open regeneration PR is approved; leaving it as is. The next run after it merges picks up newer data."
+            exit 0
+          fi
+
           git config user.name 'dane-ai-mastra[bot]'
           git config user.email 'dane-ai-mastra[bot]@users.noreply.github.com'
           git switch -c "${BRANCH}"
@@ -166,8 +177,12 @@ jobs:
           if [ -n "${PRICING_CHANGESET_FILE}" ]; then
             git add "${PRICING_CHANGESET_FILE}"
           fi
-          git commit -m "chore: regenerate providers, docs and pricing"
-          git push --force origin "HEAD:refs/heads/${BRANCH}"
+          # Hooks are off: the generators ran in this job and could have written one.
+          git -c core.hooksPath=/dev/null commit -m "chore: regenerate providers, docs and pricing"
+          # The token is given to this push only, never written to git config.
+          git -c core.hooksPath=/dev/null -c credential.helper= \
+            -c 'credential.helper=!f() { test "$1" = get && echo username=x-access-token && echo "password=${GH_TOKEN}"; }; f' \
+            push --force origin "HEAD:refs/heads/${BRANCH}"
 
           BODY="Regenerates the provider registry, model documentation and bundled model pricing from models.dev.
 
