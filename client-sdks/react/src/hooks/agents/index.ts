@@ -1,6 +1,4 @@
 export * from './use-agent-messages';
-export { useAgentThreadPreview } from './use-agent-thread-preview';
-export type { UseAgentThreadPreviewProps } from './use-agent-thread-preview';
 export * from './use-agent-plan';
 export * from './use-background-tasks';
 export * from './use-browser-session-probe';

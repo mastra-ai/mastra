@@ -468,7 +468,7 @@ export const useChat = ({
   const _threadSubscriptionKeyRef = useRef<string | undefined>(undefined);
   const _threadSubscriptionPromiseRef = useRef<Promise<void> | null>(null);
   const _threadSignalsUnsupportedRef = useRef(false);
-  const [messages, setMessages] = useState<MastraDBMessage[]>([]);
+  const [messages, setMessages] = useState<MastraDBMessage[]>(() => resolveInitialMessages(initialMessages ?? []));
   const [tasks, setTasks] = useState<TaskItem[]>([]);
   const liveTasks = useRef<TaskItem[] | undefined>(undefined);
   const [toolCallApprovals, setToolCallApprovals] = useState<{

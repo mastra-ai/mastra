@@ -10,7 +10,7 @@ import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { MemoryRouter } from 'react-router';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AgentChat } from '../agent-chat';
 import { TooltipProvider } from '@/ds/components/Tooltip';
 import { ARRIVING_CLASS } from '@/ds/tokens';
@@ -55,16 +55,14 @@ const chat = (props: Partial<Parameters<typeof AgentChat>[0]> = {}) => (
   </MemoryRouter>
 );
 
-/** Opens the chat, and leaves it the way navigation does: the history query is gone before the chat mounts again. */
+/** Opens the chat, and leaves it the way navigation does, once what that asks the server has come. */
 async function openChat(props?: Parameters<typeof chat>[0]) {
   const { rerender, queryClient } = renderWithProviders(chat(props));
   return {
     show: (next?: Parameters<typeof chat>[0]) => rerender(chat(next)),
     leave: async () => {
       rerender(<></>);
-      await waitFor(() =>
-        expect(queryClient.getQueryCache().findAll({ queryKey: ['memory', 'messages'] })).toEqual([]),
-      );
+      await waitFor(() => expect(queryClient.isFetching({ queryKey: ['memory', 'messages'] })).toBe(0));
     },
   };
 }
@@ -166,6 +164,7 @@ describe('a thread opened again', () => {
     await userEvent.type(await screen.findByRole('textbox'), 'Refund me{Enter}');
     await screen.findByText('Refund sent.', undefined, FIRST_REPLY);
     await waitFor(async () => expect(await stored()).toHaveLength(2));
+    serveHistory(stored);
     await leave();
 
     const history = Promise.withResolvers<void>();
@@ -252,6 +251,55 @@ describe('a thread opened again', () => {
     show();
     await screen.findByText(/lookup/i);
     expect(document.querySelector(`.${ARRIVING_CLASS}`)).toBeNull();
+  });
+
+  it('still holds them out of reach when the history came after the reader had left', async () => {
+    serveHistory(() => [QUESTION, ANSWER]);
+    const { show, leave } = await openChat();
+    await screen.findByText('It ships tomorrow.');
+    await leave();
+
+    const history = Promise.withResolvers<void>();
+    serveHistory(() => [QUESTION, ANSWER], history.promise);
+    show();
+    history.resolve();
+    await leave();
+
+    serveHistory(() => [QUESTION, ANSWER], new Promise(() => {}));
+    show();
+    await screen.findByText('It ships tomorrow.');
+    expect(isOutOfReach()).toBe(true);
+  });
+
+  it('loads a thread that had no messages yet, instead of welcoming the reader', async () => {
+    serveHistory(() => []);
+    const { show, leave } = await openChat();
+    await screen.findByTestId('thread-welcome');
+    await leave();
+
+    serveHistory(() => [QUESTION, ANSWER], new Promise(() => {}));
+    show();
+    await screen.findByTestId('thread-history-skeleton');
+    expect(screen.queryByTestId('thread-welcome')).toBeNull();
+  });
+
+  it('goes to a linked message once, when the history is in', async () => {
+    const scrollIntoView = vi.fn();
+    // jsdom has no layout, so it leaves this out.
+    Element.prototype.scrollIntoView = scrollIntoView;
+    serveHistory(() => [QUESTION, ANSWER]);
+    const { show, leave } = await openChat();
+    await screen.findByText('It ships tomorrow.');
+    await leave();
+
+    const history = Promise.withResolvers<void>();
+    serveHistory(() => [QUESTION, ANSWER], history.promise);
+    show({ messageId: 'q1' });
+    await screen.findByText('It ships tomorrow.');
+    await new Promise(resolve => setTimeout(resolve, 150));
+    expect(scrollIntoView).not.toHaveBeenCalled();
+    history.resolve();
+    await waitFor(() => expect(scrollIntoView).toHaveBeenCalledOnce());
   });
 
   it('shows an emptied thread as empty', async () => {

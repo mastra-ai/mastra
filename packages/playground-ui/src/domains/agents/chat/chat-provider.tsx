@@ -2,7 +2,7 @@ import type { MastraDBMessage } from '@mastra/core/agent/message-list';
 import { RequestContext } from '@mastra/core/di';
 import { useMastraClient } from '@mastra/react';
 import { useChat } from '@mastra/react/chat';
-import { useAgentThreadPreview } from '@mastra/react/hooks/agents';
+import { useKeepAgentMessages } from '@mastra/react/hooks/agents';
 import {
   memoryStatusQueryKey,
   memoryThreadMessagesQueryKey,
@@ -105,7 +105,7 @@ export function ChatProvider({
   }, [agentVersionId, requestContext]);
 
   const {
-    messages: liveMessages,
+    messages,
     tasks,
     sendMessage,
     cancelRun,
@@ -136,14 +136,7 @@ export function ChatProvider({
     },
   });
 
-  const { messages, isPreview } = useAgentThreadPreview({
-    agentId,
-    threadId,
-    requestContext,
-    isHistoryLoading: initialMessages === undefined,
-    messages: liveMessages,
-    activeRunId,
-  });
+  useKeepAgentMessages({ agentId, threadId, requestContext, isRunning: isRunningStream || Boolean(activeRunId) });
 
   const refreshWorkingMemory = features.refreshWorkingMemory;
   const queryClient = useQueryClient();
@@ -358,10 +351,7 @@ export function ChatProvider({
     threadSignalsUnsupported,
   });
 
-  const messagesValue = useMemo<MessagesContextValue>(
-    () => ({ messages: renderMessages, isPreview }),
-    [renderMessages, isPreview],
-  );
+  const messagesValue = useMemo<MessagesContextValue>(() => ({ messages: renderMessages }), [renderMessages]);
   const runningValue = useMemo<RunningContextValue>(
     () => ({ isRunning, activeRunId, cancelRun: cancel, canSendWhileStreaming }),
     [isRunning, activeRunId, cancel, canSendWhileStreaming],

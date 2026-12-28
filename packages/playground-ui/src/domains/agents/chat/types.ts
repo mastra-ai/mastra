@@ -31,7 +31,6 @@ export interface ChatProps {
   agentVersionId?: string;
   supportsMemory?: boolean;
   threadId: string;
-  /** The thread's history, `undefined` until it has loaded: a thread seen recently is shown as it was left. */
   initialMessages?: MastraDBMessage[];
   refreshThreadList?: () => void;
   settings?: AgentSettingsType;

@@ -14,7 +14,7 @@ import { TaskPanel } from './task-panel';
 import { useComposerAutofocus } from './use-composer-autofocus';
 import { startViewTransition } from './view-transition';
 import { SaveFullConversationAction } from '@/domains/chat';
-import { useChatMessages, useChatRunning, useChatSend, useIsChatPreview } from '@/domains/chat/context/chat-context';
+import { useChatMessages, useChatRunning, useChatSend } from '@/domains/chat/context/chat-context';
 import { MessageRow } from '@/domains/chat/messages/message-row';
 
 import {
@@ -102,6 +102,8 @@ export interface ThreadProps {
    * only replaces the welcome screen; live messages that arrive earlier take precedence.
    */
   isHistoryLoading?: boolean;
+  /** Shows the messages without letting anyone act on them: an approval among them may be settled by now. */
+  isPreview?: boolean;
   onLoadPrevious?: () => void | Promise<void>;
   isLoadingPrevious?: boolean;
 }
@@ -125,6 +127,7 @@ const ThreadContent = ({
   runOptionsSlot,
   refreshThreadList,
   isHistoryLoading,
+  isPreview = false,
   onLoadPrevious,
   isLoadingPrevious,
   mcpAppTools,
@@ -135,7 +138,6 @@ const ThreadContent = ({
   const LoadingSkeleton = features.slots?.LoadingSkeleton;
 
   const messages = useChatMessages();
-  const isPreview = useIsChatPreview();
   const { isRunning } = useChatRunning();
   const readAloud = features.readAloud;
   const browser = features.browser;
@@ -218,7 +220,6 @@ const ThreadContent = ({
                   <div className="py-4">{LoadingSkeleton ? <LoadingSkeleton /> : null}</div>
                 </ChatShell.Column>
               ) : landingShown ? null : (
-                // What a preview offers to act on, such as an approval, may be settled by now.
                 <ChatShell.Transcript
                   ref={messagesContainerRef}
                   data-testid="thread-message-column"

@@ -1,6 +1,6 @@
 import { MastraClientError } from '@mastra/client-js';
 import { useAgentMessages } from '@mastra/react/hooks/agents';
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ComponentType, PropsWithChildren, ReactNode } from 'react';
 import { ChatProvider } from './chat-provider';
 import { Thread } from './thread';
@@ -41,6 +41,7 @@ export function AgentChat({
   const { agentId, agentName, threadId, requestContext, modelList, refreshThreadList } = chat;
   const {
     data,
+    isPlaceholderData: isPreview,
     isLoading: isMessagesLoading,
     error,
     refetch,
@@ -54,8 +55,12 @@ export function AgentChat({
     requestContext,
   });
 
+  // `useChat` takes loaded history in an effect, so its rows land one commit later.
+  const [wasPreview, setWasPreview] = useState(isPreview);
+  useEffect(() => setWasPreview(isPreview), [isPreview]);
+
   useEffect(() => {
-    if (!messageId || !data || isMessagesLoading) return;
+    if (!messageId || !data || isPreview || isMessagesLoading) return;
     const scrollTimer = setTimeout(() => {
       const messageElement = Array.from(document.querySelectorAll<HTMLElement>('[data-message-id]')).find(
         element => element.dataset.messageId === messageId,
@@ -66,13 +71,13 @@ export function AgentChat({
       setTimeout(() => messageElement.classList.remove('bg-muted'), 2000);
     }, 100);
     return () => clearTimeout(scrollTimer);
-  }, [messageId, data, isMessagesLoading]);
+  }, [messageId, data, isPreview, isMessagesLoading]);
 
   const emptyMessagesRef = useRef<{ threadId: string; messages: never[] }>({ threadId, messages: [] });
   if (emptyMessagesRef.current.threadId !== threadId) {
     emptyMessagesRef.current = { threadId, messages: [] };
   }
-  const messages = data?.messages ?? (isMessagesLoading ? undefined : emptyMessagesRef.current.messages);
+  const messages = data?.messages ?? emptyMessagesRef.current.messages;
   const loadOlderMessages = () => {
     if (!isFetchingNextPage) void fetchNextPage();
   };
@@ -87,6 +92,7 @@ export function AgentChat({
     refreshThreadList,
     runOptionsSlot,
     isHistoryLoading: isMessagesLoading,
+    isPreview: isPreview || wasPreview,
     onLoadPrevious: hasNextPage ? loadOlderMessages : undefined,
     isLoadingPrevious: isFetchingNextPage,
   };
