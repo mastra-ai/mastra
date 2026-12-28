@@ -1191,6 +1191,118 @@ describe('GeminiLiveVoice', () => {
       expect(setupMsg.setup.model).toBe('models/gemini-3.1-flash-live-preview');
     });
 
+    describe('video input and tool options', () => {
+      const weatherTools = () => ({
+        get_weather: {
+          id: 'get_weather',
+          description: 'Get the weather',
+          inputSchema: { type: 'object', properties: {} },
+          execute: async () => ({ weather: 'snow' }),
+        },
+        book_trip: {
+          id: 'book_trip',
+          description: 'Book a trip',
+          inputSchema: { type: 'object', properties: {} },
+          execute: async () => ({ booked: true }),
+        },
+      });
+
+      const connectVoice = async (
+        options: ConstructorParameters<typeof GeminiLiveVoice>[0],
+        registered: object = weatherTools(),
+      ) => {
+        const v = new GeminiLiveVoice({ apiKey: 'k', ...options } as any);
+        v.addTools(registered as any);
+        vi.spyOn((v as any).connectionManager, 'waitForOpen').mockResolvedValue(undefined as any);
+        (v as any).waitForSessionCreated = vi.fn().mockResolvedValue(undefined);
+        await v.connect();
+        const send = ((v as any).connectionManager.getWebSocket() as any).send as any;
+        return { v, sent: () => send.mock.calls.map((c: any[]) => JSON.parse(c[0])) as any[] };
+      };
+
+      const declarations = (sent: any[]) => sent.find(p => p.setup).setup.tools[0].function_declarations;
+
+      it('sends video frames as realtime input', async () => {
+        const { v, sent } = await connectVoice({});
+
+        await v.sendVideo(new Uint8Array([1, 2, 3]));
+        await v.sendVideo('AQID', { mimeType: 'image/png' });
+
+        expect(sent().filter(p => p.realtime_input)).toEqual([
+          { realtime_input: { video: { mime_type: 'image/jpeg', data: 'AQID' } } },
+          { realtime_input: { video: { mime_type: 'image/png', data: 'AQID' } } },
+        ]);
+      });
+
+      it('refuses video frames before connect()', async () => {
+        await expect(new GeminiLiveVoice({ apiKey: 'k' }).sendVideo('AQID')).rejects.toThrow();
+      });
+
+      it('leaves behavior and scheduling out when they are not configured', async () => {
+        const { v, sent } = await connectVoice({});
+        await (v as any).handleToolCall({ toolCall: { name: 'get_weather', args: {}, id: 'c1' } });
+
+        for (const declaration of declarations(sent())) expect(declaration).not.toHaveProperty('behavior');
+        const response = sent().find(p => p.toolResponse).toolResponse.functionResponses[0];
+        expect(response).toEqual({ id: 'c1', name: 'get_weather', response: { weather: 'snow' } });
+      });
+
+      it('applies one behavior and scheduling value to every tool', async () => {
+        const { v, sent } = await connectVoice({ toolBehavior: 'NON_BLOCKING', toolResponseScheduling: 'WHEN_IDLE' });
+        await (v as any).handleToolCall({ toolCall: { name: 'get_weather', args: {}, id: 'c1' } });
+        await (v as any).handleToolCall({ toolCall: { name: 'missing', args: {}, id: 'c2' } });
+
+        expect(declarations(sent()).map((d: any) => d.behavior)).toEqual(['NON_BLOCKING', 'NON_BLOCKING']);
+        const responses = sent().flatMap(p => p.toolResponse?.functionResponses ?? []);
+        expect(responses.map(r => [r.id, r.scheduling])).toEqual([
+          ['c1', 'WHEN_IDLE'],
+          ['c2', 'WHEN_IDLE'],
+        ]);
+      });
+
+      it('applies behavior and scheduling per tool', async () => {
+        const { v, sent } = await connectVoice({
+          toolBehavior: { book_trip: 'NON_BLOCKING' },
+          toolResponseScheduling: { book_trip: 'SILENT' },
+        });
+        await (v as any).handleToolCall({ toolCall: { name: 'get_weather', args: {}, id: 'c1' } });
+        await (v as any).handleToolCall({ toolCall: { name: 'book_trip', args: {}, id: 'c2' } });
+
+        expect(declarations(sent()).map((d: any) => [d.name, d.behavior])).toEqual([
+          ['get_weather', undefined],
+          ['book_trip', 'NON_BLOCKING'],
+        ]);
+        const responses = sent().flatMap(p => p.toolResponse?.functionResponses ?? []);
+        expect(responses.map(r => [r.name, r.scheduling])).toEqual([
+          ['get_weather', undefined],
+          ['book_trip', 'SILENT'],
+        ]);
+      });
+
+      it.each([
+        ['constructor tools', {}, ['search']],
+        ['constructor and registered tools', weatherTools(), ['search', 'get_weather', 'book_trip']],
+      ])('resends %s when toolBehavior changes', async (_name, registered, names) => {
+        const { v, sent } = await connectVoice({ tools: [{ name: 'search', description: 'Search' }] }, registered);
+        (v as any).state = 'connected';
+
+        const update = v.updateSessionConfig({ toolBehavior: 'NON_BLOCKING' });
+        (v as any).eventManager.getEventEmitter().emit('session.updated', {});
+        await update;
+
+        const tools = sent().at(-1).session.tools[0].function_declarations;
+        expect(tools.map((d: any) => [d.name, d.behavior])).toEqual(names.map(name => [name, 'NON_BLOCKING']));
+      });
+
+      it('sends the thinking level that extended-thinking models require', async () => {
+        const { sent } = await connectVoice({
+          model: 'gemini-3.8-live-extended-thinking',
+          thinkingConfig: { thinkingLevel: 'LOW' },
+        });
+        expect(sent().find(p => p.setup).setup.generation_config.thinking_config).toEqual({ thinking_level: 'LOW' });
+      });
+    });
+
     it('connect() should always emit generation_config.response_modalities: ["AUDIO"]', async () => {
       const v = new GeminiLiveVoice({ apiKey: 'k' });
 
@@ -1602,6 +1714,81 @@ describe('GeminiLiveVoice', () => {
       expect(json).toContain('"anyOf"');
     });
 
+    async function setupParameters(inputSchema: z.ZodType) {
+      const v = new GeminiLiveVoice({ apiKey: 'k' });
+      v.addTools({ save: { id: 'save', description: 'Save details', inputSchema, execute: vi.fn() } });
+      vi.spyOn((v as any).connectionManager, 'waitForOpen').mockResolvedValue(undefined);
+      (v as any).waitForSessionCreated = vi.fn().mockResolvedValue(undefined);
+      await v.connect();
+      const sent = (v as any).connectionManager.getWebSocket().send.mock.calls;
+      const { setup } = sent.map(([body]: [string]) => JSON.parse(body)).find((msg: any) => msg.setup);
+      return setup.tools[0].function_declarations[0].parameters;
+    }
+
+    it.each(['root', 'nested'])('keeps both fields of a %s object intersection in Live setup', async position => {
+      const both = z.intersection(z.object({ a: z.string() }).describe('A fields'), z.object({ b: z.number() }));
+      const params = await setupParameters(position === 'root' ? both : z.object({ both }));
+      expect(position === 'root' ? params : params.properties.both).toMatchObject({
+        type: 'object',
+        properties: { a: { type: 'string' }, b: { type: 'number' } },
+        required: ['a', 'b'],
+      });
+    });
+
+    it('keeps reference-site descriptions in Live setup', async () => {
+      const address = z.object({ street: z.string() }).meta({ id: 'Address' });
+      const params = await setupParameters(z.object({ office: address.describe('Office address'), home: address }));
+      expect(params.properties.office).toMatchObject({
+        description: 'Office address',
+        properties: { street: { type: 'string' } },
+      });
+      expect(params.properties.home.description).toBeUndefined();
+    });
+
+    it('describes minimum string lengths in Gemini Live setup without replacing existing descriptions', async () => {
+      const v = new GeminiLiveVoice({ apiKey: 'k' });
+      v.addTools({
+        lookup: {
+          id: 'lookup',
+          description: 'Look up an order',
+          inputSchema: z.object({
+            code: z.string().min(6),
+            names: z.array(z.string().min(2).describe('Customer name.')),
+          }),
+          execute: vi.fn(),
+        },
+      });
+      vi.spyOn((v as any).connectionManager, 'waitForOpen').mockResolvedValue(undefined);
+      (v as any).waitForSessionCreated = vi.fn().mockResolvedValue(undefined);
+      await v.connect();
+
+      const sent = (v as any).connectionManager.getWebSocket().send.mock.calls;
+      const { setup } = sent.map(([body]: [string]) => JSON.parse(body)).find((msg: any) => msg.setup);
+      const { properties } = setup.tools[0].function_declarations[0].parameters;
+      expect(properties.code).toEqual({ type: 'string', description: 'At least 6 characters.' });
+      expect(properties.names.items.description).toBe('Customer name. At least 2 characters.');
+    });
+
+    it('inlines recursive tool parameters once for Gemini Live setup', async () => {
+      const category: z.ZodType<{ name: string; children: unknown[] }> = z.object({
+        name: z.string(),
+        children: z.lazy(() => z.array(category)),
+      });
+      const v = new GeminiLiveVoice({ apiKey: 'k' });
+      v.addTools({ catalog: { id: 'catalog', description: 'Save category', inputSchema: category, execute: vi.fn() } });
+      vi.spyOn((v as any).connectionManager, 'waitForOpen').mockResolvedValue(undefined);
+      (v as any).waitForSessionCreated = vi.fn().mockResolvedValue(undefined);
+      await v.connect();
+
+      const sent = (v as any).connectionManager.getWebSocket().send.mock.calls;
+      const { setup } = sent.map(([body]: [string]) => JSON.parse(body)).find((msg: any) => msg.setup);
+      const params = setup.tools[0].function_declarations[0].parameters;
+      expect(JSON.stringify(params)).not.toMatch(/"(?:\$?ref|\$?defs|definitions)":/);
+      const child = params.properties.children.items;
+      expect(child.properties.name.type).toBe('string');
+      expect(child.properties.children.items).toEqual({ type: 'object' });
+    });
+
     it('should rewrite const to enum in tool parameter schemas for Gemini Live OpenAPI 3.0 compat', async () => {
       const v = new GeminiLiveVoice({ apiKey: 'k' });
 
@@ -1611,6 +1798,7 @@ describe('GeminiLiveVoice', () => {
           description: 'Set status',
           inputSchema: z.object({
             status: z.literal('active'),
+            history: z.array(z.object({ status: z.literal('inactive'), reason: z.string().nullable() })),
           }),
           execute: vi.fn() as any,
         },
@@ -1630,6 +1818,11 @@ describe('GeminiLiveVoice', () => {
       const json = JSON.stringify(params);
       expect(json).not.toContain('"const"');
       expect(params.properties.status.enum).toEqual(['active']);
+      expect(json).not.toContain('"$schema"');
+      expect(json).not.toContain('"additionalProperties"');
+      const nested = params.properties.history.items.properties;
+      expect(nested.status.enum).toEqual(['inactive']);
+      expect(nested.reason).toMatchObject({ type: 'string', nullable: true });
     });
 
     it('should rewrite nullable type arrays for Gemini Live OpenAPI 3.0 compat', async () => {
@@ -2043,10 +2236,15 @@ describe('GeminiLiveVoice', () => {
         v.disconnect();
       });
 
-      it('routes modelTurn.parts.text to thinking on native-audio models', async () => {
+      it.each([
+        'gemini-2.5-flash-native-audio-preview-12-2025',
+        'gemini-3.8-live',
+        'gemini-3.8-live-extended-thinking',
+        'gemini-4-live',
+      ] as const)('routes modelTurn.parts.text to thinking on native-audio model %s', async model => {
         const v = new GeminiLiveVoice({
           apiKey: 'k',
-          model: 'gemini-2.5-flash-native-audio-preview-12-2025',
+          model,
         });
         const onWriting = vi.fn();
         const onThinking = vi.fn();

@@ -452,6 +452,8 @@ export interface AgentAbortThreadOptions extends AgentThreadIdentityOptions {
    * never kills another instance's run.
    */
   localOnly?: boolean;
+  /** Needed to find a run on another server when the agent's `memory` is a function that reads it. */
+  requestContext?: RequestContext;
 }
 
 export interface AgentSubscribeToThreadOptions extends AgentThreadIdentityOptions {
@@ -782,7 +784,7 @@ interface AgentConfigBase<
    */
   hooks?: ToolHooks;
   /**
-   * Callbacks for this agent's runs: step finish, finish, error, suspend and generated title.
+   * Callbacks for this agent's runs: step finish, finish, error, abort, suspend and generated title.
    * On durable engines they run in whichever process runs the step, so they keep firing when
    * the run moves to another process. Hooks set on Mastra run first, then these.
    */

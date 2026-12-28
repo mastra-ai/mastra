@@ -126,6 +126,7 @@ import { mcpHttpToolCallScenario } from './mcp-http-tool-call.js';
 import { mcpLongRunningToolScenario } from './mcp-long-running-tool.js';
 import { mcpOauthAuthenticateScenario } from './mcp-oauth-authenticate.js';
 import { mcpOauthCancelScenario } from './mcp-oauth-cancel.js';
+import { mcpOauthRegistrationScenario } from './mcp-oauth-registration.js';
 import { mcpReloadConfigScenario } from './mcp-reload-config.js';
 import { mcpSelectorReconnectScenario } from './mcp-selector-reconnect.js';
 import { mcpServerConfigScenario } from './mcp-server-config.js';
@@ -404,6 +405,7 @@ export const scenarios: Record<ScenarioName, McE2eScenario> = {
   'mcp-long-running-tool': mcpLongRunningToolScenario,
   'mcp-oauth-authenticate': mcpOauthAuthenticateScenario,
   'mcp-oauth-cancel': mcpOauthCancelScenario,
+  'mcp-oauth-registration': mcpOauthRegistrationScenario,
   'mcp-reload-config': mcpReloadConfigScenario,
   'mcp-selector-reconnect': mcpSelectorReconnectScenario,
   'mcp-server-config': mcpServerConfigScenario,

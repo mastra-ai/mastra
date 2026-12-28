@@ -48,6 +48,7 @@ import {
   withCodexFastModels,
 } from '@mastra/code-sdk/providers/model-ids';
 import type { ThinkingLevelSetting } from '@mastra/code-sdk/thinking';
+import type { AgentController } from '@mastra/core/agent-controller';
 import { getModelReasoningOptions, MastraGateway, PROVIDER_REGISTRY } from '@mastra/core/llm';
 import type { ModelReasoningOption } from '@mastra/core/llm';
 import { RequestContext } from '@mastra/core/request-context';
@@ -177,6 +178,17 @@ export interface ModelCatalog {
   listModes?: () => Array<{ id: string; defaultModelId?: string }>;
   getDefaultMode?: () => { defaultModelId?: string };
   getSession?: (sessionId: string) => Promise<OMSession | undefined>;
+  /** Read stored threads, whether or not a session on this server has them open. */
+  queryThreadById?: AgentController<any>['queryThreadById'];
+  queryThreads?: AgentController<any>['queryThreads'];
+  /** Saves a thread's model without needing a live session on this server. */
+  setThreadModel?: (args: {
+    resourceId: string;
+    threadId: string;
+    modelId: string;
+    thinkingLevel?: ThinkingLevelSetting;
+    metadata?: Record<string, unknown>;
+  }) => Promise<{ live: boolean }>;
 }
 
 type CatalogModel = Awaited<ReturnType<ModelCatalog['listAvailableModels']>>[number];
@@ -1961,7 +1973,7 @@ export class ConfigRoutes extends Route<ConfigRoutesDeps> {
                 const packSelection: SessionModelPackSelection = {
                   modelPacks: packs.modelPackSet.modelPacks,
                   defaultModelPackId: packs.modelPackSet.defaultModelPackId,
-                  modelSelection: await readSessionModelSelection(controller, address.data, packs),
+                  modelSelection: await readSessionModelSelection(options, address.data, packs),
                 };
                 sessionPolicy = packSelection;
                 if (context) {

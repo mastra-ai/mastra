@@ -5297,6 +5297,37 @@ describe('Agent Routes Authorization', () => {
       expect(context[0].metadata?.mastra?.userTurn).toBeUndefined();
     });
 
+    // Queued behind a named run, the message still gets a turn of its own. Without the caller's context that turn would
+    // run as nobody, or as whoever started the run. (#32782)
+    it.each([
+      { route: QUEUE_AGENT_MESSAGE_ROUTE, method: 'queueMessage', input: { message: 'hello' } },
+      {
+        route: QUEUE_AGENT_SIGNAL_ROUTE,
+        method: 'queueSignal',
+        input: { signal: { type: 'reactive', contents: 'hello' } },
+      },
+    ] as const)('passes the caller to $method when the request names a run', async ({ route, method, input }) => {
+      await mockMemory.createThread({ threadId: 'queue-by-run-thread', resourceId: 'user-a', title: 'Queue By Run' });
+      const requestContext = createContextWithReservedKeys({ resourceId: 'user-a' });
+      const queue = vi.fn((_input: unknown, _target: any) => ({
+        accepted: Promise.resolve({ action: 'deliver', runId: 'queued-run-id' }),
+      }));
+      (mockAgent as any)[method] = queue;
+
+      await (route.handler as any)({
+        mastra,
+        agentId: 'test-agent',
+        requestContext,
+        ...input,
+        runId: 'running-run-id',
+        resourceId: 'user-a',
+        threadId: 'queue-by-run-thread',
+      });
+
+      expect(queue.mock.calls[0]![1]).toMatchObject({ runId: 'running-run-id', threadId: 'queue-by-run-thread' });
+      expect(queue.mock.calls[0]![1].ifIdle.streamOptions.requestContext).toBe(requestContext);
+    });
+
     it('should queue a typed signal through Agent.queueSignal', async () => {
       await mockMemory.createThread({
         threadId: 'queue-signal-thread',
@@ -5777,7 +5808,11 @@ describe('Agent Routes Authorization', () => {
         threadId: 'client-thread',
       } as any)) as ReadableStream;
 
-      expect(capturedTarget).toMatchObject({ resourceId: 'user-a', threadId: 'subscribe-thread-from-context' });
+      expect(capturedTarget).toMatchObject({
+        resourceId: 'user-a',
+        threadId: 'subscribe-thread-from-context',
+        requestContext,
+      });
       const reader = stream.getReader();
       await expect(reader.read()).resolves.toEqual({ value: chunk, done: false });
       expect(abort).not.toHaveBeenCalled();
@@ -6067,6 +6102,7 @@ describe('Agent Routes Authorization', () => {
           threadId: 'abort-thread-owned-by-context',
           ...(clearPendingSignals === undefined ? {} : { clearPendingSignals }),
           expectedRunId: 'run-a',
+          requestContext,
         });
       },
     );
@@ -6091,6 +6127,7 @@ describe('Agent Routes Authorization', () => {
         resourceId: 'user-a',
         threadId: 'abort-remote-run',
         expectedRunId: 'run-elsewhere',
+        requestContext,
       });
       expect(abortThreadStream).not.toHaveBeenCalled();
     });
@@ -6117,6 +6154,7 @@ describe('Agent Routes Authorization', () => {
         resourceId: 'user-a',
         threadId: 'abort-finished-thread',
         expectedRunId: 'finished-thread-run',
+        requestContext,
       });
     });
 

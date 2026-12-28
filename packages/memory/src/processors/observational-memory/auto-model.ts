@@ -52,6 +52,6 @@ export function resolveAutoModelId(
 
   const prefix = mainModelId.startsWith(ROUTE_PREFIX) ? ROUTE_PREFIX : '';
   const provider = mainModelId.slice(prefix.length).split('/', 1)[0];
-  const pick = provider ? models[provider] : undefined;
+  const pick = provider && Object.hasOwn(models, provider) ? models[provider] : undefined;
   return pick ? `${prefix}${pick}` : mainModelId;
 }

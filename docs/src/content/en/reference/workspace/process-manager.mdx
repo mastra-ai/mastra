@@ -115,6 +115,13 @@ const handle = await sandbox.processes.spawn('npm run dev', {
                 "How stdin is wired. `'pipe'` (default) opens a writable stdin for `sendStdin()` and `writer`. `'ignore'` closes stdin so commands that read it see immediate EOF. Honored by the local, Docker, and E2B providers.",
               isOptional: true,
             },
+            {
+              name: 'invocation',
+              type: 'CommandInvocation',
+              description:
+                'The agent tool call this command runs for: `toolCallId`, plus `runId`, `agentId`, `threadId` and `resourceId` when known. Set by the `execute_command` tool. Recovering a durable run repeats an interrupted tool call under the same `runId` and `toolCallId`, so a custom provider can use the pair to avoid starting the command twice. A `toolCallId` is only unique within its run. Built-in providers ignore this option.',
+              isOptional: true,
+            },
           ],
         },
       ],

@@ -89,8 +89,8 @@ function parseReportedCost(
     return typeof cost === 'number' && Number.isFinite(cost) && cost >= 0 ? [{ provider, cost }] : [];
   });
 
-  // Two reported costs for one call would be counted twice.
-  return reported.length === 1 ? reported[0] : undefined;
+  // Two reported costs for one call would be counted twice, so only the Vercel AI Gateway charge is used then.
+  return reported.length === 1 ? reported[0] : reported.find(({ provider }) => provider === 'gateway');
 }
 
 function getReportedCostContext({ stepProviderMetadata }: Pick<EndGenerationOptions, 'stepProviderMetadata'>) {

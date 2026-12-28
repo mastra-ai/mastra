@@ -2560,6 +2560,17 @@ describe('ModelSpanTracker', () => {
         });
       });
 
+      it('keeps the Gateway cost when another provider also reports a cost', () => {
+        const span = endGeneration({
+          attributes: { model: 'anthropic/claude-haiku-4.5', provider: 'gateway' },
+          usage: { inputTokens: 100, outputTokens: 50 },
+          stepProviderMetadata: [{ gateway: { cost: '0.01' }, other: { cost: 0.02 } }],
+        });
+
+        expect(span.attributes.costContext?.estimatedCost).toBe(0.01);
+        expect(span.attributes.costContext?.costMetadata?.sdkCostField).toBe('gateway.cost');
+      });
+
       it('preserves an explicit zero cost reported by the Gateway', () => {
         const span = endGeneration({
           attributes: { model: 'anthropic/claude-haiku-4.5', provider: 'gateway' },

@@ -65,9 +65,11 @@ import type { DurableRunScopeGrant } from '../scopes';
 import type { PendingSignalListener, AgentSignalInput, CreatedAgentSignal } from '../signals';
 import type { ThreadSignalsStore } from '../stored-signals';
 import type { AgentStreamsConfig } from '../streams/types';
+import type { ThreadHold } from '../thread-hold/thread-hold';
 import type { TripwireData } from '../trip-wire';
 import type { AgentMethodType, GoalConfig, StructuredOutputOptions, ToolsInput } from '../types';
 import type { ExecutionFence } from './execution-fence';
+import type { CarriedProcessorState } from './utils/carried-processor-state';
 import type { ResponseRecord } from './workflows/shared/schemas';
 
 /**
@@ -156,6 +158,8 @@ export type SerializableScorersConfig = Record<string, SerializableScorerEntry>;
  */
 export interface SerializableDurableState {
   scopeGrant?: DurableRunScopeGrant;
+  /** Each processor's `durableState` as the last model step left it, or `processInput` before the first, by processor id */
+  processorState?: CarriedProcessorState;
   /** Memory configuration options */
   memoryConfig?: MemoryConfig;
   /** Thread identifier for memory persistence */
@@ -375,6 +379,8 @@ export interface DurableAgenticWorkflowInput {
    * @internal
    */
   signalsStored?: boolean;
+  /** The run holds its thread through memory storage, not the thread lease. Decided once, at its start. @internal */
+  holdsThreadInStorage?: boolean;
   /**
    * Exact stored version id the run resolved to at start time. A run that
    * suspends while executing a stored version must resume on *that* version —
@@ -495,6 +501,8 @@ export interface DurableToolCallInput {
   scopeGrant?: DurableRunScopeGrant;
   /** Arguments for the tool; absent when the model's JSON could not be parsed. */
   args?: Record<string, unknown>;
+  /** Why the arguments could not be parsed. */
+  argsParseError?: string;
   /** Provider-specific metadata */
   providerMetadata?: SharedV2ProviderMetadata;
   /** Whether the tool was already executed by the provider */
@@ -503,6 +511,11 @@ export interface DurableToolCallInput {
   output?: unknown;
   /** Tool names enabled for the step that produced this call, or null if a processor cleared the restriction */
   activeTools?: string[] | null;
+  /**
+   * True when the step that produced this call had the tool, false when the step removed it. Absent when the
+   * step never had it, and on calls from earlier versions.
+   */
+  offered?: boolean;
   /** First-chunk clock of the step that produced this call, applied when spans end on suspend */
   completionStartTime?: Date;
   /** Time to first token of the same step, applied the same way */
@@ -943,6 +956,8 @@ export interface RunRegistryEntry {
   completedStepsState?: SerializedMessageListState;
   /** Total usage of the steps this process completed; `onError` run hooks report it when this process ends the run */
   completedStepsUsage?: RunHookUsage;
+  /** Usage of the completed step whose `stopWhen` threw, which no `onStepFinish` reported; `onError` reports it */
+  failedStepUsage?: RunHookUsage;
   /**
    * Text the step in flight has streamed (as published) before a total deadline cut it off; cleared once the
    * step completes. Only kept for runs with a total deadline.
@@ -1110,6 +1125,8 @@ export interface RunRegistryEntry {
    * @internal
    */
   pendingSignalsStore?: ThreadSignalsStore;
+  /** Set for a run without a thread lease. Such a read-only run holds nothing and runs beside the holder. @internal */
+  threadHold?: ThreadHold;
   /**
    * Thread title generation closure — mirrors the non-durable `#executeOnFinish`
    * title-generation branch, which was never ported to the durable finish step
@@ -1279,6 +1296,11 @@ export interface RunRegistryEntry {
    * the agent's own list there.
    */
   holdsCallOutputProcessors?: boolean;
+  /**
+   * The processors' `durableState` this process last saved with a step or put back from one, as JSON
+   * with sorted keys. Tells whether another process ran a step since.
+   */
+  carriedProcessorStateSeen?: string;
   /**
    * Call-time `returnScorerData` flag. Also serialized into
    * `SerializableDurableOptions`, but parked here too so warm resume() and

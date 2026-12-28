@@ -14,6 +14,9 @@ pnpm --filter @mastra/connect smoke-test
 # a specific provider (pass --provider multiple times to allow several)
 pnpm --filter @mastra/connect smoke-test --provider linear --provider notion
 
+# Twitter/X (the provider key is x; tool names still use twitter_v2_)
+pnpm --filter @mastra/connect smoke-test --provider x
+
 # override the project id for one run
 pnpm --filter @mastra/connect smoke-test --project-id prj_abc123
 ```

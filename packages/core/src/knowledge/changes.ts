@@ -27,7 +27,7 @@ export type KnowledgeChangeEvent = {
   | { kind: 'scope'; op: 'create'; pageId: string; scopeId: string }
   | {
       kind: 'page';
-      op: 'create' | 'update' | 'move' | 'merge' | 'delete';
+      op: 'create' | 'update' | 'move' | 'merge' | 'delete' | 'restore';
       pageId: string;
       scopeId: string;
       /** For `move` and `merge`: the moved or merged-away page's scope before the write. */
@@ -48,7 +48,7 @@ type Change = {
   [K in KnowledgeChangeEvent['kind']]: Omit<Extract<KnowledgeChangeEvent, { kind: K }>, 'knowledgeId' | 'at'>;
 }[KnowledgeChangeEvent['kind']];
 
-const page = (op: 'create' | 'update' | 'delete') => (result: unknown) => {
+const page = (op: 'create' | 'update' | 'delete' | 'restore') => (result: unknown) => {
   const { id, scopeId } = result as KnowledgePage;
   return { kind: 'page', op, pageId: id, scopeId } as Change;
 };
@@ -101,6 +101,7 @@ const WRITES: Record<string, Describe> = {
     return { kind: 'page', op: 'move', pageId: id, scopeId, fromScopeId };
   },
   deletePage: page('delete'),
+  restoreDeletedPage: page('restore'),
   retireScope: page('delete'),
   mergePages: (result, input: { sourceId: string }, fromScopeId) => {
     const { id, scopeId } = result as KnowledgePage;

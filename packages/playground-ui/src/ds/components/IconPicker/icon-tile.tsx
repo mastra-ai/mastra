@@ -28,7 +28,8 @@ export function IconTile({ appearance, fallback, size = 'md', label, className, 
       aria-label={label}
       aria-hidden={label ? undefined : true}
       className={cn(
-        'inline-flex shrink-0 items-center justify-center rounded-md p-1',
+        // A tile set in a rounded container takes its radius from `--icon-tile-radius`, to stay concentric with it.
+        'inline-flex shrink-0 items-center justify-center rounded-(--icon-tile-radius,var(--radius-md)) p-1',
         iconSizeClasses[size],
         paint.tile,
         iconTones[paint.tone],

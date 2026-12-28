@@ -203,6 +203,14 @@ describe('getAttributes - provider name', () => {
   });
 });
 
+describe('getAttributes - request parameters', () => {
+  it('exports a seed of 0', () => {
+    const attrs = getAttributes(createModelInferenceSpan({ model: 'test-model', parameters: { seed: 0 } }));
+
+    expect(attrs['gen_ai.request.seed']).toBe(0);
+  });
+});
+
 describe('formatUsageMetrics', () => {
   it('should extract basic tokens', () => {
     const usage: UsageStats = { inputTokens: 100, outputTokens: 50 };

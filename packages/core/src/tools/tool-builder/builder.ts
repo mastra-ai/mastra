@@ -282,15 +282,18 @@ function buildJsonOverrideSchema(
  * A remote MCP tool's error text is written by the server and can echo the submitted arguments
  * (Issue #29318). The model still receives it; the tracked exception records only its id.
  * Covers every MCPClient tool failure (execution, task failure, cancellation, polling).
+ * A refused Knowledge call is recorded the same way, as its text can quote page names.
  */
 function trackableToolError(mastraError: MastraError, err: unknown, model: string): MastraError {
   const id = (err as { id?: unknown } | null)?.id;
-  if (typeof id !== 'string' || !id.startsWith('MCP_CLIENT_TOOL_')) return mastraError;
+  if (typeof id !== 'string') return mastraError;
+  const knowledge = id.startsWith('KNOWLEDGE_');
+  if (!knowledge && !id.startsWith('MCP_CLIENT_TOOL_')) return mastraError;
   return new MastraError({
     id: mastraError.id,
     domain: mastraError.domain as ErrorDomain,
     category: mastraError.category as ErrorCategory,
-    text: `Remote tool failed (${id})`,
+    text: `${knowledge ? 'Knowledge' : 'Remote'} tool failed (${id})`,
     details: { errorMessage: id, model },
   });
 }

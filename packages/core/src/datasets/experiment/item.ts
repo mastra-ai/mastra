@@ -178,8 +178,9 @@ export async function executeExperimentItem(args: ExecuteExperimentItemArgs): Pr
 
   const completedAt = new Date();
 
+  // A failed target (or a failed preflight) has no output to score.
   let scores: ScorerResult[] = [];
-  if (!scorerConfigError) {
+  if (!execResult.error) {
     const workflowData =
       execResult.stepResults || execResult.stepExecutionPath || execResult.spanId
         ? {

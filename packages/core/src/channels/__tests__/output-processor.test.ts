@@ -999,6 +999,51 @@ describe('ChatChannelOutputProcessor', () => {
       expect(taskUpdates).toEqual([expect.objectContaining({ id: 't1', status: 'complete', title: 'weather NYC' })]);
     });
 
+    for (const toolDisplay of ['timeline', 'grouped'] as const) {
+      for (const isError of [false, true]) {
+        it(`'${toolDisplay}': settling an approved call's card keeps the Plan open for rows still running (${isError ? 'error' : 'result'})`, async () => {
+          const { channels, calls, chatThread } = makeChannels({ streaming: true, toolDisplay });
+          (channels as any).pendingApprovalCards.set('t1', {
+            displayName: 'weather',
+            argsSummary: 'NYC',
+            startedAt: Date.now() - 1000,
+            messageId: 'card-1',
+            approval: true,
+            private: false,
+          });
+          const outcome = isError
+            ? { type: 'tool-error', payload: { toolCallId: 't1', toolName: 'weather', args: {}, error: 'boom' } }
+            : { type: 'tool-result', payload: { toolCallId: 't1', toolName: 'weather', args: {}, result: 'sunny' } };
+          await drive(
+            channels,
+            [
+              // A resumed background tool re-sends its call before its outcome, beside a tool still running.
+              { type: 'tool-call', payload: { toolCallId: 't2', toolName: 'search', args: {} } },
+              { type: 'tool-call', payload: { toolCallId: 't1', toolName: 'weather', args: {} } },
+              outcome,
+              { type: 'tool-result', payload: { toolCallId: 't2', toolName: 'search', args: {}, result: 'found' } },
+              { type: 'finish', payload: {} },
+            ],
+            chatThread,
+            { toolCallId: 't1', messageId: 'card-1' },
+          );
+
+          expect(calls.filter(c => c.kind === 'editMessage').map(c => (c as any).messageId)).toContain('card-1');
+          const posts = calls.filter(c => c.kind === 'post');
+          expect(posts).toHaveLength(1);
+          const drained = await drainStreamingPlan((posts[0] as Extract<Call, { kind: 'post' }>).arg);
+          const last = new Map<string, string>();
+          for (const piece of drained) {
+            if (typeof piece === 'object' && (piece as any).type === 'task_update') {
+              last.set((piece as any).id, (piece as any).status);
+            }
+          }
+          // A failed tool's row is `complete` with ⚠ details, so one failure doesn't flip the Plan header.
+          expect(Object.fromEntries(last)).toEqual({ t1: 'complete', t2: 'complete' });
+        });
+      }
+    }
+
     it("'grouped': an opener before a result-only first tool row still posts on its own", async () => {
       // Same resumed-approval shape, but the model speaks first. The split
       // lives with the header logic, so a `tool-result` (or `tool-error`)
@@ -1321,6 +1366,35 @@ describe('ChatChannelOutputProcessor', () => {
       expect(edits[0]!.messageId).toBe('m1');
       expect(edits[1]!.messageId).toBe('m1');
     });
+
+    it.each([true, false])(
+      'gives each approval of one sub-agent its own buttons, no longer than before (streaming: %s, #30443)',
+      async streaming => {
+        const { channels, calls, chatThread } = makeChannels({ streaming, toolDisplay: 'cards' });
+        const approval = (delegatedToolCallId?: string) => ({
+          type: 'tool-call-approval',
+          payload: { toolCallId: 't1', delegatedToolCallId, toolName: 'weather', args: {} },
+        });
+        await drive(
+          channels,
+          [
+            approval('toolu_01AAAAAAAAAAAAAAAAAAAAAA'),
+            approval('toolu_01BBBBBBBBBBBBBBBBBBBBBB'),
+            approval(),
+            { type: 'finish', payload: {} },
+          ] as any,
+          chatThread,
+        );
+
+        const values = [...JSON.stringify(calls).matchAll(/"id":"tool_approve:t1".*?"value":("(?:[^"\\]|\\.)*")/g)].map(
+          m => JSON.parse(m[1]!) as string,
+        );
+        expect(values).toHaveLength(3);
+        const [first, second, own] = values as [string, string, string];
+        expect(first).not.toBe(second);
+        expect(first.length).toBeLessThanOrEqual(own.length);
+      },
+    );
 
     it('skips the approval card but still returns the chunk when the channels decline to render it', async () => {
       const { channels, calls, chatThread } = makeChannels({ toolDisplay: 'cards' });
@@ -2439,6 +2513,34 @@ describe('ChatChannelOutputProcessor', () => {
       const edits = calls.filter(c => c.kind === 'editMessage');
       expect(edits).toHaveLength(1);
       expect((edits[0] as Extract<Call, { kind: 'editMessage' }>).messageId).toBe('seeded-card');
+    });
+
+    it('ignores an answered card named by a plain request context value, as a request body could supply', async () => {
+      const { channels, calls, chatThread } = makeChannels({ streaming: false });
+      const render = (channels as any)._buildRenderContext(chatThread, 'test', {});
+      const requestContext = new Map<string, unknown>([[CHAT_CHANNEL_RENDER_CONTEXT_KEY, render]]);
+      const processor = new ChatChannelOutputProcessor();
+      const state: Record<string, unknown> = {};
+      const send = (part: any) =>
+        processor.processOutputStream({
+          part,
+          state,
+          requestContext: { get: (key: string) => requestContext.get(key) } as any,
+        } as any);
+
+      await send({ type: 'tool-call', payload: { toolCallId: 't1', toolName: 'weather', args: { city: 'NYC' } } });
+      requestContext.set(
+        CHAT_CHANNEL_RENDER_CONTEXT_KEY,
+        JSON.parse(JSON.stringify({ approvalContext: { toolCallId: 't1', messageId: 'someone-elses-message' } })),
+      );
+      await send({
+        type: 'tool-result',
+        payload: { toolCallId: 't1', toolName: 'weather', args: { city: 'NYC' }, result: 'sunny' },
+      });
+      await send({ type: 'step-finish', payload: { stepResult: { isContinued: false } } });
+
+      const edits = calls.filter((c): c is Extract<Call, { kind: 'editMessage' }> => c.kind === 'editMessage');
+      expect(edits.map(edit => edit.messageId)).toEqual(['m1']);
     });
 
     it('skips channel-emitted tool reactions (add_reaction / remove_reaction)', async () => {

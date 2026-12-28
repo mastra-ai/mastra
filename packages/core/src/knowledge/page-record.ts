@@ -1,6 +1,6 @@
 import { KnowledgeConflictError, KnowledgeUnsupportedCapabilityError } from '../storage/domains/knowledge/base';
 import type { KnowledgeStorage } from '../storage/domains/knowledge/base';
-import { isJsonValue } from '../storage/domains/knowledge/json';
+import { isJsonValue, withoutUndefinedProperties } from '../storage/domains/knowledge/json';
 import type { KnowledgePage, KnowledgePageFacts } from '../storage/domains/knowledge/pages';
 import type { KnowledgePropertySchema } from '../storage/domains/knowledge/schemas';
 import {
@@ -76,12 +76,37 @@ export function hasPageFacts(input: PageFactsInput): boolean {
   );
 }
 
+/** The first definition the properties fit; when they fit none, the first one's refusal. */
+function fittingDefinition(
+  definitions: KnowledgePropertySchema[],
+  type: string | null,
+  properties: Record<string, unknown> | null,
+): KnowledgePropertySchema {
+  const refusals: unknown[] = [];
+  for (const resolvedSchema of definitions) {
+    try {
+      checkKnowledgeProperties({ resolvedSchema, type, properties });
+      return resolvedSchema;
+    } catch (error) {
+      refusals.push(error);
+    }
+  }
+  throw refusals[0];
+}
+
 /** Resolve the whole resulting record before a writer creates parents, links or projections. */
 export async function pageRecord(
   storage: KnowledgeStorage,
   schemas: KnowledgeSchemaRuntime | undefined,
   input: PageFactsInput,
-  options: { current?: KnowledgePage; parent?: KnowledgePage; host?: boolean; expectedVersion?: number } = {},
+  options: {
+    current?: KnowledgePage;
+    parent?: KnowledgePage;
+    host?: boolean;
+    expectedVersion?: number;
+    /** Collects the definition the page was checked against, for the caller to save; without it, it is saved here. */
+    definitions?: Map<string, KnowledgePropertySchema>;
+  } = {},
 ): Promise<KnowledgePageFacts | undefined> {
   const { current } = options;
   const parent =
@@ -106,7 +131,8 @@ export async function pageRecord(
   const type = input.type ?? current?.type;
   if (type !== undefined && !KNOWLEDGE_SEQUENCE_ITEM_TYPE.test(type))
     throw new PageRecordInvalidError('type', 'Invalid page type.');
-  const properties = input.properties === undefined ? current?.properties : input.properties;
+  const properties =
+    input.properties === undefined ? current?.properties : withoutUndefinedProperties(input.properties);
   if (
     properties !== undefined &&
     (!properties || typeof properties !== 'object' || Array.isArray(properties) || isJsonValue(properties) !== true)
@@ -130,13 +156,16 @@ export async function pageRecord(
   if (schema !== undefined) {
     if (!schemas || (current && !current.schemaBinding))
       throw new PageRecordInvalidError('schema', 'Missing page schema binding.');
-    const { resolved, binding } = await schemas.record(schema, type ?? null, {
+    const { definitions, binding, stored } = await schemas.record(schema, type ?? null, {
       protected: parent?.requireStrictPages,
       binding: current?.schemaBinding,
     });
-    checkKnowledgeProperties({ resolvedSchema: resolved, type: type ?? null, properties: facts.properties ?? null });
+    const resolved = fittingDefinition(definitions, type ?? null, facts.properties ?? null);
     facts.schema = schema;
     facts.schemaBinding = { ...binding, strict: resolved.strict === true };
+    if (stored) return facts;
+    if (options.definitions) options.definitions.set(schema, resolved);
+    else await schemas.saveDefinitions(storage, new Map([[schema, resolved]]));
   } else if (parent?.requireStrictPages || current?.schemaBinding) {
     throw new PageRecordInvalidError('schema', 'This collection requires a strict page schema.');
   }

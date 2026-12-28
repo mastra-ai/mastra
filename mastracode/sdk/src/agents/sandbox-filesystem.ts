@@ -1180,8 +1180,9 @@ export class SandboxFilesystem implements WorkspaceFilesystem {
   }
 
   getInstructions(): string {
-    // A lazy root is unknown until the sandbox runs; describing the workspace must not start it.
-    const root = this.basePath;
+    // A lazy root is unknown until the sandbox runs, and describing the workspace must not start it.
+    // Leave it out even once known: changing the system prompt mid-run misses the provider's prompt cache.
+    const root = typeof this.workdirSource === 'string' ? this.workdirSource : '';
     const location = root ? ` at ${root}` : '';
     const example = root ? `${root}/tmp/x` : 'tmp/x under the workspace root';
     const worktrees = root ? `${root}/.worktrees/` : '.worktrees/ in the workspace root';

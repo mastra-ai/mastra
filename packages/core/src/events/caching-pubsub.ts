@@ -376,8 +376,15 @@ export class CachingPubSub extends PubSub {
 
   /**
    * Subscribe to live events on a topic (no replay).
+   *
+   * Fan-out subscriptions default to `startFrom: 'latest'` so retained
+   * transports (e.g. Redis Streams) don't replay history. Grouped
+   * subscriptions and an explicit `startFrom` are forwarded unchanged.
    */
   async subscribe(topic: string, cb: EventCallback, options?: SubscribeOptions): Promise<void> {
+    if (!options?.group && options?.startFrom === undefined) {
+      options = { ...options, startFrom: 'latest' };
+    }
     await this.inner.subscribe(topic, cb, options);
   }
 

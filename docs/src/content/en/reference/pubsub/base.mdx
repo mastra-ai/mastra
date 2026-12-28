@@ -86,7 +86,7 @@ Registers a callback to receive events published to a topic. When `options.group
 
 Pass `options.batch` to opt in to batched delivery. The unchanged callback signature delivers a batch of N events as N consecutive `cb(event, ack, nack)` calls in publish order. Batching is honored only when the backend's [`supportsNativeBatching`](#properties) is `true`. Other backends ignore the option and deliver events one at a time.
 
-Set `options.startFrom` to `"latest"` to receive only events published after a new consumer group is created. The default, `"earliest"`, includes retained events. Existing consumer groups keep their current checkpoint.
+Set `options.startFrom` to `"latest"` to receive only events published after a new consumer group is created. The default, `"earliest"`, includes retained events. [`CachingPubSub`](/reference/pubsub/caching-pubsub#subscribetopic-cb-options) is the exception: a subscription with no `group` and no `startFrom` defaults to `"latest"`. Existing consumer groups keep their current checkpoint.
 
 ```typescript
 await pubsub.subscribe(

@@ -2,7 +2,7 @@ import { APICallError } from '@internal/ai-sdk-v5';
 import { MastraFGAPermissions } from '../../../auth/ee';
 import type { MastraFGAPermissionInput } from '../../../auth/ee';
 import { MastraError, ErrorDomain, ErrorCategory } from '../../../error';
-import { providerErrorLogLine, providerModelId, singleLineLogText } from '../../../error/provider-error';
+import { providerErrorLogArgs, providerModelId, singleLineLogText } from '../../../error/provider-error';
 import { getModelMethodFromAgentMethod } from '../../../llm/model/model-method-from-agent';
 import type { ModelLoopStreamArgs, ModelMethodType } from '../../../llm/model/model.loop.types';
 import {
@@ -37,6 +37,7 @@ import {
 import type { RunHookEvent, RunHookUsage } from '../../run-hooks';
 import type { SaveQueueManager } from '../../save-queue';
 import { undoSavedResponseMessages } from '../../save-queue/undo-saved-response-messages';
+import { agentThreadStreamRuntime } from '../../thread-stream-runtime';
 import { getModelOutputForTripwire } from '../../trip-wire';
 import type { AgentMethodType } from '../../types';
 import { isSupportedLanguageModel } from '../../utils';
@@ -129,7 +130,7 @@ export function createMapResultsStep<OUTPUT = undefined>({
     };
 
     // Run hooks fire where the per-call callbacks do; this engine runs every step in this process.
-    const runHooks = runHookLevels(capabilities.mastra, capabilities.agent);
+    const runHooks = runHookLevels(capabilities.mastra, capabilities.agent, requestContext);
     const runHookEvent = (kind: string): RunHookEvent => ({
       eventId: runHookEventId(runId, kind, globalThis.crypto.randomUUID()),
       mastra: capabilities.mastra,
@@ -142,8 +143,18 @@ export function createMapResultsStep<OUTPUT = undefined>({
     // Undefined until a step is counted.
     let runUsage: RunHookUsage | undefined = resumedUsage;
     let errorReported = false;
+    let abortReported = false;
+    let abortReport: Promise<void> | undefined;
+    const reportAbort = async () => {
+      // A run that failed at its deadline ended there; a caller abort after that doesn't end it again.
+      if (abortReported || errorReported) return;
+      abortReported = true;
+      const event = { ...runHookEvent('abort'), eventId: runHookEventId(runId, 'abort') };
+      await fireRunHooks(runHooks, 'onAbort', event, capabilities.logger);
+    };
     const reportError = async (error: unknown) => {
-      if (errorReported) return;
+      // A run the caller aborted ended there; a deadline its own onAbort outlasted doesn't fail it again.
+      if (errorReported || abortReported) return;
       errorReported = true;
       // The failed step's usage is added to runUsage only after onError returns. A step that
       // reported no usage adds nothing; it must not leave earlier totals unknown.
@@ -154,7 +165,12 @@ export function createMapResultsStep<OUTPUT = undefined>({
       await fireRunHooks(
         runHooks,
         'onError',
-        { ...runHookEvent('error'), error: runHookError(error), totalUsage },
+        {
+          ...runHookEvent('error'),
+          error: runHookError(error),
+          ...(Object.keys(failedStepUsage).length ? { usage: failedStepUsage } : {}),
+          totalUsage,
+        },
         capabilities.logger,
       );
     };
@@ -488,7 +504,7 @@ export function createMapResultsStep<OUTPUT = undefined>({
               const requestedModelId = providerModelId(error) ?? failedModel?.modelId;
               const modelInfo = requestedModelId ? ` (model: ${singleLineLogText(requestedModelId, 100)})` : '';
               capabilities.logger.error(
-                providerErrorLogLine(`Upstream LLM API error${providerInfo}${modelInfo}`, error, runId),
+                ...providerErrorLogArgs(`Upstream LLM API error${providerInfo}${modelInfo}`, error, runId),
               );
               capabilities.logger.debug('Upstream LLM API error details', { error, runId });
             } else {
@@ -565,10 +581,14 @@ export function createMapResultsStep<OUTPUT = undefined>({
                 output: { status: 'aborted', reason: 'abort' },
               });
               // The aborted finish payload is synthetic; the caller already received onAbort.
+              // The run's stream ends here, past its deadline's reach, so it waits for the abort report.
+              await abortReport;
               return;
             }
 
             agentSpan?.end({ outcome: 'abort', stopReason: 'caller_cancelled', endTree: true });
+            // Aborted after its last step: no loop iteration is left to report it.
+            await reportAbort();
           } else {
             if (context?.outputResultTripwire) {
               await undoSavedResponseMessages({
@@ -689,9 +709,16 @@ export function createMapResultsStep<OUTPUT = undefined>({
           await reportError(error);
           await options.onError?.({ error });
         },
-        onAbort: options.onAbort,
+        onAbort: async (event: { steps: any[]; text?: string }) => {
+          // The loop also calls onAbort when the run's deadline passes; that run failed, and onError reports it.
+          // The run's deadline still runs while onAbort does, so a slow hook must not hold the run up.
+          if (options.abortSignal?.aborted) abortReport = reportAbort();
+          await options.onAbort?.(event);
+        },
         abortSignal: options.abortSignal,
         stepOwner: options.stepOwner,
+        whileSavingReply: <T>(save: () => Promise<T>) =>
+          agentThreadStreamRuntime.whileSavingReply(options.stepOwner as AbortSignal | undefined, save),
       },
       activeTools: options.activeTools,
       structuredOutput: options.structuredOutput,

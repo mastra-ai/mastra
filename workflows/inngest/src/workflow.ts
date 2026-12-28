@@ -786,6 +786,7 @@ export class InngestWorkflow<
                   { agentVersionId: durableAgentInput.agentVersionId, logger: this.logger },
                   error,
                   getRunRegistryEntry(durableAgentInput.runId, mastra)?.completedStepsUsage,
+                  getRunRegistryEntry(durableAgentInput.runId, mastra)?.failedStepUsage,
                 );
               }
               try {
