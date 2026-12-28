@@ -1001,7 +1001,7 @@ jobs:
           fi
           state="$RUNNER_TEMP/prerelease/pre.json"
           # Changesets v3 writes exactly this. Anything else fails rather than reaching main.
-          jq -e '. == {"mode": "pre", "tag": "alpha"}' "$state" > /dev/null ||
+          jq -se '. == [{"mode": "pre", "tag": "alpha"}]' "$state" > /dev/null ||
             { echo "::error::Unexpected .changeset/pre.json"; exit 1; }
           cp "$state" .changeset/pre.json
           git add .changeset/pre.json
