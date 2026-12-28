@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { Mastra } from '../../mastra';
 import { MockMemory } from '../../memory/mock';
+import type { InputProcessor, OutputProcessor } from '../../processors';
 import { MASTRA_RESOURCE_ID_KEY, MASTRA_THREAD_ID_KEY, RequestContext } from '../../request-context';
 import { InMemoryStore } from '../../storage';
 import { createTool } from '../../tools';
@@ -16,18 +17,27 @@ const usage = { inputTokens: 1, outputTokens: 1, totalTokens: 2 };
 
 afterEach(() => agentThreadStreamRuntime.resetForTests());
 
-function setup(execute: () => Promise<void>, beforeAnswer?: (message: string) => Promise<void>) {
+function setup(
+  execute: () => Promise<void>,
+  beforeAnswer?: (message: string) => Promise<void>,
+  options: {
+    onOutput?: () => Promise<void>;
+    toModelOutput?: () => Promise<unknown>;
+    inputProcessors?: InputProcessor[];
+    outputProcessors?: OutputProcessor[];
+    suspendAgain?: boolean;
+  } = {},
+) {
   const storage = new InMemoryStore();
   const history = new MockMemory({ storage });
-  let first = true;
+  let calls = 0;
   const model = new MockLanguageModelV2({
     doStream: async ({ prompt }) => {
-      const call = first;
-      first = false;
+      const call = ++calls <= (options.suspendAgain ? 2 : 1);
       if (!call) await beforeAnswer?.(JSON.stringify(prompt.filter(m => m.role === 'user').at(-1)));
       const parts = call
         ? [
-            { type: 'tool-call' as const, toolName: 'check', toolCallId: 'c1', input: '{}' },
+            { type: 'tool-call' as const, toolName: 'check', toolCallId: `c${calls}`, input: '{}' },
             { type: 'finish' as const, finishReason: 'tool-calls' as const, usage },
           ]
         : [
@@ -44,6 +54,8 @@ function setup(execute: () => Promise<void>, beforeAnswer?: (message: string) =>
     description: 'Check',
     inputSchema: z.object({}),
     requireApproval: true,
+    onOutput: options.onOutput,
+    toModelOutput: options.toModelOutput,
     execute: async () => {
       await execute();
       return 'checked';
@@ -57,6 +69,8 @@ function setup(execute: () => Promise<void>, beforeAnswer?: (message: string) =>
       model,
       memory: history,
       tools: { check },
+      inputProcessors: options.inputProcessors,
+      outputProcessors: options.outputProcessors,
     });
     new Mastra({ agents: { agent }, storage, logger: false });
     return agent;
@@ -161,3 +175,157 @@ it('lets an approved tool await its own agent on the same thread', async () => {
   await withTimeout(resumed.consumeStream(), 'nested turn waited on its own tool', 2000);
   expect(nested).toBe('answer');
 });
+
+for (const method of ['approveToolCall', 'declineToolCall'] as const) {
+  // Declining skips the tool and its output callbacks.
+  const sites = [
+    'onStepFinish',
+    'onIterationComplete',
+    'prepareStep',
+    'processInputStep',
+    'processOutputStep',
+    'processOutputStream',
+    'model',
+  ];
+  if (method === 'approveToolCall') sites.push('onOutput', 'toModelOutput');
+  it.each(sites)(`${method} lets %s call back without admitting outside turns`, async site => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let armed = false;
+    let nested: string | undefined;
+    let outsideStarted = false;
+    async function callback() {
+      if (!armed) return;
+      armed = false;
+      entered.resolve();
+      await release.promise;
+      nested = await (await agent.stream('nested', { memory })).text;
+    }
+    const { agent, park } = setup(
+      async () => {},
+      async message => {
+        if (message.includes('outside')) outsideStarted = true;
+        if (site === 'model') await callback();
+      },
+      {
+        onOutput: site === 'onOutput' ? callback : undefined,
+        toModelOutput:
+          site === 'toModelOutput'
+            ? async () => {
+                await callback();
+                return { type: 'text', value: 'checked' };
+              }
+            : undefined,
+        inputProcessors:
+          site === 'processInputStep'
+            ? [
+                {
+                  id: 'input',
+                  name: 'input',
+                  processInputStep: async () => {
+                    await callback();
+                    return {};
+                  },
+                },
+              ]
+            : undefined,
+        outputProcessors: [
+          {
+            id: 'output',
+            name: 'output',
+            processOutputStep: async ({ messages }) => {
+              if (site === 'processOutputStep') await callback();
+              return messages;
+            },
+            processOutputStream: async ({ part }) => {
+              if (site === 'processOutputStream') await callback();
+              return part;
+            },
+          },
+        ],
+      },
+    );
+    const run = await park();
+    armed = true;
+    const done = agent[method]({
+      ...run,
+      onStepFinish: site === 'onStepFinish' ? callback : undefined,
+      onIterationComplete: site === 'onIterationComplete' ? callback : undefined,
+      prepareStep:
+        site === 'prepareStep'
+          ? async () => {
+              await callback();
+              return {};
+            }
+          : undefined,
+    }).then(output => output.consumeStream());
+    try {
+      await withTimeout(entered.promise, 'callback did not run', 2000);
+      const outside = agent.stream('outside', { memory }).then(output => output.text);
+      await new Promise(resolve => setTimeout(resolve, 50));
+      expect(outsideStarted).toBe(false);
+      release.resolve();
+      await withTimeout(Promise.all([done, outside]), 'callback waited on its own run', 2000);
+      expect(nested).toBe('answer');
+      expect(outsideStarted).toBe(true);
+    } finally {
+      release.resolve();
+    }
+  });
+}
+
+it.each(['finish', 'failure', 'abort', 'suspend'])(
+  'does not admit a detached callback from a previous segment after %s',
+  async end => {
+    const fire = Promise.withResolvers<void>();
+    const busy = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const controller = new AbortController();
+    let detached: Promise<string> | undefined;
+    let started = false;
+    const { agent, park } = setup(
+      async () => {
+        if (detached) {
+          busy.resolve();
+          await release.promise;
+          return;
+        }
+        detached = fire.promise.then(async () => (await agent.stream('detached', { memory })).text);
+        if (end === 'abort') controller.abort();
+      },
+      async message => {
+        if (message.includes('detached')) started = true;
+        else if (message.includes('holder')) {
+          busy.resolve();
+          await release.promise;
+        } else if (end === 'failure') throw new Error('model failed');
+      },
+      { suspendAgain: end === 'suspend' },
+    );
+    const run = await park();
+    const first = await agent.approveToolCall({ ...run, abortSignal: controller.signal });
+    await first.consumeStream();
+    expect(first.status).toBe(
+      new Map([
+        ['finish', 'success'],
+        ['failure', 'failed'],
+        ['abort', 'canceled'],
+        ['suspend', 'suspended'],
+      ]).get(end),
+    );
+    const holder = (
+      end === 'suspend' ? agent.approveToolCall({ ...run, toolCallId: 'c2' }) : agent.stream('holder', { memory })
+    ).then(output => output.consumeStream());
+    try {
+      await withTimeout(busy.promise, 'next segment did not start', 2000);
+      fire.resolve();
+      await new Promise(resolve => setTimeout(resolve, 50));
+      expect(started).toBe(false);
+      release.resolve();
+      await withTimeout(Promise.all([holder, detached]), 'thread stayed busy', 2000);
+      expect(started).toBe(true);
+    } finally {
+      release.resolve();
+    }
+  },
+);
