@@ -92,6 +92,8 @@ describe.each(['memory', 'libsql'])('blank rounds on %s', adapter => {
       metadata,
       storage,
       observe,
+      buffer: () => engine.buffer({ threadId, resourceId, messages, skipMinimumTokenCheck: true }),
+      seal: (sealed: MastraDBMessage[]) => engine.sealMessagesForBuffering(sealed),
       restart: () => {
         engine = open();
       },
@@ -167,6 +169,41 @@ describe.each(['memory', 'libsql'])('blank rounds on %s', adapter => {
     await f.observe();
     expect((await f.observe(true)).observed).toBe(true);
     expect(f.inputs).toHaveLength(4);
+  });
+  it('leaves the saved notes unchanged when it accepts a blank round', async () => {
+    const f = await setup([notes]);
+    onTestFinished(f.close);
+    await f.push('apples '.repeat(200));
+    const before = (await f.observe()).record.activeObservations;
+    await f.push('pears '.repeat(200));
+    await f.observe();
+    await f.push('plums '.repeat(200));
+    const next = await f.observe();
+    expect(next.observed).toBe(true);
+    expect(next.record.activeObservations).toBe(before);
+  });
+  it('accepts a waiting message that buffering sealed between rounds', async () => {
+    const f = await setup([]);
+    onTestFinished(f.close);
+    const a = await f.push('apples '.repeat(200));
+    await f.observe();
+    f.seal([a]);
+    await f.push('pears '.repeat(200));
+    expect((await f.observe()).record.observedMessageIds).toEqual([a.id]);
+  });
+  it.each([true, false])('clears a waiting round only when buffered notes land (good notes: %s)', async good => {
+    const f = await setup([blank, blank, good ? notes : blank], 'abort', 'thread', true);
+    onTestFinished(f.close);
+    await f.push('apples '.repeat(200));
+    await f.observe();
+    const path = 'mastra.om.blankRound';
+    const before = await f.metadata();
+    expect(before).toHaveProperty(path);
+    await f.push('pears '.repeat(200));
+    expect((await f.buffer()).buffered).toBe(good);
+    expect(f.inputs[2]).toContain('pears');
+    if (good) expect(await f.metadata()).not.toHaveProperty(path);
+    else expect(await f.metadata()).toMatchObject(before!);
   });
   it('retries only the blank thread', async () => {
     const responses: string[] = [];
