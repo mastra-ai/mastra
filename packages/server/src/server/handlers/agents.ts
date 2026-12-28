@@ -187,6 +187,12 @@ function toStoredModelList(
   }));
 }
 
+/** Whether an edit to the agent's model list is saved: always for a stored agent, else when its editor owns `model`. */
+function savesModelListEdits(agent: Agent): boolean {
+  const editorConfig = agent.__getEditorConfig?.();
+  return agent.source === 'stored' || (!!editorConfig && editorConfig.model === true);
+}
+
 async function persistEditorOwnedModelList({
   mastra,
   agent,
@@ -198,8 +204,7 @@ async function persistEditorOwnedModelList({
   modelList: NonNullable<Awaited<ReturnType<Agent['getModelList']>>>;
   requestContext: RequestContext;
 }): Promise<boolean> {
-  const editorConfig = agent.__getEditorConfig?.();
-  if (!editorConfig || editorConfig.model !== true) return false;
+  if (!savesModelListEdits(agent)) return false;
 
   const editorAgent = mastra.getEditor?.()?.agent;
   const storage = mastra.getStorage?.();
@@ -221,6 +226,8 @@ async function persistEditorOwnedModelList({
       record: storedAgent,
     });
     await editorAgent.update({ id: agent.id, modelList: storedModelList });
+    // The update caches the draft, which a stored agent would then run before it is published.
+    if (agent.source === 'stored') editorAgent.clearCache(agent.id);
   } else {
     const authorId = getCallerAuthorId(requestContext) ?? undefined;
     await editorAgent.create({
@@ -1375,7 +1382,7 @@ export async function getAgentFromSystem({
 }
 
 /**
- * Changing a stored agent's in-memory model or model list changes it for every caller, so it needs the same edit access
+ * Swapping or resetting a stored agent's in-memory model changes it for every caller, so it needs the same edit access
  * as `PATCH /stored/agents/:id`; public visibility only grants execute. Code agents are not owner-scoped.
  */
 function assertStoredAgentEditAccess(agent: Agent, agentId: string, requestContext: RequestContext): void {
@@ -1405,11 +1412,7 @@ async function getAgentForModelListMutation({
     versionOptions: { status: 'published' },
   });
 
-  const editorConfig = publishedAgent.__getEditorConfig?.();
-  if (editorConfig === false || editorConfig?.model !== true) {
-    assertStoredAgentEditAccess(publishedAgent, agentId, requestContext);
-    return publishedAgent;
-  }
+  if (!savesModelListEdits(publishedAgent)) return publishedAgent;
 
   const callerPermissions = requestContext.get(MASTRA_USER_PERMISSIONS_KEY);
   if (
@@ -1433,6 +1436,11 @@ async function getAgentForModelListMutation({
       record: storedAgent,
     });
   }
+
+  // The lookup above registered the published version of a stored agent, and `getAgentFromSystem` would return it again.
+  const storedDraft =
+    publishedAgent.source === 'stored' && (await mastra.getEditor()?.agent.getById(agentId, { status: 'draft' }));
+  if (storedDraft) return storedDraft;
 
   const draftAgent = await getAgentFromSystem({
     mastra,

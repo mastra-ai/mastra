@@ -45,7 +45,11 @@ describe('getAgentFromSystem callers', () => {
    */
   it('only look agents up directly where the stored-agent check is applied', () => {
     const allowed: Record<string, { count: number; reason: string }> = {
-      'agents.ts': { count: 3, reason: 'getAgentFromSystem itself (checked) + GET /agents (author-filtered first)' },
+      'agents.ts': {
+        count: 4,
+        reason:
+          'getAgentFromSystem itself (checked) + GET /agents (author-filtered first) + the draft of a model list edit, after assertWriteAccess',
+      },
       'memory.ts': { count: 4, reason: 'memory resolvers call assertStoredAgentAccess on the resolved agent' },
       'schedules.ts': {
         count: 2,
