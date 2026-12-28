@@ -1,4 +1,4 @@
-import { alignStoredAgentModelList } from '@internal/core/stored-agents';
+import { createStoredAgent, getStoredAgentRunList, updateStoredAgentConfig } from '@internal/core/stored-agents';
 import { Memory } from '@mastra/memory';
 import { Agent } from '@mastra/core/agent';
 import type { AgentInstructions, ToolsInput } from '@mastra/core/agent';
@@ -35,7 +35,7 @@ import type {
 } from '@mastra/core/storage';
 import { convertSchemaToZod } from '@mastra/schema-compat';
 
-import type { AgentVersion, CreateVersionInput } from '@mastra/core/storage/domains/agents';
+import { deepEqual } from '@mastra/core/utils';
 import type { MastraBrowser } from '@mastra/core/browser';
 
 import { RequestContext } from '@mastra/core/request-context';
@@ -48,7 +48,6 @@ import { hydrateProcessorGraph, selectFirstMatchingGraph } from '../processor-gr
 import { CrudEditorNamespace } from './base';
 import type { StorageAdapter } from './base';
 import { EditorMCPNamespace } from './mcp';
-import { createVersionFromSnapshotUpdate, getProvidedSnapshotFields } from './versioned-update';
 import { computeInlineWorkspaceIdentity } from './workspace-identity';
 
 /** The fallback entry an Agent runs for a saved model-list entry. */
@@ -180,6 +179,10 @@ function applyBuilderDefaults(
   return Object.keys(defaults).length > 0 ? { ...input, ...defaults } : input;
 }
 
+function getProvidedAgentConfigFields(input: StorageUpdateAgentInput): Partial<StorageUpdateAgentInput> {
+  return Object.fromEntries(AGENT_SNAPSHOT_CONFIG_FIELDS.map(field => [field, input[field]]));
+}
+
 function getProvidedAgentRecordFields(input: StorageUpdateAgentInput): StorageUpdateAgentInput | null {
   const { id, authorId, visibility, activeVersionId, metadata, status } = input;
   const recordFields: StorageUpdateAgentInput = { id };
@@ -234,7 +237,8 @@ export class EditorAgentNamespace extends CrudEditorNamespace<
     if (!store) throw new Error('Agents storage domain is not available');
 
     return {
-      create: input => store.create({ agent: input }),
+      create: input =>
+        createStoredAgent({ store, agent: input, codeDefined: this.getCodeDefinedAgent(input.id) !== undefined }),
       getByIdResolved: async (id, options) => {
         if (options?.versionId || options?.versionNumber !== undefined) {
           // Fetch the agent metadata first
@@ -290,36 +294,17 @@ export class EditorAgentNamespace extends CrudEditorNamespace<
       throw new Error(`Agent with id ${input.id} not found`);
     }
 
-    const providedConfig = getProvidedSnapshotFields<StorageAgentSnapshotType>(
-      input as Record<string, unknown>,
-      AGENT_SNAPSHOT_CONFIG_FIELDS,
-    );
-    if ('workspace' in providedConfig) {
-      await this.ensureStoredWorkspaceRefs(providedConfig.workspace);
-    }
+    await this.ensureStoredWorkspaceRefs(input.workspace);
 
-    if (
-      (providedConfig.model !== undefined || providedConfig.modelList !== undefined) &&
-      !this.getCodeDefinedAgent(input.id)
-    ) {
-      const saved = await store.getByIdResolved(input.id, { status: 'draft' });
-      const { model, modelList } = alignStoredAgentModelList(
-        { model: providedConfig.model, modelList: providedConfig.modelList },
-        saved ?? {},
-      );
-      if (model !== undefined) providedConfig.model = model;
-      if (modelList !== undefined) providedConfig.modelList = modelList;
-    }
-
-    if (Object.keys(providedConfig).length > 0) {
-      await createVersionFromSnapshotUpdate<AgentVersion, CreateVersionInput, StorageAgentSnapshotType>({
-        store,
-        parentId: input.id,
-        parentIdField: 'agentId',
-        snapshotFields: AGENT_SNAPSHOT_CONFIG_FIELDS,
-        providedConfig,
-      });
-    }
+    const existingCodeAgent = this.getCodeDefinedAgent(input.id);
+    await updateStoredAgentConfig({
+      store,
+      agentId: input.id,
+      changes: getProvidedAgentConfigFields(input),
+      codeDefined: existingCodeAgent !== undefined,
+      getChangedFields: (saved, changes) =>
+        Object.keys(changes).filter(field => !deepEqual(saved[field], changes[field])),
+    });
 
     const recordFields = getProvidedAgentRecordFields(input);
     if (recordFields) {
@@ -329,7 +314,6 @@ export class EditorAgentNamespace extends CrudEditorNamespace<
     this._cache.delete(input.id);
     this.onCacheEvict(input.id);
 
-    const existingCodeAgent = this.getCodeDefinedAgent(input.id);
     if (existingCodeAgent) {
       const hydrated = await this.applyStoredOverrides(existingCodeAgent, { status: 'draft' });
       this._cache.set(input.id, hydrated);
@@ -375,7 +359,7 @@ export class EditorAgentNamespace extends CrudEditorNamespace<
       return existingCodeAgent;
     }
 
-    return super.create({ ...finalInput, ...alignStoredAgentModelList(finalInput, {}) });
+    return super.create(finalInput);
   }
 
   /**
@@ -1170,18 +1154,9 @@ export class EditorAgentNamespace extends CrudEditorNamespace<
       model = `${staticModelConfig.provider}/${staticModelConfig.name}`;
     }
 
-    // A conditional model keeps choosing per request; a static model runs the saved list in its saved order. Agents saved
-    // before saves kept the two in step can name a model that isn't the list's first: that model ran alone, so it leads.
-    const savedHead = storedAgent.modelList?.[0];
-    const savedList =
-      staticModelConfig &&
-      savedHead &&
-      (alignStoredAgentModelList(
-        { model: staticModelConfig },
-        { model: { provider: savedHead.provider, name: savedHead.modelId }, modelList: storedAgent.modelList },
-      ).modelList ??
-        storedAgent.modelList);
-    const modelList = savedList?.map(runtimeModelListEntry);
+    // A conditional model keeps choosing per request; a static model runs the saved list.
+    const modelList =
+      staticModelConfig && getStoredAgentRunList(staticModelConfig, storedAgent.modelList)?.map(runtimeModelListEntry);
 
     // Default options (object): accumulate by merging from all matching variants.
     // When the model is conditional, defaultOptions must also be dynamic so that
