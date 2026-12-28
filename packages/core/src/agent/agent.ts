@@ -31,6 +31,7 @@ import { EventEmitterPubSub } from '../events/event-emitter';
 import type { PubSub } from '../events/pubsub';
 import { reachesOtherProcesses } from '../events/reach';
 import type { Knowledge } from '../knowledge';
+import { KnowledgeAvailability } from '../knowledge/availability';
 import { HELD_SCOPES_STATE_ID, HeldScopesStateProcessor } from '../knowledge/held-scopes-state-processor';
 import { KNOWLEDGE_INSTRUCTIONS_PROCESSOR_ID, KnowledgeInstructionsProcessor } from '../knowledge/instructions';
 import { PINNED_KNOWLEDGE_STATE_ID } from '../knowledge/pinned';
@@ -1316,6 +1317,7 @@ export class Agent<
   #agentChannels: AgentChannels | null = null;
   #workspace?: DynamicArgument<AnyWorkspace | undefined, TRequestContext>;
   #knowledge?: Knowledge | string;
+  #continueWithoutKnowledge = false;
   #inputProcessors?: DynamicArgument<InputProcessorOrWorkflow[], TRequestContext>;
   #outputProcessors?: DynamicArgument<OutputProcessorOrWorkflow[], TRequestContext>;
   #maxProcessorRetries?: number;
@@ -1662,7 +1664,13 @@ export class Agent<
       this.#hasExplicitBrowser = true;
     }
 
-    this.#knowledge = config.knowledge;
+    const knowledge = config.knowledge;
+    if (knowledge && typeof knowledge === 'object' && 'source' in knowledge) {
+      this.#knowledge = knowledge.source;
+      this.#continueWithoutKnowledge = knowledge.onScopeReadError === 'continue';
+    } else {
+      this.#knowledge = knowledge;
+    }
     if (config.workspace) {
       this.#workspace = config.workspace;
     }
@@ -2703,21 +2711,27 @@ export class Agent<
       configuredProcessors.flatMap(p => (!isProcessorWorkflow(p) && 'id' in p ? [p.id] : [])),
     );
     const processors: InputProcessorOrWorkflow[] = [];
-    const instructions = knowledge.getInstructions();
-    if (instructions && !configuredIds.has(KNOWLEDGE_INSTRUCTIONS_PROCESSOR_ID)) {
-      processors.push(new KnowledgeInstructionsProcessor(instructions));
-    }
-    // Held scopes ride a Memory state signal too, and only matter to an agent with Knowledge tools.
     const toolGroups = knowledge.__toolGroups;
-    if (
+    const readHeld =
       hasMemory &&
       (toolGroups.read || toolGroups.write) &&
-      !hasConfiguredProcessor(configuredProcessors, processor => processor.id === HELD_SCOPES_STATE_ID)
-    ) {
+      !hasConfiguredProcessor(configuredProcessors, processor => processor.id === HELD_SCOPES_STATE_ID);
+    const availability = this.#continueWithoutKnowledge
+      ? new KnowledgeAvailability(knowledge, readHeld, cause =>
+          this.logger.error(`Knowledge is unavailable for this run: ${cause}`),
+        )
+      : undefined;
+    if (availability) processors.push(availability);
+    const instructions = knowledge.getInstructions();
+    if (instructions && !configuredIds.has(KNOWLEDGE_INSTRUCTIONS_PROCESSOR_ID)) {
+      processors.push(new KnowledgeInstructionsProcessor(instructions, availability));
+    }
+    if (readHeld) {
       processors.push(
         new HeldScopesStateProcessor({
-          principalsKey: context => knowledge.__principalsKey(context),
-          readHeldScopes: context => knowledge.__heldScopes(context),
+          principalsKey: async context => (availability?.unavailable ? undefined : knowledge.__principalsKey(context)),
+          readHeldScopes: context =>
+            availability ? availability.heldScopes(context) : knowledge.__heldScopes(context),
         }),
       );
     }
@@ -2749,7 +2763,8 @@ export class Agent<
       };
       processors.push(
         new PinnedStateProcessor({
-          principalsKey: async context => knowledge.__principalsKey(await pinContext(context)),
+          principalsKey: async context =>
+            availability?.unavailable ? undefined : knowledge.__principalsKey(await pinContext(context)),
           readPins: async context => knowledge.__deliveredPins(await pinContext(context)),
           ...knowledge.__toolGroups,
         }),

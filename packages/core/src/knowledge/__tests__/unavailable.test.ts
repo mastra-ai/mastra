@@ -19,9 +19,17 @@ const http = (status: number) =>
 
 async function setup({
   approval = false,
+  callKnowledge = false,
+  memory = true,
   key,
   policy = 'continue',
-}: { approval?: boolean; key?: string; policy?: 'throw' | 'continue' } = {}) {
+}: {
+  callKnowledge?: boolean;
+  memory?: boolean;
+  approval?: boolean;
+  key?: string;
+  policy?: 'throw' | 'continue';
+} = {}) {
   const storage = new InMemoryStore();
   const knowledge = new Knowledge({ storage, scopes: knowledgeMemoryScopes(), tools: true, pinnedContext: true });
   const read = vi.spyOn((await storage.getStore('knowledge'))!, 'getScopeDeclarations');
@@ -34,12 +42,19 @@ async function setup({
     },
     doStream: async ({ prompt, tools }) => {
       requests.push({ prompt: JSON.stringify(prompt), tools: tools?.map(t => t.name) ?? [] });
-      const ask = approval && requests.length === 1;
+      const ask = (approval || callKnowledge) && requests.length === 1;
       return {
         stream: convertArrayToReadableStream([
           { type: 'stream-start', warnings: [] },
           ...(ask
-            ? [{ type: 'tool-call', toolCallId: 'call-1', toolName: 'confirm', input: '{}' }]
+            ? [
+                {
+                  type: 'tool-call',
+                  toolCallId: 'call-1',
+                  toolName: callKnowledge ? 'knowledge_list' : 'confirm',
+                  input: '{}',
+                },
+              ]
             : [
                 { type: 'text-start', id: 'text' },
                 { type: 'text-delta', id: 'text', delta: 'done' },
@@ -65,7 +80,7 @@ async function setup({
       }),
     },
     knowledge: { source: key ?? knowledge, onScopeReadError: policy },
-    memory: new MockMemory(),
+    memory: memory ? new MockMemory() : undefined,
     scopes: ['org:acme'],
   });
   if (key) new Mastra({ agents: { reader: agent }, knowledge: { company: knowledge }, logger: false });
@@ -115,6 +130,38 @@ describe('Knowledge scope read policy', () => {
       expect(requests).toHaveLength(0);
     },
   );
+  it('does not execute a Knowledge call from the model after a failed read', async () => {
+    const { agent, read, requests, knowledge } = await setup({ callKnowledge: true });
+    const persona = vi.spyOn(knowledge, '__needsAgentPersona');
+    read.mockRejectedValueOnce(http(401));
+    const output = await agent.stream('hello', options);
+    await output.consumeStream();
+    unavailable(requests[0]!);
+    expect(persona).not.toHaveBeenCalled();
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+  it('removes Knowledge tools even without a Memory thread', async () => {
+    const { agent, requests, read } = await setup({ memory: false });
+    read.mockRejectedValueOnce(http(403));
+    await agent.generate('hello');
+    unavailable(requests[0]!);
+  });
+  it('drops earlier scopes and pins if reading held scopes fails on the next turn', async () => {
+    const { agent, knowledge, requests, pins } = await setup();
+    pins.mockResolvedValue([{ id: 'rule', text: 'Answer in French.' }]);
+    await agent.generate('first', options);
+    expect(requests[0]!.prompt).toContain('Answer in French.');
+    pins.mockClear();
+    vi.spyOn(knowledge, '__heldScopes').mockRejectedValueOnce(http(503));
+    await agent.generate('again', options);
+    unavailable(requests[1]!);
+    expect(pins).not.toHaveBeenCalled();
+  });
+  it('still fails when the pin read itself fails', async () => {
+    const { agent, pins } = await setup();
+    pins.mockRejectedValueOnce(http(503));
+    await expect(agent.generate('hello', options)).rejects.toThrow('private-value');
+  });
   it('keeps an explicit throw policy strict', async () => {
     const { agent, read } = await setup({ policy: 'throw' });
     read.mockRejectedValueOnce(http(401));
@@ -138,10 +185,15 @@ describe('Knowledge scope read policy', () => {
           parked = true;
         },
       });
-      await vi.waitFor(() => expect(parked).toBe(true));
+      if (durable) await vi.waitFor(() => expect(parked).toBe(true));
+      else
+        for await (const chunk of initial.fullStream) {
+          if (chunk.type === 'tool-call-approval') parked = true;
+        }
+      expect(parked).toBe(true);
       const resumed = durable
         ? (await durable.resume(initial.runId, { approved: true })).output
-        : await agent.approveToolCall({ runId: initial.runId });
+        : await agent.approveToolCall({ runId: initial.runId, toolCallId: 'call-1' });
       await resumed.consumeStream();
       expect(requests).toHaveLength(2);
       requests.forEach(unavailable);
