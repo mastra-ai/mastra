@@ -13,6 +13,10 @@ const ORGANIZATION = process.env.ORGANIZATION;
 const GITHUB_TOKEN = process.env.GITHUB_TOKEN;
 const USERNAME = process.env.USERNAME;
 const EMAIL = process.env.EMAIL;
+// 'sync' (default): push template code to repositories that already exist. Needs only contents: write.
+// 'create': create missing template repositories and refresh descriptions. Needs administration: write,
+// so it only runs from the manually dispatched job in sync-templates.yml.
+const MODE = process.env.MODE || 'sync';
 
 // Validate required environment variables
 const requiredEnvVars = { ORGANIZATION, GITHUB_TOKEN, USERNAME, EMAIL };
@@ -21,6 +25,10 @@ for (const [name, value] of Object.entries(requiredEnvVars)) {
     console.error(`Error: Required environment variable ${name} is not set`);
     process.exit(1);
   }
+}
+if (MODE !== 'sync' && MODE !== 'create') {
+  console.error(`Error: MODE must be 'sync' or 'create', got '${MODE}'`);
+  process.exit(1);
 }
 
 // Initialize Octokit
@@ -53,18 +61,28 @@ async function main() {
 }
 
 async function processTemplate(templateName, description) {
-  console.log(`Processing template: ${templateName}`);
+  console.log(`Processing template: ${templateName} (mode: ${MODE})`);
 
   try {
     // Check if repo exists
     const repoExists = await checkRepoExists(templateName);
 
-    if (repoExists) {
+    if (MODE === 'create') {
+      if (repoExists) {
+        // Existing repositories get their code from the sync job; only the description needs admin rights.
+        await updateRepoDescription(templateName, description);
+      } else {
+        console.log(`Repository ${templateName} does not exist, creating...`);
+        await createNewRepo(templateName, description);
+      }
+    } else if (repoExists) {
       console.log(`Repository ${templateName} exists, updating...`);
-      await updateExistingRepo(templateName, description);
+      await pushToRepo(templateName);
     } else {
-      console.log(`Repository ${templateName} does not exist, creating...`);
-      await createNewRepo(templateName, description);
+      // The sync token cannot create repositories. Surface it as an annotation instead of failing every other template.
+      console.log(
+        `::warning::Template repository ${ORGANIZATION}/${templateName} does not exist. Run the "Sync Template Repositories" workflow manually with "create-repositories" enabled to create it.`,
+      );
     }
   } catch (error) {
     console.error(`Error processing template ${templateName}:`, error);
@@ -102,10 +120,10 @@ async function createNewRepo(repoName, description) {
   await pushToRepo(repoName);
 }
 
-async function updateExistingRepo(repoName, description) {
+async function updateRepoDescription(repoName, description) {
   try {
     console.log(`Updating ${repoName} description`);
-    // Update existing repo description
+    // Updating repository settings requires administration: write
     await octokit.repos.update({
       owner: ORGANIZATION,
       repo: repoName,
@@ -116,8 +134,6 @@ async function updateExistingRepo(repoName, description) {
   } catch (error) {
     console.error(`Error updating ${repoName} description:`, error);
   }
-  // Push updated template code to the existing repository
-  await pushToRepo(repoName);
 }
 
 async function pushToRepo(repoName) {
