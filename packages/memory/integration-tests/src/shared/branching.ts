@@ -395,26 +395,24 @@ export function getBranchingTests(name: string, createContext: () => Promise<Bra
             prompts.push(JSON.stringify(prompt));
             const call = prompts.length === 1;
             return {
-              stream: convertArrayToReadableStream(
-                call
-                  ? [
-                      { type: 'stream-start', warnings: [] },
-                      ...(mode === 'pair' ? ['x', 'y'] : ['x']).map(toolCallId => ({
-                        type: 'tool-call' as const,
-                        toolCallId,
-                        toolName: 'job',
-                        input: '{}',
-                      })),
-                      { type: 'finish', finishReason: 'tool-calls', usage },
-                    ]
-                  : [
-                      { type: 'stream-start', warnings: [] },
-                      { type: 'text-start', id: 't' },
-                      { type: 'text-delta', id: 't', delta: 'Acknowledged' },
-                      { type: 'text-end', id: 't' },
-                      { type: 'finish', finishReason: 'stop', usage },
-                    ],
-              ),
+              stream: call
+                ? convertArrayToReadableStream([
+                    { type: 'stream-start', warnings: [] },
+                    ...(mode === 'pair' ? ['x', 'y'] : ['x']).map(toolCallId => ({
+                      type: 'tool-call' as const,
+                      toolCallId,
+                      toolName: 'job',
+                      input: '{}',
+                    })),
+                    { type: 'finish', finishReason: 'tool-calls', usage },
+                  ])
+                : convertArrayToReadableStream([
+                    { type: 'stream-start', warnings: [] },
+                    { type: 'text-start', id: 't' },
+                    { type: 'text-delta', id: 't', delta: 'Acknowledged' },
+                    { type: 'text-end', id: 't' },
+                    { type: 'finish', finishReason: 'stop', usage },
+                  ]),
             };
           },
         });
