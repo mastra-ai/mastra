@@ -16,6 +16,9 @@ agents:
     codingPrompt: true
     browser: false
     connectionAllowlist: [builder]
+    relationships:
+      builder: Implements your approved plans and asks what a step means. Answer from the approved plan.
+        If the answer would change the plan, tell it to report replan.
     builtinTools: [agent_signal_send]
     # The Planner only reads the code.
     vault:
@@ -28,6 +31,9 @@ agents:
     codingPrompt: true
     browser: false
     connectionAllowlist: [planner]
+    relationships:
+      planner: Wrote the plan you are building. Ask it what a step means. A wrong plan goes back through
+        the replan outcome, not a message.
     builtinTools: [agent_signal_send]
     # The Builder pushes branches and opens pull requests.
     vault:
