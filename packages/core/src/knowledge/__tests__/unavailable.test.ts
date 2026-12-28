@@ -84,7 +84,7 @@ async function setup({
     scopes: ['org:acme'],
   });
   if (key) new Mastra({ agents: { reader: agent }, knowledge: { company: knowledge }, logger: false });
-  return { agent, requests, knowledge, read, pins };
+  return { agent, model, requests, knowledge, read, pins };
 }
 
 function unavailable(request: { prompt: string; tools: string[] }) {
@@ -170,6 +170,24 @@ describe('Knowledge scope read policy', () => {
   it('rejects an unknown registered key', async () => {
     const { agent } = await setup({ key: 'missing' });
     await expect(agent.generate('hello', options)).rejects.toThrow(/Knowledge with key missing not found/);
+  });
+  it('stops a resumed run if a later scope read fails', async () => {
+    const { agent, knowledge, requests } = await setup({ approval: true });
+    new Mastra({ agents: { reader: agent }, storage: new MockStore(), logger: false });
+    const initial = await agent.stream('please confirm', options);
+    await initial.consumeStream();
+    expect(requests[0]!.tools).toContain('knowledge_read');
+    vi.spyOn(knowledge, '__heldScopes').mockRejectedValueOnce(http(503));
+    const resumed = await agent.approveToolCall({ runId: initial.runId, toolCallId: 'call-1' });
+    await resumed.consumeStream();
+    expect(resumed.error?.message).toContain('private-value');
+    expect(requests).toHaveLength(1);
+  });
+  it('does not force a removed Knowledge tool', async () => {
+    const { agent, model, read } = await setup();
+    read.mockRejectedValueOnce(http(503));
+    await agent.generate('hello', { ...options, toolChoice: { type: 'tool', toolName: 'knowledge_list' } });
+    expect(model.doGenerateCalls[0]!.toolChoice).toEqual({ type: 'auto' });
   });
   it.each(['plain', 'durable'])('keeps Knowledge disabled across %s approval resume', async engine => {
     const { agent, read, requests, pins } = await setup({ approval: true });
