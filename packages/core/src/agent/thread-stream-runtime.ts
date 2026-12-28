@@ -709,8 +709,6 @@ type AgentThreadRunRecord<OUTPUT = unknown> = {
   leaseOwner?: string;
   /** Registration did not get the thread lease, so ending must not release whichever owner holds it. */
   leaseNotAcquired?: boolean;
-  /** Kept with this child record because the parent's registration can arrive after the transfer settles. */
-  leaseParentStreamId?: string;
   /** A read-only run started while another run was working. The thread and its queued messages stay with that run. */
   leavesThread?: boolean;
   /** Signals of the run's own processors, for a run that `leavesThread`. */
@@ -765,6 +763,7 @@ type ThreadControlSubscription = {
 };
 
 type PreparedThreadRun = {
+  resuming?: boolean;
   threadKey?: string;
   abortController: AbortController;
   cleanup: () => void;
@@ -1043,10 +1042,6 @@ type AgentThreadRuntimeState = {
   preparedRunsById: Map<string, PreparedThreadRun>;
   resumeTailsByRunId: Map<string, Promise<void>>;
   abortedRunIds: Set<string>;
-  // A nested stream can outlive its parent. Hold the turn until the last child finishes.
-  nestedTurns: Map<string, Map<string, Promise<void>>>;
-  // Until the transfer settles, a lease lookup can still name the finished parent.
-  nestedLeaseTransfers: Map<string, Promise<void>>;
   /**
    * Durable runs that start in this process and may not have the thread yet. `hold` is set once they ask for it, and
    * `waitsFor` while they wait for a run. A thread abort is not for them while another run is the thread's reply.
@@ -1169,13 +1164,7 @@ export type AgentThreadStrictRegistrationOptions = AgentThreadRunClaim & {
   generation?: number;
 };
 
-export type NestedToolAdmission = {
-  inherit: (runId: string) => (() => void) | undefined;
-  waitIfDisplaced: () => Promise<unknown> | undefined;
-};
-
 type AgentThreadStreamRegistrationOptions = AgentThreadRunClaim & {
-  nestedTool?: NestedToolAdmission | 'entered';
   strict?: false;
   continuation?: AgentThreadRunContinuationMode;
   /**
@@ -1473,8 +1462,6 @@ function createRuntimeState(): AgentThreadRuntimeState {
     preparedRunsById: new Map(),
     resumeTailsByRunId: new Map(),
     abortedRunIds: new Set(),
-    nestedTurns: new Map(),
-    nestedLeaseTransfers: new Map(),
     enteringRuns: new Map(),
     resumeFencedRunIds: new Set(),
     startingQueuedRunIds: new Set(),
@@ -3126,16 +3113,7 @@ export class AgentThreadStreamRuntime {
         // Recorded whether or not the local run has parked yet: a run that starts
         // while it is still streaming can end after it parks.
         const localRunId = this.#localActiveRunId(state, key);
-        // A delayed local registration can arrive after the parent handed its slot to its child.
-        // Its completion must not release the child as if another process had taken over.
-        if (
-          localRunId !== undefined &&
-          !(
-            data.sourceId === this.#id && state.threadRunsById.get(localRunId)?.leaseParentStreamId === data.streamId
-          ) &&
-          localRunId !== data.runId &&
-          !state.threadRunsByStreamId.has(data.streamId)
-        ) {
+        if (localRunId !== undefined && localRunId !== data.runId && !state.threadRunsByStreamId.has(data.streamId)) {
           subscription.supersedingRunIds.set(data.runId, localRunId);
         }
         const lost = state.lostRunsByThread.get(key);
@@ -5398,6 +5376,7 @@ export class AgentThreadStreamRuntime {
     options: AgentExecutionOptions<OUTPUT>,
     pubsub?: PubSub,
     cleanupAbortedRun?: () => Promise<boolean>,
+    segment?: { resuming: true },
   ): AgentExecutionOptions<OUTPUT> {
     if (!options.runId) return options;
     const { threadId, resourceId } = this.#getThreadTarget(options);
@@ -5414,6 +5393,7 @@ export class AgentThreadStreamRuntime {
     }
 
     const preparedRun: PreparedThreadRun = {
+      resuming: segment?.resuming,
       ...(key ? { threadKey: key } : {}),
       abortController,
       cleanup: () => upstreamAbortSignal?.removeEventListener('abort', abort),
@@ -5630,8 +5610,6 @@ export class AgentThreadStreamRuntime {
         superseded: record.ownershipLost?.() || record.lateRetakeHandoff,
       });
     }
-    // An abort can also end the child while its parent still owns the lease. Only that handoff can drain it.
-    if (record.leaseNotAcquired && state.nestedLeaseTransfers.has(key)) return true;
     if (storageBacked) {
       // As at the end of any storage-backed run, the lease is released unless queued work here takes it, and the
       // check of the store acquires it fresh. A produced run counts as parked once its approval part is read, which
@@ -7517,22 +7495,6 @@ export class AgentThreadStreamRuntime {
     const state = this.#getState(pubsub);
     const record = state.threadRunsById.get(runId);
     if (!record) return;
-    const key = this.#threadKey(record.resourceId, record.threadId);
-    const transfer = this.#pendingNestedTransfer(state, key);
-    if (transfer) {
-      await transfer;
-      // Aborting a parked run removes its record. It must not look like a fresh-process resume.
-      if (
-        state.threadRunsById.get(runId) !== record ||
-        state.activeThreadRunIds.get(key) !== runId ||
-        state.resumeFencedRunIds.has(runId) ||
-        record.lifecycle === 'completed' ||
-        record.lifecycle === 'failed' ||
-        record.lifecycle === 'aborted'
-      ) {
-        throw new AgentThreadLeaseLostError(runId);
-      }
-    }
     // Workers of a produced run renew the thread lease under the resume's claim, so the lease has to move to it even
     // when this process has not yet read the run's suspension (its reader lags the stored snapshot the resume
     // claimed), or a sibling suspension is still settling. A relayed run's workers never check that lease.
@@ -7548,6 +7510,7 @@ export class AgentThreadStreamRuntime {
       record.lifecycle === parkedLifecycle ||
       (movesUnparked &&
         (record.lifecycle === 'running' || record.lifecycle === 'suspending' || record.lifecycle === 'suspended'));
+    const key = this.#threadKey(record.resourceId, record.threadId);
     if (state.activeThreadRunIds.get(key) !== runId) return;
     const resolvedPubSub = this.#getPubSub(pubsub);
     const renewing = state.leaseRenewalTimers.has(runId);
@@ -8008,26 +7971,6 @@ export class AgentThreadStreamRuntime {
       return this.#registerRunStrict(agent, output, streamOptions, pubsub, threadId, resourceId, registrationOptions);
     }
 
-    return this.#registerThreadRun(agent, output, streamOptions, pubsub, threadId, resourceId, registrationOptions);
-  }
-
-  async #registerThreadRun<OUTPUT>(
-    agent: Agent<any, any, any, any>,
-    output: MastraModelOutput<OUTPUT>,
-    streamOptions: AgentExecutionOptions<OUTPUT>,
-    pubsub: PubSub | undefined,
-    threadId: string,
-    resourceId: string | undefined,
-    registrationOptions?: AgentThreadStreamRegistrationOptions,
-  ): Promise<AgentThreadRunRegistered> {
-    const nested = registrationOptions?.nestedTool === 'entered' ? undefined : registrationOptions?.nestedTool;
-    const wait = nested?.waitIfDisplaced();
-    if (wait) await wait;
-    else if (nested) {
-      const release = nested.inherit(output.runId);
-      if (release) void output._waitUntilFinished().then(release, release);
-    }
-
     // A run without a lease sets no check of its own, so one a shutdown left would refuse its tools. On a pubsub
     // without leases, the old check stays.
     const oldFence = getRunLeaseFence(output.runId);
@@ -8053,17 +7996,10 @@ export class AgentThreadStreamRuntime {
     // the parked run and is forwarded to a run nothing resumes. The parked run
     // keeps its record and stays resumable.
     const activeRunId = state.activeThreadRunIds.get(key);
-    const sharesParkedTurn =
-      registrationOptions?.nestedTool === 'entered' &&
-      state.nestedTurns.get(key)?.has(output.runId) &&
-      activeRunId !== undefined &&
-      activeRunId !== output.runId &&
-      this.#isParkedRun(state, activeRunId);
     const takesLeaseFrom =
       activeRunId !== undefined &&
       activeRunId !== output.runId &&
       state.threadKeysByRunId.get(activeRunId) === key &&
-      !sharesParkedTurn &&
       this.#isParkedRun(state, activeRunId)
         ? activeRunId
         : undefined;
@@ -8078,10 +8014,7 @@ export class AgentThreadStreamRuntime {
 
     const activeRecord = activeRunId === output.runId ? undefined : state.threadRunsById.get(activeRunId ?? '');
     const besideRunningRun = !!activeRecord && this.#isActivelyRunning(state, activeRecord);
-    // Preparation can outlast the calling tool, but only its original run can share the thread.
-    record.leavesThread =
-      (besideRunningRun && (isReadOnlyCall(streamOptions.memory) || (!!registrationOptions?.nestedTool && !wait))) ||
-      !!sharesParkedTurn;
+    record.leavesThread = besideRunningRun && isReadOnlyCall(streamOptions.memory);
     if (!record.leavesThread) {
       state.activeThreadRunIds.set(key, output.runId);
       state.activeThreadStreamIds.set(key, streamId);
@@ -8548,7 +8481,8 @@ export class AgentThreadStreamRuntime {
         state.activeThreadRunIds.get(key) === record.runId &&
         state.activeThreadStreamIds.get(key) === record.streamId
       ) {
-        this.#releaseOrPassThread(state, key, record.runId);
+        state.activeThreadRunIds.delete(key);
+        state.activeThreadStreamIds.delete(key);
       }
 
       // If queued follow-up work exists, keep the cross-process lease held by
@@ -8641,9 +8575,7 @@ export class AgentThreadStreamRuntime {
           }
         } else if (
           record.leaseNotAcquired &&
-          // The handoff owns the drain, even if the last child finishes first.
-          (state.nestedLeaseTransfers.has(key) ||
-            !this.#hasPendingThreadWork(state, key) ||
+          (!this.#hasPendingThreadWork(state, key) ||
             [...state.threadRunsByStreamId.values()].some(other => other.runId === record.runId))
         ) {
           // A registration that never got the lease has no lease to release, and a drain transfers the lease to the
@@ -8653,8 +8585,6 @@ export class AgentThreadStreamRuntime {
           this.#releaseUnusedThreadControlSubscription(state, key);
         } else if (this.#isReadOnlyWithoutLease(record)) {
           void this.#startWaitingInput(state, pubsub, key, record);
-        } else if (record.hold.usesLease && state.nestedTurns.get(key)?.has(state.activeThreadRunIds.get(key) ?? '')) {
-          if (!record.leaseNotAcquired) void this.#passNestedLease(state, pubsub, key, record);
         } else if (record.hold.usesLease && this.#hasPendingThreadWork(state, key)) {
           // Without a lease to hand on, the check of storage below also starts the queued work.
           // A produced run's workers still finish it under the thread lease after this process read its end, and a
@@ -9891,7 +9821,6 @@ export class AgentThreadStreamRuntime {
     options: {
       memory?: AgentExecutionOptions<any>['memory'];
       requestContext?: RequestContext;
-      workersClaimLease?: boolean;
       runId?: string;
       /**
        * Also stop waiting once the run holding the thread parks on a prompt, and
@@ -9901,7 +9830,7 @@ export class AgentThreadStreamRuntime {
       untilSuspended?: boolean;
     },
     pubsub?: PubSub,
-  ): Promise<'suspended' | 'reserved' | 'held' | NestedToolAdmission | undefined> {
+  ): Promise<'suspended' | 'reserved' | 'held' | undefined> {
     const { threadId, resourceId } = this.#getThreadTarget(options);
     if (!threadId) return;
 
@@ -9921,22 +9850,8 @@ export class AgentThreadStreamRuntime {
     try {
       await control.ready;
       while (true) {
-        const children = state.nestedTurns.get(key);
-        // A plain child can itself call another tool after its parent has returned.
-        const caller =
-          children &&
-          [...children.keys()].find(id => belongsToRunningTool(state.preparedRunsById.get(id)?.abortController.signal));
-        const activeRunId = caller ?? state.activeThreadRunIds.get(key);
+        const activeRunId = state.activeThreadRunIds.get(key);
         if (!activeRunId) {
-          const transfer = this.#pendingNestedTransfer(state, key);
-          if (transfer) {
-            await transfer;
-            continue;
-          }
-          if (children) {
-            await Promise.race(children.values());
-            continue;
-          }
           if (options.untilSuspended) {
             // A parked run the sweep dropped keeps its lease until it expires, and the
             // thread stays blocked until then. Nothing announces the expiry.
@@ -9971,46 +9886,10 @@ export class AgentThreadStreamRuntime {
             return;
           }
 
-          // A processor or tool that awaits a nested call cannot wait for its own run to finish.
+          // An output processor of the active run made this call. Waiting for that run could wait forever.
           const activeRun = state.preparedRunsById.get(activeRunId);
           if (activeRun && savingRuns.getStore()?.includes(activeRun)) return;
-          // Shared evented workers claim their own lease before dispatch. They cannot use their caller's.
-          if (
-            activeRun &&
-            belongsToRunningTool(activeRun.abortController.signal) &&
-            !(options.workersClaimLease && (await pickHold()).usesLease)
-          ) {
-            const holdsTurn = () =>
-              state.preparedRunsById.get(activeRunId) === activeRun &&
-              (state.activeThreadRunIds.get(key) === activeRunId || state.nestedTurns.get(key)?.has(activeRunId));
-            return {
-              inherit: runId => {
-                if (!holdsTurn() || !this.#isActivelyRunning(state, activeRecord)) return;
-                const turns = state.nestedTurns.get(key) ?? new Map<string, Promise<void>>();
-                let finish!: () => void;
-                const done = new Promise<void>(resolve => {
-                  finish = resolve;
-                });
-                turns.set(runId, done);
-                state.nestedTurns.set(key, turns);
-                return () => {
-                  finish();
-                  if (turns.get(runId) !== done) return;
-                  turns.delete(runId);
-                  if (!turns.size) state.nestedTurns.delete(key);
-                };
-              },
-              waitIfDisplaced: () => {
-                if (holdsTurn()) return;
-                return this.waitForCrossAgentThreadRun(agent, options, pubsub);
-              },
-            };
-          }
 
-          if (children && !this.#isActivelyRunning(state, activeRecord)) {
-            await Promise.race(children.values());
-            continue;
-          }
           // Without leases, a parked run of any agent gives up the thread.
           let canTakeOverParked = false;
           if (!activeRecord.hold.usesLease) {
@@ -10018,6 +9897,11 @@ export class AgentThreadStreamRuntime {
             canTakeOverParked = !hold.usesLease;
           }
           const endsAtPark = options.untilSuspended || activeRecord.agent.id === agent.id || canTakeOverParked;
+          // A resumed plain tool could already call back into this thread while its output
+          // still said suspended. Preserve only that caller's old admission, not outside turns.
+          if (endsAtPark && activeRun?.resuming && belongsToRunningTool(activeRun.abortController.signal)) {
+            return 'suspended';
+          }
           if (endsAtPark && !this.#isActivelyRunning(state, activeRecord)) {
             // A suspended/suspending record waits on human input (resume/approval), so waiting
             // could block indefinitely. Same-agent callers keep the historical exemption; with
@@ -10103,90 +9987,6 @@ export class AgentThreadStreamRuntime {
     return entering ? { runId, ...entering } : undefined;
   }
 
-  // A sibling can take the local slot and start another transfer before a waiting caller wakes.
-  #pendingNestedTransfer(state: AgentThreadRuntimeState, key: string): Promise<void> | undefined {
-    return state.nestedLeaseTransfers.get(key)?.then(() => this.#pendingNestedTransfer(state, key));
-  }
-
-  async #passNestedLease(
-    state: AgentThreadRuntimeState,
-    pubsub: PubSub | undefined,
-    key: string,
-    parent: AgentThreadRunRecord<any>,
-  ) {
-    let finish!: () => void;
-    state.nestedLeaseTransfers.set(
-      key,
-      new Promise(resolve => {
-        finish = resolve;
-      }),
-    );
-    try {
-      // A sibling can finish or take the local slot during the round trip to the lease provider.
-      let previous = parent;
-      let deadline = Date.now() + AGENT_THREAD_LEASE_TTL_MS;
-      while (true) {
-        const id = state.activeThreadRunIds.get(key);
-        if (!id && this.#hasPendingThreadWork(state, key)) {
-          // Reserve the follow-up synchronously before waking callers waiting on this transfer.
-          void this.#drainPendingSignals(state, pubsub, key, previous);
-          return;
-        }
-        const child = id && state.nestedTurns.get(key)?.has(id) && state.threadRunsById.get(id);
-        if (!child || !child.hold.usesLease || !child.leaseNotAcquired) {
-          this.#releaseThreadLease(pubsub, key, previous.runId, previous.leaseOwner);
-          return;
-        }
-        child.leaseParentStreamId = parent.streamId;
-        const taken = await this.acquireOrTransferThreadLease(
-          pubsub,
-          key,
-          child.runId,
-          previous.runId,
-          previous.leaseOwner,
-        );
-        if (!taken.acquired) {
-          // A refused or failed transfer may have left the old owner in place. Never release it between attempts.
-          if ((taken.owner && taken.owner !== previous.leaseOwner) || Date.now() >= deadline) {
-            if (state.threadRunsById.get(child.runId) === child) this.#abortLeaseLostRun(state, child.runId);
-            this.#releaseThreadLease(pubsub, key, previous.runId, previous.leaseOwner);
-            return;
-          }
-          await new Promise(resolve => setTimeout(resolve, 100));
-          continue;
-        }
-        child.leaseOwner = state.leaseOwners.get(child.runId);
-        if (state.threadRunsById.get(child.runId) === child && state.activeThreadRunIds.get(key) === id) {
-          child.leaseNotAcquired = false;
-          return;
-        }
-        previous = child;
-        deadline = Date.now() + AGENT_THREAD_LEASE_TTL_MS;
-      }
-    } finally {
-      state.nestedLeaseTransfers.delete(key);
-      finish();
-    }
-  }
-
-  // Pass the slot before draining input, including when a durable child is still preparing.
-  #releaseOrPassThread(state: AgentThreadRuntimeState, key: string, ending: string) {
-    state.activeThreadStreamIds.delete(key);
-    for (const id of state.nestedTurns.get(key)?.keys() ?? []) {
-      if (id === ending) continue;
-      const child = state.threadRunsById.get(id);
-      if (child && !this.#isThreadBlockingRun(state, child)) continue;
-      state.activeThreadRunIds.set(key, id);
-      state.threadKeysByRunId.set(id, key);
-      if (child) {
-        child.leavesThread = false;
-        state.activeThreadStreamIds.set(key, child.streamId);
-      }
-      return;
-    }
-    state.activeThreadRunIds.delete(key);
-  }
-
   /**
    * Releases a thread reservation made by `waitForCrossAgentThreadRun` when the
    * run fails before reaching `registerRun`. No-op once the run has registered
@@ -10229,7 +10029,7 @@ export class AgentThreadStreamRuntime {
       const wasAborted =
         state.abortedRunIds.has(runId) || state.preparedRunsById.get(runId)?.abortController.signal.aborted;
       if (activeRunId !== runId && (activeRunId || !wasAborted)) return;
-      this.#releaseOrPassThread(state, key, runId);
+      state.activeThreadRunIds.delete(key);
       const target = failedRun ? this.#getThreadTarget(failedRun.streamOptions) : undefined;
       if (wasAborted && failedRun && target?.threadId) {
         // Failed preparation never registers a completion watcher. Recover pending input before idle work.
@@ -12625,17 +12425,8 @@ export class AgentThreadStreamRuntime {
   ): SendAgentSignalResult<OUTPUT> {
     const ifActive = inputTarget.ifActive?.behavior ?? 'deliver';
     const ifIdle = inputTarget.ifIdle?.behavior ?? 'wake';
-    // Even persist/discard can wake a new run when the child has just finished.
-    let freed: Promise<void> | undefined;
-    if (ifIdle === 'wake') {
-      if (ifActive === 'deliver') freed = this.#freeThread(agent, inputTarget, pubsub);
-      else if (!inputTarget.runId && inputTarget.resourceId && inputTarget.threadId) {
-        freed = this.#pendingNestedTransfer(
-          this.#getState(pubsub),
-          this.#threadKey(inputTarget.resourceId, inputTarget.threadId),
-        );
-      }
-    }
+    const mayStartTurn = ifActive === 'deliver' && ifIdle === 'wake';
+    const freed = mayStartTurn ? this.#freeThread(agent, inputTarget, pubsub) : undefined;
     if (!freed) return this.#sendSignal(agent, signalInput, inputTarget, pubsub, false);
 
     return this.#sendOnceFreed(freed, agent, signalInput, inputTarget, signal =>
@@ -12653,8 +12444,6 @@ export class AgentThreadStreamRuntime {
 
     const state = this.#getState(pubsub);
     const key = this.#threadKey(target.resourceId, target.threadId);
-    const transfer = this.#pendingNestedTransfer(state, key);
-    if (transfer) return transfer.then(() => this.#freeThread(agent, target, pubsub));
     const runId = state.activeThreadRunIds.get(key);
     if (!runId || !state.suspendedRunIds.has(runId)) return undefined;
     if (this.#isApprovalSuspendedRun(state, runId)) return undefined;

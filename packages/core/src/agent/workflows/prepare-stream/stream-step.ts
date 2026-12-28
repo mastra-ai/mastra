@@ -121,9 +121,6 @@ export function createStreamStep<OUTPUT = undefined>({
 
       const snapshotMastra = loopOptions.mastra ? undefined : await capabilities.getSnapshotMastra?.();
 
-      // The plain loop can call the model before registerRun sees its output.
-      const wait = capabilities.waitForThread?.();
-      if (wait) await wait;
       const streamResult = capabilities.llm.stream({
         ...loopOptions,
         snapshotMastra,
