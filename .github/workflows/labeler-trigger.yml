@@ -1,0 +1,17 @@
+name: Labeler Trigger
+
+# Runs on the PR's own workflow file with a read-only token, so it does
+# nothing: its completion starts labeler.yml, which holds the write token and
+# never checks out or runs PR code.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions: {}
+
+jobs:
+  trigger:
+    runs-on: starsling-ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - run: echo 'Labels are applied by the Labeler workflow.'

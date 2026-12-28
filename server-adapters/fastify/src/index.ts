@@ -21,6 +21,7 @@ import {
   writeWithBackpressure,
 } from '@mastra/server/server-adapter';
 import type { FastifyInstance, FastifyReply, FastifyRequest, preHandlerHookHandler, RouteHandlerMethod } from 'fastify';
+import { getAuthPath } from './auth-middleware';
 export { createAuthMiddleware } from './auth-middleware';
 export type { FastifyAuthMiddlewareOptions } from './auth-middleware';
 
@@ -551,11 +552,12 @@ export class MastraServer extends MastraServerBase<FastifyInstance, FastifyReque
     // Convert Express-style :param to Fastify-style :param (they're the same, but ensure consistency)
     const fastifyPath = fullPath;
 
-    // Define the route handler
     const handler: RouteHandlerMethod = async (request: FastifyRequest, reply: FastifyReply) => {
-      // Check route-level authentication/authorization
+      const path = getAuthPath(request);
+      if (!path) return reply.code(400).send({ error: 'Invalid URL encoding' });
+
       const authError = await this.checkRouteAuth(route, {
-        path: String(request.url.split('?')[0] || '/'),
+        path,
         method: String(request.method || 'GET'),
         getHeader: name => request.headers[name.toLowerCase()] as string | undefined,
         getQuery: name => (request.query as Record<string, string>)[name],
@@ -765,7 +767,8 @@ export class MastraServer extends MastraServerBase<FastifyInstance, FastifyReque
         // Fastify prefers static paths, but the custom-route app may dispatch the request
         // to a different route. Check auth against the route that will actually run for
         // the URL it's forwarded.
-        const requestPath = String(request.url.split('?')[0] || '/');
+        const requestPath = getAuthPath(request, 'hono');
+        if (!requestPath) return reply.code(400).send({ error: 'Invalid URL encoding' });
         const requestMethod = String(request.method || 'GET');
         const dispatchUrl = `http://${request.headers.host}${request.url}`;
         const { match, serverRoute, customRouteAuthConfig } = this.resolveCustomRouteAuth(

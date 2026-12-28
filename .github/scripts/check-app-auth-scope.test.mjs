@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
+  checkAction,
   checkWorkflow,
   checkWorkflows,
   collectCallSites,
@@ -159,22 +160,236 @@ test('reports both problems on one step and every offending file', t => {
     'c.yml': repositoriesOnly,
   });
   assert.equal(result.status, 1);
-  assert.match(result.stderr, /Found 3 over-scoped/);
+  assert.match(result.stderr, /Found 3 app token problem/);
   assert.match(result.stderr, /a\.yml: .*without `repositories:`/);
   assert.match(result.stderr, /a\.yml: .*permission-administration/);
   assert.match(result.stderr, /b\.yml: .*without `repositories:`/);
   assert.doesNotMatch(result.stderr, /c\.yml/);
 });
 
-test('ignores steps that do not use app-auth', () => {
-  const text = ownerOnly.replace('./.github/actions/app-auth', 'actions/create-github-app-token@v2');
-  assert.deepEqual(checkWorkflow('other.yml', text, new Map()).problems, []);
+test('accepts every allowed permission level', () => {
+  const text = workflow([
+    'repositories: mastra',
+    'permission-contents: write',
+    'permission-issues: read',
+    'permission-pull-requests: write',
+    'permission-checks: write',
+    'permission-statuses: read',
+    'permission-members: read',
+  ]);
+  assert.deepEqual(checkWorkflow('ok.yml', text, new Map()).problems, []);
+});
+
+for (const input of [
+  'permission-members: write',
+  'permission-organization-administration: write',
+  'permission-organization-administration: read',
+  'permission-workflows: write',
+  'permission-secrets: write',
+  'permission-contents: admin',
+  'permission-contents: ${{ inputs.level }}',
+]) {
+  test(`rejects \`${input}\``, () => {
+    const { problems } = checkWorkflow('wide.yml', workflow(['repositories: mastra', input]), new Map());
+    assert.equal(problems.length, 1, JSON.stringify(problems));
+    assert.match(problems[0], /wide\.yml: job "sync", step "Dane App Auth": `permission-[\w-]+: .*` is not allowed/);
+  });
+}
+
+test('an administration exception does not allow other permissions', () => {
+  const exceptions = new Map([['admin.yml:sync', 'fixture']]);
+  const text = workflow(['repositories: mastra', 'permission-administration: write', 'permission-members: write']);
+  const { problems } = checkWorkflow('admin.yml', text, exceptions);
+  assert.equal(problems.length, 1);
+  assert.match(problems[0], /permission-members: write` is not allowed/);
+});
+
+test('rejects a step that requests no permissions', () => {
+  const { problems } = checkWorkflow('none.yml', workflow(['repositories: mastra']), new Map());
+  assert.equal(problems.length, 1);
+  assert.match(problems[0], /none\.yml: .*requests no `permission-\*`/);
+});
+
+for (const uses of [
+  'actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1',
+  'actions/create-github-app-token@v2',
+  'tibdex/github-app-token@v2',
+]) {
+  test(`rejects a token minted with ${uses}`, () => {
+    const text = repositoriesOnly.replace('./.github/actions/app-auth', uses);
+    const { problems } = checkWorkflow('direct.yml', text, new Map());
+    assert.ok(
+      problems.some(problem =>
+        /direct\.yml: job "sync", step "Dane App Auth": `uses: .*` mints an app token outside/.test(problem),
+      ),
+      JSON.stringify(problems),
+    );
+  });
+}
+
+test('rejects an app private key read outside app-auth', () => {
+  const inEnv = `name: Fixture
+on: push
+env:
+  KEY: \${{ secrets.DANE_APP_PRIVATE_KEY }}
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - run: ./mint-token.sh
+        env:
+          OTHER_KEY: \${{ secrets['REILLY_PRIVATE_KEY'] }}
+`;
+  const { problems } = checkWorkflow('key.yml', inEnv, new Map());
+  assert.equal(problems.length, 2, JSON.stringify(problems));
+  assert.match(problems[0], /key\.yml: `env\.KEY` reads an app private key/);
+  assert.match(problems[1], /key\.yml: `jobs\.sync\.steps\.0\.env\.OTHER_KEY` reads an app private key/);
+});
+
+test("allows the private key only as app-auth's private-key input", () => {
+  assert.deepEqual(checkWorkflow('ok.yml', repositoriesOnly, new Map()).problems, []);
+  const otherInput = repositoriesOnly.replace(
+    'repositories: mastra',
+    'repositories: mastra\n          owner: ${{ secrets.DANE_APP_PRIVATE_KEY }}',
+  );
+  assert.match(
+    checkWorkflow('ok.yml', otherInput, new Map()).problems.join('\n'),
+    /with\.owner` reads an app private key/,
+  );
+});
+
+test('reads input names regardless of case, as the runner does', () => {
+  const ownerOnlyCased = workflow(['Owner: mastra-ai', 'permission-contents: write']);
+  assert.match(checkWorkflow('cased.yml', ownerOnlyCased, new Map()).problems.join('\n'), /without `repositories:`/);
+
+  const administrationCased = workflow([
+    'repositories: mastra',
+    'permission-contents: read',
+    'Permission-Administration: write',
+  ]);
+  assert.match(
+    checkWorkflow('cased.yml', administrationCased, new Map()).problems.join('\n'),
+    /`permission-administration: write` lets the token create/,
+  );
+
+  const membersCased = workflow(['repositories: mastra', 'PERMISSION-MEMBERS: write']);
+  assert.match(
+    checkWorkflow('cased.yml', membersCased, new Map()).problems.join('\n'),
+    /`permission-members: write` is not allowed/,
+  );
+
+  const repositoriesCased = workflow(['owner: mastra-ai', 'Repositories: mastra', 'permission-contents: write']);
+  assert.deepEqual(checkWorkflow('cased.yml', repositoriesCased, new Map()).problems, []);
+});
+
+const caller = (uses, secrets) => `name: Fixture
+on: push
+jobs:
+  call:
+    uses: ${uses}
+    secrets: ${secrets}
+`;
+
+test('rejects secrets: inherit to a workflow the check does not read', () => {
+  for (const [uses, secrets] of [
+    ['some-org/repo/.github/workflows/release.yml@v1', 'inherit'],
+    ['mastra-ai/mastra/.github/workflows/x.yml@main', 'inherit'],
+    ['some-org/repo/.github/workflows/release.yml@v1', 'Inherit'],
+  ]) {
+    const { problems } = checkWorkflow('inherit.yml', caller(uses, secrets), new Map());
+    assert.equal(problems.length, 1, JSON.stringify(problems));
+    assert.match(problems[0], /inherit\.yml: job "call" passes `secrets: inherit` to/);
+  }
+});
+
+test('allows secrets: inherit to a local workflow and named secrets to any', () => {
+  assert.deepEqual(
+    checkWorkflow('ok.yml', caller('./.github/workflows/release.yml', 'inherit'), new Map()).problems,
+    [],
+  );
+  const named = caller('some-org/repo/.github/workflows/release.yml@v1', '\n      TOKEN: ${{ secrets.NPM_TOKEN }}');
+  assert.deepEqual(checkWorkflow('ok.yml', named, new Map()).problems, []);
+});
+
+test('rejects the whole secrets context in an expression', () => {
+  const text = `name: Fixture
+on: push
+jobs:
+  dump:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Keep the secrets step name
+        run: ./use.sh
+        env:
+          ALL: \${{ toJSON(secrets) }}
+          SPACED: \${{ toJson( secrets ) }}
+          DYNAMIC: \${{ secrets[inputs.name] }}
+          CASED_DYNAMIC: \${{ Secrets[inputs.name] }}
+          CASED_ALL: \${{ toJSON(SECRETS) }}
+          CASED_NAMED: \${{ Secrets.NPM_TOKEN }}
+          NAMED: \${{ secrets.NPM_TOKEN }}
+          INDEXED: \${{ secrets['NPM_TOKEN'] }}
+          DOUBLE_QUOTED: \${{ secrets[ "NPM_TOKEN" ] }}
+          LONGER_NAME: \${{ inputs.my-secrets }}
+          PROPERTY: \${{ inputs.secrets }}
+          IN_STRING: \${{ contains(github.event.pull_request.title, 'Secrets') }}
+          ESCAPED_QUOTE: \${{ format('it''s secrets {0}', github.ref) }}
+          BRACES_IN_STRING: \${{ format('}}', secrets) }}
+`;
+  const { problems } = checkWorkflow('whole.yml', text, new Map());
+  assert.equal(problems.length, 6, JSON.stringify(problems));
+  assert.match(problems[0], /whole\.yml: `jobs\.dump\.steps\.0\.env\.ALL` passes the whole `secrets` context/);
+  assert.match(problems[1], /`jobs\.dump\.steps\.0\.env\.SPACED` passes the whole/);
+  assert.match(problems[2], /`jobs\.dump\.steps\.0\.env\.DYNAMIC` passes the whole/);
+  assert.match(problems[3], /`jobs\.dump\.steps\.0\.env\.CASED_DYNAMIC` passes the whole/);
+  assert.match(problems[4], /`jobs\.dump\.steps\.0\.env\.CASED_ALL` passes the whole/);
+  assert.match(problems[5], /`jobs\.dump\.steps\.0\.env\.BRACES_IN_STRING` passes the whole/);
+});
+
+test('rejects token actions and app-auth inside other composite actions', () => {
+  const action = `name: Other
+runs:
+  using: composite
+  steps:
+    - uses: actions/create-github-app-token@v2
+    - name: Nested
+      uses: ./.github/actions/app-auth
+`;
+  const problems = checkAction('.github/actions/other/action.yml', action);
+  assert.equal(problems.length, 2, JSON.stringify(problems));
+  assert.match(problems[0], /other\/action\.yml: step "#1": `uses: actions\/create-github-app-token@v2` mints/);
+  assert.match(problems[1], /other\/action\.yml: step "Nested": composite actions cannot use/);
+  assert.deepEqual(checkAction('.github/actions/app-auth/action.yml', action), []);
+});
+
+test('the CLI checks the actions directory when given one', t => {
+  const root = mkdtempSync(path.join(tmpdir(), 'check-app-auth-scope-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(path.join(root, 'workflows'));
+  mkdirSync(path.join(root, 'actions', 'other'), { recursive: true });
+  writeFileSync(path.join(root, 'workflows', 'ok.yml'), repositoriesOnly);
+  writeFileSync(
+    path.join(root, 'actions', 'other', 'action.yml'),
+    'runs:\n  using: composite\n  steps:\n    - uses: actions/create-github-app-token@v2\n',
+  );
+  const result = spawnSync(process.execPath, [script, path.join(root, 'workflows'), path.join(root, 'actions')], {
+    encoding: 'utf8',
+  });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /other\/action\.yml: .*mints an app token outside/);
 });
 
 test('fails on unparseable YAML', () => {
   const { problems } = checkWorkflow('broken.yml', 'jobs: [unclosed', new Map());
   assert.equal(problems.length, 1);
   assert.match(problems[0], /broken\.yml: could not parse YAML/);
+});
+
+test('every exception explains itself', () => {
+  for (const [key, reason] of SCOPE_EXCEPTIONS) {
+    assert.match(key, /^[\w.-]+\.ya?ml:[\w-]+$/, `${key} is not <workflow file>:<job id>`);
+    assert.ok(reason.length > 40, `${key} needs a reason, got ${JSON.stringify(reason)}`);
+  }
 });
 
 test('collects the scope each app-auth step asks for', () => {
@@ -289,9 +504,18 @@ test('--inventory reports without failing the run', t => {
   assert.equal(spawnSync(process.execPath, [script, directory], { encoding: 'utf8' }).status, 1);
 });
 
-test('every exception explains itself', () => {
-  for (const [key, reason] of SCOPE_EXCEPTIONS) {
-    assert.match(key, /^[\w.-]+\.ya?ml:[\w-]+$/, `${key} is not <workflow file>:<job id>`);
-    assert.ok(reason.length > 40, `${key} needs a reason, got ${JSON.stringify(reason)}`);
-  }
+test('the inventory reads input names the way the check does', () => {
+  const { sites } = collectCallSites(
+    'cased.yml',
+    workflow(['Repositories: mastra', 'Permission-Contents: write']).replace('private-key:', 'Private-Key:'),
+  );
+  assert.equal(sites[0].repositories, 'mastra');
+  assert.equal(sites[0].privateKey, 'DANE_APP_PRIVATE_KEY');
+  assert.deepEqual(sites[0].permissions, { contents: 'write' });
+});
+
+test('the inventory says a step with no permission gets everything the app has', () => {
+  const report = formatInventory(collectCallSites('bare.yml', workflow(['repositories: mastra'])).sites);
+  assert.match(report, /- Permissions: \(none declared: every permission the app has\)/);
+  assert.match(report, /\| _\(none: every permission the app has\)_ \|$/m);
 });

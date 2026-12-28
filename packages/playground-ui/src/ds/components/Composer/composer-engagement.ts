@@ -118,6 +118,11 @@ export function attachComposerEngagement(root: HTMLFormElement | null) {
       : undefined;
   resizes?.observe(root);
 
+  // A trailing action's label can arrive or change after the last measure, such as the model's name once it loads.
+  const actionsEnd = root.querySelector('[data-slot="composer-actions-end"]');
+  const actionChanges = new MutationObserver(refit);
+  if (actionsEnd) actionChanges.observe(actionsEnd, { childList: true, characterData: true, subtree: true });
+
   root.addEventListener('focusin', onFocusIn);
   root.addEventListener('focusout', onFocusOut);
   root.addEventListener('input', onInput);
@@ -129,6 +134,7 @@ export function attachComposerEngagement(root: HTMLFormElement | null) {
 
   return () => {
     resizes?.disconnect();
+    actionChanges.disconnect();
     root.removeEventListener('focusin', onFocusIn);
     root.removeEventListener('focusout', onFocusOut);
     root.removeEventListener('input', onInput);

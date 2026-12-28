@@ -1,6 +1,7 @@
 name: Publish to npm
-# Dane finds the run it dispatched by this title, and tells an alpha publish
-# from a stable one on the same commit.
+# Whoever dispatched the run (the reilly-mastra-bot release app, or a person)
+# finds it by this title, and tells an alpha publish from a stable one on the
+# same commit.
 run-name: npm publish ${{ inputs.publish_type }} on ${{ github.ref_name }}
 
 permissions:
@@ -29,16 +30,13 @@ on:
         required: false
         type: boolean
         default: false
-  push:
-    branches:
-      - main
 
 concurrency: ${{ github.workflow }}-${{ github.ref }}
 
 jobs:
   # ===========================================
-  # PRERELEASE: Triggered on push to main/0.x, or dispatched (Dane dispatches
-  # it on the open release branch once its checks are green).
+  # PRERELEASE: Dispatched by the reilly-mastra-bot release app on the open
+  # release branch once its checks are green, or by hand.
   # ===========================================
   # The full build (docs site included) needs more memory than a GitHub-hosted
   # runner has: there it hung until GitHub dropped the runner. It runs here on
@@ -48,10 +46,8 @@ jobs:
   prerelease_build:
     if: |
       github.repository == 'mastra-ai/mastra' &&
-      (
-        (github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore: version packages') && github.event.head_commit.author.username == 'dane-ai-mastra[bot]') ||
-        (github.event_name == 'workflow_dispatch' && github.event.inputs.publish_type == 'prerelease')
-      )
+      github.event_name == 'workflow_dispatch' &&
+      github.event.inputs.publish_type == 'prerelease'
     runs-on: starsling-ubuntu-26.04
     timeout-minutes: 30
     permissions:
@@ -82,7 +78,7 @@ jobs:
       - name: Verify alpha prerelease state
         run: |
           if [ ! -f .changeset/pre.json ]; then
-            echo "::error::.changeset/pre.json is missing. Run the Cron Alpha Version workflow first to restore alpha prerelease mode."
+            echo "::error::.changeset/pre.json is missing. Restore alpha prerelease mode by dispatching this workflow from main with publish_type: enter-prerelease, then retry."
             exit 1
           fi
 
@@ -229,7 +225,7 @@ jobs:
       GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
 
   # ===========================================
-  # STABLE RELEASE: Manual trigger only. Dispatched on a release/* branch (Dane),
+  # STABLE RELEASE: Manual trigger only. Dispatched on a release/* branch,
   # it ships the published alpha on that branch plus one version commit under
   # pre-latest, then moves latest. Dispatched anywhere else, it releases main.
   # ===========================================
