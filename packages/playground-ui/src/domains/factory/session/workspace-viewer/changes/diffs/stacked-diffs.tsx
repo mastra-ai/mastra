@@ -1,5 +1,5 @@
 import type { WorkspaceChangePatches } from '@mastra/client-js';
-import { useImperativeHandle, useRef } from 'react';
+import { memo, useImperativeHandle, useRef } from 'react';
 import type { Ref } from 'react';
 
 import { changesInTreeOrder } from '../tree/change-tree';
@@ -22,7 +22,8 @@ function ownValue<T>(record: Record<string, T>, key: string): T | undefined {
   return Object.hasOwn(record, key) ? record[key] : undefined;
 }
 
-export function StackedDiffs({ changes, layout, className, ref }: StackedDiffsProps) {
+/** Memoized: the viewer around it renders again with every piece of the transcript that streams in. */
+export const StackedDiffs = memo(function StackedDiffs({ changes, layout, className, ref }: StackedDiffsProps) {
   const cardsByPath = useRef(new Map<string, HTMLDivElement>());
 
   useImperativeHandle(
@@ -50,4 +51,4 @@ export function StackedDiffs({ changes, layout, className, ref }: StackedDiffsPr
       ))}
     </CodeDiffList>
   );
-}
+});

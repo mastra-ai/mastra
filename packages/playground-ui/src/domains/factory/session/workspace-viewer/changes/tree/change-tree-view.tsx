@@ -1,4 +1,5 @@
 import type { WorkspaceChanges } from '@mastra/client-js';
+import { memo } from 'react';
 
 import { buildChangeTree, groupedRepositories, repositoryProvider } from './change-tree';
 import type { RepositoryProviders } from './change-tree';
@@ -14,7 +15,8 @@ interface ChangeTreeProps extends ChangeTreeFolderState {
   onSelect: (path: string) => void;
 }
 
-export function ChangeTree({
+/** Memoized: the viewer around it renders again with every piece of the transcript that streams in. */
+export const ChangeTree = memo(function ChangeTree({
   changes,
   repositoryProviders,
   openFolders,
@@ -56,4 +58,4 @@ export function ChangeTree({
       ))}
     </div>
   );
-}
+});

@@ -1,5 +1,5 @@
 import type { WorkspaceViewerData } from '@mastra/react/hooks/factory';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 
 import { PanelFrame } from '../panel-frame';
@@ -59,10 +59,13 @@ export function Explorer({ state, data, subject, agentName, repositoryProviders,
   const diffsRef = useRef<StackedDiffsHandle>(null);
   const [changeFolders, setChangeFolders] = useState<Record<string, boolean>>({});
   const [jumpedTo, setJumpedTo] = useState<string>();
-  const jump = (path: string) => {
+  const jump = useCallback((path: string) => {
     setJumpedTo(path);
     diffsRef.current?.scrollToFile(path);
-  };
+  }, []);
+  const setChangeFolderOpen = useCallback((path: string, open: boolean) => {
+    setChangeFolders(previous => ({ ...previous, [path]: open }));
+  }, []);
   const changes = patches.status === 'ready' && patches.value.changes.length > 0 ? patches.value : undefined;
 
   const back = (
@@ -100,7 +103,7 @@ export function Explorer({ state, data, subject, agentName, repositoryProviders,
           changes={changes}
           repositoryProviders={repositoryProviders}
           openFolders={changeFolders}
-          onFolderOpenChange={(path, open) => setChangeFolders(previous => ({ ...previous, [path]: open }))}
+          onFolderOpenChange={setChangeFolderOpen}
           selectedPath={jumpedTo}
           onSelect={jump}
         />
