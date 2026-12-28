@@ -151,8 +151,11 @@ export const useDeleteThread = ({
     mutationFn: async ({ threadId, agentId }: { threadId: string; agentId: string }) => {
       const thread = client.getMemoryThread({ threadId, agentId });
       const deleted = await thread.delete({ requestContext });
-      // Here, where an `onSuccess` of the caller's can't replace it.
-      queryClient.removeQueries({ queryKey: ['memory', 'messages', threadId] });
+      // Here, where an `onSuccess` of the caller's can't replace it. A chat still open on the thread keeps its messages
+      // until it closes, marked so that nothing is kept of them.
+      const messages = { queryKey: ['memory', 'messages', threadId] };
+      queryClient.removeQueries({ ...messages, type: 'inactive' });
+      await queryClient.invalidateQueries({ ...messages, refetchType: 'none' });
       return deleted;
     },
     onSuccess: (_, variables) => {

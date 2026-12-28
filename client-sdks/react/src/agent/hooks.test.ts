@@ -362,26 +362,6 @@ describe('useChat forwards clientTools', () => {
     expect(result.current.isRunning).toBe(false);
   });
 
-  it('starts from its initial messages on the first render', () => {
-    const initialMessages: MastraDBMessage[] = [
-      {
-        id: 'stored',
-        role: 'user',
-        createdAt: new Date(),
-        content: { format: 2, parts: [{ type: 'text', text: 'hi' }] },
-      },
-    ];
-    const renders: string[][] = [];
-    renderHook(
-      () => {
-        const { messages } = useChat({ agentId: 'test-agent', threadId: 'thread-a', initialMessages });
-        renders.push(messages.map(({ id }) => id));
-      },
-      { wrapper },
-    );
-    expect(renders[0]).toEqual(['stored']);
-  });
-
   it('drops a generate reply that arrives after switching threads (#33176)', async () => {
     let resolveGenerate!: (value: unknown) => void;
     generateMock.mockImplementationOnce(

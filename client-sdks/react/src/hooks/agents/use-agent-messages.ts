@@ -72,6 +72,8 @@ export const useAgentMessages = <TData = AgentMessagesData>({
   return useInfiniteQuery({
     queryKey,
     placeholderData: (): AgentMessagesPages | undefined => {
+      // The server has refused the thread since, so what was kept of it is not shown while it is asked again.
+      if (queryClient.getQueryState(queryKey)?.errorUpdateCount) return undefined;
       const page = queryClient.getQueryData<AgentMessagesPage>(keptPageQueryKey(queryKey));
       return page?.messages.length ? { pages: [page], pageParams: [NEWEST_PAGE] } : undefined;
     },
@@ -107,40 +109,47 @@ export const useAgentMessages = <TData = AgentMessagesData>({
 };
 
 export interface UseKeepAgentMessagesProps extends AgentThread {
-  threadId: string;
-  /** Whether a run is going in the thread. */
+  /** Whether a run is going in the thread, or waits for an answer. */
   isRunning: boolean;
 }
 
 /**
  * Keeps the newest page of a thread's history for five minutes after the thread closes. `useAgentMessages` then opens
- * on it, as placeholder data (`isPlaceholderData`), while it asks the server again.
+ * on it, as placeholder data (`isPlaceholderData`), while it asks the server again. Give both the same `threadId`,
+ * `agentId` and `requestContext`. A thread closed during a run is not kept: it goes on without the reader.
  */
 export const useKeepAgentMessages = ({ threadId, agentId, requestContext, isRunning }: UseKeepAgentMessagesProps) => {
   const client = useMastraClient();
   const queryClient = useQueryClient();
   const queryHash = hashKey(agentMessagesQueryKey({ threadId, agentId, requestContext }));
-  const readNewestPage = useRef<(() => Promise<AgentMessagesPage>) | undefined>(undefined);
+  const run = useRef<'going' | 'over'>(undefined);
 
   useEffect(() => {
-    // The history on screen was loaded before this run, so the page to keep is read again on closing.
-    if (!isRunning) return;
-    readNewestPage.current = () => listMessagesPage(client, { threadId, agentId, requestContext }, NEWEST_PAGE);
-  }, [isRunning, client, threadId, agentId, requestContext]);
+    if (isRunning) run.current = 'going';
+    else if (run.current) run.current = 'over';
+  }, [isRunning]);
 
   useEffect(
     () => () => {
-      const readAgain = readNewestPage.current;
-      readNewestPage.current = undefined;
+      const lastRun = run.current;
+      run.current = undefined;
       const history = queryClient.getQueryCache().get<AgentMessagesPages>(queryHash);
       // Gone when the cache was cleared on sign-out; pending when the reader left before it loaded.
       if (!history || history.state.status === 'pending') return;
       const queryKey = keptPageQueryKey(history.queryKey);
       queryClient.removeQueries({ queryKey, exact: true });
       const page = history.state.data?.pages[0];
-      if (history.state.status === 'error' || !page) return;
-      void queryClient.prefetchQuery({ queryKey, queryFn: readAgain ?? (() => page), gcTime: KEPT_FOR_MS });
+      // Invalidated when the thread was deleted, or refused by the server since it loaded.
+      if (!threadId || !page || history.state.isInvalidated || lastRun === 'going') return;
+      void queryClient.prefetchQuery({
+        queryKey,
+        // The history on screen was loaded before the run, so it lacks what the run wrote.
+        queryFn: () =>
+          lastRun === 'over' ? listMessagesPage(client, { threadId, agentId, requestContext }, NEWEST_PAGE) : page,
+        gcTime: KEPT_FOR_MS,
+      });
     },
-    [queryHash, queryClient],
+    // The hash stands for the thread: a request context is often a new object with the same content.
+    [queryHash, queryClient, client],
   );
 };

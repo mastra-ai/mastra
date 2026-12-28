@@ -4,7 +4,9 @@ import { MockLanguageModelV2 } from '@internal/ai-sdk-v5/test';
 import type { SendAgentMessageParams } from '@mastra/client-js';
 import { Agent } from '@mastra/core/agent';
 import type { MastraDBMessage } from '@mastra/core/agent/message-list';
+import { Mastra } from '@mastra/core/mastra';
 import { InMemoryStore } from '@mastra/core/storage';
+import { createTool } from '@mastra/core/tools';
 import { Memory } from '@mastra/memory';
 import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -70,39 +72,61 @@ async function openChat(props?: Parameters<typeof chat>[0]) {
 /** The agent's first run loads what it needs, which takes a while on a busy machine. */
 const FIRST_REPLY = { timeout: 10_000 };
 
-/** A real agent behind the thread's routes, replying `Refund` and then ` sent.` once `finish` settles. */
-function serveAgent(finish: Promise<unknown> = Promise.resolve()) {
+/** What the model writes in one step: text, a pause until a promise settles, a tool to call. */
+type Step = (string | Promise<unknown> | { call: 'lookup' | 'ask' | 'refund' })[];
+
+/** A real agent behind the thread's routes. Its stream reaches the chat once `connected` settles. */
+function serveAgent(steps: Step[], connected?: Promise<unknown>) {
   const memory = new Memory({ storage: new InMemoryStore() });
+  let step = 0;
   const agent = new Agent({
     id: 'support',
     name: 'support',
     instructions: 'Reply.',
     model: new MockLanguageModelV2({
-      doStream: async () => ({
-        stream: new ReadableStream({
-          async start(controller) {
-            controller.enqueue({ type: 'stream-start', warnings: [] });
-            controller.enqueue({ type: 'text-start', id: 't' });
-            controller.enqueue({ type: 'text-delta', id: 't', delta: 'Refund' });
-            await finish;
-            controller.enqueue({ type: 'text-delta', id: 't', delta: ' sent.' });
-            controller.enqueue({ type: 'text-end', id: 't' });
-            controller.enqueue({
-              type: 'finish',
-              finishReason: 'stop',
-              usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
-            });
-            controller.close();
-          },
-        }),
-        rawCall: { rawPrompt: [], rawSettings: {} },
-      }),
+      doStream: async () => {
+        const parts = steps[step++] ?? [];
+        return {
+          stream: new ReadableStream({
+            async start(controller) {
+              controller.enqueue({ type: 'stream-start', warnings: [] });
+              controller.enqueue({ type: 'text-start', id: 't' });
+              for (const part of parts) {
+                if (typeof part === 'string') controller.enqueue({ type: 'text-delta', id: 't', delta: part });
+                else if (part instanceof Promise) await part;
+              }
+              controller.enqueue({ type: 'text-end', id: 't' });
+              const calls = parts.flatMap(part => (typeof part === 'object' && 'call' in part ? [part.call] : []));
+              for (const toolName of calls) {
+                controller.enqueue({ type: 'tool-call', toolCallId: toolName, toolName, input: '{}' });
+              }
+              controller.enqueue({
+                type: 'finish',
+                finishReason: calls.length ? 'tool-calls' : 'stop',
+                usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+              });
+              controller.close();
+            },
+          }),
+          rawCall: { rawPrompt: [], rawSettings: {} },
+        };
+      },
     }),
     memory,
+    tools: {
+      lookup: createTool({ id: 'lookup', description: 'Look up', execute: async () => 'found' }),
+      ask: createTool({ id: 'ask', description: 'Ask', execute: async (_, { agent }) => agent?.suspend({}) }),
+      refund: createTool({ id: 'refund', description: 'Refund', requireApproval: true, execute: async () => 'paid' }),
+    },
+    defaultOptions: { savePerStep: true },
   });
+  new Mastra({ agents: { support: agent }, storage: new InMemoryStore(), logger: false });
+  const send = (sent: SendAgentMessageParams['message']) =>
+    agent.sendMessage(sent, { threadId: 't1', resourceId: 'support' });
   server.use(
     http.get(`${TEST_BASE_URL}/api/memory/config`, () => HttpResponse.json({ config: { lastMessages: 10 } })),
     http.post(`${TEST_BASE_URL}/api/agents/support/threads/subscribe`, async () => {
+      await connected;
       const subscription = await agent.subscribeToThread({ threadId: 't1', resourceId: 'support' });
       const encoder = new TextEncoder();
       return new HttpResponse(
@@ -119,12 +143,12 @@ function serveAgent(finish: Promise<unknown> = Promise.resolve()) {
     }),
     http.post(`${TEST_BASE_URL}/api/agents/support/send-message`, async ({ request }) => {
       const { message: sent } = (await request.json()) as SendAgentMessageParams;
-      const { accepted, signal } = agent.sendMessage(sent, { threadId: 't1', resourceId: 'support' });
+      const { accepted, signal } = send(sent);
       const settled = await accepted;
       return HttpResponse.json({ accepted: true, runId: 'runId' in settled ? settled.runId : signal.id, signal });
     }),
   );
-  return async () => (await memory.recall({ threadId: 't1' })).messages;
+  return { send, stored: async () => (await memory.recall({ threadId: 't1' })).messages };
 }
 
 const row = (text: string) => screen.getByText(text).closest('[data-message-id]');
@@ -158,7 +182,7 @@ describe('a thread opened again', () => {
   });
 
   it('keeps what was said during the last visit, as the same rows once history lands', async () => {
-    const stored = serveAgent();
+    const { stored } = serveAgent([['Refund sent.']]);
     serveHistory(() => []);
     const { show, leave } = await openChat({ supportsMemory: true });
     await userEvent.type(await screen.findByRole('textbox'), 'Refund me{Enter}');
@@ -180,53 +204,110 @@ describe('a thread opened again', () => {
     expect(row('Refund me')).toBe(question);
   });
 
-  describe('left while a reply was being written', () => {
-    const leaveMidReply = async () => {
-      const reply = Promise.withResolvers<void>();
-      const stored = serveAgent(reply.promise);
-      serveHistory(() => [QUESTION, ANSWER]);
-      const chat = await openChat({ supportsMemory: true });
-      await screen.findByText('It ships tomorrow.');
-      await userEvent.type(await screen.findByRole('textbox'), 'Refund me{Enter}');
-      await screen.findByText('Refund', undefined, FIRST_REPLY);
-      await chat.leave();
+  it.each<[string, Step[], () => Promise<unknown>]>([
+    ['was being written', [['Refunding.', new Promise(() => {})]], async () => {}],
+    [
+      'waited for an approval',
+      [['Refunding.', { call: 'refund' }]],
+      () => screen.findByRole('button', { name: /approve/i }),
+    ],
+    ['waited for an answer', [['Refunding.', { call: 'ask' }]], () => screen.findByText('Suspend payload')],
+  ])('loads as usual when a reply %s, and draws it once', async (_, steps, untilThen) => {
+    const { stored } = serveAgent(steps);
+    serveHistory(() => [QUESTION, ANSWER]);
+    const { show, leave } = await openChat({ supportsMemory: true });
+    await screen.findByText('It ships tomorrow.');
+    await userEvent.type(await screen.findByRole('textbox'), 'Refund me{Enter}');
+    await screen.findByText('Refunding.', undefined, FIRST_REPLY);
+    await untilThen();
+    await leave();
 
-      const history = Promise.withResolvers<void>();
-      serveHistory(async () => [QUESTION, ANSWER, ...(await stored())], history.promise);
-      return { ...chat, reply, history, stored };
-    };
+    const history = Promise.withResolvers<void>();
+    serveHistory(async () => [QUESTION, ANSWER, ...(await stored())], history.promise);
+    show({ supportsMemory: true });
+    expect(screen.getByTestId('thread-history-skeleton')).toBeTruthy();
+    await screen.findByText('Refunding.');
+    await untilThen();
+    history.resolve();
+    await screen.findByText('It ships tomorrow.');
+    expect(screen.getAllByText('Refunding.')).toHaveLength(1);
+  });
 
-    it('shows what came before, and goes on with the reply without drawing it again', async () => {
-      const { show, reply, history } = await leaveMidReply();
-      show({ supportsMemory: true });
-      const earlier = row('It ships tomorrow.');
-      expect(screen.queryByText('Refund me')).toBeNull();
+  it('goes back on nothing while the live reply has only its latest part', async () => {
+    const connected = Promise.withResolvers<void>();
+    const { send, stored } = serveAgent(
+      [
+        ['Looking.', { call: 'lookup' }],
+        ['Found', new Promise(() => {})],
+      ],
+      connected.promise,
+    );
+    send('Where is it?');
+    await waitFor(async () => expect(await stored()).toHaveLength(2), FIRST_REPLY);
+    serveHistory(stored);
+    const { show, leave } = await openChat({ supportsMemory: true });
+    await screen.findByText('Looking.');
+    await leave();
 
-      await screen.findByText('Refund');
-      const question = row('Refund me');
-      const answer = row('Refund');
-      history.resolve();
-      await waitFor(() => expect(isOutOfReach()).toBe(false));
-      reply.resolve();
-      await screen.findByText('Refund sent.');
-      expect(row('Refund sent.')).toBe(answer);
-      expect(row('Refund me')).toBe(question);
-      expect(row('It ships tomorrow.')).toBe(earlier);
+    serveHistory(stored, new Promise(() => {}));
+    show({ supportsMemory: true });
+    connected.resolve();
+    await screen.findByRole('button', { name: /cancel/i });
+    expect(screen.getAllByText('Looking.')).toHaveLength(1);
+  });
+
+  it('ends on what the server has now, also for a message whose memory was still being processed', async () => {
+    const buffering = (step: 'start' | 'end'): MastraDBMessage['content']['parts'][number] => ({
+      type: `data-om-buffering-${step}`,
+      data: { cycleId: 'c1', operationType: 'observation', recordId: 'r1', threadId: 't1' },
     });
-
-    it('never shows half a reply that was finished in the meantime', async () => {
-      const { show, reply, history, stored } = await leaveMidReply();
-      reply.resolve();
-      await waitFor(async () => expect(await stored()).toHaveLength(2));
-
-      show({ supportsMemory: true });
-      expect(screen.getByText('It ships tomorrow.')).toBeTruthy();
-      expect(screen.queryByText('Refund me')).toBeNull();
-      history.resolve();
-      await waitFor(() => expect(isOutOfReach()).toBe(false));
-      expect(screen.getByText('Refund me')).toBeTruthy();
-      expect(screen.getByText('Refund sent.')).toBeTruthy();
+    const reply = (...parts: MastraDBMessage['content']['parts']): MastraDBMessage => ({
+      ...ANSWER,
+      content: { format: 2, parts: [...ANSWER.content.parts, buffering('start'), ...parts] },
     });
+    server.use(
+      http.all(`${TEST_BASE_URL}/api/memory/observational-memory/*`, () => HttpResponse.json({ record: null })),
+    );
+    serveHistory(() => [QUESTION, reply()]);
+    const { show, leave } = await openChat();
+    await screen.findByText('It ships tomorrow.');
+    await leave();
+
+    const history = Promise.withResolvers<void>();
+    serveHistory(
+      () => [QUESTION, reply(buffering('end'), { type: 'text', text: 'It just shipped.' })],
+      history.promise,
+    );
+    show();
+    await new Promise(resolve => setTimeout(resolve, 100));
+    history.resolve();
+    await screen.findByText('It just shipped.');
+  });
+
+  it('shows a message sent before its history is in', async () => {
+    serveAgent([['Refund sent.']]);
+    serveHistory(() => [QUESTION, ANSWER]);
+    const { show, leave } = await openChat({ supportsMemory: true });
+    await screen.findByText('It ships tomorrow.');
+    await leave();
+
+    serveHistory(() => [QUESTION, ANSWER], new Promise(() => {}));
+    show({ supportsMemory: true });
+    await userEvent.type(await screen.findByRole('textbox'), 'Refund me{Enter}');
+    await screen.findByText('Refund sent.', undefined, FIRST_REPLY);
+    const texts = [...document.querySelectorAll('[data-message-id] [data-message-id]')].map(row => row.textContent);
+    expect(texts).toEqual(['Where is my order?', 'It ships tomorrow.', 'Refund me', 'Refund sent.']);
+  });
+
+  it('shows them again under the same request context', async () => {
+    serveHistory(() => [QUESTION, ANSWER]);
+    const { show, leave } = await openChat({ requestContext: { tenant: 'b' } });
+    await screen.findByText('It ships tomorrow.');
+    await leave();
+
+    serveHistory(() => [QUESTION, ANSWER], new Promise(() => {}));
+    show({ requestContext: { tenant: 'b' } });
+    expect(screen.getByText('It ships tomorrow.')).toBeTruthy();
   });
 
   it('hands over the messages it was missing without fading them in', async () => {

@@ -33,31 +33,39 @@ interface ThreadProps {
 /** A thread as an app shows it. */
 function Thread({ threadId = 'a', agentId = 'agent-1', requestContext, isRunning = false, onDeleted }: ThreadProps) {
   const thread = { threadId, agentId, requestContext };
-  const { data, isPlaceholderData, error, isFetching, refetch } = useAgentMessages({ ...thread, memory: true });
-  const { mutate: deleteThread } = useDeleteThread(onDeleted && { queryOptions: { onSuccess: onDeleted } });
+  const { data, isPlaceholderData, error, isFetching, refetch, fetchNextPage } = useAgentMessages({
+    ...thread,
+    memory: true,
+  });
   useKeepAgentMessages({ ...thread, isRunning });
   shown = { isKept: isPlaceholderData, ids: data?.messages.map(({ id }) => id) };
   return (
     <>
       <p>{isFetching ? 'Loading' : error ? 'Failed' : 'Loaded'}</p>
-      <button onClick={() => deleteThread({ threadId, agentId })}>Delete</button>
       <button onClick={() => void refetch()}>Refetch</button>
+      <button onClick={() => void fetchNextPage()}>Load older</button>
+      <DeleteThread threadId={threadId} onDeleted={onDeleted} />
     </>
   );
+}
+
+function DeleteThread({ threadId, onDeleted }: { threadId: string; onDeleted?: () => void }) {
+  const { mutate } = useDeleteThread(onDeleted && { queryOptions: { onSuccess: onDeleted } });
+  return <button onClick={() => mutate({ threadId, agentId: 'agent-1' })}>Delete</button>;
 }
 
 let shown: { isKept: boolean; ids: string[] | undefined } | undefined;
 const NOTHING = { isKept: false, ids: undefined };
 
-let historyRequests = 0;
+let historyRequests: string[] = [];
 
 /** Answers the thread's history once `gate` settles, or right away without one. */
-const serveHistory = (ids: string[], gate?: Promise<unknown>) =>
+const serveHistory = (ids: string[], { gate, hasMore = false }: { gate?: Promise<unknown>; hasMore?: boolean } = {}) =>
   server.use(
-    http.get(`${THREAD_URL}/messages`, async () => {
-      historyRequests++;
+    http.get(`${THREAD_URL}/messages`, async ({ request }) => {
+      historyRequests.push(request.url);
       await gate;
-      return HttpResponse.json({ messages: ids.map(message), hasMore: false });
+      return HttpResponse.json({ messages: ids.map(message), hasMore });
     }),
   );
 const holdHistory = () => server.use(http.get(`${THREAD_URL}/messages`, () => delay('infinite')));
@@ -76,8 +84,8 @@ function renderApp(defaultOptions?: DefaultOptions) {
     rerender(app(<Thread {...thread} />));
     await screen.findByText(status);
   };
-  const leave = async () => {
-    rerender(app(<p>Elsewhere</p>));
+  const leave = async (page: ReactNode = <p>Elsewhere</p>) => {
+    rerender(app(page));
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
   };
   return {
@@ -100,7 +108,7 @@ function renderApp(defaultOptions?: DefaultOptions) {
 describe('useKeepAgentMessages', () => {
   beforeEach(() => {
     server.resetHandlers();
-    historyRequests = 0;
+    historyRequests = [];
   });
   afterEach(() => {
     cleanup();
@@ -112,17 +120,29 @@ describe('useKeepAgentMessages', () => {
       const { show, visit } = renderApp();
       serveHistory(['m1', 'm2']);
       await visit();
-      expect(historyRequests).toBe(1);
+      expect(historyRequests).toHaveLength(1);
 
       const history = Promise.withResolvers<void>();
-      serveHistory(['m1', 'm2', 'm3'], history.promise);
+      serveHistory(['m1', 'm2', 'm3'], { gate: history.promise });
       await show({}, 'Loading');
       expect(shown).toEqual({ isKept: true, ids: ['m1', 'm2'] });
 
       history.resolve();
       await show({}, 'Loaded');
       expect(shown).toEqual({ isKept: false, ids: ['m1', 'm2', 'm3'] });
-      expect(historyRequests).toBe(2);
+      expect(historyRequests).toHaveLength(2);
+    });
+
+    it('opens on its newest messages after older ones were read', async () => {
+      const { show, leave, reopen } = renderApp();
+      serveHistory(['newest'], { hasMore: true });
+      await show({}, 'Loaded');
+      serveHistory(['older']);
+      screen.getByRole('button', { name: 'Load older' }).click();
+      await waitFor(() => expect(shown?.ids).toHaveLength(2));
+      await leave();
+      await reopen();
+      expect(shown).toEqual({ isKept: true, ids: ['newest'] });
     });
 
     it('still opens on it as kept after a visit too short for its history to load', async () => {
@@ -131,7 +151,7 @@ describe('useKeepAgentMessages', () => {
       await visit();
 
       const history = Promise.withResolvers<void>();
-      serveHistory(['late'], history.promise);
+      serveHistory(['late'], { gate: history.promise });
       await show({}, 'Loading');
       history.resolve();
       await leave();
@@ -173,18 +193,31 @@ describe('useKeepAgentMessages', () => {
   });
 
   describe('when a run wrote to the thread', () => {
-    it.each([
-      ['has ended', [{ isRunning: true }, {}]],
-      ['is still going', [{ isRunning: true }]],
-    ])('keeps what the server has once it %s', async (_, steps) => {
+    it('keeps what the server has once the run is over, asked for the same way', async () => {
       const { show, leave, reopen } = renderApp();
       serveHistory(['m1']);
-      await show({}, 'Loaded');
-      for (const step of steps) await show(step, 'Loaded');
+      const thread = () => ({ requestContext: { tenant: 'b' } });
+      await show(thread(), 'Loaded');
+      await show({ ...thread(), isRunning: true }, 'Loaded');
+      await show(thread(), 'Loaded');
       serveHistory(['m1', 'question', 'reply']);
       await leave();
-      await reopen();
+      expect(historyRequests).toHaveLength(2);
+      expect(historyRequests[1]).toBe(historyRequests[0]);
+      await reopen(thread());
       expect(shown).toEqual({ isKept: true, ids: ['m1', 'question', 'reply'] });
+    });
+
+    it('keeps nothing of a run still going, and asks for nothing', async () => {
+      const { show, visit, leave, reopen } = renderApp();
+      serveHistory(['m1']);
+      await visit();
+      await show({}, 'Loaded');
+      await show({ isRunning: true }, 'Loaded');
+      await leave();
+      expect(historyRequests).toHaveLength(2);
+      await reopen();
+      expect(shown).toEqual(NOTHING);
     });
   });
 
@@ -196,6 +229,18 @@ describe('useKeepAgentMessages', () => {
       refuseHistory(status);
       await show({}, 'Failed');
       expect(shown).toEqual(NOTHING);
+      holdHistory();
+      screen.getByRole('button', { name: 'Refetch' }).click();
+      await screen.findByText('Loading');
+      expect(shown).toEqual(NOTHING);
+    });
+
+    it.each([403, 404])('keeps nothing of it after a %i', async status => {
+      const { show, visit, leave, reopen } = renderApp();
+      serveHistory(['m1']);
+      await visit();
+      refuseHistory(status);
+      await show({}, 'Failed');
       await leave();
       await reopen();
       expect(shown).toEqual(NOTHING);
@@ -215,17 +260,35 @@ describe('useKeepAgentMessages', () => {
   });
 
   describe('when the thread was deleted', () => {
-    it('never shows its messages again, whatever the app does on success', async () => {
+    // The app's own `onSuccess` replaces the hook's.
+    const deleteShownThread = async (onDeleted: () => void) => {
       server.use(http.delete(THREAD_URL, () => HttpResponse.json({ result: 'ok' })));
+      screen.getByRole('button', { name: 'Delete' }).click();
+      await waitFor(() => expect(onDeleted).toHaveBeenCalled());
+    };
+
+    it('leaves a chat open on it alone, and never shows its messages again once that closes', async () => {
       const { show, visit, leave, reopen } = renderApp();
       serveHistory(['m1']);
       await visit();
       const onDeleted = vi.fn();
       await show({ onDeleted }, 'Loaded');
-      refuseHistory(404);
-      screen.getByRole('button', { name: 'Delete' }).click();
-      await waitFor(() => expect(onDeleted).toHaveBeenCalled());
+      await deleteShownThread(onDeleted);
+      await show({}, 'Loaded');
+      expect(shown).toEqual({ isKept: false, ids: ['m1'] });
+      expect(historyRequests).toHaveLength(2);
       await leave();
+      await reopen();
+      expect(shown).toEqual(NOTHING);
+    });
+
+    it('never shows its messages again when it was closed by then', async () => {
+      const { visit, leave, reopen } = renderApp();
+      serveHistory(['m1']);
+      await visit();
+      const onDeleted = vi.fn();
+      await leave(<DeleteThread threadId="a" onDeleted={onDeleted} />);
+      await deleteShownThread(onDeleted);
       await reopen();
       expect(shown).toEqual(NOTHING);
     });
@@ -264,6 +327,21 @@ describe('useKeepAgentMessages', () => {
       await show({ threadId: 'b' }, 'Loaded');
       await reopen();
       expect(shown).toEqual({ isKept: true, ids: ['of a'] });
+      await reopen({ threadId: 'b' });
+      expect(shown).toEqual({ isKept: true, ids: ['of b'] });
+    });
+
+    it('does not take a run in one thread for a run in the next', async () => {
+      const { show, leave, reopen } = renderApp();
+      serveHistory(['of a']);
+      await show({}, 'Loaded');
+      await show({ isRunning: true }, 'Loaded');
+      serveHistory(['of b']);
+      // `useChat` says the run is over one render after the thread changes.
+      await show({ threadId: 'b', isRunning: true }, 'Loading');
+      await show({ threadId: 'b' }, 'Loaded');
+      await leave();
+      expect(historyRequests).toHaveLength(2);
       await reopen({ threadId: 'b' });
       expect(shown).toEqual({ isKept: true, ids: ['of b'] });
     });

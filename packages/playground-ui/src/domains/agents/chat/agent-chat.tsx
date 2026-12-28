@@ -58,6 +58,7 @@ export function AgentChat({
   // `useChat` takes loaded history in an effect, so its rows land one commit later.
   const [wasPreview, setWasPreview] = useState(isPreview);
   useEffect(() => setWasPreview(isPreview), [isPreview]);
+  const showsPreview = isPreview || wasPreview;
 
   useEffect(() => {
     if (!messageId || !data || isPreview || isMessagesLoading) return;
@@ -77,7 +78,7 @@ export function AgentChat({
   if (emptyMessagesRef.current.threadId !== threadId) {
     emptyMessagesRef.current = { threadId, messages: [] };
   }
-  const messages = data?.messages ?? emptyMessagesRef.current.messages;
+  const messages = (isPreview ? undefined : data?.messages) ?? emptyMessagesRef.current.messages;
   const loadOlderMessages = () => {
     if (!isFetchingNextPage) void fetchNextPage();
   };
@@ -92,7 +93,7 @@ export function AgentChat({
     refreshThreadList,
     runOptionsSlot,
     isHistoryLoading: isMessagesLoading,
-    isPreview: isPreview || wasPreview,
+    isPreview: showsPreview,
     onLoadPrevious: hasNextPage ? loadOlderMessages : undefined,
     isLoadingPrevious: isFetchingNextPage,
   };
@@ -110,7 +111,7 @@ export function AgentChat({
 
   return (
     <RuntimeFeatures {...chat}>
-      <ChatProvider {...chat} initialMessages={messages}>
+      <ChatProvider {...chat} initialMessages={messages} previewMessages={showsPreview ? data?.messages : undefined}>
         <ComposerFeatures {...thread}>
           <Thread {...thread} />
         </ComposerFeatures>

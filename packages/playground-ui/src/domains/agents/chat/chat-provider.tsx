@@ -66,7 +66,13 @@ export function ChatProvider({
   modelVersion,
   agentVersionId,
   supportsMemory,
-}: Readonly<{ children: ReactNode }> & ChatProps) {
+  previewMessages,
+}: Readonly<{
+  children: ReactNode;
+  /** Drawn before the conversation until its history is in. The chat itself never takes them for its own. */
+  previewMessages?: MastraDBMessage[];
+}> &
+  ChatProps) {
   const [tracingOptions] = useEntityTracingOptions('agent', agentId);
   const features = useAgentChatFeatures();
   const modelOverride = features.modelOverride;
@@ -105,7 +111,7 @@ export function ChatProvider({
   }, [agentVersionId, requestContext]);
 
   const {
-    messages,
+    messages: chatMessages,
     tasks,
     sendMessage,
     cancelRun,
@@ -136,7 +142,14 @@ export function ChatProvider({
     },
   });
 
-  useKeepAgentMessages({ agentId, threadId, requestContext, isRunning: isRunningStream || Boolean(activeRunId) });
+  const isRunning = isRunningStream || isAwaitingToolApproval;
+  useKeepAgentMessages({ agentId, threadId, requestContext, isRunning });
+
+  const messages = useMemo(() => {
+    if (!previewMessages) return chatMessages;
+    const previewIds = new Set(previewMessages.map(message => message.id));
+    return [...previewMessages, ...chatMessages.filter(message => !previewIds.has(message.id))];
+  }, [previewMessages, chatMessages]);
 
   const refreshWorkingMemory = features.refreshWorkingMemory;
   const queryClient = useQueryClient();
@@ -342,7 +355,6 @@ export function ChatProvider({
     return contextWithTools ? withContextSignalsInReplies(drawn) : drawn;
   }, [messages, streamErrors, globalOmParts, hideMemoryActivity, contextWithTools, hiddenSignals]);
 
-  const isRunning = isRunningStream || isAwaitingToolApproval;
   const usesSignalStreamTransport = !chatWithGenerate && !chatWithNetwork && !chatWithLegacyStream;
   const canSendWhileStreaming = getCanSendWhileStreaming({
     isSupportedModel,
