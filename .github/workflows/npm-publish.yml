@@ -78,7 +78,7 @@ jobs:
       - name: Verify alpha prerelease state
         run: |
           if [ ! -f .changeset/pre.json ]; then
-            echo "::error::.changeset/pre.json is missing. Run the Cron Alpha Version workflow first to restore alpha prerelease mode."
+            echo "::error::.changeset/pre.json is missing. Restore alpha prerelease mode by dispatching this workflow from main with publish_type: enter-prerelease, then retry."
             exit 1
           fi
 
