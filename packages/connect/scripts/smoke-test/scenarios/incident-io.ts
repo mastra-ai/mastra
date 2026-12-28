@@ -382,7 +382,8 @@ export const incidentIoScenario: Scenario = {
 
     // ---- attachment lifecycle tied to real incident ----
     let attachmentId: string | undefined;
-    if (tools['incident_io_create_incident_attachment']) {
+    // Only add a link we can remove again, so a run never leaves one on the incident.
+    if (tools['incident_io_create_incident_attachment'] && tools['incident_io_delete_incident_attachment']) {
       try {
         const created = await call<{ incident_attachment: { id: string } }>('incident_io_create_incident_attachment', {
           body: {
