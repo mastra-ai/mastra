@@ -84,9 +84,11 @@ describe('POST /editor/workflow-builder/stream', () => {
       abortSignal: abortController.signal,
       memory: undefined,
       structuredOutput: undefined,
+      suggestNextPrompt: true,
     } as any);
 
     expect(result).toBe(fullStream);
+    expect(stream.mock.calls[0]?.[1]).not.toHaveProperty('suggestNextPrompt');
     expect(stream).toHaveBeenCalledWith(
       [{ role: 'user', content: 'Create a workflow' }],
       expect.objectContaining({ requestContext, abortSignal: abortController.signal }),

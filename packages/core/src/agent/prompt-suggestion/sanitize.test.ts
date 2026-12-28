@@ -29,6 +29,7 @@ describe('sanitizePromptSuggestion', () => {
     expect(sanitizePromptSuggestion('Run the tests\x1b[2J\x1b[H now', 200)).toBe('Run the tests now');
     expect(sanitizePromptSuggestion('\x1b]0;title\x07\x1b[1mShip it\x1b[0m\x07', 200)).toBe('Ship it');
     expect(sanitizePromptSuggestion('Delete \u202egpj.exe', 200)).toBe('Delete gpj.exe');
+    expect(sanitizePromptSuggestion('Ship\u200b it\ufeff \u{e0041}\u{e0042}now', 200)).toBe('Ship it now');
     expect(sanitizePromptSuggestion('Ship it 👩‍💻', 200)).toBe('Ship it 👩‍💻');
   });
 
