@@ -1674,20 +1674,14 @@ describe('createSourceControlTools', () => {
       expect(setup.createReview).toHaveBeenCalledWith(expect.objectContaining({ body: laidOut('approve', '', head) }));
     });
 
-    it('still ends an approval whose comment is missing, and says how to post it', async () => {
+    it('leaves the phase going when the comment of an approval fails, and ends it once the call is repeated', async () => {
       const { setup, execute } = await reviewTools('gitlab');
-      setup.createReview.mockResolvedValueOnce({
-        id: '17:approval',
-        state: 'approved',
-        missingBody: 'The text',
-      } as any);
-      await expect(execute({ changeRequestId: 17, event: 'approve', mergeRisk: MERGE_RISK })).resolves.toMatchObject({
-        factoryExit: 'outcome',
-        outcome: 'approve',
-        missingBody: 'The text',
-        note: expect.stringMatching(/source_control_comment_change_request.*Do not approve again/),
-      });
-      expect(setup.createReview).toHaveBeenCalledOnce();
+      const input = { changeRequestId: 17, event: 'approve', mergeRisk: MERGE_RISK };
+      setup.createReview.mockRejectedValueOnce(new Error('GitLab recorded the approval but not its comment'));
+      await expect(execute(input)).rejects.toThrow('recorded the approval but not its comment');
+      await expect(execute(input)).resolves.toMatchObject({ factoryExit: 'outcome', outcome: 'approve' });
+      const [first, second] = setup.createReview.mock.calls as any[];
+      expect(second[0]).toEqual(first[0]);
     });
 
     it('refuses a body copied from a review Factory already published', async () => {

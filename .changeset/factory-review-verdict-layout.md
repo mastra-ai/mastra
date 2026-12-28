@@ -16,5 +16,5 @@ source_control_review_change_request({
 ```
 
 - **Reading a review from a script or an agent:** the verdict, the reviewed head and the merge risk are hidden lines at the top of the review, starting with `<!-- Verdict: approve -->`. Older reviews, and reviews that a phase publishes with `gh`, still open with a visible `## Verdict:` line, so accept both.
-- **GitLab:** the review keeps its text form and gets one more line with the merge risk. An approval whose comment GitLab refuses now stays recorded, and the tool returns the missing text so it can be posted on its own.
+- **GitLab:** the review keeps its text form and gets one more line with the merge risk. When GitLab records an approval but not its comment, the call now fails and can be repeated: the approval stays and only the comment is posted.
 - **Your own host:** set `FACTORY_REVIEW_ASSETS_BASE_URL` to serve the pictures yourself.

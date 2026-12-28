@@ -1146,11 +1146,6 @@ export async function createSourceControlTools({
                 note: 'GitHub refused this verdict as a review from the change request’s author, so it was posted as a comment that cannot count toward branch protection. Report the misconfiguration in your handoff.',
               }
             : {}),
-          ...(review.missingBody
-            ? {
-                note: 'The approval is recorded, but the comment that explains it was not confirmed. List the comments; if it is not there, post missingBody unchanged with source_control_comment_change_request. Do not approve again.',
-              }
-            : {}),
           ...(outcome ? exitOutcome({ ...findings, outcome }) : exitRefused(findings)),
         };
       },
