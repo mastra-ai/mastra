@@ -370,7 +370,8 @@ function applyEvent(
     }
 
     case 'tool_input_start':
-      return withTool(state, event.toolCallId, t => ({ ...t, toolName: event.toolName }), {
+      // The arguments start over: a stream that reconnects sends them again from the first character.
+      return withTool(state, event.toolCallId, t => ({ ...t, toolName: event.toolName, argsText: '' }), {
         toolName: event.toolName,
       });
     case 'tool_input_delta': {

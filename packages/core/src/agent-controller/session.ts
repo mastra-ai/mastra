@@ -5096,9 +5096,14 @@ export class SessionBus {
   /** See {@link Session.initialStateEvents}. */
   initialStateEvents(): AgentControllerEvent[] {
     const events: AgentControllerEvent[] = [];
-    const { isRunning, currentMessage } = this.#displayState?.get() ?? {};
-    if (isRunning && currentMessage) {
-      events.push({ type: 'message_start', message: structuredClone(currentMessage) });
+    const displayState = this.#displayState?.get();
+    if (displayState?.isRunning) {
+      const { currentMessage, toolInputBuffers } = displayState;
+      if (currentMessage) events.push({ type: 'message_start', message: structuredClone(currentMessage) });
+      for (const [toolCallId, { toolName, text }] of toolInputBuffers) {
+        events.push({ type: 'tool_input_start', toolCallId, toolName });
+        if (text) events.push({ type: 'tool_input_delta', toolCallId, argsTextDelta: text });
+      }
     }
     if (this.#lastOmStatus) events.push(this.#lastOmStatus);
     return events;
@@ -5450,11 +5455,13 @@ export class Session<TState = unknown> {
   /**
    * The session's current state as events, for a subscriber that joins without
    * `display_state_changed` snapshots: the message being streamed, as
-   * `message_start` so later `message_update` deltas apply to it, the active
-   * thread's latest `om_status`, and its token total as a `usage_update` with
-   * no step usage. Never emitted on the bus: deliver them to the joining
-   * subscriber only, right before {@link subscribe} in the same synchronous
-   * block, so no live event lands between.
+   * `message_start` so later `message_update` deltas apply to it, the arguments
+   * streamed so far of each tool call still being written, as `tool_input_start`
+   * and one `tool_input_delta`, the active thread's latest `om_status`, and its
+   * token total as a `usage_update` with no step usage. Never emitted on the
+   * bus: deliver them to the joining subscriber only, right before
+   * {@link subscribe} in the same synchronous block, so no live event lands
+   * between.
    */
   initialStateEvents(): AgentControllerEvent[] {
     const total = this.getTokenUsage();
