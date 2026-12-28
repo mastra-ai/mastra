@@ -33,7 +33,10 @@ export interface PromptSuggestionsConfig<TRequestContext extends Record<string, 
 export interface PromptSuggestion {
   /** The message the user is predicted to send next. */
   text: string;
-  /** ID of the stored message the suggestion follows: the agent's latest reply. */
+  /**
+   * ID of the stored message the suggestion follows: the agent's latest reply. Signals such as a goal
+   * reminder may be stored after it. Once the user or the agent wrote a newer message, it is out of date.
+   */
   afterMessageId: string;
 }
 

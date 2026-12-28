@@ -74,6 +74,8 @@ export function buildPromptSuggestionTranscript(
   const turns: Turn[] = [];
   for (const message of messages) {
     if (isSystemReminderMessage(message)) continue;
+    // The report of a failed `isTaskComplete` check is stored as a reply, but the agent didn't write it.
+    if (message.content.metadata?.completionResult) continue;
     // A live agent-controller session stores what the user typed as `user` signals.
     const speaker: Speaker | undefined = isUserAuthoredMessage(message)
       ? 'User'

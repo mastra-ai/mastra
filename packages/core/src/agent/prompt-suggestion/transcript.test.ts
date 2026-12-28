@@ -74,6 +74,25 @@ describe('buildPromptSuggestionTranscript', () => {
     expect(transcript?.text).toBe('User: Plan my week\nAssistant: Done. Add the gym?');
   });
 
+  it("follows the agent's reply, not the report of a failed completion check after it", () => {
+    const transcript = buildPromptSuggestionTranscript(
+      [
+        message('u1', 'user', [text('Fix the build')]),
+        message('a1', 'assistant', [text('The build passes. Should I push?')]),
+        message('check', 'assistant', [text('Completion Check Results: NOT COMPLETE')], {
+          mode: 'stream',
+          completionResult: { passed: false, suppressFeedback: false },
+        }),
+      ],
+      12,
+    );
+
+    expect(transcript).toEqual({
+      text: 'User: Fix the build\nAssistant: The build passes. Should I push?',
+      afterMessageId: 'a1',
+    });
+  });
+
   it('reads what the user typed in an agent-controller session, which stores it as a signal', () => {
     const transcript = buildPromptSuggestionTranscript(
       [

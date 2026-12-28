@@ -142,7 +142,7 @@ An [agent controller](/docs/harness/agent-controller) session emits each suggest
 
 ## Show a suggestion
 
-Show a suggestion only while no run is going and its `afterMessageId` is still the thread's last message. A composer also hides it while the user has a draft.
+Show a suggestion only while no run is going and no newer message from the user or the agent follows its `afterMessageId`. Ignore [signals](/docs/signals/overview) stored after it, such as a goal's reminder. A composer also hides the suggestion while the user has a draft.
 
 ## Related
 
