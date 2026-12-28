@@ -46,6 +46,19 @@ export interface ReviewStatusStats {
   durationMs?: number;
 }
 
+/** The animation shown while a review runs. */
+export interface ReviewStatusAnimation {
+  /** The animation; also the fallback for readers without a theme preference. */
+  url: string;
+  /** The same animation drawn for GitHub's dark theme, swapped in with `prefers-color-scheme`. */
+  darkUrl?: string;
+  /** Still versions for readers who ask for reduced motion. */
+  stillUrl?: string;
+  stillDarkUrl?: string;
+  /** Display width in CSS pixels. */
+  width: number;
+}
+
 export interface ReviewStatusView {
   state: ReviewStatusState;
   stats?: ReviewStatusStats;
@@ -54,10 +67,7 @@ export interface ReviewStatusView {
   reviewerName: string;
   /** `owner/name` of the pull request's repository, used to link the commit in the footer. */
   repository?: string;
-  /** The animation shown while reviewing; also the fallback for readers without a theme preference. */
-  gifUrl: string;
-  /** The same animation drawn for GitHub's dark theme, swapped in with `prefers-color-scheme`. */
-  gifDarkUrl?: string;
+  animation: ReviewStatusAnimation;
 }
 
 const PHASE_RANK: Record<ReviewStatusPhase, number> = {
@@ -222,33 +232,35 @@ function footer(view: ReviewStatusView): string[] {
   return ['', `<sub>${line.charAt(0).toUpperCase()}${line.slice(1)}</sub>`];
 }
 
-export function gifAltText(reviewerName: string): string {
-  return `Animated diff line swept by a green caret: ${reviewerName} is reviewing this pull request`;
+export function animationAltText(reviewerName: string): string {
+  return `Animated drawing of a factory at work: ${reviewerName} is reviewing this pull request`;
 }
 
 function htmlAttribute(value: string): string {
   return value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-/** Display width of the 640px-wide animation, drawn at 2x so it matches GitHub's code text; GitHub keeps the aspect ratio when only the width is set. */
-const ANIMATION_WIDTH = 320;
-
-/** The reviewing animation, matched to the reader's GitHub theme when a dark variant is configured. */
-function animation(view: ReviewStatusView): string[] {
-  const img = `<img src="${htmlAttribute(view.gifUrl)}" alt="${htmlAttribute(gifAltText(view.reviewerName))}" width="${ANIMATION_WIDTH}">`;
-  if (!view.gifDarkUrl) return [img];
-  return [
-    '<picture>',
-    `  <source media="(prefers-color-scheme: dark)" srcset="${htmlAttribute(view.gifDarkUrl)}">`,
-    `  <source media="(prefers-color-scheme: light)" srcset="${htmlAttribute(view.gifUrl)}">`,
-    `  ${img}`,
-    '</picture>',
-  ];
+/**
+ * The reviewing animation in the reader's GitHub theme, still for readers who ask for reduced motion. Only the width is
+ * set, so GitHub keeps the aspect ratio of any image.
+ */
+function animation({ animation: image, reviewerName }: ReviewStatusView): string[] {
+  const sources = [
+    ['(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)', image.stillDarkUrl],
+    ['(prefers-reduced-motion: reduce)', image.stillUrl],
+    ['(prefers-color-scheme: dark)', image.darkUrl],
+    ['(prefers-color-scheme: light)', image.darkUrl && image.url],
+  ].flatMap(([media, url]) => (url ? [`  <source media="${media}" srcset="${htmlAttribute(url)}">`] : []));
+  const img = `<img src="${htmlAttribute(image.url)}" alt="${htmlAttribute(animationAltText(reviewerName))}" width="${image.width}">`;
+  return sources.length > 0 ? ['<picture>', ...sources, `  ${img}`, '</picture>'] : [img];
 }
 
 type AlertType = 'TIP' | 'IMPORTANT' | 'WARNING' | 'CAUTION';
 
-/** The GitHub alert that colors a status that needs attention: green for approval, purple for a result to act on, yellow for a retry or cancellation, red for a failure. Waiting and running get none: a plain note adds a box and says nothing. */
+/**
+ * The GitHub alert that colors a status that needs attention: green for approval, purple for a result to act on, yellow
+ * for a retry or cancellation, red for a failure. Waiting and running get none: a note only adds a box.
+ */
 function alertType(view: ReviewStatusView): AlertType | undefined {
   switch (view.state.phase) {
     case 'queued':
@@ -264,7 +276,7 @@ function alertType(view: ReviewStatusView): AlertType | undefined {
   }
 }
 
-/** The status content for one lifecycle step, before it is wrapped in its alert. */
+/** The status content for one lifecycle step, before any alert around it. */
 function statusLines(view: ReviewStatusView): string[] {
   const { state, reviewerName } = view;
   switch (state.phase) {
@@ -285,9 +297,9 @@ function statusLines(view: ReviewStatusView): string[] {
       const since = state.startedAt ? ` since ${state.startedAt.replace(/\.\d+Z$/, 'Z')}` : '';
       const head = state.head ? ` on \`${shortSha(state.head)}\`` : '';
       return [
-        '### Reviewing…',
-        '',
         ...animation(view),
+        '',
+        '### Reviewing…',
         '',
         `${reviewerName} is reviewing this pull request${head}${since}. This comment updates when the review finishes.`,
         ...footer(view),
@@ -318,7 +330,7 @@ function statusLines(view: ReviewStatusView): string[] {
   }
 }
 
-/** The whole comment body for one lifecycle step: the hidden markers, then the status inside a GitHub alert. */
+/** The whole comment body for one lifecycle step: the hidden markers, then the status, in a GitHub alert if it needs one. */
 export function renderReviewStatusComment(view: ReviewStatusView): string {
   const alert = alertType(view);
   const lines = statusLines(view);

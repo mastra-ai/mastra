@@ -2,7 +2,7 @@
  * The Platform GitHub proxy prefixes bodies it writes for a session with
  * `> Opened by @<actor>`, which pushes the skill's verdict off the first line.
  */
-export const ACTOR_ATTRIBUTION_LINE = /^>\s*Opened by\s+\S+$/;
+const ACTOR_ATTRIBUTION_LINE = /^>\s*Opened by\s+\S+$/;
 
 /**
  * Normalizes the first non-empty line of a review body so its `Verdict:` line can be read
@@ -63,30 +63,4 @@ export function requestsChangesVerdict(body: string | undefined): boolean {
   // Match the verdict exactly so negated phrasings ("Verdict: do not request
   // changes") cannot wake the author.
   return /^verdict: ?(request changes|changes requested)$/.test(normalized);
-}
-
-const LEADING_VERDICT_LINE = /^[\s*_#>]*verdict\b/i;
-const LEADING_REVIEWED_HEAD = /^[\s*_>-]*reviewed head[*_]*:[*_]*\s*`?([0-9a-f]{40}|[0-9a-f]{64})`?\s*$/i;
-
-/**
- * Moves the `Reviewed head:` line out of a GitHub verdict's way: the model writes it as line 2, where Factory reads and
- * checks it before publishing, and the published review ends with it as a small right-aligned note instead. Only that
- * line moves; a body without a leading verdict and a well-formed `Reviewed head:` line is returned as written.
- */
-export function withReviewedHeadFooter(body: string): string {
-  const lines = body.split('\n');
-  const nextLine = (from: number) => {
-    for (let i = from; i < lines.length; i++) if (lines[i]!.trim()) return i;
-    return -1;
-  };
-  let verdict = nextLine(0);
-  if (verdict !== -1 && ACTOR_ATTRIBUTION_LINE.test(lines[verdict]!.trim())) verdict = nextLine(verdict + 1);
-  if (verdict === -1 || !LEADING_VERDICT_LINE.test(lines[verdict]!)) return body;
-  const head = nextLine(verdict + 1);
-  const sha = head === -1 ? undefined : LEADING_REVIEWED_HEAD.exec(lines[head]!)?.[1];
-  if (!sha) return body;
-  // Drop the line and the blank line that separated it, so the verdict keeps a single blank line below it.
-  lines.splice(head, lines[head + 1]?.trim() === '' && lines[head - 1]?.trim() === '' ? 2 : 1);
-  while (lines.length > 0 && !lines.at(-1)!.trim()) lines.pop();
-  return [...lines, '', `<p align="right"><sub>Reviewed head: ${sha.toLowerCase()}</sub></p>`].join('\n');
 }
