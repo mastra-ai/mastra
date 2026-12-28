@@ -1,4 +1,5 @@
 import type { MastraDBMessage, MessageList } from '../../agent';
+import { filterHistoryResaves } from '../../agent/filter-history-resaves';
 import { filterMessagesForPersistence } from '../../agent/filter-messages-for-persistence';
 import { noteThreadMessagesSaved } from '../../agent/thread-saves';
 import { loadMessageHistory, parseMemoryRequestContext } from '../../memory';
@@ -333,11 +334,18 @@ export class MessageHistory implements Processor {
     // payload to storage whenever this save lands after the redacting
     // save-queue flush (last-writer-wins on the message id).
     // Stored messages OM marked for resave (their token counts changed) go back with them.
-    const resaveIds = new Set(persistenceMessageList.getMessagesToResave().map(message => message.id));
     const newIds = new Set([...newInput, ...newOutput].map(message => message.id));
-    const resaved = persistenceMessageList.get.all
-      .db()
-      .filter(message => resaveIds.has(message.id) && !newIds.has(message.id));
+    const marked = persistenceMessageList.getMessagesToResave().filter(message => !newIds.has(message.id));
+    const resaved = marked.length
+      ? await filterHistoryResaves(
+          persistenceMessageList,
+          marked,
+          marked,
+          [],
+          threadId,
+          async ids => (await this.storage.listMessagesById?.({ messageIds: ids }))?.messages,
+        )
+      : [];
     const messagesToSave = persistenceMessageList.transformMessagesForTranscript([
       ...newInput,
       ...newOutput,

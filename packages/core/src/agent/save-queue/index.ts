@@ -3,9 +3,9 @@ import type { MemoryConfigInternal } from '../../memory';
 import { persistGeneratedMessages } from '../../memory/internal';
 import type { MastraMemory } from '../../memory/memory';
 import { isRunFenceConflictError } from '../../storage/run-fencing';
+import { filterHistoryResaves } from '../filter-history-resaves';
 import { filterMessagesForPersistence } from '../filter-messages-for-persistence';
 import type { MastraDBMessage, MessageList } from '../message-list';
-import { advancesToolPart, isUnfinishedToolPart } from '../message-list/utils/tool-invocation-state';
 import { noteThreadMessagesSaved } from '../thread-saves';
 
 export interface FlushMessagesOptions {
@@ -147,41 +147,6 @@ export class SaveQueueManager {
     }
   }
 
-  // History marked for a metadata resave is written as a whole row. Another turn may
-  // already have finished a tool while this turn was waiting for the model.
-  private async checkPendingHistory(
-    memory: MastraMemory,
-    threadId: string,
-    messages: MastraDBMessage[],
-    history: Set<string>,
-  ) {
-    let stored: MastraDBMessage[] = [];
-    try {
-      const store = await memory.storage.getStore('memory');
-      const result = await store?.listMessagesById?.({ messageIds: [...history] });
-      if (result) stored = result.messages;
-    } catch (error) {
-      this.logger?.warn('Skipping unverified tool history during message save', { error });
-    }
-    const byId = new Map(stored.filter(m => m.threadId === threadId).map(m => [m.id, m]));
-    return messages.filter(message => {
-      if (!history.has(message.id)) return true;
-      const current = byId.get(message.id);
-      if (!current) return false;
-      return message.content.parts.every(
-        part =>
-          part.type !== 'tool-invocation' ||
-          !isUnfinishedToolPart(part) ||
-          current.content.parts.some(
-            p =>
-              p.type === 'tool-invocation' &&
-              p.toolInvocation.toolCallId === part.toolInvocation.toolCallId &&
-              !advancesToolPart(part, p),
-          ),
-      );
-    });
-  }
-
   /**
    * Persists any unsaved messages from the MessageList to memory storage.
    * Drains the list of unsaved messages and writes them using the memory backend.
@@ -193,19 +158,8 @@ export class SaveQueueManager {
     messageList: MessageList,
     memoryConfig?: MemoryConfigInternal,
   ) {
-    const history = new Set(
-      messageList
-        .getMessagesToResave()
-        .filter(m => m.content.parts.some(p => p.type === 'tool-invocation' && isUnfinishedToolPart(p)))
-        .map(m => m.id),
-    );
-    if (history.size) {
-      for (const m of messageList.getPersisted.input.db()) history.delete(m.id);
-    }
+    const marked = messageList.getMessagesToResave();
     const drained = messageList.drainUnsavedMessagesForSave();
-    // The persisted response set can also contain reloaded history after a seal.
-    // Only a response generated in this drain must be written unconditionally.
-    for (const id of drained.generatedMessageIds) history.delete(id);
     let newMessages = filterMessagesForPersistence(drained.messages);
     if (newMessages.length > 0 && this.memory) {
       const savedAt = Date.now();
@@ -214,8 +168,19 @@ export class SaveQueueManager {
       const generatedMessageIds = drained.generatedMessageIds.filter(id => compactedIds.has(id));
       let saved: Awaited<ReturnType<MastraMemory['saveMessages']>>;
       try {
-        if (history.size) {
-          newMessages = await this.checkPendingHistory(this.memory, threadId, newMessages, history);
+        if (marked.length) {
+          newMessages = await filterHistoryResaves(
+            messageList,
+            marked,
+            newMessages,
+            generatedMessageIds,
+            threadId,
+            async ids => {
+              const store = await this.memory!.storage.getStore('memory');
+              return (await store?.listMessagesById?.({ messageIds: ids }))?.messages;
+            },
+            this.logger,
+          );
           if (!newMessages.length) return;
         }
         saved = await persistGeneratedMessages(

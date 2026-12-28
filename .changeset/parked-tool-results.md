@@ -2,4 +2,4 @@
 '@mastra/core': patch
 ---
 
-Keep a completed tool result when another turn pauses for approval and saves an older copy of the thread. If storage cannot verify a pending call in history, skip that row and still save the turn's own messages.
+Skip token-count saves of unfinished tool calls in recalled history when a turn pauses or finishes. This keeps those saves from overwriting a newer result. For previously saved replies marked for another write, check the stored call before writing approval metadata. The check and write are not atomic.
