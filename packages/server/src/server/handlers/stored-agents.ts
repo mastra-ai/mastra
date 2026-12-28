@@ -847,6 +847,7 @@ export const UPDATE_STORED_AGENT_ROUTE: ServerRoute<
     description,
     instructions,
     model,
+    modelList,
     tools,
     defaultOptions,
     workflows,
@@ -932,6 +933,9 @@ export const UPDATE_STORED_AGENT_ROUTE: ServerRoute<
           instructions = undefined;
           shouldValidateStoredInstructions = false;
         }
+        if (!ownership.ownsModel) {
+          modelList = undefined;
+        }
         if (!ownership.ownsTools) {
           tools = ownership.ownsToolDescriptionsOnly ? toolDescriptionsOnly(tools) : undefined;
           integrationTools = undefined;
@@ -961,6 +965,7 @@ export const UPDATE_STORED_AGENT_ROUTE: ServerRoute<
         description,
         instructions,
         model,
+        modelList,
         tools,
         defaultOptions,
         workflows,
@@ -985,6 +990,7 @@ export const UPDATE_STORED_AGENT_ROUTE: ServerRoute<
         description,
         instructions,
         model,
+        modelList,
         tools,
         defaultOptions,
         workflows,
