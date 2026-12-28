@@ -125,6 +125,7 @@ describe('automatic context-overflow recovery in the OM processor (#21657)', () 
   const answer = 'Here is the answer.';
 
   async function setup(opts: {
+    blank?: boolean;
     observeOnContextOverflow?: boolean;
     scope?: 'thread' | 'resource';
     fail: (call: number) => Error | undefined;
@@ -140,9 +141,11 @@ describe('automatic context-overflow recovery in the OM processor (#21657)', () 
           observation: {
             // Resource scope expects the Observer to group observations by thread.
             model: createObserverModel(
-              opts.scope === 'resource'
-                ? `<observations>\n<thread id="${threadId}">\n* Observed older conversation\n</thread>\n</observations>`
-                : observationText,
+              opts.blank
+                ? '<observations></observations>'
+                : opts.scope === 'resource'
+                  ? `<observations>\n<thread id="${threadId}">\n* Observed older conversation\n</thread>\n</observations>`
+                  : observationText,
             ),
             messageTokens: 100_000,
             bufferTokens: false,
@@ -246,6 +249,15 @@ describe('automatic context-overflow recovery in the OM processor (#21657)', () 
       ).toBe(true);
     },
   );
+
+  it('retries the actor after forced observation receives two blank replies', async () => {
+    const { run, prompts } = await setup({ blank: true, fail: call => (call === 1 ? overflowError() : undefined) });
+    expect(await run()).toBe(answer);
+    expect(prompts).toHaveLength(2);
+    expect(prompts[0]).toContain('m0 xxx');
+    expect(prompts[1]).not.toContain('m0 xxx');
+    expect(prompts[1]).toContain(question);
+  });
 
   it('recovers when an OM step sits inside an error processor workflow', async () => {
     const { run, prompts } = await setup({

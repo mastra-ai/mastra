@@ -136,6 +136,7 @@ interface ObserverCallOptions {
 }
 
 interface ObserverCallResult {
+  blankRound?: boolean;
   observations: string;
   currentTask?: string;
   suggestedContinuation?: string;
@@ -148,6 +149,7 @@ interface ObserverCallResult {
 }
 
 interface MultiThreadObserverResult {
+  blankRound?: boolean;
   observations: string;
   currentTask?: string;
   suggestedContinuation?: string;
@@ -353,8 +355,20 @@ export class ObserverRunner {
       omDebug('[OM:callObserver] beforeObservation returned no messages, skipping observer call');
       return { observations: '' };
     }
-    const result = await this.callObserver(existingObservations, messages, abortSignal, options);
+    let result = await this.callObserver(existingObservations, messages, abortSignal, options);
+    if (!result.observations.trim() && !options?.skipContinuationHints) {
+      abortSignal?.throwIfAborted();
+      const retry = await this.callObserver(existingObservations, messages, abortSignal, options);
+      result = {
+        ...mergeObserverResults(result, retry),
+        usage: addUsage(result.usage, retry.usage),
+        providerMetadata: retry.providerMetadata ?? result.providerMetadata,
+        blankRound: !retry.observations.trim(),
+      };
+    }
     result.observations = await applyTextTransform(this.hooks, 'afterObservation', result.observations, context);
+    // A hook can supply notes for blank Observer text; those notes count.
+    if (result.blankRound && result.observations.trim()) result.blankRound = false;
     return result;
   }
 
@@ -476,10 +490,7 @@ export class ObserverRunner {
                   });
                   const fullOutput = await streamResult.getFullOutput();
                   replied = true;
-                  output = assertNonEmptyObserverOutput(
-                    assertCompleteModelResponse(fullOutput, 'OM observer'),
-                    'OM observer',
-                  );
+                  output = assertCompleteModelResponse(fullOutput, 'OM observer');
                 } catch (error) {
                   logFailure(error);
                   if (abortSignal?.aborted || (!attempt.failed() && !replied)) throw error;
@@ -678,6 +689,36 @@ export class ObserverRunner {
       wasTruncated,
     );
 
+    const blanks = threadOrder.filter(id => output.results.get(id)?.observations.trim() === '');
+    if (blanks.length) {
+      abortSignal?.throwIfAborted();
+      const retry = await this.callMultiThreadObserver(
+        existingObservations,
+        new Map(blanks.map(id => [id, messagesByThread.get(id)!])),
+        blanks,
+        abortSignal,
+        requestContext,
+        priorMetadataByThread,
+        observabilityContext,
+        model,
+        timeZone,
+        mainAgent,
+        currentModel,
+        wasTruncated,
+      );
+      output.usage = addUsage(output.usage, retry.usage);
+      for (const id of blanks) {
+        const second = retry.results.get(id);
+        if (!second) {
+          output.results.delete(id);
+          continue;
+        }
+        output.results.set(id, {
+          ...mergeObserverResults(output.results.get(id)!, second),
+          blankRound: !second.observations.trim(),
+        });
+      }
+    }
     for (const threadId of allThreadOrder) {
       const threadResult = output.results.get(threadId);
       if (!threadResult) {
@@ -691,10 +732,12 @@ export class ObserverRunner {
         threadResult.observations,
         contextFor(threadId),
       );
+      if (threadResult.blankRound && threadResult.observations.trim()) threadResult.blankRound = false;
     }
 
     // Mark IDs only once every split request and transform succeeded.
     for (const id of output.results.keys()) {
+      if (output.results.get(id)?.blankRound) continue;
       for (const message of messagesByThread.get(id) ?? []) this.observedMessageIds.add(message.id);
     }
     return output;
@@ -875,10 +918,7 @@ export class ObserverRunner {
                   });
                   const fullOutput = await streamResult.getFullOutput();
                   replied = true;
-                  output = assertNonEmptyObserverOutput(
-                    assertCompleteModelResponse(fullOutput, 'OM multi-thread observer'),
-                    'OM multi-thread observer',
-                  );
+                  output = assertCompleteModelResponse(fullOutput, 'OM multi-thread observer');
                 } catch (error) {
                   logFailure(error);
                   if (abortSignal?.aborted || (!attempt.failed() && !replied)) throw error;
@@ -891,7 +931,9 @@ export class ObserverRunner {
                 return assertRecognizedObserverOutput(
                   output,
                   'OM multi-thread observer',
-                  text => hasMultiThreadObserverContent(text, activeExtractors, threadOrder),
+                  text =>
+                    /^\s*<observations>\s*<\/observations>\s*$/i.test(text) ||
+                    hasMultiThreadObserverContent(text, activeExtractors, threadOrder),
                   logFailure,
                   childObservabilityContext.tracingContext?.currentSpan,
                 );
@@ -1000,6 +1042,15 @@ export class ObserverRunner {
       }
     }
 
+    // Checked after the repetition retry, whose reply can be blank too.
+    if (!result.text.trim() || /^\s*<observations>\s*<\/observations>\s*$/i.test(result.text)) {
+      return {
+        results: new Map(threadOrder.map(id => [id, { observations: '' }])),
+        usage: result.totalUsage ?? result.usage,
+        providerMetadata: result.providerMetadata,
+      };
+    }
+
     const structuredExtractionByThread = new Map<string, Awaited<ReturnType<typeof extractStructuredValues>>>();
 
     const aggregatedExtractedValues = mergeExtractedValues(
@@ -1078,19 +1129,6 @@ export class ObserverRunner {
 }
 
 /**
- * An empty Observer response must not be committed: that would advance
- * `lastObservedAt` past messages that were never observed. Throwing a retryable
- * error lets `withRetry` retry it like a transport error; once retries run out
- * it surfaces as `OmModelExecutionError`, so `failurePolicy` decides the turn.
- */
-function assertNonEmptyObserverOutput<T extends { text?: string }>(output: T, label: string): T {
-  if (!output.text?.trim()) {
-    throw new OmEmptyResponseError(label);
-  }
-  return output;
-}
-
-/**
  * A reply with text but nothing the parser recognises (e.g. a refusal like
  * "I can't help with that") parses to zero observations. Committing it would drop
  * the observed messages the same way an empty reply does, so it gets the same retry.
@@ -1103,7 +1141,7 @@ function assertRecognizedObserverOutput<T extends { text: string }>(
   logFailure: (error: unknown) => void,
   span?: AnySpan,
 ): T {
-  if (!isRecognized(output.text)) {
+  if (output.text.trim() && !isRecognized(output.text)) {
     const error = new OmEmptyResponseError(label, 'no observations');
     logFailure(error);
     throw new OmModelExecutionError('observer-model', error, span);
@@ -1139,6 +1177,7 @@ function hasMultiThreadObserverContent(
   extractors: readonly Extractor<any>[],
   threadOrder: readonly string[],
 ): boolean {
+  if (/^\s*<observations>\s*<\/observations>\s*$/i.test(text)) return true;
   const parsed = parseMultiThreadObserverOutput(text, extractors);
   return Boolean(parsed.degenerate || threadOrder.some(threadId => parsed.threads.has(threadId)));
 }

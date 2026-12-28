@@ -4,8 +4,7 @@
  * An Observer reply with no text (HTTP 200 with empty content, a text-less
  * refusal, a stream with no text deltas) must not be committed as an
  * observation: that would advance `lastObservedAt` past messages that were
- * never observed. It is retried like a transport error, and once retries run
- * out `failurePolicy` decides what happens to the turn.
+ * never observed. Retry once, then keep the messages for the next round under either policy.
  *
  * Runs a real Agent + Memory turn with a real OpenAI provider pointed at
  * AIMock for both the actor and the Observer. Thread scope exercises the
@@ -134,7 +133,7 @@ describe('empty Observer output', { timeout: 30_000 }, () => {
         failurePolicy: 'continue',
       });
 
-      expect(observerCalls).toHaveLength(observerReplies.length);
+      expect(observerCalls).toHaveLength(observerReplies[0].content === degenerateObserverReply ? 3 : 2);
       expect(result.tripwire).toBeUndefined();
       expect(result.text).toBe(ACTOR_REPLY);
       expect(record?.lastObservedAt).toBeUndefined();
@@ -156,7 +155,7 @@ describe('empty Observer output', { timeout: 30_000 }, () => {
       expect(record?.activeObservations).toContain('zero-downtime billing database migration');
     });
 
-    it("stops the turn under failurePolicy 'abort' once retries are used up", async () => {
+    it("keeps input pending under failurePolicy 'abort' after a blank retry", async () => {
       const { result, record, observerCalls } = await runTurn({
         scope,
         observerReplies: [{ content: '' }],
@@ -165,9 +164,8 @@ describe('empty Observer output', { timeout: 30_000 }, () => {
       });
 
       expect(observerCalls).toHaveLength(2);
-      expect(result.text).toBe('');
-      expect(result.tripwire?.reason).toContain('Encountered error during memory observation');
-      expect(result.tripwire?.reason).toContain('returned empty output');
+      expect(result.text).toBe(ACTOR_REPLY);
+      expect(result.tripwire).toBeUndefined();
       expect(record?.lastObservedAt).toBeUndefined();
       expect(record?.activeObservations ?? '').toBe('');
     });

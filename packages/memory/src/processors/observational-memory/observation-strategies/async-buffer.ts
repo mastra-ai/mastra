@@ -47,8 +47,14 @@ export class AsyncBufferObservationStrategy extends ObservationStrategy {
     return this.cycleId;
   }
 
+  private priorMetadata?: ReturnType<typeof getThreadOMMetadata>;
+
   async prepare() {
     const { record, messages } = this.opts;
+    const thread = await this.storage.getThreadById({ threadId: this.opts.threadId });
+    this.priorMetadata = getThreadOMMetadata(thread?.metadata);
+    if (await this.rounds.waiting(this.opts.threadId, messages, thread?.metadata))
+      return { messages: [], existingObservations: '' };
     const bufferedChunks = getBufferedChunks(record);
     const bufferedChunksText = bufferedChunks.map(c => c.observations).join('\n\n');
     const existingObservations = combineObservationsForBuffering(record.activeObservations, bufferedChunksText) ?? '';
@@ -60,8 +66,7 @@ export class AsyncBufferObservationStrategy extends ObservationStrategy {
   }
 
   async observe(observerContext: string, messages: MastraDBMessage[], wasTruncated: boolean) {
-    const thread = await this.storage.getThreadById({ threadId: this.opts.threadId });
-    const omMeta = thread ? getThreadOMMetadata(thread.metadata) : undefined;
+    const omMeta = this.priorMetadata;
     this.priorExtractedValues = getPriorExtractedValues(omMeta, this.observationConfig.extractors);
 
     const result = await this.deps.observer.call(observerContext, messages, undefined, {
@@ -246,6 +251,7 @@ export class AsyncBufferObservationStrategy extends ObservationStrategy {
     // The chunk is stored and its end marker written, so a failure in the side effects below
     // must not fail the cycle: that would add a failed marker for a chunk that still activates.
     try {
+      await this.rounds.select(threadId, messages, processed);
       await this.indexObservationGroups(
         processed.observations,
         threadId,
