@@ -20,6 +20,7 @@ type Template = {
       builtinToolApproval?: string[];
       instructions: string;
       sharedFiles?: 'read' | 'write';
+      vault?: { grants?: Record<string, { credential: { source: string } }> };
     }
   >;
   connections?: Record<string, { provider: string }>;
@@ -45,6 +46,42 @@ type Template = {
   };
 };
 
+// The fields projectConfigSchema accepts once mastra-ai/platform#8455 is deployed. A template that uses any
+// other field is rejected by `mastra projects create`, so add a field here only once the platform ships it.
+const PROJECT_FIELDS = [
+  'version',
+  'project',
+  'connections',
+  'mcpServers',
+  'schedules',
+  'agents',
+  'knowledge',
+  'files',
+  'factory',
+];
+const AGENT_FIELDS = [
+  'name',
+  'description',
+  'instructions',
+  'model',
+  'codingPrompt',
+  'connectionAllowlist',
+  'relationships',
+  'mcp',
+  'connections',
+  'builtinTools',
+  'builtinToolApproval',
+  'browser',
+  'browserToolPolicy',
+  'vault',
+  'deployMcp',
+  'isolatedEnvironment',
+  'editProjectGuidance',
+  'sharedFiles',
+];
+const FACTORY_FIELDS = ['boards', 'rules', 'incidentio', 'versionControl', 'intake'];
+const GRANT_SOURCES = ['http_header', 'gcp-logging', 'gcp-monitoring', 'gcp-asset-inventory', 'platform-agent'];
+
 function keysNamed(value: unknown, name: string, path = ''): string[] {
   if (!value || typeof value !== 'object') return [];
   return Object.entries(value).flatMap(([key, child]) => [
@@ -65,6 +102,18 @@ describe('project templates', () => {
     for (const { builtinTools = [], builtinToolApproval = [] } of Object.values(config.agents ?? {})) {
       const changesAgents = ['create_agent', 'update_agent', 'update_self'].filter(tool => builtinTools.includes(tool));
       expect(builtinToolApproval).toEqual(expect.arrayContaining(changesAgents));
+    }
+  });
+
+  it.each(templates)('%s only uses fields the platform accepts', file => {
+    const config = parseProjectConfig(file, readFileSync(join(dir, file), 'utf8')) as Template;
+    expect(PROJECT_FIELDS).toEqual(expect.arrayContaining(Object.keys(config)));
+    expect(FACTORY_FIELDS).toEqual(expect.arrayContaining(Object.keys(config.factory ?? {})));
+    for (const agent of Object.values(config.agents ?? {})) {
+      expect(AGENT_FIELDS).toEqual(expect.arrayContaining(Object.keys(agent)));
+      for (const { credential } of Object.values(agent.vault?.grants ?? {})) {
+        expect(GRANT_SOURCES).toContain(credential.source);
+      }
     }
   });
 
