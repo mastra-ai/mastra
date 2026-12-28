@@ -12,7 +12,7 @@ import type { ProviderMetadata } from '@mastra/core/stream';
 
 import type { Memory } from '../../index';
 import { omDebug } from './debug';
-import { formatOmError, OmModelExecutionError, rethrowModelTimeout } from './error';
+import { formatOmError, OmModelExecutionError, recordModelFailure, rethrowModelTimeout } from './error';
 import { getBuiltInExtractedValues, mergeExtractedValues, mergeExtractionFailures } from './extracted-values';
 import { extractStructuredValues } from './extraction-runner';
 import type { Extractor } from './extractor';
@@ -441,26 +441,7 @@ export class ObserverRunner {
             callback: childObservabilityContext =>
               this.withAbortCheck(async () => {
                 attemptMemory = temporaryMemory?.newThread();
-                let output;
-                try {
-                  const streamResult = await agent.stream(observerMessages, {
-                    // One prompt, one reply. Without this cap, a reply cut off with finishReason
-                    // "other" or "unknown" makes the loop continue from the partial text, and
-                    // assertCompleteModelResponse would only see the final step's "stop".
-                    maxSteps: 1,
-                    modelSettings: { ...this.observationConfig.modelSettings },
-                    providerOptions: this.observationConfig.providerOptions as any,
-                    ...(attemptMemory ? { memory: attemptMemory } : {}),
-                    abortSignal: attemptSignal,
-                    onChunk: onActivity,
-                    ...(internalRequestContext ? { requestContext: internalRequestContext } : {}),
-                    ...childObservabilityContext,
-                  });
-                  output = assertNonEmptyObserverOutput(
-                    assertCompleteModelResponse(await streamResult.getFullOutput(), 'OM observer'),
-                    'OM observer',
-                  );
-                } catch (error) {
+                const logFailure = (error: unknown) =>
                   this.mastra?.getLogger?.().error('OM observer provider call failed', {
                     diagnostic: formatOmError(error),
                     model:
@@ -474,7 +455,33 @@ export class ObserverRunner {
                     hasRequestContext: Boolean(internalRequestContext),
                     aborted: abortSignal?.aborted ?? false,
                   });
-                  if (abortSignal?.aborted) throw error;
+                let output;
+                const attempt = recordModelFailure();
+                let replied = false;
+                try {
+                  const streamResult = await agent.stream(observerMessages, {
+                    errorProcessors: attempt.errorProcessors,
+                    // One prompt, one reply. Without this cap, a reply cut off with finishReason
+                    // "other" or "unknown" makes the loop continue from the partial text, and
+                    // assertCompleteModelResponse would only see the final step's "stop".
+                    maxSteps: 1,
+                    modelSettings: { ...this.observationConfig.modelSettings },
+                    providerOptions: this.observationConfig.providerOptions as any,
+                    ...(attemptMemory ? { memory: attemptMemory } : {}),
+                    abortSignal: attemptSignal,
+                    onChunk: onActivity,
+                    ...(internalRequestContext ? { requestContext: internalRequestContext } : {}),
+                    ...childObservabilityContext,
+                  });
+                  const fullOutput = await streamResult.getFullOutput();
+                  replied = true;
+                  output = assertNonEmptyObserverOutput(
+                    assertCompleteModelResponse(fullOutput, 'OM observer'),
+                    'OM observer',
+                  );
+                } catch (error) {
+                  logFailure(error);
+                  if (abortSignal?.aborted || (!attempt.failed() && !replied)) throw error;
                   throw new OmModelExecutionError(
                     'observer-model',
                     error,
@@ -485,6 +492,7 @@ export class ObserverRunner {
                   output,
                   'OM observer',
                   text => hasSingleThreadObserverContent(text, activeExtractors),
+                  logFailure,
                   childObservabilityContext.tracingContext?.currentSpan,
                 );
               }, abortSignal),
@@ -830,25 +838,7 @@ export class ObserverRunner {
             },
             callback: childObservabilityContext =>
               this.withAbortCheck(async () => {
-                let output;
-                try {
-                  const streamResult = await agent.stream(observerMessages, {
-                    // One prompt, one reply. Without this cap, a reply cut off with finishReason
-                    // "other" or "unknown" makes the loop continue from the partial text, and
-                    // assertCompleteModelResponse would only see the final step's "stop".
-                    maxSteps: 1,
-                    modelSettings: { ...this.observationConfig.modelSettings },
-                    providerOptions: this.observationConfig.providerOptions as any,
-                    abortSignal: attemptSignal,
-                    onChunk: onActivity,
-                    ...(internalRequestContext ? { requestContext: internalRequestContext } : {}),
-                    ...childObservabilityContext,
-                  });
-                  output = assertNonEmptyObserverOutput(
-                    assertCompleteModelResponse(await streamResult.getFullOutput(), 'OM multi-thread observer'),
-                    'OM multi-thread observer',
-                  );
-                } catch (error) {
+                const logFailure = (error: unknown) =>
                   this.mastra?.getLogger?.().error('OM multi-thread observer provider call failed', {
                     diagnostic: formatOmError(error),
                     model:
@@ -864,7 +854,32 @@ export class ObserverRunner {
                     hasRequestContext: Boolean(internalRequestContext),
                     aborted: abortSignal?.aborted ?? false,
                   });
-                  if (abortSignal?.aborted) throw error;
+                let output;
+                const attempt = recordModelFailure();
+                let replied = false;
+                try {
+                  const streamResult = await agent.stream(observerMessages, {
+                    errorProcessors: attempt.errorProcessors,
+                    // One prompt, one reply. Without this cap, a reply cut off with finishReason
+                    // "other" or "unknown" makes the loop continue from the partial text, and
+                    // assertCompleteModelResponse would only see the final step's "stop".
+                    maxSteps: 1,
+                    modelSettings: { ...this.observationConfig.modelSettings },
+                    providerOptions: this.observationConfig.providerOptions as any,
+                    abortSignal: attemptSignal,
+                    onChunk: onActivity,
+                    ...(internalRequestContext ? { requestContext: internalRequestContext } : {}),
+                    ...childObservabilityContext,
+                  });
+                  const fullOutput = await streamResult.getFullOutput();
+                  replied = true;
+                  output = assertNonEmptyObserverOutput(
+                    assertCompleteModelResponse(fullOutput, 'OM multi-thread observer'),
+                    'OM multi-thread observer',
+                  );
+                } catch (error) {
+                  logFailure(error);
+                  if (abortSignal?.aborted || (!attempt.failed() && !replied)) throw error;
                   throw new OmModelExecutionError(
                     'observer-model',
                     error,
@@ -875,6 +890,7 @@ export class ObserverRunner {
                   output,
                   'OM multi-thread observer',
                   text => hasMultiThreadObserverContent(text, activeExtractors, threadOrder),
+                  logFailure,
                   childObservabilityContext.tracingContext?.currentSpan,
                 );
               }, abortSignal),
@@ -1082,10 +1098,13 @@ function assertRecognizedObserverOutput<T extends { text: string }>(
   output: T,
   label: string,
   isRecognized: (text: string) => boolean,
+  logFailure: (error: unknown) => void,
   span?: AnySpan,
 ): T {
   if (!isRecognized(output.text)) {
-    throw new OmModelExecutionError('observer-model', new OmEmptyResponseError(label, 'no observations'), span);
+    const error = new OmEmptyResponseError(label, 'no observations');
+    logFailure(error);
+    throw new OmModelExecutionError('observer-model', error, span);
   }
   return output;
 }

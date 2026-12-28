@@ -6,6 +6,23 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
 
+// An Agent stream also runs user processors and writes workflow snapshots. Only the API error
+// hook identifies provider failures. Keep this state local to one attempt, not the shared Agent.
+export function recordModelFailure() {
+  let failed = false;
+  return {
+    errorProcessors: [
+      {
+        id: 'om-model-failure' as const,
+        processAPIError: () => {
+          failed = true;
+        },
+      },
+    ],
+    failed: () => failed,
+  };
+}
+
 // The idle timer races the model call, so it can reject outside the stream's catch.
 export function rethrowModelTimeout(error: unknown, kind: OmFailureKind, signal?: AbortSignal): never {
   if (!signal?.aborted && error instanceof OmModelCallTimeoutError) throw new OmModelExecutionError(kind, error);

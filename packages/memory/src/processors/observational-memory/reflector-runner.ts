@@ -17,7 +17,7 @@ import { BufferingCoordinator } from './buffering-coordinator';
 import type { ReflectionBufferOwner } from './buffering-coordinator';
 import { runOMCommit } from './commit-queue';
 import { omDebug, omError } from './debug';
-import { isOmModelExecutionError, OmModelExecutionError, rethrowModelTimeout } from './error';
+import { isOmModelExecutionError, OmModelExecutionError, recordModelFailure, rethrowModelTimeout } from './error';
 import {
   applyExtractorHooks,
   applyReflectionValuesToThreadMetadata,
@@ -528,8 +528,11 @@ export class ReflectorRunner {
                 // doesn't get tagged with the previous attempt's chunk count.
                 chunkCount = 0;
                 attemptMemory = temporaryMemory?.newThread();
+                const attempt = recordModelFailure();
+                let replied = false;
                 try {
                   const streamResult = await agent.stream(prompt, {
+                    errorProcessors: attempt.errorProcessors,
                     // One prompt, one reply. Without this cap, a reply cut off with finishReason
                     // "other" or "unknown" makes the loop continue from the partial text, and
                     // assertCompleteModelResponse would only see the final step's "stop".
@@ -576,9 +579,11 @@ export class ReflectorRunner {
                       : {}),
                   });
 
-                  return assertCompleteModelResponse(await streamResult.getFullOutput(), 'OM reflector');
+                  const fullOutput = await streamResult.getFullOutput();
+                  replied = true;
+                  return assertCompleteModelResponse(fullOutput, 'OM reflector');
                 } catch (error) {
-                  if (abortSignal?.aborted) throw error;
+                  if (abortSignal?.aborted || (!attempt.failed() && !replied)) throw error;
                   throw new OmModelExecutionError(
                     'reflector-model',
                     error,
