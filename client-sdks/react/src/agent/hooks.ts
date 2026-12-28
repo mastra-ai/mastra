@@ -189,6 +189,7 @@ type SignalContinuationOptions = {
   instructions?: ModelSettings['instructions'];
   system?: ModelSettings['system'];
   providerOptions?: ModelSettings['providerOptions'];
+  thinkingLevel?: ModelSettings['thinkingLevel'];
   requireToolApproval?: boolean;
   tracingOptions?: TracingOptions;
 };
@@ -1073,6 +1074,7 @@ export const useChat = ({
       instructions,
       system,
       providerOptions,
+      thinkingLevel,
       maxSteps,
       requireToolApproval,
     } = modelSettings || {};
@@ -1113,6 +1115,7 @@ export const useChat = ({
       requestContext: resolvedRequestContext,
       ...(threadId ? { memory: { thread: threadId, resource: resourceId || agentId } } : {}),
       providerOptions,
+      thinkingLevel,
       tracingOptions,
       requireToolApproval,
       clientTools: resolvedClientTools,
@@ -1184,6 +1187,7 @@ export const useChat = ({
       instructions,
       system,
       providerOptions,
+      thinkingLevel,
       maxSteps,
       requireToolApproval,
     } = modelSettings || {};
@@ -1205,6 +1209,7 @@ export const useChat = ({
       instructions,
       system,
       providerOptions,
+      thinkingLevel,
       requireToolApproval,
       tracingOptions,
     };
@@ -1276,6 +1281,7 @@ export const useChat = ({
         requestContext: resolvedRequestContext,
         ...(threadId ? { memory: { thread: threadId, resource: resourceId || agentId } } : {}),
         providerOptions,
+        thinkingLevel,
         requireToolApproval,
         tracingOptions,
         clientTools: resolvedClientTools,
@@ -1339,6 +1345,7 @@ export const useChat = ({
       system,
       requestContext: requestContextRecord,
       providerOptions: providerOptions as any,
+      thinkingLevel,
       requireToolApproval,
       tracingOptions,
       clientTools: resolvedClientTools,

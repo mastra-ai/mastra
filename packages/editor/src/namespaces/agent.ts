@@ -38,8 +38,6 @@ import { convertSchemaToZod } from '@mastra/schema-compat';
 import type { AgentVersion, CreateVersionInput } from '@mastra/core/storage/domains/agents';
 import type { MastraBrowser } from '@mastra/core/browser';
 
-import { getModelReasoningOptions } from '@mastra/core/llm';
-import { thinkingProviderOptions } from '@mastra/core/llm/reasoning';
 import { RequestContext } from '@mastra/core/request-context';
 import { resolveStoredToolProviders } from '@mastra/core/tool-provider';
 import type { ToolProviders } from '@mastra/core/tool-provider';
@@ -53,40 +51,14 @@ import { EditorMCPNamespace } from './mcp';
 import { createVersionFromSnapshotUpdate, getProvidedSnapshotFields } from './versioned-update';
 import { computeInlineWorkspaceIdentity } from './workspace-identity';
 
-/** The fallback entry an Agent runs for a saved model-list entry: its thinking level becomes that model's provider options. */
+/** The fallback entry an Agent runs for a saved model-list entry. */
 function runtimeModelListEntry(entry: StorageModelListEntry) {
-  const model = `${entry.provider}/${entry.modelId}`;
-  const providerOptions = thinkingProviderOptions(model, entry.thinkingLevel, getModelReasoningOptions(model));
   return {
     id: entry.id,
-    model,
+    model: `${entry.provider}/${entry.modelId}`,
     enabled: entry.enabled,
     maxRetries: entry.maxRetries,
-    ...(providerOptions && { providerOptions }),
-  };
-}
-
-type CodeModelEntry = Extract<ReturnType<Agent['__getOverridableFields']>['model'], unknown[]>[number];
-
-/**
- * The provider options of a code entry saved with a thinking level: the level's options replace the same ones in code
- * and the rest stay. Without a level that asks for thinking, code's options are left as they are.
- */
-function withThinkingLevel({ providerOptions }: CodeModelEntry, entry: StorageModelListEntry) {
-  const levelOptions = runtimeModelListEntry(entry).providerOptions;
-  if (!levelOptions) return {};
-  const apply = (codeOptions: Record<string, Record<string, any>> = {}) => {
-    const merged = { ...codeOptions };
-    for (const [provider, options] of Object.entries(levelOptions)) {
-      merged[provider] = { ...codeOptions[provider], ...options };
-    }
-    return merged;
-  };
-  return {
-    providerOptions:
-      typeof providerOptions === 'function'
-        ? async (args: Parameters<typeof providerOptions>[0]) => apply(await providerOptions(args))
-        : apply(providerOptions),
+    thinkingLevel: entry.thinkingLevel,
   };
 }
 
@@ -710,7 +682,7 @@ export class EditorAgentNamespace extends CrudEditorNamespace<
             enabled: storedModel.enabled,
             maxRetries: storedModel.maxRetries,
             maxRetriesConfigured: true,
-            ...withThinkingLevel(codeModelEntry, storedModel),
+            ...(storedModel.thinkingLevel && { thinkingLevel: storedModel.thinkingLevel }),
           },
         ];
       });

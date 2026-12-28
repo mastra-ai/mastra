@@ -177,16 +177,13 @@ function getIsStudioFromContext(requestContext: RequestContext): boolean {
 
 function toStoredModelList(
   modelList: NonNullable<Awaited<ReturnType<Agent['getModelList']>>>,
-  savedEntries: StorageModelListEntry[] = [],
 ): StorageModelListEntry[] {
-  // The running agent only holds the provider options a level became, so levels come from the saved entries.
-  const levels = new Map(savedEntries.map(entry => [entry.id, entry.thinkingLevel]));
   return modelList.map(model => ({
     id: model.id,
     ...getModelListEntryRef(model.model),
     enabled: model.enabled,
     maxRetries: model.maxRetries,
-    ...(levels.get(model.id) && { thinkingLevel: levels.get(model.id) }),
+    ...(model.thinkingLevel && { thinkingLevel: model.thinkingLevel }),
   }));
 }
 
@@ -211,9 +208,8 @@ async function persistEditorOwnedModelList({
     throw new HTTPException(500, { message: 'Editor and agent storage are required for Editor-owned model lists' });
   }
 
-  // The list being edited is the draft's (see getAgentForModelListMutation), which can be newer than the published one.
-  const storedAgent = await agentsStore.getByIdResolved(agent.id, { status: 'draft' });
-  const storedModelList = toStoredModelList(modelList, storedAgent?.modelList);
+  const storedModelList = toStoredModelList(modelList);
+  const storedAgent = await agentsStore.getById(agent.id);
   const scope = await getStoredResourceScope(mastra, requestContext);
   if (storedAgent) {
     assertStoredResourceScope(storedAgent, scope);

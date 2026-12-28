@@ -1,18 +1,24 @@
 ---
-'@mastra/core': patch
+'@mastra/core': minor
 ---
 
-Fixed thinking levels being dropped for OpenAI, Anthropic and Google models routed through the Mastra gateway. Pass the model's catalog entry as the third argument, and `thinkingProviderOptions` returns OpenRouter's `reasoning: { effort }`, the only reasoning field the gateway's chat endpoint reads:
+Added `thinkingLevel` (`off`, `low`, `medium`, `high`, `xhigh` or `max`) to agent calls and to each entry of an agent's model list. Mastra turns the level into the options each model's own provider reads, at the moment that model is called. A fallback gets its own form of the level, and a model that can't reason gets nothing.
 
 ```ts
-import { getModelReasoningOptions } from '@mastra/core/llm';
-import { thinkingProviderOptions } from '@mastra/core/llm/reasoning';
+const agent = new Agent({
+  id: 'release-notes',
+  name: 'Release notes',
+  instructions: 'Be brief.',
+  model: [
+    { model: 'openai/gpt-6.2-sol', thinkingLevel: 'high' },
+    { model: 'anthropic/claude-opus-5', thinkingLevel: 'low' },
+  ],
+});
 
-const model = 'mastra/openai/gpt-6.2-sol';
-thinkingProviderOptions(model, 'high', getModelReasoningOptions(model));
-// { openrouter: { reasoning: { effort: 'high' } } }
+await agent.generate('Summarize the release.'); // each model at its own level
+await agent.generate('Summarize the release.', { thinkingLevel: 'off' }); // no level for this call
 ```
 
-The gateway refuses `reasoning` for a model that cannot reason. For any `mastra/` model whose entry is missing or lists no reasoning, the result is now `undefined`, including providers such as DeepSeek that were asked without an entry before. Models called directly keep their provider's own options.
+A level on the call wins over the levels in the list.
 
-`getModelReasoningOptions` now also finds gateway models under OpenRouter's ids, such as `mastra/anthropic/claude-opus-4.6`. It returned `undefined` for them before.
+Also fixed thinking levels being dropped for OpenAI, Anthropic and Google models routed through the Mastra gateway. `thinkingProviderOptions` takes the model's catalog entry as an optional third argument and asks a gateway model to think only when that entry says it can.

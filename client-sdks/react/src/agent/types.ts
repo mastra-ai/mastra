@@ -1,5 +1,6 @@
 import type { GenerateLegacyParams } from '@mastra/client-js';
 import type { ToolsInput } from '@mastra/core/agent';
+import type { ThinkingLevelSetting } from '@mastra/core/llm/reasoning';
 
 export type ClientToolsInput = ToolsInput;
 export type ClientToolsResolver = () => ClientToolsInput | undefined;
@@ -25,6 +26,8 @@ export interface ModelSettings {
    */
   system?: string;
   providerOptions?: ProviderOptionsInput;
+  /** How hard the agent's models think, instead of the level saved for each. The server asks each in its own form. */
+  thinkingLevel?: ThinkingLevelSetting;
   chatWithGenerate?: boolean;
   chatWithStream?: boolean;
   chatWithNetwork?: boolean;

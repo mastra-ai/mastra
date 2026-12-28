@@ -2,7 +2,7 @@
 '@mastra/editor': minor
 ---
 
-Each model in a stored agent's `modelList` now thinks at the level saved on its entry. The editor turns the entry's `thinkingLevel` into that model's provider options when it builds the agent, so one model can think at `high` while its fallback does not think at all.
+Each model in a stored agent's `modelList` now thinks at the level saved on its entry. One model can think at `high` while its fallback does not think at all. This needs the `@mastra/core` release that adds `thinkingLevel`; an older one ignores the level.
 
 ```ts
 await client.createStoredAgent({
@@ -17,4 +17,4 @@ await client.createStoredAgent({
 });
 ```
 
-The same applies to a code-defined agent that lets the editor own its list with `editor: { model: true }`. The level is merged into the `providerOptions` the entry has in code, and it wins where both set how much the model thinks. An entry without a level, or with `off`, keeps the options from code.
+The same applies to a code-defined agent that lets the editor own its list with `editor: { model: true }`. The saved level wins over the one set in code, and an entry saved without a level keeps the code's.

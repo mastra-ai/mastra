@@ -7,6 +7,7 @@ import type {
 import type { CoreMessageV4 } from '@mastra/core/agent/message-list';
 import type { ScoringSamplingConfig } from '@mastra/core/evals';
 import type { OutputType, SystemMessage } from '@mastra/core/llm';
+import { THINKING_LEVEL_VALUES } from '@mastra/core/llm/reasoning';
 import type { ReasoningLevel } from '@mastra/core/loop';
 import { z } from 'zod/v4';
 
@@ -450,6 +451,10 @@ export const agentExecutionBodySchema = z
     // Model Configuration
     model: z.string().optional(),
     providerOptions: z.record(z.string(), z.record(z.string(), jsonValueSchema)).optional(),
+    thinkingLevel: z
+      .enum(THINKING_LEVEL_VALUES)
+      .optional()
+      .describe("How hard the run's models think, instead of the level saved for each of the agent's models"),
     modelSettings: typedPermissive<ModelSettings>(z.unknown()).optional(),
 
     // Tool Configuration
