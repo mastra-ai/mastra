@@ -609,10 +609,10 @@ export class ConnectGithubTransport implements GithubTransport {
   }
 
   /**
-   * A write, as the app, naming the acting user in the body. This is what the
-   * legacy platform does for every write a person's identity doesn't change on
-   * GitHub, and it keeps Factory's own comments and pull requests recognisable
-   * to its self-loop guards.
+   * A write, as the app, naming the acting user in the body when their GitHub
+   * login is known. The legacy platform also writes as the app wherever a
+   * person's identity doesn't change the write on GitHub, and it keeps Factory's
+   * own comments and pull requests recognisable to its self-loop guards.
    */
   async #write<T>(
     call: GithubCall,
@@ -628,11 +628,11 @@ export class ConnectGithubTransport implements GithubTransport {
     return this.#run(operation, call.signal, fn);
   }
 
-  /** How a write names the person it was made for: their GitHub login when known, else their Factory id. */
-  async #attribution(userId: string, signal: AbortSignal | undefined): Promise<string> {
+  /** How a write names the person it was made for: their GitHub login, or not at all when it isn't known. */
+  async #attribution(userId: string, signal: AbortSignal | undefined): Promise<string | undefined> {
     const user = await this.#tokens.userToken(this.#orgId, userId).catch(() => null);
     const login = user ? await this.#login(user.token, signal).catch(() => null) : null;
-    return `@${login ?? userId}`;
+    return login ? `@${login}` : undefined;
   }
 
   /**
