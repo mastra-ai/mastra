@@ -29,9 +29,13 @@ function textAfterHeader(line: string): string {
     .slice(0, line.trimEnd().length - text.length)
     .replace(/^[\s>]*\*\s/, '')
     .replace(/request_+changes|changes_+requested/i, '');
-  const marks = cut.match(/\*\*|__|[*_]/g) ?? [];
-  const open = marks.length % 2 === 1 ? marks.at(-1)! : '';
-  return open && text.endsWith(open) ? text.slice(0, -open.length).trimEnd() : text;
+  const open: string[] = [];
+  for (const mark of cut.match(/\*\*|__|[*_]/g) ?? []) {
+    if (open.at(-1) === mark) open.pop();
+    else open.push(mark);
+  }
+  // The mark that opened first closes last.
+  return open.reduce((kept, mark) => (kept.endsWith(mark) ? kept.slice(0, -mark.length).trimEnd() : kept), text);
 }
 
 /** Splits a review body after the `Verdict:` and `Reviewed head:` lines it opens with. */

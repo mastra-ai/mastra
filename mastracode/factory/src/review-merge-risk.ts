@@ -63,7 +63,7 @@ export function plainMarkdownLine(text: string): string {
       const escaped = part
         .replace(/[\\`*_[\]<>|~#&]/g, '\\$&')
         .replace(/@(?=\w)|#(?=\d)|\bGH-(?=\d)/gi, '$&\u200B')
-        .replace(/www\.(?=\\)/gi, '$&<!-- -->');
+        .replace(/(?:https?:\/\/|www\.)(?=\S*\\)/gi, '$&<!-- -->');
       return escaped.startsWith('\\') && i > 0 && !parts[i - 1]!.startsWith('`') ? `<!-- -->${escaped}` : escaped;
     })
     .join('')

@@ -100,6 +100,14 @@ describe('layOutReview on GitHub', () => {
   });
 
   it.each([
+    '**Verdict: request changes in foo**',
+    '**Verdict: request _changes_ in foo**',
+    '_**Verdict: request changes in foo**_',
+  ])('drops the marks that close around %s', line => {
+    expect(visible(github(line, 'request-changes')).endsWith('\n\nin foo')).toBe(true);
+  });
+
+  it.each([
     [`Reviewed head: \`${head}\` \`feat/foo\` rebased on \`main\``, '`feat/foo` rebased on `main`'],
     [`* Reviewed head: ${head} (covers *all* files)`, '(covers *all* files)'],
   ])('keeps the marks that belong to what follows the head: %s', (line, kept) => {
