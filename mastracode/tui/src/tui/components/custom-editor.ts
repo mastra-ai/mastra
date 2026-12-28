@@ -22,6 +22,7 @@ import {
 import type { TextPosition, TextRange } from '../mouse/input-selection.js';
 import { editorInternals } from '../mouse/pi-tui-internals.js';
 import type { EditorVisualLine } from '../mouse/pi-tui-internals.js';
+import { toPlainLine } from '../sanitize-ansi.js';
 import { displayModeColor, mastra, theme } from '../theme.js';
 import { fadePanel } from './surface.js';
 import { WrappingAutocompleteList } from './wrapping-autocomplete-list.js';
@@ -286,7 +287,7 @@ export class CustomEditor extends Editor {
 
   /** Shows a predicted next message dimmed while the input is empty; Tab fills it in. `undefined` removes it. */
   setPromptSuggestion(text: string | undefined): void {
-    const next = text || undefined;
+    const next = (text && toPlainLine(text)) || undefined;
     if (next === this.promptSuggestion) return;
     this.promptSuggestion = next;
     this.requestEditorRender();

@@ -955,7 +955,8 @@ function getPromptSuggestionModel({ requestContext }: { requestContext: RequestC
   const controller = requestContext.get('controller') as
     | Pick<AgentControllerRequestContext, 'getState' | 'threadId' | 'session'>
     | undefined;
-  const { modelId } = requestModelRoute(requestContext, controller);
+  // After a fallback, the model that served the reply: the first one's provider may still be out of reach.
+  const modelId = activeHostRouteModelIds(requestContext)?.[0] ?? requestModelRoute(requestContext, controller).modelId;
   if (!modelId) throw new Error('No model selected. Use /models to select a model first.');
   const suggestionModelId = resolveAutoOMModelId(modelId, providerId => canUseProvider(providerId, { requestContext }));
   return resolveModel(suggestionModelId, { thinkingLevel: 'off', remapForCodexOAuth: true, requestContext });

@@ -1,5 +1,6 @@
 import { Container } from '@earendil-works/pi-tui';
 import type { Terminal } from '@earendil-works/pi-tui';
+import type { MastraDBMessage } from '@mastra/core/agent';
 import xterm from '@xterm/headless';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -103,6 +104,19 @@ describe('when the input is empty and a suggestion is set', () => {
   });
 });
 
+describe('when the suggestion holds terminal escape sequences', () => {
+  it('shows it and fills it in without them', async () => {
+    input = createInput();
+    input.editor.setPromptSuggestion('Run\x1b[2J\x1b[H the \x1b[31mtests\x1b[0m\x07 again\x9b1A');
+    await input.render();
+
+    expect(input.inputRow()).toMatch(/→ Run the tests again\s*$/);
+
+    await input.send('\t');
+    expect(input.editor.getText()).toBe('Run the tests again');
+  });
+});
+
 describe('when the suggestion is wider than the input', () => {
   it('cuts it with an ellipsis on the input row', async () => {
     input = createInput({ cols: 30 });
@@ -151,17 +165,29 @@ describe('when the suggestion is removed', () => {
   });
 });
 
+function message(
+  id: string,
+  role: MastraDBMessage['role'] = 'assistant',
+  metadata?: MastraDBMessage['content']['metadata'],
+): MastraDBMessage {
+  return { id, role, createdAt: new Date(0), content: { format: 2, parts: [{ type: 'text', text: id }], metadata } };
+}
+
 /** What the TUI holds when the session pushes a `prompt_suggestion` event, over a thread whose last message is `reply-1`. */
 function createState(
   editor: Pick<CustomEditor, 'setPromptSuggestion'> = { setPromptSuggestion: vi.fn() },
-  { threadId = 'thread-1', lastMessageId = 'reply-1', mastra = {} as Record<string, unknown> } = {},
+  {
+    threadId = 'thread-1',
+    messages = [message('reply-1')],
+    mastra = {} as Record<string, unknown>,
+  }: { threadId?: string; messages?: MastraDBMessage[]; mastra?: Record<string, unknown> } = {},
 ) {
   return {
     editor,
     session: {
       thread: {
         getId: () => threadId,
-        listActiveMessages: async () => [{ id: lastMessageId }],
+        listActiveMessages: async ({ limit = messages.length } = {}) => messages.slice(-limit),
         getSetting: async ({ key }: { key: string }) => (key === 'mastra' ? mastra : undefined),
       },
     },
@@ -177,7 +203,33 @@ const pushed = (text: string, { threadId = 'thread-1', afterMessageId = 'reply-1
   afterMessageId,
 });
 
+describe('when something nobody wrote follows the reply', () => {
+  it('still offers the suggestion after a goal reminder and a completion check', async () => {
+    const state = createState(undefined, {
+      messages: [
+        message('reply-1'),
+        message('reminder', 'signal', { signal: { type: 'system-reminder' } }),
+        message('check', 'assistant', { completionResult: { passed: false } }),
+      ],
+    });
+
+    await showPromptSuggestion(state, pushed('Run the tests again'));
+
+    expect(state.editor.setPromptSuggestion).toHaveBeenCalledWith('Run the tests again');
+  });
+});
+
 describe('when the pushed suggestion does not apply', () => {
+  it('drops it once someone sent a message during a live session', async () => {
+    const state = createState(undefined, {
+      messages: [message('reply-1'), message('typed', 'signal', { signal: { type: 'user' } })],
+    });
+
+    await showPromptSuggestion(state, pushed('Run the tests again'));
+
+    expect(state.editor.setPromptSuggestion).not.toHaveBeenCalled();
+  });
+
   it('drops a suggestion for another thread', async () => {
     const state = createState();
 
@@ -187,7 +239,7 @@ describe('when the pushed suggestion does not apply', () => {
   });
 
   it('drops one that follows an older message than the last', async () => {
-    const state = createState(undefined, { lastMessageId: 'reply-2' });
+    const state = createState(undefined, { messages: [message('reply-1'), message('reply-2')] });
 
     await showPromptSuggestion(state, pushed('Run the tests again', { afterMessageId: 'reply-1' }));
 
@@ -249,7 +301,7 @@ describe('when a thread is resumed', () => {
   });
 
   it('shows nothing when newer messages follow the saved suggestion', async () => {
-    const state = createState(undefined, { lastMessageId: 'reply-2', mastra: saved });
+    const state = createState(undefined, { messages: [message('reply-1'), message('reply-2')], mastra: saved });
 
     await showSavedPromptSuggestion(state);
 

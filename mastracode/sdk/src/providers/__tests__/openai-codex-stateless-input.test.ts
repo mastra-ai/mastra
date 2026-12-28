@@ -67,6 +67,33 @@ describe('Codex stateless input', () => {
   });
 });
 
+describe('Codex output cap', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('sends no max_output_tokens, which the Codex API refuses', async () => {
+    let sentBody: any;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (request: Request) => {
+        sentBody = JSON.parse(await request.text());
+        return new Response(JSON.stringify({ error: { message: 'stop here' } }), { status: 400 });
+      }),
+    );
+    const openai = createOpenAI({
+      apiKey: 'oauth-dummy-key',
+      fetch: buildOpenAICodexOAuthFetch({ authStorage: storage as any }),
+    });
+    const model = wrapLanguageModel({ model: openai.responses('gpt-6-luna'), middleware: createCodexMiddleware() });
+
+    await expect(model.doGenerate({ prompt, maxOutputTokens: 1024 })).rejects.toThrow();
+
+    expect(sentBody.model).toBe('gpt-6-luna');
+    expect(sentBody).not.toHaveProperty('max_output_tokens');
+  });
+});
+
 describe('Codex fetch non-JSON bodies', () => {
   afterEach(() => {
     vi.unstubAllGlobals();

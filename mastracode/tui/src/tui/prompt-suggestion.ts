@@ -1,4 +1,6 @@
 /** The predicted next message the input offers dimmed after a reply; Tab fills it in. */
+import { isUserAuthoredMessage } from '@mastra/core/agent';
+import type { MastraDBMessage } from '@mastra/core/agent';
 import { getThreadPromptSuggestion } from '@mastra/core/memory';
 import type { CustomEditor } from './components/custom-editor.js';
 import type { TuiSession } from './runtime.js';
@@ -20,14 +22,25 @@ function isIdleOnThread(state: PromptSuggestionState, threadId: string): boolean
   );
 }
 
-/** Offers `suggestion` while its thread stays open and idle and its last message is still the one it follows. */
+/** How many of the latest messages to look through for the last one the user or the agent wrote. */
+const RECENT_MESSAGES = 20;
+
+/** Whether the user or the agent wrote it. Reminders, state and completion checks can follow a reply too. */
+const isWrittenMessage = (message: MastraDBMessage): boolean =>
+  isUserAuthoredMessage(message) || (message.role === 'assistant' && !message.content.metadata?.completionResult);
+
+/**
+ * Offers `suggestion` while its thread stays open and idle, until the user or the agent writes another message after
+ * the one it follows.
+ */
 export async function showPromptSuggestion(
   state: PromptSuggestionState,
   suggestion: { threadId: string; text: string; afterMessageId: string },
 ): Promise<void> {
   if (!isIdleOnThread(state, suggestion.threadId)) return;
-  const [lastMessage] = await state.session.thread.listActiveMessages({ limit: 1 });
-  if (!isIdleOnThread(state, suggestion.threadId) || lastMessage?.id !== suggestion.afterMessageId) return;
+  const messages = await state.session.thread.listActiveMessages({ limit: RECENT_MESSAGES });
+  if (!isIdleOnThread(state, suggestion.threadId)) return;
+  if (messages.findLast(isWrittenMessage)?.id !== suggestion.afterMessageId) return;
   state.editor.setPromptSuggestion(suggestion.text);
 }
 

@@ -87,6 +87,8 @@ export function createCodexMiddleware(
       if (params.temperature !== undefined && params.temperature !== null) {
         delete params.topP;
       }
+      // The Codex API refuses a request that caps its output
+      delete params.maxOutputTokens;
 
       const fast =
         oauthOptions &&
