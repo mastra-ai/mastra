@@ -1674,6 +1674,22 @@ describe('createSourceControlTools', () => {
       expect(setup.createReview).toHaveBeenCalledWith(expect.objectContaining({ body: laidOut('approve', '', head) }));
     });
 
+    it('still ends an approval whose comment is missing, and says how to post it', async () => {
+      const { setup, execute } = await reviewTools('gitlab');
+      setup.createReview.mockResolvedValueOnce({
+        id: '17:approval',
+        state: 'approved',
+        missingBody: 'The text',
+      } as any);
+      await expect(execute({ changeRequestId: 17, event: 'approve', mergeRisk: MERGE_RISK })).resolves.toMatchObject({
+        factoryExit: 'outcome',
+        outcome: 'approve',
+        missingBody: 'The text',
+        note: expect.stringMatching(/source_control_comment_change_request.*Do not approve again/),
+      });
+      expect(setup.createReview).toHaveBeenCalledOnce();
+    });
+
     it('refuses a body copied from a review Factory already published', async () => {
       const { setup, execute } = await reviewTools('github');
       await execute({ changeRequestId: 17, event: 'approve', body, mergeRisk: MERGE_RISK });

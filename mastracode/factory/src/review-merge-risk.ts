@@ -38,9 +38,16 @@ export type MergeRisk = z.infer<typeof mergeRiskSchema>;
 
 /**
  * Inline code and the bare URLs GitHub links, which render as written: a backslash would show up in them. GitHub leaves
- * closing punctuation out of a link, and `https://*.example.com` is not one.
+ * closing punctuation out of a link. It links a host only when its last two parts have no underscore, and `www.` only at
+ * the start of a word, so neither `https://*.example.com` nor `www._name_` is one.
  */
-const VERBATIM = /((?<!`)`[^`]+`(?!`)|(?:https?:\/\/(?=[a-z0-9])|www\.)[^\s<>]*[^\s<>*_~?!.,:;'"])/i;
+const INLINE_CODE = /(?<!`)`[^`]+`(?!`)/;
+const HOST = /(?:(?:[\p{L}\p{N}_-]+\.)*[\p{L}\p{N}-]+\.[\p{L}\p{N}-]+|[\p{L}\p{N}-]+)(?!\.?[\p{L}\p{N}_-])/u;
+const LINK_START = new RegExp(
+  `(?:(?<![a-z])https?://(?!-)|(?<![^\\s*_~(])(?=www\\.[\\p{L}\\p{N}_-]))(?=${HOST.source})`,
+  'iu',
+);
+const VERBATIM = new RegExp(`(${INLINE_CODE.source}|${LINK_START.source}[^\\s<>]*[^\\s<>*_~?!.,:;'"])`, 'iu');
 
 /**
  * Escapes the characters that would let a one-line reason turn into markup: emphasis, links, HTML, tables, headings,
@@ -53,7 +60,10 @@ export function plainMarkdownLine(text: string): string {
     .split(VERBATIM)
     .map((part, i, parts) => {
       if (i % 2 === 1) return part;
-      const escaped = part.replace(/[\\`*_[\]<>|~#&]/g, '\\$&').replace(/@(?=\w)|#(?=\d)|\bGH-(?=\d)/gi, '$&\u200B');
+      const escaped = part
+        .replace(/[\\`*_[\]<>|~#&]/g, '\\$&')
+        .replace(/@(?=\w)|#(?=\d)|\bGH-(?=\d)/gi, '$&\u200B')
+        .replace(/www\.(?=\\)/gi, '$&<!-- -->');
       return escaped.startsWith('\\') && i > 0 && !parts[i - 1]!.startsWith('`') ? `<!-- -->${escaped}` : escaped;
     })
     .join('')

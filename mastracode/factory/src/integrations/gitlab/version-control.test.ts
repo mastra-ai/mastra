@@ -460,6 +460,22 @@ describe('buildGitLabVersionControl', () => {
     expect(approve.mock.invocationCallOrder[0]!).toBeLessThan(createNote.mock.invocationCallOrder[0]!);
   });
 
+  it('keeps an approval whose comment GitLab refuses, and returns the text that is missing', async () => {
+    const result = setup();
+    const approve = vi.spyOn(result.api, 'approveMergeRequest').mockResolvedValue(mergeRequest());
+    vi.spyOn(result.api, 'createMergeRequestNote').mockRejectedValue(new GitLabApiError('Bad gateway', 502));
+    await expect(
+      result.versionControl.createReview({
+        connection: CONNECTION,
+        sourceId: 'acme/app',
+        pullRequestId: '17',
+        event: 'approve',
+        body: ' Approved with note ',
+      }),
+    ).resolves.toMatchObject({ state: 'approved', body: null, missingBody: 'Approved with note' });
+    expect(approve).toHaveBeenCalledOnce();
+  });
+
   it('reads synthetic approval and comment reviews by ID and returns null for missing reviews', async () => {
     const result = setup();
     const approvals = vi.spyOn(result.api, 'getMergeRequestApprovals').mockResolvedValue({

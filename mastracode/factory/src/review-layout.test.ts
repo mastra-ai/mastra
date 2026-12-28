@@ -77,19 +77,27 @@ describe('layOutReview on GitHub', () => {
       '## Verdict: approve\n\nThe old review said:\n\n## Verdict: request changes',
       '\n\nThe old review said:\n\n## Verdict: request changes',
     ],
+    ['a code block that opens the findings', 'Verdict: approve\n\n    a();\n    b();\n', '\n\n    a();\n    b();'],
     ['Windows line endings', '## Verdict: approve\r\n\r\nDone.\r\n', '\n\nDone.'],
   ])('keeps everything else the review says: %s', (_, body, rest) => {
     expect(visible(github(body))).toBe(`### Approved\n\nMerge risk **high**\n\nAdds a migration.${rest}`);
   });
 
-  it.each(['request-changes', 'request_changes', '`changes requested`'])(
-    'shows a verdict spelled %s once',
-    spelling => {
-      expect(visible(github(`Verdict: ${spelling}\n\nFix it.`, 'request-changes'))).toBe(
-        '### Changes requested\n\nMerge risk **high**\n\nAdds a migration.\n\nFix it.',
-      );
-    },
-  );
+  it.each([
+    'request-changes',
+    'request_changes',
+    '`changes requested`',
+    'request **changes**',
+    '**request** _changes_',
+  ])('shows a verdict spelled %s once', spelling => {
+    expect(visible(github(`Verdict: ${spelling}\n\nFix it.`, 'request-changes'))).toBe(
+      '### Changes requested\n\nMerge risk **high**\n\nAdds a migration.\n\nFix it.',
+    );
+  });
+
+  it('keeps emphasis that opens after a verdict with emphasis inside', () => {
+    expect(visible(github('Verdict: request _changes_ in _foo_', 'request-changes'))).toContain('\n\nin _foo_');
+  });
 
   it.each([
     [`Reviewed head: \`${head}\` \`feat/foo\` rebased on \`main\``, '`feat/foo` rebased on `main`'],
@@ -171,6 +179,10 @@ describe('layOutReview elsewhere', () => {
     [
       `## Verdict: approve\nReviewed head: ${head}\n\nSafe to merge.`,
       `## Verdict: approve\nReviewed head: ${head}\n\n**Merge risk: high** (2/5, 5 is safest). Adds a migration.\n\nSafe to merge.`,
+    ],
+    [
+      'Verdict: approve\n\n    a();\n    b();',
+      'Verdict: approve\n\n**Merge risk: high** (2/5, 5 is safest). Adds a migration.\n\n    a();\n    b();',
     ],
     ['Looks good.', '**Merge risk: high** (2/5, 5 is safest). Adds a migration.\n\nLooks good.'],
     [undefined, '**Merge risk: high** (2/5, 5 is safest). Adds a migration.'],

@@ -46,6 +46,11 @@ describe('plainMarkdownLine', () => {
     ['Allows https://a.test/*, then *all*', 'Allows https://a.test/<!-- -->\\*, then \\*all\\*'],
     ['Allows https://*.a.test', 'Allows https://\\*.a.test'],
     ['Reads (https://a.test/x_y).', 'Reads (https://a.test/x_y).'],
+    ['Reads https://a_b.a.test/x_y', 'Reads https://a_b.a.test/x_y'],
+    ['Uses www.a.test/x_y', 'Uses www.a.test/x_y'],
+    ['Uses www._bold_\\ now', 'Uses www.<!-- -->\\_bold\\_\\\\ now'],
+    ['Uses www._@octocat_\\ now', 'Uses www.<!-- -->\\_@\u200Boctocat\\_\\\\ now'],
+    ['Uses https://my_host/_@octocat_', 'Uses https://my\\_host/\\_@\u200Boctocat\\_'],
   ])('ends a URL before the text after it: %s', (reason, expected) => {
     expect(plainMarkdownLine(reason)).toBe(expected);
   });

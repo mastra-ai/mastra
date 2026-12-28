@@ -16,7 +16,7 @@ const VERDICT_LINE = /^[\s*_#>`]*verdict(?![a-z0-9])/i;
  * attached to it. A mark after a space opens what follows, so it stays.
  */
 const VERDICT_WORDS =
-  /^[\s*_#>`]*verdict[\s*_`]*:[\s*_`]*(?:approved?|request[\s_-]+changes|changes[\s_-]+requested)(?![a-z0-9])[*_`.,:;\u2013\u2014-]*[\s.,:;\u2013\u2014-]*/i;
+  /^[\s*_#>`]*verdict[\s*_`#>]*:[\s*_`#>]*(?:approved?|request(?:[\s*_`#>]+|-)changes|changes(?:[\s*_`#>]+|-)requested)(?![a-z0-9])[*_`.,:;\u2013\u2014-]*[\s.,:;\u2013\u2014-]*/i;
 const REVIEWED_HEAD_LINE = /^[\s*_>-]*reviewed head[*_]*:/i;
 const REVIEWED_HEAD_WORDS = /^[\s*_>-]*reviewed head[*_]*:[\s*_`]*[0-9a-f]+`?[*_]*\s*/i;
 
@@ -25,8 +25,11 @@ function textAfterHeader(line: string): string {
   const text = line.replace(REVIEWED_HEAD_LINE.test(line) ? REVIEWED_HEAD_WORDS : VERDICT_WORDS, '').trimEnd();
   // `**Verdict: approve, safe**` opens its emphasis in the part that is cut, so the closing mark goes too. A list bullet
   // and the underscore in `request_changes` open nothing.
-  const cut = line.slice(0, line.trimEnd().length - text.length).replace(/^[\s>]*\*\s/, '');
-  const marks = cut.match(/\*\*|__|\*|_(?!changes|requested)/gi) ?? [];
+  const cut = line
+    .slice(0, line.trimEnd().length - text.length)
+    .replace(/^[\s>]*\*\s/, '')
+    .replace(/request_+changes|changes_+requested/i, '');
+  const marks = cut.match(/\*\*|__|[*_]/g) ?? [];
   const open = marks.length % 2 === 1 ? marks.at(-1)! : '';
   return open && text.endsWith(open) ? text.slice(0, -open.length).trimEnd() : text;
 }
@@ -46,7 +49,12 @@ function readHeader(body: string) {
   return {
     attribution: attributed ? lines[first]! : undefined,
     header: lines.slice(attributed ? first + 1 : 0, end),
-    rest: lines.slice(end).join('\n').trim(),
+    // Blank lines around the findings go; indentation on the first one can open a code block, so it stays.
+    rest: lines
+      .slice(end)
+      .join('\n')
+      .replace(/^(?:[^\S\n]*\n)+/, '')
+      .trimEnd(),
   };
 }
 

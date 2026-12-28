@@ -629,14 +629,17 @@ async function submitReviewAction(
   if (input.event === 'approve') {
     const body = input.body?.trim();
     await context.api.approveMergeRequest(input.sourceId, mergeRequestIid, input.commitId);
-    const comment = body
-      ? toPullRequestComment(
-          webBaseUrl(context),
-          input.sourceId,
-          mergeRequestIid,
-          await context.api.createMergeRequestNote(input.sourceId, mergeRequestIid, body),
-        )
-      : null;
+    let note: GitLabNote | undefined;
+    let missingBody: string | undefined;
+    if (body) {
+      try {
+        note = await context.api.createMergeRequestNote(input.sourceId, mergeRequestIid, body);
+      } catch {
+        // The approval already counts, and GitLab refuses a second one, so a throw here would leave nothing to retry.
+        missingBody = body;
+      }
+    }
+    const comment = note ? toPullRequestComment(webBaseUrl(context), input.sourceId, mergeRequestIid, note) : null;
     return {
       id: String(mergeRequestIid) + ':approval',
       url: comment?.url ?? mergeRequestUrl(webBaseUrl(context), input.sourceId, mergeRequestIid),
@@ -645,6 +648,7 @@ async function submitReviewAction(
       state: 'approved',
       commitId: null,
       submittedAt: comment?.createdAt ?? null,
+      ...(missingBody ? { missingBody } : {}),
     };
   }
   const body = input.body?.trim();

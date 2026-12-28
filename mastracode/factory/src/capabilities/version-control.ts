@@ -157,6 +157,8 @@ export interface Review {
   state: ReviewState;
   commitId: string | null;
   submittedAt: string | null;
+  /** The text the provider refused after it had recorded the review: post it on its own, not with a second review. */
+  missingBody?: string;
 }
 
 export interface ReviewPage {
