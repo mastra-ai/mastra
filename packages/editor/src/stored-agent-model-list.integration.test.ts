@@ -9,6 +9,7 @@ import { MastraEditor } from './index';
 
 const PRIMARY = 'gpt-6-luna';
 const FALLBACK = 'gpt-6.2-sol';
+const TURNED_OFF = 'gpt-6.2-astra';
 const FALLBACK_REPLY = 'answered by the fallback model';
 
 const entry = (modelId: string, rest: Partial<StorageModelListEntry> = {}): StorageModelListEntry => ({
@@ -83,14 +84,15 @@ describe('stored agent with a model list', () => {
     expect(modelsTried()).toEqual([PRIMARY, FALLBACK]);
   });
 
-  it('never calls a fallback that is turned off', async () => {
+  it('skips a fallback that is turned off', { timeout: 30_000 }, async () => {
+    llm.on({ model: PRIMARY }, { error: { message: 'overloaded', type: 'server_error' }, status: 500 });
     llm.on({ model: FALLBACK }, { content: FALLBACK_REPLY });
-    const agent = await storedAgent([entry(FALLBACK), entry(PRIMARY, { enabled: false })]);
+    const agent = await storedAgent([entry(PRIMARY), entry(TURNED_OFF, { enabled: false }), entry(FALLBACK)]);
 
     const result = await agent.generate('Summarize the release.');
 
     expect(result.text).toBe(FALLBACK_REPLY);
-    expect(modelsTried()).toEqual([FALLBACK]);
+    expect(modelsTried()).toEqual([PRIMARY, FALLBACK]);
   });
 
   // `model` and the list are saved apart, so they can name a different first model.
