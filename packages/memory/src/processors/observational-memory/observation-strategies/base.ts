@@ -2,8 +2,8 @@ import type { MastraDBMessage, MessageList } from '@mastra/core/agent';
 import type { MessageHistory } from '@mastra/core/processors';
 import type { MemoryStorage, ObservationalMemoryRecord } from '@mastra/core/storage';
 import xxhash from 'xxhash-wasm';
-
 import type { Memory } from '../../../index';
+
 import { getOMLockKey, runOMCommit } from '../commit-queue';
 import { omDebug, omError } from '../debug';
 import { formatOmError, getOmFailureMetadata, isOmModelExecutionError } from '../error';
@@ -27,6 +27,7 @@ import type {
   ResolvedObservationConfig,
   ResolvedReflectionConfig,
 } from '../types';
+import { BlankRounds } from './blank-round';
 
 import type {
   ObservationIndexWrite,
@@ -100,6 +101,7 @@ export interface StrategyDeps {
   obscureThreadIds: boolean;
   onIndexObservations?: (observation: ObservationIndexWrite) => Promise<void>;
   emitDebugEvent: (event: ObservationDebugEvent) => void;
+  messageThreshold: (record: ObservationalMemoryRecord) => number;
   /** Token budget for the first read of a history that has never been observed. */
   historyWindowTokens: (record: ObservationalMemoryRecord) => number;
   /** Applies `observation.previousObserverTokens` to the previous observations the Observer sees. */
@@ -117,6 +119,7 @@ export interface StrategyDeps {
  * the shared orchestration (lock guard, marker emission, reflection, error handling).
  */
 export abstract class ObservationStrategy {
+  protected readonly rounds: BlankRounds;
   protected readonly storage: MemoryStorage;
   protected readonly messageHistory: MessageHistory;
   protected readonly tokenCounter: TokenCounter;
@@ -135,6 +138,7 @@ export abstract class ObservationStrategy {
     protected readonly deps: StrategyDeps,
     protected readonly opts: ObservationRunOpts,
   ) {
+    this.rounds = new BlankRounds(deps, opts);
     this.storage = deps.storage;
     this.messageHistory = deps.messageHistory;
     this.tokenCounter = deps.tokenCounter;
@@ -178,6 +182,10 @@ export abstract class ObservationStrategy {
       const observerContext = this.deps.prepareObserverContext(existingObservations, contextRecord ?? record);
       const output = await this.observe(observerContext.context ?? '', messages, observerContext.wasTruncated);
       abortSignal?.throwIfAborted();
+      if (output.blankRound) {
+        await this.emitFailedMarkers(cycleId, new Error('Blank observation; keeping messages pending'));
+        return { observed: false, usage: output.usage, providerMetadata: output.providerMetadata };
+      }
       let processed = await this.process(output, existingObservations);
       abortSignal?.throwIfAborted();
       let committedRecord = record;
@@ -192,6 +200,7 @@ export abstract class ObservationStrategy {
         return { observed: false, usage: output.usage, providerMetadata: output.providerMetadata };
       }
       if (outcome?.status === 'committed') {
+        if (!outcome.alreadyCovered) this.rounds.warn();
         processed = outcome.processed;
         committedRecord = outcome.record;
       }
@@ -344,7 +353,7 @@ export abstract class ObservationStrategy {
    * what the cycle wraps into the observations and what it indexes, so both carry the same ID.
    */
   protected createObservationGroup(observations: string, range: string): ObservationGroup | undefined {
-    if (!this.retrieval) return undefined;
+    if (!this.retrieval || !observations.trim()) return undefined;
     const content = this.scope === 'resource' ? stripThreadTags(observations) : observations;
     return { id: generateAnchorId(), range, content: content.trim() };
   }

@@ -1627,7 +1627,7 @@ export function parseMultiThreadObserverOutput(
   while ((match = threadRegex.exec(observationsContent)) !== null) {
     const threadId = match[1];
     const threadContent = match[2];
-    if (!threadId || !threadContent) continue;
+    if (!threadId || threadContent === undefined) continue;
 
     const inlineExtractors = extractors.filter(extractor => extractor.mode === 'inline');
     const parsedExtractedValues = parseExtractedValues(threadContent, inlineExtractors);

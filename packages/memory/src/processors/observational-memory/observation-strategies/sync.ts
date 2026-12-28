@@ -53,8 +53,14 @@ export class SyncObservationStrategy extends ObservationStrategy {
     return true;
   }
 
+  private priorMetadata?: ReturnType<typeof getThreadOMMetadata>;
+
   async prepare() {
     const { record, threadId, messages } = this.opts;
+    const thread = await this.storage.getThreadById({ threadId });
+    this.priorMetadata = getThreadOMMetadata(thread?.metadata);
+    if (await this.rounds.waiting(threadId, messages, thread?.metadata))
+      return { messages: [], existingObservations: '' };
 
     this.deps.emitDebugEvent({
       type: 'observation_triggered',
@@ -112,8 +118,7 @@ export class SyncObservationStrategy extends ObservationStrategy {
 
   async observe(observerContext: string, messages: MastraDBMessage[], wasTruncated: boolean) {
     // Fetch prior thread metadata for observer prompt continuity
-    const thread = await this.storage.getThreadById({ threadId: this.opts.threadId });
-    const omMeta = thread ? getThreadOMMetadata(thread.metadata) : undefined;
+    const omMeta = this.priorMetadata;
     this.priorExtractedValues = getPriorExtractedValues(omMeta, this.observationConfig.extractors);
 
     const result = await this.deps.observer.call(observerContext, messages, this.opts.abortSignal, {
@@ -160,8 +165,11 @@ export class SyncObservationStrategy extends ObservationStrategy {
       extractedValues: hookedValues.values,
       extractionFailures: hookedValues.failures,
     };
+    const selected = await this.rounds.select(this.opts.threadId, messages, output);
+    if (!selected.length) return output;
+    this.opts.messages = selected;
     this.observerResult = output;
-    return output;
+    return { ...output, blankRound: false };
   }
 
   async process(output: ObserverOutput, existingObservations: string): Promise<ProcessedObservation> {
@@ -199,13 +207,15 @@ export class SyncObservationStrategy extends ObservationStrategy {
     const lastObservedAt = this.getMaxMessageTimestamp(messages);
     // Build the group this cycle adds before merging it, so the commit carries exactly that group.
     const newObservationGroup = this.createObservationGroup(output.observations, buildMessageRange(messages));
-    const newObservations = await this.wrapObservations(
-      output.observations,
-      existingObservations,
-      threadId,
-      lastObservedAt,
-      newObservationGroup,
-    );
+    const newObservations = output.blankRound
+      ? existingObservations
+      : await this.wrapObservations(
+          output.observations,
+          existingObservations,
+          threadId,
+          lastObservedAt,
+          newObservationGroup,
+        );
     const observationTokens = this.tokenCounter.countObservations(newObservations);
     const cycleObservationTokens = this.tokenCounter.countObservations(output.observations);
 

@@ -53,6 +53,7 @@ export class ResourceScopedObservationStrategy extends ObservationStrategy {
     string,
     {
       observations: string;
+      blankRound?: boolean;
       currentTask?: string;
       suggestedContinuation?: string;
       threadTitle?: string;
@@ -68,6 +69,7 @@ export class ResourceScopedObservationStrategy extends ObservationStrategy {
     threadMessages: MastraDBMessage[];
     result: {
       observations: string;
+      blankRound?: boolean;
       currentTask?: string;
       suggestedContinuation?: string;
       threadTitle?: string;
@@ -246,6 +248,10 @@ export class ResourceScopedObservationStrategy extends ObservationStrategy {
     const threshold = getMaxThreshold(this.observationConfig.messageTokens);
 
     for (const [threadId, msgs] of this.messagesByThread) {
+      if (await this.rounds.waiting(threadId, msgs, allThreads.find(t => t.id === threadId)?.metadata)) {
+        this.messagesByThread.delete(threadId);
+        continue;
+      }
       const tokens = await this.tokenCounter.countMessagesAsync(msgs);
       this.threadTokenCounts.set(threadId, tokens);
     }
@@ -446,9 +452,15 @@ export class ResourceScopedObservationStrategy extends ObservationStrategy {
         requestContext: this.opts.requestContext,
         observationCommitted: this.observationCommitted,
       });
+      const selected = await this.rounds.select(threadId, threadMessages, {
+        ...result,
+        extractedValues: hookedValues.values,
+      });
+      if (!selected.length) continue;
+      this.threadsWithMessages.set(threadId, selected);
       this.observationResults.push({
         threadId,
-        threadMessages,
+        threadMessages: selected,
         result: {
           ...result,
           extractedValues: hookedValues.values,
@@ -506,12 +518,13 @@ export class ResourceScopedObservationStrategy extends ObservationStrategy {
       const threadSection = await this.wrapWithThreadTag(threadId, result.observations, this.newGroups.get(threadId));
       this.threadSections.set(threadId, threadSection);
       const threadLastObservedAt = this.getMaxMessageTimestamp(threadMessages);
-      currentObservations = this.replaceOrAppendThreadSection(
-        currentObservations,
-        threadId,
-        threadSection,
-        threadLastObservedAt,
-      );
+      if (!result.blankRound)
+        currentObservations = this.replaceOrAppendThreadSection(
+          currentObservations,
+          threadId,
+          threadSection,
+          threadLastObservedAt,
+        );
       threadMetadataUpdates!.push({
         threadId,
         lastObservedAt: threadLastObservedAt.toISOString(),
@@ -548,6 +561,7 @@ export class ResourceScopedObservationStrategy extends ObservationStrategy {
     // Commit first. Per-thread cursors and completion markers below are what remove observed
     // messages from live context, so they may only follow a commit that landed on the head.
     // Never commit into a record created after this one was cleared.
+    if (!this.observationResults.length) return { status: 'not-committed', reason: 'No thread had observations' };
     const head = await getLineageHead(this.storage, record);
     if (!head) {
       return { status: 'not-committed', reason: 'the observational memory record was cleared' };

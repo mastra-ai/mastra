@@ -1502,9 +1502,11 @@ export class ObservationalMemory {
     return this.reflectionConfig.observationTokens;
   }
 
-  /**
-   * Check whether the unobserved message tokens meet the observation threshold.
-   */
+  /** @internal */
+  getObservationThreshold(record: ObservationalMemoryRecord) {
+    return calculateDynamicThreshold(this.getEffectiveMessageTokens(record), record.observationTokenCount ?? 0);
+  }
+
   private meetsObservationThreshold(opts: {
     record: ObservationalMemoryRecord;
     unobservedTokens: number;
@@ -1512,8 +1514,7 @@ export class ObservationalMemory {
   }): boolean {
     const { record, unobservedTokens, extraTokens = 0 } = opts;
     const pendingTokens = (record.pendingMessageTokens ?? 0) + unobservedTokens + extraTokens;
-    const currentObservationTokens = record.observationTokenCount ?? 0;
-    const threshold = calculateDynamicThreshold(this.getEffectiveMessageTokens(record), currentObservationTokens);
+    const threshold = this.getObservationThreshold(record);
     return pendingTokens >= threshold;
   }
 
@@ -4691,6 +4692,7 @@ ${formattedMessages}
           await hooks?.onObservationStart?.();
           const result = await ObservationStrategy.create(this, {
             record: freshRecord,
+            force: opts.force,
             threadId,
             resourceId,
             messages: unobservedMessages,

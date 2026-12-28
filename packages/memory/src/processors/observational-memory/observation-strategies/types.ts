@@ -22,6 +22,7 @@ export interface ObservationIndexWrite {
 
 /** Parameters for running an observation via a strategy. */
 export interface ObservationRunOpts {
+  force?: boolean;
   record: ObservationalMemoryRecord;
   threadId: string;
   resourceId?: string;
@@ -59,6 +60,7 @@ export interface ObservationRunOpts {
 
 /** Output from calling the observer agent. */
 export interface ObserverOutput {
+  blankRound?: boolean;
   observations: string;
   currentTask?: string;
   suggestedContinuation?: string;

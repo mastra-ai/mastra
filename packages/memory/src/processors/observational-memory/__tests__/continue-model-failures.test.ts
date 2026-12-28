@@ -219,7 +219,7 @@ async function run(
   if (stage === 'observer') {
     expect(record?.lastObservedAt).toBeFalsy();
     observedInput = '';
-    await say('next message');
+    await say(failure === 'empty' ? 'next message '.repeat(300) : 'next message');
     expect(observedInput).toContain('FAILED-INPUT');
   } else {
     expect(record?.activeObservations).toContain('distinct note 59');

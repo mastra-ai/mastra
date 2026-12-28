@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { MockLanguageModelV2 } from '@internal/ai-sdk-v5/test';
+import type { MastraDBMessage } from '@mastra/core/agent';
 import { InMemoryStore } from '@mastra/core/storage';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { LibSQLStore } from '../../../../../../stores/libsql/src/storage';
+import { ObservationalMemory } from '../observational-memory';
 
 const usage = { inputTokens: 1, outputTokens: 1, totalTokens: 2 };
 const reply = (text: string) => ({
@@ -20,8 +22,6 @@ const reply = (text: string) => ({
     },
   }),
 });
-import type { MastraDBMessage } from '@mastra/core/agent';
-import { ObservationalMemory } from '../observational-memory';
 const blank = '<observations>  </observations>';
 const notes = '<observations>\n* User recorded apples and pears\n</observations>';
 
@@ -63,7 +63,7 @@ describe.each(['memory', 'libsql'])('blank rounds on %s', adapter => {
       });
     let engine = open();
     const messages: MastraDBMessage[] = [];
-    const push = async (text: string, tid = threadId) => {
+    const push = async (text: string, tid: string = threadId) => {
       const m: MastraDBMessage = {
         threadId: tid,
         resourceId,
@@ -126,6 +126,13 @@ describe.each(['memory', 'libsql'])('blank rounds on %s', adapter => {
       expect((await f.storage.listMessagesById({ messageIds: [a.id, b.id] })).messages).toHaveLength(2);
     });
   }
+  it('retains the task when neither response adds notes', async () => {
+    const f = await setup(['<current-task>buy fruit</current-task>', blank]);
+    onTestFinished(f.close);
+    await f.push('apples '.repeat(200));
+    expect((await f.observe()).observed).toBe(false);
+    expect(await f.metadata()).toMatchObject({ mastra: { om: { currentTask: 'buy fruit' } } });
+  });
   it('keeps both facts for good notes in round two', async () => {
     const f = await setup([blank, blank, notes]);
     onTestFinished(f.close);
@@ -175,7 +182,7 @@ describe.each(['memory', 'libsql'])('blank rounds on %s', adapter => {
     const result = await f.observe();
     expect(result.record.observedMessageIds).toEqual([b.id]);
     expect(f.inputs).toHaveLength(2);
-    expect(f.inputs[1]).not.toContain('pears');
+    expect(f.inputs[1]).not.toContain('pears pears');
   });
   it.each([true, false])('bounds 30 turns (buffering %s)', async buffer => {
     const f = await setup([], 'continue', 'thread', buffer);

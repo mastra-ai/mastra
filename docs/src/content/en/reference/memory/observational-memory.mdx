@@ -878,6 +878,8 @@ The policy applies to synchronous Observer and Reflector calls: at `blockAfter`,
 
 Aborting the turn still stops it. Storage, indexing, transform, locking, and invariant failures stay fatal.
 
+A successful Observer reply with no notes gets one immediate retry during synchronous observation, regardless of `failurePolicy` or `maxRetries`. If both replies are blank, the agent keeps the messages and waits for another `messageTokens` of input on that thread. The prompt can grow to roughly twice the threshold. If both replies in the next round are also blank, Memory warns and moves past the unchanged messages from the first round without notes. New messages stay pending. A forced observation, including context overflow recovery, moves past the messages after one blank round instead. Background buffering skips blank notes.
+
 Background buffering failures never stop the turn, whatever the policy. They're reported as `om_buffering_failed`, and the failed input stays pending. If it keeps growing, it reaches `blockAfter`, where synchronous observation applies `failurePolicy`.
 
 :::warning
