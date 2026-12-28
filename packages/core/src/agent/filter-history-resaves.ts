@@ -52,3 +52,47 @@ export async function filterHistoryResaves(
     );
   });
 }
+
+/** Fold newer stored tool outcomes into recalled rows this run changed, so writing them back keeps both. */
+export async function mergeStoredToolOutcomes(
+  list: MessageList,
+  messages: MastraDBMessage[],
+  threadId: string,
+  lookup: (ids: string[]) => Promise<MastraDBMessage[] | undefined>,
+  logger?: IMastraLogger,
+) {
+  const recalled = list.getRememberedAndInputMessageIds();
+  const ids = messages
+    .filter(
+      m =>
+        m.role === 'assistant' &&
+        recalled.has(m.id) &&
+        m.content.parts.some(p => p.type === 'tool-invocation' && isUnfinishedToolPart(p)),
+    )
+    .map(m => m.id);
+  if (!ids.length) return messages;
+  let stored: MastraDBMessage[] = [];
+  try {
+    stored = (await lookup(ids)) ?? [];
+  } catch (error) {
+    logger?.warn('Could not check stored tool results during message save', { error });
+  }
+  const byId = new Map(stored.filter(m => m.threadId === threadId).map(m => [m.id, m]));
+  return messages.map(message => {
+    const current = ids.includes(message.id) ? byId.get(message.id) : undefined;
+    if (!current) return message;
+    let changed = false;
+    const parts = message.content.parts.map(part => {
+      if (part.type !== 'tool-invocation') return part;
+      const newer = current.content.parts.find(
+        p =>
+          p.type === 'tool-invocation' &&
+          p.toolInvocation.toolCallId === part.toolInvocation.toolCallId &&
+          advancesToolPart(part, p),
+      );
+      if (newer) changed = true;
+      return newer ?? part;
+    });
+    return changed ? { ...message, content: { ...message.content, parts } } : message;
+  });
+}

@@ -3,7 +3,7 @@ import type { MemoryConfigInternal } from '../../memory';
 import { persistGeneratedMessages } from '../../memory/internal';
 import type { MastraMemory } from '../../memory/memory';
 import { isRunFenceConflictError } from '../../storage/run-fencing';
-import { filterHistoryResaves } from '../filter-history-resaves';
+import { filterHistoryResaves, mergeStoredToolOutcomes } from '../filter-history-resaves';
 import { filterMessagesForPersistence } from '../filter-messages-for-persistence';
 import type { MastraDBMessage, MessageList } from '../message-list';
 import { noteThreadMessagesSaved } from '../thread-saves';
@@ -183,6 +183,16 @@ export class SaveQueueManager {
           );
           if (!newMessages.length) return;
         }
+        newMessages = await mergeStoredToolOutcomes(
+          messageList,
+          newMessages,
+          threadId,
+          async ids => {
+            const store = await this.memory!.storage?.getStore('memory');
+            return (await store?.listMessagesById?.({ messageIds: ids }))?.messages;
+          },
+          this.logger,
+        );
         saved = await persistGeneratedMessages(
           this.memory,
           {

@@ -1,4 +1,5 @@
 import { Agent } from '@mastra/core/agent';
+import { noopLogger } from '@mastra/core/logger';
 import { Mastra } from '@mastra/core/mastra';
 import { InMemoryStore } from '@mastra/core/storage';
 import { createTool } from '@mastra/core/tools';
@@ -147,12 +148,13 @@ async function checkHistory(
     requireApproval: true,
     execute: async () => ({ ok: true }),
   });
+  const memory = new Memory({ storage });
   const agent = new Agent({
     id: 'agent',
     name: 'agent',
     instructions: 'Test',
     model,
-    memory: new Memory({ storage }),
+    memory,
     tools: { guarded },
     inputProcessors: [
       {
@@ -170,8 +172,10 @@ async function checkHistory(
       },
     ],
   });
-  const mastra = new Mastra({ agents: { agent }, storage, logger: false });
-  const warning = vi.spyOn(mastra.getLogger(), 'warn');
+  const warning = vi.fn();
+  const logger = { ...noopLogger, warn: warning };
+  new Mastra({ agents: { agent }, storage, logger });
+  memory.__setLogger(logger);
   try {
     const output = await agent.stream(
       continuation
@@ -219,7 +223,6 @@ async function checkHistory(
       ...(when === 'end' ? [] : [expect.objectContaining({ toolCallId: 'b', state: 'call' })]),
     ]);
   } finally {
-    warning.mockRestore();
     await storage.close();
   }
 }
