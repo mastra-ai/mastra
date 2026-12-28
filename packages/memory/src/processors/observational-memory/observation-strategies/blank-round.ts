@@ -9,7 +9,13 @@ import type { ObservationRunOpts, ObserverOutput } from './types';
 function fingerprint(message: MastraDBMessage) {
   const parts = message.content.parts
     .filter(p => !p.type.startsWith('data-om-'))
-    .map(({ providerMetadata, ...part }) => part);
+    .map(({ providerMetadata, ...part }) => {
+      // Sealing for buffering stamps the last part; that is not new input.
+      const { mastra, ...metadata }: { mastra?: unknown } =
+        ('metadata' in part && part.metadata && typeof part.metadata === 'object' && part.metadata) || {};
+      const { sealedAt, ...rest }: { sealedAt?: unknown } = mastra && typeof mastra === 'object' ? mastra : {};
+      return { ...part, metadata: { ...metadata, mastra: rest } };
+    });
   return createHash('sha256')
     .update(JSON.stringify([message.id, message.createdAt, message.role, parts]))
     .digest('hex');

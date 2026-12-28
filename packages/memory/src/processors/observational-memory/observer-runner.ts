@@ -1017,13 +1017,6 @@ export class ObserverRunner {
       };
     }
     let parsed = parseMultiThreadObserverOutput(result.text, batchExtractors);
-    if (!result.text.trim() || /^\s*<observations>\s*<\/observations>\s*$/i.test(result.text)) {
-      return {
-        results: new Map(threadOrder.map(id => [id, { observations: '' }])),
-        usage: result.totalUsage ?? result.usage,
-        providerMetadata: result.providerMetadata,
-      };
-    }
     let retriedDueToDegenerate = false;
 
     if (parsed.degenerate) {
@@ -1044,6 +1037,15 @@ export class ObserverRunner {
           ),
         );
       }
+    }
+
+    // Checked after the repetition retry, whose reply can be blank too.
+    if (!result.text.trim() || /^\s*<observations>\s*<\/observations>\s*$/i.test(result.text)) {
+      return {
+        results: new Map(threadOrder.map(id => [id, { observations: '' }])),
+        usage: result.totalUsage ?? result.usage,
+        providerMetadata: result.providerMetadata,
+      };
     }
 
     const structuredExtractionByThread = new Map<string, Awaited<ReturnType<typeof extractStructuredValues>>>();

@@ -176,7 +176,7 @@ export class SyncObservationStrategy extends ObservationStrategy {
     const { record, threadId, messages } = this.opts;
 
     this.composedFrom = existingObservations;
-    const processed = await this.compose(output, existingObservations, record);
+    const processed = await this.compose(this.observerResult, existingObservations, record);
 
     this.deps.emitDebugEvent({
       type: 'observation_complete',
