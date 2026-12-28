@@ -516,6 +516,41 @@ test('the inventory reads input names the way the check does', () => {
 
 test('the inventory says a step with no permission gets everything the app has', () => {
   const report = formatInventory(collectCallSites('bare.yml', workflow(['repositories: mastra'])).sites);
-  assert.match(report, /- Permissions: \(none declared: every permission the app has\)/);
+  assert.match(report, /- Permissions: \*\*every permission the app has\*\* \(a step below declares none\)$/m);
   assert.match(report, /\| _\(none: every permission the app has\)_ \|$/m);
+});
+
+test('one step with no permission makes the whole credential get everything', () => {
+  const sites = [
+    ...collectCallSites('read.yml', workflow(['repositories: mastra', 'permission-contents: read'])).sites,
+    ...collectCallSites('bare.yml', workflow(['repositories: mastra'])).sites,
+  ];
+  const [group] = summarizeCredentials(sites);
+  assert.equal(group.allPermissions, true);
+  assert.match(
+    formatInventory(sites),
+    /- Permissions: \*\*every permission the app has\*\* \(a step below declares none\); the other steps ask for \*\*contents: read\*\*$/m,
+  );
+});
+
+test('a step with neither owner nor repositories is scoped to its own repository', () => {
+  const sites = collectCallSites('own.yml', workflow(['permission-contents: read'])).sites;
+  const [group] = summarizeCredentials(sites);
+  assert.equal(group.currentRepository, true);
+  const report = formatInventory(sites);
+  assert.match(report, /- Repository access: the repository the workflow runs in$/m);
+  assert.match(report, /\| _this repository_ \| contents: read \|$/m);
+  assert.doesNotMatch(report, /none declared/);
+});
+
+test('a multi-line repositories list stays on one table row', () => {
+  const report = formatInventory(
+    collectCallSites(
+      'multi.yml',
+      workflow(['repositories: |', '  mastra', '  mastra-docs', 'permission-contents: write']),
+    ).sites,
+  );
+  const row = report.split('\n').find(line => line.includes('multi.yml'));
+  assert.match(row, /\| `mastra mastra-docs` \| contents: write \|$/);
+  assert.match(report, /- Repository access: `mastra mastra-docs`$/m);
 });

@@ -378,7 +378,11 @@ export function collectWorkflows(directory) {
 const PERMISSION_RANK = { read: 1, write: 2 };
 const widest = (a, b) => ((PERMISSION_RANK[b] ?? 3) > (PERMISSION_RANK[a] ?? 3) ? b : a);
 
-const cell = value => String(value).replaceAll('|', '\\|');
+// One table row per site: a multi-line `repositories: |` value would otherwise split it.
+const cell = value =>
+  String(value)
+    .replace(/\s*\r?\n\s*/g, ' ')
+    .replaceAll('|', '\\|');
 
 // What one credential pair has to be granted is the union over its call sites,
 // which is the number an app owner needs and the one nobody can read off a
@@ -388,7 +392,18 @@ export function summarizeCredentials(sites) {
   for (const site of sites) {
     const key = `${site.privateKey || '(no private-key input)'} + ${site.clientId || '(no client-id input)'}`;
     if (!groups.has(key)) {
-      groups.set(key, { key, sites: [], permissions: {}, repositories: new Set(), owners: new Set(), orgWide: false });
+      groups.set(key, {
+        key,
+        sites: [],
+        permissions: {},
+        repositories: new Set(),
+        owners: new Set(),
+        orgWide: false,
+        // A step with neither owner nor repositories gets only its own repository.
+        currentRepository: false,
+        // A step that declares no permission gets every permission the app has.
+        allPermissions: false,
+      });
     }
     const group = groups.get(key);
     group.sites.push(site);
@@ -398,6 +413,8 @@ export function summarizeCredentials(sites) {
     if (site.repositories) group.repositories.add(site.repositories);
     if (site.owner) group.owners.add(site.owner);
     if (site.owner && !site.repositories) group.orgWide = true;
+    if (!site.owner && !site.repositories) group.currentRepository = true;
+    if (Object.keys(site.permissions).length === 0) group.allPermissions = true;
   }
   return [...groups.values()].sort((a, b) => a.key.localeCompare(b.key));
 }
@@ -406,6 +423,15 @@ const permissionList = permissions =>
   Object.entries(permissions)
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([name, level]) => `${name}: ${level}`);
+
+const permissionSummary = (group, permissions) => {
+  const listed = permissions.map(entry => `**${entry}**`).join(', ');
+  if (!group.allPermissions) return listed;
+  return (
+    '**every permission the app has** (a step below declares none)' +
+    (listed ? `; the other steps ask for ${listed}` : '')
+  );
+};
 
 export function formatInventory(sites, parseErrors = []) {
   const groups = summarizeCredentials(sites);
@@ -427,12 +453,15 @@ export function formatInventory(sites, parseErrors = []) {
     const permissions = permissionList(group.permissions);
     const scope = group.orgWide
       ? `**every repository in ${[...group.owners].join(', ') || 'the org'}** (\`owner:\` with no \`repositories:\`)`
-      : [...group.repositories].map(value => `\`${value}\``).join(', ') || '(none declared)';
+      : [
+          ...[...group.repositories].map(value => `\`${cell(value)}\``),
+          ...(group.currentRepository ? ['the repository the workflow runs in'] : []),
+        ].join(', ');
     lines.push(
       '',
       `### ${group.key}`,
       '',
-      `- Permissions: ${permissions.length ? permissions.map(entry => `**${entry}**`).join(', ') : '(none declared: every permission the app has)'}`,
+      `- Permissions: ${permissionSummary(group, permissions)}`,
       `- Repository access: ${scope}`,
       '',
       '| Workflow | Job | Step | Repositories | Permissions |',
@@ -443,7 +472,7 @@ export function formatInventory(sites, parseErrors = []) {
         ? `\`${cell(site.repositories)}\``
         : site.owner
           ? `_org-wide (\`owner: ${cell(site.owner)}\`)_`
-          : '_(none)_';
+          : '_this repository_';
       lines.push(
         `| \`${cell(path.basename(site.file))}\` | \`${cell(site.job)}\` | ${cell(site.step)} | ${repositories} | ` +
           `${permissionList(site.permissions).map(cell).join(', ') || '_(none: every permission the app has)_'} |`,
