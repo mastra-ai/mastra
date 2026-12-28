@@ -5,10 +5,16 @@ import { createTool } from '@mastra/core/tools';
 import { LibSQLStore } from '@mastra/libsql';
 import { Memory } from '@mastra/memory';
 import { MockLanguageModelV2, convertArrayToReadableStream } from 'ai-v5/test';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
 for (const backend of ['memory', 'libsql']) {
+  it.each(['park', 'end'] as const)(
+    `merges a client result with the other call's stored result at %s on ${backend}`,
+    phase => checkHistory(backend, 'call', phase, undefined, 'client'),
+  );
+  it(`warns but keeps the client result and reply if the history read fails on ${backend}`, () =>
+    checkHistory(backend, 'call', 'end', undefined, 'failure'));
   for (const phase of ['park', 'end'] as const) {
     it.each(['before', 'during'] as const)(
       `keeps a history result after rotation when it is committed %s the ${phase} save on ${backend}`,
@@ -29,6 +35,7 @@ async function checkHistory(
   state: 'call' | 'approval-requested' | 'background',
   when: 'park' | 'race' | 'end',
   promoted?: 'before' | 'during',
+  continuation?: 'client' | 'failure',
 ) {
   const storage = backend === 'memory' ? new InMemoryStore() : new LibSQLStore({ id: 'store', url: ':memory:' });
   await storage.init();
@@ -44,6 +51,10 @@ async function checkHistory(
       : state === 'approval-requested'
         ? { ...call, state, approval: { id: 'ap' } }
         : { ...call, state };
+  const clientPart = {
+    type: 'tool-invocation' as const,
+    toolInvocation: { toolName: 'client', toolCallId: 'client', state: 'call' as const, args: {} },
+  };
   const previous = { id: 'previous', threadId, resourceId, createdAt, role: 'assistant' as const };
   await store.saveThread({ thread: { id: threadId, title: 'Test', resourceId, createdAt, updatedAt: createdAt } });
   await store.saveMessages({
@@ -53,6 +64,7 @@ async function checkHistory(
         content: {
           format: 2,
           parts: [
+            ...(continuation ? [clientPart] : []),
             {
               type: 'tool-invocation',
               toolInvocation: pending,
@@ -74,6 +86,7 @@ async function checkHistory(
               content: {
                 format: 2,
                 parts: [
+                  ...(continuation ? [clientPart] : []),
                   {
                     type: 'tool-invocation',
                     toolInvocation: { ...call, state: 'result', result: 'done' },
@@ -84,7 +97,9 @@ async function checkHistory(
             },
           ],
         });
-      if (when === 'race' || promoted === 'during') {
+      if (continuation === 'failure') {
+        vi.spyOn(store, 'listMessagesById').mockRejectedValueOnce(new Error('history lookup failed'));
+      } else if (when === 'race' || promoted === 'during') {
         // Commit after any history lookup, just before the write that saves this turn's call.
         store.saveMessages = async args => {
           if (
@@ -143,6 +158,7 @@ async function checkHistory(
       {
         id: 'resave-history',
         processInputStep: ({ messageList, rotateResponseMessageId }) => {
+          if (continuation) return;
           const history = messageList.get.remembered.db().find(m => m.id === previous.id)!;
           messageList.markForResave(history);
           if (promoted) {
@@ -154,24 +170,56 @@ async function checkHistory(
       },
     ],
   });
-  new Mastra({ agents: { agent }, storage, logger: false });
+  const mastra = new Mastra({ agents: { agent }, storage, logger: false });
+  const warning = vi.spyOn(mastra.getLogger(), 'warn');
   try {
-    const output = await agent.stream('Next', { memory: { thread: threadId, resource: resourceId } });
+    const output = await agent.stream(
+      continuation
+        ? [
+            {
+              id: previous.id,
+              role: 'assistant',
+              parts: [
+                {
+                  type: 'tool-client',
+                  toolCallId: 'client',
+                  state: 'output-available',
+                  input: {},
+                  output: 'client result',
+                },
+              ],
+            },
+          ]
+        : 'Next',
+      { memory: { thread: threadId, resource: resourceId } },
+    );
     await output.consumeStream();
     expect(await output.finishReason).toBe(when === 'end' ? 'stop' : 'suspended');
     const { messages } = await store.listMessages({ threadId, perPage: false });
-    expect(
-      messages.some(m => m.role === 'user' && m.content.parts.some(p => p.type === 'text' && p.text === 'Next')),
-    ).toBe(true);
+    if (continuation === 'failure')
+      expect(warning).toHaveBeenCalledWith(
+        'Could not check stored tool results during message save',
+        expect.anything(),
+      );
+    if (!continuation)
+      expect(
+        messages.some(m => m.role === 'user' && m.content.parts.some(p => p.type === 'text' && p.text === 'Next')),
+      ).toBe(true);
     if (when === 'end')
       expect(messages.some(m => m.content.parts.some(p => p.type === 'text' && p.text === 'reply'))).toBe(true);
     expect(
       messages.flatMap(m => m.content.parts.flatMap(p => (p.type === 'tool-invocation' ? [p.toolInvocation] : []))),
     ).toEqual([
-      expect.objectContaining({ toolCallId: 'a', state: 'result', result: 'done' }),
+      ...(continuation
+        ? [expect.objectContaining({ toolCallId: 'client', state: 'result', result: 'client result' })]
+        : []),
+      continuation === 'failure'
+        ? expect.objectContaining({ toolCallId: 'a', state: 'call' })
+        : expect.objectContaining({ toolCallId: 'a', state: 'result', result: 'done' }),
       ...(when === 'end' ? [] : [expect.objectContaining({ toolCallId: 'b', state: 'call' })]),
     ]);
   } finally {
+    warning.mockRestore();
     await storage.close();
   }
 }
