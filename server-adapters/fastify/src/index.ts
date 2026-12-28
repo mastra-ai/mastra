@@ -767,7 +767,7 @@ export class MastraServer extends MastraServerBase<FastifyInstance, FastifyReque
         // Fastify prefers static paths, but the custom-route app may dispatch the request
         // to a different route. Check auth against the route that will actually run for
         // the URL it's forwarded.
-        const requestPath = getAuthPath(request);
+        const requestPath = getAuthPath(request, 'hono');
         if (!requestPath) return reply.code(400).send({ error: 'Invalid URL encoding' });
         const requestMethod = String(request.method || 'GET');
         const dispatchUrl = `http://${request.headers.host}${request.url}`;

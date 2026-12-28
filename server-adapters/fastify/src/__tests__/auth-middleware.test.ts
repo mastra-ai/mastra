@@ -135,7 +135,8 @@ describe('Fastify auth middleware helper', () => {
         },
       },
     });
-    app = fastify();
+    const routerOptions = { ignoreTrailingSlash: false, useSemicolonDelimiter: true };
+    app = fastify({ routerOptions });
     const adapter = new MastraServer({
       app,
       mastra,
@@ -152,6 +153,7 @@ describe('Fastify auth middleware helper', () => {
     const url = await app.listen({ port: 0, host: '127.0.0.1' });
     for (const prefix of ['custom', 'raw']) {
       for (const [id, status] of [
+        ['demo;extra', prefix === 'custom' ? 200 : 403],
         ['demo', 403],
         ['%64emo', 403],
         ['other', 200],
