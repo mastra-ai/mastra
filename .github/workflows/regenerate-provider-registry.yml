@@ -128,6 +128,9 @@ jobs:
             if [ -d "$d" ]; then
               mkdir -p "${PAYLOAD}/$(dirname "$d")"
               cp -R "$d" "${PAYLOAD}/$d"
+              # The handwritten _meta.ts is restored from the checkout on the publish side, so
+              # leave it out; a formatter rewrite of it can't fail the publish job.
+              rm -f "${PAYLOAD}/$d/_meta.ts"
             fi
           done
 
@@ -176,8 +179,7 @@ jobs:
             echo "::error::Unexpected entries in the artifact:"; echo "${BAD}"; exit 1
           fi
           # Every file must be one of the generated files, or a file the generators write directly
-          # inside a generated directory (no subdirectories). The handwritten _meta.ts files in the
-          # docs directories must match this checkout.
+          # inside a generated directory (no subdirectories).
           while IFS= read -r f; do
             rel="${f#"${PAYLOAD}"/}"
             ok=false
@@ -186,8 +188,6 @@ jobs:
             case "${rel%/*}:${name}" in
               packages/core/src/llm/model/capabilities:*.json) ok=true ;;
               docs/src/content/en/models/providers:*.mdx | docs/src/content/en/models/gateways:*.mdx) ok=true ;;
-              docs/src/content/en/models/providers:_meta.ts | docs/src/content/en/models/gateways:_meta.ts)
-                if cmp -s "$f" "$rel"; then ok=true; fi ;;
             esac
             if [ "$ok" != true ]; then
               echo "::error::Unexpected file in the artifact: ${rel}"; exit 1
