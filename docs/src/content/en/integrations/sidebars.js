@@ -1347,6 +1347,14 @@ const sidebars = {
         },
         {
           type: 'doc',
+          id: 'crm/salesforce',
+          label: 'Salesforce',
+          customProps: {
+            icon: 'https://cdn.simpleicons.org/salesforce?viewbox=auto&size=28',
+          },
+        },
+        {
+          type: 'doc',
           id: 'crm/zendesk',
           label: 'Zendesk',
           customProps: {
@@ -1403,6 +1411,14 @@ const sidebars = {
         },
         {
           type: 'doc',
+          id: 'other/gong',
+          label: 'Gong',
+          customProps: {
+            icon: 'https://app.nango.dev/images/template-logos/gong.svg',
+          },
+        },
+        {
+          type: 'doc',
           id: 'other/google-analytics',
           label: 'Google Analytics',
           customProps: {
@@ -1415,6 +1431,14 @@ const sidebars = {
           label: 'incident.io',
           customProps: {
             icon: 'https://app.nango.dev/images/template-logos/incident-io.svg',
+          },
+        },
+        {
+          type: 'doc',
+          id: 'other/quickbooks',
+          label: 'QuickBooks',
+          customProps: {
+            icon: 'https://cdn.simpleicons.org/quickbooks?viewbox=auto&size=28',
           },
         },
         {
@@ -1445,10 +1469,26 @@ const sidebars = {
         },
         {
           type: 'doc',
+          id: 'other/shopify',
+          label: 'Shopify',
+          customProps: {
+            icon: 'https://cdn.simpleicons.org/shopify?viewbox=auto&size=28',
+          },
+        },
+        {
+          type: 'doc',
           id: 'other/snowflake',
           label: 'Snowflake',
           customProps: {
             icon: 'https://cdn.simpleicons.org/snowflake?viewbox=auto&size=28',
+          },
+        },
+        {
+          type: 'doc',
+          id: 'other/workday',
+          label: 'Workday',
+          customProps: {
+            icon: 'https://app.nango.dev/images/template-logos/workday.svg',
           },
         },
       ],
