@@ -273,6 +273,32 @@ function threadListComparator(
   };
 }
 
+// A flush can repeat shared rows alongside the result. Stores fill in the default type and
+// drop undefined fields, and Observational Memory stamps its own seal times and token counts.
+function comparableBranchInput(message: MastraDBMessage, storedType?: string) {
+  // Match only OM's own metadata paths, never same-named keys in app data or tool payloads.
+  const clean = (value: unknown, path: (string | null)[] = []): unknown => {
+    if (Array.isArray(value)) return value.map(item => clean(item, [...path, null]));
+    if (!value || typeof value !== 'object' || Object.getPrototypeOf(value) !== Object.prototype) return value;
+    const entries = Object.entries(value).filter(([, item]) => item !== undefined);
+    const kept = [];
+    for (const [key, item] of entries) {
+      if (key === 'sealedAt' && isDeepStrictEqual(path, ['content', 'parts', null, 'metadata', 'mastra'])) continue;
+      if (
+        key === 'tokenEstimate' &&
+        (isDeepStrictEqual(path, ['metadata', 'mastra']) ||
+          isDeepStrictEqual(path, ['content', 'metadata', 'mastra']) ||
+          isDeepStrictEqual(path, ['content', 'parts', null, 'providerMetadata', 'mastra']))
+      )
+        continue;
+      const normalized = clean(item, [...path, key]);
+      if (normalized !== undefined) kept.push([key, normalized]);
+    }
+    return kept.length || !entries.length ? Object.fromEntries(kept) : undefined;
+  };
+  return clean({ ...message, type: message.type === undefined && storedType === 'text' ? 'text' : message.type });
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
@@ -1682,22 +1708,6 @@ export class Memory extends MastraMemory {
     );
   }
 
-  // A background flush can repeat the user's input alongside the result. Stores
-  // can fill in the default type and omit undefined fields on that same input.
-  private comparableBranchInput(message: MastraDBMessage, storedType?: string) {
-    return {
-      ...message,
-      type: message.type === undefined && storedType === 'text' ? 'text' : message.type,
-      content: {
-        toolInvocations: undefined,
-        reasoning: undefined,
-        experimental_attachments: undefined,
-        metadata: undefined,
-        ...message.content,
-      },
-    };
-  }
-
   private async validateMessageMutation({
     memoryStore,
     messages,
@@ -1847,8 +1857,8 @@ export class Memory extends MastraMemory {
         const resultWouldBeReferenced = compareMessageTuples(message, cutoff) <= 0;
         if (
           existingWasReferenced &&
-          existing?.role === 'user' &&
-          isDeepStrictEqual(this.comparableBranchInput(existing), this.comparableBranchInput(message, existing.type))
+          existing &&
+          isDeepStrictEqual(comparableBranchInput(existing), comparableBranchInput(message, existing.type))
         ) {
           message = existing;
         }
