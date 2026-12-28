@@ -3185,23 +3185,23 @@ export class MessageList {
     // Clock skew can put stored history after any of this run's inputs. With retainFullInput,
     // a client result can still answer the latest stored call without sharing its message ID.
     const inputIds = new Set(Array.from(this.newUserMessagesPersisted, m => m.id));
-    const continuingInput =
-      inputIds.has(latest.id) ||
-      this.messages.some(
-        m =>
-          inputIds.has(m.id) &&
-          m.content.parts.some(
-            part =>
-              part.type === 'tool-invocation' &&
-              isClientToolInvocationUpdate(part.toolInvocation.state) &&
-              latest.content.parts.some(
-                stored =>
-                  stored.type === 'tool-invocation' &&
-                  stored.toolInvocation.toolCallId === part.toolInvocation.toolCallId &&
-                  advancesToolInvocationState(stored.toolInvocation.state, part.toolInvocation.state),
-              ),
+    // A retained result from before the last question belongs to an earlier turn.
+    const question = this.messages.findLastIndex(m => inputIds.has(m.id) && (m.role === 'user' || m.role === 'signal'));
+    const continuingInput = this.messages.some((m, index) => {
+      if (index <= question || !inputIds.has(m.id)) return false;
+      if (m.id === latest.id) return true;
+      return m.content.parts.some(
+        part =>
+          part.type === 'tool-invocation' &&
+          isClientToolInvocationUpdate(part.toolInvocation.state) &&
+          latest.content.parts.some(
+            stored =>
+              stored.type === 'tool-invocation' &&
+              stored.toolInvocation.toolCallId === part.toolInvocation.toolCallId &&
+              advancesToolInvocationState(stored.toolInvocation.state, part.toolInvocation.state),
           ),
       );
+    });
     return this.messages.some(m => {
       if (!continuingInput && inputIds.has(m.id)) return true;
       return (
