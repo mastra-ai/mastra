@@ -367,6 +367,8 @@ export class ObserverRunner {
       };
     }
     result.observations = await applyTextTransform(this.hooks, 'afterObservation', result.observations, context);
+    // A hook can supply notes for blank Observer text; those notes count.
+    if (result.blankRound && result.observations.trim()) result.blankRound = false;
     return result;
   }
 
@@ -730,6 +732,7 @@ export class ObserverRunner {
         threadResult.observations,
         contextFor(threadId),
       );
+      if (threadResult.blankRound && threadResult.observations.trim()) threadResult.blankRound = false;
     }
 
     // Mark IDs only once every split request and transform succeeded.
