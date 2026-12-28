@@ -438,7 +438,7 @@ jobs:
 
       - name: Ensure npm 11.5.1+ for OIDC
         # Pinned: this job can get npm publish rights. Keep in step with setup-pnpm-node.
-        run: npm install -g npm@11.21.3
+        run: npm install -g npm@12.2.3
 
       # Fail before the version commit is pushed to main and before anything
       # publishes. See the prerelease job for --oidc and --retry-404 details.
@@ -522,7 +522,7 @@ jobs:
 
       - name: Ensure npm 11.5.1+ for OIDC
         # Pinned: this job can publish to npm. Keep in step with setup-pnpm-node.
-        run: npm install -g npm@11.21.3
+        run: npm install -g npm@12.2.3
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
