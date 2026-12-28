@@ -118,6 +118,13 @@ describe('DatasetItems', () => {
       expect(screen.getByRole('button', { name: '1 selected' })).toBeTruthy();
     });
 
+    it('names the import menu after what it opens', () => {
+      renderItems();
+
+      expect(screen.getByRole('button', { name: 'Import items' })).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Dataset actions menu' })).toBeNull();
+    });
+
     it('triggers the add item action once when pressing C', () => {
       const onAdd = vi.fn();
       renderItems({ onAdd });

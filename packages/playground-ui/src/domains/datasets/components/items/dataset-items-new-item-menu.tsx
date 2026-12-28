@@ -22,7 +22,7 @@ export function DatasetItemsNewItemMenu({ onAdd, onImportCsv, onImportJson }: Da
       </CreateButton>
       <DropdownMenu>
         <DropdownMenu.Trigger asChild>
-          <Button size="icon-md" aria-label="Dataset actions menu">
+          <Button size="icon-md" aria-label="Import items">
             <IconChevronDownMedium />
           </Button>
         </DropdownMenu.Trigger>
