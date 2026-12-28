@@ -360,67 +360,27 @@ jobs:
           compression-level: 0
           retention-days: 1
 
-  # The app key and its tokens stay out of any job that installs dependencies: install
-  # scripts could rewrite ./.github/actions/app-auth before it runs, or plant a git hook or
-  # credential helper that captures the token on push. So the release is three jobs:
-  # stable_version pushes the version commit, stable installs and publishes with no app
-  # credentials, and stable_tags pushes the tags stable made and notifies linked issues.
-  stable_version:
+  # Checks every publishable package exists on npm and trusts this workflow, before the
+  # version commit is pushed and before anything publishes. It runs the repo's script, so
+  # it gets no app credentials. It checks out what stable_build checks out, not the base
+  # stable_build reports (an untrusted output): package names don't change when versioning.
+  stable_preflight:
     needs: stable_build
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 15
     env:
       RELEASE_BRANCH: ${{ startsWith(github.ref, 'refs/heads/release/') }}
-      PUSH: ${{ needs.stable_build.outputs.versioned == 'true' && !inputs.dry_run }}
     permissions:
       contents: read
       id-token: write
-    outputs:
-      # The commit stable publishes from: the pushed version commit, or the built base
-      # when nothing is pushed (stable then applies the version patch itself).
-      ref: ${{ steps.release-commit.outputs.ref }}
     steps:
-      - name: Initial checkout
+      - name: Checkout
         uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
         timeout-minutes: 20
         with:
+          ref: ${{ env.RELEASE_BRANCH == 'true' && github.sha || 'main' }}
           fetch-depth: 1
           persist-credentials: false
-
-      # Nothing in this job installs dependencies, so loading app-auth from the
-      # checkout is safe.
-      - name: Dane App Auth
-        id: app-auth
-        if: env.PUSH == 'true'
-        uses: ./.github/actions/app-auth
-        with:
-          client-id: ${{ vars.DANE_CLIENT_ID }}
-          private-key: ${{ secrets.DANE_APP_PRIVATE_KEY }}
-          repositories: ${{ github.event.repository.name }}
-          permission-contents: write
-
-      # The commit stable_build built (it checked that it is the approved one).
-      - name: Re-checkout
-        uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
-        timeout-minutes: 20
-        with:
-          ref: ${{ needs.stable_build.outputs.base }}
-          fetch-depth: 0
-          filter: blob:none
-          persist-credentials: false
-
-      - name: Download build output
-        if: env.PUSH == 'true'
-        uses: actions/download-artifact@484a0b528fb4d7bd804637ccb632e47a0e638317
-        with:
-          name: stable-build-output
-          path: ${{ runner.temp }}
-
-      - name: Commit the version changes
-        if: env.PUSH == 'true'
-        run: |
-          git apply --index "$RUNNER_TEMP/version.patch"
-          git commit -m 'chore: version - exit prerelease mode' --no-verify
 
       # The preflight script only needs pnpm to list the workspace, not installed
       # dependencies.
@@ -440,14 +400,158 @@ jobs:
         # Pinned: this job can get npm publish rights. Keep in step with setup-pnpm-node.
         run: npm install -g npm@12.2.3
 
-      # Fail before the version commit is pushed to main and before anything
-      # publishes. See the prerelease job for --oidc and --retry-404 details.
+      # See the prerelease job for --oidc and --retry-404 details.
       - name: Preflight - verify publishable packages exist on npm and trust this workflow
         run: node .github/scripts/check-npm-packages-exist.mjs --oidc --retry-404 300000
 
+  # The app key and its tokens stay out of any job that installs dependencies or runs repo
+  # code: install scripts could rewrite ./.github/actions/app-auth before it runs, or plant a
+  # git hook or credential helper that captures the token on push. So the release is split:
+  # stable_version only checks, commits and pushes the version commit; stable installs and
+  # publishes with no app credentials; stable_tags pushes the tags stable made; and
+  # stable_notify comments on linked issues with the job token.
+  #
+  # stable_build ran dependency code, so its outputs are untrusted: this job checks that
+  # the base is the commit a stable release may ship, and that the patch only bumps
+  # versions, before committing it. Nothing from the checkout is run.
+  stable_version:
+    needs: [stable_build, stable_preflight]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      RELEASE_BRANCH: ${{ startsWith(github.ref, 'refs/heads/release/') }}
+      PUSH: ${{ needs.stable_build.outputs.versioned == 'true' && !inputs.dry_run }}
+    permissions:
+      contents: read
+    outputs:
+      # The commit stable publishes from: the pushed version commit, or the built base
+      # when nothing is pushed (stable then applies the version patch itself).
+      ref: ${{ steps.release-commit.outputs.ref }}
+    steps:
+      - name: Initial checkout
+        uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
+        timeout-minutes: 20
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      # Loaded from the workflow's own checkout, before anything from stable_build is
+      # touched. Nothing in this job installs dependencies or runs repo code.
+      - name: Dane App Auth
+        id: app-auth
+        if: env.PUSH == 'true'
+        uses: ./.github/actions/app-auth
+        with:
+          client-id: ${{ vars.DANE_CLIENT_ID }}
+          private-key: ${{ secrets.DANE_APP_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+
+      - name: Re-checkout
+        uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
+        timeout-minutes: 20
+        with:
+          ref: ${{ needs.stable_build.outputs.base }}
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+
+      # GitHub serves any commit by SHA from this repo, including unmerged fork heads, so
+      # the SHA alone proves nothing. Same rule stable_build applies before building.
+      - name: Check the base is the commit to ship
+        env:
+          BASE: ${{ needs.stable_build.outputs.base }}
+        run: |
+          if [[ ! "$BASE" =~ ^[0-9a-f]{40}$ || "$(git rev-parse HEAD)" != "$BASE" ]]; then
+            echo "::error::stable_build reported an unexpected base: $BASE"; exit 1
+          fi
+          if [[ "$RELEASE_BRANCH" == 'true' ]]; then
+            git fetch --quiet origin "refs/heads/$GITHUB_REF_NAME"
+            head=$(git rev-parse FETCH_HEAD)
+            if [[ "$BASE" != "$GITHUB_SHA" ]]; then
+              others=$(git diff --name-only "$GITHUB_SHA" "$BASE" \
+                | grep -vE '(^|/)package\.json$|(^|/)CHANGELOG\.md$|^\.changeset/' || true)
+              if [[ "$BASE" != "$head" || "$(git rev-parse "$BASE^")" != "$GITHUB_SHA" ]] \
+                || git cat-file -e "$BASE:.changeset/pre.json" 2>/dev/null || [[ -n "$others" ]]; then
+                echo "::error::$BASE is neither the dispatched commit $GITHUB_SHA nor its stable version commit."; exit 1
+              fi
+            fi
+          else
+            git fetch --quiet origin refs/heads/main
+            if ! git merge-base --is-ancestor "$BASE" FETCH_HEAD; then
+              echo "::error::$BASE is not on main."; exit 1
+            fi
+          fi
+
+      - name: Download build output
+        if: env.PUSH == 'true'
+        uses: actions/download-artifact@484a0b528fb4d7bd804637ccb632e47a0e638317
+        with:
+          name: stable-build-output
+          path: ${{ runner.temp }}
+
+      - name: Setup Node.js 24.x
+        if: env.PUSH == 'true'
+        uses: actions/setup-node@04be95cf3511ea51ebf9f224ddfb99cc7ab87cd4
+        with:
+          node-version: 24.22.1
+          package-manager-cache: false
+
+      - name: Apply and check the version changes
+        if: env.PUSH == 'true'
+        run: |
+          git apply --index "$RUNNER_TEMP/version.patch"
+          fail() { echo "::error::$1"; exit 1; }
+          json=()
+          while IFS=$'\t' read -r status path; do
+            case "$status:$path" in
+              M:package.json | M:*/package.json) json+=("$path") ;;
+              [AM]:CHANGELOG.md | [AM]:*/CHANGELOG.md) ;;
+              D:.changeset/*) ;;
+              *) fail "The version patch changes $path ($status); only package.json versions, CHANGELOG.md and consumed .changeset files may change." ;;
+            esac
+          done < <(git diff --cached --name-status --no-renames)
+          while read -r _ mode _ _ status path; do
+            if [[ "$status" != D && "$mode" != 100644 ]]; then fail "The version patch gives $path mode $mode."; fi
+          done < <(git diff --cached --raw --no-renames --no-abbrev | sed 's/^://')
+          if (( ${#json[@]} )); then
+            node -e '
+              const { execFileSync } = require("node:child_process");
+              const read = spec => JSON.parse(execFileSync("git", ["show", spec], { encoding: "utf8" }));
+              const deps = new Set(["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"]);
+              const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+              const sortedKeys = o => Object.keys(o ?? {}).sort();
+              for (const file of process.argv.slice(1)) {
+                const before = read(`HEAD:${file}`), after = read(`:${file}`);
+                const ok =
+                  same(sortedKeys(before), sortedKeys(after)) &&
+                  Object.keys(before).every(key =>
+                    key === "version"
+                      ? /^[0-9A-Za-z.+-]+$/.test(after.version)
+                      : deps.has(key)
+                        ? same(sortedKeys(before[key]), sortedKeys(after[key])) &&
+                          Object.keys(before[key] ?? {}).every(
+                            dep => before[key][dep] === after[key][dep] || /^(workspace:)?[0-9A-Za-z.^~<>=|* -]+$/.test(after[key][dep]),
+                          )
+                        : same(before[key], after[key]),
+                  );
+                if (!ok) {
+                  console.log(`::error::The version patch changes more than versions and dependency ranges in ${file}.`);
+                  process.exit(1);
+                }
+              }' "${json[@]}"
+          fi
+          echo "Version patch checked: ${#json[@]} package.json files, versions and dependency ranges only."
+
+      # app-auth set the app's git identity.
+      - name: Commit the version changes
+        if: env.PUSH == 'true'
+        run: |
+          git commit -m 'chore: version - exit prerelease mode' --no-verify
+
       - name: Push version changes
         if: env.PUSH == 'true'
-        run: git push origin "HEAD:refs/heads/$PUSH_BRANCH"
+        run: git -c core.hooksPath=/dev/null push origin "HEAD:refs/heads/$PUSH_BRANCH"
         env:
           # A credential helper for this step only hands git the token.
           DANE_TOKEN: ${{ steps.app-auth.outputs.token }}
@@ -474,6 +578,7 @@ jobs:
     outputs:
       core-version: ${{ steps.core-version.outputs.version }}
       core-minor-or-major: ${{ steps.core-version.outputs.minor_or_major }}
+      has-tags: ${{ steps.tags.outputs.has-tags }}
     steps:
       - name: Checkout the release commit
         uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
@@ -582,24 +687,41 @@ jobs:
 
       # Tags are made here, where changesets is installed, and handed to stable_tags as a
       # bundle of tag objects only. Nothing here can push them.
+      # Changesets makes annotated tags but ignores git's exit code, so without an identity
+      # it would report the tags and make none. Check every tag it reports exists.
       - name: Add tags
+        id: tags
         if: ${{ !inputs.dry_run }}
+        env:
+          GIT_COMMITTER_NAME: github-actions[bot]
+          GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
         run: |
-          pnpm changeset git-tag
+          pnpm changeset git-tag | tee "$RUNNER_TEMP/git-tag.log"
+          reported=$(grep -c 'New tag:' "$RUNNER_TEMP/git-tag.log" || true)
+          missing=0
+          while read -r tag; do
+            if ! git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+              echo "::error::Changesets reported $tag, but git has no such tag."; missing=1
+            fi
+          done < <(sed -n 's/.*New tag:[[:space:]]*//p' "$RUNNER_TEMP/git-tag.log")
+          if (( missing )); then exit 1; fi
           mapfile -t tags < <(git tag --points-at HEAD)
-          echo "Made ${#tags[@]} tags"
+          echo "Changesets made $reported new tags; ${#tags[@]} tags point at the release commit"
           mkdir -p "$RUNNER_TEMP/release-tags"
           if (( ${#tags[@]} )); then
             git bundle create "$RUNNER_TEMP/release-tags/tags.bundle" "${tags[@]/#/refs/tags/}" ^HEAD
+            echo "has-tags=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has-tags=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Upload tags
-        if: ${{ !inputs.dry_run }}
+        if: ${{ !inputs.dry_run && steps.tags.outputs.has-tags == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: stable-release-tags
           path: ${{ runner.temp }}/release-tags
-          if-no-files-found: ignore
+          if-no-files-found: error
           retention-days: 1
 
   stable_tags:
@@ -621,13 +743,13 @@ jobs:
       # the checkout is safe.
       - name: Dane App Auth
         id: app-auth
+        if: needs.stable.outputs.has-tags == 'true'
         uses: ./.github/actions/app-auth
         with:
           client-id: ${{ vars.DANE_CLIENT_ID }}
           private-key: ${{ secrets.DANE_APP_PRIVATE_KEY }}
           repositories: ${{ github.event.repository.name }}
           permission-contents: write
-          permission-issues: write
 
       - name: Checkout the release commit
         uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
@@ -638,6 +760,7 @@ jobs:
           persist-credentials: false
 
       - name: Download tags
+        if: needs.stable.outputs.has-tags == 'true'
         uses: actions/download-artifact@484a0b528fb4d7bd804637ccb632e47a0e638317
         with:
           name: stable-release-tags
@@ -669,6 +792,7 @@ jobs:
           echo "Imported $count tags"
 
       - name: Push tags
+        if: needs.stable.outputs.has-tags == 'true'
         env:
           # A credential helper for this step only hands git the token.
           DANE_TOKEN: ${{ steps.app-auth.outputs.token }}
@@ -685,11 +809,28 @@ jobs:
             refs=()
             for tag in "${tags[@]:i:10}"; do refs+=("refs/tags/$tag:refs/tags/$tag"); done
             for attempt in 1 2 3; do
-              if git push origin "${refs[@]}"; then break; fi
+              if git -c core.hooksPath=/dev/null push origin "${refs[@]}"; then break; fi
               if [[ $attempt == 3 ]]; then exit 1; fi
               sleep $((attempt * 15))
             done
           done
+
+  # Installs and runs the notification script, so it uses the job token, which can only
+  # write issues, and no app credentials.
+  stable_notify:
+    needs: stable_tags
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
+        timeout-minutes: 20
+        with:
+          fetch-depth: 1
+          persist-credentials: false
 
       - uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271
         name: Install pnpm
@@ -710,7 +851,7 @@ jobs:
         working-directory: scripts/release-issue-notification
         env:
           MODE: stable-released
-          GITHUB_TOKEN: ${{ steps.app-auth.outputs.token }}
+          GITHUB_TOKEN: ${{ github.token }}
           OWNER: ${{ github.repository_owner }}
           REPO: ${{ github.event.repository.name }}
 
