@@ -15,7 +15,11 @@ agents:
     instructions: Plan the requested change. Present the plan for human approval before implementation.
     codingPrompt: true
     browser: false
-    connectionAllowlist: []
+    connectionAllowlist: [builder]
+    relationships:
+      builder: Implements your approved plans and asks what a step means. Answer from the approved plan.
+        If the answer would change the plan, tell it to report replan.
+    builtinTools: [agent_signal_send]
     # The Planner only reads the code.
     vault:
       github:
@@ -26,7 +30,11 @@ agents:
       planning if the plan is invalid.
     codingPrompt: true
     browser: false
-    connectionAllowlist: []
+    connectionAllowlist: [planner]
+    relationships:
+      planner: Wrote the plan you are building. Ask it what a step means. A wrong plan goes back through
+        the replan outcome, not a message.
+    builtinTools: [agent_signal_send]
     # The Builder pushes branches and opens pull requests.
     vault:
       github:
@@ -37,11 +45,27 @@ agents:
       request changes. Do not merge.
     codingPrompt: true
     browser: false
+    # No teammates, so the review stays independent of whoever planned or built the change.
     connectionAllowlist: []
     # Posting a pull request review needs write access.
     vault:
       github:
         preset: code
+knowledge:
+  # Every agent sees this page on every run.
+  - key: guidance
+    name: Team guidance
+    body: |-
+      Goal: turn requests into reviewed pull requests that do what was asked, with a person approving
+      every plan and every merge.
+
+      Who does what, all through the Work board:
+      - Planner turns a request into a plan. A person approves it before any code is written.
+      - Builder implements the approved plan and opens the pull request. It can message the Planner
+        about what a step means.
+      - Reviewer checks the pull request against the request, the plan and the tests. It works from the
+        card and the pull request only, so its review stays independent. Changes go back to Builder.
+      - A person merges.
 factory:
   boards:
     work:
