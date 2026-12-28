@@ -287,7 +287,8 @@ export function getBranchingTests(name: string, createContext: () => Promise<Bra
             ]),
           }),
         });
-        const memory = new Memory({ storage, options: { observationalMemory: { model: observer } } });
+        // Branching clones the OM record. Keep the mock's functions off its own enumerable properties.
+        const memory = new Memory({ storage, options: { observationalMemory: { model: Object.create(observer) } } });
         let release!: () => void;
         const gate = new Promise<void>(resolve => {
           release = resolve;
