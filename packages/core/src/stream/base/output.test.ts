@@ -1156,6 +1156,25 @@ describe('MastraModelOutput', () => {
       expect(finishPayload?.totalUsage).toMatchObject({ inputTokens: 0, outputTokens: 0, totalTokens: 0 });
     });
 
+    it('parks a partial resume that ends without a new suspension chunk', async () => {
+      const options = {
+        model: { modelId: 'test-model', provider: 'test', version: 'v3' as const },
+        messageList: new MessageList({ threadId: 'test-thread' }),
+        messageId: 'msg-1',
+        options: { runId: 'test-run' },
+      };
+      const original = new MastraModelOutput({ ...options, stream: createChunkStream([]) });
+      const resumed = new MastraModelOutput({
+        ...options,
+        stream: createChunkStream([]),
+        initialState: original.serializeState({ usage: { inputTokens: 1, outputTokens: 2, totalTokens: 3 } }),
+      });
+      expect(resumed.status).toBe('running');
+      await resumed.consumeStream();
+      expect(resumed.status).toBe('suspended');
+      expect(await resumed.finishReason).toBe('suspended');
+    });
+
     it('persists incomplete counters across stream state restoration', () => {
       const runId = 'test-run';
       const original = new MastraModelOutput({
