@@ -180,7 +180,7 @@ describe('renderReviewStatusComment', () => {
     expect(body).not.toContain(GIF);
     expect(body).toContain('### 🔁 Review complete: changes requested');
     expect(body).toContain(
-      `> <sub>Reviewed [\`bbbbbbb\`](https://github.com/acme/app/commit/${reviewed}) · took 2m 5s</sub>`,
+      `> <sub>Reviewed [\`bbbbbbb\`](https://github.com/acme/app/commit/${reviewed}), took 2m 5s</sub>`,
     );
     expect(body).not.toContain('Started on');
     expect(body).not.toContain('|');
@@ -207,7 +207,7 @@ describe('renderReviewStatusComment', () => {
     );
     expect(body).toContain('### ☑️ Review finished');
     expect(body).toContain('The review run ended without reporting an outcome for this pass.');
-    expect(body).toContain('> <sub>Started on `aaaaaaa` · took 1m 28s</sub>');
+    expect(body).toContain('> <sub>Started on `aaaaaaa`, took 1m 28s</sub>');
     expect(body).not.toContain('Reviewed');
   });
 
@@ -237,7 +237,7 @@ describe('renderReviewStatusComment', () => {
     expect(body).toContain('### ❌ Review failed');
     expect(body).toContain("The review did not finish: `boom ''' <script>`");
     expect(body).toContain('Request a review from Shipyard again to retry.');
-    expect(body).toContain('> <sub>Started on `aaaaaaa` · took 1m 1s</sub>');
+    expect(body).toContain('> <sub>Started on `aaaaaaa`, took 1m 1s</sub>');
     expect(body).not.toMatch(/Reviewed|Attempt|\|/);
     expect(body).not.toContain(GIF);
   });
@@ -280,7 +280,7 @@ describe('session link', () => {
         stats: { review: { label: 'approve', sentBack: false, verdict: true }, reviewedHeadSha: HEAD },
       }),
     );
-    expect(done).toContain(`· [Factory session](${SESSION})</sub>`);
+    expect(done).toContain(`, [Factory session](${SESSION})</sub>`);
   });
 
   it('drops session links that could break out of the comment', () => {
