@@ -72,6 +72,7 @@ import { mergeToolResultProviderMetadata } from './utils/response-item-metadata'
 import { stampPart, stampToolPartUpdate } from './utils/stamp-part';
 import {
   advancesToolInvocationState,
+  advancesToolPart,
   isClientToolInvocationUpdate,
   isTerminalToolInvocationState,
 } from './utils/tool-invocation-state';
@@ -170,15 +171,6 @@ function mergeBackgroundTasks(
       isPlainRecord(existingTask) && isPlainRecord(incomingTask) ? { ...existingTask, ...incomingTask } : incomingTask;
   }
   return merged;
-}
-
-function advancesToolPart(current: MastraToolInvocationPart, incoming: MastraToolInvocationPart): boolean {
-  if (advancesToolInvocationState(current.toolInvocation.state, incoming.toolInvocation.state)) return true;
-  const currentTask = current.providerMetadata?.mastra?.backgroundTask as { status?: string } | undefined;
-  const incomingTask = incoming.providerMetadata?.mastra?.backgroundTask as { status?: string } | undefined;
-  return (
-    currentTask?.status === 'running' && (incomingTask?.status === 'completed' || incomingTask?.status === 'failed')
-  );
 }
 
 /** Whether `incoming` holds an earlier state of a tool call that `current` has already moved past. */

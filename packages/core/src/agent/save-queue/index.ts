@@ -5,6 +5,7 @@ import type { MastraMemory } from '../../memory/memory';
 import { isRunFenceConflictError } from '../../storage/run-fencing';
 import { filterMessagesForPersistence } from '../filter-messages-for-persistence';
 import type { MastraDBMessage, MessageList } from '../message-list';
+import { advancesToolPart, isUnfinishedToolPart } from '../message-list/utils/tool-invocation-state';
 import { noteThreadMessagesSaved } from '../thread-saves';
 
 export interface FlushMessagesOptions {
@@ -170,12 +171,12 @@ export class SaveQueueManager {
       return message.content.parts.every(
         part =>
           part.type !== 'tool-invocation' ||
-          part.toolInvocation.state !== 'call' ||
+          !isUnfinishedToolPart(part) ||
           current.content.parts.some(
             p =>
               p.type === 'tool-invocation' &&
               p.toolInvocation.toolCallId === part.toolInvocation.toolCallId &&
-              p.toolInvocation.state === 'call',
+              !advancesToolPart(part, p),
           ),
       );
     });
@@ -195,7 +196,7 @@ export class SaveQueueManager {
     const history = new Set(
       messageList
         .getMessagesToResave()
-        .filter(m => m.content.parts.some(p => p.type === 'tool-invocation' && p.toolInvocation.state === 'call'))
+        .filter(m => m.content.parts.some(p => p.type === 'tool-invocation' && isUnfinishedToolPart(p)))
         .map(m => m.id),
     );
     if (history.size) {
