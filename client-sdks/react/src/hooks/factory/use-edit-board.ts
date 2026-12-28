@@ -1,9 +1,4 @@
-import type {
-  BoardCatalogResponse,
-  FactoryRequestError,
-  ReplaceBoardBody,
-  StoredBoardResponse,
-} from '@mastra/client-js';
+import type { BoardCatalogResponse, ReplaceBoardBody, StoredBoardResponse } from '@mastra/client-js';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import type { UseMutationResult } from '@tanstack/react-query';
 
@@ -65,10 +60,9 @@ export function useEditBoardMutation(
         catalog => catalog && { ...catalog, boards: withBoardEdits(catalog.boards, [{ boardKey, edit }]) },
       );
     },
-    onError: error => {
-      if ((error as Partial<FactoryRequestError>).code === 'revision_mismatch') {
-        void queryClient.invalidateQueries({ queryKey: boardQueryKey, exact: true });
-      }
+    // Someone else may have saved the board, or this save landed and only its answer was lost: read it again.
+    onError: () => {
+      void queryClient.invalidateQueries({ queryKey: boardQueryKey, exact: true });
     },
     // The catalog serves the board to the rest of the app. Not awaited: the next edit doesn't need it.
     onSettled: () => {

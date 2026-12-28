@@ -62,7 +62,7 @@ function boardServer({ canEdit = true }: { canEdit?: boolean } = {}) {
   const boards = new Map([STORED, BUGS].map(board => [board.key, board]));
   let catalogReads = 0;
   const saves: ReplaceBoardBody[] = [];
-  const held: (() => void)[] = [];
+  const held: ((answer: 'answer' | 'lose') => void)[] = [];
   server.use(
     http.get(`${API}/boards`, () => {
       catalogReads += 1;
@@ -75,7 +75,7 @@ function boardServer({ canEdit = true }: { canEdit?: boolean } = {}) {
     http.patch<{ key: string }, ReplaceBoardBody>(`${API}/boards/:key`, async ({ request, params }) => {
       const body = await request.json();
       saves.push(body);
-      await new Promise<void>(resolve => held.push(resolve));
+      const answer = await new Promise<'answer' | 'lose'>(resolve => held.push(resolve));
       const stored = boards.get(params.key)!;
       if (body.expectedRevision !== stored.revision) {
         return HttpResponse.json({ error: 'revision_mismatch', message: 'Board changed' }, { status: 409 });
@@ -91,6 +91,7 @@ function boardServer({ canEdit = true }: { canEdit?: boolean } = {}) {
         revision: body.expectedRevision + 1,
       };
       boards.set(params.key, board);
+      if (answer === 'lose') return HttpResponse.error();
       return HttpResponse.json({ board, canEdit } satisfies StoredBoardResponse);
     }),
   );
@@ -99,7 +100,12 @@ function boardServer({ canEdit = true }: { canEdit?: boolean } = {}) {
     catalogReads: () => catalogReads,
     answerSave: async () => {
       await waitFor(() => expect(held).not.toHaveLength(0));
-      held.shift()!();
+      held.shift()!('answer');
+    },
+    /** Stores the save, but the connection drops before its answer gets back. */
+    loseAnswer: async () => {
+      await waitFor(() => expect(held).not.toHaveLength(0));
+      held.shift()!('lose');
     },
     /** Someone else saves the Work board. */
     changeElsewhere: (change: Partial<StoredBoard>) => {
@@ -197,6 +203,27 @@ describe('Editing a board outside its settings', () => {
       expect(await act(() => second)).toBe('saved');
       // The save starts from the board the other person stored, so their name stays.
       expect(saves[1]).toMatchObject({ name: 'Delivery', expectedRevision: 5 });
+    });
+  });
+
+  describe("when a save's answer is lost", () => {
+    it('saves the next edit from the board the server stored', async () => {
+      const { saves, answerSave, loseAnswer } = boardServer();
+      const { result } = renderBoard();
+      await waitFor(() => expect(result.current.canEdit).toBe(true));
+
+      let edits!: Promise<string>[];
+      act(() => {
+        edits = [
+          settled(result.current.column.mutateAsync({ phase: { id: 'planning', name: 'Design' } })),
+          settled(result.current.sidebar.mutateAsync({ name: 'Delivery' })),
+        ];
+      });
+      await loseAnswer();
+      expect(await act(() => edits[0]!)).not.toBe('saved');
+      await answerSave();
+      expect(await act(() => edits[1]!)).toBe('saved');
+      expect(saves[1]).toMatchObject({ expectedRevision: 5, phases: [{}, { name: 'Design' }] });
     });
   });
 
