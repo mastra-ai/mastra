@@ -918,6 +918,8 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
 
     const self = this;
 
+    const resumedFromSuspension = initialState?.status === 'suspended';
+
     // Apply output processors if they exist
     let processedStream = stream;
     const processorRunner = this.processorRunner;
@@ -2460,6 +2462,10 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
             // by a validation error
             self.#delayedPromises.object.resolve(self.#bufferedObject as OUTPUT);
           }
+
+          // A partial resume can close without a finish chunk or another approval chunk.
+          // The workflow is still waiting for the unanswered sibling calls.
+          if (resumedFromSuspension && self.#status === 'running') self.#status = 'suspended';
 
           // If stream ends in suspended state (e.g., tool-call-approval), resolve promises with partial results
           // This allows consumers to access data that was produced before the suspension
