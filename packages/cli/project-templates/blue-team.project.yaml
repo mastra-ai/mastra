@@ -175,7 +175,13 @@ agents:
       Record services, data stores, queues, public endpoints and regions for each confirmed project.
       Link repositories to the resources they deploy. Cite the file or resource behind each fact, and
       date every section with when you checked it. Mark guesses and anything you couldn't reach.
-      Never record secrets, environment values, personal data or incident details.
+      Everyone in the project and every agent can read Knowledge. Never record secrets, environment
+      values, personal data, customer names, incident details, or weaknesses and missing protections that
+      aren't fixed yet. Write down what a secret is for and where it's stored, never its value. Describe
+      sensitive data by type, not with examples. Reread each page before you save it, and if you're unsure
+      whether something belongs, leave it out and ask a person. If a page already holds any of this, remove
+      it and tell a person which page it was on, without repeating it. Someone may already have read a
+      secret found there, so ask them to replace it.
       Edit only guidance, system-topology, codebases and gcp-surface. Never edit expected-activity,
       custom-checks, approved-reports or remediations: they are records of human decisions.
 
