@@ -38,7 +38,6 @@
   "private": true,
   "scripts": {
     "changeset": "tsx packages/_changeset-cli/src/index.ts",
-    "check:adapter-tiers": "tsc -p scripts/tsconfig.check-core-imports.json && tsx scripts/check-adapter-tiers.ts",
     "check:core-imports": "node --test scripts/check-core-imports.test.mjs && tsc -p scripts/tsconfig.check-core-imports.json && tsx scripts/check-core-imports.ts",
     "ci:publish": "pnpm publish -r",
     "build": "pnpm turbo build --filter \"!./examples/*\" --filter \"!./examples/**/*\"",
