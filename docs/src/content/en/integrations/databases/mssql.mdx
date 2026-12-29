@@ -81,14 +81,13 @@ The script prints `Storage works`. If it throws, check `DATABASE_URL`, that the 
 
 - A thread has one active run at a time. After a crash, another server can take the thread over.
 - A [signal](/docs/signals/overview) sent to a running evented agent is stored in the database and reaches the run on any server.
-- An evented step that's delivered twice doesn't save its result twice.
 - Working memory and thread metadata updates from several servers are merged.
 
 The servers also need to share a PubSub backend and a server cache. See [running across processes](/docs/signals/running-across-processes#configuration) for the configuration.
 
 ### Compatibility level
 
-Stored signals and storage version 2 need a database compatibility level of 130 or higher. A database restored from an older SQL Server can have a lower one. Check it with this query:
+Stored signals and storage version 2 need a database compatibility level of 130 or higher. Check it with this query:
 
 ```sql
 SELECT compatibility_level FROM sys.databases WHERE name = DB_NAME();
@@ -96,7 +95,7 @@ SELECT compatibility_level FROM sys.databases WHERE name = DB_NAME();
 
 ### Storage version 2
 
-Evented agents save only what changed at each step. To store a workflow's runs the same way, set the experimental [`storageVersion`](/reference/workflows/workflow) option:
+Storage version 2 saves only what changed at each step. To use it for a workflow, set the experimental [`storageVersion`](/reference/workflows/workflow) option:
 
 ```typescript title="src/mastra/workflows/report.ts"
 import { createWorkflow } from '@mastra/core/workflows'
@@ -208,7 +207,7 @@ Pass `connectionString`, the separate connection fields, or `pool`.
       name: 'skipDefaultIndexes',
       type: 'boolean',
       description:
-        "Doesn't create the default indexes. Create your own index on `mastra_messages` that starts with `thread_id`, or each read of a thread's messages or signals scans the table.",
+        "Doesn't create the default indexes. Create your own index on `mastra_messages` that starts with `thread_id`.",
       isOptional: true,
       defaultValue: 'false',
     },
@@ -250,6 +249,4 @@ await memoryStore.updateThreadResourceId({ threadId: 'thread-1', resourceId: 'us
 
 ## Limits
 
-- Run, workflow, thread, and message IDs can have up to 255 characters. With storage version 2, step IDs can have up to 512.
-- Thread and message IDs follow the collation of the database. Most collations ignore case, so `Thread-1` and `thread-1` are the same thread.
-- Thread IDs that start with `mastra-queue:` are reserved.
+Run, workflow, thread, and message IDs can have up to 255 characters.
