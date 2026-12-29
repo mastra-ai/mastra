@@ -1,6 +1,5 @@
 import React from 'react';
 import type { ReactNode } from 'react';
-import Markdown from 'react-markdown';
 import type { ToolCardProps } from '../tool-card';
 import { BackgroundTaskMetadataDialogTrigger } from './background-task-metadata-dialog';
 import type { MessageMetadata } from '@/domains/chat';
@@ -14,6 +13,7 @@ import type { ActivityStatus } from '@/ds/components/ai/activity';
 import { ToolCallMono } from '@/ds/components/ai/tool-call';
 import { Button } from '@/ds/components/Button';
 import { CodeEditor } from '@/ds/components/CodeEditor';
+import { MarkdownRenderer } from '@/ds/components/MarkdownRenderer';
 
 type TextMessage = {
   type: 'text';
@@ -32,6 +32,14 @@ type ToolMessage = {
 export type AgentMessage = TextMessage | ToolMessage;
 
 const DelegationIcon = agentGlyph('delegating');
+
+/** Only the last message grows, and only while the call runs: a chat waiting for its user counts as running too. */
+function messageBeingWritten(
+  messages: AgentMessage[],
+  { status, waitsForUser }: { status: ActivityStatus; waitsForUser: boolean },
+): AgentMessage | undefined {
+  return status === 'running' && !waitsForUser ? messages.at(-1) : undefined;
+}
 
 export interface AgentBadgeProps extends Omit<ToolApprovalRequest, 'toolCalled'> {
   agentId: string;
@@ -103,12 +111,9 @@ export const AgentBadge = ({
   const isError = status === 'error';
   const shouldCollapseContent = isComplete && !isError && !toolApprovalMetadata && !keepOpenForStreamingChildMessages;
   const shownError = isError ? errorText : undefined;
-  const hasBody =
-    Boolean(onLoadPrevious) ||
-    messages.length > 0 ||
-    Boolean(shownError) ||
-    Boolean(suspendPayload) ||
-    awaitsToolApproval({ toolApprovalMetadata, toolCalled });
+  const waitsForUser = Boolean(suspendPayload) || awaitsToolApproval({ toolApprovalMetadata, toolCalled });
+  const hasBody = Boolean(onLoadPrevious) || messages.length > 0 || Boolean(shownError) || waitsForUser;
+  const writing = messageBeingWritten(messages, { status, waitsForUser });
 
   let suspendPayloadSlot =
     typeof suspendPayload === 'string' ? (
@@ -159,7 +164,11 @@ export const AgentBadge = ({
 
           {messages.map((message, index) => {
             if (message.type === 'text') {
-              return <Markdown key={index}>{message.content}</Markdown>;
+              return (
+                <MarkdownRenderer key={index} size="caption" streaming={message === writing}>
+                  {message.content}
+                </MarkdownRenderer>
+              );
             }
 
             let result;
