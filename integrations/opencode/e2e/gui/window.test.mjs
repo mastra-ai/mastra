@@ -1,8 +1,13 @@
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { button, find, packageDir, startApp, status, textsOf } from './harness.mjs';
+import { status as fixture } from '../../src/__tests__/__fixtures__/status.ts';
+import { button, find, packageDir, startApp, textsOf } from './harness.mjs';
 
 // The attach guard, late status answers and the texts are tested in src/ui.
+
+const models = { observer: 'anthropic/claude-haiku-5-5', reflector: '' };
+const status = (sessionID, patch) =>
+  fixture({ pendingTokens: 12_300, observationTokens: 8_000, models, ...patch }, sessionID);
 
 let app;
 afterEach(() => {
@@ -73,6 +78,14 @@ describe('memory pill', () => {
     expect(app.pill('ses_other')).toBeUndefined();
   });
 
+  it.each([
+    [{ messageThreshold: undefined }, 'memory', 'Memory'],
+    [{ managed: false, reason: 'backlog', attach: { done: 0, total: 9 } }, 'attaching 0/9', 'Memory: attaching 0/9'],
+  ])('names itself once to a screen reader for %o', async (patch, label, title) => {
+    await start(answers(patch));
+    expect(app.pill()).toMatchObject({ label, title });
+  });
+
   it('follows the session in front, and refetches after a reconnect and every minute', async () => {
     vi.useFakeTimers();
     let pendingTokens = 1000;
@@ -98,6 +111,7 @@ describe('memory pill', () => {
   });
 
   it('toasts each activation and failure once, for sessions open in a tab on any server', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
     await start(
       {},
       {
@@ -111,19 +125,31 @@ describe('memory pill', () => {
     app.emit('local', 'activity', { ...activation, kind: 'reflection' });
     app.emit('local', 'activity', { ...activation, sessionID: 'ses_closed' });
     app.emit(REMOTE, 'activity', { ...activation, sessionID: 'ses_r', text: 'Activated' });
-    app.emit('local', 'activity', {
-      sessionID: 'ses_a',
-      at: 1002,
-      kind: 'failure',
-      text: 'Timed out',
-      role: 'reflector',
-    });
-    expect(app.toasts).toEqual([
+    const activations = [
       ['Info', 'Memory', 'Activated 2 observations'],
       ['Info', 'Memory', 'Activated'],
-      ['Error', 'Memory', 'Timed out. To use another model, set agents.mastra-reflector.model in opencode.json.'],
+    ];
+    expect(app.toasts).toEqual(activations);
+
+    const failure = { ...activation, kind: 'failure', text: 'HTTP 400 and much more', role: 'reflector' };
+    app.emit('local', 'activity', failure);
+    app.emit(REMOTE, 'activity', { ...failure, sessionID: 'ses_r' });
+    const description = "Memory could not shorten its observations. The session's memory menu has the details.";
+    expect(app.toasts.slice(2)).toEqual([
+      { title: 'Title of ses_a', description, variant: 'error' },
+      {
+        title: 'Title of ses_r',
+        description,
+        variant: 'error',
+        actions: [{ label: 'Open session', run: expect.any(Function) }],
+      },
     ]);
     expect(app.pill().tone).toBe('danger');
+    app.toasts[3].actions[0].run();
+    expect(app.focused).toEqual(['tab-ses_r']);
+    // The app keeps an error toast open; it must not stay over the Send button.
+    vi.advanceTimersByTime(10_000);
+    expect(app.toasts).toEqual(activations);
   });
 });
 
@@ -132,7 +158,7 @@ describe('memory menu', () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     const now = Date.now();
     await start(
-      answers({ phase: 'observing', lastError: { message: 'The Observer failed.', at: now } }, [
+      answers({ phase: 'observing', lastError: { message: 'The Observer failed.', at: now - 1 } }, [
         { at: now - 120_000, kind: 'observation', text: 'Observed 14 messages' },
         { at: now, kind: 'failure', text: 'Reflector timed out', role: 'reflector' },
       ]),
@@ -159,6 +185,12 @@ describe('memory menu', () => {
     ]);
     vi.setSystemTime(now + 60_000);
     expect(textsOf(app.menu())).toContain('3m');
+
+    // The same failure as the newest activity, in the same words.
+    app.emit('local', 'status.changed', {
+      status: status('ses_a', { lastError: { message: 'Reflector timed out', at: now } }),
+    });
+    expect(textsOf(app.menu()).filter(text => text === 'Reflector timed out')).toHaveLength(1);
   });
 
   it('clears memory only after the user confirms', async () => {
@@ -219,7 +251,9 @@ describe('observations dialog', () => {
     ];
     expect(textsOf(app.dialog())).toEqual(listed);
     expect(find(app.dialog(), node => node.props.fill === 'status-danger')).toBeDefined();
-    find(app.dialog(), node => node.type === 'collapsible').props.onToggle({ open: true });
+    const more = state => find(app.dialog(), node => node.props.label?.endsWith(`, ${state}`));
+    more('collapsed').props.onPress();
+    expect(more('expanded')).toBeDefined();
     expect(textsOf(app.dialog())).toEqual([
       ...listed,
       'Current task',
@@ -254,6 +288,7 @@ describe('settings page', () => {
   const row = title => find(app.settings(), node => node.type === 'settingsRow' && node.props.title === title);
   const field = title => find(row(title), node => node.type === 'field').props;
   const MESSAGES = 'Messages before observation';
+  const reads = () => app.calls.filter(call => call.method === 'settings.get').length;
 
   it('loads the thresholds when opened, checks and saves one, and refreshes the pill', async () => {
     let values = defaults;
@@ -280,7 +315,7 @@ describe('settings page', () => {
     field(MESSAGES).editor.SetText('30000');
     expect(field(MESSAGES).invalid).toBe(false);
     button(row(MESSAGES), 'Save').props.onPress();
-    await vi.waitUntil(() => row(MESSAGES).props.description.endsWith('Changed here.'));
+    await vi.waitUntil(() => textsOf(row(MESSAGES)).includes('Changed here'));
     expect(app.calls.filter(call => call.method.startsWith('settings.'))).toEqual([
       { method: 'settings.get', input: {}, server: 'local', directory: undefined },
       { method: 'settings.set', input: { messageTokens: 30000 }, server: 'local', directory: undefined },
@@ -289,10 +324,59 @@ describe('settings page', () => {
     await vi.waitUntil(() => app.pill().label === '12.3k/30k');
   });
 
+  it('loads once per opening, so it retries, shows what was saved elsewhere, and keeps what is typed', async () => {
+    vi.useFakeTimers();
+    let answer = () => {
+      throw { type: 'rpc.internal', message: 'RPC call failed' };
+    };
+    const refuse = () => {
+      throw { type: 'unavailable', message: 'unavailable', data: { reason: 'Memory is off.' } };
+    };
+    app = startApp({
+      servers: { local: { ...answers(), 'settings.get': () => answer(), 'settings.set': refuse } },
+      routed: session(),
+    });
+    // The app tells the page nothing when it opens; it only draws it, also while it loads.
+    const open = async () => {
+      app.openSettings();
+      app.settings();
+      app.settings();
+      await vi.advanceTimersByTimeAsync(1_000);
+    };
+    const close = async () => {
+      app.closeSettings();
+      await vi.advanceTimersByTimeAsync(1_000);
+    };
+    await open();
+    expect(textsOf(app.settings())).toContain('Could not load the settings.');
+    app.settings();
+    expect(reads()).toBe(1);
+
+    await close();
+    answer = () => ({ values: defaults, defaults });
+    await open();
+    field(MESSAGES).editor.SetText('70000');
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(field(MESSAGES).editor.Text()).toBe('70000');
+    expect(reads()).toBe(2);
+
+    // An error of the last visit is gone, also in the field whose text the load does not change.
+    field('Observations before reflection').onSubmit({});
+    await vi.advanceTimersByTimeAsync(0);
+    expect(field('Observations before reflection').invalid).toBe(true);
+    await close();
+    answer = () => ({ values: { ...defaults, messageTokens: 25_000 }, defaults, overridden: ['messageTokens'] });
+    await open();
+    expect(field(MESSAGES).editor.Text()).toBe('25000');
+    expect(field('Observations before reflection').invalid).toBe(false);
+    expect(reads()).toBe(3);
+  });
+
   it("says memory is not installed on this computer's server after waiting for a cold one", async () => {
     vi.useFakeTimers();
     app = startApp({ servers: { local: null }, routed: session() });
     app.openSettings();
+    app.settings();
     await vi.advanceTimersByTimeAsync(4_000);
     expect(find(app.settings(), node => node.type === 'loader')).toBeDefined();
     await vi.advanceTimersByTimeAsync(2_000);

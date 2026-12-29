@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { expect, vi } from 'vitest';
+import { expect } from 'vitest';
 import { MastraOm } from '../../src/rpc.ts';
 
 // Runs the built `dist/gui` as OpenCode Desktop does, against a fake app that keeps the rules a
@@ -20,21 +20,6 @@ const MISSING =
   'Intl Proxy Reflect globalThis global self window document navigator process fetch queueMicrotask setImmediate performance localStorage sessionStorage requestAnimationFrame WeakRef Buffer'.split(
     ' ',
   );
-
-export function status(sessionID, patch = {}) {
-  return {
-    sessionID,
-    managed: true,
-    phase: 'idle',
-    pendingTokens: 12300,
-    messageThreshold: 60000,
-    observationTokens: 8000,
-    observationThreshold: 40000,
-    bufferedChunks: 0,
-    models: { observer: 'anthropic/claude-haiku-5-5', reflector: '' },
-    ...patch,
-  };
-}
 
 function signal() {
   const callbacks = new Set();
@@ -60,7 +45,7 @@ const element = type => (props, children) => ({
 const withText = type => (content, props) => ({ type, props: props ?? {}, children: [String(content)] });
 const ui = {
   ...Object.fromEntries(
-    'box row col divider button field loader collapsible settingsRow settingsList dialogHeader'
+    'box row col divider button field loader settingsRow settingsList dialogHeader'
       .split(' ')
       .map(type => [type, element(type)]),
   ),
@@ -73,12 +58,12 @@ const ui = {
   }),
 };
 
-/** What a person reads, one entry per text; a closed collapsible hides its children. */
+/** What a person reads, one entry per text. */
 export function textsOf(node) {
   if (typeof node === 'string') return [node];
   if (!node) return [];
-  const { title, description, text, open } = node.props;
-  return [title, description, text, ...(open === false ? [] : node.children.flatMap(textsOf))].filter(Boolean);
+  const { title, description, text } = node.props;
+  return [title, description, text, ...node.children.flatMap(textsOf)].filter(Boolean);
 }
 
 export function find(node, match) {
@@ -110,7 +95,9 @@ export function startApp({ servers, routed, tabs, confined, broken = [] }) {
   let front = routed;
   let dialog;
   let route = { kind: 'session' };
-  const signals = { routed: signal(), connected: signal(), route: signal(), disposing: signal() };
+  const deferred = [];
+  const focused = [];
+  const signals = { routed: signal(), connected: signal(), disposing: signal() };
 
   const answer = async (server, method, input) => {
     const handlers = servers[server];
@@ -125,7 +112,8 @@ export function startApp({ servers, routed, tabs, confined, broken = [] }) {
   };
 
   const services = {
-    App: { Route: () => route, RouteChanged: signals.route },
+    // No `RouteChanged`: the app fires it up to a minute late for a page opened within Settings.
+    App: { Route: () => route },
     Dialog: {
       Open: id => void (dialog = id),
       ConfirmAsync: async spec => {
@@ -134,7 +122,7 @@ export function startApp({ servers, routed, tabs, confined, broken = [] }) {
       },
     },
     Layout: { OpenSettings: page => void settingsOpened.push(page) },
-    Popover: { Close: vi.fn() },
+    Popover: { Close() {} },
     Server: {
       Connected: signals.connected,
       OnEvent(prefix, options) {
@@ -155,13 +143,28 @@ export function startApp({ servers, routed, tabs, confined, broken = [] }) {
     },
     Servers: { List: () => (confined ? [confined] : Object.keys(servers)).map(key => ({ key })) },
     Sessions: { Routed: () => front, RoutedChanged: signals.routed },
-    Tabs: { List: () => (tabs ?? [front]).map(({ id, serverId }) => ({ sessionId: id, server: serverId })) },
-    Toast: Object.fromEntries(
-      ['Info', 'Success', 'Error'].map(kind => [
-        kind,
-        (title, description) => void toasts.push([kind, title, ...(description === undefined ? [] : [description])]),
-      ]),
-    ),
+    Tabs: {
+      List: () =>
+        (tabs ?? [front]).map(({ id, serverId }) => ({
+          id: `tab-${id}`,
+          sessionId: id,
+          server: serverId,
+          title: `Title of ${id}`,
+        })),
+      Focus: id => void focused.push(id),
+    },
+    Toast: {
+      ...Object.fromEntries(
+        ['Info', 'Success', 'Error'].map(kind => [
+          kind,
+          (title, description) => void toasts.push([kind, title, ...(description === undefined ? [] : [description])]),
+        ]),
+      ),
+      Show(spec) {
+        toasts.push(spec);
+        return { Dismiss: () => void toasts.splice(toasts.indexOf(spec), 1) };
+      },
+    },
   };
   const ctx = {
     id: pluginId,
@@ -181,6 +184,7 @@ export function startApp({ servers, routed, tabs, confined, broken = [] }) {
         Changed: changed,
         Version: changed.Version,
         SetText(value) {
+          if (value === text) return;
           text = value;
           changed.Fire(value);
         },
@@ -207,8 +211,10 @@ export function startApp({ servers, routed, tabs, confined, broken = [] }) {
       return draw(view);
     } finally {
       rendering = false;
+      for (const run of deferred.splice(0)) run();
     }
   };
+  const task = { defer: run => void deferred.push(run) };
 
   const modules = { '@opencode/plugin': { defineWindow: setup => setup }, '@opencode/ui': ui };
   const module = { exports: {} };
@@ -216,7 +222,7 @@ export function startApp({ servers, routed, tabs, confined, broken = [] }) {
     if (name in modules) return modules[name];
     throw new Error(`The app provides no ${name}`);
   };
-  new Function('module', 'exports', 'require', ...MISSING, source)(module, module.exports, require);
+  new Function('module', 'exports', 'require', 'task', ...MISSING, source)(module, module.exports, require, task);
   module.exports(ctx);
 
   // As the app calls a pill: no server, and no directory for a session on another server.
@@ -231,10 +237,9 @@ export function startApp({ servers, routed, tabs, confined, broken = [] }) {
     menu: () => render(view => added.pill.renderMenu(view, pillProps())),
     dialog: () => (dialog === added.dialog.id ? render(view => added.dialog.render(view, {})) : undefined),
     settings: () => render(view => added.page.render(view, {})),
-    openSettings() {
-      route = { kind: 'settings', settingsPage: `${pluginId}.${added.page.id}` };
-      signals.route.Fire(route);
-    },
+    focused,
+    openSettings: () => void (route = { kind: 'settings', settingsPage: `${pluginId}.${added.page.id}` }),
+    closeSettings: () => void (route = { kind: 'session' }),
     routeTo(session) {
       front = session;
       signals.routed.Fire(null);

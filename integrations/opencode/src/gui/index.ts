@@ -1,26 +1,41 @@
 import type { RpcSessionActivity } from '../rpc.js';
 import * as texts from '../texts.js';
-import { activityKey, recentKeys, toastText } from '../ui/format.js';
+import { activityKey, activityText, recentKeys } from '../ui/format.js';
 import { createActions } from './actions.js';
 import { plugin } from './host.js';
-import { memoryMenu } from './menu.js';
-import { addObservations } from './observations.js';
 import { addPill } from './pill.js';
 import { addSettings } from './settings.js';
 import { createStore } from './store.js';
 
 const TOAST_KEYS = 200;
+/** Milliseconds. The app keeps an error toast until it is dismissed, whatever its `duration`. */
+const FAILURE_SHOWN_FOR = 10_000;
 
 // For sessions open in a tab; every location forwards the same event, so each entry toasts once.
-function activityToasts({ Tabs, Toast }: WindowServices): (server: string, entry: RpcSessionActivity) => void {
+function activityToasts({
+  Sessions,
+  Tabs,
+  Toast,
+}: WindowServices): (server: string, entry: RpcSessionActivity) => void {
   const seen = recentKeys(TOAST_KEYS);
   return (server, entry) => {
-    const toast = toastText(entry);
-    if (toast === undefined) return;
-    const open = Tabs.List().some(tab => tab.server === server && tab.sessionId === entry.sessionID);
-    if (!open || !seen.add(activityKey(entry))) return;
-    if (toast.error) Toast.Error(texts.MEMORY, toast.text);
-    else Toast.Info(texts.MEMORY, toast.text);
+    if (entry.kind !== 'activation' && entry.kind !== 'failure') return;
+    const tab = Tabs.List().find(item => item.server === server && item.sessionId === entry.sessionID);
+    if (tab === undefined || !seen.add(activityKey(entry))) return;
+    if (entry.kind === 'activation') {
+      Toast.Info(texts.MEMORY, activityText(entry));
+      return;
+    }
+    const front = Sessions.Routed();
+    const inFront = front?.id === entry.sessionID && front.serverId === server;
+    // The menu has the error itself, which is too long for a toast.
+    const toast = Toast.Show({
+      title: tab.title,
+      description: texts.desktopFailure(entry.role),
+      variant: 'error',
+      ...(inFront ? {} : { actions: [{ label: texts.OPEN_SESSION, run: () => Tabs.Focus(tab.id) }] }),
+    });
+    setTimeout(() => toast.Dismiss(), FAILURE_SHOWN_FOR);
   };
 }
 
@@ -32,11 +47,7 @@ function activityToasts({ Tabs, Toast }: WindowServices): (server: string, entry
 export default plugin.defineWindow(ctx => {
   try {
     const store = createStore(ctx, activityToasts(ctx.services));
-    const actions = createActions(ctx.services, store);
-    const openObservations = addObservations(ctx, store);
-    addPill(ctx, store, (view, target) =>
-      memoryMenu({ services: ctx.services, store, actions, openObservations }, view, target),
-    );
+    addPill(ctx, store, createActions(ctx, store));
     addSettings(ctx, store);
   } catch (error) {
     console.error('[mastra-om] desktop part failed to start', error);

@@ -2,7 +2,7 @@ import { MockLanguageModelV2 } from '@internal/ai-sdk-v5/test';
 import type { DataOmObservationFailedPart, DataOmObservationStartPart } from '@mastra/memory/processors';
 import { describe, expect, it } from 'vitest';
 import { addMessages, observerOutput, testEngine, textModel } from '../../__tests__/test-utils/engine.js';
-import { createStatusStore } from '../status.js';
+import { createStatusStore, errorLine } from '../status.js';
 import type { StatusChange } from '../status.js';
 
 const flushed = (ms = 120) => new Promise(resolve => setTimeout(resolve, ms));
@@ -117,7 +117,7 @@ describe('memory status of a session', () => {
 
     const status = store.get('ses_4');
     expect(status.phase).toBe('idle');
-    expect(status.lastError?.message).toMatch(/^.*model not found: openai\/gpt-0 x+$/);
+    expect(status.lastError?.message).toMatch(/^.*model not found: openai\/gpt-0 x+\.\.\.$/);
     expect(status.lastError!.message.length).toBeLessThanOrEqual(200);
     expect(store.recent('ses_4')).toEqual([
       {
@@ -127,6 +127,25 @@ describe('memory status of a session', () => {
         text: expect.stringMatching(/^Observation failed( \([\d.]+k tokens\))?: .*model not found[^\n{]*$/),
       },
     ]);
+  });
+
+  it('says a background failure once, though the engine joins the error with its cause', async () => {
+    const store = createStatusStore();
+    const cause = 'The observer model call failed: The model is not on your plan. Check your billing.';
+    const writer = store.writer('ses_6');
+    const part = (type: string, data: object) => ({
+      type,
+      data: { cycleId: 'c1', operationType: 'observation', recordId: 'r', threadId: 'ses_6', ...data },
+    });
+    await writer.custom(part('data-om-buffering-start', {}));
+    const error = `${cause}: HTTP 400: ${cause}: HTTP 400`;
+    await writer.custom(part('data-om-buffering-failed', { error, tokensAttempted: 100 }));
+
+    const once = 'The observer model call failed: The model is not on your plan. Check your billing: HTTP 400';
+    expect(store.get('ses_6').lastError?.message).toBe(once);
+    expect(store.recent('ses_6').at(-1)?.text).toBe(`Background observation failed: ${once}`);
+    expect(errorLine(`${cause}: HTTP 400: ${cause}`)).toBe(once);
+    expect(errorLine('Timed out: no answer')).toBe('Timed out: no answer');
   });
 
   // The engine retries a reflection under a new cycle id and never closes the first one

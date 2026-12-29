@@ -1,6 +1,14 @@
 import { Rpc } from '@opencode/plugin/rpc';
 import { z } from 'zod';
-import { isRatio, MAX_TOKENS, MIN_MESSAGE_TOKENS, MIN_OBSERVATION_TOKENS, RPC_ID } from './constants.js';
+import {
+  isRatio,
+  MAX_TOKENS,
+  MIN_MESSAGE_TOKENS,
+  MIN_OBSERVATION_TOKENS,
+  PHASES,
+  REASONS,
+  RPC_ID,
+} from './constants.js';
 
 // Contract between the server and its UIs. No OpenTUI or `node:*` imports; the desktop window
 // imports only types from here.
@@ -34,8 +42,8 @@ export const statusSchema = z.strictObject({
    * attach turns it back on. `disabled`: `enabled: false`.
    * `invalid-options` and `error`: `lastError.message` names the option or what failed.
    */
-  reason: z.enum(['child', 'backlog', 'detached', 'disabled', 'invalid-options', 'error']).optional(),
-  phase: z.enum(['idle', 'buffering', 'observing', 'reflecting']),
+  reason: z.enum(REASONS).optional(),
+  phase: z.enum(PHASES),
   /** Unobserved message tokens. */
   pendingTokens: z.number(),
   /** Effective observation threshold, after settings and the context-window guard; unset until a hook records it. */

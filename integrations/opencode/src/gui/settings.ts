@@ -2,12 +2,11 @@ import { DEFAULT_RATIOS, isRatio } from '../constants.js';
 import type { SettingsView } from '../rpc.js';
 import * as texts from '../texts.js';
 import { failureDetail, sentences } from '../ui/actions.js';
-import { isOverridden, parseThreshold, thresholdHint, THRESHOLDS } from '../ui/format.js';
+import { isOverridden, parseThreshold, THRESHOLDS } from '../ui/format.js';
 import type { ThresholdRow } from '../ui/format.js';
 import { serverMissing } from '../ui/rpc-client.js';
 import { ui } from './host.js';
-import { ERROR, MUTED } from './look.js';
-import { MEMORY_ICON } from './pill.js';
+import { ERROR, MEMORY_ICON, MUTED } from './look.js';
 import { LOCAL_SERVER } from './store.js';
 import type { Store } from './store.js';
 
@@ -15,6 +14,9 @@ import type { Store } from './store.js';
 // server, at its default location.
 
 export const SETTINGS_PAGE = 'memory';
+
+/** Milliseconds between looks at whether the page is still open. */
+const CLOSED_CHECK = 300;
 
 const rowId = (threshold: ThresholdRow) => `${SETTINGS_PAGE}-${threshold.key}`;
 
@@ -25,7 +27,9 @@ export function addSettings(ctx: WindowContext, store: Store): void {
   const { App, Servers } = ctx.services;
   const changed = ctx.CreateSignal<[]>();
   const local = { server: LOCAL_SERVER };
+  // Counts openings: an answer for an earlier one is dropped.
   let visit = 0;
+  let loading = false;
   let settings: SettingsView | undefined;
   let failure: string | undefined;
 
@@ -40,11 +44,32 @@ export function addSettings(ctx: WindowContext, store: Store): void {
   });
   type Field = (typeof fields)[number];
 
-  const load = async () => {
-    const current = ++visit;
+  // The next opening then loads again, and the page never reloads under what the user types.
+  const forget = () => {
+    visit++;
+    loading = false;
     settings = undefined;
     failure = undefined;
+    for (const field of fields) field.error = undefined;
     changed.Fire();
+  };
+
+  // `App.RouteChanged` fires up to a minute late when the user moves within Settings
+  // (shell/panels/fast_keys.rs in OpenCode 2.7.0), so the page looks for itself while it is open.
+  const watchClosing = () => {
+    let open = false;
+    const timer = setInterval(() => {
+      if (App.Route().settingsPage === `${ctx.id}.${SETTINGS_PAGE}`) open = true;
+      else if (open) {
+        clearInterval(timer);
+        forget();
+      }
+    }, CLOSED_CHECK);
+  };
+
+  const load = async () => {
+    watchClosing();
+    const current = visit;
     try {
       const answer = await store.call('settings.get', {}, local);
       if (current !== visit) return;
@@ -60,60 +85,64 @@ export function addSettings(ctx: WindowContext, store: Store): void {
   const save = async (field: Field) => {
     if (field.saving) return;
     const { key } = field.threshold;
-    const parsed = parseThreshold(key, field.editor.Text());
+    const typed = field.editor.Text();
+    const parsed = parseThreshold(key, typed);
     if ('error' in parsed) {
       field.error = parsed.error;
       changed.Fire();
       return;
     }
+    const current = visit;
     field.error = undefined;
     field.saving = true;
     changed.Fire();
     try {
-      settings = await store.call('settings.set', { [key]: parsed.value }, local);
-      field.editor.SetText(shown(settings.values[key]));
+      const answer = await store.call('settings.set', { [key]: parsed.value }, local);
       // An idle session sends no `status.changed` after a threshold change.
       void store.refreshAll();
+      if (current === visit) {
+        settings = answer;
+        if (field.editor.Text() === typed) field.editor.SetText(shown(answer.values[key]));
+      }
     } catch (error) {
-      field.error = serverMissing(error)
-        ? texts.PAGE_NOT_INSTALLED
-        : sentences(texts.SAVE_FAILED, failureDetail(error) ?? texts.UNKNOWN_ERROR);
+      if (current === visit) {
+        field.error = serverMissing(error)
+          ? texts.PAGE_NOT_INSTALLED
+          : sentences(texts.SAVE_FAILED, failureDetail(error) ?? texts.UNKNOWN_ERROR);
+      }
     }
     field.saving = false;
     changed.Fire();
   };
 
-  // A render may not start a request, and the page has no other sign that it opened.
-  const opened = (route: RouteInfo) => {
-    if (route.settingsPage === `${ctx.id}.${SETTINGS_PAGE}` && reachable()) void load();
-  };
-  // The copy of the plugin the app fetches from a remote server lists that server only.
-  const reachable = () => Servers.List().some(server => server.key === LOCAL_SERVER);
-  App.RouteChanged.Connect(opened);
-  opened(App.Route());
-
   const row = (field: Field, current: SettingsView): UiNode => {
     const { threshold, editor, saving, error } = field;
     const id = rowId(threshold);
-    const description = [
-      threshold.description,
-      thresholdHint(threshold.key),
-      texts.projectDefault(Math.round(DEFAULT_RATIOS[threshold.key] * 100)),
-      ...(isOverridden(current, threshold.key) ? [texts.CHANGED_HERE_SENTENCE] : []),
-    ].join(' ');
+    const percent = Math.round(DEFAULT_RATIOS[threshold.key] * 100);
     return ui.col({ key: `${id}-row`, w: 'full' }, [
       ui.settingsRow(
-        { id, title: threshold.title, description },
-        ui.row({ gap: 6, align: 'center' }, [
-          ui.field({
-            key: `${id}-field`,
-            editor,
-            label: threshold.title,
-            w: 96,
-            invalid: error !== undefined,
-            onSubmit: () => void save(field),
-          }),
-          ui.button({ key: `${id}-save`, text: texts.SAVE, loading: saving, onPress: () => void save(field) }),
+        { id, title: threshold.title, description: `${threshold.description} ${texts.projectDefault(percent)}` },
+        ui.col({ gap: 4 }, [
+          ui.row({ gap: 6, align: 'center' }, [
+            ui.field({
+              key: `${id}-field`,
+              editor,
+              label: threshold.title,
+              w: 96,
+              invalid: error !== undefined,
+              onSubmit: () => void save(field),
+            }),
+            // Wide enough for its loader, so the row keeps its layout while saving.
+            ui.button({
+              key: `${id}-save`,
+              text: texts.SAVE,
+              w: 64,
+              loading: saving,
+              onPress: () => void save(field),
+            }),
+          ]),
+          isOverridden(current, threshold.key) &&
+            ui.text(texts.CHANGED_HERE_LABEL, { key: `${id}-changed`, size: 12, lineHeight: 16, color: 'text-muted' }),
         ]),
       ),
       // Pulled into the row's 20-point bottom padding, to sit under the description.
@@ -121,13 +150,16 @@ export function addSettings(ctx: WindowContext, store: Store): void {
     ]);
   };
 
-  const rows = (canReach: boolean): UiNode[] => {
-    const note = (node: UiNode) => ui.row({ key: 'memory-note', w: 'full', py: 20 }, [node]);
-    if (!canReach) return [note(ui.text(texts.SETTINGS_UNREACHABLE, MUTED))];
-    if (failure !== undefined) return [note(ui.text(failure, ERROR))];
+  const note = (node: UiNode) => ui.row({ key: 'memory-note', w: 'full', py: 20 }, [node]);
+  const content = (): UiNode[] => {
     const current = settings;
-    if (current === undefined) return [note(ui.loader())];
-    return fields.map(field => row(field, current));
+    if (current !== undefined) return fields.map(field => row(field, current));
+    if (failure !== undefined) return [note(ui.text(failure, ERROR))];
+    if (!loading) {
+      loading = true;
+      task.defer(load);
+    }
+    return [note(ui.loader())];
   };
 
   ctx.AddSettingsPage({
@@ -139,13 +171,16 @@ export function addSettings(ctx: WindowContext, store: Store): void {
       id: rowId(threshold),
       title: threshold.title,
       description: threshold.description,
-      keywords: `${texts.SETTINGS_KEYWORDS.page} ${texts.SETTINGS_KEYWORDS.threshold}`,
+      keywords: texts.SETTINGS_KEYWORDS,
     })),
-    render(view) {
-      const canReach = reachable();
-      const editors = fields.map(field => field.editor.Version()).join(':');
-      return view.Memo('memory-settings', `${changed.Version()}:${view.dark}:${canReach}:${editors}`, () =>
-        ui.settingsList({ key: 'memory-thresholds', title: texts.THRESHOLDS_HEADING }, rows(canReach)),
+    // No memo: a row reads the search highlight and the narrow layout as it is built, and the app
+    // caches the page.
+    render() {
+      // The copy of the plugin the app fetches from a remote server lists that server only.
+      const reachable = Servers.List().some(server => server.key === LOCAL_SERVER);
+      return ui.settingsList(
+        { key: 'memory-thresholds', title: texts.THRESHOLDS_HEADING },
+        reachable ? content() : [note(ui.text(texts.SETTINGS_UNREACHABLE, MUTED))],
       );
     },
   });

@@ -9,7 +9,7 @@ import * as texts from '../texts.js';
 import type { Role } from './agents.js';
 import { resourceIdOf } from './mirror.js';
 import type { ObservationTurn } from './runtime.js';
-import { errorLine } from './status.js';
+import { errorLine, withoutRepeat } from './status.js';
 import type { StatusStore } from './status.js';
 import { temporalGapHookMessage } from './temporal.js';
 import type { LiveSource } from './turn-state.js';
@@ -355,14 +355,6 @@ function finalModelFailure(part: unknown): ModelFailure | undefined {
   if (raw.retrying === true) return undefined;
   if (raw.failureKind !== 'observer-model' && raw.failureKind !== 'reflector-model') return undefined;
   return { role: raw.failureKind === 'observer-model' ? 'observer' : 'reflector', error: withoutRepeat(event.error) };
-}
-
-// Mastra's formatOmError should not repeat the text; drop this when it stops.
-function withoutRepeat(text: string): string {
-  for (let index = text.indexOf(': '); index !== -1; index = text.indexOf(': ', index + 1)) {
-    if (text.slice(0, index) === text.slice(index + 2)) return text.slice(0, index);
-  }
-  return text;
 }
 
 /**

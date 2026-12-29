@@ -40,7 +40,6 @@ export interface Store {
   ): Promise<Output<M>>;
 }
 
-/** Call once in setup. */
 export function createStore(
   ctx: WindowContext,
   onActivity: (server: string, entry: RpcSessionActivity) => void,

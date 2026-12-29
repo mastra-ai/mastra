@@ -3,6 +3,10 @@
 
 export const RPC_ID = 'mastra-om';
 
+export const PHASES = ['idle', 'buffering', 'observing', 'reflecting'] as const;
+/** Why memory is off; `statusSchema` in rpc.ts explains each. */
+export const REASONS = ['child', 'backlog', 'detached', 'disabled', 'invalid-options', 'error'] as const;
+
 /** The engine refuses `messageTokens` at or below the preset's `bufferActivation` of 2,000. */
 export const MIN_MESSAGE_TOKENS = 5_000;
 export const MIN_OBSERVATION_TOKENS = 1_000;

@@ -2,7 +2,7 @@ import { describeOptionsError } from '../config.js';
 import type { RpcActivity, RpcStatus, SettingsPatch, SettingsView } from '../rpc.js';
 import * as texts from '../texts.js';
 import { createAttachGuard, failureDetail, sentences } from '../ui/actions.js';
-import { parseThreshold, thresholdHint, thresholdRow, toastText } from '../ui/format.js';
+import { activityText, parseThreshold, thresholdHint, thresholdRow } from '../ui/format.js';
 import type { ThresholdKey } from '../ui/format.js';
 import type { SessionView, StatusSource } from '../ui/status-source.js';
 
@@ -39,8 +39,9 @@ export function attachCheck(view: SessionView | undefined): { start: true } | { 
 
 /** Failures only; activations show as a line above the prompt (`NoticeLine`). */
 export function activityToast(entry: RpcActivity): { title: string; message: string; variant: 'error' } | undefined {
-  const toast = toastText(entry);
-  return toast?.error ? { title: texts.MEMORY, message: toast.text, variant: 'error' } : undefined;
+  if (entry.kind !== 'failure') return undefined;
+  const message = `${activityText(entry).replace(/\.?$/, '.')} ${texts.failureHint(entry.role)}`;
+  return { title: texts.MEMORY, message, variant: 'error' };
 }
 
 /** An inert server part's `lastError`; subagent and backlog sessions are off by design. */

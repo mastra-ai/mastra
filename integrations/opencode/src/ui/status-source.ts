@@ -1,10 +1,11 @@
 import type { RpcEventPayload } from '@opencode/client';
+import { PHASES, REASONS } from '../constants.js';
 import type { MastraOm, RpcActivity, RpcSessionActivity, RpcStatus } from '../rpc.js';
 import { ACTIVITY_FALLBACK } from '../texts.js';
 import type { MastraOmClient } from './rpc-client.js';
 
 // The memory status of the sessions one server answers for, shared by the TUI and the desktop
-// part. No OpenTUI, Solid or `node:*` import: both bundles load it.
+// part. No OpenTUI, Solid, zod or `node:*` import: both bundles load it.
 
 const ACTIVITY_LIMIT = 20;
 
@@ -63,7 +64,7 @@ interface Entry {
   readonly listeners: Set<(view: SessionView) => void>;
   /** Lets a fetch tell whether a newer `status.changed` arrived while it ran. */
   statusEvents: number;
-  /** Of the newest fetch: neither UI can abort a call, so an older one's answer is dropped. */
+  /** Marks the newest fetch; an older answer is dropped. */
   fetch?: object;
 }
 
@@ -258,17 +259,6 @@ export function subscribeEvents(events: MastraOmClient['events'], handlers: RawH
   return () => controller.abort();
 }
 
-const PHASES: readonly unknown[] = ['idle', 'buffering', 'observing', 'reflecting'] satisfies RpcStatus['phase'][];
-const REASONS: readonly unknown[] = [
-  undefined,
-  'child',
-  'backlog',
-  'detached',
-  'disabled',
-  'invalid-options',
-  'error',
-] satisfies RpcStatus['reason'][];
-
 // The server checks what it sends against its own schemas, so these only tell apart a server part
 // of another plugin version: what the UI computes with or has no words for.
 function isStatus(value: unknown): value is RpcStatus {
@@ -278,8 +268,10 @@ function isStatus(value: unknown): value is RpcStatus {
     typeof status.managed === 'boolean' &&
     typeof status.pendingTokens === 'number' &&
     typeof status.observationTokens === 'number' &&
-    PHASES.includes(status.phase) &&
-    REASONS.includes(status.reason)
+    (PHASES as readonly unknown[]).includes(status.phase) &&
+    (status.reason === undefined || REASONS.includes(status.reason)) &&
+    (status.models === undefined ||
+      (typeof status.models?.observer === 'string' && typeof status.models.reflector === 'string'))
   );
 }
 

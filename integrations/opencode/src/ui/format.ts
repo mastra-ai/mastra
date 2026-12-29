@@ -77,6 +77,7 @@ type StatusLine =
       percent?: number;
       /** Phase or attach progress, such as `attaching 2/5`. */
       label?: string;
+      attaching: boolean;
       buffered: boolean;
     };
 
@@ -103,16 +104,18 @@ export function statusLine(view: SessionView | undefined, hints: texts.OffHints)
       : { counter: `${formatThreshold(status.pendingTokens)}/${formatThreshold(threshold)}` }),
     ...(percent === undefined ? {} : { percent }),
     ...(label === undefined ? {} : { label }),
+    attaching: attach !== undefined,
     buffered: status.bufferedChunks > 0,
   };
 }
 
-/** The desktop pill's text: `2.6k/8k observing`, or `memory: off (subagent)`. */
+/** The desktop pill's text: `2.6k/8k observing`, `attaching 2/5`, or `memory: off (subagent)`. */
 export function pillText(line: StatusLine): string {
   if (line.kind === 'hidden') return '';
   if (line.kind === 'off') return line.reason === undefined ? texts.MEMORY_OFF : texts.memoryOff(line.reason);
   const counter = line.counter ?? texts.MEMORY_LABEL;
-  return line.label === undefined ? counter : `${counter} ${line.label}`;
+  if (line.label === undefined) return counter;
+  return line.attaching ? line.label : `${counter} ${line.label}`;
 }
 
 export function statusSummary(view: SessionView | undefined, hints: texts.OffHints): string {
@@ -158,13 +161,6 @@ export function activityText(entry: RpcActivity): string {
 /** Newest first. */
 export function recentActivity(activity: readonly RpcActivity[], count: number): RpcActivity[] {
   return activity.slice(-count).reverse();
-}
-
-/** Activations toast only on the desktop, which has no line above the prompt (TUI: notice-view.ts). */
-export function toastText(entry: RpcActivity): { text: string; error: boolean } | undefined {
-  if (entry.kind === 'activation') return { text: activityText(entry), error: false };
-  if (entry.kind !== 'failure') return undefined;
-  return { text: `${activityText(entry).replace(/\.?$/, '.')} ${texts.failureHint(entry.role)}`, error: true };
 }
 
 export function activityKey(entry: RpcSessionActivity): string {

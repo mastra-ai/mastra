@@ -1,12 +1,12 @@
 import * as texts from '../texts.js';
 import { HIGH_PERCENT, pillText, statusLine } from '../ui/format.js';
 import type { SessionView } from '../ui/status-source.js';
-import type { Store, Target } from './store.js';
+import type { Actions } from './actions.js';
+import { MEMORY_ICON } from './look.js';
+import { memoryMenu } from './menu.js';
+import type { Store } from './store.js';
 
-export const MEMORY_ICON = 'outline-brain';
-
-/** `menu` draws the popover for the same session the pill shows. */
-export function addPill(ctx: WindowContext, store: Store, menu: (view: View, target: Target) => UiNode | null): void {
+export function addPill(ctx: WindowContext, store: Store, actions: Actions): void {
   // The app leaves `directory` empty for a session on another server, so the store's target counts.
   const targetOf = (props: ComposerPillProps) => {
     const target = store.target();
@@ -20,7 +20,7 @@ export function addPill(ctx: WindowContext, store: Store, menu: (view: View, tar
     },
     renderMenu(view, props) {
       const target = targetOf(props);
-      return target && menu(view, target);
+      return target && memoryMenu(ctx, store, actions, view, target);
     },
   });
 }
@@ -28,13 +28,14 @@ export function addPill(ctx: WindowContext, store: Store, menu: (view: View, tar
 function pillView(view: SessionView | undefined): ComposerPillView | undefined {
   const line = statusLine(view, texts.DESKTOP_HINTS);
   if (line.kind === 'hidden') return undefined;
-  let tone: Tone | undefined;
-  if (line.kind === 'on') {
-    if (view?.activity.at(-1)?.kind === 'failure') tone = 'danger';
-    else if ((line.percent ?? 0) >= HIGH_PERCENT) tone = 'warning';
-  }
-  // `title` replaces the label for screen readers, so it carries both.
   const label = pillText(line);
-  const title = line.kind === 'on' ? `${texts.MEMORY}: ${label}` : label;
-  return { label, title, icon: MEMORY_ICON, ...(tone === undefined ? {} : { tone }) };
+  const pill = { label, icon: MEMORY_ICON };
+  if (line.kind === 'off') return pill;
+  let tone: Tone | undefined;
+  if (view?.activity.at(-1)?.kind === 'failure') tone = 'danger';
+  else if ((line.percent ?? 0) >= HIGH_PERCENT) tone = 'warning';
+  // `title` replaces the label for screen readers, which do not see the icon.
+  const detail = label.replace(texts.MEMORY_LABEL, '').trim();
+  const title = detail === '' ? texts.MEMORY : `${texts.MEMORY}: ${detail}`;
+  return { ...pill, title, ...(tone === undefined ? {} : { tone }) };
 }

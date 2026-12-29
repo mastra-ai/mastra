@@ -17,32 +17,35 @@ import type { Store, Target } from './store.js';
 
 const ACTIVITY_SHOWN = 5;
 
-// The app's popover is 320 points wide with a 4.5-point inset (plugin_host/ui/overlays.rs). The
-// smaller text fits its old size there.
+// The app's popover is 320 points wide with a 4.5-point inset (plugin_host/ui/overlays.rs), so
+// the text is a size smaller than elsewhere and a line fits about this many characters.
+const LONGEST_WORD = 28;
 const SMALL = { size: 12, lineHeight: 16 } as const;
 const BODY = { ...look.BODY, ...SMALL } as const;
 const MUTED = { ...look.MUTED, ...SMALL } as const;
 const HINT = { ...MUTED, color: 'text-faint' } as const;
 const ERROR = { ...look.ERROR, ...SMALL } as const;
 
-interface MenuParts {
-  readonly services: Pick<WindowServices, 'Popover' | 'Layout'>;
-  readonly store: Store;
-  readonly actions: Actions;
-  openObservations(target: Target): void;
+export function memoryMenu(
+  ctx: WindowContext,
+  store: Store,
+  actions: Actions,
+  view: View,
+  target: Target,
+): UiNode | null {
+  const version = `${store.changed.Version()}:${view.dark}:${look.minute()}`;
+  return view.Memo(`memory-menu-${target.server}-${target.sessionID}`, version, () =>
+    draw(ctx.services, store, actions, target),
+  );
 }
 
-export function memoryMenu(parts: MenuParts, view: View, target: Target): UiNode | null {
-  const version = `${parts.store.changed.Version()}:${view.dark}:${look.minute()}`;
-  return view.Memo(`memory-menu-${target.server}-${target.sessionID}`, version, () => draw(parts, target));
-}
-
-function draw({ services, store, actions, openObservations }: MenuParts, target: Target): UiNode {
-  const { Popover, Layout } = services;
+function draw({ Popover, Layout }: WindowServices, store: Store, actions: Actions, target: Target): UiNode {
   const session = store.view(target);
   const status = session?.status;
   const explanation = phaseExplanation(session);
   const activity = recentActivity(session?.activity ?? [], ACTIVITY_SHOWN);
+  // A failed step records its error in both places at once; the activity says more.
+  const lastError = status?.lastError?.at === activity[0]?.at ? undefined : status?.lastError;
   const canAttach =
     (status?.reason === 'backlog' || status?.reason === 'detached') &&
     status.attach === undefined &&
@@ -79,7 +82,8 @@ function draw({ services, store, actions, openObservations }: MenuParts, target:
           ui.text(texts.MEMORY, look.TITLE),
           ui.text(statusSummary(session, texts.DESKTOP_HINTS), { ...MUTED, tabular: true }),
           explanation !== undefined && ui.text(explanation, HINT),
-          status?.lastError !== undefined && ui.text(status.lastError.message, { ...ERROR, selectable: true }),
+          lastError !== undefined &&
+            ui.text(look.breakable(lastError.message, LONGEST_WORD), { ...ERROR, selectable: true }),
         ]),
         status?.models !== undefined &&
           ui.col({ key: 'models', w: 'full', gap: 4 }, [
@@ -96,7 +100,7 @@ function draw({ services, store, actions, openObservations }: MenuParts, target:
     ),
     ui.divider({ key: 'memory-rule' }),
     ui.row({ key: 'memory-actions', w: 'full', gap: 6, wrap: true }, [
-      button('view', 'eye', () => openObservations(target), { disabled: session?.availability !== 'ready' }),
+      button('view', 'eye', () => actions.view(target), { disabled: session?.availability !== 'ready' }),
       canAttach && button('attach', 'download', () => actions.attach(target)),
       // The settings page reaches only this computer's server.
       target.server === LOCAL_SERVER && button('settings', 'sliders', () => Layout.OpenSettings(SETTINGS_PAGE)),
@@ -134,7 +138,7 @@ function activityRow(entry: RpcActivity, index: number): UiNode {
   return ui.row({ key: `activity-${index}`, w: 'full', gap: 8, align: 'start' }, [
     ui.text(relativeTime(entry.at, Date.now()), { ...SMALL, color: 'text-faint', tabular: true, noWrap: true, w: 28 }),
     ui.col({ grow: 1, shrink: true, minW: 0 }, [
-      ui.text(activityText(entry), failed ? ERROR : BODY),
+      ui.text(look.breakable(activityText(entry), LONGEST_WORD), failed ? ERROR : BODY),
       failed && ui.text(texts.failureHint(entry.role), HINT),
     ]),
   ]);

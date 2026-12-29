@@ -1,23 +1,22 @@
 import * as texts from '../texts.js';
 import { createAttachGuard, failureDetail } from '../ui/actions.js';
+import { addObservations } from './observations.js';
 import type { Store, Target } from './store.js';
-
-/** Each reports its outcome in a toast and never rejects. */
-export interface Actions {
-  clear(target: Target): Promise<void>;
-  attach(target: Target): Promise<void>;
-  attaching(target: Target): boolean;
-}
 
 /** Session ids are unique per server only. */
 const keyOf = (target: Target) => `${target.server}\n${target.sessionID}`;
 
-export function createActions({ Dialog, Toast }: WindowServices, store: Store): Actions {
+export type Actions = ReturnType<typeof createActions>;
+
+/** What the menu's buttons do. Each reports its outcome in a toast and never rejects. */
+export function createActions(ctx: WindowContext, store: Store) {
+  const { Dialog, Toast } = ctx.services;
   const guard = createAttachGuard(() => store.changed.Fire());
   const detail = (error: unknown) => failureDetail(error) ?? texts.UNKNOWN_ERROR;
 
   return {
-    async clear(target) {
+    view: addObservations(ctx, store),
+    async clear(target: Target) {
       try {
         const confirmed = await Dialog.ConfirmAsync({
           title: texts.CLEAR_TITLE,
@@ -33,7 +32,7 @@ export function createActions({ Dialog, Toast }: WindowServices, store: Store): 
       }
       await store.refresh(target);
     },
-    async attach(target) {
+    async attach(target: Target) {
       const outcome = await guard.run(
         keyOf(target),
         () => store.call('attach', { sessionID: target.sessionID }, target),
@@ -46,6 +45,6 @@ export function createActions({ Dialog, Toast }: WindowServices, store: Store): 
       if (outcome?.kind === 'unavailable') Toast.Info(texts.ATTACH_UNAVAILABLE, outcome.reason || undefined);
       if (outcome?.kind === 'failed') Toast.Error(texts.ATTACH_FAILED, detail(outcome.error));
     },
-    attaching: target => guard.busy(keyOf(target)),
+    attaching: (target: Target) => guard.busy(keyOf(target)),
   };
 }
