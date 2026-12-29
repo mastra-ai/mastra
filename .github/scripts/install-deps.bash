@@ -22,8 +22,9 @@ for package_json in $changed_files; do
     dir=$(dirname "$package_json")
     echo "Installing dependencies in $dir"
     cd "$dir"
-    # Lockfile resolution needs no install scripts.
-    pnpm install --no-frozen-lockfile --ignore-scripts
+    # Lockfile resolution needs no install scripts or pnpmfile hooks; --ignore-scripts alone
+    # still runs .pnpmfile.cjs, and the PAT push later runs on this runner.
+    pnpm install --no-frozen-lockfile --ignore-scripts --ignore-pnpmfile
     cd - > /dev/null
   fi
 done
