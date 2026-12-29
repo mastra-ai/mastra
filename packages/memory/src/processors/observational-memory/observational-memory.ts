@@ -1656,8 +1656,11 @@ export class ObservationalMemory {
     const allMsgs = messageList.get.all.db();
     const markerData = marker.data as { cycleId?: string; operationType?: string } | undefined;
     const targetRole = markerData?.operationType === 'reflection' ? 'user' : 'assistant';
+    // Resource-scoped records have no thread ID, but their message list belongs to the active chat.
+    const activeThreadId = messageList.serialize().memoryInfo?.threadId ?? threadId;
     for (let i = allMsgs.length - 1; i >= 0; i--) {
       const msg = allMsgs[i];
+      if (activeThreadId && msg?.threadId && msg.threadId !== activeThreadId) continue;
       if (msg?.role === targetRole && msg.content?.parts && Array.isArray(msg.content.parts)) {
         // Only push if the marker isn't already in the parts array.
         // writer.custom() adds the marker to the stream, and the AI SDK may have
