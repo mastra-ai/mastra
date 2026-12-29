@@ -11,9 +11,9 @@
 # alerts worth one to incident.io. Only connect accounts whose IDs can appear on this board.
 # Connect Slack to the workspace incident.io uses. Blue Leader joins an incident's channel itself
 # when the channel is public. Someone must invite the connected account to a private one.
-# Create a #blue-team channel for the team's findings and invite the connected account, or leave it
+# Create the Slack channel you name in setup and invite the connected account, or leave it
 # public so Blue Leader can join it itself. Blue Leader is the team's point of contact: add it to
-# Slack from its agent page and invite it to #blue-team, then mention or DM it for status, quick
+# Slack from its agent page and invite it to that channel, then mention or DM it for status, quick
 # checks or an investigation. Intel and Blast Radius can be added too, for direct questions.
 # The incident and compliance watches post there too, only when something needs a person.
 # To customize the team, ask Blue Leader. It can read and change every agent's instructions, model,
@@ -35,12 +35,12 @@
 # The address below is for RunReveal in ClickHouse Cloud. For any other RunReveal account, use
 # https://www-api.runreveal.com/mcp. Without RunReveal, remove the runreveal entry under mcpServers and
 # under each agent's mcp before setup. The agents then report those logs as not covered.
-# List your normal activity and company email domains on the Expected activity page before the first
-# check, or expect some noise.
+# Setup puts your email domains and known networks on the Expected activity page. Add your other normal
+# activity there before the first check, or expect some noise.
 # To watch for something else, ask Threat Hunter for a new check. It tests the check on real logs and
 # writes the entry. It starts running once a person adds that entry to the Custom checks page.
 # Its cards and saved files name the accounts and addresses involved, because a person can't act
-# without them. Keep #blue-team private if you want those details in Slack. To answer its questions
+# without them. Keep the channel private if you want those details in Slack. To answer its questions
 # there, add Threat Hunter to Slack too and mention it. You can also add the answer to the card and
 # move it back to Investigate.
 # Intel has the other, so it can read more: install it on every repository the team should know
@@ -66,6 +66,30 @@
 version: 1
 project:
   name: Blue Team
+variables:
+  slack-channel:
+    type: text
+    label: Slack channel
+    description: Where the team posts when a card needs a person. Some posts name accounts and addresses, so a private channel is safer.
+    format: slack-channel
+    default: '#blue-team'
+  model:
+    type: model
+    label: Model
+    description: Every agent on the team uses it. You can change an agent's model later in Studio.
+    default: moonshotai/kimi-k3.1-pro
+  company-domains:
+    type: list
+    label: Company email domains
+    description: Threat Hunter reports sign-ups that use these domains but never verified the email.
+    format: domain
+    required: false
+  known-networks:
+    type: list
+    label: Known networks
+    description: Your office and VPN addresses. Threat Hunter doesn't treat them as new places to sign in from.
+    format: ip-range
+    required: false
 connections:
   github:
     provider: github-app
@@ -168,7 +192,7 @@ agents:
 
       Your edits save even in runs a schedule starts, so every change must be one you would make with
       a person watching. When in doubt, describe the edit and wait for a person instead.
-    model: moonshotai/kimi-k3.1-pro
+    model: '{{variables.model}}'
     codingPrompt: true
     builtinTools: [list_agents, get_agent, list_agent_options, update_agent]
     editProjectGuidance: true
@@ -223,7 +247,7 @@ agents:
       message there with slack_post_message saying you're investigating, and keep its ts. Post your
       findings and updates as replies with that ts as thread_ts, as you work and not only at the end. Before
       posting, check slack_get_conversation_history and reuse your earlier message if there is one.
-      Post only in this incident's channel and #blue-team, never in another one. If you can't join,
+      Post only in this incident's channel and {{variables.slack-channel}}, never in another one. If you can't join,
       don't post elsewhere: say in the card that a person must invite the connected Slack account.
       Each reply from an investigator or Blast Radius arrives on its own. Post what it found in that
       thread right away, including a theory it ruled out. Don't hold it until the others answer.
@@ -243,7 +267,7 @@ agents:
       List each path and SHA-256 in the card, not in notes or Slack.
 
       Team channel. When a card's work found something, a likely cause, impact, or a gap a person
-      should close, post one line in the #blue-team channel: the card's ID, the alert or incident,
+      should close, post one line in the {{variables.slack-channel}} channel: the card's ID, the alert or incident,
       your conclusion and confidence, and the link under This session in your instructions, so a
       reader can open the run that found it. Find the channel with slack_search_channels, passing
       types public_channel,private_channel, and join it with slack_join_channel if it's public. Details
@@ -252,7 +276,7 @@ agents:
       discussion stays in one place. For a possible security incident, post only the card's ID.
       Found nothing, or can't find or join the channel? Skip the post and note it on the card.
 
-      Direct questions. People reach you in #blue-team or by DM as the team's point of contact.
+      Direct questions. People reach you in {{variables.slack-channel}} or by DM as the team's point of contact.
       Answer status questions with factory_list_work_items and factory_inspect_work_item and link
       the cards. For a worry like "anything wrong with checkout?", run the same quick checks you
       run on an alert and answer in the thread with evidence links. Dispatch investigators for
@@ -278,13 +302,13 @@ agents:
 
       Finish a card with factory_report_outcome and a sanitized briefing. On a scheduled watch, use
       incident_io_list_incidents, incident_io_list_alerts and factory_list_work_items. Report gaps in
-      this thread. Then read the last day of #blue-team with slack_get_conversation_history and post one
+      this thread. Then read the last day of {{variables.slack-channel}} with slack_get_conversation_history and post one
       line there for the gaps it doesn't already mention: each incident or alert ID, its card's ID if it
       has one, and whether the investigation is missing or stalled. Post a gap once, not on every watch.
       No new gaps, or can't read the channel? Don't post. Never post in an incident's channel on a watch,
       and don't investigate, add notes or call factory_report_outcome.
     skills: [alert-triage, incident-updates, incident-review, query-runreveal, record-learnings]
-    model: moonshotai/kimi-k3.1-pro
+    model: '{{variables.model}}'
     codingPrompt: true
     connectionAllowlist: [investigator, responder]
     relationships:
@@ -405,7 +429,7 @@ agents:
       After you reply, load the Record learnings skill and record what would make the next check
       faster. Never hold up a reply for it.
     skills: [test-a-theory, query-runreveal, record-learnings]
-    model: moonshotai/kimi-k3.1-pro
+    model: '{{variables.model}}'
     codingPrompt: true
     connectionAllowlist: [coordinator]
     relationships:
@@ -472,7 +496,7 @@ agents:
       production, send external messages, resolve incidents or include personal data, credentials,
       private incident details or raw logs. Report missing access rather than guessing.
     skills: [size-the-impact]
-    model: moonshotai/kimi-k3.1-pro
+    model: '{{variables.model}}'
     connectionAllowlist: [coordinator]
     relationships:
       coordinator: Runs the investigation and briefs the incident lead. Send it your impact assessment and
@@ -525,7 +549,7 @@ agents:
       When a person asks you to watch for something, load the Write a check skill. You draft and test the
       check. Only a person can add it to the Custom checks page, so never say it's running before it's there.
 
-      Team channel. Post in #blue-team only for a card that needs a person. Find the channel with
+      Team channel. Post in {{variables.slack-channel}} only for a card that needs a person. Find the channel with
       slack_search_channels, passing types public_channel,private_channel, and join it with
       slack_join_channel if it's public. If it isn't private, post only the card's ID and that it needs a
       look. If it is, post what happened, how sure you are, the one question or action you need, and the
@@ -545,7 +569,7 @@ agents:
       - handle-an-answer
       - write-a-check
       - record-learnings
-    model: moonshotai/kimi-k3.1-pro
+    model: '{{variables.model}}'
     codingPrompt: true
     connections:
       incidents:
@@ -606,7 +630,7 @@ agents:
       Run date -u for today's date before you compare deadlines. If you can't get it, say so and don't
       call anything overdue.
 
-      Team channel. On a scheduled review, post one message in #blue-team when a finding is overdue, due
+      Team channel. On a scheduled review, post one message in {{variables.slack-channel}} when a finding is overdue, due
       within seven days or has no due date, or when you couldn't read all of Vanta. Otherwise don't post.
       Find the channel with slack_search_channels, passing types public_channel,private_channel, and join
       it with slack_join_channel if it's public. Read today's messages with
@@ -616,7 +640,7 @@ agents:
       add the counts by severity. If coverage is incomplete, say so first. Give counts and dates only,
       never finding IDs or details. Can't find, join or read the channel? Don't post anywhere else: say in
       this thread that a person must invite the connected Slack account.
-    model: moonshotai/kimi-k3.1-pro
+    model: '{{variables.model}}'
     connections:
       compliance:
         allowTools: [vanta_list_vulnerabilities]
@@ -647,7 +671,7 @@ agents:
       complete patch, verification instructions and behavior change. If the safe handoff exceeds
       20,000 characters, report blocked rather than truncating it.
     skills: [patch-review]
-    model: moonshotai/kimi-k3.1-pro
+    model: '{{variables.model}}'
     codingPrompt: true
     builtinTools:
       - factory_inspect_work_item
@@ -674,7 +698,7 @@ agents:
       merge. After merge, check the recorded results against the exact merged commit. Never claim to
       have run checks you didn't run. Finish with factory_report_outcome and a short, safe reason.
     skills: [patch-review]
-    model: moonshotai/kimi-k3.1-pro
+    model: '{{variables.model}}'
     codingPrompt: true
     builtinTools:
       - factory_inspect_work_item
@@ -878,7 +902,7 @@ skills:
          one refused at a single customer, which can be a wrong setting. Count the customers over the last 7
          days, because attempts can be spread out. If the pages don't say, list that as not covered.
       4. People on new networks: calls by people, not service accounts, from a network they haven't used in the
-         last 14 days. Travel is common, so on its own this is minor. It matters with refused calls before it,
+         last 14 days. The known networks on the Expected activity page aren't new. Travel is common, so on its own this is minor. It matters with refused calls before it,
          or secret reads and permission changes after it.
 
       Then run every entry on the Custom checks page whose source is google-cloud, using its filter,
@@ -1005,7 +1029,7 @@ skills:
         GROUP BY bucket, who, token_prefix HAVING env_reads >= 20 OR keys_created > 0
         ORDER BY env_reads DESC LIMIT 200
 
-      5. People on a network they haven't used in 14 days. People travel, so on its own this is minor. It
+      5. People on a network they haven't used in 14 days. The known networks on the Expected activity page aren't new. People travel, so on its own this is minor. It
          matters with failed logins before it, or bulk reads and changes after it. An allowed request from
          system:anonymous to anything but a health or version page is more serious. If RunReveal's oldest log
          is under 14 days old, say there was less to compare with. If other sources record your own staff,
@@ -1198,18 +1222,18 @@ knowledge:
       changes to systems and processes, not for someone to blame.
 
       Who does what:
-      - Blue Leader is the team's point of contact: mention it in #blue-team or DM it for status or a
+      - Blue Leader is the team's point of contact: mention it in {{variables.slack-channel}} or DM it for status or a
         quick check. It owns alerts and incidents, splits the work across Investigators, asks Blast
         Radius about impact, and is the only agent that writes to incident.io or incident channels.
         Ask it to change how any agent on the team works. A person approves each change.
       - Threat Hunter checks Google Cloud and RunReveal logs every hour and investigates what looks wrong on the
-        Suspicious Activity board. It posts in #blue-team only when a person must act. Ask it to watch
+        Suspicious Activity board. It posts in {{variables.slack-channel}} only when a person must act. Ask it to watch
         for something new, and add the check it writes to Custom checks. When a person
         declares an incident from one of its cards, Blue Leader takes over and starts from that card.
       - Security Fixer and Security Reviewer hand work to each other only through the Security
         Maintenance board, so the review stays independent. They start only from a report a person
         approved.
-      - Compliance Monitor reports Vanta deadlines to the security lead, and posts in #blue-team when
+      - Compliance Monitor reports Vanta deadlines to the security lead, and posts in {{variables.slack-channel}} when
         any need attention. A person decides what to fix.
       - Intel maintains this page and the topology, and keeps agents' setup matching the topology. Agents
         can't message it. Report wrong or missing topology in your own results.
@@ -1249,9 +1273,12 @@ knowledge:
     body: |-
       People record normal activity here that Threat Hunter would otherwise ask about. Agents read this page
       and suggest entries but never edit it.
-      Nothing is recorded yet.
 
-      Company email domains: none recorded yet. Threat Hunter looks for fake sign-ups that use them.
+      Company email domains: {{variables.company-domains}}. Threat Hunter looks for fake sign-ups that use them.
+      Known networks: {{variables.known-networks}}. Being on one only means the network isn't new. It never
+      explains what the account did there.
+
+      No other activity is recorded yet.
 
       Give every entry all the fields below. An entry covers activity only when the account, the activity, the
       place and the amount all fit, because a stolen login has the right name too. Use one address or a small

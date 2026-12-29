@@ -9,7 +9,7 @@ packages:
 
 A project config is a YAML or JSON file that describes a project of managed agents: the agents and their instructions and tools, the accounts they connect to, the credentials in each agent's Vault, Knowledge pages and files, and Factory boards and intake rules. [`mastra projects create --config`](/reference/cli/mastra#mastra-projects) sends it to the platform, which validates it and returns a setup link.
 
-A config never holds secrets or IDs from another organization. It refers to everything by local keys, and the setup page in your browser asks for the accounts, repositories, GitHub organization and secrets the config needs. You can share a config, commit it, or have an agent write it.
+A config never holds secrets or IDs from another organization. It refers to everything by local keys, and the setup page in your browser asks for the accounts, repositories, GitHub organization, secrets and [variables](#variables) the config needs. You can share a config, commit it, or have an agent write it.
 
 ## Usage example
 
@@ -49,7 +49,7 @@ mastra projects create --config project.yaml
 
 ## File format
 
-YAML files can't use anchors or aliases, and files ending in `.json` are read as JSON. Keys for agents, connections, boards, phases, Knowledge pages, grants and version control bindings are lowercase slugs: a letter, then up to 62 lowercase letters, digits or hyphens, such as `billing-support`. Short text fields such as names and labels hold 1 to 200 characters.
+YAML files can't use anchors or aliases, and files ending in `.json` are read as JSON. Keys for agents, variables, connections, boards, phases, Knowledge pages, grants and version control bindings are lowercase slugs: a letter, then up to 62 lowercase letters, digits or hyphens, such as `billing-support`. Short text fields such as names and labels hold 1 to 200 characters.
 
 ## Validation errors
 
@@ -74,6 +74,12 @@ Paths use dots for fields and brackets for list positions, counted from 0.
       type: '{ name: string; region?: string }',
       description:
         'The project to create. name holds up to 64 characters. region is eu, us, or a deployment region; omit it for the default.',
+    },
+    {
+      name: 'variables',
+      type: 'Record<key, Variable>',
+      description: 'Values setup asks for, up to 30. Each must be used at least once. See Variables.',
+      isOptional: true,
     },
     {
       name: 'connections',
@@ -148,6 +154,87 @@ Paths use dots for fields and brackets for list positions, counted from 0.
   ]}
 />
 
+## Variables
+
+Use variables for what differs between the people who use a config, such as a Slack channel or a model. Setup asks for each one and fills the answer in wherever the config says `{{variables.<key>}}`:
+
+```yaml title="project.yaml"
+version: 1
+project:
+  name: Support
+variables:
+  slack-channel:
+    type: text
+    label: Slack channel
+    format: slack-channel
+    default: '#support'
+  company-domains:
+    type: list
+    label: Company email domains
+    format: domain
+    required: false
+  model:
+    type: model
+    label: Model
+    default: __GATEWAY_API_OPENAI_MODEL__
+agents:
+  support:
+    name: Support Agent
+    model: '{{variables.model}}'
+    instructions: |-
+      Post a daily summary in {{variables.slack-channel}}.
+      Treat mail from these domains as internal: {{variables.company-domains}}.
+```
+
+Variables work in agent and skill descriptions and instructions, relationship notes, an agent's `model`, schedule prompts, Knowledge page bodies, and the instructions and goal objectives of Factory phases. They don't work in names, URLs, tools or credentials, so an answer can't change what an agent can reach. An agent's `model` takes only a `model` variable.
+
+A list is filled in with commas between its entries. An optional variable left empty is filled in as `none`.
+
+<PropertiesTable
+  content={[
+    {
+      name: 'type',
+      type: "'text' | 'list' | 'choice' | 'model'",
+      description:
+        'What setup asks for: one line of text, a list of up to 50 entries, one of the options, or a Mastra Gateway model.',
+    },
+    { name: 'label', type: 'string', description: 'The name of the field on the setup page.' },
+    {
+      name: 'description',
+      type: 'string',
+      description: 'Help shown with the field, up to 500 characters.',
+      isOptional: true,
+    },
+    {
+      name: 'default',
+      type: 'string | string[]',
+      description:
+        "The answer setup starts with. A list for list variables. If your organization can't use a default model, setup asks you to choose another.",
+      isOptional: true,
+    },
+    {
+      name: 'required',
+      type: 'boolean',
+      description: 'Whether the field needs an answer. Only for text and list. A choice or model always needs one.',
+      isOptional: true,
+      defaultValue: 'true',
+    },
+    {
+      name: 'format',
+      type: "'slack-channel' | 'domain' | 'host' | 'ip-range'",
+      description:
+        'What the text, or each entry of a list, must be: a channel with its #, a domain such as example.com, a host with an optional port, or an IP address or range such as 203.0.113.0/24. Only for text and list.',
+      isOptional: true,
+    },
+    {
+      name: 'options',
+      type: 'string[]',
+      description: 'The 2 to 50 options of a choice variable. Required for choice.',
+      isOptional: true,
+    },
+  ]}
+/>
+
 ## Agents
 
 Each key under `agents` creates one managed agent. Other parts of the config refer to the agent by its key.
@@ -166,7 +253,7 @@ Each key under `agents` creates one managed agent. Other parts of the config ref
       name: 'model',
       type: 'string',
       description:
-        "A Mastra Gateway model ID, written as provider/model. Omit it for the default model. You can change an agent's model later in Studio.",
+        "A Mastra Gateway model ID, written as provider/model, or a model variable. Omit it for the default model. You can change an agent's model later in Studio.",
       isOptional: true,
     },
     {

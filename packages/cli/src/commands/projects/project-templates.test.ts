@@ -68,6 +68,13 @@ describe('project templates', () => {
     expect(keysNamed(config, 'secret')).toEqual([]);
   });
 
+  it.each(templates)('%s declares every variable it uses and uses every one it declares', file => {
+    const text = readFileSync(join(dir, file), 'utf8');
+    const { variables = {} } = parseProjectConfig(file, text) as { variables?: Record<string, unknown> };
+    const used = [...text.matchAll(/\{\{variables\.([^}]*)\}\}/g)].map(([, key]) => key);
+    expect([...new Set(used)].sort()).toEqual(Object.keys(variables).sort());
+  });
+
   it.each(templates)('%s keeps agent descriptions within the 200 characters setup accepts', file => {
     const config = parseProjectConfig(file, readFileSync(join(dir, file), 'utf8')) as Template;
     for (const { description = '' } of Object.values(config.agents ?? {})) {
