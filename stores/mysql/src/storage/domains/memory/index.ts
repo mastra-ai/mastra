@@ -134,6 +134,8 @@ function emitValidationError(message: string): MastraError {
  */
 const QUEUED = `thread_id COLLATE utf8mb4_0900_bin LIKE '${QUEUE_THREAD_PREFIX}%'`;
 const NOT_QUEUED = `NOT (${QUEUED})`;
+/** The test for rows of the same kind as `threadId`: a queue's signals or a thread's messages. */
+const sameKindAs = (threadId: string) => (isQueueThreadId(threadId) ? QUEUED : NOT_QUEUED);
 
 /** Ids per `IN (...)` list, keeping each prepared statement small. */
 const ID_BATCH_SIZE = 500;
@@ -674,7 +676,7 @@ export class MemoryMySQL extends MemoryStorage {
   private async fetchMessagesForThread(threadId: string, limit?: number, resourceId?: string): Promise<MessageRow[]> {
     let resourceCondition = resourceId ? ` AND ${quoteIdentifier('resourceId', 'column name')} = ?` : '';
     // An include that names a queued row by id reads that row's own neighbors.
-    if (!isQueueThreadId(threadId)) resourceCondition += ` AND ${NOT_QUEUED}`;
+    resourceCondition += ` AND ${sameKindAs(threadId)}`;
     let sql = `SELECT id, thread_id, content, role, type, createdAt, resourceId FROM ${formatTableName(TABLE_MESSAGES)} WHERE ${quoteIdentifier('thread_id', 'column name')} = ?${resourceCondition} ORDER BY ${quoteIdentifier('createdAt', 'column name')} ASC`;
     const params: any[] = resourceId ? [threadId, resourceId] : [threadId];
     if (limit && limit > 0) {
@@ -740,7 +742,7 @@ export class MemoryMySQL extends MemoryStorage {
         SELECT ${selectColumns}
         FROM ${tableName} m
         WHERE m.thread_id = ?
-          AND m.createdAt <= ?${resourceCondition}
+          AND m.createdAt <= ?${resourceCondition} AND ${sameKindAs(target.threadId)}
         ORDER BY m.createdAt DESC, m.id DESC
         LIMIT ${prevLimit}
       )`);
@@ -753,7 +755,7 @@ export class MemoryMySQL extends MemoryStorage {
           SELECT ${selectColumns}
           FROM ${tableName} m
           WHERE m.thread_id = ?
-            AND m.createdAt > ?${resourceCondition}
+            AND m.createdAt > ?${resourceCondition} AND ${sameKindAs(target.threadId)}
           ORDER BY m.createdAt ASC, m.id ASC
           LIMIT ${nextLimit}
         )`);

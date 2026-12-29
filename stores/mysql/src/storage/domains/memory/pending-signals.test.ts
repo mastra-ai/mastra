@@ -247,6 +247,13 @@ describe('MySQL pending signals across two processes', async () => {
     const runId = newRun();
 
     expect(await pendingIds(thread)).toEqual([signal!.id]);
+    for (const perPage of [0, 10]) {
+      for (const id of [signal!.id, messages[0]!.id]) {
+        const include = [{ id, withPreviousMessages: 5, withNextMessages: 5 }];
+        const listed = await memory.listMessages({ threadId: thread.id, perPage, include });
+        expect(ids(listed.messages)).toEqual([id]);
+      }
+    }
     expect(await memory.cancelPendingSignals({ threadId: thread.id, ids: ids(messages) })).toEqual([]);
     await memory.setSignalRun({ threadId: thread.id, runId });
     expect(ids(await claim(thread, runId))).toEqual([signal!.id]);
