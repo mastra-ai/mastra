@@ -16,21 +16,21 @@ If you aren't sure which storage to use, choose [PostgreSQL](/integrations/datab
   | - | - | - | - | - | - | - |
   | [PostgreSQL](/integrations/databases/postgresql) | Yes | Yes | Yes | Yes | Yes[^vnext] | Yes[^vnext] |
   | [libSQL](/integrations/databases/libsql) | Yes | Yes | Yes | Yes | Partial[^trace-queries] | No |
-  | [MongoDB](/integrations/databases/mongodb) | Yes | Partial[^tenants] | Yes | Yes | Partial[^trace-queries] | No |
-  | [MySQL](/integrations/databases/mysql) | Yes | Partial[^tenants] | Yes | Partial[^om-copy] | Partial[^trace-queries] | No |
+  | [MongoDB](/integrations/databases/mongodb) | Yes | Yes | Yes | Yes | Partial[^trace-queries] | No |
+  | [MySQL](/integrations/databases/mysql) | Yes | Yes | Yes | Yes | Partial[^trace-queries] | No |
   | [MSSQL](/integrations/databases/mssql) | Yes | No | Yes | Yes | Partial[^trace-queries] | No |
-  | [Cloudflare D1](/integrations/databases/cloudflare-d1) | Partial[^dynamic] | No | Yes | No | No | No |
-  | [Cloudflare Durable Objects](/integrations/databases/cloudflare-durable-objects) | Partial[^dynamic] | No | Yes | No | No | No |
+  | [Cloudflare D1](/integrations/databases/cloudflare-d1) | Yes | No | Yes | No | No | No |
+  | [Cloudflare Durable Objects](/integrations/databases/cloudflare-durable-objects) | Yes | No | Yes | No | No | No |
   | [Aurora DSQL](/integrations/databases/aurora-dsql) | Partial[^dynamic] [^one-server] [^tasks] | No | Partial[^clone] | No | Partial[^trace-queries] | No |
-  | [Convex](/integrations/databases/convex) | Partial[^dynamic] [^one-server] | Partial[^tenants] | Partial[^clone] | Yes | No | No |
+  | [Convex](/integrations/databases/convex) | Partial[^dynamic] [^one-server] | Yes | Partial[^clone] | Yes | No | No |
   | [DynamoDB](/integrations/databases/dynamodb) | Partial[^dynamic] [^one-server] | No | Partial[^clone] | No | No | No |
-  | [Google Cloud Spanner](/integrations/databases/spanner) | Partial[^one-server] | Partial[^tenants] | Partial[^clone] | No | Partial[^trace-queries] | Partial[^metrics-only] |
+  | [Google Cloud Spanner](/integrations/databases/spanner) | Partial[^one-server] | Yes | Partial[^clone] | No | Partial[^trace-queries] | Partial[^metrics-only] |
   | [OracleDB](/integrations/databases/oracledb) | Partial[^dynamic] [^one-server] [^tasks] | No | Yes | Yes | Partial[^trace-queries] | Partial[^logs-only] |
   | [Redis](/integrations/databases/redis) | Partial[^dynamic] [^tasks] [^no-evented] | No | Yes | No | No | No |
   | [Turso](/reference/storage/turso) | Partial[^local-file] | Yes | Yes | Yes | Partial[^trace-queries] | No |
   | [Upstash](/integrations/databases/upstash) | Partial[^dynamic] [^one-server] | No | Yes | No | No | No |
   | [Valkey](/integrations/databases/valkey) | Partial[^dynamic] [^tasks] [^no-evented] | No | Yes | No | No | No |
-  | [ClickHouse](/integrations/databases/clickhouse) | Deprecated | No | Deprecated | No | Partial[^vnext] [^running] | Yes[^vnext] |
+  | [ClickHouse](/integrations/databases/clickhouse) | Deprecated | No | Deprecated | No | Yes[^vnext] | Yes[^vnext] |
   | [DuckDB](/integrations/databases/duckdb) | No | No | No | No | Yes | Yes |
   | [Cloudflare KV](/integrations/databases/cloudflare-kv) | Deprecated | No | Deprecated | No | No | No |
   | [Elasticsearch](/integrations/databases/elasticsearch) | Deprecated | No | Deprecated | No | No | No |
@@ -39,28 +39,22 @@ If you aren't sure which storage to use, choose [PostgreSQL](/integrations/datab
 
 Some features need extra setup, which is on the storage's page. To use more than one storage, combine them with [composite storage](/reference/storage/composite).
 
-[^vnext]: Use `PostgresStoreVNext` or `ClickhouseStoreVNext`. `PostgresStore` and `ClickhouseStore` only save and list traces.
+[^vnext]: Use `PostgresStoreVNext` or `ClickhouseStoreVNext`. The regular stores only save and list traces.
 
-[^trace-queries]: Traces are saved and listed, but you can't [search or group them with queries](/reference/observability/tracing/advanced-queries).
+[^trace-queries]: You can't [search or group traces with queries](/reference/observability/tracing/advanced-queries).
 
-[^tenants]: Schedules can't be kept apart by tenant with `forTenant()`.
+[^dynamic]: [Dynamic workflows](/docs/workflows/dynamic-workflows) are lost on a restart.
 
-[^om-copy]: Threads with observations can't be cloned or branched, and `updateObservationalMemoryConfig()` isn't available.
+[^one-server]: Evented workflows and agents must run in one process. On several servers, other durable agents need PubSub [leases](/docs/signals/running-across-processes#thread-ownership-and-leases). No `storageVersion: 2`.
 
-[^dynamic]: [Dynamic workflows](/docs/workflows/dynamic-workflows) aren't saved, so they're gone after a restart.
-
-[^one-server]: Evented workflows and agents must run in one process. Other durable agents need PubSub [leases](/docs/signals/running-across-processes#thread-ownership-and-leases) on several servers, and `storageVersion: 2` isn't available.
-
-[^tasks]: [Background tasks](/docs/harness/background-tasks) are kept in memory, so they're lost on a restart.
+[^tasks]: [Background tasks](/docs/harness/background-tasks) are lost on a restart.
 
 [^clone]: Threads can't be cloned.
 
-[^metrics-only]: Metrics only, and only with `disableMetrics: false`.
+[^metrics-only]: Metrics only, with `disableMetrics: false`.
 
 [^logs-only]: Logs only.
 
-[^no-evented]: Evented workflows and agents aren't supported. Durable agents need PubSub [leases](/docs/signals/running-across-processes#thread-ownership-and-leases) on several servers, and `storageVersion: 2` isn't available.
+[^no-evented]: No evented workflows or agents. On several servers, durable agents need PubSub [leases](/docs/signals/running-across-processes#thread-ownership-and-leases). No `storageVersion: 2`.
 
-[^local-file]: The database is a local file, and only one process can use it.
-
-[^running]: You can see a trace only after its root span has ended.
+[^local-file]: Only one process can use the database.
