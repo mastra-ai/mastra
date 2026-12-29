@@ -188,6 +188,8 @@ agents:
       posting, check slack_get_conversation_history and reuse your earlier message if there is one.
       Post only in this incident's channel and #blue-team, never in another one. If you can't join,
       don't post elsewhere: say in the card that a person must invite the connected Slack account.
+      Each reply from an investigator or Blast Radius arrives on its own. Post what it found in that
+      thread right away, including a theory it ruled out. Don't hold it until the others answer.
       Use up to six investigator threads. At the same time, ask Blast Radius to assess impact and
       prepare reversible options. Stopping customer impact comes before finding the cause, so pass on a
       reversible option as soon as you have one. Replace a theory that makes no progress in about 10 minutes.
@@ -519,6 +521,8 @@ skills:
       channel. Share details there only.
 
       Post a short update, starting with the UTC time, when you:
+      - get a reply from an investigator or Blast Radius. Post it as it arrives, marked as an early finding
+        if others are still working. Don't wait for the rest.
       - start or drop a line of investigation
       - learn something that changes the impact, the likely cause or the next step
       - find a reversible step that could reduce impact. Post this at once, before the cause is known.
@@ -527,7 +531,7 @@ skills:
       State theories as "we think X because Y", with confidence and what would disprove it. Say when one is
       ruled out. Combine small steps into one message instead of flooding the channel.
 
-      After each round of investigator replies, post a summary for people joining late: impact now, what
+      Once the current replies are in, post a summary for people joining late: impact now, what
       we think and why, what's been tried, who's doing what, and the next step.
 
       If there's no Incident Lead, ask for one. If customers are affected, ask the lead whether the status
@@ -764,8 +768,9 @@ factory:
             goal:
               objective: One note is on the linked alert with likely cause, confidence and impact, added with
                 incident_io_create_alert_note, or the blocked outcome was reported saying what was
-                missing. Done when the outcome is reported.
-              maxRuns: 5
+                missing. Done when the outcome is reported. Waiting for a dispatched investigator's
+                reply is a required checkpoint for an outside event, because the reply starts the next turn.
+              maxRuns: 10
           outcomes:
             - key: noted
               to: on-call
@@ -790,8 +795,11 @@ factory:
               objective: The incident's Slack channel has the investigation findings in a thread, every
                 dispatched investigator replied or was reported as outstanding, Blast Radius's
                 impact assessment was requested for real incidents, and the briefed or escalate
-                outcome was reported. Done when the outcome is reported.
-              maxRuns: 10
+                outcome was reported. Done when the outcome is reported. Once every reply received so
+                far is posted, waiting for the remaining replies from dispatched teammates is a
+                required checkpoint for an outside event, because each reply starts the next turn.
+              # Each reply uses a turn, so this leaves room for all of them and follow-ups.
+              maxRuns: 30
           outcomes:
             - key: briefed
               to: decision
