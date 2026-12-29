@@ -80,7 +80,7 @@ describe.each(stores)('resource working memory ($name)', ({ open }) => {
     conflict: (prompt: string) => Promise<string>,
     overflow = false,
     scope: 'thread' | 'resource' = 'thread',
-    buffer = false,
+    buffer: boolean | 'block' = false,
   ) {
     const resourceId = crypto.randomUUID(),
       threadId = `${resourceId}-A`;
@@ -94,7 +94,7 @@ describe.each(stores)('resource working memory ($name)', ({ open }) => {
         const note = '<observations>Customer supplied a budget.</observations>';
         if (schema)
           return streamText(
-            o.responseFormat?.type === 'json'
+            prompt.includes('Extract structured data from the observations')
               ? JSON.stringify({ 'working-memory': JSON.parse(await conflict(prompt)) })
               : note,
           );
@@ -121,8 +121,9 @@ describe.each(stores)('resource working memory ($name)', ({ open }) => {
           observation: {
             model: observer,
             manageWorkingMemory: true,
-            messageTokens: overflow ? 100000 : buffer ? 2000 : 100,
+            messageTokens: overflow ? 100000 : buffer === true ? 2000 : 100,
             bufferTokens: buffer ? 0.1 : false,
+            ...(buffer === 'block' ? { blockAfter: 1.1 } : {}),
           },
           reflection: { model: observer, observationTokens: 40000 },
         },
@@ -170,6 +171,12 @@ describe.each(stores)('resource working memory ($name)', ({ open }) => {
       },
     };
   }
+  it.each([true, false])('saves a single observation unchanged (schema: %s)', async schema => {
+    const expected = schema ? '{"seed":"existing","budget":"5000"}' : 'existing budget';
+    const ctx = await setup(schema, async () => expected);
+    await ctx.run();
+    expect(await ctx.read()).toBe(expected);
+  });
   it.each([true, false])('retains both overlapping Agent observations (schema: %s)', async schema => {
     let release!: () => void;
     const bothStarted = new Promise<void>(resolve => {
@@ -212,25 +219,18 @@ describe.each(stores)('resource working memory ($name)', ({ open }) => {
     expect((await ctx.record())?.lastObservedAt).toBeTruthy();
   });
   it.each([
-    '{"seed":"existing","budget":"5000"}',
-    '{"budget":"5000"}',
-    '{"seed":null}',
-    '{}',
-    'null',
-    '{"tone":"casual"}',
-  ])('merges only changed JSON fields: %s', async output => {
+    ['{"seed":"existing","budget":"5000"}', { seed: 'existing', tone: 'formal', budget: '5000' }],
+    ['{"budget":"5000"}', { tone: 'formal', budget: '5000' }],
+    ['{"seed":null}', { tone: 'formal' }],
+    ['{}', { seed: 'existing', tone: 'formal' }],
+    ['null', { seed: 'existing', tone: 'formal' }],
+    ['{"tone":"casual"}', { tone: 'casual' }],
+  ] as const)('merges only changed JSON fields: %s', async (output, expected) => {
     const ctx = await setup(true, async () => {
       await ctx.save('{"seed":"existing","tone":"formal"}');
       return output;
     });
     await ctx.run();
-    const expected = output.includes('5000')
-      ? { tone: 'formal', budget: '5000', ...(output.includes('existing') ? { seed: 'existing' } : {}) }
-      : output.includes('casual')
-        ? { tone: 'casual' }
-        : output.includes('seed')
-          ? { tone: 'formal' }
-          : { seed: 'existing', tone: 'formal' };
     expect(JSON.parse((await ctx.read())!)).toEqual(expected);
   });
   it.each(['thread', 'resource', 'buffer'] as const)('retries Markdown against fresh text (%s)', async mode => {
@@ -258,12 +258,16 @@ describe.each(stores)('resource working memory ($name)', ({ open }) => {
         return prompt.includes('BUDGET5000') && prompt.includes('formal 2') ? 'formal 2 budget' : 'stale budget';
       },
       overflow,
+      'thread',
+      overflow ? false : 'block',
     );
     if (overflow) await expect(ctx.run()).rejects.toThrow(/prompt is too long/);
     else expect(await ctx.run()).toBe('OK');
     expect(calls).toBe(2);
     expect(await ctx.read()).toBe('formal 2');
-    expect((await ctx.record())?.lastObservedAt).toBeFalsy();
+    const pending = await ctx.record();
+    expect(pending?.lastObservedAt).toBeFalsy();
+    expect(pending?.observedMessageIds ?? []).toHaveLength(0);
     ctx.recover();
     await ctx.run();
     expect(await ctx.read()).toBe('formal 2 budget');

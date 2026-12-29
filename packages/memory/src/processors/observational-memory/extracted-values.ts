@@ -6,6 +6,8 @@ import type { Memory } from '../../index';
 import type { BuiltInExtractorSlug, Extractor, ExtractorSource } from './extractor';
 import { BUILT_IN_EXTRACTOR_SLUGS, isBuiltInExtractorSlug } from './extractor';
 
+import { WorkingMemoryConflict } from './working-memory-extractor';
+
 export interface ExtractedValueMetadata {
   currentTask?: string;
   suggestedResponse?: string;
@@ -286,7 +288,11 @@ export async function applyExtractorHooks(opts: {
     return recentMessages;
   };
 
-  for (const extractor of opts.extractors) {
+  // Resolve a stale working-memory snapshot before running application hooks.
+  const ordered = [...opts.extractors].sort(
+    (a, b) => Number(b.slug === 'working-memory') - Number(a.slug === 'working-memory'),
+  );
+  for (const extractor of ordered) {
     const isHook = extractor.mode === 'hook';
     const hasValue = Object.prototype.hasOwnProperty.call(values, extractor.slug);
     if (!isHook && !hasValue) {
@@ -335,7 +341,7 @@ export async function applyExtractorHooks(opts: {
         failures.push({ slug: extractor.slug, error: parsed.error.message });
       }
     } catch (error) {
-      if (opts.abortSignal?.aborted) throw error;
+      if (opts.abortSignal?.aborted || error instanceof WorkingMemoryConflict) throw error;
       if (!isHook) {
         delete values[extractor.slug];
       }
