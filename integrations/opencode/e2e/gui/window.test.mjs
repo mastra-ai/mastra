@@ -398,6 +398,21 @@ describe('settings page', () => {
     expect(reads()).toBe(5);
   });
 
+  it('loads again when the user retries a failed load', async () => {
+    let answer = () => {
+      throw { type: 'rpc.internal', message: 'RPC call failed' };
+    };
+    await start({ 'settings.get': () => answer() });
+    app.openSettings();
+    await vi.waitUntil(() => button(app.settings(), 'Try again'));
+    answer = () => ({ values: defaults, defaults });
+    const before = reads();
+    button(app.settings(), 'Try again').props.onPress();
+    expect(find(app.settings(), node => node.type === 'loader')).toBeDefined();
+    await vi.waitUntil(() => row(MESSAGES));
+    expect(reads()).toBe(before + 1);
+  });
+
   it("says memory is not installed on this computer's server after waiting for a cold one", async () => {
     vi.useFakeTimers();
     app = startApp({ servers: { local: null }, routed: session() });

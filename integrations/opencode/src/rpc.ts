@@ -10,6 +10,15 @@ import {
   RPC_ID,
 } from './constants.js';
 
+export {
+  ASSUMED_WINDOW,
+  DEFAULT_RATIOS,
+  isRatio,
+  MAX_TOKENS,
+  MIN_MESSAGE_TOKENS,
+  MIN_OBSERVATION_TOKENS,
+} from './constants.js';
+
 // Contract between the server and its UIs. No OpenTUI or `node:*` imports; the desktop window
 // imports only types from here.
 

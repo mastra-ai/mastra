@@ -67,8 +67,7 @@ export function addSettings(ctx: WindowContext, store: Store): void {
     }, CLOSED_CHECK);
   };
 
-  const load = async (open: boolean) => {
-    watchClosing(open);
+  const load = async () => {
     const current = visit;
     try {
       const answer = await store.call('settings.get', {}, local);
@@ -80,6 +79,13 @@ export function addSettings(ctx: WindowContext, store: Store): void {
       failure = serverMissing(error) ? texts.PAGE_NOT_INSTALLED : texts.SETTINGS_FAILED;
     }
     changed.Fire();
+  };
+
+  // The close watch of the first load still runs.
+  const retry = () => {
+    failure = undefined;
+    changed.Fire();
+    void load();
   };
 
   const save = async (field: Field) => {
@@ -159,16 +165,23 @@ export function addSettings(ctx: WindowContext, store: Store): void {
     ]);
   };
 
-  const note = (node: UiNode) => ui.row({ key: 'memory-note', w: 'full', py: 20 }, [node]);
+  const note = (...nodes: UiNode[]) =>
+    ui.row({ key: 'memory-note', w: 'full', py: 20, gap: 12, align: 'center' }, nodes);
   const content = (): UiNode[] => {
     const current = settings;
     if (current !== undefined) return fields.map(field => row(field, current));
-    if (failure !== undefined) return [note(ui.text(failure, ERROR))];
+    if (failure !== undefined) {
+      const again = ui.button({ key: 'memory-retry', text: texts.TRY_AGAIN, size: 'small', onPress: retry });
+      return [note(ui.text(failure, { ...ERROR, shrink: true, minW: 0 }), again)];
+    }
     if (!requested) {
       requested = true;
       // Read now: the page can close before the first look at it.
       const open = isOpen();
-      task.defer(() => void load(open));
+      task.defer(() => {
+        watchClosing(open);
+        void load();
+      });
     }
     return [note(ui.loader())];
   };
