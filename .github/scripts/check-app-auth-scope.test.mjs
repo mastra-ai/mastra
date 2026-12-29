@@ -607,7 +607,7 @@ ${with_}`;
     action('          run-id: ${{ github.run_id }}'),
     action('          run-id: ${{ github.run_id }}\n          repository: ${{ github.repository }}'),
     '      - run: gh run download "${{ github.run_id }}" -n outputs',
-    '      - run: gh run download $GITHUB_RUN_ID -n outputs',
+    '      - run: gh run download ${{ github.run_id }} -n outputs',
   ];
   for (const steps of allowed) {
     const { problems } = checkWorkflow('follow-up.yml', followUp('workflow_run', steps), new Map(), new Map());
@@ -617,12 +617,32 @@ ${with_}`;
     action('          run-id: ${{ github.run_id }}\n          repository: someone/else'),
     '      - run: gh run download "${{ github.run_id }}" -R someone/else -n outputs',
     '      - run: gh run download "$GITHUB_RUN_ID" --repo someone/else',
-    '      - env:\n          GH_REPO: someone/else\n        run: gh run download "$GITHUB_RUN_ID"',
+    '      - env:\n          GH_REPO: someone/else\n        run: gh run download "${{ github.run_id }}"',
     '      - run: |\n          gh run download "$GITHUB_RUN_ID"\n          gh run download "$OTHER_RUN"',
+    '      - run: gh run download "$GITHUB_RUN_ID" -n outputs',
+    '      - run: |\n          GITHUB_RUN_ID=123\n          gh run download "$GITHUB_RUN_ID"',
+    '      - run: |\n          export GH_REPO=someone/else\n          gh run download "${{ github.run_id }}"',
+    '      - run: GH_REPO=someone/else gh run download "${{ github.run_id }}"',
+    '      - env:\n          GH_HOST: ghe.example.com\n        run: gh run download "${{ github.run_id }}"',
+    '      - run: gh run download -n outputs "${{ github.run_id }}"',
   ];
   for (const steps of rejected) {
     const { problems } = checkWorkflow('follow-up.yml', followUp('workflow_run', steps), new Map(), new Map());
     assert.equal(problems.length, 1, steps);
+  }
+});
+
+test('rejects gh run download of this run when the workflow or job points gh at another repository', () => {
+  const step = '      - run: gh run download "${{ github.run_id }}" -n outputs';
+  const workflowLevel = followUp('workflow_run', step).replace('jobs:\n', 'env:\n  GH_REPO: someone/else\njobs:\n');
+  const jobLevel = followUp('workflow_run', step).replace(
+    '    runs-on: ubuntu-latest\n',
+    '    runs-on: ubuntu-latest\n    env:\n      GH_REPO: someone/else\n',
+  );
+  for (const text of [workflowLevel, jobLevel]) {
+    assert.notEqual(text, followUp('workflow_run', step));
+    const { problems } = checkWorkflow('follow-up.yml', text, new Map(), new Map());
+    assert.equal(problems.length, 1, text);
   }
 });
 

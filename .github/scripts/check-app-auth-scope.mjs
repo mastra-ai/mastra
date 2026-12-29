@@ -244,24 +244,32 @@ const CURRENT_RUN_ID = /^\$\{\{\s*github\.run_id\s*\}\}$/i;
 const isCurrentRepository = value =>
   isBlank(value) || /^\$\{\{\s*github\.repository\s*\}\}$/i.test(String(value).trim());
 
-// `gh run download` of anything but this run: a run ID other than `${{ github.run_id }}` or
-// `$GITHUB_RUN_ID`, or any download from another repository (`-R`, `--repo`, `GH_REPO`).
-function downloadsOtherRun(step) {
+// `gh run download` of anything but this run. Only `${{ github.run_id }}` as the first argument
+// counts: Actions fills it in before the shell runs, so the script can't change it, unlike
+// `$GITHUB_RUN_ID`. Any way of pointing gh at another repository or host also counts as
+// another run: `-R`/`--repo`, or GH_REPO/GH_HOST set in the workflow, job or step env or
+// anywhere in the script.
+const GH_TARGET = /^GH_(?:REPO|HOST)$/i;
+function downloadsOtherRun(step, inheritedEnv) {
   const run = String(step?.run ?? '');
-  const otherRepository = !isBlank(step?.env?.GH_REPO);
-  for (const match of run.matchAll(/\bgh\s+run\s+download\b([^\n;&|]*)/g)) {
+  const downloads = [...run.matchAll(/\bgh\s+run\s+download\b([^\n;&|]*)/g)];
+  if (downloads.length === 0) return false;
+  const envs = [...inheritedEnv, step?.env];
+  const redirected =
+    envs.some(env => Object.keys(env && typeof env === 'object' ? env : {}).some(name => GH_TARGET.test(name))) ||
+    /\bGH_(?:REPO|HOST)\b/i.test(run);
+  if (redirected) return true;
+  return downloads.some(match => {
     const args = match[1].trim();
-    const id = (args.match(/^(?:"[^"]*"|'[^']*'|\S+)/)?.[0] ?? '').replace(/^["']|["']$/g, '');
-    const currentRun = /^(?:\$\{\{\s*github\.run_id\s*\}\}|\$\{?GITHUB_RUN_ID\}?)$/i.test(id);
-    if (!currentRun || otherRepository || /(?:^|\s)(?:-R|--repo)\b/.test(args)) return true;
-  }
-  return false;
+    const id = args.match(/^(?:"[^"]*"|'[^']*'|\$\{\{[^}]*\}\}|\S+)/)?.[0] ?? '';
+    return !/^(["']?)\$\{\{\s*github\.run_id\s*\}\}\1$/i.test(id) || /(?:^|\s)(?:-R|--repo)\b/.test(args);
+  });
 }
 
 // A job started by workflow_run or pull_request_target has the repository's
 // secrets and a write token, so the PR's code must not reach it: not checked
 // out, and not as another run's artifacts.
-function checkPrCode(file, jobId, job, excepted) {
+function checkPrCode(file, jobId, job, excepted, workflowEnv) {
   const problems = [];
   for (const [index, step] of (job?.steps ?? []).entries()) {
     const where = `${file}: job "${jobId}", step "${step?.name ?? step?.id ?? `#${index + 1}`}"`;
@@ -276,7 +284,7 @@ function checkPrCode(file, jobId, job, excepted) {
       !(CURRENT_RUN_ID.test(String(inputs['run-id']).trim()) && isCurrentRepository(inputs.repository))
     ) {
       what = "downloads another run's artifacts, which the PR's code can write";
-    } else if (downloadsOtherRun(step)) {
+    } else if (downloadsOtherRun(step, [workflowEnv, job?.env])) {
       what = "downloads another run's artifacts, which the PR's code can write";
     }
     if (what && !excepted) {
@@ -406,7 +414,7 @@ export function checkWorkflow(file, text, exceptions = SCOPE_EXCEPTIONS, prCodeE
     const where = (step, index) => `${file}: job "${jobId}", step "${step?.name ?? step?.id ?? `#${index + 1}`}"`;
     if (privileged) {
       const key = exceptionKey(file, jobId);
-      const result = checkPrCode(file, jobId, job, prCodeExceptions.has(key));
+      const result = checkPrCode(file, jobId, job, prCodeExceptions.has(key), workflow?.env);
       problems.push(...result.problems);
       if (result.used) used.push(key);
     }
