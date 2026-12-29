@@ -24,7 +24,7 @@ For tool calls that return fast, foreground execution using `agent.stream()` and
 
 :::note
 
-Background tasks require a configured [storage](/docs/storage) backend on the Mastra instance. Tasks are persisted so they survive process restarts. If the storage doesn't have the `backgroundTasks` [domain](/docs/storage), tasks are kept in memory and lost on a restart.
+Background tasks require a configured [storage](/docs/storage) backend on the Mastra instance. Tasks survive process restarts when the storage has the `backgroundTasks` [domain](/reference/storage/overview). Otherwise, Mastra keeps them in memory, and a restart loses them.
 
 Task storage and agent memory serve different purposes. Storage preserves task status, results, and suspension data. Configure [memory](/docs/memory/overview) on an agent when a later turn must recall a completed background result. Without agent memory, the task still completes, but a follow-up turn on a recreated or idle run can't reload the earlier result from the thread.
 
