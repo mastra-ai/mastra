@@ -1,26 +1,21 @@
-import type { PullRequestStatus } from '@mastra/client-js';
 import { createContext } from 'react';
 import type { ReactNode } from 'react';
 
 import type { WorkspacePanelSize } from '../thread/workspace-viewer/layout';
-import type { RepositoryProvider } from '@/ds/components/RepositoryList/repository-list';
-
-/** The pull request the branch opened: drawn on the line where the branch meets its base. */
-export interface WorkspaceChangeRequest {
-  badge: ReactNode;
-  status: PullRequestStatus | undefined;
-}
 
 export interface WorkspaceSectionSlots {
-  repository?: { slug: string; provider: RepositoryProvider };
-  changeRequest?: WorkspaceChangeRequest;
+  /** The slug of the repository the session works in. */
+  repository?: string;
 }
 
 export type WorkspaceSlot = (slots?: WorkspaceSectionSlots) => ReactNode;
 
 export interface WorkspacePanelPage {
   subject: (lead: ReactNode | undefined) => ReactNode;
-  overview: (workspace: WorkspaceSlot | undefined) => ReactNode;
+  /** The body of the panel's first card. */
+  overview: () => ReactNode;
+  /** The cards under it. `workspace` draws the thread's branch and changes, where the host shows workspaces. */
+  panels?: (workspace: WorkspaceSlot | undefined) => ReactNode;
 }
 
 export interface WorkspacePanelApi {

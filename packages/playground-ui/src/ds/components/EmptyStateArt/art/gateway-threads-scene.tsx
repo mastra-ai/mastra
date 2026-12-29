@@ -1,5 +1,6 @@
 import { s } from './scene-style';
 import type { SceneProps } from './scene-style';
+import './gateway-threads-scene.css';
 
 export function GatewayThreadsScene({ id }: SceneProps) {
   return (

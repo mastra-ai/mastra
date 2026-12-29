@@ -261,14 +261,15 @@ describe('ThreadPage pull request link placement', () => {
   afterEach(() => vi.restoreAllMocks());
 
   describe('when the current Factory session reviews a pull request', () => {
-    it("shows the reviewed pull request with the branch under Workspace and lists the thread's other ones under Pull requests", async () => {
+    it("links the reviewed pull request in its card, the branch under it, and lists the thread's other ones under Pull requests", async () => {
       stubThreadRoute([pullRequestCard()], [otherPullRequestSubscription]);
       renderThreadRoute();
 
       const panel = await findSessionPanel();
       const workspace = within(panel).getByRole('region', { name: 'Workspace' });
       expect(await within(workspace).findByText(sessionRef.branch)).toBeInTheDocument();
-      expect(await within(workspace).findByRole('link', { name: `Open PR #${PULL_REQUEST_NUMBER}` })).toHaveAttribute(
+      const card = within(panel).getByRole('region', { name: 'Card' });
+      expect(within(card).getByRole('link', { name: `Open PR #${PULL_REQUEST_NUMBER}` })).toHaveAttribute(
         'href',
         PULL_REQUEST_URL,
       );
@@ -291,9 +292,9 @@ describe('ThreadPage pull request link placement', () => {
       renderThreadRoute();
 
       const panel = await findSessionPanel();
-      const workspace = within(panel).getByRole('region', { name: 'Workspace' });
+      const region = within(panel).getByRole('region', { name: 'Card' });
       expect(
-        await within(workspace).findByRole('link', { name: `Open PR #${PULL_REQUEST_NUMBER} ${status}` }),
+        await within(region).findByRole('link', { name: `Open PR #${PULL_REQUEST_NUMBER} ${status}` }),
       ).toHaveAttribute('href', PULL_REQUEST_URL);
     });
 
@@ -305,10 +306,11 @@ describe('ThreadPage pull request link placement', () => {
       renderThreadRoute();
 
       const panel = await findSessionPanel();
-      const workspace = within(panel).getByRole('region', { name: 'Workspace' });
-      expect(
-        await within(workspace).findByRole('link', { name: `Open PR #${PULL_REQUEST_NUMBER} merged` }),
-      ).toHaveAttribute('href', PULL_REQUEST_URL);
+      const card = within(panel).getByRole('region', { name: 'Card' });
+      expect(await within(card).findByRole('link', { name: `Open PR #${PULL_REQUEST_NUMBER} merged` })).toHaveAttribute(
+        'href',
+        PULL_REQUEST_URL,
+      );
     });
 
     it('marks the reviewed pull request link merged when a run settles while Changes is open', async () => {
@@ -613,7 +615,7 @@ describe('ThreadPage pull request link placement', () => {
     it('graphs the stays that brought the card to its stage and reads each out as you step through them', async () => {
       const user = userEvent.setup();
       const hour = 60 * 60_000;
-      const start = Date.now() - 7 * hour;
+      const start = Math.floor(Date.now() / 60_000) * 60_000 - 7 * hour;
       const stages = ['intake', 'planning', 'execute', 'planning', 'execute', 'planning', 'execute'];
       const card = {
         ...issueCard(),
@@ -628,9 +630,9 @@ describe('ThreadPage pull request link placement', () => {
       renderThreadRoute();
 
       const panel = await findSessionPanel();
-      // The current stay counts as no move: the stage bar already shows Building.
-      expect(within(panel).getByRole('heading', { name: 'Moves 6' })).toBeInTheDocument();
-      const moves = within(panel).getByRole('slider', { name: 'Moves' });
+      const phases = within(panel).getByRole('region', { name: 'Phases' });
+      expect(within(phases).getByRole('button', { name: /^Phases 7h/ })).toHaveAttribute('aria-expanded', 'true');
+      const moves = within(phases).getByRole('slider', { name: 'Moves' });
       expect(moves).toHaveAttribute('aria-valuetext', expect.stringMatching(/^Building, .+ so far, entered /));
 
       await user.click(moves);
@@ -721,7 +723,11 @@ describe('ThreadPage pull request link placement', () => {
     it('opens the panel over the conversation from the header', async () => {
       stubPageWidth(800);
       const user = userEvent.setup();
-      stubThreadRoute([issueCard()], []);
+      const stageHistory = [
+        { stage: 'intake', enteredAt: '2026-07-29T00:00:00.000Z', by: 'user-1', exitedAt: '2026-07-29T01:00:00.000Z' },
+        { stage: 'execute', enteredAt: '2026-07-29T01:00:00.000Z', by: 'user-1' },
+      ];
+      stubThreadRoute([{ ...issueCard(), stageHistory }], []);
       renderThreadRoute();
 
       await user.click(await screen.findByRole('button', { name: 'Session panel' }));
@@ -731,6 +737,8 @@ describe('ThreadPage pull request link placement', () => {
         'href',
         ISSUE_URL,
       );
+      expect(within(dialog).getByRole('region', { name: 'Workspace' })).toBeInTheDocument();
+      expect(within(dialog).getByRole('region', { name: 'Phases' })).toBeInTheDocument();
     });
   });
 });

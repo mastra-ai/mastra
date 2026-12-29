@@ -1,4 +1,5 @@
 import type { SceneProps } from './scene-style';
+import './datasets-scene.css';
 
 export function DatasetsScene({ id }: SceneProps) {
   return (

@@ -7,6 +7,8 @@
 
 import type { ScoreRowData } from '../../../evals/types';
 import type { Mastra } from '../../../mastra';
+import type { ExperimentResult } from '../../../storage/types';
+import { experimentScoreKey } from '../scorer';
 import { computeScorerStats, isRegression } from './aggregate';
 import type {
   CompareExperimentsConfig,
@@ -127,8 +129,8 @@ export async function compareExperiments(mastra: Mastra, config: CompareExperime
   }
 
   // 8. Group scores by scorer and item
-  const scoresMapA = groupScoresByScorerAndItem(scoresA.scores);
-  const scoresMapB = groupScoresByScorerAndItem(scoresB.scores);
+  const scoresMapA = groupScoresByScorerAndItem(dropScoresOfFailedResults(scoresA.scores, resultsA.results));
+  const scoresMapB = groupScoresByScorerAndItem(dropScoresOfFailedResults(scoresB.scores, resultsB.results));
 
   // 9. Find all unique scorers
   const allScorerIds = new Set([...scoresMapA.keys(), ...scoresMapB.keys()]);
@@ -154,9 +156,9 @@ export async function compareExperiments(mastra: Mastra, config: CompareExperime
     const statsA = computeScorerStats(scoresArrayA, DEFAULT_PASS_THRESHOLD);
     const statsB = computeScorerStats(scoresArrayB, DEFAULT_PASS_THRESHOLD);
 
-    // Compute delta and check regression
-    const delta = statsB.avgScore - statsA.avgScore;
-    const regressed = isRegression(delta, threshold, direction);
+    // Compute delta and check regression. A side with no score has nothing to compare.
+    const delta = statsA.scoreCount > 0 && statsB.scoreCount > 0 ? statsB.avgScore - statsA.avgScore : null;
+    const regressed = delta !== null && isRegression(delta, threshold, direction);
 
     if (regressed) {
       hasRegression = true;
@@ -203,6 +205,19 @@ export async function compareExperiments(mastra: Mastra, config: CompareExperime
     items,
     warnings,
   };
+}
+
+/**
+ * Drop scores of a failed (item, attempt). A rerun that fails cannot delete the
+ * scores of the earlier successful run, so they are ignored here.
+ */
+function dropScoresOfFailedResults(scores: ScoreRowData[], results: ExperimentResult[]): ScoreRowData[] {
+  const failed = new Set(
+    results.filter(r => r.error).map(r => experimentScoreKey(r.experimentId, r.itemId, r.attempt)),
+  );
+  if (failed.size === 0) return scores;
+  // A score id is `<score key>:<scorerId>`.
+  return scores.filter(score => !failed.has(score.id.slice(0, -(score.scorerId.length + 1))));
 }
 
 /**

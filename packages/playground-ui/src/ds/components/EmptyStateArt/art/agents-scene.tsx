@@ -1,4 +1,5 @@
 import type { SceneProps } from './scene-style';
+import './agents-scene.css';
 
 export function AgentsScene({ id }: SceneProps) {
   return (

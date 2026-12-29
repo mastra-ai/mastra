@@ -23,6 +23,8 @@ export interface ReportedPhaseOutcome {
   source: PhaseOutcomeSource;
   at: string;
   bindingId: string;
+  /** The agent run that reported it, so the same report made again by that run records once. */
+  runId?: string;
   /** The commit the card's work was at when the outcome was reported, when Factory knows it. */
   headSha?: string;
   /** The change request the outcome covers, on a card carrying one. */

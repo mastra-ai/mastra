@@ -19,6 +19,7 @@ import {
   changeRequestStatusLabel,
   changeRequestNumberLabel,
   changeRequestReference,
+  withinSessionTitleLimit,
 } from '@mastra/playground-ui/domains/factory';
 import type { SessionMenuKind } from '@mastra/playground-ui/domains/factory';
 import type { SessionOwnerDetails, SessionSource } from '../services/sessionPresentation';
@@ -100,8 +101,8 @@ export function SessionNavRow({
   onPinChange: (pinned: boolean) => void;
   /** Omit on sessions the viewer does not own: the server only lets owners delete. */
   onDelete?: () => void;
-  /** Omitted for sessions the viewer does not own: the server only lets owners rename. */
-  onRename?: () => void;
+  /** Saves a new title. Omitted for sessions the viewer does not own: the server only lets owners rename. */
+  onRename?: (title: string) => Promise<unknown>;
   onRegenerateTitle?: () => void;
   /** Set while a followed card's phase session waits on an approval this viewer may give. */
   onAnswerApproval?: (decision: 'approve' | 'decline') => void;
@@ -201,8 +202,8 @@ export function SessionNavRow({
           </span>
         ) : undefined
       }
+      rename={onRename && { onRename, clip: withinSessionTitleLimit }}
       menu={{
-        onRename,
         onDelete,
         onAnswerApproval,
         answeringApproval,
