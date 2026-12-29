@@ -52,7 +52,8 @@ export interface MarkdownRendererProps {
   streaming?: boolean;
   /** Opt in to table copy/download controls; disabled while this text is streaming. */
   tableActions?: boolean;
-  /** Remark plugins run after the built-in ones, e.g. to turn a syntax of the host's into elements. Keep it stable. */
+  /** Remark plugins run after the built-in ones, e.g. to turn a syntax of the host's into elements. Keep it stable.
+   * Each run sees one block, or one item of a list: to change a list itself, override `ul` or `ol` in `components`. */
   remarkPlugins?: RemarkPlugins;
   /** Element overrides merged over the built-in ones. Keep it stable: a new object re-renders every block. */
   components?: Components;
@@ -94,9 +95,8 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
     () => (extraComponents ? { ...baseComponents, ...extraComponents } : baseComponents),
     [baseComponents, extraComponents],
   );
-  // A list cut into items draws its own `<ul>`/`<ol>`, which neither an override of either nor a host plugin
-  // rewriting the list would reach.
-  const listsWhole = Boolean(components.ul ?? components.ol ?? extraRemarkPlugins?.length);
+  // A list cut into items draws its own `<ul>`/`<ol>`, which an override of either would not reach.
+  const listsWhole = Boolean(components.ul ?? components.ol);
   const blocks = useMemo(
     () => splitBlocks(shown).map(block => (listsWhole ? block : (splitList(block) ?? block))),
     [shown, listsWhole],
