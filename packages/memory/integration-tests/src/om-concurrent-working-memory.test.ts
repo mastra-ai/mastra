@@ -1,6 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { APICallError } from '@internal/ai-sdk-v5';
 import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-sdk-v5/test';
 import { Agent } from '@mastra/core/agent';
 import { InMemoryStore } from '@mastra/core/storage';
@@ -8,6 +9,7 @@ import { LibSQLStore } from '@mastra/libsql';
 import { Memory } from '@mastra/memory';
 import { PostgresStore } from '@mastra/pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { z } from 'zod';
 
 function streamText(text: string) {
   return {
@@ -62,8 +64,6 @@ const stores = [
     },
   },
 ];
-import { z } from 'zod';
-import { APICallError } from '@internal/ai-sdk-v5';
 
 describe.each(stores)('resource working memory ($name)', ({ open }) => {
   let storage: InMemoryStore | LibSQLStore | PostgresStore;
@@ -106,18 +106,16 @@ describe.each(stores)('resource working memory ($name)', ({ open }) => {
     const memory = new Memory({
       storage,
       options: {
-        workingMemory: {
-          enabled: true,
-          ...(schema
-            ? {
-                schema: z.object({
-                  seed: z.string().optional(),
-                  tone: z.string().optional(),
-                  budget: z.string().optional(),
-                }),
-              }
-            : {}),
-        },
+        workingMemory: schema
+          ? {
+              enabled: true,
+              schema: z.object({
+                seed: z.string().optional(),
+                tone: z.string().optional(),
+                budget: z.string().optional(),
+              }),
+            }
+          : { enabled: true },
         observationalMemory: {
           scope,
           observation: {
@@ -158,10 +156,13 @@ describe.each(stores)('resource working memory ($name)', ({ open }) => {
       recover() {
         recovering = true;
       },
-      async run() {
-        const st = await agent.stream((recovering ? 'NEXT ' : 'BUDGET5000 ') + 'word '.repeat(800), {
-          memory: { thread: threadId, resource: resourceId },
-        });
+      async run(secondThread = false) {
+        const st = await agent.stream(
+          (secondThread ? 'FORMAL123 ' : recovering ? 'NEXT ' : 'BUDGET5000 ') + 'word '.repeat(800),
+          {
+            memory: { thread: secondThread ? `${resourceId}-B` : threadId, resource: resourceId },
+          },
+        );
         await st.consumeStream();
         await memory.settled();
         if (st.error) throw st.error;
@@ -169,6 +170,47 @@ describe.each(stores)('resource working memory ($name)', ({ open }) => {
       },
     };
   }
+  it.each([true, false])('retains both overlapping Agent observations (schema: %s)', async schema => {
+    let release!: () => void;
+    const bothStarted = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    let calls = 0;
+    const ctx = await setup(schema, async prompt => {
+      if (++calls === 2) release();
+      await bothStarted;
+      const tone = prompt.includes('FORMAL123');
+      if (schema) return JSON.stringify({ seed: 'existing', ...(tone ? { tone: 'formal' } : { budget: '5000' }) });
+      return [
+        'existing',
+        ...(tone || prompt.includes('existing formal') ? ['formal'] : []),
+        ...(!tone || prompt.includes('existing budget') ? ['budget'] : []),
+      ].join(' ');
+    });
+    await Promise.all([ctx.run(), ctx.run(true)]);
+    const saved = await ctx.read();
+    expect(saved).toContain('formal');
+    expect(saved).toContain(schema ? '5000' : 'budget');
+    expect(calls).toBe(schema ? 2 : 3);
+  });
+  it('does not restore fields another thread deleted', async () => {
+    const ctx = await setup(true, async () => {
+      await ctx.save('{}');
+      return '{"seed":"existing","budget":"5000"}';
+    });
+    await ctx.run();
+    expect(JSON.parse((await ctx.read())!)).toEqual({ budget: '5000' });
+  });
+  it('accepts the same Markdown text written while the retry runs', async () => {
+    let calls = 0;
+    const ctx = await setup(false, async () => {
+      await ctx.save(++calls === 1 ? 'formal' : 'formal budget');
+      return calls === 1 ? 'budget' : 'formal budget';
+    });
+    await ctx.run();
+    expect(calls).toBe(2);
+    expect((await ctx.record())?.lastObservedAt).toBeTruthy();
+  });
   it.each([
     '{"seed":"existing","budget":"5000"}',
     '{"budget":"5000"}',
