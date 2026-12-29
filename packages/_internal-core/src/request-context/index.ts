@@ -359,7 +359,6 @@ export class RequestContext<Values extends Record<string, any> | unknown = unkno
     key: K,
     value: Values extends Record<string, any> ? (K extends keyof Values ? Values[K] : never) : unknown,
   ): void {
-    // The type assertion `key as string` is safe because K always extends string ultimately.
     this.registry.set(key, value);
     this.writeCount++;
   }

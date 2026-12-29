@@ -171,8 +171,6 @@ export class MastraAuthWorkos
 
     // Create session storage and auth service
     const storage = new WebSessionStorage(this.config);
-    // Cast needed: @workos/authkit-session pins @workos-inc/node@8.0.0 but we use 8.8.0.
-    // The runtime API is compatible; only private HttpClient types differ.
     this.authService = new AuthService(this.config, storage, this.workos, sessionEncryption);
 
     this.registerOptions(options);
