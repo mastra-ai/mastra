@@ -1974,7 +1974,7 @@ describe('background results applied on a worker that did not start the run', ()
   });
 
   it('does not read or save the stored thread when memory access is denied', async () => {
-    const { finish, storedResults, memory, saveQueueManager } = await setup();
+    const { finish, storedResults, memory, saveQueueManager, notify } = await setup();
     vi.mocked(authorizeDurableMemory).mockRejectedValueOnce(new Error('denied'));
 
     await finish('t-a');
@@ -1982,6 +1982,7 @@ describe('background results applied on a worker that did not start the run', ()
     expect(memory.recall).not.toHaveBeenCalled();
     expect(saveQueueManager.flushMessages).not.toHaveBeenCalled();
     expect(storedResults()).toEqual(['Background task started', 'Background task started']);
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({ taskId: 't-a', resultSaved: false }));
   });
 
   it("checks memory access as this segment's caller, not the actor the run started with", async () => {
@@ -2106,9 +2107,10 @@ describe('background results applied on a worker that did not start the run', ()
     expect(state.storedResults()).toEqual([{ from: 't-a' }, 'Background task started']);
     expect(state.store.get('asst-1').content.parts.filter((p: any) => p.type === 'text')).toHaveLength(7);
     expect(state.notify).toHaveBeenCalledTimes(1);
+    expect(state.notify).toHaveBeenCalledWith(expect.objectContaining({ taskId: 't-a', resultSaved: true }));
   });
 
-  it('does not tell the thread the result replaced the placeholder when the stored message keeps changing', async () => {
+  it('tells the thread the task finished, not that its result was saved, when the stored message keeps changing', async () => {
     let state: Awaited<ReturnType<typeof setup>>;
     let saves = 0;
     state = await setup({
@@ -2129,7 +2131,8 @@ describe('background results applied on a worker that did not start the run', ()
     const parts = state.store.get('asst-1').content.parts;
     expect(parts.filter((p: any) => p.type === 'text')).toHaveLength(saves);
     expect(state.storedResults()).toEqual(['Background task started', 'Background task started']);
-    expect(state.notify).not.toHaveBeenCalled();
+    expect(state.notify).toHaveBeenCalledTimes(1);
+    expect(state.notify).toHaveBeenCalledWith(expect.objectContaining({ taskId: 't-a', resultSaved: false }));
   });
 
   it('does not restore a message deleted after this worker read it', async () => {

@@ -3003,7 +3003,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
           },
 
           onResult: async (params: any) => {
-            const notifyFinished = () => {
+            const notifyFinished = (resultSaved: boolean) => {
               if (info.disposition === 'awaited' || !state?.threadId || !state?.resourceId) return;
               const owner = Object.values(mastra?.listAgents?.() ?? {}).find(agent => agent.id === initData.agentId);
               void owner?.__notifyBackgroundTaskFinished({
@@ -3013,6 +3013,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
                 toolCallId: params.toolCallId,
                 toolName: params.toolName,
                 status: params.status === 'failed' ? 'failed' : 'completed',
+                resultSaved,
                 requestContext: restoreRequestContext(
                   initData.requestContextEntries,
                   requestContext,
@@ -3189,7 +3190,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
                   }
                   if (!applied && recalled) {
                     // The call is already saved, so its run may have ended and nothing else will fold the
-                    // result in. The thread is not told the placeholder was replaced when it was not.
+                    // result in.
                     logger?.error?.(
                       'Not saving a background result: the stored thread kept changing while it was saved',
                       {
@@ -3197,8 +3198,6 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
                         taskId: params.taskId,
                       },
                     );
-                    resolveReconciliation({});
-                    return;
                   }
                 }
               } catch (error) {
@@ -3213,9 +3212,9 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
                   throw error;
                 }
                 resolveReconciliation({});
-                // The run's background check folds the stored result into its transcript; the thread still
-                // hears the task finished, as when the result is applied here.
-                notifyFinished();
+                // A live run folds the stored result in at its next check or when it ends, but that is not
+                // certain here, so the thread hears the task finished without being told the result is saved.
+                notifyFinished(false);
                 return;
               }
 
@@ -3228,7 +3227,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
                 validationError:
                   params.status === 'completed' ? getModelFacingValidationError(params.result) : undefined,
               });
-              notifyFinished();
+              notifyFinished(true);
             } finally {
               releaseThread?.();
             }
