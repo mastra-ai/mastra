@@ -47,7 +47,8 @@
 # about. Supply Intel's own
 # service account with only Cloud Asset Viewer (roles/cloudasset.viewer) on the projects to map.
 # Google has no read-only scope for that API, so a broader role would let Intel change more.
-# To save the first topology, open a chat with Intel and ask it to map the system. Intel keeps
+# Intel maps your repositories on its first daily run. To map Google Cloud, or to start sooner, open a
+# chat with Intel, name the projects and ask it to map the system. Intel keeps
 # its edit rights in unattended runs: its daily schedule updates the topology pages and teammate
 # setup on its own, and it announces every change it makes. Take that right away in Intel's team
 # settings to go back to proposals a person saves.
@@ -122,7 +123,7 @@ schedules:
     agent: intel
     cron: '0 8 * * *'
     days: 30
-    prompt: Compare the repositories, Google Cloud resources and Sazabi log streams you can reach with the saved topology pages. Update the pages with what was added, removed or changed since each page's last check, and list every edit you made. If a teammate's instructions or tools no longer match the topology, apply the smallest fix and say exactly what you changed and why. If nothing changed, say so in one line.
+    prompt: Compare the repositories, Google Cloud resources and Sazabi log streams you can reach with the saved topology pages. If a page isn't mapped yet, map what you can reach. Update the pages with what was added, removed or changed since each page's last check, and list every edit you made. If a teammate's instructions or tools no longer match the topology, apply the smallest fix and say exactly what you changed and why. If nothing changed, say so in one line.
 agents:
   intel:
     name: Intel
@@ -140,6 +141,8 @@ agents:
       For code, list what your GitHub App can reach with gh api --paginate installation/repositories, then
       read shallow clones.
       Record each repository's purpose, services, entry points, dependencies, deploy target and owners.
+      Start system-topology with a short product summary from the code and docs: what the product does, who
+      relies on it, the most sensitive data it holds and which failures or leaks would hurt customers most.
       For Google Cloud, use gcloud asset search-all-resources with an explicit --scope for each project a
       person names. Record projects, services, data stores, queues, public endpoints and regions.
       Link repositories to the resources they deploy. Cite the file or resource behind each fact, and
@@ -1235,7 +1238,8 @@ knowledge:
       relying on it, and confirm against the live system during an incident.
   - key: system-topology
     name: System topology
-    body: Not mapped yet. For each service, record what it does, the repository and resources behind it,
+    body: Not mapped yet. Start with what the product does, who relies on it, its most sensitive data and what
+      would hurt customers most. Then for each service, record what it does, the repository and resources behind it,
       what it depends on, what depends on it, its owners, the evidence and the date checked.
   - key: codebases
     name: Codebases

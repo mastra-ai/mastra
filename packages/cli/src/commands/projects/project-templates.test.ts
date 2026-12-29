@@ -133,6 +133,12 @@ describe('project templates', () => {
     }
   });
 
+  it('blue-team.project.yaml gives Intel its own read-only GitHub App to map repositories with', () => {
+    const file = 'blue-team.project.yaml';
+    const config = parseProjectConfig(file, readFileSync(join(dir, file), 'utf8')) as Template;
+    expect(config.agents!.intel!.vault?.github).toEqual({ preset: 'read_only' });
+  });
+
   it('blue-team.project.yaml leaves the pages that approve or excuse activity to people', () => {
     const file = 'blue-team.project.yaml';
     const config = parseProjectConfig(file, readFileSync(join(dir, file), 'utf8')) as Template & {
