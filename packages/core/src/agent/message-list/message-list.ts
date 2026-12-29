@@ -2581,7 +2581,7 @@ export class MessageList {
    */
   public openStepBoundary(): { boundary?: MastraStepStartPart; appended: boolean } {
     const lastMsg = this.messages[this.messages.length - 1];
-    if (!lastMsg || lastMsg.role !== 'assistant' || !lastMsg.content?.parts) {
+    if (!lastMsg || lastMsg.role !== 'assistant' || this.#isFromOtherThread(lastMsg) || !lastMsg.content?.parts) {
       return { appended: false };
     }
 
@@ -2657,10 +2657,16 @@ export class MessageList {
     return this.newMessageId('assistant');
   }
 
+  // Shared history is prompt context, not a response this chat can update.
+  #isFromOtherThread(message: MastraDBMessage): boolean {
+    const threadId = this.memoryInfo?.threadId;
+    return !!threadId && !!message.threadId && message.threadId !== threadId;
+  }
+
   public markResponseMessageBoundary(messageId?: string): boolean {
     const message = messageId
-      ? this.messages.find(message => message.id === messageId)
-      : [...this.messages].reverse().find(message => message.role === 'assistant');
+      ? this.messages.find(message => message.id === messageId && !this.#isFromOtherThread(message))
+      : [...this.messages].reverse().find(message => message.role === 'assistant' && !this.#isFromOtherThread(message));
 
     if (!message || message.role !== 'assistant') {
       return false;
@@ -2684,7 +2690,7 @@ export class MessageList {
 
   public enrichLastStepStart(model: string): boolean {
     const lastMsg = this.messages[this.messages.length - 1];
-    if (!lastMsg || lastMsg.role !== 'assistant' || !lastMsg.content?.parts) {
+    if (!lastMsg || lastMsg.role !== 'assistant' || this.#isFromOtherThread(lastMsg) || !lastMsg.content?.parts) {
       return false;
     }
 
