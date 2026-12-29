@@ -151,9 +151,12 @@ jobs:
       # Tarballs packed by an earlier attempt of this run, so a re-run uploads
       # the bytes npm or Google may already have instead of a fresh pack. If
       # they are gone, --reuse-from downloads a version from the registry that
-      # already has it instead of packing it again. prerelease_google uploads
-      # the same tarballs to Google Artifact Registry for release branches.
+      # already has it instead of packing it again. Only on a re-run: a first
+      # attempt always packs, so whatever already sits in Google Artifact
+      # Registry can't decide what npm ships. prerelease_google uploads the
+      # same tarballs to Google Artifact Registry for release branches.
       - name: Restore packed tarballs
+        if: ${{ github.run_attempt > 1 }}
         continue-on-error: true
         uses: actions/download-artifact@484a0b528fb4d7bd804637ccb632e47a0e638317
         with:
@@ -164,13 +167,19 @@ jobs:
       # needs no Google token.
       - name: Publish packages
         run: |
-          node .github/scripts/publish-packages.mjs \
-            --tag alpha \
-            --pack-dir "$RUNNER_TEMP/tarballs" \
-            --reuse-from https://us-central1-npm.pkg.dev/mastra-cloud/mastra-npm
+          args=(--tag alpha --pack-dir "$RUNNER_TEMP/tarballs")
+          if [[ "$RUN_ATTEMPT" -gt 1 ]]; then
+            args+=(--reuse-from https://us-central1-npm.pkg.dev/mastra-cloud/mastra-npm)
+          fi
+          if [[ "$DRY_RUN" == 'true' ]]; then
+            args+=(--dry-run)
+          fi
+          node .github/scripts/publish-packages.mjs "${args[@]}"
         env:
           NPM_CONFIG_PROVENANCE: true
           REQUIRE_PACKAGE_DOCS: 'true'
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          DRY_RUN: ${{ inputs.dry_run }}
 
       - name: Save packed tarballs for a re-run
         if: always()
@@ -186,6 +195,7 @@ jobs:
           retention-days: 1
 
       - name: Upload studio and factory assets to R2 (production)
+        if: ${{ !inputs.dry_run }}
         continue-on-error: true
         uses: ./.github/actions/upload-r2-assets
         with:
