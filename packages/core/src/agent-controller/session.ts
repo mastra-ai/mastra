@@ -4672,7 +4672,11 @@ export class SessionDisplayState {
 
       // ── Tool lifecycle ─────────────────────────────────────────────────
       case 'tool_input_start': {
-        ds.toolInputBuffers.set(event.toolCallId, { text: '', toolName: event.toolName });
+        ds.toolInputBuffers.set(event.toolCallId, {
+          text: '',
+          toolName: event.toolName,
+          messageId: event.messageId,
+        });
         const existing = ds.activeTools.get(event.toolCallId);
         if (existing) {
           existing.status = 'streaming_input';
@@ -5100,9 +5104,9 @@ export class SessionBus {
     if (displayState?.isRunning) {
       const { currentMessage, toolInputBuffers } = displayState;
       if (currentMessage) events.push({ type: 'message_start', message: structuredClone(currentMessage) });
-      for (const [toolCallId, { toolName, text }] of toolInputBuffers) {
-        events.push({ type: 'tool_input_start', toolCallId, toolName });
-        if (text) events.push({ type: 'tool_input_delta', toolCallId, argsTextDelta: text });
+      for (const [toolCallId, { toolName, text, messageId }] of toolInputBuffers) {
+        events.push({ type: 'tool_input_start', toolCallId, toolName, messageId });
+        if (text) events.push({ type: 'tool_input_delta', toolCallId, argsTextDelta: text, messageId });
       }
     }
     if (this.#lastOmStatus) events.push(this.#lastOmStatus);
