@@ -1,4 +1,5 @@
 import { Mastra } from '@mastra/core';
+import { registerApiRoute } from '@mastra/core/server';
 import fastify from 'fastify';
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -44,6 +45,77 @@ function createMastraWithSessionRefresh() {
   return mastra;
 }
 
+describe('Fastify built-in route authentication', () => {
+  it('applies custom protection and public exceptions to concrete agent IDs', async () => {
+    const routerOptions = { ignoreTrailingSlash: false, useSemicolonDelimiter: true };
+    const app = fastify({ routerOptions });
+    const mastra = new Mastra({
+      logger: false,
+      server: {
+        auth: {
+          protected: [/^\/service\/agents(?:\/|$)/],
+          public: [
+            ['/service/agents/demo', 'GET'],
+            ['/service/agents/demo/profile', 'GET'],
+            ['/service/agents/a%2Fb/profile', 'GET'],
+          ],
+          authenticateToken: async () => null,
+        },
+      },
+    });
+    try {
+      const server = new MastraServer({ app, mastra, prefix: '/service' });
+      await server.init();
+      await server.registerRoute(app, {
+        method: 'GET',
+        path: '/agents/:agentId/profile',
+        responseType: 'json',
+        handler: async () => ({ ok: true }),
+      });
+      const base = await app.listen({ host: '127.0.0.1', port: 0 });
+      for (const [path, status] of [
+        ['/service/agents', 401],
+        ['/%73ervice/agents', 401],
+        ['/service/agents/private', 401],
+        ['/service/agents/private%2Fid', 401],
+        ['/service/agents/private%25id', 401],
+        ['/service/agents/%ZZ', 400],
+        ['/service/agents/%C3', 400],
+        ['/service/agents/private/profile;view=%ZZ', 401],
+        ['/service/agents/a%2Fb/profile', 200],
+        ['/service/agents/a%252Fb/profile', 401],
+        ['/service/agents/demo', 401],
+        ['/service/agents/demo/profile', 200],
+        ['/service/agents/private/profile', 401],
+        ['/service/agents/%64emo/profile?view=short', 200],
+      ] as const) {
+        expect.soft((await fetch(base + path)).status, path).toBe(status);
+      }
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('requires credentials for equivalent encodings of protected routes', async () => {
+    const app = fastify();
+    const mastra = new Mastra({
+      logger: false,
+      server: { auth: { authenticateToken: async token => (token === 'valid-token' ? { id: 'user-1' } : null) } },
+    });
+    try {
+      await new MastraServer({ app, mastra }).init();
+      const base = await app.listen({ host: '127.0.0.1', port: 0 });
+      for (const path of ['/api/agents', '/%61pi/agents', '/api/%61gents', '/%61pi/agents/demo']) {
+        expect((await fetch(base + path)).status, path).toBe(401);
+      }
+      const response = await fetch(`${base}/%61pi/agents`, { headers: { Authorization: 'Bearer valid-token' } });
+      expect(response.status).toBe(200);
+    } finally {
+      await app.close();
+    }
+  });
+});
+
 describe('Fastify auth middleware helper', () => {
   let app: ReturnType<typeof fastify> | null = null;
 
@@ -51,6 +123,47 @@ describe('Fastify auth middleware helper', () => {
     if (!app) return;
     await app.close();
     app = null;
+  });
+
+  it('passes the same concrete path to authorization for custom routes and middleware', async () => {
+    const mastra = new Mastra({
+      logger: false,
+      server: {
+        auth: {
+          authenticateToken: async () => ({ id: 'user' }),
+          authorize: async path => path !== '/custom/demo' && path !== '/raw/demo',
+        },
+      },
+    });
+    const routerOptions = { ignoreTrailingSlash: false, useSemicolonDelimiter: true };
+    app = fastify({ routerOptions });
+    const adapter = new MastraServer({
+      app,
+      mastra,
+      customApiRoutes: [
+        registerApiRoute('/custom/:id', {
+          method: 'GET',
+          requiresAuth: true,
+          handler: async c => c.json({ ok: true }),
+        }),
+      ],
+    });
+    await adapter.init();
+    app.get('/raw/:id', { preHandler: createAuthMiddleware({ mastra }) }, async () => ({ ok: true }));
+    const url = await app.listen({ port: 0, host: '127.0.0.1' });
+    for (const prefix of ['custom', 'raw']) {
+      for (const [id, status] of [
+        ['demo;extra', prefix === 'custom' ? 200 : 403],
+        ['demo', 403],
+        ['%64emo', 403],
+        ['other', 200],
+      ] as const) {
+        const response = await fetch(`${url}/${prefix}/${id}?view=full`, {
+          headers: { Authorization: 'Bearer valid-token' },
+        });
+        expect(response.status).toBe(status);
+      }
+    }
   });
 
   it('protects raw Fastify routes outside Mastra route registration', async () => {

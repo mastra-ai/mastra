@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { createContinuedResultTransferTest, createWorkflowStepGuardTests } from '@internal/storage-test-utils';
 import { MongoClient } from 'mongodb';
-import { afterAll, beforeAll, beforeEach, describe, expect, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, vi } from 'vitest';
 import { describeFinishedOccurrenceCases } from '../../../../../../packages/core/src/workflows/evented/test-utils/finished-occurrence-cases';
 import { describeLoopCallbackFailures } from '../../../../../../packages/core/src/workflows/evented/test-utils/loop-callback-failure-cases';
 import { describeNestedStateRedeliveryCases } from '../../../../../../packages/core/src/workflows/evented/test-utils/nested-state-redelivery-cases';
@@ -35,18 +35,6 @@ describe.skipIf(!process.env.MONGODB_REPLICA_SET_URL)('MongoDB workflow step gua
   describeStepClaimCases({ getStorage: () => store, stepGuards: true });
   describeLoopCallbackFailures({ getStorage: () => store });
   describe('finished steps', () => {
-    // An evented foreach writes one item at a time and relies on the store to merge it into the step's
-    // result. On storage v1 this store replaces the result, so finished items go missing from the
-    // stored run, at any concurrency. Storage v2 merges them.
-    const LOSES_ITEMS_ON_V1 = [
-      'foreach: a finished step redelivered while the run goes on, or after it ended, does not run again',
-      'concurrent foreach: a step end or step dispatch delivered after the run ended does not advance the run',
-      'concurrent foreach before a step: a step end or step dispatch delivered after the run ended does not advance the run',
-    ];
-    beforeEach(ctx => {
-      if (LOSES_ITEMS_ON_V1.includes(ctx.task.name)) ctx.skip();
-    });
-
     describeFinishedOccurrenceCases({
       getStorage: () => store,
       stepGuards: true,

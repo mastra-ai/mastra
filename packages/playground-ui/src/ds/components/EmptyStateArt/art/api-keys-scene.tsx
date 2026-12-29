@@ -1,4 +1,5 @@
 import type { SceneProps } from './scene-style';
+import './api-keys-scene.css';
 
 export function ApiKeysScene({ id }: SceneProps) {
   return (

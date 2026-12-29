@@ -88,7 +88,10 @@ export function SidebarNavHeader({
                 )}
               >
                 <span className="truncate">{children}</span>
-                <DisclosureChevron direction="right" className="size-3.5 text-hint-icon" />
+                <DisclosureChevron
+                  direction="right"
+                  className="size-3.5 text-hint-icon duration-200 ease-[cubic-bezier(0.23,1,0.32,1)]"
+                />
               </button>
             ) : href ? (
               <Link

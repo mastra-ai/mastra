@@ -4,7 +4,7 @@
   "main": "index.ts",
   "type": "module",
   "scripts": {
-    "test:run": "npx tsx --env-file=.env index.ts"
+    "test:run": "node --env-file=.env index.ts"
   },
   "keywords": [],
   "author": "",
@@ -12,7 +12,6 @@
   "description": "",
   "dependencies": {
     "@mastra/client-js": "^1.35.0",
-    "@mastra/mcp": "^2.10.0",
     "hono": "4.13.27",
     "octokit": "^5.0.5"
   },

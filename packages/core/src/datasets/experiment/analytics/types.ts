@@ -41,8 +41,8 @@ export interface ScorerComparison {
   statsA: ScorerStats;
   /** Stats from experiment B (candidate) */
   statsB: ScorerStats;
-  /** avgScore difference: statsB.avgScore - statsA.avgScore */
-  delta: number;
+  /** avgScore difference: statsB.avgScore - statsA.avgScore. `null` when either experiment has no score. */
+  delta: number | null;
   /** Whether this scorer regressed (delta below threshold) */
   regressed: boolean;
   /** Threshold used for regression detection */

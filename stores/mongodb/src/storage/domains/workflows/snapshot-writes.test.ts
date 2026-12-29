@@ -55,6 +55,25 @@ describe('MongoDB workflow snapshot writes', () => {
     expect(await load(runId)).toMatchObject({ context, requestContext: values });
   });
 
+  it('keeps every item of a foreach whose results look like MongoDB expressions', async () => {
+    const { runId } = await seed();
+    const items = Array.from({ length: 8 }, (_, i) => ({ ...values, price: `$${i}.00` }));
+    const write = (index: number) =>
+      workflows.updateWorkflowResults({
+        workflowName,
+        runId,
+        stepId: 'price.lookup',
+        result: { status: 'running', payload: values, output: items.map((v, i) => (i === index ? v : null)) } as any,
+        requestContext: values,
+      });
+
+    await Promise.all(items.map((_, index) => write(index)));
+
+    const stored = await load(runId);
+    expect((stored?.context['price.lookup'] as any).output).toEqual(items);
+    expect(stored?.requestContext).toEqual(values);
+  });
+
   it('keeps a run state update that looks like a MongoDB expression', async () => {
     const { runId } = await seed();
     const result = { status: 'success' as const, output: values };

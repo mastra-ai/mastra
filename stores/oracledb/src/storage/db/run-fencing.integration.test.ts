@@ -191,6 +191,76 @@ describe.runIf(process.env.RUN_ORACLE_STORAGE_INTEGRATION === 'true')(
       expect((await workflowsB.loadWorkflowSnapshot({ workflowName, runId }))?.value).toEqual({});
     });
 
+    it.each(['callback', 'metadata', 'title'])(
+      'memory: a waiting %s update preserves concurrent metadata',
+      async kind => {
+        const a = (await storeA.getStore('memory'))!;
+        const b = (await storeB.getStore('memory'))!;
+        const id = randomUUID();
+        const fence = { runId: randomUUID(), generation: 1, ownerId: 'b' };
+        await b.raiseRunFence(fence);
+        await a.saveThread({
+          thread: {
+            id,
+            resourceId: 'resource',
+            title: 'initial',
+            metadata: { mastra: { initial: true } },
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          },
+        });
+        // Hold both writers after their fence checks but before either can change the thread.
+        const release = await lockRow(TABLE_THREADS, 'id = :id', { id });
+        const firstFence = { runId: randomUUID(), generation: 1, ownerId: 'a' };
+        await a.raiseRunFence(firstFence);
+        const first = track(
+          a.updateThreadMetadata({
+            id,
+            fence: firstFence,
+            update: thread => ({ mastra: Object.assign({}, thread.metadata?.mastra, { a: true }) }),
+          }),
+        );
+        expect(await claimRowHeld(TABLE_MEMORY_RUN_FENCES, firstFence.runId, first.settled)).toBe(true);
+        const second = track(
+          kind === 'callback'
+            ? b.updateThreadMetadata({
+                id,
+                fence,
+                update: thread => ({ mastra: Object.assign({}, thread.metadata?.mastra, { b: true }) }),
+              })
+            : b.updateThread({ id, fence, ...(kind === 'title' ? { title: 'new' } : { metadata: { b: true } }) }),
+        );
+        expect(await claimRowHeld(TABLE_MEMORY_RUN_FENCES, fence.runId, second.settled)).toBe(true);
+        await release();
+        await Promise.all([first.promise, second.promise]);
+        const saved = await b.getThreadById({ threadId: id });
+        expect(saved?.metadata).toEqual({
+          mastra: { initial: true, a: true, ...(kind === 'callback' ? { b: true } : {}) },
+          ...(kind === 'metadata' ? { b: true } : {}),
+        });
+        expect(saved?.title).toBe(kind === 'title' ? 'new' : 'initial');
+        const failure = new Error('callback failed');
+        await expect(
+          a.updateThreadMetadata({
+            id,
+            update: () => {
+              throw failure;
+            },
+          }),
+        ).rejects.toBe(failure);
+        expect(
+          await b.updateThreadMetadata({
+            id,
+            resourceId: 'different',
+            update: () => {
+              throw failure;
+            },
+          }),
+        ).toBeNull();
+        expect((await b.updateThreadMetadata({ id, update: () => ({ ok: true }) }))?.metadata?.ok).toBe(true);
+      },
+    );
+
     it('memory: raising the fence waits for the in-flight write, and later writes are rejected', async () => {
       const memoryA = (await storeA.getStore('memory')) as MemoryStorage;
       const memoryB = (await storeB.getStore('memory')) as MemoryStorage;

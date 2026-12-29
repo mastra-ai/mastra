@@ -7,7 +7,7 @@ import { SectionLoadError } from '../session/card-overview';
 import { overviewSectionClass } from '../session/session-layout';
 import { CardPanelOverview, CardPanelOverviewSkeleton } from './card-overview';
 import type { CardPanelPullRequestsErrorSlot } from './card-overview';
-import type { CardPanelRepository, CardWorkspaceSlot } from './card-panel-host';
+import type { CardPanelRepository } from './card-panel-host';
 import { ChangeRequestList } from './change-request-list';
 import { useOpenSessionCard } from './session-card-context';
 
@@ -21,7 +21,6 @@ export function SessionPanelCardError() {
 }
 
 export interface SessionPanelOverviewProps {
-  workspace: CardWorkspaceSlot | undefined;
   /** The repository the open session works in. */
   repository: CardPanelRepository | undefined;
   /** The pull requests the open session's thread follows. */
@@ -34,7 +33,7 @@ export interface SessionPanelOverviewProps {
   cardError?: ReactNode;
   /** Set when the host couldn't read the change requests: `requests => <CardPanelPullRequestsError {...requests} />`. */
   pullRequestsError?: CardPanelPullRequestsErrorSlot;
-  /** Drawn in place of the phases when the host couldn't read the boards: `<CardPanelBoardsError />`. */
+  /** Set when the host couldn't read the boards: `<CardPanelBoardsError />`. */
   boardsError?: ReactNode;
 }
 
@@ -43,7 +42,6 @@ export interface SessionPanelOverviewProps {
  * pull requests it follows. The host draws `SessionPanelOverview.Skeleton` while it reads them.
  */
 export function SessionPanelOverview({
-  workspace,
   repository,
   subscriptions,
   description,
@@ -62,7 +60,6 @@ export function SessionPanelOverview({
     return (
       <>
         {cardError}
-        {workspace?.({ repository: repository && { slug: repository.slug, provider } })}
         {requestsError || requests.length > 0 ? (
           <section aria-label={changeRequestsHeading(providers)} className={overviewSectionClass}>
             {requestsError ?? <ChangeRequestList requests={requests} repository={repository?.slug} complete />}
@@ -83,7 +80,6 @@ export function SessionPanelOverview({
       liveSessions={liveSessions}
       pullRequestsError={pullRequestsError}
       boardsError={boardsError}
-      workspace={workspace}
     />
   );
 }

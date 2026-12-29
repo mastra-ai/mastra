@@ -331,7 +331,7 @@ export class SentryExporter extends BaseExporter {
         if (parentData?.spanType === SpanType.AGENT_RUN) {
           const modelAttr = span.attributes as ModelGenerationAttributes;
           parentData.generation = {
-            model: modelAttr.model,
+            model: modelAttr.responseModel || modelAttr.model,
             output: span.output,
             usage: modelAttr.usage,
           };

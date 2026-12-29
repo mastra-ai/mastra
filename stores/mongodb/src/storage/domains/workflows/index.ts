@@ -97,6 +97,8 @@ const RUN_OWNER_PROJECTION = {
 const RUN_OWNERSHIP_BATCH_SIZE = 1_000;
 /** Bounds the retries of a write that keeps losing to concurrent writes of the same run. */
 const MAX_WRITE_ATTEMPTS = 50;
+/** How many times `updateWorkflowResults` reads and merges again after another write won. */
+const UPDATE_RESULTS_MAX_ATTEMPTS = 100;
 const RUN_ENTRIES = { collection: TABLE_WORKFLOW_RUN_ENTRIES };
 const JOURNAL_INDEXES: MongoDBIndexConfig[] = [
   { collection: TABLE_WORKFLOW_RUNS, keys: { run_id: 1 } },
@@ -233,10 +235,16 @@ function withSerializedErrors<T>(value: T): T {
 
 /**
  * Expression: the snapshot's step `stepId` has the `status` and `metadata` of `stored`, which are all a
- * step guard reads. Neither field exists while the step isn't stored.
+ * step guard reads. Neither field exists while the step isn't stored. With `whole`, the step is
+ * exactly `stored`.
  */
-function storedStepIs(stepId: string, stored: StepResult<any, any, any, any> | undefined): Document {
+function storedStepIs(
+  stepId: string,
+  stored: StepResult<any, any, any, any> | undefined,
+  { whole }: { whole?: boolean } = {},
+): Document {
   const step = { $getField: { field: { $literal: stepId }, input: '$snapshot.context' } };
+  if (whole) return { $eq: [{ $ifNull: [step, null] }, { $literal: stored ?? null }] };
   const same = (['status', 'metadata'] as const).map(field => ({
     $eq: [{ $ifNull: [{ $getField: { field, input: step } }, null] }, { $literal: stored?.[field] ?? null }],
   }));
@@ -1522,35 +1530,41 @@ export class WorkflowsStorageMongoDB extends WorkflowsStorage {
         );
       const stateUpdate = state === undefined ? {} : { __state: state };
 
-      if (!startGuard && !completionGuard) {
-        const updated = await withRunFence(this.#connector, check, session =>
-          update(run, { [stepId]: result, ...stateUpdate }, requestContext, session),
-        );
-        if (!updated) await this.#assertNotJournalRun({ workflowName, runId });
-        return updated?.snapshot?.context ?? {};
-      }
-
+      // Concurrent foreach items each write the whole output array with only their own item set, so
+      // the stored step result is merged with core's merge. The write lands only while the steps it
+      // was built from are as they were read; otherwise read and merge again.
       const previousStepId = startGuard?.previousStep?.stepId;
-      const guardedStepIds = [stepId, ...(previousStepId === undefined ? [] : [previousStepId])];
-      for (let attempt = 0; attempt < MAX_WRITE_ATTEMPTS; attempt++) {
-        const updated = await withRunFence(this.#connector, check, async session => {
+      for (let attempt = 0; attempt < UPDATE_RESULTS_MAX_ATTEMPTS; attempt++) {
+        const written = await withRunFence(this.#connector, check, async session => {
           const stored = await collection.findOne(run, { readPreference: 'primary', session });
           const snapshot: WorkflowRunState | null = stored?.snapshot ?? null;
           if (!snapshot) await this.#assertNotJournalRun({ workflowName, runId });
           assertWorkflowStepGuard({ snapshot, stepId, startGuard, completionGuard });
+          if (!snapshot) return {};
           // Without a prototype: a step can be named like an `Object.prototype` member.
-          const context: WorkflowRunState['context'] = Object.assign(Object.create(null), snapshot!.context);
-          // The write lands only while the steps the guard looked at are as it saw them.
-          const unchanged = { $and: guardedStepIds.map(id => storedStepIs(id, context[id])) };
-          const filter = { ...run, $expr: unchanged };
+          const context: WorkflowRunState['context'] = Object.assign(Object.create(null), snapshot.context);
+          // Only an array output is merged with the stored one.
+          const whole = !completionGuard?.pruneOnly && 'output' in result && Array.isArray(result.output);
+          const unchanged = [storedStepIs(stepId, context[stepId], { whole })];
+          if (previousStepId !== undefined) unchanged.push(storedStepIs(previousStepId, context[previousStepId]));
+          const filter = { ...run, $expr: { $and: unchanged } };
           // A prune only marks the step: state and request context stay as stored.
-          if (completionGuard?.pruneOnly) {
-            return update(filter, { [stepId]: continuedResult(context[stepId], result) }, {}, session);
-          }
-          const retired = retiredPreviousStep(context, stepId, startGuard);
-          return update(filter, { ...retired, [stepId]: result, ...stateUpdate }, requestContext, session);
+          const updated = completionGuard?.pruneOnly
+            ? await update(filter, { [stepId]: continuedResult(context[stepId], result) }, {}, session)
+            : await update(
+                filter,
+                {
+                  ...retiredPreviousStep(context, stepId, startGuard),
+                  [stepId]: mergeStepResult(context[stepId], result),
+                  ...stateUpdate,
+                },
+                requestContext,
+                session,
+              );
+          return updated?.snapshot.context;
         });
-        if (updated) return updated.snapshot.context;
+        if (written) return written;
+        await new Promise(resolve => setTimeout(resolve, Math.random() * 10 * Math.min(attempt + 1, 10)));
       }
       throw new Error(`updateWorkflowResults kept conflicting with concurrent writes (run ${runId})`);
     } catch (error) {
