@@ -138,13 +138,13 @@ Unpinning a page doesn't delete it or change who can read it.
 
 ### Set the pinned page budget
 
-All pinned pages share one budget, 2,000 tokens by default. An organization admin can set it from 500 to 8,000 tokens in the plugin setup. The budget applies to every agent on the Knowledge instance.
+All pinned pages share one budget, 2,000 tokens by default. An organization admin can set it from 500 to 8,000 tokens in the plugin setup. The budget applies to every agent on the Knowledge instance, and is the default for apps that use `PlatformKnowledge`.
 
 ### What Claude receives
 
 - **With the first prompt**: The pinned pages that fit the budget. Claude Code gets them again after `/clear` and after compaction.
 - **With each later prompt**: Only new or edited pinned pages, and a notice for each page that's no longer pinned. If nothing changed, nothing is added.
-- **When pages don't fit**: A summary of what was left out, so Claude can open those pages with its Knowledge tools.
+- **When pages don't fit**: Shortened pages, or only their names, so Claude can open them with its Knowledge tools. Claude Code gets at most about 9,800 characters of pinned pages per prompt (about 2,400 tokens), even with a larger budget.
 
 The plugin's hooks send Knowledge only the session ID and the event type. They don't send your prompt or search for pages that match it.
 

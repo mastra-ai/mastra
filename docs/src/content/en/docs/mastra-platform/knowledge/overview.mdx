@@ -70,6 +70,8 @@ The platform sends your content, and each search query, to OpenAI's `text-embedd
 
 To pay OpenAI directly instead, add an OpenAI key as a [BYOK connection](/docs/mastra-platform/gateway/keys-and-byok#bring-your-own-key) and assign it to the same project as your Knowledge instance. Your plan must include BYOK.
 
+If your organization has [zero data retention](/docs/mastra-platform/gateway/keys-and-byok#zero-data-retention) turned on, hybrid search needs your own OpenAI key, because Gateway refuses embedding requests on its own routes.
+
 ### Where it applies
 
 Once preparation finishes, these use hybrid search:
@@ -114,7 +116,7 @@ Curators don't count as importers. Deleted pages and removed notes and items don
 
 When an instance reaches its content limit, new pages, notes, and items are refused, and importers and curators pause. Edits and deletes still work. Delete content or [upgrade your plan](https://mastra.ai/pricing) to resume.
 
-On any plan, importers and curators also pause when your organization runs out of [Gateway](/docs/mastra-platform/gateway/overview) credits. A curator keeps running if your project's own [provider key](/docs/mastra-platform/gateway/keys-and-byok#bring-your-own-key) covers both its model and its memory model.
+On any plan, importers and curators also pause when your organization runs out of [Gateway](/docs/mastra-platform/gateway/overview) credits. A curator keeps running if your own OpenAI, Anthropic, or Google [key](/docs/mastra-platform/gateway/keys-and-byok#bring-your-own-key) is assigned to the project and covers both its model and its memory model. The default memory model isn't from one of these providers, so set **Memory model** as well.
 
 ## Hosted or self-hosted
 
