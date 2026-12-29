@@ -232,8 +232,10 @@ function checkWholeSecrets(file, workflow) {
 }
 
 const PRIVILEGED_TRIGGERS = ['workflow_run', 'pull_request_target'];
-// The PR's branch or commit as a workflow_run or pull_request_target event names it.
-const PR_HEAD = /github\.(event\.(workflow_run\.head_|pull_request\.head\b)|head_ref\b)/i;
+// The PR's branch or commit as a workflow_run or pull_request_target event names
+// it, or as a PR ref (refs/pull/N/head or refs/pull/N/merge).
+const PR_HEAD =
+  /github\.(event\.(workflow_run\.(head_|pull_requests\b)|pull_request\.(head\b|merge_commit_sha\b))|head_ref\b)|refs\/pull\//i;
 
 const triggers = on => (typeof on === 'string' ? [on] : Array.isArray(on) ? on.map(String) : Object.keys(on ?? {}));
 
@@ -269,20 +271,37 @@ function checkPrCode(file, jobId, job, excepted) {
 // `github.ref == 'refs/heads/main'` in an `if:` also matches `refs/heads/MAIN`:
 // expressions compare strings without regard to case. The job's first step has
 // to compare the ref exactly, in the shell, and fail.
-const REF_EQUALS = /github\.ref(_name)?\s*==\s*'([^']*)'/gi;
+const REF_EQUALS = /github\.ref(?:_name)?\s*==\s*'([^']*)'|'([^']*)'\s*==\s*github\.ref(?:_name)?\b/gi;
+const escape = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+// The variables in the guard's shell that hold the real ref: $GITHUB_REF or
+// $GITHUB_REF_NAME, or an env entry set to exactly `${{ github.ref }}` or
+// `${{ github.ref_name }}`.
+function refVariables(step) {
+  const names = ['GITHUB_REF', 'GITHUB_REF_NAME'];
+  for (const [name, value] of Object.entries(step?.env ?? {})) {
+    if (/^\$\{\{\s*github\.ref(_name)?\s*\}\}$/i.test(String(value).trim())) names.push(name);
+  }
+  return names;
+}
 
 function checkRefGuard(file, jobId, job) {
-  const refs = [...String(job?.if ?? '').matchAll(REF_EQUALS)].map(match => match[2]);
+  const refs = [...String(job?.if ?? '').matchAll(REF_EQUALS)].map(match => match[1] ?? match[2]);
   if (refs.length === 0) return [];
-  const first = String(job?.steps?.[0]?.run ?? '');
+  const first = job?.steps?.[0];
+  const run = String(first?.run ?? '');
+  // A guard that can be skipped or whose failure is ignored doesn't stop the job.
+  const runs = first && first.if === undefined && !first['continue-on-error'] && /\bexit\s+1\b/.test(run);
+  const variables = refVariables(first).map(escape).join('|');
   const guarded = ref =>
-    /\bexit\s+1\b/.test(first) && new RegExp(`!=\\s*["']${ref.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}["']`).test(first);
+    runs && new RegExp(`["']?\\$\\{?(${variables})\\}?["']?\\s*!=\\s*["']${escape(ref)}["']`).test(run);
   return refs
     .filter(ref => !guarded(ref))
     .map(
       ref =>
         `${file}: job "${jobId}" runs only when \`github.ref == '${ref}'\`, which also matches other casings of it. ` +
-        `Make its first step compare the ref exactly and exit 1 (\`[ "$REF" != "${ref}" ]\`), as sync-templates.yml does.`,
+        `Make its first step (with no \`if:\` or \`continue-on-error\`) compare the ref exactly and exit 1 ` +
+        `(\`REF: \${{ github.ref }}\` then \`[ "$REF" != "${ref}" ]\`), as sync-templates.yml does.`,
     );
 }
 

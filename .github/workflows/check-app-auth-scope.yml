@@ -36,8 +36,11 @@ jobs:
           count=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files" \
             --jq '[.[] | select((.filename | startswith(".github/")) or ((.previous_filename // "") | startswith(".github/")))] | length' |
             awk '{ n += $1 } END { print n + 0 }')
-          echo "github=$([ "$count" -gt 0 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
-          echo "Files under .github/ changed: $count"
+          # The files API lists at most 3,000 files, so a bigger PR could hide a .github/ change.
+          total=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq .changed_files)
+          if [ "$count" -gt 0 ] || [ "$total" -ge 3000 ]; then github=true; else github=false; fi
+          echo "github=$github" >> "$GITHUB_OUTPUT"
+          echo "Files under .github/ changed: $count of $total listed"
 
       - name: Checkout repo
         if: steps.changed.outputs.github == 'true'

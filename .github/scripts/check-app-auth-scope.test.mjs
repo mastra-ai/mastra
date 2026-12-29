@@ -693,3 +693,43 @@ test('accepts an exact first-step check, and != conditions need none', () => {
     [],
   );
 });
+
+test('rejects checking out a PR ref or the PR a workflow_run names', () => {
+  for (const [trigger, ref] of [
+    ['pull_request_target', 'refs/pull/${{ github.event.number }}/merge'],
+    ['pull_request_target', '${{ github.event.pull_request.merge_commit_sha }}'],
+    ['workflow_run', 'refs/pull/${{ github.event.workflow_run.pull_requests[0].number }}/head'],
+    ['workflow_run', '${{ github.event.workflow_run.pull_requests[0].head.sha }}'],
+  ]) {
+    const steps = `      - uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
+        with:
+          ref: ${ref}`;
+    const { problems } = checkWorkflow('follow-up.yml', followUp(trigger, steps), new Map(), new Map());
+    assert.equal(problems.length, 1, ref);
+  }
+});
+
+test("reads a guarded condition written as 'literal' == github.ref", () => {
+  const condition = "'refs/heads/main' == github.ref";
+  assert.equal(checkWorkflow('publish.yml', refJob(condition, '      - run: echo hi')).problems.length, 1);
+  assert.deepEqual(checkWorkflow('publish.yml', refJob(condition, exactGuard)).problems, []);
+});
+
+test('rejects a ref guard that can be skipped, ignored, or compares something else', () => {
+  const guards = {
+    skipped: exactGuard.replace('      - env:', "      - if: github.event_name == 'push'\n        env:"),
+    ignored: `${exactGuard}\n        continue-on-error: true`,
+    constant: exactGuard.replace('${{ github.ref }}', 'refs/heads/main'),
+    'other variable': exactGuard.replace('"$REF"', '"$BRANCH"'),
+  };
+  for (const [name, guard] of Object.entries(guards)) {
+    const { problems } = checkWorkflow('publish.yml', refJob("github.ref == 'refs/heads/main'", guard));
+    assert.equal(problems.length, 1, name);
+  }
+});
+
+test('accepts a guard on $GITHUB_REF itself', () => {
+  const guard = `      - run: |
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then exit 1; fi`;
+  assert.deepEqual(checkWorkflow('publish.yml', refJob("github.ref == 'refs/heads/main'", guard)).problems, []);
+});
