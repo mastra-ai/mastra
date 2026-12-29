@@ -15,7 +15,9 @@ export function WorkspaceMarkdownPreview({ content, image }: { content: string; 
         </div>
       )}
       <div className="p-4">
-        <MarkdownRenderer components={image ? { img: image } : undefined}>{body}</MarkdownRenderer>
+        <MarkdownRenderer hardWrapped components={image ? { img: image } : undefined}>
+          {body}
+        </MarkdownRenderer>
       </div>
     </>
   );

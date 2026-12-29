@@ -132,6 +132,40 @@ describe('WorkspaceAddSkillList', () => {
   });
 });
 
+describe('WorkspaceAddSkillPreview', () => {
+  const SKILL_MD = `---
+name: code-review
+description: Review a pull request before it merges.
+---
+
+# Code review
+
+Read the whole diff before
+writing a comment.
+`;
+
+  it('sets the fields of a SKILL.md apart from its body, never as a heading', () => {
+    render(
+      <TooltipProvider>
+        <WorkspaceAddSkillPreview content={SKILL_MD} />
+      </TooltipProvider>,
+    );
+
+    expect(screen.getAllByRole('heading').map(heading => heading.textContent)).toEqual(['Code review']);
+    expect(screen.getByTestId('workspace-frontmatter').textContent).toContain('name: code-review');
+  });
+
+  it('reads a paragraph wrapped in the file as one line', () => {
+    render(
+      <TooltipProvider>
+        <WorkspaceAddSkillPreview content={SKILL_MD} />
+      </TooltipProvider>,
+    );
+
+    expect(screen.getByText(/Read the whole diff/).querySelector('br')).toBeNull();
+  });
+});
+
 describe('WorkspaceAddSkillPreviewUnavailable', () => {
   it('links to the picked skill on skills.sh', () => {
     renderDialog({ preview: <WorkspaceAddSkillPreviewUnavailable /> });
