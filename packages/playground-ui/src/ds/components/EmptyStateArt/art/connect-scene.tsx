@@ -1,5 +1,6 @@
 import { s } from './scene-style';
 import type { SceneProps } from './scene-style';
+import './connect-scene.css';
 
 export function ConnectScene({ id }: SceneProps) {
   return (

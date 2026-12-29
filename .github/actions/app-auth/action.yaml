@@ -1,5 +1,5 @@
 name: 'Dane App Auth'
-description: 'Create GitHub App installation token, expose outputs, set .netrc'
+description: 'Create GitHub App installation token, expose outputs, configure git identity'
 inputs:
   client-id:
     description: 'GitHub App Client ID'
@@ -13,8 +13,8 @@ inputs:
   repositories:
     description: 'Optional list of repos to scope the token to'
     required: false
-  skip-token-revoke:
-    description: 'Do not revoke token at job end (optional)'
+  allow-org-wide:
+    description: "Set to 'true' to allow owner without repositories, which mints a token for every repository the app can reach. An empty repositories value fails otherwise."
     required: false
     default: 'false'
   permission-contents:
@@ -56,6 +56,19 @@ outputs:
 runs:
   using: 'composite'
   steps:
+    # A repositories list computed at run time can come out empty. With owner set, that would
+    # silently widen the token to the whole org, so stop unless the caller opted in.
+    - name: Refuse an org-wide token unless asked for
+      if: ${{ inputs.owner != '' && inputs.allow-org-wide != 'true' }}
+      shell: bash
+      env:
+        REPOSITORIES: ${{ inputs.repositories }}
+      run: |
+        if [ -z "${REPOSITORIES//[[:space:],]/}" ]; then
+          echo "::error::owner is set but repositories is empty, which would mint a token for every repository in the org. Pass repositories, or allow-org-wide: 'true' if that is intended."
+          exit 1
+        fi
+
     - id: app-token
       uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1
       with:
@@ -63,7 +76,6 @@ runs:
         private-key: ${{ inputs.private-key }}
         owner: ${{ inputs.owner }}
         repositories: ${{ inputs.repositories }}
-        skip-token-revoke: ${{ inputs['skip-token-revoke'] }}
         permission-contents: ${{ inputs['permission-contents'] }}
         permission-issues: ${{ inputs['permission-issues'] }}
         permission-pull-requests: ${{ inputs['permission-pull-requests'] }}
@@ -80,19 +92,6 @@ runs:
         echo "user-id=$(gh api "/users/${{ steps.app-token.outputs.app-slug }}[bot]" --jq .id)" >> "$GITHUB_OUTPUT"
       env:
         GH_TOKEN: ${{ steps.app-token.outputs.token }}
-
-    - name: Write .netrc for git and API
-      shell: bash
-      run: |
-        cat <<'EOF' > "$HOME/.netrc"
-        machine github.com
-          login x-access-token
-          password ${{ steps.app-token.outputs.token }}
-        machine api.github.com
-          login x-access-token
-          password ${{ steps.app-token.outputs.token }}
-        EOF
-        chmod 600 "$HOME/.netrc"
 
     - name: Configure git
       shell: bash

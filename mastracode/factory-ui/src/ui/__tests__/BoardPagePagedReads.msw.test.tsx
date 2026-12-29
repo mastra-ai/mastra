@@ -241,6 +241,7 @@ describe('The board of a large project', () => {
     const user = userEvent.setup({ delay: null });
     await screen.findByRole('button', { name: 'Triage, 250' });
 
+    await user.click(screen.getByRole('button', { name: 'Search cards' }));
     await user.type(screen.getByRole('searchbox', { name: 'Search cards' }), 'task 137');
 
     expect(await screen.findByRole('article', { name: 'Large task 137' })).toBeInTheDocument();

@@ -39,15 +39,14 @@ jobs:
     runs-on: starsling-ubuntu-26.04
     if: github.repository == 'mastra-ai/mastra'
     steps:
-      - name: Initial checkout
+      # Only renovate.json is read from this checkout. Renovate clones the repo itself with its
+      # token, so nothing here needs credentials.
+      - name: Checkout
         uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
         timeout-minutes: 20
         with:
-          # Use default GITHUB_TOKEN for initial checkout
-          # This is needed to access the .github/actions/app-auth action
           fetch-depth: 1
-          persist-credentials: true
-          token: ${{ secrets.RENOVATE_PAT  }}
+          persist-credentials: false
 
       # This third party action allows you to download the cache artifact from different workflow runs
       # Note that actions/cache doesn't work well because the cache key would need to be computed from
