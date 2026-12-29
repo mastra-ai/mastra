@@ -89,7 +89,9 @@ export function WorkspaceFileViewer({
             {file?.contentType === 'unsupported' ? (
               <Txt tone="muted">This file type cannot be previewed as text.</Txt>
             ) : null}
-            {file?.contentType === 'text' && isMarkdown ? <MarkdownRenderer>{content}</MarkdownRenderer> : null}
+            {file?.contentType === 'text' && isMarkdown ? (
+              <MarkdownRenderer hardWrapped>{content}</MarkdownRenderer>
+            ) : null}
             {file?.contentType === 'text' && !isMarkdown ? (
               <WorkspaceFileCode path={file.path} content={content} language={file.language} />
             ) : null}

@@ -75,6 +75,8 @@ import { listScheduleReplicasTool } from './tools/list-schedule-replicas.js';
 import { listScheduleSyncRulesTool } from './tools/list-schedule-sync-rules.js';
 import { listSchedulesTool } from './tools/list-schedules.js';
 import { listSeveritiesTool } from './tools/list-severities.js';
+import { listStatusPageIncidentsTool } from './tools/list-status-page-incidents.js';
+import { listStatusPagesTool } from './tools/list-status-pages.js';
 import { listTeamsTool } from './tools/list-teams.js';
 import { listUserNotificationMethodsTool } from './tools/list-user-notification-methods.js';
 import { listUserNotificationRulesTool } from './tools/list-user-notification-rules.js';
@@ -165,6 +167,8 @@ export function createIncidentIoTools(options?: ProviderToolsOptions) {
     incident_io_list_schedule_sync_rules: listScheduleSyncRulesTool(platformProxy),
     incident_io_list_schedules: listSchedulesTool(platformProxy),
     incident_io_list_severities: listSeveritiesTool(platformProxy),
+    incident_io_list_status_page_incidents: listStatusPageIncidentsTool(platformProxy),
+    incident_io_list_status_pages: listStatusPagesTool(platformProxy),
     incident_io_list_teams: listTeamsTool(platformProxy),
     incident_io_list_user_notification_methods: listUserNotificationMethodsTool(platformProxy),
     incident_io_list_user_notification_rules: listUserNotificationRulesTool(platformProxy),

@@ -5997,9 +5997,6 @@ importers:
       react-hook-form:
         specifier: ^7.91.0
         version: 7.91.0(@types/react@19.3.4)(react@19.3.1)
-      react-markdown:
-        specifier: ^9.1.0
-        version: 9.1.0(@types/react@19.3.4)(react@19.3.1)(supports-color@10.2.2)
       react-resizable-panels:
         specifier: ^4.15.0
         version: 4.17.0(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
@@ -6009,9 +6006,6 @@ importers:
       recharts:
         specifier: ^3.11.3
         version: 3.11.3(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react-is@17.0.2)(react@19.3.1)(redux@5.0.1)
-      remark-gfm:
-        specifier: ^4.0.1
-        version: 4.0.1(supports-color@10.2.2)
       semver:
         specifier: 7.8.6
         version: 7.8.6

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render } from '@testing-library/react';
+import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { diffMarkdown } from './diff-markdown';
 import { MarkdownDiff } from './markdown-diff';
@@ -55,6 +55,16 @@ describe('MarkdownDiff', () => {
     const { container } = render(<MarkdownDiff before="Use the tool." after="Use the `search_records` tool." />);
 
     expect(container.querySelector('ins code')?.textContent).toBe('search_records');
+  });
+
+  it('offers no export of a table, which would hand over removed rows and private markers', () => {
+    const table = '| Name |\n| --- |\n| Ada |';
+    render(<MarkdownDiff before={`${table}\n| Bob |`} after={`${table}\n| Cleo |`} />);
+
+    const drawn = screen.getByRole('table');
+    expect(drawn.textContent).toContain('Cleo');
+    expect(drawn.getAttributeNames()).toEqual([]);
+    expect(screen.queryByRole('button')).toBeNull();
   });
 
   it('leaves code blocks unmarked', () => {

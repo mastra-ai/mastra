@@ -120,9 +120,11 @@ export const Extractions = ({ extractedValues, extractionFailures = [] }: Extrac
               code={formatExtractedValue(value)}
             />
           ) : (
-            <MarkdownRenderer size="caption" tone="muted" className="mt-1">
-              {formatExtractedValue(value)}
-            </MarkdownRenderer>
+            <div className="mt-1">
+              <MarkdownRenderer size="caption" tone="muted">
+                {formatExtractedValue(value)}
+              </MarkdownRenderer>
+            </div>
           )}
         </div>
       ))}

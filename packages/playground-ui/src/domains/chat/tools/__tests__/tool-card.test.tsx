@@ -10,6 +10,8 @@ import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { MessageRow } from '../../messages/message-row';
 import { AgentBadge } from '../badges/agent-badge';
+import type { AgentMessage } from '../badges/agent-badge';
+import type { SubAgentResult } from '../badges/recorded-sub-agent-messages';
 import { ToolCard, ToolCardInner } from '../tool-card';
 import type { ToolCardProps } from '../tool-card';
 import { failedParentMessages, partialChildMessages, resumedChildMessages } from './fixtures/failed-delegation';
@@ -73,6 +75,13 @@ const Providers = ({ children }: { children: ReactNode }) => {
 };
 
 const renderToolCard = (props: ToolCardProps) => render(<ToolCard {...props} />, { wrapper: Providers });
+const renderInRunningChat = (props: ToolCardProps) =>
+  render(
+    <ChatRunningContext.Provider value={{ isRunning: true, cancelRun: () => {}, canSendWhileStreaming: false }}>
+      <ToolCard {...props} />
+    </ChatRunningContext.Provider>,
+    { wrapper: Providers },
+  );
 const renderLiveToolCard = (props: ToolCardProps) => <ToolCard {...props} />;
 
 const ToolPartCard = ({ part }: { part: ToolPart }) => <ToolCard {...readToolPart(part)} />;
@@ -99,6 +108,17 @@ const baseProps = (over: Partial<ToolCardProps>): ToolCardProps => ({
   metadata: { mode: 'stream' },
   ...over,
 });
+
+/** A delegation as it streams: the sub-agent's messages grow in the output of a call that has not returned. */
+const delegation = (output: SubAgentResult): ToolCardProps =>
+  baseProps({ toolName: 'agent-head', state: 'partial-call', output });
+
+const agentBody = () => {
+  const badge = screen.getByTestId('agent-badge');
+  const fold = within(badge).queryByRole('button', { name: /head/, expanded: false });
+  if (fold) fireEvent.click(fold);
+  return badge.textContent;
+};
 
 describe('ToolCard dispatch', () => {
   it('hides updateWorkingMemory tool calls', () => {
@@ -605,6 +625,66 @@ describe('ToolCard dispatch', () => {
         />,
       );
       expect(screen.getByRole('button', { name: 'head' }).getAttribute('aria-expanded')).toBe('true');
+    });
+  });
+
+  describe('when a sub-agent answers with a table', () => {
+    it('draws the table', () => {
+      renderInRunningChat(
+        delegation({ childMessages: [{ type: 'text', content: '| Order | Amount |\n| - | - |\n| ord_8812 | $42 |' }] }),
+      );
+
+      expect(screen.getByRole('cell', { name: 'ord_8812' })).toBeTruthy();
+    });
+  });
+
+  describe('when a sub-agent is still writing its answer', () => {
+    it('never shows the marker of a bold word it has not finished', () => {
+      renderInRunningChat(delegation({ childMessages: [{ type: 'text', content: 'Refunded **ord_88' }] }));
+
+      expect(agentBody()).toContain('Refunded ord_88');
+    });
+  });
+
+  // An unclosed marker the sub-agent will not come back to is its own text, not one on its way.
+  describe('when a sub-agent has stopped writing', () => {
+    const halfWritten: AgentMessage[] = [{ type: 'text', content: 'Refunded **ord_88' }];
+    const parked = { toolCallId: 'call-1', toolName: 'agent-head', args: {} };
+
+    it.each<[string, Partial<ToolCardProps>]>([
+      ['the call returned', { state: 'result' }],
+      ['the call failed', { state: 'output-error', errorText: 'Provider failed' }],
+      [
+        'the call waits for an approval',
+        { metadata: { mode: 'stream', requireApprovalMetadata: { 'call-1': parked } } },
+      ],
+      [
+        'the call waits for an answer',
+        {
+          metadata: {
+            mode: 'stream',
+            suspendedTools: { 'agent-head': { ...parked, suspendPayload: { question: 'Refund both?' } } },
+          },
+        },
+      ],
+      [
+        'the sub-agent moved on to a tool',
+        {
+          output: {
+            childMessages: [...halfWritten, { type: 'tool', toolName: 'refund', toolCallId: 'child-1', args: {} }],
+          },
+        },
+      ],
+    ])('leaves its text as written when %s', (_, call) => {
+      renderInRunningChat({ ...delegation({ childMessages: halfWritten }), ...call });
+
+      expect(agentBody()).toContain('Refunded **ord_88');
+    });
+
+    it('leaves its text as written when the chat no longer runs', () => {
+      renderToolCard(delegation({ childMessages: halfWritten }));
+
+      expect(agentBody()).toContain('Refunded **ord_88');
     });
   });
 
