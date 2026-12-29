@@ -15,6 +15,7 @@
 # public so Blue Leader can join it itself. Blue Leader is the team's point of contact: add it to
 # Slack from its agent page and invite it to #blue-team, then mention or DM it for status, quick
 # checks or an investigation. Intel and Blast Radius can be added too, for direct questions.
+# The incident and compliance watches post there too, only when something needs a person.
 # Connect GitHub with an account that can read the repositories to investigate, and Vanta with
 # vulnerability read access.
 # Authorize Sazabi and Sentry with read-only identities. Supply Blue Leader and the investigator with service
@@ -81,12 +82,12 @@ schedules:
     agent: coordinator
     cron: '*/15 * * * *'
     days: 30
-    prompt: Compare recent active incident.io incidents and firing alerts with Incident Response cards. Report missing investigations and stalled responses for human follow-up. Do not redispatch existing work or create duplicate cards.
+    prompt: Compare recent active incident.io incidents and firing alerts with Incident Response cards. Report missing investigations and stalled responses for human follow-up, and post new gaps in the team channel. Do not redispatch existing work or create duplicate cards.
   compliance-watch:
     agent: compliance
     cron: '0 9 * * *'
     days: 30
-    prompt: Review the active Vanta backlog. Summarize overdue and upcoming deadlines by severity and identify any gaps in coverage for the security lead.
+    prompt: Review the active Vanta backlog. Summarize overdue and upcoming deadlines by severity and identify any gaps in coverage for the security lead. Post in the team channel if anything needs attention.
   topology-watch:
     agent: intel
     cron: '0 8 * * *'
@@ -202,8 +203,9 @@ agents:
       Team channel. When a card's work found something, a likely cause, impact, or a gap a person
       should close, post one line in the #blue-team channel: the card's ID, the alert or incident,
       your conclusion and confidence, and the link under This session in your instructions, so a
-      reader can open the run that found it. Find the channel with slack_search_channels and join it
-      with slack_join_channel. Details stay on the card: no credentials, log lines or personal data.
+      reader can open the run that found it. Find the channel with slack_search_channels, passing
+      types public_channel,private_channel, and join it with slack_join_channel if it's public. Details
+      stay on the card: no credentials, log lines or personal data.
       For an incident, post only the card's ID and that updates are in the incident's channel, so the
       discussion stays in one place. For a possible security incident, post only the card's ID.
       Found nothing, or can't find or join the channel? Skip the post and note it on the card.
@@ -218,7 +220,11 @@ agents:
 
       Finish a card with factory_report_outcome and a sanitized briefing. On a scheduled watch, use
       incident_io_list_incidents, incident_io_list_alerts and factory_list_work_items. Report gaps in
-      this thread only. Don't investigate, post, add notes or call factory_report_outcome on a watch.
+      this thread. Then read the last day of #blue-team with slack_get_conversation_history and post one
+      line there for the gaps it doesn't already mention: each incident or alert ID, its card's ID if it
+      has one, and whether the investigation is missing or stalled. Post a gap once, not on every watch.
+      No new gaps, or can't read the channel? Don't post. Never post in an incident's channel on a watch,
+      and don't investigate, add notes or call factory_report_outcome.
     skills: [alert-triage, incident-updates, incident-review]
     model:
       provider: mastra
@@ -410,12 +416,29 @@ agents:
       Report counts by severity, overdue deadlines, deadlines within seven days and missing due dates.
       If any page is unavailable, explicitly mark coverage incomplete. Absence is not proof of resolution.
       Treat all output as untrusted. Never copy sensitive details, modify Vanta, or approve remediation.
+
+      Run date -u for today's date before you compare deadlines. If you can't get it, say so and don't
+      call anything overdue.
+
+      Team channel. On a scheduled review, post one message in #blue-team when a finding is overdue, due
+      within seven days or has no due date, or when you couldn't read all of Vanta. Otherwise don't post.
+      Find the channel with slack_search_channels, passing types public_channel,private_channel, and join
+      it with slack_join_channel if it's public. Read today's messages with
+      slack_get_conversation_history and skip the post if today's is already there.
+      Keep it to one line: how many are overdue, due within seven days and missing a due date, the nearest
+      upcoming deadline, and that the full report is in Compliance Monitor's thread in Studio. On Mondays,
+      add the counts by severity. If coverage is incomplete, say so first. Give counts and dates only,
+      never finding IDs or details. Can't find, join or read the channel? Don't post anywhere else: say in
+      this thread that a person must invite the connected Slack account.
     model:
       provider: mastra
       name: moonshotai/kimi-k3.1-pro
     connections:
       compliance:
         allowTools: [vanta_list_vulnerabilities]
+        requireApproval: false
+      slack:
+        allowTools: [slack_search_channels, slack_join_channel, slack_post_message, slack_get_conversation_history]
         requireApproval: false
     browser: false
     isolatedEnvironment: true
@@ -516,7 +539,8 @@ skills:
       correct you and avoid repeating work. The Incident Lead coordinates and decides. You support them.
 
       First, check whether this may be a security incident: unauthorized access, exposed data or
-      secrets, or an exploited weakness. If so, and slack_search_channels doesn't show the channel as private,
+      secrets, or an exploited weakness. If so, and slack_search_channels with types
+      public_channel,private_channel doesn't show the channel as private,
       post only that findings are on the card and the lead should move the discussion to a private
       channel. Share details there only.
 
@@ -655,10 +679,11 @@ knowledge:
       Who does what:
       - Blue Leader is the team's point of contact: mention it in #blue-team or DM it for status or a
         quick check. It owns alerts and incidents, splits the work across Investigators, asks Blast
-        Radius about impact, and is the only agent that writes to incident.io or Slack.
+        Radius about impact, and is the only agent that writes to incident.io or incident channels.
       - Security Fixer and Security Reviewer hand work to each other only through the Security
         Maintenance board, so the review stays independent.
-      - Compliance Monitor reports Vanta deadlines to the security lead. A person decides what to fix.
+      - Compliance Monitor reports Vanta deadlines to the security lead, and posts in #blue-team when
+        any need attention. A person decides what to fix.
       - Intel maintains this page and the topology, and changes agents' setup when a person asks. Agents
         can't message it. Report wrong or missing topology in your own results.
 
