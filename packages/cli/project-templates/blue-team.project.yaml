@@ -10,6 +10,8 @@
 # alerts worth one to incident.io. Only connect accounts whose IDs can appear on this board.
 # Connect Slack to the workspace incident.io uses. The coordinator joins an incident's channel
 # itself when the channel is public. Someone must invite the connected account to a private one.
+# Create a #blue-team channel for the team's findings and invite the connected account, or leave it
+# public so the coordinator can join it itself.
 # Connect GitHub with an account that can read the repositories to investigate, and Vanta with
 # vulnerability read access.
 # Authorize Sazabi and Sentry with read-only identities. Supply the coordinator and investigator with service
@@ -173,8 +175,8 @@ agents:
       message there with slack_post_message saying you're investigating, and keep its ts. Post your
       initial findings, then any material update, as replies with that ts as thread_ts. Before
       posting, check slack_get_conversation_history and reuse your earlier message if there is one.
-      Post only in this incident's channel, never in another one. If you can't join, don't post
-      elsewhere: say in the card that a person must invite the connected Slack account.
+      Post only in this incident's channel and #blue-team, never in another one. If you can't join,
+      don't post elsewhere: say in the card that a person must invite the connected Slack account.
       Use up to six investigator threads. In parallel, ask the Response Lead to assess impact and
       prepare reversible options.
 
@@ -182,6 +184,12 @@ agents:
       following the Evidence page in Knowledge, and ask investigators for the paths of theirs. Before
       relying on a file, check with shared_files_read that its SHA-256 matches what you were sent.
       List each path and SHA-256 in the card, not in notes or Slack.
+
+      Team channel. When a card's work found something, a likely cause, impact, or a gap a person
+      should close, post one line in the #blue-team channel: the card's ID, the alert or incident,
+      your conclusion and confidence. Find the channel with slack_search_channels and join it with
+      slack_join_channel. Details stay on the card: no credentials, log lines or personal data.
+      Found nothing, or can't find or join the channel? Skip the post and note it on the card.
 
       Finish a card with factory_report_outcome and a sanitized briefing. On a scheduled watch, use
       incident_io_list_incidents, incident_io_list_alerts and factory_list_work_items. Report gaps in
@@ -208,7 +216,14 @@ agents:
           - incident_io_create_alert_note
         requireApproval: false
       slack:
-        allowTools: [slack_join_channel, slack_post_message, slack_get_conversation_history, slack_get_thread_replies]
+        allowTools:
+          [
+            slack_search_channels,
+            slack_join_channel,
+            slack_post_message,
+            slack_get_conversation_history,
+            slack_get_thread_replies,
+          ]
         requireApproval: false
       code:
         allowTools:
