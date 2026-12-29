@@ -22,6 +22,8 @@ export interface FileTreeProps {
   onFolderOpenChange: (path: string, open: boolean) => void;
   showHidden: boolean;
   selectedPath?: string;
+  /** The file the agent is editing. */
+  editedPath?: string;
   marks: ChangeMarks;
   repositoryProviders?: RepositoryProviders;
   onOpenFile: (path: string) => void;
@@ -36,6 +38,7 @@ export const FileTree = memo(function FileTree({
   onFolderOpenChange,
   showHidden,
   selectedPath,
+  editedPath,
   marks,
   repositoryProviders,
   onOpenFile,
@@ -94,6 +97,7 @@ export const FileTree = memo(function FileTree({
             }
             change={marks.files.get(entry.path)}
             holdsChanges={marks.folders.has(entry.path)}
+            edited={entry.path === editedPath}
           />
         );
       }}

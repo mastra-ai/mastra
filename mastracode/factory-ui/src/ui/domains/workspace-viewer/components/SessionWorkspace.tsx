@@ -53,7 +53,9 @@ export const SessionWorkspace = memo(function SessionWorkspace({
         factory.data &&
         Object.fromEntries(factory.data.repositories.map(({ slug, provider }) => [slug.toLowerCase(), provider]))
       }
-      unavailable={reason => <WorkspaceUnavailable workspacePath={workspacePath} reason={reason} />}
+      unavailable={reason => (
+        <WorkspaceUnavailable workspacePath={workspacePath} reason={reason} onAction={state.actions.readChanges} />
+      )}
       sandboxAction={
         capabilities?.recreateSandbox === true && sessionId
           ? changes => (

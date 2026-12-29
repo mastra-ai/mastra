@@ -29,13 +29,15 @@ export interface BrowserEntryContentProps {
   change?: WorkspaceChange;
   /** Some file in this folder changed. */
   holdsChanges: boolean;
+  /** The agent is editing this file. */
+  edited: boolean;
 }
 
-function EntryIcon({ entry, expanded, provider, change }: BrowserEntryContentProps) {
+function EntryIcon({ entry, expanded, provider, change, edited }: BrowserEntryContentProps) {
   if (entry.type !== 'directory') {
     return (
       <Tree.Icon>
-        <FileMark path={entry.name} status={change?.status} />
+        <FileMark path={entry.name} status={change?.status} edited={edited} />
       </Tree.Icon>
     );
   }
@@ -50,8 +52,8 @@ function EntryIcon({ entry, expanded, provider, change }: BrowserEntryContentPro
 }
 
 export function BrowserEntryContent(props: BrowserEntryContentProps) {
-  const { entry, label, expanded, change, holdsChanges } = props;
-  const lit = expanded || change !== undefined;
+  const { entry, label, expanded, change, holdsChanges, edited } = props;
+  const lit = expanded || change !== undefined || edited;
   return (
     <span className="flex min-w-0 flex-1 items-center gap-2 px-1.5">
       <EntryIcon {...props} />

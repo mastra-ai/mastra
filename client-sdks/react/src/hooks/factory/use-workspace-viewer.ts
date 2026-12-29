@@ -26,7 +26,12 @@ import { factoryWebKeys } from './web-keys';
 export type WorkspaceRead<T> =
   | { status: 'idle' }
   | { status: 'pending' }
-  | { status: 'failed'; message: string }
+  | {
+      status: 'failed';
+      message: string;
+      /** Being read again. */
+      refreshing: boolean;
+    }
   | {
       status: 'ready';
       value: T;
@@ -74,7 +79,7 @@ const PENDING = { status: 'pending' } as const;
 type QueryState<T> = Pick<UseQueryResult<T>, 'data' | 'error' | 'isFetching' | 'dataUpdatedAt'>;
 
 function workspaceRead<T>({ data, error, isFetching, dataUpdatedAt }: QueryState<T>): WorkspaceRead<T> {
-  if (error) return { status: 'failed', message: error.message };
+  if (error) return { status: 'failed', message: error.message, refreshing: isFetching };
   if (data !== undefined) return { status: 'ready', value: data, readAt: dataUpdatedAt, refreshing: isFetching };
   return isFetching ? PENDING : IDLE;
 }

@@ -38,7 +38,11 @@ export function WorkspacePanelDockCard() {
             'motion-safe:supports-[interpolate-size:allow-keywords]:[transition-property:height,border-radius,box-shadow]',
             cardMotionClass,
             docked
-              ? cn(overlaySurfaceStyle, cardRadiusClass, cardHeightClass[size ?? 'compact'])
+              ? cn(
+                  overlaySurfaceStyle,
+                  size === 'expanded' ? 'rounded-none' : cardRadiusClass,
+                  cardHeightClass[size ?? 'compact'],
+                )
               : cn(raisedSurfaceStyle, 'h-(--capsule-height) rounded-[calc(var(--capsule-height)/2)]'),
           ),
         }}

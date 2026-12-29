@@ -23,6 +23,8 @@ interface ViewerState {
   showHidden: boolean;
   /** What "Go to file" looks for; undefined while it is closed. */
   query: string | undefined;
+  /** The viewer shows whichever file the agent edits. */
+  following: boolean;
   /** Asking for changes or opening the files wakes the sandbox, so the overview may then read changes freely. */
   wokeSandbox: boolean;
   /** The workspace covers the chat, where the panel is docked beside it. */
@@ -30,18 +32,22 @@ interface ViewerState {
 }
 
 export interface WorkspaceViewerActions {
-  /** Leaves the overview for the workspace. */
+  /** Leaves the overview for the workspace, following the agent again. */
   openWorkspace: (view: Exclude<WorkspaceView, 'overview'>) => void;
   showOverview: () => void;
   showView: (view: Exclude<WorkspaceView, 'overview'>) => void;
   /** Lets the overview read changes, waking the sandbox. */
   readChanges: () => void;
   setScope: (scope: WorkspaceChangesScope) => void;
+  /** Shows a file the reader picked, which stops following the agent. */
   openFile: (path: string) => void;
+  /** Shows the file the agent edits. */
+  followTo: (path: string) => void;
   showTree: () => void;
   setFolderOpen: (path: string, open: boolean) => void;
   setShowHidden: (showHidden: boolean) => void;
   setQuery: (query: string | undefined) => void;
+  setFollowing: (following: boolean) => void;
   setExpanded: (expanded: boolean) => void;
 }
 
@@ -60,6 +66,7 @@ const INITIAL: ViewerState = {
   openFolders: {},
   showHidden: false,
   query: undefined,
+  following: true,
   wokeSandbox: false,
   expanded: false,
 };
@@ -95,7 +102,7 @@ export function useWorkspaceViewerState({
     const patch = (next: Partial<ViewerState>) => setState(previous => ({ ...previous, ...next }));
     return {
       openWorkspace: view => {
-        patch({ view, scope: 'branch', fileInFront: false, wokeSandbox: true });
+        patch({ view, scope: 'branch', fileInFront: false, following: true, wokeSandbox: true });
         onSizeChange('full');
       },
       showOverview: () => {
@@ -107,11 +114,13 @@ export function useWorkspaceViewerState({
           ...previous,
           view,
           query: undefined,
+          following: previous.following && view === 'files',
         })),
       readChanges: () => patch({ wokeSandbox: true }),
       setScope: scope => patch({ scope }),
-      openFile: path => setState(previous => ({ ...revealed(previous, path), query: undefined })),
-      showTree: () => patch({ fileInFront: false }),
+      openFile: path => setState(previous => ({ ...revealed(previous, path), following: false, query: undefined })),
+      followTo: path => setState(previous => revealed(previous, path)),
+      showTree: () => patch({ fileInFront: false, following: false }),
       setFolderOpen: (path, open) =>
         setState(previous => ({ ...previous, openFolders: { ...previous.openFolders, [path]: open } })),
       setShowHidden: showHidden => patch({ showHidden }),
@@ -121,6 +130,7 @@ export function useWorkspaceViewerState({
             ? { ...previous, query }
             : { ...previous, query, view: 'files', fileInFront: false },
         ),
+      setFollowing: following => patch({ following }),
       setExpanded: expanded => {
         patch({ expanded });
         onSizeChange(expanded ? 'expanded' : 'full');

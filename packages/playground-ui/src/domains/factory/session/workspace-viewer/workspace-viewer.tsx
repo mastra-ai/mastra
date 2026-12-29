@@ -13,8 +13,12 @@ import { PanelSubject } from '../session-panel';
 import type { RepositoryProviders } from './changes/tree/change-tree';
 import { unreadableRepositories } from './changes/unreadable-repositories';
 import { Explorer } from './explorer';
+import { useAgentBusy, useAgentEditing } from './live-edit/use-agent-edit';
 import type { UnavailableRenderer } from './unavailable-renderer';
 import type { WorkspaceViewerState } from './use-workspace-viewer-state';
+import { Button } from '@/ds/components/Button';
+import { Txt } from '@/ds/components/Txt';
+import { IconArrowRotateCounterClockwise } from '@/ds/icons/central/IconArrowRotateCounterClockwise';
 
 export interface WorkspaceViewerProps {
   /** `useWorkspaceViewerState`. */
@@ -32,11 +36,42 @@ export interface WorkspaceViewerProps {
   sandboxAction?: (changes: WorkspaceRead<WorkspaceChanges>) => ReactNode;
 }
 
-function changesSummary(changes: WorkspaceRead<WorkspaceChanges>): WorkspaceChangesSummary {
+function FailedRead({ message, refreshing, onRetry }: { message: string; refreshing: boolean; onRetry: () => void }) {
+  return (
+    <div className="flex min-w-0 flex-col items-start gap-2">
+      <Txt as="span" variant="caption" tone="destructive" wrap="anywhere">
+        {message}
+      </Txt>
+      <Button size="sm" icon={<IconArrowRotateCounterClockwise />} loading={refreshing} onClick={onRetry}>
+        Try again
+      </Button>
+    </div>
+  );
+}
+
+/** When only git failed, the files can still be read; for any other reason nothing can. */
+const onlyGitFailed = ({ reason, repositories }: WorkspaceChanges) =>
+  reason === 'unreadable' || Boolean(repositories?.length);
+
+function changesSummary(
+  changes: WorkspaceRead<WorkspaceChanges>,
+  { busy, unavailable, onRetry }: { busy: boolean; unavailable: UnavailableRenderer; onRetry: () => void },
+): WorkspaceChangesSummary {
   if (changes.status === 'idle') return { state: 'unread' };
   if (changes.status === 'pending') return { state: 'loading' };
-  if (changes.status === 'failed' || !changes.value.available) return { state: 'failed' };
+  // An agent at work types its edits into the open file whether or not the sandbox answers.
+  if (changes.status === 'failed') {
+    if (busy) return { state: 'files-only' };
+    return {
+      state: 'unreachable',
+      notice: <FailedRead message={changes.message} refreshing={changes.refreshing} onRetry={onRetry} />,
+    };
+  }
   const { value } = changes;
+  if (!value.available) {
+    if (busy || onlyGitFailed(value)) return { state: 'files-only' };
+    return { state: 'unreachable', notice: unavailable(value.reason) };
+  }
   return {
     state: 'read',
     stats: {
@@ -55,9 +90,11 @@ function changesSummary(changes: WorkspaceRead<WorkspaceChanges>): WorkspaceChan
 const hasNoChanges = (summary: WorkspaceChangesSummary) =>
   summary.state === 'read' && summary.stats.files.length === 0 && !summary.stats.repositories?.unreadable;
 
+const hasNoDiffs = (summary: WorkspaceChangesSummary) => summary.state === 'files-only' || hasNoChanges(summary);
+
 /**
  * A session's workspace in the side panel: the page's own cards with the branch under them, then the files and
- * what changed in them. It reads nothing itself, so any host that serves the workspace
+ * what changed in them, live as the agent edits. It reads nothing itself, so any host that serves the workspace
  * routes can draw it; what differs between hosts (their sandbox) comes in as `unavailable` and `sandboxAction`.
  */
 export function WorkspaceViewer({
@@ -71,13 +108,20 @@ export function WorkspaceViewer({
   sandboxAction,
 }: WorkspaceViewerProps) {
   const { view, returned, actions } = state;
+  const busy = useAgentBusy();
+  const editing = useAgentEditing();
   const inOverview = view === 'overview';
   const subject = page?.subject ?? (lead => <PanelSubject lead={lead} />);
-  const summary = changesSummary(data.changes);
+  const retry = () => {
+    actions.readChanges();
+    data.refresh();
+  };
+  const summary = changesSummary(data.changes, { busy, unavailable, onRetry: retry });
 
   const open = () => {
     if (summary.state === 'unread') return actions.readChanges();
-    actions.openWorkspace(hasNoChanges(summary) ? 'files' : 'changes');
+    // An edit under way is worth watching; otherwise what changed is, if anything.
+    actions.openWorkspace(editing || hasNoDiffs(summary) ? 'files' : 'changes');
   };
   const workspace: WorkspaceSlot = ({ repository } = {}) => (
     <WorkspaceSection
@@ -104,6 +148,7 @@ export function WorkspaceViewer({
           state={state}
           data={data}
           subject={subject}
+          agentName={page?.agentName}
           repositoryProviders={repositoryProviders}
           unavailable={unavailable}
         />

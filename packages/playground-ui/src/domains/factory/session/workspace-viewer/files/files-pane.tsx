@@ -20,12 +20,15 @@ function marksNotice({ patches, root }: WorkspaceViewerData): string | undefined
 export function FilesPane({
   state,
   data,
+  editedPath,
   repositoryProviders,
   onSearchClose,
   unavailable,
 }: {
   state: WorkspaceViewerState;
   data: WorkspaceViewerData;
+  /** The file the agent is editing. */
+  editedPath?: string;
   repositoryProviders?: RepositoryProviders;
   onSearchClose: () => void;
   unavailable: UnavailableRenderer;
@@ -44,6 +47,7 @@ export function FilesPane({
       onFolderOpenChange={actions.setFolderOpen}
       showHidden={showHidden}
       selectedPath={filePath}
+      editedPath={editedPath}
       marks={marks}
       repositoryProviders={repositoryProviders}
       onOpenFile={actions.openFile}
