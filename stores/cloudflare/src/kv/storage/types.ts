@@ -78,11 +78,11 @@ export interface CloudflareBaseConfig {
    *
    * @example
    * // In CI/CD script:
-   * const storage = new CloudflareStore({ ...config, disableInit: false });
+   * const storage = new CloudflareKVStorage({ ...config, disableInit: false });
    * await storage.init(); // Explicitly run migrations
    *
    * // In runtime application:
-   * const storage = new CloudflareStore({ ...config, disableInit: true });
+   * const storage = new CloudflareKVStorage({ ...config, disableInit: true });
    * // No auto-init, tables must already exist
    */
   disableInit?: boolean;

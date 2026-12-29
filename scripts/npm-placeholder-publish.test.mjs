@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -275,16 +275,39 @@ test('a stage-only trusted publisher for npm-publish.yml is reported as unable t
   assert.ok(!registry.requests.some(request => request.method === 'POST'));
 });
 
-test('a trusted publisher restricted to a GitHub environment is reported as unable to publish', async t => {
+test('a trusted publisher restricted to another GitHub environment is reported as unable to publish', async t => {
   const { registry, result } = await runWithExistingTrust(t, {
     ...publishWorkflowTrust,
     claims: { ...publishWorkflowTrust.claims, environment: 'production' },
   });
   assert.equal(result.status, 1, result.output);
   assert.doesNotMatch(result.stdout, /already configured/);
-  assert.match(result.stderr, /cfg-0: it is restricted to GitHub environment "production"/);
+  assert.match(
+    result.stderr,
+    /cfg-0: it is restricted to GitHub environment "production", but the release jobs .* run in "npm-release"/,
+  );
   assert.match(result.stderr, /trust revoke @mastra\/sprites --id cfg-0/);
   assert.ok(!registry.requests.some(request => request.method === 'POST'));
+});
+
+test('a trusted publisher restricted to npm-release is accepted and left alone', async t => {
+  const { registry, result } = await runWithExistingTrust(t, {
+    ...publishWorkflowTrust,
+    claims: { ...publishWorkflowTrust.claims, environment: 'npm-release' },
+  });
+  assert.equal(result.status, 0, result.output);
+  assert.match(result.stdout, /already configured for @mastra\/sprites/);
+  assert.doesNotMatch(result.output, /revoke/);
+  assert.ok(!registry.requests.some(request => request.method === 'POST'));
+});
+
+test('npm-release is the environment every OIDC release job in npm-publish.yml runs in', () => {
+  const script = readFileSync(new URL('./npm-placeholder-publish.mjs', import.meta.url), 'utf8');
+  const expected = script.match(/const RELEASE_ENVIRONMENT = '([^']+)'/)[1];
+  const workflow = readFileSync(new URL('../.github/workflows/npm-publish.yml', import.meta.url), 'utf8');
+  const named = [...workflow.matchAll(/^ {4}environment: (\S+)$/gm)].map(match => match[1]);
+  assert.ok(named.length > 0);
+  assert.deepEqual([...new Set(named)].sort(), [expected, 'npm-snapshot'].sort());
 });
 
 test('a trusted publisher from before npm had permissions is accepted', async t => {

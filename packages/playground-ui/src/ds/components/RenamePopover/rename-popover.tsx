@@ -13,6 +13,8 @@ import { cn } from '@/lib/utils';
 export interface RenamePopoverProps {
   /** The current name, offered selected as the starting text. */
   name: string;
+  /** For something still without a name (an empty `name`): the text to start from, which can be saved as it is. */
+  suggestion?: string;
   /** What the field edits, e.g. "Phase name": its accessible name, and the popover's. */
   label: string;
   /**
@@ -47,6 +49,7 @@ const NAME_ALIGN_OFFSET = -12;
  */
 export function RenamePopover({
   name,
+  suggestion,
   label,
   onRename,
   icon,
@@ -94,6 +97,7 @@ export function RenamePopover({
         <RenameForm
           inputRef={inputRef}
           name={name}
+          suggestion={suggestion}
           label={label}
           icon={icon}
           maxLength={maxLength}
@@ -112,6 +116,7 @@ export function RenamePopover({
 function RenameForm({
   inputRef,
   name,
+  suggestion,
   label,
   icon,
   maxLength,
@@ -120,13 +125,13 @@ function RenameForm({
   onPendingChange,
   onRename,
   onDone,
-}: Pick<RenamePopoverProps, 'name' | 'label' | 'icon' | 'maxLength' | 'clip' | 'onRename'> & {
+}: Pick<RenamePopoverProps, 'name' | 'suggestion' | 'label' | 'icon' | 'maxLength' | 'clip' | 'onRename'> & {
   inputRef: RefObject<HTMLInputElement | null>;
   pending: boolean;
   onPendingChange: (pending: boolean) => void;
   onDone: () => void;
 }) {
-  const [draft, setDraft] = useState(name);
+  const [draft, setDraft] = useState(suggestion ?? name);
   const [error, setError] = useState<string>();
   const next = draft.trim();
   const changed = next !== name;

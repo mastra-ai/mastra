@@ -2,6 +2,7 @@ import { pullRequestSourceNumber, reviewedPullRequest } from '../../boards/index
 import { changeRequestReview } from '../../boards/phase-outcomes.js';
 import type { PullRequestRef, VersionControl } from '../../capabilities/version-control.js';
 import { factorySessionUrl } from '../../links.js';
+import { DEFAULT_REVIEW_ASSETS_BASE_URL, reviewAssetsBaseUrl, REVIEW_PICTURE_WIDTH } from '../../review-assets.js';
 import type { FactoryReviewStatusEvent, FactoryReviewStatusReporter } from '../../rules/dispatcher.js';
 import type { SourceControlStorageHandle } from '../../storage/domains/source-control/base.js';
 import type { Card } from '../../storage/domains/work-items/base.js';
@@ -9,28 +10,34 @@ import { resolveRepository } from './acceptance-labels.js';
 import { reviewStatusCheck, supersededCheck } from './review-status-check.js';
 import type { ReviewStatusCheck } from './review-status-check.js';
 import { isSessionUrl } from './review-status-comment.js';
-import type { ReviewStatusState, ReviewStatusStats } from './review-status-comment.js';
+import type { ReviewStatusAnimation, ReviewStatusState, ReviewStatusStats } from './review-status-comment.js';
 import { publishReviewStatus } from './review-status.js';
 
-const REVIEW_STATUS_ASSETS =
-  'https://raw.githubusercontent.com/mastra-ai/mastra/main/mastracode/factory/assets/review-status';
-export const DEFAULT_REVIEW_STATUS_GIF_URL = `${REVIEW_STATUS_ASSETS}/reviewing-light.gif`;
-export const DEFAULT_REVIEW_STATUS_GIF_DARK_URL = `${REVIEW_STATUS_ASSETS}/reviewing-dark.gif`;
+function workingAnimation(baseUrl: string): ReviewStatusAnimation {
+  const picture = (name: string) => `${baseUrl}/review-working-${name}.png`;
+  return {
+    url: picture('light'),
+    darkUrl: picture('dark'),
+    stillUrl: picture('still'),
+    width: REVIEW_PICTURE_WIDTH,
+  };
+}
+
+export const DEFAULT_REVIEW_STATUS_ANIMATION = workingAnimation(DEFAULT_REVIEW_ASSETS_BASE_URL);
+const CUSTOM_ANIMATION_WIDTH = 360;
 
 /**
- * Where the reviewing animation is served from. By default both theme variants
- * come from this repository. A self-hosted `FACTORY_REVIEW_STATUS_GIF_URL` is
- * used for every theme unless `FACTORY_REVIEW_STATUS_GIF_DARK_URL` adds a dark
+ * Where the reviewing animation is served from. By default every variant comes
+ * from this repository, or from `FACTORY_REVIEW_ASSETS_BASE_URL` with the other
+ * review pictures. A self-hosted `FACTORY_REVIEW_STATUS_GIF_URL` is used for
+ * every theme unless `FACTORY_REVIEW_STATUS_GIF_DARK_URL` adds a dark
  * variant for it; a custom image is never paired with a stock one.
  */
-export function reviewStatusAnimationFromEnv(env: Record<string, string | undefined>): {
-  gifUrl: string;
-  gifDarkUrl?: string;
-} {
-  const gifUrl = env.FACTORY_REVIEW_STATUS_GIF_URL?.trim();
-  const gifDarkUrl = env.FACTORY_REVIEW_STATUS_GIF_DARK_URL?.trim();
-  if (!gifUrl) return { gifUrl: DEFAULT_REVIEW_STATUS_GIF_URL, gifDarkUrl: DEFAULT_REVIEW_STATUS_GIF_DARK_URL };
-  return gifDarkUrl ? { gifUrl, gifDarkUrl } : { gifUrl };
+export function reviewStatusAnimationFromEnv(env: Record<string, string | undefined>): ReviewStatusAnimation {
+  const url = env.FACTORY_REVIEW_STATUS_GIF_URL?.trim();
+  const darkUrl = env.FACTORY_REVIEW_STATUS_GIF_DARK_URL?.trim();
+  if (!url) return workingAnimation(reviewAssetsBaseUrl(env));
+  return { url, ...(darkUrl ? { darkUrl } : {}), width: CUSTOM_ANIMATION_WIDTH };
 }
 
 const COMMIT_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
@@ -59,8 +66,7 @@ export interface GithubReviewStatusReporterDeps {
   /** How the comment names the reviewer, e.g. "Shipyard". */
   reviewerName: string;
   now?: () => number;
-  gifUrl: string;
-  gifDarkUrl?: string;
+  animation: ReviewStatusAnimation;
 }
 
 function commitSha(value: unknown): string | undefined {
@@ -121,8 +127,7 @@ export function createGithubReviewStatusReporter(deps: GithubReviewStatusReporte
           state,
           reviewerName: deps.reviewerName,
           repository: target.slug,
-          gifUrl: deps.gifUrl,
-          ...(deps.gifDarkUrl ? { gifDarkUrl: deps.gifDarkUrl } : {}),
+          animation: deps.animation,
           ...(event.reason ? { reason: event.reason } : {}),
           ...(event.replayed ? { continuesRun: true } : {}),
           ...(final ? { stats: recorded => readStats(item, event, recorded, number) } : {}),

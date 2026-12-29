@@ -18,6 +18,11 @@ jobs:
     name: Build and Upload Studio
     if: ${{ github.repository == 'mastra-ai/mastra' }}
     runs-on: starsling-ubuntu-26.04
+    # Can hold the production STUDIO_R2_* keys as environment secrets. npm-publish.yml's
+    # prerelease, stable and snapshot jobs read the same keys (and skip the upload if
+    # they're missing), so set them in npm-release and npm-snapshot too, or keep them
+    # as repository secrets.
+    environment: studio-r2
     # Local turbo cache only and no package-manager cache: the remote cache is
     # written by PR runs from any branch, and this build ships to production.
     env:

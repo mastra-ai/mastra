@@ -1,6 +1,6 @@
 ---
 title: "Cloudflare KV | Database"
-description: "Reference for the deprecated CloudflareKVStorage: Worker bindings, REST access, key namespaces, consistency limits, and the storage to use instead."
+description: "Reference for the deprecated CloudflareKVStorage: Worker bindings, REST access, constructor parameters, key namespaces, and the storage to use instead."
 packages:
   - "@mastra/cloudflare"
 setup_prompt: false
@@ -12,11 +12,9 @@ setup_prompt: false
 
 `CloudflareKVStorage` is deprecated. Use [Cloudflare Durable Objects](/integrations/databases/cloudflare-durable-objects), [Cloudflare D1](/integrations/databases/cloudflare-d1), [PostgreSQL](/integrations/databases/postgresql), or [libSQL](/integrations/databases/libsql).
 
-KV can't update a run atomically or hold it for one server. Evented workflows throw in `createRun()`, evented agents fall back to the in-process engine, and canceling a suspended workflow run doesn't store the canceled status. When [durable agents](/docs/harness/durable-agents#run-ownership) run on several servers, writes from a server that lost a run aren't rejected.
-
 :::
 
-`CloudflareKVStorage` keeps Mastra threads, messages, workflow runs, and scores in [Workers KV](https://developers.cloudflare.com/kv/). It can't store traces. Use [composite storage](/reference/storage/composite#specialized-storage-for-observability) to keep them in another database, such as ClickHouse.
+`CloudflareKVStorage` keeps Mastra threads, messages, workflow runs, and scores in [Workers KV](https://developers.cloudflare.com/kv/).
 
 ## Installation
 
@@ -73,10 +71,6 @@ Pass `bindings` in a Worker. Outside Workers, pass `accountId` and `apiToken`, a
 />
 
 `CloudflareStore` is a deprecated alias of `CloudflareKVStorage`.
-
-## Consistency
-
-A write can take about 60 seconds to reach other locations. When one Worker suspends a run and another resumes it soon after, the resume can read an older snapshot. It then fails with `AGENT_RESUME_NO_SNAPSHOT_FOUND` or `WORKFLOW_RUN_NOT_SUSPENDED`, or continues from an earlier step.
 
 ## Key structure & namespacing
 

@@ -2,6 +2,8 @@
 
 Cloudflare storage for Mastra. It stores threads, messages, workflow runs, and scores in Durable Objects or in Workers KV.
 
+> **Deprecated:** Workers KV storage (`CloudflareKVStorage`). Use [`CloudflareDOStorage`](https://mastra.ai/integrations/databases/cloudflare-durable-objects), `@mastra/cloudflare-d1`, `@mastra/pg`, or `@mastra/libsql`. For evented workflows and agents, use storage that supports them, such as `@mastra/pg`. The [integration guide](https://mastra.ai/integrations/databases/cloudflare-kv) lists the limits.
+
 ## Installation
 
 ```bash
