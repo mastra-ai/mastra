@@ -167,6 +167,58 @@ describe.each([false, true])('MSSQL storage v2 across processes (row versioning 
   });
 });
 
+it('creates no secondary storage v2 indexes with skipDefaultIndexes', async () => {
+  const db = await createTestDatabase('journal_indexes');
+  try {
+    const store = db.openStore({ skipDefaultIndexes: true });
+    await store.init();
+    const { recordset } = await store.pool.request().query(
+      `SELECT name FROM sys.indexes WHERE is_unique = 0
+       AND object_id IN (OBJECT_ID('mastra_workflow_runs'), OBJECT_ID('mastra_workflow_run_entries'))`,
+    );
+    expect(recordset).toEqual([]);
+  } finally {
+    await db.drop();
+  }
+});
+
+it('returns the run a state update changed when the run was replaced meanwhile', async () => {
+  const db = await createTestDatabase('journal_replaced', { rowVersioning: true });
+  try {
+    const store = db.openStore();
+    await store.init();
+    const workflows = (await store.getStore('workflows'))!;
+    const run = { workflowName: 'replaced', runId: 'run' };
+    await workflows.writeWorkflowRunCheckpoint({ ...run, header: headerOf(run.runId), steps: {}, state: {} });
+
+    // Replaces the run under its id while the update waits for its row.
+    const replacement = store.pool.transaction();
+    await replacement.begin();
+    await replacement.request().query(
+      `SELECT * INTO #run FROM mastra_workflow_runs; ALTER TABLE #run DROP COLUMN seq_id;
+       DELETE FROM mastra_workflow_runs; UPDATE #run SET runToken = '${randomUUID()}';
+       INSERT INTO mastra_workflow_runs SELECT * FROM #run;`,
+    );
+    const update = workflows.updateWorkflowState({ ...run, opts: { status: 'success' }, storageVersion: 2 });
+    update.catch(() => {});
+    await vi.waitFor(
+      async () => {
+        const { recordset } = await store.pool
+          .request()
+          .query(`SELECT 1 AS found FROM sys.dm_exec_requests WHERE database_id = DB_ID() AND wait_type LIKE 'LCK%'`);
+        expect(recordset).toHaveLength(1);
+      },
+      { timeout: 10_000 },
+    );
+    await replacement.commit();
+
+    expect(await update).toMatchObject({ status: 'success' });
+    expect(await workflows.loadWorkflowRunStatus(run)).toBe('success');
+  } finally {
+    await db.drop();
+  }
+});
+
 describe('MSSQL continued step results', async () => {
   const db = await createTestDatabase('continued');
   const storage = db.openStore();

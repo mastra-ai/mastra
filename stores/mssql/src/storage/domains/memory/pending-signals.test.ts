@@ -99,6 +99,61 @@ describe.each([false, true])('MSSQL pending signals (row versioning %s)', async 
   });
 });
 
+// With `abortTransactionOnError`, a duplicate key ends the whole transaction, not only its statement.
+it('accepts a signal sent twice on a pool that aborts transactions on errors', async () => {
+  const db = await createTestDatabase('signals_abort');
+  try {
+    const store = db.openStore({ options: { abortTransactionOnError: true } });
+    await store.init();
+    const memory = (await store.getStore('memory'))!;
+    const thread = await memory.saveThread({ thread: createSampleThread() as StorageThreadType });
+    await memory.setSignalRun({ threadId: thread.id, runId: 'run-1' });
+    const message = createSignal({ type: 'user', contents: 'a signal' }).toDBMessage({
+      threadId: thread.id,
+      resourceId: thread.resourceId,
+    });
+    const send = () => memory.enqueuePendingSignal({ message, toRunId: 'run-1' });
+
+    expect(await Promise.all([send(), send(), send()])).toEqual(['accepted', 'accepted', 'accepted']);
+    expect(await send()).toBe('accepted');
+    expect(ids(await memory.listPendingSignals({ threadId: thread.id }))).toEqual([message.id]);
+  } finally {
+    await db.drop();
+  }
+});
+
+it('gives a clone the owner its source has when the messages are copied', async () => {
+  const db = await createTestDatabase('clone_owner', { rowVersioning: true });
+  try {
+    const store = db.openStore();
+    await store.init();
+    const memory = (await store.getStore('memory'))!;
+    const thread = await memory.saveThread({ thread: createSampleThread() as StorageThreadType });
+    const transfer = store.pool.transaction();
+    await transfer.begin();
+    await transfer
+      .request()
+      .input('id', thread.id)
+      .query(`UPDATE mastra_threads SET [resourceId] = 'new-owner' WHERE id = @id`);
+    const copy = memory.copyThread({ sourceThreadId: thread.id });
+    copy.catch(() => {});
+    await vi.waitFor(
+      async () => {
+        const { recordset } = await store.pool
+          .request()
+          .query(`SELECT 1 AS found FROM sys.dm_exec_requests WHERE database_id = DB_ID() AND wait_type LIKE 'LCK%'`);
+        expect(recordset).toHaveLength(1);
+      },
+      { timeout: 10_000 },
+    );
+    await transfer.commit();
+
+    expect((await copy).thread.resourceId).toBe('new-owner');
+  } finally {
+    await db.drop();
+  }
+});
+
 describe('MSSQL pending-signal schema', async () => {
   const db = await createTestDatabase('signals_schema');
   afterAll(() => db.drop());

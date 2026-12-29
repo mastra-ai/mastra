@@ -152,7 +152,7 @@ export class WorkflowsMSSQL extends WorkflowsStorage {
     this.pool = pool;
     this.schema = schemaName;
     this.db = new MssqlDB({ pool, schemaName, skipDefaultIndexes });
-    this.#journal = new MssqlRunJournal({ schema: schemaName });
+    this.#journal = new MssqlRunJournal({ schema: schemaName, skipDefaultIndexes });
     this.needsConnect = needsConnect;
     this.skipDefaultIndexes = skipDefaultIndexes;
     // Filter indexes to only those for tables managed by this domain
@@ -933,10 +933,10 @@ export class WorkflowsMSSQL extends WorkflowsStorage {
 
         if (storageVersion !== 1) {
           const run = { workflowName, runId };
-          const runToken = await this.#journal.findToken(transaction, run);
-          if (runToken !== undefined) {
-            if (!(await this.#journal.patchHeader(transaction, run, opts))) return undefined;
-            const [stored] = await this.#journal.readRuns(transaction, [runToken]);
+          if ((await this.#journal.findToken(transaction, run)) !== undefined) {
+            const patched = await this.#journal.patchHeader(transaction, run, opts);
+            if (!patched) return undefined;
+            const [stored] = await this.#journal.readRuns(transaction, [patched.runToken!]);
             return stored && toSnapshot(stored);
           }
           if (storageVersion === 2) return undefined;

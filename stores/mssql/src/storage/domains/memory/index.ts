@@ -67,14 +67,7 @@ import type {
 import sql from 'mssql';
 import { EXACT_COLLATION, MssqlDB, resolveMssqlConfig } from '../../db';
 import type { MssqlDomainConfig } from '../../db';
-import {
-  assertRunFence,
-  DB_NOW_MS,
-  inTransaction,
-  isDuplicateKeyError,
-  retryWriteRace,
-  withRunFence,
-} from '../../db/run-fencing';
+import { assertRunFence, DB_NOW_MS, inTransaction, retryWriteRace, withRunFence } from '../../db/run-fencing';
 import type { Queryable } from '../../db/run-fencing';
 import { getTableName, getSchemaName, buildDateRangeFilter, prepareWhereClause } from '../utils';
 import { MssqlObservationalMemory } from './observational-memory';
@@ -141,7 +134,7 @@ class SignalRunAdmissionRollback extends Error {
   }
 }
 
-/** Message ids per statement in `deleteMessages`, under SQL Server's 2,100 parameters per request. */
+/** Message ids per statement, under SQL Server's 2,100 parameters per request. */
 const MESSAGE_ID_BATCH_SIZE = 1_000;
 
 /** The ids in the JSON array parameter `name`, which a request's limit of 2,100 parameters does not cap. */
@@ -372,6 +365,21 @@ export class MemoryMSSQL extends MemoryStorage {
     return missing;
   }
 
+  /** The ids among `messages` that have a row. */
+  async #storedMessageIds(tx: sql.Transaction, messages: { id: string }[]): Promise<Set<string>> {
+    const stored = new Set<string>();
+    for (let offset = 0; offset < messages.length; offset += MESSAGE_ID_BATCH_SIZE) {
+      const batch = messages.slice(offset, offset + MESSAGE_ID_BATCH_SIZE);
+      const request = tx.request();
+      batch.forEach(({ id }, i) => request.input(`id${i}`, id));
+      const { recordset } = await request.query(
+        `SELECT [id] FROM ${this.#messagesTable} WHERE [id] IN (${batch.map((_, i) => `@id${i}`).join(', ')})`,
+      );
+      for (const row of recordset) stored.add(row.id);
+    }
+    return stored;
+  }
+
   /**
    * Locks a thread row until the transaction ends. Shared locks let each other through and wait for
    * an exclusive one. An update lock would not do for the exclusive mode: it lets shared locks
@@ -381,12 +389,12 @@ export class MemoryMSSQL extends MemoryStorage {
     tx: sql.Transaction,
     threadId: string,
     mode: 'shared' | 'exclusive',
-  ): Promise<{ resourceId: string; signalRunId: string | null } | undefined> {
+  ): Promise<{ resourceId: string; title: string; signalRunId: string | null } | undefined> {
     const { recordset } = await tx
       .request()
       .input('id', threadId)
       .query(
-        `SELECT [resourceId], [signalRunId] FROM ${this.#threadsTable}
+        `SELECT [resourceId], title, [signalRunId] FROM ${this.#threadsTable}
          WITH (${mode === 'shared' ? 'REPEATABLEREAD' : 'XLOCK'}, ROWLOCK) WHERE id = @id`,
       );
     return recordset[0];
@@ -1290,9 +1298,10 @@ export class MemoryMSSQL extends MemoryStorage {
       const baseRows = perPage === 0 ? [] : await retryWriteRace(fetchBaseMessages);
       const messages: any[] = [...baseRows];
       const primaryPageCount = messages.length;
+      // The driver returns a BIGINT as a string.
       const seqById = new Map<string, number>();
       messages.forEach(msg => {
-        if (typeof msg.seq_id === 'number') seqById.set(msg.id, msg.seq_id);
+        if (msg.seq_id != null) seqById.set(msg.id, Number(msg.seq_id));
       });
 
       // Only return early if there are no messages AND no includes to process
@@ -1314,7 +1323,7 @@ export class MemoryMSSQL extends MemoryStorage {
           if (!messageIds.has(msg.id)) {
             messages.push(msg);
             messageIds.add(msg.id);
-            if (typeof msg.seq_id === 'number') seqById.set(msg.id, msg.seq_id);
+            if (msg.seq_id != null) seqById.set(msg.id, Number(msg.seq_id));
           }
         });
       }
@@ -1412,6 +1421,7 @@ export class MemoryMSSQL extends MemoryStorage {
         }
         threadIds.add(message.threadId);
       }
+      const createdAtById = new Map<string, Date>();
       await inTransaction(this.pool, async transaction => {
         await this.#assertFence(transaction, fence, 'saveMessages');
         const missing = await this.#touchThreads(transaction, threadIds);
@@ -1424,8 +1434,17 @@ export class MemoryMSSQL extends MemoryStorage {
             details: { threadId: missing[0]! },
           });
         }
-        // In lock order because a save can move rows out of a thread it does not lock.
-        for (const message of sortInLockOrder(messages, message => message.id)) {
+        // Stored rows in lock order, because a save can move rows out of a thread it does not lock.
+        // New ones in the given order, since `seq_id` breaks ties between equal createdAt values.
+        const stored = messages.length > 1 ? await this.#storedMessageIds(transaction, messages) : new Set<string>();
+        const inSaveOrder = [
+          ...sortInLockOrder(
+            messages.filter(message => stored.has(message.id)),
+            message => message.id,
+          ),
+          ...messages.filter(message => !stored.has(message.id)),
+        ];
+        for (const message of inSaveOrder) {
           const request = transaction.request();
           request.input('id', message.id);
           request.input('thread_id', message.threadId);
@@ -1453,11 +1472,14 @@ export class MemoryMSSQL extends MemoryStorage {
               type = @type,
               resourceId = @resourceId
             WHEN NOT MATCHED THEN INSERT (id, thread_id, content, [createdAt], role, type, resourceId)
-              VALUES (@id, @thread_id, @content, @createdAt, @role, @type, @resourceId);`;
-          await request.query(mergeSql);
+              VALUES (@id, @thread_id, @content, @createdAt, @role, @type, @resourceId)
+            OUTPUT INSERTED.[createdAt];`;
+          const { recordset } = await request.query(mergeSql);
+          createdAtById.set(message.id, recordset[0].createdAt);
         }
       });
-      const messagesWithParsedContent = messages.map(message => {
+      const saved = messages.map(message => ({ ...message, createdAt: createdAtById.get(message.id)! }));
+      const messagesWithParsedContent = saved.map(message => {
         if (typeof message.content === 'string') {
           try {
             return { ...message, content: JSON.parse(message.content) };
@@ -1845,25 +1867,21 @@ export class MemoryMSSQL extends MemoryStorage {
     assertNotQueueThreadId(threadId, 'enqueuePendingSignal');
 
     // The row has no resource until the save moves it to its thread.
-    const insert = async (q: Queryable, asQueued = false) => {
-      try {
-        await q
-          .request()
-          .input('id', message.id)
-          .input('threadId', asQueued ? queuedQueueThreadId(threadId) : pendingQueueThreadId(threadId))
-          .input('content', typeof message.content === 'string' ? message.content : JSON.stringify(message.content))
-          .input('createdAt', sql.DateTime2, message.createdAt || new Date())
-          .input('role', message.role)
-          .input('type', message.type || 'v2')
-          .query(
-            `INSERT INTO ${this.#messagesTable} (id, thread_id, content, [createdAt], role, type)
-             VALUES (@id, @threadId, @content, @createdAt, @role, @type)`,
-          );
-      } catch (error) {
-        // A row with the id exists. This ends only the statement, not the transaction.
-        if (!isDuplicateKeyError(error)) throw error;
-      }
-    };
+    // Two first sends of one id can both find no row; the loser's duplicate key makes it run again.
+    const insert = (q: Queryable, asQueued = false) =>
+      q
+        .request()
+        .input('id', message.id)
+        .input('threadId', asQueued ? queuedQueueThreadId(threadId) : pendingQueueThreadId(threadId))
+        .input('content', typeof message.content === 'string' ? message.content : JSON.stringify(message.content))
+        .input('createdAt', sql.DateTime2, message.createdAt || new Date())
+        .input('role', message.role)
+        .input('type', message.type || 'v2')
+        .query(
+          `INSERT INTO ${this.#messagesTable} (id, thread_id, content, [createdAt], role, type)
+           SELECT @id, @threadId, @content, @createdAt, @role, @type
+           WHERE NOT EXISTS (SELECT 1 FROM ${this.#messagesTable} WHERE id = @id)`,
+        );
 
     try {
       if (toRunId === undefined && !queued) {
@@ -2037,16 +2055,15 @@ export class MemoryMSSQL extends MemoryStorage {
         text,
         details: { sourceThreadId, newThreadId },
       });
-    const sourceThread = await this.getThreadById({ threadId: sourceThreadId });
-    if (!sourceThread) throw userError('SOURCE_NOT_FOUND', `Source thread with id ${sourceThreadId} not found`);
 
     try {
       return await inTransaction(this.pool, async tx => {
+        // Holds off writers of the source's messages until the copy is done.
+        const sourceThread = await this.#lockThread(tx, sourceThreadId, 'shared');
+        if (!sourceThread) throw userError('SOURCE_NOT_FOUND', `Source thread with id ${sourceThreadId} not found`);
         if (await this.#lockThread(tx, newThreadId, 'shared')) {
           throw userError('THREAD_EXISTS', `Thread with id ${newThreadId} already exists`);
         }
-        // Holds off writers of the source's messages until the copy is done.
-        await this.#lockThread(tx, sourceThreadId, 'shared');
 
         const { startDate, endDate, messageIds } = options?.messageFilter ?? {};
         const select = tx.request().input('sourceThreadId', sourceThreadId);

@@ -29,8 +29,14 @@ export async function createTestDatabase(prefix: string, { rowVersioning = false
   const stores: MSSQLStore[] = [];
   return {
     /** A store with its own pool, not initialized yet. */
-    openStore(config: { schemaName?: string } = {}) {
-      const store = new MSSQLStore({ ...SERVER, ...config, id: `${prefix}-${stores.length}`, database });
+    openStore(config: { schemaName?: string; skipDefaultIndexes?: boolean; options?: sql.IOptions } = {}) {
+      const store = new MSSQLStore({
+        ...SERVER,
+        ...config,
+        options: { ...options, ...config.options },
+        id: `${prefix}-${stores.length}`,
+        database,
+      });
       stores.push(store);
       return store;
     },

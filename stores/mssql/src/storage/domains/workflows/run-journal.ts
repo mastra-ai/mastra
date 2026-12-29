@@ -198,9 +198,11 @@ export function toStoredHeader({ header, ...row }: RunRowWithHeader): StoredWork
  */
 export class MssqlRunJournal {
   #schema?: string;
+  #skipDefaultIndexes?: boolean;
 
-  constructor({ schema }: { schema?: string }) {
+  constructor({ schema, skipDefaultIndexes }: { schema?: string; skipDefaultIndexes?: boolean }) {
     this.#schema = schema;
+    this.#skipDefaultIndexes = skipDefaultIndexes;
   }
 
   get runsTable(): string {
@@ -214,6 +216,7 @@ export class MssqlRunJournal {
   async createTables(q: Queryable): Promise<void> {
     const id = (length: number) => `NVARCHAR(${length}) COLLATE ${EXACT_COLLATION}`;
     const token = `CHAR(36) COLLATE ${EXACT_COLLATION}`;
+    const indexes = (definitions: string) => (this.#skipDefaultIndexes ? '' : `, ${definitions}`);
     const tables = {
       [this.runsTable]: `
         [seq_id] BIGINT IDENTITY(1,1) NOT NULL,
@@ -233,12 +236,12 @@ export class MssqlRunJournal {
         [stateBytes] INT NULL,
         [createdAt] DATETIME2(7) NOT NULL,
         [updatedAt] DATETIME2(7) NOT NULL,
-        UNIQUE NONCLUSTERED ([workflow_name], [run_id]),
+        UNIQUE NONCLUSTERED ([workflow_name], [run_id])${indexes(`
         INDEX [mastra_workflow_runs_name_createdat_idx] ([workflow_name], [createdAt] DESC),
         INDEX [mastra_workflow_runs_name_status_createdat_idx] ([workflow_name], [status], [createdAt] DESC),
         INDEX [mastra_workflow_runs_status_createdat_idx] ([status], [createdAt] DESC),
         INDEX [mastra_workflow_runs_resourceid_createdat_idx] ([resourceId], [createdAt] DESC),
-        INDEX [mastra_workflow_runs_threadid_idx] ([threadId])`,
+        INDEX [mastra_workflow_runs_threadid_idx] ([threadId])`)}`,
       [this.#entriesTable]: `
         [runToken] ${token} NOT NULL,
         [seq] INT NOT NULL,
@@ -247,9 +250,9 @@ export class MssqlRunJournal {
         [payload] NVARCHAR(MAX) NULL,
         [first_seq] INT NULL,
         [baseRunToken] ${token} NULL,
-        PRIMARY KEY CLUSTERED ([runToken], [seq]),
+        PRIMARY KEY CLUSTERED ([runToken], [seq])${indexes(`
         INDEX [mastra_workflow_run_entries_step_idx] ([runToken], [kind], [step_id], [seq]),
-        INDEX [mastra_workflow_run_entries_state_base_idx] ([baseRunToken])`,
+        INDEX [mastra_workflow_run_entries_state_base_idx] ([baseRunToken])`)}`,
     };
     for (const [table, definition] of Object.entries(tables)) {
       try {
