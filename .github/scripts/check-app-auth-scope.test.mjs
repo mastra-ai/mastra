@@ -608,6 +608,8 @@ ${with_}`;
     action('          run-id: ${{ github.run_id }}\n          repository: ${{ github.repository }}'),
     '      - run: gh run download "${{ github.run_id }}" -n outputs',
     '      - run: gh run download ${{ github.run_id }} -n outputs',
+    '      - run: gh run download "${{ github.run_id }}" --name=outputs -D "$RUNNER_TEMP/out" -p \'*.json\'',
+    '      - run: |\n          gh run download "${{ github.run_id }}" \\\n            -n outputs',
   ];
   for (const steps of allowed) {
     const { problems } = checkWorkflow('follow-up.yml', followUp('workflow_run', steps), new Map(), new Map());
@@ -625,6 +627,11 @@ ${with_}`;
     '      - run: GH_REPO=someone/else gh run download "${{ github.run_id }}"',
     '      - env:\n          GH_HOST: ghe.example.com\n        run: gh run download "${{ github.run_id }}"',
     '      - run: gh run download -n outputs "${{ github.run_id }}"',
+    '      - run: |\n          gh run download "${{ github.run_id }}" \\\n            -R someone/else -n outputs',
+    '      - run: |\n          gh run download "${{ github.run_id }}" \\\n            --repo someone/else -n outputs',
+    '      - run: gh run download "${{ github.run_id }}" -Rsomeone/else',
+    '      - run: gh run download "${{ github.run_id }}" --repo=someone/else',
+    '      - run: gh run download "${{ github.run_id }}" -n outputs -R',
   ];
   for (const steps of rejected) {
     const { problems } = checkWorkflow('follow-up.yml', followUp('workflow_run', steps), new Map(), new Map());
@@ -819,6 +826,7 @@ const runGuard = (script, ref) =>
 test('accepts guards that exit on a mismatch in other common shapes, and they pass on main', () => {
   for (const script of [
     '[ "$REF" != "refs/heads/main" ] && exit 1\necho "ref ok"',
+    '[ "$REF" != "refs/heads/main" ] && exit 1; echo "ref ok"',
     '[[ "$REF" != "refs/heads/main" ]] && { echo "::error::wrong ref"; exit 1; }\necho "ref ok"',
     'if [ "$REF" != "refs/heads/main" ]; then\n  echo "::error::Wrong ref, use main or else fix the trigger"\n  exit 1\nfi',
     'if [ "$REF" != "refs/heads/main" ]; then\n  echo "::error::bad ref #1"; exit 1\nfi',
@@ -839,6 +847,8 @@ test('rejects a chained guard that is the last command, since it fails on main t
     '[ "$REF" != "refs/heads/main" ] && exit 1',
     '[[ "$REF" != "refs/heads/main" ]] && { echo "::error::wrong ref"; exit 1; }',
     '[ "$REF" != "refs/heads/main" ] && exit 1 # nothing after this',
+    '[ "$REF" != "refs/heads/main" ] && exit 1;',
+    '[ "$REF" != "refs/heads/main" ] && exit 1 && echo ok',
   ]) {
     assert.equal(runGuard(script, 'refs/heads/main'), 1, `fails on main: ${script}`);
     const { problems } = checkWorkflow('publish.yml', refJob("github.ref == 'refs/heads/main'", guardStep(script)));

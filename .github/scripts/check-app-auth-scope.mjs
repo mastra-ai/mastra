@@ -246,12 +246,25 @@ const isCurrentRepository = value =>
 
 // `gh run download` of anything but this run. Only `${{ github.run_id }}` as the first argument
 // counts: Actions fills it in before the shell runs, so the script can't change it, unlike
-// `$GITHUB_RUN_ID`. Any way of pointing gh at another repository or host also counts as
-// another run: `-R`/`--repo`, or GH_REPO/GH_HOST set in the workflow, job or step env or
-// anywhere in the script.
+// `$GITHUB_RUN_ID`. After it, only the name, pattern and directory flags are allowed, so no
+// spelling of `-R`/`--repo` (`-Rx`, `--repo=x`, after a `\` line break) gets through.
+// GH_REPO/GH_HOST set in the workflow, job or step env or anywhere in the script also count
+// as another run.
 const GH_TARGET = /^GH_(?:REPO|HOST)$/i;
+const SHELL_WORD = /"(?:[^"\\]|\\.)*"|'[^']*'|\$\{\{[^}]*\}\}|[^\s"']+/g;
+const DOWNLOAD_FLAG = /^(?:-[nDp]|--(?:name|dir|pattern))$/;
+const DOWNLOAD_FLAG_WITH_VALUE = /^(?:-[nDp].|--(?:name|dir|pattern)=)/;
+function downloadsThisRun(args) {
+  const words = args.match(SHELL_WORD) ?? [];
+  if (!/^(["']?)\$\{\{\s*github\.run_id\s*\}\}\1$/i.test(words[0] ?? '')) return false;
+  for (let i = 1; i < words.length; i++) {
+    if (DOWNLOAD_FLAG.test(words[i]) && i + 1 < words.length) i++;
+    else if (!DOWNLOAD_FLAG_WITH_VALUE.test(words[i])) return false;
+  }
+  return true;
+}
 function downloadsOtherRun(step, inheritedEnv) {
-  const run = String(step?.run ?? '');
+  const run = String(step?.run ?? '').replace(/\\\r?\n/g, ' ');
   const downloads = [...run.matchAll(/\bgh\s+run\s+download\b([^\n;&|]*)/g)];
   if (downloads.length === 0) return false;
   const envs = [...inheritedEnv, step?.env];
@@ -259,11 +272,7 @@ function downloadsOtherRun(step, inheritedEnv) {
     envs.some(env => Object.keys(env && typeof env === 'object' ? env : {}).some(name => GH_TARGET.test(name))) ||
     /\bGH_(?:REPO|HOST)\b/i.test(run);
   if (redirected) return true;
-  return downloads.some(match => {
-    const args = match[1].trim();
-    const id = args.match(/^(?:"[^"]*"|'[^']*'|\$\{\{[^}]*\}\}|\S+)/)?.[0] ?? '';
-    return !/^(["']?)\$\{\{\s*github\.run_id\s*\}\}\1$/i.test(id) || /(?:^|\s)(?:-R|--repo)\b/.test(args);
-  });
+  return downloads.some(match => !downloadsThisRun(match[1].trim()));
 }
 
 // A job started by workflow_run or pull_request_target has the repository's
@@ -383,9 +392,10 @@ function checkRefGuard(file, jobId, job) {
         if (EXIT_COMMAND.test(body)) return true;
       } else {
         // `[ ... != ref ] && exit 1` returns the comparison's status, 1, when the ref is right.
-        // As the script's last command that fails every run, so something has to follow it.
+        // As the script's last command that fails every run, so a new command has to follow it,
+        // after `;` or a line break. A bare `;` or a further `&& ...` still ends on that status.
         const chain = after.match(/^\s*&&\s*(?:exit\s+1\b|\{[^}]*(?:^|[\s;{])exit\s+1\b[^}]*\})/);
-        if (chain && after.slice(chain[0].length).trim()) return true;
+        if (chain && /^[ \t]*(?:;|\n)\s*[^\s;&|]/.test(after.slice(chain[0].length))) return true;
       }
     }
     return false;
