@@ -257,7 +257,7 @@ await memoryStore?.updateThreadResourceId({ threadId: 'thread-1', resourceId: 'u
 
 ## Limits
 
-- One message, step result, or workflow state can have up to 16 MiB, MongoDB's limit for a document. With storage version 1, the whole workflow run must fit.
+- One message, step result, or workflow state can have up to 16 MiB, MongoDB's limit for a document. With storage version 1, the whole workflow run must fit, and the output of an evented `foreach` can have up to 8 MiB.
 - Thread IDs that start with `mastra-queue:` are reserved.
 - When a server stops in the middle of a write, other servers wait for that transaction to expire before they continue the same run or thread. MongoDB's `transactionLifetimeLimitSeconds` sets the time, 60 seconds by default.
 - Don't shard `mastra_messages`, `mastra_workflow_runs`, or `mastra_workflow_run_entries`.
