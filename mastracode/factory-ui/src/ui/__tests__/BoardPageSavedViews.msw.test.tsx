@@ -9,7 +9,7 @@ import { server } from '../../../e2e/ui/msw-server';
 import { renderWithProviders, TEST_BASE_URL } from '../../../e2e/ui/render';
 import { createAppRoutes } from '../router';
 import { FACTORY_ID, stubWorkBoard } from './workBoardStubs';
-import { openPropertiesMenu, pickPropertyOption } from '../../../e2e/ui/properties-menu';
+import { openPropertiesMenu, pickPropertyOption, togglePropertyOption } from '../../../e2e/ui/properties-menu';
 import { nameView, openView, pickLayout, pickViewAction, stageToggle, viewTrigger } from './boardLayoutQueries';
 
 describe('Factory board saved views', () => {
@@ -68,6 +68,32 @@ describe('Factory board saved views', () => {
     await openView(user, 'All cards');
     await within(await screen.findByTestId('board-column-triage')).findByText('Moved recently');
     expect(screen.queryByRole('group', { name: 'Board columns' })).not.toBeInTheDocument();
+  });
+
+  it('hints at what each view shows, and only counts the filters of a view with many', async () => {
+    stubWorkBoard();
+    const router = createMemoryRouter(createAppRoutes(), {
+      initialEntries: [`/factories/${FACTORY_ID}/work?label=later&label=bug&sort=created-newest`],
+    });
+    renderWithProviders(<RouterProvider router={router} />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Save' }));
+    await nameView(user, 'Small');
+    await user.click(await screen.findByRole('button', { name: 'View: Small' }));
+    expect(await screen.findByRole('menuitemradio', { name: /^Small/ })).toHaveTextContent(
+      /^Smalllater \+1Newest on board$/,
+    );
+    await user.keyboard('{Escape}');
+
+    await togglePropertyOption(user, 'Filter, 1 in this view', 'Trust', 'From outside');
+    await togglePropertyOption(user, 'Filter, 1 in this view', 'Pull request', 'Has a pull request');
+    await user.click(await screen.findByRole('button', { name: 'Save' }));
+    await user.click(await screen.findByRole('menuitem', { name: /^Save as a new view/ }));
+    await nameView(user, 'Big');
+    await user.click(await screen.findByRole('button', { name: 'View: Big' }));
+    expect(await screen.findByRole('menuitemradio', { name: /^Big/ })).toHaveTextContent(
+      /^Big3 filtersNewest on board$/,
+    );
   });
 
   it('goes back to every card after saving the filters of All cards', async () => {

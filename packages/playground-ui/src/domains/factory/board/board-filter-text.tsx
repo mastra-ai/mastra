@@ -17,11 +17,25 @@ function joiner(field: BoardFilterField): string {
   return field.matchesAll ? 'and' : 'or';
 }
 
-/** A filter in words: "bug and voice", "opened by octocat or hubot", "any" without a value. */
-export function boardFilterText(field: BoardFilterField, values: ReadonlySet<string>): string {
+/** The picked values in words: "bug, voice, and react", "any" without one. */
+export function boardFilterValuesText(field: BoardFilterField, values: ReadonlySet<string>): string {
   const labels = pickedOptions(field, values).map(option => option.label ?? option.value);
   if (labels.length === 0) return 'any';
-  return [field.relation, labels.join(` ${joiner(field)} `)].filter(Boolean).join(' ');
+  return new Intl.ListFormat('en', { type: field.matchesAll ? 'conjunction' : 'disjunction' }).format(labels);
+}
+
+/** A filter in words: "bug and voice", "opened by octocat or hubot". */
+export function boardFilterText(field: BoardFilterField, values: ReadonlySet<string>): string {
+  const text = boardFilterValuesText(field, values);
+  return field.relation && values.size > 0 ? `${field.relation} ${text}` : text;
+}
+
+/** The same filter as a hint: its first value and a count, "bug +2". */
+export function boardFilterHint(field: BoardFilterField, values: ReadonlySet<string>): string {
+  const [first] = values;
+  if (first === undefined) return boardFilterText(field, values);
+  const text = boardFilterText(field, new Set([first]));
+  return values.size > 1 ? `${text} +${values.size - 1}` : text;
 }
 
 /**

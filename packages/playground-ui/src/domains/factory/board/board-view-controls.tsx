@@ -4,7 +4,7 @@ import type { ReactNode, RefObject } from 'react';
 import { BoardFilterChip } from './board-filter-chip';
 import type { BoardFilterField } from './board-filter-fields';
 import { BoardFilterMenu } from './board-filter-menu';
-import { boardFilterChipContent, boardFilterText } from './board-filter-text';
+import { boardFilterChipContent, boardFilterHint, boardFilterText } from './board-filter-text';
 import { DEFAULT_BOARD_LAYOUT } from './board-layout';
 import { BoardLayoutMenu } from './board-layout-menu';
 import { BoardToolbarChip } from './board-toolbar-chip';
@@ -20,6 +20,7 @@ import { MAX_SAVED_VIEW_NAME_CHARS } from '@/ds/components/SavedViews/saved-view
 import { SearchInput } from '@/ds/components/SearchInput';
 import { Txt } from '@/ds/components/Txt';
 import { IconArrowsUpDown } from '@/ds/icons/central/IconArrowsUpDown';
+import { IconFilter1 } from '@/ds/icons/central/IconFilter1';
 
 export interface BoardViewControlsProps<Sort extends string, FieldId extends string = string> {
   view: BoardViewState<Sort>;
@@ -34,6 +35,20 @@ export interface BoardViewControlsProps<Sort extends string, FieldId extends str
 
 /** The Sort chip's place among the filters' ids in `openChip`. */
 const SORT_CHIP = '$sort';
+
+const MAX_SUMMARY_PARTS = 2;
+const SUGGESTED_NAME_CHARS = 48;
+
+/** Names a view after its filters, as many as a short name holds. */
+function suggestedViewName(filters: readonly { field: BoardFilterField; values: ReadonlySet<string> }[]): string {
+  const [first = 'New view', ...others] = filters.map(({ field, values }) => boardFilterText(field, values));
+  let name = first.slice(0, MAX_SAVED_VIEW_NAME_CHARS);
+  for (const text of others) {
+    if (`${name}, ${text}`.length > SUGGESTED_NAME_CHARS) break;
+    name = `${name}, ${text}`;
+  }
+  return name;
+}
 
 /** A view being named: `viewId` for a saved one, none for the one about to be saved. */
 type Naming = { open: boolean; anchor: RefObject<HTMLButtonElement | null>; viewId?: string };
@@ -59,18 +74,27 @@ export function BoardViewControls<Sort extends string, FieldId extends string = 
   const saved = activeView ? view.contentOf(activeView) : allCards;
   const { added, kept, sorted, changed } = boardViewChanges(fields, view, saved);
 
-  const filterParts = (content: BoardViewContent<Sort>): BoardViewSummaryPart[] =>
+  const activeFilters = (content: BoardViewContent<Sort>) =>
     fields.flatMap(field => {
       const values = content.filters[field.id];
-      if (!values?.size) return [];
-      return { icon: boardFilterChipContent(field, values).icon, text: boardFilterText(field, values) };
+      return values?.size ? [{ field, values }] : [];
     });
-  const sortPart = (content: BoardViewContent<Sort>): BoardViewSummaryPart[] =>
-    content.sort === defaultSort ? [] : [{ icon: <IconArrowsUpDown />, text: sortLabels[content.sort] }];
-  const suggestedName =
-    filterParts(view)
-      .map(part => part.text)
-      .join(', ') || 'New view';
+  // A hint under the view's name: past two items it only counts the filters, so a view with ten reads as easily.
+  const viewSummary = (content: BoardViewContent<Sort>): BoardViewSummaryPart[] => {
+    const filters = activeFilters(content);
+    const sort: BoardViewSummaryPart[] =
+      content.sort === defaultSort ? [] : [{ icon: <IconArrowsUpDown />, text: sortLabels[content.sort] }];
+    if (filters.length + sort.length > MAX_SUMMARY_PARTS) {
+      return [{ icon: <IconFilter1 />, text: `${filters.length} filters` }, ...sort];
+    }
+    return [
+      ...filters.map(({ field, values }) => ({
+        icon: boardFilterChipContent(field, values).icon,
+        text: boardFilterHint(field, values),
+      })),
+      ...sort,
+    ];
+  };
   // A chip stays while its menu is open, even once nothing is picked in it, so values can be swapped in any order.
   const sortChip = sorted || openChip === SORT_CHIP;
   const chips = fields.filter(field => added.includes(field) || field.id === openChip);
@@ -110,7 +134,7 @@ export function BoardViewControls<Sort extends string, FieldId extends string = 
                   id: savedView.id,
                   name: savedView.name,
                   layout: content.layout,
-                  summary: [...filterParts(content), ...sortPart(content)],
+                  summary: viewSummary(content),
                 };
               })}
               activeId={activeView?.id}
@@ -203,7 +227,7 @@ export function BoardViewControls<Sort extends string, FieldId extends string = 
         anchor={naming.anchor}
         label="View name"
         name={namedView?.name ?? ''}
-        suggestion={namedView ? undefined : suggestedName.slice(0, MAX_SAVED_VIEW_NAME_CHARS)}
+        suggestion={namedView ? undefined : suggestedViewName(activeFilters(view))}
         maxLength={MAX_SAVED_VIEW_NAME_CHARS}
         onRename={async name => {
           const stored = await (namedView ? savedViews.rename(namedView.id, name) : view.saveAsView(name));

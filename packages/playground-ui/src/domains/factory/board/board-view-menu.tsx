@@ -19,7 +19,7 @@ export interface BoardViewMenuItem {
   id: string;
   name: string;
   layout: BoardLayout;
-  /** What the view shows: its filters, then its sort. */
+  /** A hint of what the view shows, two short items at most: the menu keeps its width. */
   summary: readonly BoardViewSummaryPart[];
 }
 
@@ -94,7 +94,7 @@ export function BoardViewMenu({
         </span>
         <TriggerChevron />
       </DropdownMenu.Trigger>
-      <DropdownMenu.Content className="min-w-60">
+      <DropdownMenu.Content className="w-80">
         <DropdownMenu.RadioGroup
           value={activeId ?? ALL_CARDS}
           onValueChange={(viewId: string) => onSelect(viewId === ALL_CARDS ? undefined : viewId)}
@@ -109,7 +109,7 @@ export function BoardViewMenu({
             return (
               <div key={view.id} className="group/view relative">
                 <DropdownMenu.RadioItem value={view.id} closeOnClick multiline>
-                  <LayoutIcon aria-hidden />
+                  <LayoutIcon aria-hidden className="shrink-0" />
                   <BoardMenuItemText title={view.name} detail={<ViewSummary parts={view.summary} />} />
                   <ActionsSpace />
                 </DropdownMenu.RadioItem>

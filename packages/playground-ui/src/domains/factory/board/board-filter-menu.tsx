@@ -2,7 +2,7 @@ import type { Ref } from 'react';
 
 import type { BoardFilterField } from './board-filter-fields';
 import { BoardFilterSubmenu } from './board-filter-submenu';
-import { boardFilterText } from './board-filter-text';
+import { boardFilterValuesText } from './board-filter-text';
 import type { BoardFilterValues } from './board-view-state';
 import { DropdownMenu } from '@/ds/components/DropdownMenu';
 import { IconArrowRotateCounterClockwise } from '@/ds/icons/central/IconArrowRotateCounterClockwise';
@@ -43,7 +43,7 @@ export function BoardFilterMenu<FieldId extends string = string>({
             <span className="flex flex-col">
               {viewFields.map(field => (
                 <span key={field.id}>
-                  {field.label}: {boardFilterText(field, valuesOf(field))}
+                  {field.label}: {boardFilterValuesText(field, valuesOf(field))}
                 </span>
               ))}
             </span>

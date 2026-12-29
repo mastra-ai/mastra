@@ -26,8 +26,12 @@ export function BoardViewControlsLayout({
         <div className="flex min-w-0 items-center gap-1 @max-lg:flex-1">{view}</div>
         {(changes || save) && (
           <div className="flex min-w-0 flex-1 items-start gap-1.5 @max-4xl:order-2 @max-4xl:basis-full @lg:flex-wrap">
-            {/* Save follows the last chip; on a phone it holds the end of their first line instead. */}
-            <div className="contents @max-lg:flex @max-lg:min-w-0 @max-lg:flex-1 @max-lg:flex-wrap @max-lg:gap-1.5">
+            {/*
+             * Save follows the last chip. On a phone the chips keep to one line that scrolls sideways, so many of them
+             * don't push the cards off the screen, and Save holds the end of it. The padding leaves room for the focus
+             * rings, and for the fades to end on nothing.
+             */}
+            <div className="contents @max-lg:-my-1 @max-lg:-ml-3 @max-lg:flex @max-lg:min-w-0 @max-lg:flex-1 @max-lg:[scrollbar-width:none] @max-lg:gap-1.5 @max-lg:overflow-x-auto @max-lg:mask-r-from-[calc(100%-1.5rem)] @max-lg:mask-l-from-[calc(100%-0.75rem)] @max-lg:py-1 @max-lg:pr-6 @max-lg:pl-3 @max-lg:*:shrink-0">
               {changes}
             </div>
             {save && <div className="shrink-0">{save}</div>}
