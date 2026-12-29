@@ -6,7 +6,7 @@ import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-
 import { Agent } from '@mastra/core/agent';
 import { InMemoryStore } from '@mastra/core/storage';
 import { LibSQLStore } from '@mastra/libsql';
-import { Memory } from '@mastra/memory';
+import { Memory, Extractor, WorkingMemoryExtractor, summarizeConversation } from '@mastra/memory';
 import { PostgresStore } from '@mastra/pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
@@ -75,6 +75,127 @@ describe.each(stores)('resource working memory ($name)', ({ open }) => {
     await storage.init();
   });
   afterAll(() => cleanup());
+  it.each([2, 3])('retains distinct Markdown updates and runs hooks once across %i chats', async n => {
+    const resourceId = crypto.randomUUID();
+    const ids = Array.from({ length: n }, (_, i) => `${resourceId}-${i}`);
+    const hooks: string[] = [];
+    const groups: string[][] = [];
+    const model = new MockLanguageModelV2({
+      doStream: async o => {
+        const prompt = JSON.stringify(o.prompt);
+        const group = ids.filter(id => prompt.includes(`FACT-${id}`));
+        groups.push(group);
+        const prior = ids.filter(id => prompt.includes(`saved-${id}`));
+        return streamText(
+          '<observations>\n' +
+            group
+              .map(
+                id =>
+                  `<thread id="${id}">\n* noted\n<mood>ok</mood>\n<working-memory>${[...prior, id].map(k => 'saved-' + k).join(' ')}</working-memory>\n</thread>`,
+              )
+              .join('\n') +
+            '\n</observations>',
+        );
+      },
+    });
+    const memory = new Memory({
+      storage,
+      options: {
+        workingMemory: { enabled: true },
+        observationalMemory: {
+          scope: 'resource',
+          observation: {
+            model,
+            manageWorkingMemory: true,
+            bufferTokens: false,
+            extract: [
+              new Extractor({
+                name: 'mood',
+                instructions: 'mood',
+                onExtracted: async ({ threadId }) => {
+                  hooks.push(threadId);
+                },
+              }),
+            ],
+          },
+          reflection: { model },
+        },
+      },
+    });
+    for (const threadId of ids) {
+      await memory.createThread({ threadId, resourceId });
+      await memory.saveMessages({
+        messages: [
+          {
+            id: crypto.randomUUID(),
+            threadId,
+            resourceId,
+            role: 'user',
+            type: 'v2',
+            createdAt: new Date(),
+            content: { format: 2, parts: [{ type: 'text', text: `FACT-${threadId}` }] },
+          },
+        ],
+      });
+    }
+    const opts = { threadId: ids[0]!, resourceId };
+    await memory.updateWorkingMemory({ ...opts, workingMemory: 'seed' });
+    expect((await (await memory.omEngine)!.observe({ ...opts, force: true })).observed).toBe(true);
+    expect(hooks.sort()).toEqual([...ids].sort());
+    expect(groups.map(g => g.length)).toEqual([n, ...ids.slice(1).map(() => 1)]);
+    const text = await memory.getWorkingMemory(opts);
+    for (const id of ids) expect(text).toContain(`saved-${id}`);
+  });
+  it.each(['summary', 'reflection'])('keeps the %s when a Markdown save conflicts', async mode => {
+    const threadId = crypto.randomUUID(),
+      resourceId = crypto.randomUUID();
+    const opts = { threadId, resourceId };
+    const model = new MockLanguageModelV2({
+      doStream: async () => {
+        await memory.updateWorkingMemory({ ...opts, workingMemory: 'newer' });
+        return streamText('<observations>\n* note\n</observations>\n<working-memory>stale</working-memory>');
+      },
+    });
+    const extract = [new WorkingMemoryExtractor()];
+    const memory: Memory = new Memory({
+      storage,
+      options: {
+        workingMemory: { enabled: true },
+        observationalMemory: { observation: { model }, reflection: { model, extract } },
+      },
+    });
+    await memory.createThread(opts);
+    await memory.updateWorkingMemory({ ...opts, workingMemory: 'seed' });
+    const result =
+      mode === 'summary'
+        ? await summarizeConversation({
+            ...opts,
+            model,
+            memory,
+            extract,
+            messages: [
+              {
+                ...opts,
+                id: crypto.randomUUID(),
+                role: 'user',
+                type: 'v2',
+                createdAt: new Date(),
+                content: { format: 2, parts: [{ type: 'text', text: 'budget' }] },
+              },
+            ],
+          })
+        : await (await memory.omEngine)!.reflector.call('* old note', undefined, {
+            ...opts,
+            cycleId: 'c',
+            recordId: 'r',
+            startedAt: new Date().toISOString(),
+          });
+    expect('summary' in result ? result.summary : result.observations).toContain('note');
+    expect(result.extractionFailures).toEqual([
+      expect.objectContaining({ slug: 'working-memory', error: expect.stringContaining('changed') }),
+    ]);
+    expect(await memory.getWorkingMemory(opts)).toBe('newer');
+  });
   async function setup(
     schema: boolean,
     conflict: (prompt: string) => Promise<string>,
