@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { server } from '../../../e2e/ui/msw-server';
 import { renderWithProviders, TEST_BASE_URL } from '../../../e2e/ui/render';
 import { createAppRoutes } from '../router';
-import { stageToggle } from './boardLayoutQueries';
+import { pickLayout, stageToggle } from './boardLayoutQueries';
 import { FACTORY_ID, stubWorkBoard } from './workBoardStubs';
 
 function renderBoard() {
@@ -80,7 +80,7 @@ describe('Default grouped issue list', () => {
     const triageCount = '2 of 2 visible board tasks in Triage';
     expect(await screen.findByRole('img', { name: triageCount })).toHaveTextContent('2');
 
-    await user.click(screen.getByRole('radio', { name: 'Board' }));
+    await pickLayout(user, 'Board');
     await screen.findByRole('group', { name: 'Board columns' });
     expect(screen.getByRole('img', { name: triageCount })).toHaveTextContent('2');
   });
