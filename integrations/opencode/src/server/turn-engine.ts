@@ -238,7 +238,7 @@ export function continuationMessage(volatile: string[], reverted = false): Sessi
  * summary may be the only trace of history the plugin never saw.
  */
 export function isPluginCheckpoint(message: MastraDBMessage | undefined): boolean {
-  const own = (message?.content.metadata as Record<string, unknown> | undefined)?.[CHECKPOINT_METADATA_KEY];
+  const own = message?.content.metadata?.[CHECKPOINT_METADATA_KEY];
   return typeof own === 'object' && own !== null && typeof (own as { cursor?: unknown }).cursor === 'number';
 }
 
@@ -349,7 +349,7 @@ function finalModelFailure(part: unknown): ModelFailure | undefined {
   if (typeof part !== 'object' || part === null) return undefined;
   const { type, data } = part as { type?: unknown; data?: unknown };
   if (typeof type !== 'string' || typeof data !== 'object' || data === null) return undefined;
-  const event = omEventFromChunk({ type, data } as Parameters<typeof omEventFromChunk>[0]);
+  const event = omEventFromChunk({ type, data });
   if (event?.type !== 'om_observation_failed' && event?.type !== 'om_reflection_failed') return undefined;
   const raw = data as { retrying?: unknown; failureKind?: unknown };
   if (raw.retrying === true) return undefined;

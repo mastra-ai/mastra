@@ -327,7 +327,7 @@ export class MastraAuthBetterAuth
   async #ensureDbReady(): Promise<void> {
     if (!this.#ownsInstance) return;
     this.#migrated ??= (async () => {
-      const { runMigrations } = await getMigrations(this.auth.options as BetterAuthOptions);
+      const { runMigrations } = await getMigrations(this.auth.options);
       await runMigrations();
     })();
     try {

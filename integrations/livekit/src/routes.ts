@@ -178,5 +178,5 @@ export function liveKitConnectionRoute(options: LiveKitConnectionRouteOptions = 
     method: 'POST',
     requiresAuth: options.requiresAuth,
     handler,
-  } as ApiRoute;
+  };
 }

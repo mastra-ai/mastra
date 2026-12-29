@@ -173,7 +173,7 @@ export function serializeToolResult(resultData: unknown): string {
     return resultData;
   }
   if (resultData && typeof resultData === 'object' && 'value' in resultData) {
-    const valueData = (resultData as { value: unknown }).value;
+    const valueData = resultData.value;
     return typeof valueData === 'string' ? valueData : JSON.stringify(valueData);
   }
   if (resultData === undefined || resultData === null) {
@@ -292,7 +292,7 @@ export function convertAISDKMessage(message: AISDKMessage | OpenAIMessage | unkn
           role: 'tool',
           content: resultContent,
           tool_call_id: toolResult.toolCallId,
-        } as OpenAIMessage;
+        };
       }
     }
   }
