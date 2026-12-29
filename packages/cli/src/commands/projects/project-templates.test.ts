@@ -40,6 +40,7 @@ type Template = {
       {
         phases: {
           key: string;
+          autoStart?: boolean;
           nextPhases: string[];
           runner?: { agent: string };
           outcomes?: { to: string }[];
@@ -116,14 +117,11 @@ describe('project templates', () => {
     expect(config.knowledge?.find(page => page.key === 'guidance')?.body).toMatch(/^Goal: /);
   });
 
-  it.each(templates)('%s lets agents use the shared files their instructions mention', file => {
+  it.each(templates)('%s lets agents use the shared files their instructions and skills mention', file => {
     const config = parseProjectConfig(file, readFileSync(join(dir, file), 'utf8')) as Template;
-    for (const { instructions, sharedFiles } of Object.values(config.agents ?? {})) {
-      const needed = instructions.includes('shared_files_save')
-        ? 'write'
-        : instructions.includes('shared_files_')
-          ? 'read'
-          : undefined;
+    for (const { instructions, skills = [], sharedFiles } of Object.values(config.agents ?? {})) {
+      const text = [instructions, ...skills.map(skill => config.skills?.[skill]?.instructions)].join();
+      const needed = text.includes('shared_files_save') ? 'write' : text.includes('shared_files_') ? 'read' : undefined;
       if (needed) expect(sharedFiles).toBe(needed);
     }
   });
@@ -145,6 +143,16 @@ describe('project templates', () => {
       expect(config.knowledge.map(({ key }) => key)).toContain(page);
       expect(forbidden).toContain(page);
     }
+  });
+
+  it('red-team.project.yaml drafts plans by itself but leaves starting an audit to a person', () => {
+    const file = 'red-team.project.yaml';
+    const config = parseProjectConfig(file, readFileSync(join(dir, file), 'utf8')) as Template;
+    const phases = config.factory!.boards!['code-audits']!.phases;
+    const starts = (key: string) => phases.find(phase => phase.key === key)?.autoStart ?? false;
+    expect(starts('model')).toBe(true);
+    expect(starts('audit')).toBe(false);
+    expect(phases.find(phase => phase.key === 'model')?.nextPhases).not.toContain('audit');
   });
 
   it.each(templates)('%s gives agents the tools their instructions and skills name', file => {

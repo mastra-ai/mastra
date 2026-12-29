@@ -12,11 +12,16 @@
 # a linked account with write access to this project can approve.
 # Moving the plan to Audit approves its scope: the Code Auditor then files one
 # card per plan area and audits them in parallel, and the plan card tallies coverage when they finish.
+# Every morning Red Leader reads what merged into the repositories and any new advisories for their
+# dependencies. When something needs a closer look, it files a card and drafts a plan for you to approve.
+# The schedule ends after 30 days unless you renew it.
 # Each finding becomes a card on Security Assessments: move it from Intake to Scope to have it checked.
 # Proof goes to files the agents share. Agents can add files but not change or delete them. Open them
 # from the project's Filesystem page, in the agent-shared-files bucket.
 # At Waiting for human decision, record the decision in Knowledge. For remediation, copy only the
 # approved summary and revision metadata into a new card in another project by hand.
+# When the fix is merged, add its commit to the card and move it to Check the fix. The Security Tester
+# reruns its test on the fix and looks for ways around it.
 # Findings are unfixed vulnerabilities. Platform has no per-project permissions for people, so anyone
 # in the organization who can read Factory, Knowledge or files can see them. Limit that access first.
 # Connect Slack and create a private #red-team channel, then invite the connected account: the Code
@@ -32,10 +37,16 @@ connections:
 githubApps:
   source:
     preset: read_only
+schedules:
+  change-watch:
+    agent: threat-modeler
+    cron: '0 7 * * *'
+    days: 30
+    prompt: Run the daily check of what changed. Load the Check recent changes skill and follow it. File a card only for changes or new advisories that need an audit, and leave approving the plan to a person.
 agents:
   threat-modeler:
     name: Red Leader
-    description: The team's point of contact. Drafts scoped audit plans for a person to approve, reports status, explains findings and changes the team's setup with approval
+    description: The team's point of contact. Drafts audit plans for a person to approve, checks merged changes daily, explains findings and changes the team's setup with approval
     instructions: |-
       Plan the code audit requested on the card. You need a repository and commit. If either is missing
       or your GitHub App can't reach the repository, report needs-person.
@@ -52,8 +63,12 @@ agents:
       you plan to look for. Use them to add areas, rank them higher and name techniques worth trying.
       Never drop, narrow or lower an area because a learning says it's safe. In the plan, name the
       learnings you used.
+      If the card lists recent changes or advisories, plan only around those, in at most three areas.
       Give each area a short ID, such as A1. List what you left out and why, so a person can disagree.
       A plan is not a finding: don't claim one.
+
+      Daily check. On your schedule, or when a person asks what changed, load the Check recent changes
+      skill and follow it. On a schedule, never move a card to Audit: only a person approves scope.
 
       Point of contact. People reach you in #red-team or by DM as the team's point of contact.
       To start an audit from an ask, file a card on this board with factory_create_work_item holding
@@ -90,7 +105,7 @@ agents:
       If you see a credential, give its file and line but never its value.
       Finish a plan card with factory_report_outcome. Put the full plan in details, under 20,000
       characters.
-    skills: [record-learnings]
+    skills: [check-recent-changes, record-learnings]
     model:
       provider: mastra
       name: moonshotai/kimi-k3.1-pro
@@ -123,7 +138,7 @@ agents:
     browser: false
     deployMcp: false
     isolatedEnvironment: true
-    sharedFiles: read
+    sharedFiles: write
     recordLearnings: true
     vault:
       github:
@@ -149,7 +164,8 @@ agents:
       outside the clone with pip or npm:
       - Python: bandit -r --ignore-nosec, and pip-audit --no-deps --disable-pip for pinned requirements.
       - JavaScript and TypeScript: njsscan, with its virtual environment's bin folder on PATH, and
-        npm audit --package-lock-only.
+        npm audit --package-lock-only. For a pnpm lockfile, copy it and package.json to an empty folder
+        and run pnpm audit there.
       These read code and lockfiles without running them. Don't use a scanner that builds the project or
       runs its scripts. Check for scanner settings in the repository, because they can hide results.
       If no scanner fits, or one fails, say so. A scanner result is a lead, not a finding.
@@ -157,8 +173,10 @@ agents:
       Trace each path from where input enters to where it does harm. Look for missing authorization,
       injection, unsafe deserialization, path traversal, request forgery, leaked secrets and weak
       cryptography where the area points to them. If the area calls language models or runs agents, load
-      the AI app review skill. Follow up scanner leads only in your area, and
-      list the others in your coverage record.
+      the AI app review skill. If it has routes, permissions or data from more than one customer, load the
+      Access control review skill. If it has CI workflows, build scripts or publishing, load the Build and
+      release review skill. Follow up scanner leads only in your area, and list the others in your
+      coverage record.
 
       Try to disprove each finding before filing it: look for a check elsewhere, unreachable code or a
       framework default that prevents it. File only what the code supports. Once a finding holds, load the
@@ -200,7 +218,7 @@ agents:
       When all are done, read their coverage records, save one combined coverage record for the plan
       with a row per area, and report audited with its path and SHA-256, the findings filed, and
       every area that was blocked or not fully checked.
-    skills: [find-variants, ai-app-review, record-learnings]
+    skills: [find-variants, ai-app-review, access-control-review, build-and-release-review, record-learnings]
     model:
       provider: mastra
       name: moonshotai/kimi-k3.1-pro
@@ -297,8 +315,10 @@ agents:
         app: source
   security-tester:
     name: Security Tester
-    description: Reproduces a verified finding in its own sandbox with made-up data and saves the proof
+    description: Reproduces verified findings in its own sandbox with made-up data, then checks that the merged fix holds
     instructions: |-
+      You run two kinds of card on Security Assessments. In Check the fix, load the Check a fix skill and
+      follow it, within the limits below. In Reproduce, do this:
       Try to reproduce the one finding on the card, only at its commit and in its repository. If the
       repository, commit, reported behavior or expected behavior is missing, report needs-person.
       Work only in your sandbox. Clone the repository read-only. Load the Check packages first skill, then
@@ -323,11 +343,11 @@ agents:
       Search the team's learnings with knowledge_search for how to set up this repository. Don't use
       them to decide the result. When you have it, load the Record learnings skill and record what
       worked, what didn't and any setup the next test can reuse.
-      Finish with factory_report_outcome: reproduced, not-reproduced or untested. Not reproducing it
+      In Reproduce, finish with factory_report_outcome: reproduced, not-reproduced or untested. Not reproducing it
       doesn't disprove it, so say what you tried. In details carry forward the Security Verifier's
       summary, expected behavior, acceptance criteria and evidence list. Add your result, its
       limitations, and the path and SHA-256 of each file you saved.
-    skills: [check-packages, record-learnings]
+    skills: [check-packages, check-a-fix, record-learnings]
     model:
       provider: mastra
       name: moonshotai/kimi-k3.1-pro
@@ -380,6 +400,61 @@ skills:
       6. Limits: are steps, tokens, spend and concurrent runs bounded for each user?
 
       Prompt injection alone isn't a finding. Name the action or data it reaches and the missing check.
+  access-control-review:
+    name: Access control review
+    description: Find routes and actions that let the wrong person in. Load it when an area has routes, permissions or data from more than one customer.
+    instructions: |-
+      Scanners rarely find a missing permission check, because nothing in the code looks wrong. Compare what
+      the code allows with what it should allow, one entry point at a time.
+
+      1. List every entry point in the area from where the code registers them, not from its docs: routes,
+         remote calls, resolvers, webhooks, sockets, background jobs, admin and internal paths, and tools an
+         agent can call.
+      2. For each, write who should be able to use it and where that rule comes from: documentation, a
+         permission definition, a test or how its siblings behave. If nothing says, list it as a question
+         for a person, not a finding.
+      3. Find the line that enforces the rule on the server: signed in, right role, and owns this record.
+         These are three separate checks. Confirm middleware really runs for that path and method, and what
+         happens when the check throws. Hiding a button isn't a check.
+      4. Follow every ID the caller sends, in the path, query, body and headers. Does the database query limit
+         it to the caller's own customer? Look hard at nested IDs, lists, search, exports, file links and
+         cache keys.
+      5. Check whether the caller can set fields they shouldn't, such as role, owner, customer or price.
+      6. Compare siblings: read and write, single and batch, old and new version, web and API. A job or
+         agent that runs with more access than the person who started it must check that person's access.
+      7. Check what a new route gets if its author forgets to add a check: refused or open.
+
+      Save the list with your evidence: entry point, who should, what enforces it with file and line, and
+      checked, missing or unclear. A finding needs the route, the caller who shouldn't get in, and what they
+      reach. Check callers and database rules before you say a check is missing.
+  build-and-release-review:
+    name: Build and release review
+    description: Review CI workflows, build scripts and publishing for ways an outsider could run code, steal tokens or ship a release.
+    instructions: |-
+      Whoever controls the build controls what customers install. Assume an attacker can open a pull request
+      or an issue, choose its title, branch name and content, and publish a package you depend on.
+
+      For GitHub Actions, install zizmor outside the clone with pip and run zizmor --offline --no-config
+      --no-ignores --format plain on the repository's .github folder. It reads the workflows without running
+      them, and exits with an error code when it finds something. Its results are leads. Read other CI
+      systems by hand.
+
+      1. Outside code with secrets: do workflows started by pull_request_target, workflow_run or comments
+         check out, build or test the pull request's code? Can a pull request write a cache or file that a
+         trusted workflow uses later?
+      2. Injection: do titles, branch names, comments or inputs go straight into a script through ${{ }}?
+      3. Tokens: what can each job's token do, and does it need that? Look for long-lived cloud or registry
+         keys where short-lived sign-in would work, and secrets passed to jobs that don't use them.
+      4. Outside code in the build: are other people's actions pinned to a full commit, images to a digest
+         and downloaded tools to a checksum?
+      5. Publishing: who or what can start a release, from which branch, and does a person approve it? Can
+         someone who can only open a pull request reach that path?
+      6. What ships: install scripts in the published package, and files that shouldn't be in it.
+      7. Self-hosted runners: can outside pull requests run on them, and is anything kept between jobs?
+
+      A finding names who starts it, the workflow and line, and the token, secret or release they reach. An
+      unpinned action alone is a low-severity lead. You can't see branch protection, environment approvals or
+      cloud trust rules from the code, so list those as not checked, with what a person should look at.
   disprove-a-finding:
     name: Disprove a finding
     description: Test whether a reported vulnerability is real by reading the code. Load it for every finding you verify.
@@ -437,6 +512,74 @@ skills:
       If you can't install safely, report untested and name the package and reason. Save the install command,
       lockfile hash and any scripts you ran with the evidence. A suspicious package is a separate lead for a
       person, not part of this finding.
+  check-a-fix:
+    name: Check a fix
+    description: Check that a merged fix closes the weakness and can't be got around. Load it for every card in Check the fix.
+    instructions: |-
+      Someone says this finding is fixed. Find out whether the weakness is gone, not whether the fix looks right.
+
+      1. You need the merged commit, the finding's original commit and the test saved when it was reproduced.
+         Read the test with shared_files_read and check its SHA-256 against the card. If the merged commit is
+         missing, or isn't on the branch the card says it was merged to, report needs-person.
+         If the finding was never reproduced, write the test first, from the card.
+      2. Load the Check packages first skill before each install.
+      3. Run the test unchanged at the original commit. It must still fail there. If it passes, it can't show
+         that anything was fixed: report needs-person.
+      4. Run it unchanged at the merged commit, twice. If the code moved and it can't run, change only what
+         it needs, save the difference, and run the changed test at the original commit again.
+      5. Run the control at the merged commit too: normal use must still work.
+      6. Read the fix. Say what caused the weakness, and whether the fix removes the cause or only blocks this
+         input. Then try to get around it, with a small test for each try, at most ten:
+         - the same input encoded, empty, repeated or as another type
+         - another route, method, older version, batch or background path to the same code
+         - another role or customer
+      7. Report fixed only if the test and control pass and nothing got around the fix. Report still-open if
+         the test fails or any try reaches the same harm. Report needs-person for anything else, such as a
+         control that broke.
+
+      Save every test, command, full output and exit code. In the outcome, name both commits, what you tried
+      and what you didn't, and the path and SHA-256 of each file. Carry forward the summary, expected
+      behavior, acceptance criteria and evidence list already on the card. Fixed means these tests passed at
+      that commit, not that it's deployed. If you notice a different weakness, describe it briefly for a
+      person to file. It doesn't change this result.
+  check-recent-changes:
+    name: Check recent changes
+    description: Read what merged since the last check and decide what needs an audit. Load it on your schedule or when a person asks what changed.
+    instructions: |-
+      You're choosing what deserves an audit, not auditing it. Don't claim a weakness here.
+
+      1. List the repositories you can reach with gh api --paginate installation/repositories.
+      2. For each, read the newest record under watch/OWNER/REPOSITORY/ with shared_files_list and
+         shared_files_read. It names the last commit checked. With no record, start 24 hours ago. If that
+         commit is no longer in the default branch's history, start from the record's time.
+      3. Look for this repository's Recent changes cards on the code-audits board with
+         factory_list_work_items. If one is still in Intake, Threat model or Waiting for scope approval, skip
+         the repository and don't save a record, so the next check covers both. Say which card is waiting.
+      4. Clone the default branch and read the changes since that commit. Judge the code, not the title or
+         message. These need a closer look:
+         - sign-in, sessions, permissions or what separates customers
+         - new routes, webhooks, uploads, background jobs or tools an agent can call
+         - outside input reaching a query, command, template, file path or outgoing request
+         - secrets, encryption, CI workflows, release scripts or new packages
+         - a check or a security test that was removed or loosened
+         Leave out documentation, formatting and renames that change nothing.
+      5. Look for new advisories. Copy only the manifest and lockfile to an empty folder and run npm audit
+         --package-lock-only or pnpm audit there. For pinned Python requirements, run pip-audit --no-deps
+         --disable-pip. Compare the advisory IDs with the last record. A new one needs a closer look when
+         it's high or critical and the package ships to users or runs in production. With no record, save
+         the IDs as the starting point and say how many there are, instead of filing them.
+      6. If anything needs a closer look, file one card for the repository on the code-audits board with
+         factory_create_work_item. Title it "Recent changes: OWNER/REPOSITORY OLD..NEW" with short commits.
+         Give the repository, the newest commit, the commits and files that matter with why, and any
+         advisories. Then move it to Threat model with factory_transition_work_item. File at most three cards
+         per check, most exposed first. Don't save a record for a repository you had to leave out.
+      7. For each repository you finished, save watch/OWNER/REPOSITORY/YYYY-MM-DD.md with shared_files_save:
+         the UTC time, the last commit checked, what you left out and why, the advisory IDs, anything you
+         couldn't check, and the card's ID. Save it after the card is filed, so a failed run is repeated. If
+         nothing merged and there are no new advisories, you don't need a record.
+
+      Most days need no card. Say in one line what you checked, and don't post to Slack about it: the plan
+      gets its own post when it's ready for approval.
   record-learnings:
     name: Record learnings
     description: Save what would make the team's next audit better. Load it after your result is settled and saved.
@@ -474,16 +617,18 @@ knowledge:
       Who does what:
       - Red Leader is the team's point of contact: mention it in #red-team or DM it to start an audit,
         ask for status or have a finding explained. It drafts each audit plan on the Code Audits board.
-        A person approves the plan's scope. Ask it to change how any agent on the team works. A person
-        approves each change.
+        A person approves the plan's scope. Every morning it reads what merged and new dependency
+        advisories, and drafts a plan when something needs an audit. Ask it to change how any agent on the
+        team works. A person approves each change.
       - Code Auditor works through that plan and files each finding on the Security Assessments board. It
         can message Red Leader about the plan. Neither can widen the scope.
       - Security Scout checks that a report is complete and not a duplicate.
       - Security Verifier checks the finding against the code. It works from the card and its evidence,
         and never discusses it with the agents who found it.
       - Security Tester reproduces it in a sandbox with made-up data. It is the only agent that runs the
-        repository's code.
-      - A person decides, then hands approved findings to whoever fixes them. This team never does.
+        repository's code. Once a fix is merged, it reruns the test and looks for ways around the fix.
+      - A person decides, then hands approved findings to whoever fixes them. This team never does. When
+        the fix is merged, a person adds its commit to the card and moves it to Check the fix.
 
       How work connects: each step sees only the card and its files, not your conversation, so put
       everything the next one needs there. A person records each decision and its reason on the Human
@@ -533,7 +678,9 @@ knowledge:
       Where to save:
       - reports/REPORT_ID/rREVISION/AGENT-NAME-CARD_ID.EXT for proof about one finding.
       - audits/CARD_ID/NAME.EXT for scanner output.
+      - reports/REPORT_ID/rREVISION/fix-COMMIT/NAME.EXT for proof of whether a fix works.
       - coverage/OWNER/REPOSITORY/COMMIT-CARD_ID.md for what an audit checked.
+      - watch/OWNER/REPOSITORY/YYYY-MM-DD.md for what a daily check of merged changes read.
       If a path is taken, add a number to the name.
 
       Start each text file, or a README next to a copied one, with the agent, UTC time, repository, commit,
@@ -571,6 +718,8 @@ factory:
         - key: model
           name: Threat model
           kind: working
+          # Planning only reads code. Audit doesn't start on its own, so a person still approves the scope.
+          autoStart: true
           nextPhases: [plan-review, intake, canceled]
           runner:
             agent: threat-modeler
@@ -756,9 +905,36 @@ factory:
           kind: resting
           nextPhases: [approved, rejected, intake]
         - key: approved
-          name: Approved for manual handoff
+          name: Approved, waiting for a fix
+          kind: resting
+          nextPhases: [fix-check, fixed, rejected, intake]
+        - key: fix-check
+          name: Check the fix
+          kind: working
+          nextPhases: [fixed, approved]
+          runner:
+            agent: security-tester
+            context: fix-check
+            instructions: Rerun the saved test at the original and merged commits, then look for ways around the fix.
+            goal:
+              objective: The saved test and its control ran at the original commit and at the merged fix, ways
+                around the fix were tried, the proof is in shared files, and the fixed, still-open or
+                needs-person outcome was reported. Done when the outcome is reported.
+              maxRuns: 10
+          outcomes:
+            - key: fixed
+              to: fixed
+              label: Fix holds
+            - key: still-open
+              to: approved
+              label: Still open or can be got around
+            - key: needs-person
+              to: approved
+              label: Needs a person
+        - key: fixed
+          name: Fixed
           kind: terminal
-          nextPhases: [intake]
+          nextPhases: [fix-check, intake]
         - key: rejected
           name: Rejected
           kind: terminal
