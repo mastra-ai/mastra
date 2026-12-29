@@ -49,8 +49,6 @@ mastra projects create --config project.yaml --validate-only
 mastra projects create --config project.yaml
 ```
 
-You can also download a [project template](https://github.com/mastra-ai/mastra/tree/main/packages/cli/project-templates) and pass its local path to `--config`.
-
 ## File format
 
 YAML files can't use anchors or aliases, and files ending in `.json` are read as JSON. Keys for agents, connections, boards, phases, Knowledge pages, grants and version control bindings are lowercase slugs: a letter, then up to 62 lowercase letters, digits or hyphens, such as `billing-support`. Short text fields such as names and labels hold 1 to 200 characters.
@@ -86,6 +84,41 @@ Paths use dots for fields and brackets for list positions, counted from 0.
         'Accounts the project connects to through Mastra Connect, such as provider: github-app. Setup asks you to choose or connect one account for each. Each provider can be declared once, and a project holds at most 20 connections.',
       isOptional: true,
       defaultValue: '{}',
+    },
+    {
+      name: 'githubApps',
+      type: "Record<key, { preset?: 'code' | 'read_only' }>",
+      description:
+        'GitHub Apps that agents share, up to 10. Setup creates and installs each one once, then attaches it to every agent that names it in vault.github.app. Each must be used by at least one agent. See Vault.',
+      isOptional: true,
+    },
+    {
+      name: 'skills',
+      type: 'Record<key, { name: string; description: string; instructions: string }>',
+      description:
+        'Skills to store in the project, up to 50. name holds up to 64 characters and description up to 200. An agent that lists a skill sees its name and description, and loads the instructions when a task calls for them. Each must be listed by at least one agent.',
+      isOptional: true,
+    },
+    {
+      name: 'mcpServers',
+      type: 'Record<key, { name: string; url: string }>',
+      description:
+        'Remote MCP servers. Use an HTTPS endpoint without credentials or a fragment. Never put secrets in the URL. The key internal is reserved. Setup asks you to sign in with OAuth once for each server that agents use.',
+      isOptional: true,
+    },
+    {
+      name: 'schedules',
+      type: 'Record<key, { agent: key; cron: string; prompt: string; days?: number }>',
+      description:
+        'Recurring prompts for declared agents. Use UTC with a minute and hour, followed by three asterisks. The hour can be * and the minute can be */N for N of 5, 6, 10, 12, 15, 20, or 30. For example, 0 9 * * * runs daily at 09:00 UTC. Set days to 1–90 (default 30). A project can have up to 50 schedules and each agent can have up to 10.',
+      isOptional: true,
+    },
+    {
+      name: 'importers',
+      type: 'Record<key, { connection: key; settings?: Record<string, unknown>; cron?: string }>',
+      description:
+        "Knowledge importers, each reading through a declared connection whose provider supports imports, such as github-app, linear, or posthog. Imported pages land in the provider's own scope, readable by every agent. settings holds the provider's options and cron (same format as schedules) refreshes the import on a schedule. A project holds at most 20 importers. Setup turns on Knowledge to receive them.",
+      isOptional: true,
     },
     {
       name: 'agents',
@@ -153,6 +186,13 @@ Each key under `agents` creates one managed agent. Other parts of the config ref
       defaultValue: '[]',
     },
     {
+      name: 'relationships',
+      type: 'Record<key, string>',
+      description:
+        "What this agent knows about each teammate, keyed by agent, up to 2,000 characters each. Both agents see the note while they're connected in a conversation, so at least one must list the other in `connectionAllowlist`. Setup turns on Knowledge to store the notes. For a shared goal, or handoffs between agents that don't message each other, use the `guidance` Knowledge page.",
+      isOptional: true,
+    },
+    {
       name: 'connections',
       type: 'Record<key, AgentConnection>',
       description:
@@ -164,6 +204,13 @@ Each key under `agents` creates one managed agent. Other parts of the config ref
       name: 'builtinTools',
       type: 'string[]',
       description: 'Built-in tools the agent can use, such as read, file, or factory_list_work_items.',
+      isOptional: true,
+      defaultValue: '[]',
+    },
+    {
+      name: 'skills',
+      type: 'key[]',
+      description: 'Up to 20 keys from the top-level skills that this agent can load.',
       isOptional: true,
       defaultValue: '[]',
     },
@@ -188,13 +235,48 @@ Each key under `agents` creates one managed agent. Other parts of the config ref
     {
       name: 'vault',
       type: 'AgentVault',
-      description: "The agent's own GitHub App and credentials. See Vault.",
+      description: "The agent's GitHub App and credentials. See Vault.",
+      isOptional: true,
+    },
+    {
+      name: 'mcp',
+      type: 'Record<key, { alwaysAllow?: string[] }>',
+      description:
+        'mcpServers the agent uses. Every tool needs approval before it runs, except the tools listed in alwaysAllow. Use {} to require approval for all of them.',
       isOptional: true,
     },
     {
       name: 'deployMcp',
       type: 'boolean',
       description: "Connects the MCP server of the project's production deploy. Unset means on.",
+      isOptional: true,
+    },
+    {
+      name: 'editProjectGuidance',
+      type: 'boolean',
+      description:
+        "Lets the agent edit the project's Knowledge pages, including every page in this config. Only runs that a person starts can edit them, not scheduled runs or Factory cards, unless the agent also has unattendedEdits.",
+      isOptional: true,
+    },
+    {
+      name: 'unattendedEdits',
+      type: 'boolean',
+      description:
+        'Keeps the edit rights the other settings grant in runs a schedule, signal, or event starts, so the agent can change agents and edit Knowledge without a person watching. Give it only to an agent whose instructions bound what it may change on its own, such as one that maintains the team.',
+      isOptional: true,
+    },
+    {
+      name: 'recordLearnings',
+      type: 'boolean',
+      description:
+        "Lets the agent add pages and notes to the project's learnings in Knowledge, in every run, including scheduled runs and Factory cards. Every agent in the project can read them. An agent with only this setting can't change or delete a learning. Unset means off.",
+      isOptional: true,
+    },
+    {
+      name: 'sharedFiles',
+      type: "'read' | 'write'",
+      description:
+        "Lets the agent list and read the files this project's agents share. write also lets it add files of up to 10 MB each. No agent can change or delete a shared file, and each read and save returns the file's SHA-256, so the files suit evidence. People can open them from the project's Filesystem page, in the agent-shared-files bucket. Unset means no access.",
       isOptional: true,
     },
     {
@@ -236,9 +318,9 @@ Each agent has its own Vault. The config names each credential and where it can 
   content={[
     {
       name: 'github',
-      type: "{ preset?: 'code' | 'read_only' }",
+      type: "{ preset?: 'code' | 'read_only' } | { app: key }",
       description:
-        'Creates a GitHub App for this agent alone, so its commits, pull requests and reviews show under its own name. code can push branches, open pull requests and post reviews; read_only can only read. Setup asks once for the GitHub organization, then sends you to GitHub to create and install each app. Creating GitHub Apps needs organization admin access.',
+        'preset creates a GitHub App for this agent alone, so its commits, pull requests and reviews show under its own name. app uses a shared one from githubApps instead: its agents act under one name and reach the same repositories. Set one or the other. GitHub does not let an app approve its own pull request, so give an agent that reviews code a different app from the one that writes it. code can push branches, open pull requests and post reviews; read_only can only read. preset defaults to code. Setup asks once for the GitHub organization, then sends you to GitHub to create and install each app. Creating GitHub Apps needs organization admin access.',
       isOptional: true,
     },
     {
@@ -258,6 +340,8 @@ Each grant has a `label` and a `credential` with `type: source` and one of these
 | `http_header` | `hosts`: 1 to 20 exact lowercase hostnames the header is sent to, without schemes, paths, ports or wildcards. `header`: the header name, such as `Authorization`, to show without opening the secret. | A JSON object of header name to full value. |
 | `gcp-logging` | None | A Google Cloud service-account key. |
 | `gcp-monitoring` | None | A Google Cloud service-account key. |
+| `gcp-asset-inventory` | None | A Google Cloud service-account key. Give the account only the Cloud Asset Viewer role (`roles/cloudasset.viewer`). Google has no read-only scope for this API, so the account's roles are the only limit on what the agent can do with it. |
+| `platform-agent` | `permissions`: 1 or more Platform permissions, such as `agents:read`. | None. Setup doesn't ask for one. |
 
 ## Knowledge pages and files
 
@@ -324,6 +408,13 @@ Factory needs organization admin access to set up.
       defaultValue: '{}',
     },
     {
+      name: 'incidentio',
+      type: '{ connection: key; alerts?: boolean }',
+      description:
+        'Brings new incident.io incidents into the Factory. connection must be a connection with provider incident-io. Add a rule that matches source.integration equals incidentio to choose the board and phase. incident.io must send its incident-created webhooks to Mastra. Set alerts: true to bring in new alerts too. They match source.integration equals incidentio-alert, and incident.io must also send its alert-created webhooks.',
+      isOptional: true,
+    },
+    {
       name: 'intake',
       type: '{ source: key; issues: boolean; pullRequests: boolean }[]',
       description:
@@ -363,12 +454,6 @@ Factory needs organization admin access to set up.
       name: 'autoStart',
       type: 'boolean',
       description: 'Starts the runner as soon as a card arrives. Working phases only.',
-      isOptional: true,
-    },
-    {
-      name: 'resumeOnChild',
-      type: 'key',
-      description: "When a child card finishes, wakes this phase's cards at the named phase on the same board.",
       isOptional: true,
     },
     {
