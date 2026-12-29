@@ -29,10 +29,11 @@ export function MarkdownTable({ node, children }: ComponentProps<'table'> & Extr
         <ButtonsGroup
           size="sm"
           aria-label="Table actions"
-          data-slot="markdown-table-actions"
+          data-markdown-table-actions
           className={cn(
             // One em up is the only height that clears both lines: any higher covers descenders, any lower capitals.
-            'absolute top-[-1em] right-1.5 rounded-full bg-card shadow-raised',
+            // The buttons draw the edge, so the shadow brings none of its own.
+            'absolute top-[-1em] right-1.5 rounded-full bg-card shadow-raised [--surface-rim:transparent]',
             'pointer-coarse:static pointer-coarse:mt-1 pointer-coarse:ml-auto',
             // Nothing above to float into: a scroller that starts here would cut them off.
             'pointer-fine:group-first/table:top-1.5',

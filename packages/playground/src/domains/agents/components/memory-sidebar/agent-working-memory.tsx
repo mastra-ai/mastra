@@ -111,7 +111,7 @@ export const AgentWorkingMemory = ({ agentId }: AgentWorkingMemoryProps) => {
                               className={cn('absolute inset-0 z-10 rounded-lg', focusRingInset)}
                             />
                             {/* The whole card is one copy button, so a table inside it offers no button of its own. */}
-                            <div className="pointer-events-none [&_[data-slot=markdown-table-actions]]:hidden">
+                            <div className="pointer-events-none [&_[data-markdown-table-actions]]:hidden">
                               <MarkdownRenderer>{workingMemoryData}</MarkdownRenderer>
                             </div>
                             {isCopied ? (
