@@ -963,6 +963,15 @@ function toWireEvent(event: AgentControllerEvent): JsonReadyAgentControllerEvent
   if ('displayState' in event) {
     return toWireDisplayEvent(event);
   }
+  if (event.type === 'run_status' && event.failure !== undefined) {
+    const { failure, runId } = event;
+    const payload = failure && typeof failure === 'object' && 'payload' in failure ? failure.payload : undefined;
+    const error = payload && typeof payload === 'object' && 'error' in payload ? payload.error : failure;
+    return {
+      ...event,
+      failure: { type: 'error', runId, payload: { error: toPersistedErrorIdentity(error) } },
+    };
+  }
   if (carriesError(event)) {
     return { ...event, error: toPersistedErrorIdentity(event.error) };
   }
