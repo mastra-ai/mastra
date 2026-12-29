@@ -5,6 +5,7 @@ import { BackgroundTaskMetadataDialogTrigger } from './background-task-metadata-
 import type { MessageMetadata } from '@/domains/chat';
 import { NetworkChoiceMetadataDialogTrigger } from '@/domains/chat/components/network-choice-metadata-dialog';
 import { SectionLabel } from '@/domains/chat/components/section-label';
+import { MessageProse } from '@/domains/chat/messages/renderers/message-prose';
 import { awaitsToolApproval } from '@/domains/chat/tools/badges/awaits-tool-approval';
 import type { ToolApprovalRequest } from '@/domains/chat/tools/badges/tool-approval-badge';
 import { ToolApprovalBadge } from '@/domains/chat/tools/badges/tool-approval-badge';
@@ -13,7 +14,6 @@ import type { ActivityStatus } from '@/ds/components/ai/activity';
 import { ToolCallMono } from '@/ds/components/ai/tool-call';
 import { Button } from '@/ds/components/Button';
 import { CodeEditor } from '@/ds/components/CodeEditor';
-import { MarkdownRenderer } from '@/ds/components/MarkdownRenderer';
 
 type TextMessage = {
   type: 'text';
@@ -164,11 +164,7 @@ export const AgentBadge = ({
 
           {messages.map((message, index) => {
             if (message.type === 'text') {
-              return (
-                <MarkdownRenderer key={index} size="caption" streaming={message === writing}>
-                  {message.content}
-                </MarkdownRenderer>
-              );
+              return <MessageProse key={index} text={message.content} size="caption" streaming={message === writing} />;
             }
 
             let result;

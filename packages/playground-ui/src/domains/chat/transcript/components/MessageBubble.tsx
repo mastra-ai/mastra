@@ -38,6 +38,7 @@ import { useTurnLanded } from './TurnReveal';
 import { MessageAttachments } from '@/domains/chat/attachments/message-attachments';
 import { splitMessageAttachments } from '@/domains/chat/attachments/split-message-attachments';
 import { PinnedKnowledgeActivity } from '@/domains/chat/knowledge';
+import { MessageProse } from '@/domains/chat/messages/renderers/message-prose';
 import { ReasoningPartRenderer } from '@/domains/chat/messages/renderers/reasoning-part-renderer';
 import { UserFilePartRenderer } from '@/domains/chat/messages/renderers/user-file-part-renderer';
 import { parseSkillActivation } from '@/domains/chat/messages/skill-activation';
@@ -46,7 +47,6 @@ import { SignalActivity } from '@/ds/components/ai/activity';
 import { useRevealedParts } from '@/ds/components/ai/message-reveal';
 import { TranscriptDivider } from '@/ds/components/ai/transcript-divider';
 import { Arriving } from '@/ds/components/Arrival';
-import { MarkdownRenderer } from '@/ds/components/MarkdownRenderer';
 import { Message, MessageActions, MessageMetadata, MessageTimestamp } from '@/ds/components/Message';
 import { Metadata } from '@/ds/components/Metadata';
 import { Notice } from '@/ds/components/Notice';
@@ -205,10 +205,10 @@ export function MessageBubble({
       if (!hasVisibleText(part.text)) return null;
       if (entry.message.role === 'user') {
         const activation = parseSkillActivation(part.text);
-        return activation ? <SkillMessage activation={activation} /> : <MarkdownRenderer>{part.text}</MarkdownRenderer>;
+        return activation ? <SkillMessage activation={activation} /> : <MessageProse text={part.text} />;
       }
 
-      return <MarkdownRenderer streaming={entry.streaming}>{part.text}</MarkdownRenderer>;
+      return <MessageProse text={part.text} streaming={entry.streaming} />;
     },
     Reasoning: (part: ReasoningPart) => {
       const key = keyOfPart.get(part);
