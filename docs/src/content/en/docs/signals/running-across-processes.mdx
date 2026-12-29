@@ -89,7 +89,7 @@ Mastra coordinates a thread through storage when all of these are true:
 
 - The agent is registered with Mastra and runs on the `'default'` or `'evented'` execution engine. Inngest agents aren't included.
 - The `storage` on `Mastra` supports [run fencing](/docs/harness/durable-agents#run-ownership) for workflows. Without `storage` there, claims stay in the server's memory, and an agent with a shared memory store takes a lease.
-- The agent has its own `memory`, a `Memory` instance or a function that returns one, on storage that supports durable agents on several servers without leases. See [storage compatibility](/reference/storage/compatibility).
+- The agent has its own `memory`, a `Memory` instance or a function that returns one, on [storage](/reference/storage/compatibility) that coordinates threads without PubSub leases.
 - The call has a `threadId` and a `resourceId`.
 
 `InMemoryStore` also works when Mastra uses the same store and every PubSub backend stays in the process.

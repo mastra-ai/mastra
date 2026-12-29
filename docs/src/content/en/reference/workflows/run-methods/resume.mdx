@@ -268,7 +268,7 @@ Over HTTP, a losing resume returns `409 Conflict`.
 
 :::note
 
-Storage adapters that report `supportsConcurrentUpdates()` enforce the claim atomically. These are the ones that support evented workflows in [storage compatibility](/reference/storage/compatibility). The claim is skipped on other adapters, and when `shouldPersistSnapshot` excludes the `running` status.
+The claim is skipped on [storage](/reference/storage/compatibility) that can't run evented workflows, and when `shouldPersistSnapshot` excludes the `running` status. Concurrent calls can then both continue the run.
 
 :::
 

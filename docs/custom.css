@@ -1880,3 +1880,8 @@ main .openapi-markdown__details > summary h3 {
   border-bottom: none;
   padding-bottom: 0;
 }
+
+/* A footnote used in many table cells gets one back link per use; keep the first */
+[data-footnote-backref] ~ [data-footnote-backref] {
+  display: none;
+}

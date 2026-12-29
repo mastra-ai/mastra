@@ -15,7 +15,7 @@ Thread leases are legacy, because [durable agents on shared storage](/docs/signa
 
 Leasing is separate from pub/sub. A `LeaseProvider` implementation needs actual lock coordination, whether through an atomic Redis operation such as `SET` or Lua or through an in-memory map for a single process. For backends that omit leasing, the signals runtime preserves single-process behavior with a no-op provider.
 
-A distributed backend that implements `LeaseProvider` lets signals coordinate across instances in distributed and serverless deployments. See the **Leases** column in [choosing a backend](/docs/server/pubsub#choosing-a-backend).
+To coordinate signals across instances in distributed and serverless deployments, choose a distributed [backend with leases](/docs/server/pubsub#choosing-a-backend).
 
 ## Usage example
 

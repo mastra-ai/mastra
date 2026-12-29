@@ -16,7 +16,7 @@ If a feature does need core processor API changes, land them in a separate PR fi
 
 Durable and evented agents hold memory threads through storage; see `src/agent/durable/leases.md`. Build new durable features on that. They don't need to support thread leases, which are legacy
 
-A new durability capability in storage or pubsub goes into every tier 1 adapter; see `stores/AGENTS.md` and `pubsub/AGENTS.md`
+A new storage or pubsub capability must reach the adapters too; see `stores/AGENTS.md` and `pubsub/AGENTS.md`
 
 Don't keep state about an object in a module-level `WeakMap`, `WeakSet` or `Map`. Pass the value down, or keep it on the object that owns it and remove it where that owner ends. Use a `WeakMap` only when that is clearly harder
 

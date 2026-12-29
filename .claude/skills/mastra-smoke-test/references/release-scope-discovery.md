@@ -81,7 +81,7 @@ Group PRs by runtime surface area and smoke implication:
 | Studio/Playground UI               | `packages/playground-ui`, `packages/playground`                            | Browser smoke for affected pages                                       |
 | Agent Builder/auth/stored entities | stored agents/skills, auth, visibility, starring, avatar, permissions      | Authenticated staging/cloud checks when local cannot cover             |
 | MCP/A2A                            | MCP server/client/schema, A2A protocol                                     | MCP endpoints plus configured server/client if changed                 |
-| Storage/providers                  | Tier 1 of `stores/` and `pubsub/TIERS.md`, S3, Azure, vector stores        | Provider install/import and targeted backend smoke when feasible       |
+| Storage/providers                  | Postgres, LibSQL, Redis, S3, Azure, vector stores                          | Provider install/import and targeted backend smoke when feasible       |
 | Mastra Code/TUI                    | `mastracode`, subagents, slash commands                                    | Separate Mastra Code smoke; default create-mastra does not cover it    |
 | Docs/examples only                 | docs, examples                                                             | Docs/example validation; no runtime smoke unless example is executable |
 

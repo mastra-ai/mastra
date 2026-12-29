@@ -1,6 +1,5 @@
-Durability tiers: `pubsub/TIERS.md`. What users see: the "Choosing a backend" table in `docs/src/content/en/docs/server/pubsub.mdx`
+The pubsub compatibility table is under "Choosing a backend" in `docs/src/content/en/docs/server/pubsub.mdx`
 
-- Add every new event delivery capability to all tier 1 adapters, with its shared tests running for each
-- When you fix a bug in one adapter, check all the others and fix it wherever it exists
-- Tier 2 adapters get fixes. New capabilities are optional
-- When an adapter gains or loses a feature in the table, update the table in the same PR
+- A new feature must work on every pubsub marked Yes in its column, with the shared tests running for each. If you leave one out, change it to Partial and add a note on what is missing
+- A feature without its own column belongs to the closest one
+- When you fix a bug in one pubsub, check the others that have the feature

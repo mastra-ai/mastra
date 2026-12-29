@@ -1,35 +1,66 @@
 ---
 title: "Reference: Storage compatibility | Storage"
-description: "Which storage adapters support durable agents on several servers, evented workflows, Observational Memory, and schedules."
+description: "Compare how each storage supports durable agents and workflows, schedules, memory, Observational Memory, traces, metrics, and logs."
 packages:
   - "@mastra/core"
 ---
 
+import { CompatibilityTable } from '@site/src/components/CompatibilityTable'
+
 # Storage compatibility
 
-If you aren't sure which storage to use, choose [PostgreSQL](/integrations/databases/postgresql).
+If you aren't sure which storage to use, choose [PostgreSQL](/integrations/databases/postgresql). Partial means that it works, except for what the note says.
 
-| Storage | [Durable agents on several servers](/docs/signals/running-across-processes#durable-agents-on-shared-storage) | [Evented workflows](/docs/server/pubsub#evented-workflows-and-agents) | [Observational Memory](/docs/memory/observational-memory) | [Schedules](/docs/harness/schedules) |
-| - | - | - | - | - |
-| [PostgreSQL](/integrations/databases/postgresql) | Yes | Yes | Yes | Yes |
-| [libSQL](/integrations/databases/libsql) | Yes, with a [remote database](/integrations/databases/libsql#connection-types) | Yes, on several servers with a [remote database](/integrations/databases/libsql#connection-types) | Yes | Yes |
-| [MongoDB](/integrations/databases/mongodb) | Yes, on a [replica set or sharded cluster](/integrations/databases/mongodb#deployment-requirements) | Yes | Yes | Yes |
-| [MySQL](/integrations/databases/mysql) | Yes | Yes | Yes | Yes |
-| [MSSQL](/integrations/databases/mssql) | Yes, with [compatibility level](/integrations/databases/mssql#compatibility-level) 130 or higher | Yes, with [compatibility level](/integrations/databases/mssql#compatibility-level) 130 or higher | Yes | No |
-| [Cloudflare D1](/integrations/databases/cloudflare-d1) | Yes, with the [Workers binding](/integrations/databases/cloudflare-d1#durable-agents-and-workflows) | Yes, with the [Workers binding](/integrations/databases/cloudflare-d1#durable-agents-and-workflows) | No | No |
-| [Cloudflare Durable Objects](/integrations/databases/cloudflare-kv#cloudflare-durable-objects-storage) | Yes, with [one object per thread](/integrations/databases/cloudflare-kv#cloudflare-durable-objects-storage) | Yes, inside [one object](/integrations/databases/cloudflare-kv#cloudflare-durable-objects-storage) | No | No |
-| [Aurora DSQL](/integrations/databases/aurora-dsql) | Yes, with [PubSub leases](/docs/signals/running-across-processes#thread-ownership-and-leases) | Yes, on [one server](/docs/server/pubsub#evented-workflows-and-agents) | No | No |
-| [Convex](/integrations/databases/convex) | Yes, with [PubSub leases](/docs/signals/running-across-processes#thread-ownership-and-leases) | Yes, on [one server](/docs/server/pubsub#evented-workflows-and-agents) | Yes | Yes |
-| [DynamoDB](/integrations/databases/dynamodb) | Yes, with [PubSub leases](/docs/signals/running-across-processes#thread-ownership-and-leases) | Yes, on [one server](/docs/server/pubsub#evented-workflows-and-agents) | No | No |
-| [Google Cloud Spanner](/integrations/databases/spanner) | Yes, with [PubSub leases](/docs/signals/running-across-processes#thread-ownership-and-leases) | Yes, on [one server](/docs/server/pubsub#evented-workflows-and-agents) | No | Yes |
-| [OracleDB](/integrations/databases/oracledb) | Yes, with [PubSub leases](/docs/signals/running-across-processes#thread-ownership-and-leases) | Yes, on [one server](/docs/server/pubsub#evented-workflows-and-agents) | Yes | No |
-| [Redis](/integrations/databases/redis) | Yes, with [PubSub leases](/docs/signals/running-across-processes#thread-ownership-and-leases) | No | No | No |
-| [Turso](/reference/storage/turso) | No | Yes, on [one server](/docs/server/pubsub#evented-workflows-and-agents) | Yes | Yes |
-| [Upstash](/integrations/databases/upstash) | Yes, with [PubSub leases](/docs/signals/running-across-processes#thread-ownership-and-leases) | Yes, on [one server](/docs/server/pubsub#evented-workflows-and-agents) | No | No |
-| [Valkey](/integrations/databases/valkey) | Yes, with [PubSub leases](/docs/signals/running-across-processes#thread-ownership-and-leases) | No | No | No |
-| [ClickHouse](/integrations/databases/clickhouse) (deprecated) | No | No | No | No |
-| [Cloudflare KV](/integrations/databases/cloudflare-kv) (deprecated) | No | No | No | No |
-| [Elasticsearch](/integrations/databases/elasticsearch) (deprecated) | No | No | No | No |
-| [LanceDB](/integrations/databases/lancedb) (deprecated) | No | No | No | No |
+<CompatibilityTable>
+  | Storage | [Durable agents and workflows](/docs/harness/durable-agents) | [Schedules](/docs/harness/schedules) | [Memory](/docs/memory/overview) | [Observational Memory](/docs/memory/observational-memory) | [Traces](/docs/observability/tracing/overview) | [Metrics and logs](/docs/observability/metrics/overview) |
+  | - | - | - | - | - | - | - |
+  | [PostgreSQL](/integrations/databases/postgresql) | Yes | Yes | Yes | Yes | Yes[^vnext] | Yes[^vnext] |
+  | [libSQL](/integrations/databases/libsql) | Yes | Yes | Yes | Yes | Partial[^trace-queries] | No |
+  | [MongoDB](/integrations/databases/mongodb) | Yes | Partial[^tenants] | Yes | Yes | Partial[^trace-queries] | No |
+  | [MySQL](/integrations/databases/mysql) | Yes | Partial[^tenants] | Yes | Partial[^om-copy] | Partial[^trace-queries] | No |
+  | [MSSQL](/integrations/databases/mssql) | Yes | No | Yes | Yes | Partial[^trace-queries] | No |
+  | [Cloudflare D1](/integrations/databases/cloudflare-d1) | Partial[^dynamic] | No | Yes | No | No | No |
+  | [Cloudflare Durable Objects](/integrations/databases/cloudflare-durable-objects) | Partial[^dynamic] | No | Yes | No | No | No |
+  | [Aurora DSQL](/integrations/databases/aurora-dsql) | Partial[^dynamic] [^one-server] [^tasks] | No | Partial[^clone] | No | Partial[^trace-queries] | No |
+  | [Convex](/integrations/databases/convex) | Partial[^dynamic] [^one-server] | Partial[^tenants] | Partial[^clone] | Yes | No | No |
+  | [DynamoDB](/integrations/databases/dynamodb) | Partial[^dynamic] [^one-server] | No | Partial[^clone] | No | No | No |
+  | [Google Cloud Spanner](/integrations/databases/spanner) | Partial[^one-server] | Partial[^tenants] | Partial[^clone] | No | Partial[^trace-queries] | Partial[^metrics-only] |
+  | [OracleDB](/integrations/databases/oracledb) | Partial[^dynamic] [^one-server] [^tasks] | No | Yes | Yes | Partial[^trace-queries] | Partial[^logs-only] |
+  | [Redis](/integrations/databases/redis) | Partial[^dynamic] [^tasks] [^no-evented] | No | Yes | No | No | No |
+  | [Turso](/reference/storage/turso) | Partial[^local-file] | Yes | Yes | Yes | Partial[^trace-queries] | No |
+  | [Upstash](/integrations/databases/upstash) | Partial[^dynamic] [^one-server] | No | Yes | No | No | No |
+  | [Valkey](/integrations/databases/valkey) | Partial[^dynamic] [^tasks] [^no-evented] | No | Yes | No | No | No |
+  | [ClickHouse](/integrations/databases/clickhouse) | Deprecated | No | Deprecated | No | Partial[^vnext] [^running] | Yes[^vnext] |
+  | [DuckDB](/integrations/databases/duckdb) | No | No | No | No | Yes | Yes |
+  | [Cloudflare KV](/integrations/databases/cloudflare-kv) | Deprecated | No | Deprecated | No | No | No |
+  | [Elasticsearch](/integrations/databases/elasticsearch) | Deprecated | No | Deprecated | No | No | No |
+  | [LanceDB](/integrations/databases/lancedb) | Deprecated | No | Deprecated | No | No | No |
+</CompatibilityTable>
 
-Deprecated means for memory and workflows. Combine adapters for only some domains, such as ClickHouse for observability, with another adapter through [composite storage](/reference/storage/composite).
+Some features need extra setup, which is on the storage's page. To use more than one storage, combine them with [composite storage](/reference/storage/composite).
+
+[^vnext]: Use `PostgresStoreVNext` or `ClickhouseStoreVNext`. `PostgresStore` and `ClickhouseStore` only save and list traces.
+
+[^trace-queries]: Traces are saved and listed, but you can't [search or group them with queries](/reference/observability/tracing/advanced-queries).
+
+[^tenants]: `forTenant()` throws, so schedules can't be kept apart by tenant.
+
+[^om-copy]: Cloning or branching a thread that has observations fails, and so does `updateObservationalMemoryConfig()`.
+
+[^dynamic]: [Dynamic workflows](/docs/workflows/dynamic-workflows) aren't saved, so they're gone after a restart.
+
+[^one-server]: Evented workflows and agents must run in one process. Other durable agents need PubSub [leases](/docs/signals/running-across-processes#thread-ownership-and-leases) on several servers, and `storageVersion: 2` isn't available.
+
+[^tasks]: [Background tasks](/docs/harness/background-tasks) are kept in memory, so they're lost on a restart.
+
+[^clone]: Threads can't be cloned.
+
+[^metrics-only]: Metrics only, and only with `disableMetrics: false`.
+
+[^logs-only]: Logs only.
+
+[^no-evented]: Evented workflows don't run, and evented agents use the default engine. Durable agents need PubSub [leases](/docs/signals/running-across-processes#thread-ownership-and-leases) on several servers, and `storageVersion: 2` isn't available.
+
+[^local-file]: The database is a local file, and only one process can use it.
+
+[^running]: You can see a trace only after its root span has ended.
