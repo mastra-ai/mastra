@@ -22,8 +22,10 @@ type Template = {
       sharedFiles?: 'read' | 'write';
       unattendedEdits?: boolean;
       vault?: { github?: { app?: string; preset?: string } };
+      skills?: string[];
     }
   >;
+  skills?: Record<string, { name: string }>;
   connections?: Record<string, { provider: string }>;
   importers?: Record<string, { connection: string }>;
   githubApps?: Record<string, unknown>;
@@ -114,6 +116,14 @@ describe('project templates', () => {
     }
     const sharedApps = Object.values(config.agents ?? {}).flatMap(({ vault }) => vault?.github?.app ?? []);
     expect([...new Set(sharedApps)].sort()).toEqual(Object.keys(config.githubApps ?? {}).sort());
+    // An agent loads a skill because its instructions say when, so each one it lists is named there.
+    const listedSkills = Object.values(config.agents ?? {}).flatMap(({ skills = [], instructions }) => {
+      for (const key of skills) {
+        expect(instructions.replace(/\s+/g, ' ')).toContain(`${config.skills?.[key]?.name} skill`);
+      }
+      return skills;
+    });
+    expect([...new Set(listedSkills)].sort()).toEqual(Object.keys(config.skills ?? {}).sort());
     for (const { agent } of Object.values(config.schedules ?? {})) expect(agents).toContain(agent);
     for (const { connection } of Object.values(config.importers ?? {})) expect(connections).toContain(connection);
     if (config.factory?.incidentio) {
