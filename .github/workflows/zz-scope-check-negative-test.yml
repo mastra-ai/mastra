@@ -1,0 +1,17 @@
+# Test fixture for the app-auth scope check. Never merge; dispatch-only so it never runs.
+name: zz scope check negative test
+on: workflow_dispatch
+permissions: {}
+jobs:
+  over-scoped:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/app-auth
+        with:
+          client-id: ${{ secrets.DANE_CLIENT_ID }}
+          private-key: ${{ secrets.DANE_APP_PRIVATE_KEY }}
+          owner: mastra-ai
+          permission-administration: write
