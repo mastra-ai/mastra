@@ -108,6 +108,24 @@ for (const adapter of ['memory', 'libsql']) {
       expect(await signals()).toHaveLength(2);
     });
 
+    it('stores one fresh snapshot when a delta outlives the snapshot it was based on', async () => {
+      const { turn, update, memory, signals } = await setup();
+      await turn();
+      await turn();
+      const om = (await memory.omEngine)!;
+      expect((await om.buffer({ ...chat, skipMinimumTokenCheck: true })).buffered).toBe(true);
+      await update(changed);
+      expect(await turn()).toEqual([expect.stringContaining('Lima'), expect.stringContaining('unified-diff')]);
+      expect((await om.activate(chat)).activated).toBe(true);
+      for (let i = 0; i < 3; i++) {
+        const state = await turn();
+        expect(state.at(-1)).toContain('City: Paris');
+        expect(state.at(-1)).not.toContain('unified-diff');
+      }
+      // The original snapshot, the delta, and one replacement.
+      expect(await signals()).toHaveLength(3);
+    });
+
     it('keeps only the first of eight repeated snapshots on upgrade', async () => {
       const { turn, signals, store, memory } = await setup();
       await turn();
