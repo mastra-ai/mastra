@@ -1,5 +1,3 @@
-import { existsSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('./acceptance-labels.js', () => ({
@@ -449,15 +447,11 @@ describe('the review check', () => {
 });
 
 describe('reviewStatusAnimationFromEnv', () => {
-  it('serves every variant from a file in this repository by default', () => {
-    expect(reviewStatusAnimationFromEnv({})).toEqual(DEFAULT_REVIEW_STATUS_ANIMATION);
-    const { width, ...urls } = DEFAULT_REVIEW_STATUS_ANIMATION;
+  it('links every variant at a fixed commit, so a comment already posted keeps its picture', () => {
+    const { width, ...urls } = reviewStatusAnimationFromEnv({});
     expect(width).toBe(204);
-    expect(Object.values(urls)).toHaveLength(3);
-    for (const url of Object.values(urls)) {
-      const path = url.split('/mastra-ai/mastra/main/')[1]!;
-      expect(existsSync(fileURLToPath(new URL(`../../../../../${path}`, import.meta.url)))).toBe(true);
-    }
+    const pinned = /^https:\/\/raw\.githubusercontent\.com\/mastra-ai\/mastra\/[0-9a-f]{40}\/.+\/review-working-(\w+)\.png$/;
+    expect(Object.values(urls).map(url => pinned.exec(url)?.[1])).toEqual(['light', 'dark', 'still']);
   });
 
   it('serves every variant from FACTORY_REVIEW_ASSETS_BASE_URL with the other review pictures', () => {
