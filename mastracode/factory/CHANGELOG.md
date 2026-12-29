@@ -1,5 +1,25 @@
 # @mastra/factory
 
+## 0.36.0-alpha.20
+
+### Patch Changes
+
+- Fixed Factory runs that could keep reporting the same phase outcome in a loop. After a run reports its outcome, the agent is now told the phase is complete and to stop, in every phase. The same report made again by that run no longer changes the card or sends the agent its card again, and a repeat that leaves out the details keeps the ones already reported. ([#34697](https://github.com/mastra-ai/mastra/pull/34697))
+
+- Fixed pull requests, comments and reviews that Factory writes to GitHub showing an internal id, such as `> Opened by @factory-project:<id>` or `> Opened by @user_<id>`. The `> Opened by` line now appears only when the person's GitHub login is known, for example `> Opened by @alice`. Otherwise the text is posted without it. ([#34659](https://github.com/mastra-ai/mastra/pull/34659))
+
+- Fixed Slack approval cards so only people allowed to message a session can answer them. Before, anyone who could see the card could approve or deny a tool call, even without a linked account or in someone else's private session. ([#34704](https://github.com/mastra-ai/mastra/pull/34704))
+
+  A person with no linked account now gets a private prompt to connect, and the card keeps waiting. An approved call runs as the person who approved it. Setups without account linking work as before.
+
+- Updated dependencies [[`0c47e32`](https://github.com/mastra-ai/mastra/commit/0c47e321cb1d7fee3f24b49a723871aa84e2347b), [`1276ff4`](https://github.com/mastra-ai/mastra/commit/1276ff41cbb638f64e41f3f0d61cb69432b6e315), [`ecfae2f`](https://github.com/mastra-ai/mastra/commit/ecfae2f8923432db233a49aef52bbf48258434d7), [`66b41b9`](https://github.com/mastra-ai/mastra/commit/66b41b9cbb950fced5edad06e4c275f4c16f30e8), [`2654b66`](https://github.com/mastra-ai/mastra/commit/2654b66b40e38831cb254e726be9a6d6c744990e), [`4a83b15`](https://github.com/mastra-ai/mastra/commit/4a83b15bc7e8c6a2abb999e5fe9b54e417e07b8a), [`d46a03e`](https://github.com/mastra-ai/mastra/commit/d46a03e1fe22e23672ef3fc968d3cf0f1ebce882), [`8342ee5`](https://github.com/mastra-ai/mastra/commit/8342ee57c9d21a95f35c5d1081bd151b2b70a24c), [`4580d02`](https://github.com/mastra-ai/mastra/commit/4580d022ea2e66b1070cf8f9141874a29452fc2c), [`4bbbe98`](https://github.com/mastra-ai/mastra/commit/4bbbe98d1906056f653b0b04a1fbaffaf2a1b0b8)]:
+  - @mastra/core@1.92.0-alpha.20
+  - @mastra/connect@1.8.0-alpha.3
+  - @mastra/server@1.92.0-alpha.20
+  - @mastra/code-sdk@1.25.0-alpha.20
+  - @mastra/mcp@2.13.3-alpha.7
+  - @mastra/auth-workos@1.9.0-alpha.1
+
 ## 0.36.0-alpha.19
 
 ### Patch Changes

@@ -1,6 +1,6 @@
 {
   "name": "@mastra/memory",
-  "version": "1.45.1-alpha.8",
+  "version": "1.45.1-alpha.9",
   "description": "",
   "type": "module",
   "main": "./dist/index.js",

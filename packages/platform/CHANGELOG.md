@@ -1,5 +1,17 @@
 # @mastra/platform
 
+## 0.6.0-alpha.20
+
+### Patch Changes
+
+- `PlatformKnowledge` now follows the hosted instance's `requireExpectedVersion` setting when it uses a project or organization access token. When the instance asks for it, an agent must pass the `expectedVersion` it read to edit, move, merge or delete a page, so it can't replace a change it never saw. Tools with an app token now also describe the version as required. ([#34474](https://github.com/mastra-ai/mastra/pull/34474))
+- Updated dependencies [[`0c47e32`](https://github.com/mastra-ai/mastra/commit/0c47e321cb1d7fee3f24b49a723871aa84e2347b), [`1276ff4`](https://github.com/mastra-ai/mastra/commit/1276ff41cbb638f64e41f3f0d61cb69432b6e315), [`ecfae2f`](https://github.com/mastra-ai/mastra/commit/ecfae2f8923432db233a49aef52bbf48258434d7), [`e8423a8`](https://github.com/mastra-ai/mastra/commit/e8423a87df3b12d4404bcee92abcfa4b74fee63f), [`66b41b9`](https://github.com/mastra-ai/mastra/commit/66b41b9cbb950fced5edad06e4c275f4c16f30e8), [`2654b66`](https://github.com/mastra-ai/mastra/commit/2654b66b40e38831cb254e726be9a6d6c744990e), [`e8423a8`](https://github.com/mastra-ai/mastra/commit/e8423a87df3b12d4404bcee92abcfa4b74fee63f), [`4a83b15`](https://github.com/mastra-ai/mastra/commit/4a83b15bc7e8c6a2abb999e5fe9b54e417e07b8a), [`d46a03e`](https://github.com/mastra-ai/mastra/commit/d46a03e1fe22e23672ef3fc968d3cf0f1ebce882), [`8342ee5`](https://github.com/mastra-ai/mastra/commit/8342ee57c9d21a95f35c5d1081bd151b2b70a24c), [`8225f28`](https://github.com/mastra-ai/mastra/commit/8225f288001c7c5c58e3d8352bda29d99f1eff28), [`4580d02`](https://github.com/mastra-ai/mastra/commit/4580d022ea2e66b1070cf8f9141874a29452fc2c), [`00b3642`](https://github.com/mastra-ai/mastra/commit/00b3642f3f2bd4747db67cc3043f94a65738424d), [`8329dcd`](https://github.com/mastra-ai/mastra/commit/8329dcdc20178661854a58562b7501c1bd1c9e71), [`4bbbe98`](https://github.com/mastra-ai/mastra/commit/4bbbe98d1906056f653b0b04a1fbaffaf2a1b0b8)]:
+  - @mastra/core@1.92.0-alpha.20
+  - @mastra/libsql@1.36.0-alpha.14
+  - @mastra/pg@1.42.0-alpha.17
+  - @mastra/connect@1.8.0-alpha.3
+  - @mastra/client-js@1.67.0-alpha.20
+
 ## 0.6.0-alpha.19
 
 ### Patch Changes

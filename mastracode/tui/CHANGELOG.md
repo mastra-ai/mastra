@@ -1,5 +1,18 @@
 # mastracode
 
+## 0.53.0-alpha.20
+
+### Patch Changes
+
+- Updated dependencies [[`0c47e32`](https://github.com/mastra-ai/mastra/commit/0c47e321cb1d7fee3f24b49a723871aa84e2347b), [`0c47e32`](https://github.com/mastra-ai/mastra/commit/0c47e321cb1d7fee3f24b49a723871aa84e2347b), [`1276ff4`](https://github.com/mastra-ai/mastra/commit/1276ff41cbb638f64e41f3f0d61cb69432b6e315), [`ecfae2f`](https://github.com/mastra-ai/mastra/commit/ecfae2f8923432db233a49aef52bbf48258434d7), [`e8423a8`](https://github.com/mastra-ai/mastra/commit/e8423a87df3b12d4404bcee92abcfa4b74fee63f), [`66b41b9`](https://github.com/mastra-ai/mastra/commit/66b41b9cbb950fced5edad06e4c275f4c16f30e8), [`2654b66`](https://github.com/mastra-ai/mastra/commit/2654b66b40e38831cb254e726be9a6d6c744990e), [`e8423a8`](https://github.com/mastra-ai/mastra/commit/e8423a87df3b12d4404bcee92abcfa4b74fee63f), [`4a83b15`](https://github.com/mastra-ai/mastra/commit/4a83b15bc7e8c6a2abb999e5fe9b54e417e07b8a), [`1276ff4`](https://github.com/mastra-ai/mastra/commit/1276ff41cbb638f64e41f3f0d61cb69432b6e315), [`d54909c`](https://github.com/mastra-ai/mastra/commit/d54909c65d4c9e3a7ae9de5e81acd07d1e4bdc62), [`8342ee5`](https://github.com/mastra-ai/mastra/commit/8342ee57c9d21a95f35c5d1081bd151b2b70a24c), [`8225f28`](https://github.com/mastra-ai/mastra/commit/8225f288001c7c5c58e3d8352bda29d99f1eff28), [`4580d02`](https://github.com/mastra-ai/mastra/commit/4580d022ea2e66b1070cf8f9141874a29452fc2c), [`b2c7de5`](https://github.com/mastra-ai/mastra/commit/b2c7de5a2fa933450fac3cd45eb2a445d88bc7b4), [`00b3642`](https://github.com/mastra-ai/mastra/commit/00b3642f3f2bd4747db67cc3043f94a65738424d), [`8329dcd`](https://github.com/mastra-ai/mastra/commit/8329dcdc20178661854a58562b7501c1bd1c9e71), [`456f2f7`](https://github.com/mastra-ai/mastra/commit/456f2f7a52fcf8186a85bd66be422db1880b0965), [`4bbbe98`](https://github.com/mastra-ai/mastra/commit/4bbbe98d1906056f653b0b04a1fbaffaf2a1b0b8)]:
+  - @mastra/observability@1.26.0-alpha.16
+  - @mastra/core@1.92.0-alpha.20
+  - @mastra/libsql@1.36.0-alpha.14
+  - @mastra/pg@1.42.0-alpha.17
+  - @mastra/memory@1.45.1-alpha.9
+  - @mastra/code-sdk@1.25.0-alpha.20
+  - @mastra/mcp@2.13.3-alpha.7
+
 ## 0.53.0-alpha.19
 
 ### Patch Changes

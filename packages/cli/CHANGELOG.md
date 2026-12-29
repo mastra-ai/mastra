@@ -1,5 +1,26 @@
 # mastra
 
+## 1.45.0-alpha.20
+
+### Minor Changes
+
+- You can now edit a Factory board where you see it, without opening its settings: ([#34663](https://github.com/mastra-ai/mastra/pull/34663))
+
+  - **Phases:** click a phase's icon or name on its column or list group to change it.
+  - **Boards:** open the menu on a board in the sidebar to rename it or change its icon. Its settings moved into the same menu.
+  - **Sessions:** renaming a session opens a small popover next to it instead of a dialog.
+
+  Phases and boards can be changed by people who can edit the board.
+
+- A Factory session's side panel is now separate cards: the issue or pull request, the branch with its changes, and the phases the card went through. Fold **Phases** to a single row that still shows how long each phase took. Long descriptions scroll in their own card, so the branch and phases stay in view. ([#34676](https://github.com/mastra-ai/mastra/pull/34676))
+
+### Patch Changes
+
+- Updated dependencies [[`0c47e32`](https://github.com/mastra-ai/mastra/commit/0c47e321cb1d7fee3f24b49a723871aa84e2347b), [`a696095`](https://github.com/mastra-ai/mastra/commit/a696095d8046bca3d204a70e8a69244465e56d81), [`1276ff4`](https://github.com/mastra-ai/mastra/commit/1276ff41cbb638f64e41f3f0d61cb69432b6e315), [`ecfae2f`](https://github.com/mastra-ai/mastra/commit/ecfae2f8923432db233a49aef52bbf48258434d7), [`66b41b9`](https://github.com/mastra-ai/mastra/commit/66b41b9cbb950fced5edad06e4c275f4c16f30e8), [`2654b66`](https://github.com/mastra-ai/mastra/commit/2654b66b40e38831cb254e726be9a6d6c744990e), [`4a83b15`](https://github.com/mastra-ai/mastra/commit/4a83b15bc7e8c6a2abb999e5fe9b54e417e07b8a), [`8342ee5`](https://github.com/mastra-ai/mastra/commit/8342ee57c9d21a95f35c5d1081bd151b2b70a24c), [`4580d02`](https://github.com/mastra-ai/mastra/commit/4580d022ea2e66b1070cf8f9141874a29452fc2c), [`4bbbe98`](https://github.com/mastra-ai/mastra/commit/4bbbe98d1906056f653b0b04a1fbaffaf2a1b0b8)]:
+  - @mastra/core@1.92.0-alpha.20
+  - @mastra/platform@0.6.0-alpha.20
+  - @mastra/deployer@1.92.0-alpha.20
+
 ## 1.45.0-alpha.19
 
 ### Minor Changes

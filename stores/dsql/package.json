@@ -1,6 +1,6 @@
 {
   "name": "@mastra/dsql",
-  "version": "1.5.11",
+  "version": "1.5.12-alpha.0",
   "description": "Amazon Aurora DSQL storage provider for Mastra",
   "type": "module",
   "main": "dist/index.js",

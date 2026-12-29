@@ -1,5 +1,19 @@
 # @mastra/pg
 
+## 1.42.0-alpha.17
+
+### Patch Changes
+
+- Reduced repeated text matching when ranking single-word Knowledge searches. ([#34560](https://github.com/mastra-ai/mastra/pull/34560))
+  Plain alphanumeric search patterns now use a literal substring match when no Unicode alternatives are needed.
+- Fixed Knowledge writes whose text contains a NUL character. LibSQL saved the text without everything after that character, and PostgreSQL failed with a database error that didn't name the field. Both now refuse the write with an error that names the field. This covers pages, notes, scopes, links and pins, including their author and position. `upsertPage()`, `addNote()`, `updateNote()` and the agent tools refuse it before they create any scope or parent page. ([#34479](https://github.com/mastra-ai/mastra/pull/34479))
+
+  An importer run that saves such text in its state now fails and keeps its earlier state. PostgreSQL also names the field for timeline and list items, and reads such a path or scope as not found.
+
+- Fixed experiment results losing number and boolean values. An input, output or ground truth such as `144` came back as `{}`, and an output of `0` or `false` came back as `null`. They now come back as stored. ([#34660](https://github.com/mastra-ai/mastra/pull/34660))
+- Updated dependencies [[`0c47e32`](https://github.com/mastra-ai/mastra/commit/0c47e321cb1d7fee3f24b49a723871aa84e2347b), [`1276ff4`](https://github.com/mastra-ai/mastra/commit/1276ff41cbb638f64e41f3f0d61cb69432b6e315), [`ecfae2f`](https://github.com/mastra-ai/mastra/commit/ecfae2f8923432db233a49aef52bbf48258434d7), [`66b41b9`](https://github.com/mastra-ai/mastra/commit/66b41b9cbb950fced5edad06e4c275f4c16f30e8), [`2654b66`](https://github.com/mastra-ai/mastra/commit/2654b66b40e38831cb254e726be9a6d6c744990e), [`4a83b15`](https://github.com/mastra-ai/mastra/commit/4a83b15bc7e8c6a2abb999e5fe9b54e417e07b8a), [`8342ee5`](https://github.com/mastra-ai/mastra/commit/8342ee57c9d21a95f35c5d1081bd151b2b70a24c), [`4580d02`](https://github.com/mastra-ai/mastra/commit/4580d022ea2e66b1070cf8f9141874a29452fc2c), [`4bbbe98`](https://github.com/mastra-ai/mastra/commit/4bbbe98d1906056f653b0b04a1fbaffaf2a1b0b8)]:
+  - @mastra/core@1.92.0-alpha.20
+
 ## 1.42.0-alpha.16
 
 ### Minor Changes

@@ -1,5 +1,45 @@
 # @mastra/react
 
+## 1.20.0-alpha.20
+
+### Minor Changes
+
+- Added `useEditBoardMutation` and `useCanEditBoard` to change one thing on a Factory board without opening its settings: the board's name or icon, or a phase's name, icon or automatic start. `useBoardCatalog` shows the change while it saves, and drops it if the server refuses it. Edits to the same board save one after the other, so quick changes no longer conflict. ([#34663](https://github.com/mastra-ai/mastra/pull/34663))
+
+  ```ts
+  const canEdit = useCanEditBoard(factoryId, 'work');
+  const editBoard = useEditBoardMutation(factoryId, 'work');
+
+  editBoard.mutate({ name: 'Delivery' });
+  editBoard.mutate({ phase: { id: 'planning', name: 'Design' } });
+  ```
+
+  `useBoardContent` now returns `actions.editPhase` for people who can edit the board.
+
+- Added `storedPromptBlocksQueryOptions`, `infiniteDatasetsQueryOptions` and `allExperimentsQueryOptions`, so an app can load these lists before their page is on screen, for example from a route loader. `useStoredPromptBlocks`, `useInfiniteDatasets` and `useAllExperiments` use the same options, so they show what was loaded at once and don't ask for it again while it is fresh (the `staleTime` of your `QueryClient`). ([#34740](https://github.com/mastra-ai/mastra/pull/34740))
+
+  ```ts
+  import { infiniteDatasetsQueryOptions } from '@mastra/react/hooks/datasets';
+  import { storedPromptBlocksQueryOptions } from '@mastra/react/hooks/prompt-blocks';
+
+  void queryClient.prefetchQuery(storedPromptBlocksQueryOptions(client, { page: 0, perPage: 10 }));
+  void queryClient.prefetchInfiniteQuery(infiniteDatasetsQueryOptions(client));
+  ```
+
+### Patch Changes
+
+- A Factory card opened from the board now shows at once instead of waiting on its own read. `useDraftCard`, `useWorkItemQuery` and `prefetchCardSessionPanel` show the card from any read the same `QueryClient` already holds (a board view, a session's cards) while they read it again in the background. A card no held read lists is read as before. ([#33313](https://github.com/mastra-ai/mastra/pull/33313))
+
+  `workItemQueryOptions(factory, workItemId, queryClient?)` takes an optional `queryClient` for the same behavior when you build the query yourself:
+
+  ```ts
+  void queryClient.prefetchQuery(workItemQueryOptions(factory, workItemId, queryClient));
+  ```
+
+- Updated dependencies [[`0c47e32`](https://github.com/mastra-ai/mastra/commit/0c47e321cb1d7fee3f24b49a723871aa84e2347b), [`1276ff4`](https://github.com/mastra-ai/mastra/commit/1276ff41cbb638f64e41f3f0d61cb69432b6e315), [`ecfae2f`](https://github.com/mastra-ai/mastra/commit/ecfae2f8923432db233a49aef52bbf48258434d7), [`66b41b9`](https://github.com/mastra-ai/mastra/commit/66b41b9cbb950fced5edad06e4c275f4c16f30e8), [`2654b66`](https://github.com/mastra-ai/mastra/commit/2654b66b40e38831cb254e726be9a6d6c744990e), [`4a83b15`](https://github.com/mastra-ai/mastra/commit/4a83b15bc7e8c6a2abb999e5fe9b54e417e07b8a), [`8342ee5`](https://github.com/mastra-ai/mastra/commit/8342ee57c9d21a95f35c5d1081bd151b2b70a24c), [`4580d02`](https://github.com/mastra-ai/mastra/commit/4580d022ea2e66b1070cf8f9141874a29452fc2c), [`4bbbe98`](https://github.com/mastra-ai/mastra/commit/4bbbe98d1906056f653b0b04a1fbaffaf2a1b0b8)]:
+  - @mastra/core@1.92.0-alpha.20
+  - @mastra/client-js@1.67.0-alpha.20
+
 ## 1.20.0-alpha.19
 
 ### Patch Changes

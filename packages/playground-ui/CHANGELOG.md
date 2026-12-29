@@ -1,5 +1,123 @@
 # @mastra/playground-ui
 
+## 75.2.0-alpha.20
+
+### Minor Changes
+
+- Improved the toolbar of Factory boards. It now reads in one line: how the cards are laid out, the open view, and what narrows it. ([#34743](https://github.com/mastra-ai/mastra/pull/34743))
+
+  - **View menu:** the view's name opens the list of saved views, each with its layout and a summary of its filters. Rename, duplicate or delete a view from there.
+  - **Layout button:** picks the list or the columns, and the sort.
+  - **Chips:** each filter shows next to the filter button, in words: labels read "bug and voice" since a card needs both, sources read "GitHub or Linear". Click a chip to change it, or its × to remove it. A sort other than the default gets one too.
+  - **Save:** saves the filters, sort and layout as a view, with a suggested name. On a view you changed, it updates the view, saves a new one or undoes the changes. The filters move into the new view, so **All cards** goes back to every card.
+
+  If you build your own board from `@mastra/playground-ui/domains/factory`:
+
+  - `BoardPropertiesMenu` is replaced by `BoardLayoutMenu`, `BoardViewMenu`, `BoardFilterMenu`, `BoardFilterChip` and `BoardViewSave`. `BoardViewControls` puts them together.
+  - `boardViewControlsProps` replaces `boardPropertiesMenuProps`, with the same arguments and result.
+  - In `BoardViewState`, `saveAsView` takes the view's name and returns whether it was stored, `resetFilters` replaces `resetProperties`, `contentOf` and `allCardsLayout` are new, and `newViewSettings` is gone.
+  - `BoardViewControlsLayout` takes `view`, `changes` and `save` instead of `views` and `editor`.
+  - `SearchableBoardFilterContent` takes the popup to render in as `Content`.
+  - `PropertiesMenu` no longer takes `changes`, `variant` and `icon`.
+  - Removed `boardFilterValuesActive`.
+
+  ```tsx
+  // Before
+  <BoardPropertiesMenu {...boardPropertiesMenuProps(view, fields, currentUserId)} />
+
+  // After
+  <BoardViewControls {...boardViewControlsProps(view, fields, currentUserId)} />
+  ```
+
+  Also added:
+
+  - `suggestion` on `RenamePopover`, to name something new.
+  - `onOpenChangeComplete` on `DropdownMenu`, `header` on `DropdownMenu.Content` and `indicator` on `DropdownMenu.SubTrigger`.
+  - `add` on the result of `useSavedViews`, to save a view without opening it.
+
+- Changed the search on Factory boards to rest as an icon button that opens into the search field when you click it. It stays open while it holds a search, and closes on Escape or when you leave it empty. ([#34710](https://github.com/mastra-ai/mastra/pull/34710))
+
+  `SearchInput` has a new `collapsible` prop for the same behavior elsewhere. It is off by default, so existing search fields look and work as before.
+
+  ```tsx
+  <SearchInput label="Search cards" collapsible value={search} onValueChange={setSearch} />
+  ```
+
+- Added a load-more form to `Sidebar.NavShowMore`'s row variant, for lists that load in pages. Give it `onLoadMore` and `loading` instead of a count: it's the same "Show more" row, and shows a loader while the next page loads, like a loading Button. Its props are exported as `SidebarNavLoadMoreProps`; `SidebarNavShowMoreProps` stays the fold props. ([#33888](https://github.com/mastra-ai/mastra/pull/33888))
+
+  ```tsx
+  <Sidebar.NavShowMore variant="row" loading={isFetchingNextPage} onLoadMore={fetchNextPage} />
+  ```
+
+- Added `RenamePopover`, a small popover that renames something where it is shown. The current name is selected, so typing replaces it. Enter or Done saves, and Done is available once the name has changed. Escape, or a click elsewhere, discards. If the save is refused, the popover stays open with the reason. ([#34663](https://github.com/mastra-ai/mastra/pull/34663))
+
+  Wrap the name in a trigger, or open it from a menu with `open`, `onOpenChange` and `anchor`. `icon` puts an icon picker before the name.
+
+  ```tsx
+  import { RenamePopover, RenamePopoverTrigger } from '@mastra/playground-ui/components/RenamePopover';
+
+  <RenamePopover name={name} label="Phase name" onRename={saveName}>
+    <RenamePopoverTrigger>{name}</RenamePopoverTrigger>
+  </RenamePopover>;
+  ```
+
+  `IconPickerTrigger` takes `variant="plain"` to show the icon without its tile, for an icon that sits in a line of text.
+
+  **Factory boards**
+
+  - Click a phase's icon or name on its column or list group to change it. `BoardContent` offers this when it gets `actions.editPhase`, which `useBoardContent` from `@mastra/react` passes for people who can edit the board.
+  - `FactoryBoardMenu` adds a menu to a board's sidebar row to rename it, change its icon or open its settings.
+  - `SessionNavRow` takes `rename` to rename a session in place instead of opening a dialog.
+
+- Split the Factory session panel into separate cards: the card, the branch with its changes, and the phases it went through. The cards share the page's height. When a description expands, the first card scrolls and the ones under it stay on screen, docked, in the popover and on phones. ([#34676](https://github.com/mastra-ai/mastra/pull/34676))
+
+  - **Phases:** `PhasesPanel` folds to one row with a bar for the time spent in each phase. `CardSessionFrame` shows it for every card that moved, so hosts get it without a change.
+  - **Changes:** `WorkspaceSection` is now one row: the branch, where it lands and a tile per changed file. Click it to open the diff, or its icon to copy the branch's name.
+  - **Popover:** `PopoverContent` takes `cards` for content made of cards with their own surface.
+
+  **Migration**
+
+  A `WorkspacePanelPage` now draws the cards under the first one with `panels`. `overview` no longer gets the workspace.
+
+  ```tsx
+  // Before
+  const page = {
+    subject,
+    overview: workspace => <CardOverview workspace={workspace?.({ changeRequest })} />,
+  };
+
+  // After
+  const page = {
+    subject,
+    overview: () => <CardOverview />,
+    panels: workspace => workspace?.({ repository: 'acme/ledger' }),
+  };
+  ```
+
+  Removed `WorkspaceChangesCard`, `ChangeRequestBadge`, `WorkspaceChangeRequest`, `CardWorkspaceSlot` and `CardWorkspaceSlots`, and the `workspace` prop of `CardOverview`. A card's own pull request now shows with the card itself.
+
+- Improved the phase headers of Factory boards. Each phase's icon, name and card count now sit in one small pill in the phase's color, and the list and the columns show the same one. Before, the list drew a gradient across its whole header. In the list, the arrow that collapses a phase now follows the pill. ([#34709](https://github.com/mastra-ai/mastra/pull/34709))
+
+  If you build your own board from `@mastra/playground-ui/domains/factory`:
+
+  - Added `PhaseHeadingPill` and `PhaseTaskCount`.
+  - `BoardColumnHeader` takes `count` instead of `badge`.
+  - Removed `BoardColumnTaskBadge` (use `PhaseTaskCount`), `laneHeaderTintClass` and `BOARD_LIST_GROUP_HEADER_SURFACE_CLASS` (use `PhaseHeadingPill`).
+
+### Patch Changes
+
+- Fixed the sidebar's folding groups and sections sliding their rows in from the middle as they open and close. The rows now stay in place under their heading while the space for them opens, a closed group no longer adds height, rows around the current one no longer jump by a pixel when a section starts to open or close, and every fold's chevron turns on the same curve as its rows. ([#34371](https://github.com/mastra-ai/mastra/pull/34371))
+
+- Improved how much code an app downloads when it uses `EmptyStateArt`. Each drawing now loads with its own styles the first time it is shown, and its space is reserved so nothing moves when it appears. Before, using one drawing shipped all 43. The drawings for failed requests (`disconnected`, `server-error`, `rate-limited`, `locked` and `not-a-member`) are still included, so they show without a connection. ([#34695](https://github.com/mastra-ai/mastra/pull/34695))
+
+- Fixed the Factory chat composer when its model can't be picked yet or isn't configured. The model label showed in oversized text that wrapped onto two lines and covered the placeholder on phones. The model picker now keeps its size and place, disabled, and says why. The composer also makes room for the placeholder when the model name loads late. ([#34677](https://github.com/mastra-ai/mastra/pull/34677))
+- Updated dependencies [[`0c47e32`](https://github.com/mastra-ai/mastra/commit/0c47e321cb1d7fee3f24b49a723871aa84e2347b), [`1276ff4`](https://github.com/mastra-ai/mastra/commit/1276ff41cbb638f64e41f3f0d61cb69432b6e315), [`8cf8371`](https://github.com/mastra-ai/mastra/commit/8cf8371c38d809c8ce8c51d920dd96d6cd5994cb), [`d8cceda`](https://github.com/mastra-ai/mastra/commit/d8ccedaf39d511790fd23660cc2a3367325321e8), [`ecfae2f`](https://github.com/mastra-ai/mastra/commit/ecfae2f8923432db233a49aef52bbf48258434d7), [`66b41b9`](https://github.com/mastra-ai/mastra/commit/66b41b9cbb950fced5edad06e4c275f4c16f30e8), [`2654b66`](https://github.com/mastra-ai/mastra/commit/2654b66b40e38831cb254e726be9a6d6c744990e), [`4a83b15`](https://github.com/mastra-ai/mastra/commit/4a83b15bc7e8c6a2abb999e5fe9b54e417e07b8a), [`d54909c`](https://github.com/mastra-ai/mastra/commit/d54909c65d4c9e3a7ae9de5e81acd07d1e4bdc62), [`8342ee5`](https://github.com/mastra-ai/mastra/commit/8342ee57c9d21a95f35c5d1081bd151b2b70a24c), [`4580d02`](https://github.com/mastra-ai/mastra/commit/4580d022ea2e66b1070cf8f9141874a29452fc2c), [`b2c7de5`](https://github.com/mastra-ai/mastra/commit/b2c7de5a2fa933450fac3cd45eb2a445d88bc7b4), [`830e169`](https://github.com/mastra-ai/mastra/commit/830e16928b3dc07a889610589b610a881ae0fc36), [`456f2f7`](https://github.com/mastra-ai/mastra/commit/456f2f7a52fcf8186a85bd66be422db1880b0965), [`4bbbe98`](https://github.com/mastra-ai/mastra/commit/4bbbe98d1906056f653b0b04a1fbaffaf2a1b0b8)]:
+  - @mastra/core@1.92.0-alpha.20
+  - @mastra/react@1.20.0-alpha.20
+  - @mastra/memory@1.45.1-alpha.9
+  - @mastra/client-js@1.67.0-alpha.20
+  - @mastra/ai-sdk@1.12.5-alpha.4
+
 ## 75.2.0-alpha.19
 
 ### Patch Changes

@@ -1,5 +1,29 @@
 # @mastra/core
 
+## 1.92.0-alpha.20
+
+### Patch Changes
+
+- Update provider registry and model documentation with latest models and providers ([`0c47e32`](https://github.com/mastra-ai/mastra/commit/0c47e321cb1d7fee3f24b49a723871aa84e2347b))
+
+- Fixed durable agent runs dropping the cost that a custom provider reports for a model call. The cost in `providerMetadata.<provider>.cost` now reaches metrics and traces, as it does for a regular agent run. ([#34292](https://github.com/mastra-ai/mastra/pull/34292))
+
+- Fixed `runEvals` reporting `passed` when a conversation missed its own per-turn threshold. When conversations set different thresholds for the same scorer on the same turn, only the first threshold was used. Each threshold is now checked on its own and gets its own entry in `turnResults[i].thresholdResults`. ([#34648](https://github.com/mastra-ai/mastra/pull/34648))
+
+- Fixed agents in channel reply mode staying silent when an update woke them with news on work people in the thread were waiting for. The guidance for runs started outside the thread told them never to post progress. They now post one short line when there is news, and still stay quiet when people already know. ([#34699](https://github.com/mastra-ai/mastra/pull/34699))
+
+- Fixed `MessageList` input and response drains returning messages in insertion order instead of list order. Observational Memory temporal-gap markers now reach the save boundary before the user messages they precede, matching the order returned when reading the list. ([#32777](https://github.com/mastra-ai/mastra/pull/32777))
+
+- Fixed Knowledge writes whose text contains a NUL character. LibSQL saved the text without everything after that character, and PostgreSQL failed with a database error that didn't name the field. Both now refuse the write with an error that names the field. This covers pages, notes, scopes, links and pins, including their author and position. `upsertPage()`, `addNote()`, `updateNote()` and the agent tools refuse it before they create any scope or parent page. ([#34479](https://github.com/mastra-ai/mastra/pull/34479))
+
+  An importer run that saves such text in its state now fails and keeps its earlier state. PostgreSQL also names the field for timeline and list items, and reads such a path or scope as not found.
+
+- Fixed experiment scores for items whose agent or workflow call failed. A failed item now gets no score, so it no longer raises or lowers the average of a scorer. `compareExperiments` now returns `delta: null` for a scorer when one of the two experiments has no score for it. ([#34655](https://github.com/mastra-ai/mastra/pull/34655))
+
+- Fixed replies moving behind a notification or other signal that arrived after the reply had started. The next run now loads them in the order the model already saw. The save-messages endpoint appends messages with no `createdAt` after earlier messages on the thread, even when the client clock runs ahead. ([#34557](https://github.com/mastra-ai/mastra/pull/34557))
+
+- Fixed evented workflows suspending a run again after it was resumed. When a process stopped inside a `.branch()` with one branch suspended, `restart()` ran the suspended branch again. That second run could suspend the workflow after you resumed it, so `resume()` returned `suspended` and the step's result could be lost. Its work before `suspend()` also ran twice. A restart now runs only the branches that have not finished or suspended. If every branch has already finished or suspended, it runs one of them so the workflow can continue: a finished branch if there is one, otherwise the first suspended branch, which runs again until it suspends. ([#34580](https://github.com/mastra-ai/mastra/pull/34580))
+
 ## 1.92.0-alpha.19
 
 ### Minor Changes
