@@ -24,6 +24,7 @@ const fail = message => {
 };
 
 const manifests = [];
+let consumedChangesets = false;
 const fields = git('diff', '--raw', '--no-renames', '--no-abbrev', '-z', ...range).split('\0');
 for (let i = 0; i + 1 < fields.length; i += 2) {
   const [meta, path] = [fields[i], fields[i + 1]];
@@ -31,7 +32,14 @@ for (let i = 0; i + 1 < fields.length; i += 2) {
   if (status !== 'D' && newMode !== '100644') fail(`${path} has mode ${newMode}; only regular files may change.`);
   if (status === 'M' && (path === 'package.json' || path.endsWith('/package.json'))) manifests.push(path);
   else if ((status === 'A' || status === 'M') && (path === 'CHANGELOG.md' || path.endsWith('/CHANGELOG.md'))) continue;
-  else if (status === 'D' && path.startsWith('.changeset/')) continue;
+  // Versioning consumes pending changesets (top-level .md files); leaving prerelease mode
+  // also deletes pre.json and the changesets archived in .changeset/pre/. config.json,
+  // README.md and anything nested deeper stay.
+  else if (
+    status === 'D' &&
+    (path === '.changeset/pre.json' || /^\.changeset\/(?:pre\/)?(?!README\.md$)[^/]+\.md$/.test(path))
+  )
+    consumedChangesets = true;
   else fail(`${path} (${status}) changed; only package.json versions, CHANGELOG.md and consumed .changeset files may.`);
 }
 
@@ -39,6 +47,7 @@ const read = (rev, path) => JSON.parse(git('show', staged && rev === to ? `:${pa
 const deps = new Set(['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies']);
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const sortedKeys = o => Object.keys(o ?? {}).sort();
+const matches = (pattern, value) => typeof value === 'string' && pattern.test(value);
 for (const path of manifests) {
   const before = read(from, path);
   const after = read(to, path);
@@ -46,15 +55,20 @@ for (const path of manifests) {
     same(sortedKeys(before), sortedKeys(after)) &&
     Object.keys(before).every(key =>
       key === 'version'
-        ? /^[0-9A-Za-z.+-]+$/.test(after.version)
+        ? matches(/^[0-9A-Za-z.+-]+$/, after.version)
         : deps.has(key)
           ? same(sortedKeys(before[key]), sortedKeys(after[key])) &&
             Object.keys(before[key] ?? {}).every(
               dep =>
-                before[key][dep] === after[key][dep] || /^(workspace:)?[0-9A-Za-z.^~<>=|* -]+$/.test(after[key][dep]),
+                before[key][dep] === after[key][dep] ||
+                matches(/^(workspace:)?[0-9A-Za-z.^~<>=|* -]+$/, after[key][dep]),
             )
           : same(before[key], after[key]),
     );
   if (!ok) fail(`${path} changes more than its version and dependency ranges.`);
 }
+// Removing changesets without bumping anything would ship a release that applied none of
+// them, e.g. a commit that only deletes pre.json and the archive.
+if (consumedChangesets && !manifests.some(path => read(from, path).version !== read(to, path).version))
+  fail('Changesets were removed without versioning any package.');
 console.log(`Version changes checked: ${manifests.length} package.json files, versions and dependency ranges only.`);
