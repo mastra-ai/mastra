@@ -419,6 +419,22 @@ export function defineRetentionTests(fixture: StreamsFixture) {
       expect(received.types()).toEqual(['e1', 'e2']);
     });
 
+    // Ids are the server's clock in milliseconds, so the first event of the new
+    // stream can get the id of the last event delivered from the old one.
+    it('delivers an event whose id repeats the last one delivered before the stream was deleted', async () => {
+      const received = collector();
+      await ctx.create().subscribe('topic', received.cb, { startFrom: 'latest' });
+      await ctx.create().publish('topic', makeEvent({ type: 'e1' }));
+      await waitFor(() => received.events.length === 1);
+      const [last] = await ctx.entries('topic');
+      // Another process deletes the stream, and the reader recreates its group.
+      await ctx.create().clearTopic('topic');
+      await waitFor(async () => (await ctx.groups('topic')).length === 1);
+      await ctx.append('topic', storedEvent({ type: 'e2' }), last!.id);
+      await waitFor(() => received.events.length === 2);
+      expect(received.types()).toEqual(['e1', 'e2']);
+    });
+
     it('leaves no stream behind when the last subscriber leaves at the same time', async () => {
       const pubsub = ctx.create({ blockMs: 30_000 });
       const received = collector();

@@ -249,6 +249,23 @@ const DESTROY_GROUP_AND_TRIM_SCRIPT = `${STREAM_LUA}
 `;
 
 /**
+ * Recreate a group whose stream or group was deleted, and refresh the TTL.
+ * A stream that is gone starts over, so every entry it gets is new: read it
+ * from the start. The last delivered id would skip an event published within
+ * the same millisecond, because the new stream can give it that id again.
+ * KEYS[1] stream, ARGV[1] group, ARGV[2] where to continue in a stream that
+ * still exists, ARGV[3] idle TTL ms (0 = none). A group a sibling already
+ * recreated is left as it is.
+ */
+const RECREATE_GROUP_SCRIPT = `
+  local anchor = redis.call("EXISTS", KEYS[1]) == 1 and ARGV[2] or "0"
+  local created = redis.pcall("XGROUP", "CREATE", KEYS[1], ARGV[1], anchor, "MKSTREAM")
+  if created.err and not string.find(created.err, "BUSYGROUP", 1, true) then return created end
+  if tonumber(ARGV[3]) > 0 then redis.call("PEXPIRE", KEYS[1], ARGV[3]) end
+  return 1
+`;
+
+/**
  * Settle a pending entry only if the given consumer still holds it: republish
  * the payload (if any), XACK, and on a listed topic delete the entry once no
  * group needs it. A consumer that lost the entry to a sibling's reclaim must
@@ -2046,36 +2063,23 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
           // Recreate the group after the last delivered stream entry so events
           // published during recovery remain visible. Before the first delivery,
           // preserve the subscription's original earliest/latest anchor.
-          const recoveryAnchor = sub.lastId ?? sub.groupAnchor;
-          const recoveryTtlMs = this.#idleTtlFor(sub.topic);
           try {
-            if (recoveryTtlMs > 0) {
-              // MKSTREAM recreates an (empty) stream key, so the TTL must be
-              // stamped in the same MULTI — a detached PEXPIRE that fails or is
-              // skipped would leave an abandoned-but-recreated topic lingering
-              // forever with no further write to self-heal it. Note that when
-              // the group already exists (a sibling won the race), exec()
-              // throws a MultiErrorReply whose message does NOT contain
-              // "BUSYGROUP" — it lives in err.replies — while the PEXPIRE in
-              // the same transaction still applies, so the TTL is refreshed
-              // even on that path.
-              await this.#writeClient
-                .multi()
-                .xGroupCreate(sub.streamKey, sub.group, recoveryAnchor, { MKSTREAM: true })
-                .pExpire(sub.streamKey, recoveryTtlMs)
-                .exec();
-            } else {
-              await this.#writeClient.xGroupCreate(sub.streamKey, sub.group, recoveryAnchor, { MKSTREAM: true });
-            }
+            // One script, because MKSTREAM recreates an (empty) stream key: a
+            // detached PEXPIRE that fails or is skipped would leave an
+            // abandoned topic lingering with no further write to self-heal it.
+            await this.#writeClient.eval(RECREATE_GROUP_SCRIPT, {
+              keys: [sub.streamKey],
+              arguments: [sub.group, sub.lastId ?? sub.groupAnchor, String(this.#idleTtlFor(sub.topic))],
+            });
             this.#logger?.debug?.('redis-streams: recreated consumer group after NOGROUP', {
               topic: sub.topic,
               group: sub.group,
             });
           } catch (recreateErr) {
-            const rmsg = errorText(recreateErr);
-            if (!rmsg.includes('BUSYGROUP')) {
-              this.#logger?.debug?.('redis-streams: consumer group re-create failed', { topic: sub.topic, err: rmsg });
-            }
+            this.#logger?.debug?.('redis-streams: consumer group re-create failed', {
+              topic: sub.topic,
+              err: errorText(recreateErr),
+            });
           }
         } else {
           this.#logger?.debug?.('redis-streams: xReadGroup failed', {
