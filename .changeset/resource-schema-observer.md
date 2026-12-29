@@ -2,4 +2,4 @@
 "@mastra/memory": patch
 ---
 
-Fix resource-scoped observation failing when the Observer manages working memory with a schema across multiple chats.
+Fixed resource-scoped observation failing when the Observer manages working memory and extraction is structured, such as with a working memory schema.
