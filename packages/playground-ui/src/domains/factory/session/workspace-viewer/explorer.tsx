@@ -54,6 +54,11 @@ export function Explorer({ state, data, subject, repositoryProviders, unavailabl
     setJumpedTo(path);
     diffsRef.current?.scrollToFile(path);
   };
+  const searchButtonRef = useRef<HTMLButtonElement>(null);
+  const closeSearch = () => {
+    actions.setQuery(undefined);
+    searchButtonRef.current?.focus();
+  };
   const changes = patches.status === 'ready' && patches.value.changes.length > 0 ? patches.value : undefined;
 
   const back = (
@@ -80,7 +85,7 @@ export function Explorer({ state, data, subject, repositoryProviders, unavailabl
       {!twoPanes && inChanges && changes ? (
         <JumpToFile changes={changes} repositoryProviders={repositoryProviders} onJump={jump} />
       ) : null}
-      <ExplorerActions state={state} data={data} />
+      <ExplorerActions state={state} data={data} searchButtonRef={searchButtonRef} />
     </div>
   );
 
@@ -98,7 +103,13 @@ export function Explorer({ state, data, subject, repositoryProviders, unavailabl
       </ScrollArea>
     ) : null
   ) : (
-    <FilesPane state={state} data={data} repositoryProviders={repositoryProviders} unavailable={unavailable} />
+    <FilesPane
+      state={state}
+      data={data}
+      repositoryProviders={repositoryProviders}
+      onSearchClose={closeSearch}
+      unavailable={unavailable}
+    />
   );
   const content = inChanges ? (
     <section

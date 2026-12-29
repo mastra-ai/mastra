@@ -8,6 +8,8 @@ export type UseInViewOptions = {
    * into view inside that container.
    */
   root?: RefObject<HTMLElement | null>;
+  /** Grows the root's box, in CSS margin syntax, so an element counts as in view before it shows. */
+  rootMargin?: string;
 };
 
 /**
@@ -19,9 +21,9 @@ export type UseInViewOptions = {
  * ancestor `root` ref, which React assigns after descendant refs, is already
  * populated when the observer is constructed.
  */
-export const useInView = ({ root }: UseInViewOptions = {}) => {
+export const useInView = ({ root, rootMargin }: UseInViewOptions = {}) => {
   const [inView, setInView] = useState(false);
-  const [node, setRef] = useState<HTMLDivElement | null>(null);
+  const [node, setRef] = useState<HTMLElement | null>(null);
 
   useEffect(() => {
     if (!node) return;
@@ -31,11 +33,11 @@ export const useInView = ({ root }: UseInViewOptions = {}) => {
         if (!entry) return;
         setInView(entry.isIntersecting);
       },
-      { root: root?.current ?? null },
+      { root: root?.current ?? null, rootMargin },
     );
     observer.observe(node);
     return () => observer.disconnect();
-  }, [node, root]);
+  }, [node, root, rootMargin]);
 
   return { inView, setRef };
 };

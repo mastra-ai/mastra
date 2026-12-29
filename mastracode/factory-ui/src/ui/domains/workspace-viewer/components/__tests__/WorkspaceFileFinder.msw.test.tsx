@@ -172,6 +172,7 @@ describe('Go to file', () => {
     const viewer = await screen.findByLabelText('Workspace file viewer');
     await waitFor(() => expect(viewer).toHaveTextContent(`${chosen}`));
     expect(fileRequests).toEqual([chosen]);
+    expect(screen.getByRole('button', { name: 'Go to file' })).toHaveFocus();
   });
 
   it('closes the search with Escape and shows the tree again', async () => {
@@ -187,6 +188,7 @@ describe('Go to file', () => {
     expect(screen.queryByRole('combobox', { name: 'Go to file' })).not.toBeInTheDocument();
     expect(screen.queryByRole('listbox', { name: 'Files found' })).not.toBeInTheDocument();
     expect(screen.getByText('README.md')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Go to file' })).toHaveFocus();
   });
 
   it('opens a file inside a hidden folder where the tree can show it', async () => {

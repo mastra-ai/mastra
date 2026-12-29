@@ -72,7 +72,8 @@ export function buildBrowserRows(root: WorkspaceTreeListing, state: BrowserTreeS
       const expanded = isFolder(entry) ? (state.open[entry.path] ?? false) : undefined;
       rows.push({
         kind: 'entry',
-        id: entry.path,
+        // The folder it starts at: the row stays the same one, focus included, as folders join its label.
+        id: first.path,
         entry,
         label,
         expanded,

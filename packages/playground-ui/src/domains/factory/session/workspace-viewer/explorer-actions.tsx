@@ -1,5 +1,6 @@
 import type { WorkspaceViewerData } from '@mastra/react/hooks/factory';
 import { useContext } from 'react';
+import type { Ref } from 'react';
 
 import { WorkspacePanelContext } from '../frame/workspace-panel-context';
 import type { WorkspaceViewerState } from './use-workspace-viewer-state';
@@ -10,13 +11,22 @@ import { IconMagnifyingGlass } from '@/ds/icons/central/IconMagnifyingGlass';
 import { IconMinimize45 } from '@/ds/icons/central/IconMinimize45';
 
 /** Finding a file, what else the view can do, and its size where the panel has room to grow. */
-export function ExplorerActions({ state, data }: { state: WorkspaceViewerState; data: WorkspaceViewerData }) {
+export function ExplorerActions({
+  state,
+  data,
+  searchButtonRef,
+}: {
+  state: WorkspaceViewerState;
+  data: WorkspaceViewerData;
+  searchButtonRef: Ref<HTMLButtonElement>;
+}) {
   const { view, query, showHidden, expanded, actions } = state;
   const docked = useContext(WorkspacePanelContext)?.docked ?? false;
   const { file } = data;
   return (
     <>
       <Button
+        ref={searchButtonRef}
         size="icon-sm"
         variant="ghost"
         tooltip="Go to file"

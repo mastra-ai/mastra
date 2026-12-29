@@ -1,8 +1,8 @@
-import { screen, waitFor, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { UserEvent } from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { WorkspaceChangePatches, WorkspaceChanges, WorkspaceChangesScope } from '@internal/factory-contract';
 import { server } from '../../../../../../e2e/ui/msw-server';
@@ -109,6 +109,22 @@ function pendingChangesHandler() {
   );
 }
 
+/** jsdom lays nothing out, so the test says which block of lines the screen is on. */
+function stubScreen() {
+  const watched: { block: Element; show: (inView: boolean) => void }[] = [];
+  vi.stubGlobal(
+    'IntersectionObserver',
+    class {
+      constructor(private readonly callback: (entries: { isIntersecting: boolean }[]) => void) {}
+      observe(block: Element) {
+        watched.push({ block, show: inView => this.callback([{ isIntersecting: inView }]) });
+      }
+      disconnect() {}
+    },
+  );
+  return (shown: number) => act(() => watched.forEach(({ show }, at) => show(at === shown)));
+}
+
 async function openFiles(user: UserEvent) {
   await user.click(await screen.findByRole('button', { name: /^Changes(,|$)/ }));
   const showFiles = screen.queryByRole('button', { name: 'Show files' });
@@ -154,6 +170,8 @@ function diffLayoutOf(panel: HTMLElement) {
     ?.getAttribute('data-diff-type');
 }
 
+afterEach(() => vi.unstubAllGlobals());
+
 describe('SessionWorkspace', () => {
   describe('when a file preview needs syntax highlighting', () => {
     it.each([typescriptFile, htmlFile])('renders $path as safe text and then colors its tokens', async file => {
@@ -178,7 +196,8 @@ describe('SessionWorkspace', () => {
       expect(viewer.querySelector('script')).toBeNull();
     });
 
-    it('shows the whole of a file too large to color', async () => {
+    it('draws only the lines near the screen of a file too large to color', async () => {
+      const scrollToBlock = stubScreen();
       installHandlers();
       server.use(
         treeHolding(largeTypescriptFile.path),
@@ -191,7 +210,15 @@ describe('SessionWorkspace', () => {
       await user.click(await screen.findByText(largeTypescriptFile.name));
 
       const viewer = await screen.findByLabelText('Workspace file viewer');
-      await waitFor(() => expect(viewer.querySelector('pre')?.textContent).toBe(`${largeTypescriptFile.content}\n`));
+      const shownLines = () => Array.from(viewer.querySelectorAll('[data-line]'), line => line.textContent);
+      const fileLines = `${largeTypescriptFile.content}`.split('\n').map(line => `${line}\n`);
+      await waitFor(() => expect(viewer.querySelector('pre')).toBeInTheDocument());
+
+      scrollToBlock(0);
+      expect(shownLines()).toEqual(fileLines.slice(0, 64));
+
+      scrollToBlock(10);
+      expect(shownLines()).toEqual(fileLines.slice(640, 704));
     });
 
     it('shows unknown languages as literal plain text', async () => {
@@ -412,6 +439,22 @@ describe('SessionWorkspace', () => {
       await user.click(screen.getByText('docs'));
       expect(await screen.findByText('guide.md')).toBeInTheDocument();
       expect(requested).toEqual(['', 'packages', 'packages/docs']);
+    });
+
+    it('keeps the keyboard on a folder whose row grows to the only folder inside it', async () => {
+      installHandlers();
+      server.use(treeHolding('packages/react/index.ts'));
+      const user = userEvent.setup();
+      renderWithProviders(<OpenSessionWorkspace workspacePath={WORKSPACE} />);
+      await openFiles(user);
+      const folder = await screen.findByRole('treeitem', { name: /^packages/ });
+      act(() => folder.focus());
+
+      await user.keyboard('{ArrowRight}');
+
+      await screen.findByText('index.ts');
+      const grown = screen.getByRole('treeitem', { name: /packages\/react/ });
+      expect(grown).toHaveFocus();
     });
 
     it('refetches every open folder on refresh', async () => {
