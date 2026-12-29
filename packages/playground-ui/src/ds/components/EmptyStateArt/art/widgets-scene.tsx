@@ -1,5 +1,6 @@
 import { s } from './scene-style';
 import type { SceneProps } from './scene-style';
+import './widgets-scene.css';
 
 export function WidgetsScene({ id }: SceneProps) {
   return (

@@ -244,6 +244,7 @@ jobs:
       experiment_worker_e2e_changed: ${{ steps.compute.outputs.experiment_worker_e2e_changed }}
       mastracode_e2e_changed: ${{ steps.compute.outputs.mastracode_e2e_changed }}
       durable_streams_changed: ${{ steps.compute.outputs.durable_streams_changed }}
+      valkey_streams_changed: ${{ steps.compute.outputs.valkey_streams_changed }}
       stores_changed: ${{ steps.compute.outputs.stores_changed }}
       selected_stores: ${{ steps.compute.outputs.selected_stores }}
       workspaces_changed: ${{ steps.compute.outputs.workspaces_changed }}
@@ -363,6 +364,7 @@ jobs:
       e2e_test_files: ${{ needs.affected-tests.outputs.e2e_test_files }}
       run_full: ${{ needs.affected-tests.outputs.run_full }}
       durable_streams_changed: ${{ needs.affected-tests.outputs.durable_streams_changed }}
+      valkey_streams_changed: ${{ needs.affected-tests.outputs.valkey_streams_changed }}
     secrets:
       TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
       TURBO_TEAM: ${{ secrets.TURBO_TEAM }}

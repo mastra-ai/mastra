@@ -18,12 +18,15 @@ describe('schema setup across databases', () => {
     await admin.query(`CREATE DATABASE ${databaseB}`);
   });
 
+  // DROP DATABASE waits for a server-wide checkpoint. While the other workers write, that means
+  // first finishing any checkpoint already in progress, then flushing their dirty buffers and
+  // fsyncing ~180k files: about 6 s on a normal runner, over 10 s on a slower disk.
   afterAll(async () => {
     await Promise.all(stores.map(store => store.close()));
     await admin.query(`DROP DATABASE IF EXISTS ${databaseA} WITH (FORCE)`);
     await admin.query(`DROP DATABASE IF EXISTS ${databaseB} WITH (FORCE)`);
     await admin.end();
-  });
+  }, 60_000);
 
   it('creates the schema in a second database that shares the schema name', async () => {
     const schemaName = 'tenant_schema';

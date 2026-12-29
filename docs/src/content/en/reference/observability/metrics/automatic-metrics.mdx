@@ -75,6 +75,8 @@ To price token usage in your own code with the same prices and rules, use [`esti
 
 Cost context is attached to token metrics when the provider reports a valid cost for every completed model step or when the pricing registry has a matching entry for the provider and model. Mastra sums the per-step provider costs into one query total. If any completed step lacks a valid reported cost, Mastra uses the pricing registry instead of reporting a partial total. If neither source is available, token metrics are still emitted without cost fields.
 
+Mastra reads the reported cost from `openrouter.usage.cost` for OpenRouter and from `<provider>.cost` in the provider metadata for other providers, such as `gateway.cost` for Vercel AI Gateway. The value is in USD. A [custom gateway](/models/gateways/custom-gateways#reported-cost) can report a cost the same way.
+
 A caller-supplied `costContext` takes precedence over provider-reported costs and pricing registry estimates. Provider-reported totals use `costMetadata.source: 'provider_reported'`, `costMetadata.scope: 'query_total'`, and `costMetadata.reportedStepCount` to identify the source, scope, and number of completed steps included in the total.
 
 ### Where prices come from

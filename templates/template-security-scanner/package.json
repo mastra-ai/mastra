@@ -58,8 +58,8 @@
   "devDependencies": {
     "@types/dockerode": "^3.3.47",
     "@types/node": "^24.0.0",
-    "@types/react": "^19.0.0",
-    "@types/react-dom": "^19.0.0",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
     "@types/tar-stream": "^3.1.5",
     "esbuild": "0.28.2",
     "jsdom": "^26.1.0",

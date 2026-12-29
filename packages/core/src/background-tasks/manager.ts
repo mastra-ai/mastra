@@ -161,6 +161,9 @@ export class BackgroundTaskManager {
   // duration in case the event is lost.
   private inFlightPortableResumes = new Map<string, { agentId: string; suspendedAt: number | null; until: number }>();
   private drainingPending = false;
+  // Saves of task results into a stored thread, keyed by thread ID, so they take turns.
+  // Each entry removes itself when the last queued save releases it.
+  private threadResultSaves = new Map<string, Promise<void>>();
 
   // Task IDs this manager currently holds an execution lease for. Populated on
   // a successful claim and drained by the lease heartbeat, which renews each
@@ -446,6 +449,24 @@ export class BackgroundTaskManager {
    */
   deregisterTaskContext(taskId: string): void {
     this.taskContexts.delete(taskId);
+  }
+
+  /**
+   * @internal Waits for earlier saves of task results into `threadId` by this manager, so
+   * saves that rewrite whole stored messages don't undo each other. Call the returned
+   * function when the save is done.
+   */
+  async acquireThreadResultSave(threadId: string): Promise<() => void> {
+    const previous = this.threadResultSaves.get(threadId) ?? Promise.resolve();
+    let release!: () => void;
+    const done = new Promise<void>(resolve => (release = resolve));
+    const current = previous.then(() => done);
+    this.threadResultSaves.set(threadId, current);
+    await previous;
+    return () => {
+      release();
+      if (this.threadResultSaves.get(threadId) === current) this.threadResultSaves.delete(threadId);
+    };
   }
 
   /** @internal — called by the workflow step immediately before executor invocation. */
@@ -909,7 +930,7 @@ export class BackgroundTaskManager {
 
   /**
    * Returns a promise that resolves when the next task from the given set
-   * reaches a terminal state.
+   * reaches a terminal state, or a state `settlesOn` accepts.
    */
   async waitForNextTask(
     taskIds: string[],
@@ -918,13 +939,15 @@ export class BackgroundTaskManager {
       onProgress?: (elapsedMs: number) => void;
       progressIntervalMs?: number;
       abortSignal?: AbortSignal;
+      settlesOn?: (task: BackgroundTask) => boolean;
     },
   ): Promise<BackgroundTask> {
     const storage = await this.getStorage();
+    const settled = (task: BackgroundTask) => isTerminalStatus(task.status) || options?.settlesOn?.(task) === true;
 
     for (const id of taskIds) {
       const task = await storage.getTask(id);
-      if (task && isTerminalStatus(task.status)) {
+      if (task && settled(task)) {
         return task;
       }
     }
@@ -968,7 +991,7 @@ export class BackgroundTaskManager {
       pollInterval = setInterval(async () => {
         for (const id of taskIds) {
           const task = await storage.getTask(id);
-          if (task && isTerminalStatus(task.status)) {
+          if (task && settled(task)) {
             cleanup();
             resolve(task);
             return;
@@ -1009,6 +1032,8 @@ export class BackgroundTaskManager {
     abortSignal?: AbortSignal;
     includeExisting?: boolean;
     allResources?: boolean;
+    /** Called once the live subscription is in place (or failed). Events published before this are not delivered. */
+    onSubscribed?: () => void;
   }): ReadableStream<Record<string, unknown>> {
     const manager = this;
     const pubsub = this.pubsub;
@@ -1021,6 +1046,7 @@ export class BackgroundTaskManager {
       taskId,
       includeExisting = true,
       allResources = false,
+      onSubscribed,
     } = options ?? {};
     const matchesResource = (taskResourceId: string | null | undefined) => {
       if (resourceId !== undefined) return taskResourceId === resourceId;
@@ -1049,6 +1075,11 @@ export class BackgroundTaskManager {
 
     return new ReadableStream({
       async start(controller) {
+        // Tasks whose state a live event replaced while the snapshot read was
+        // pending; their snapshot row may be older, so it must not follow.
+        // Progress output does not replace state, so it is not recorded.
+        const liveTaskIds = new Set<string>();
+        let snapshotPending = includeExisting;
         // 1. Subscribe to live events first (so we don't miss anything between snapshot and subscribe)
         const handler = async (event: Event) => {
           const status = EVENT_STATUS_MAP[event.type];
@@ -1060,6 +1091,7 @@ export class BackgroundTaskManager {
           if (threadId && data.threadId !== threadId) return;
           if (!matchesResource(data.resourceId)) return;
           if (taskId && data.taskId !== taskId) return;
+          if (snapshotPending && event.type !== 'task.output') liveTaskIds.add(data.taskId);
 
           const payload: Record<string, unknown> = {
             taskId: data.taskId,
@@ -1109,7 +1141,14 @@ export class BackgroundTaskManager {
           }
         };
 
-        await pubsub.subscribe(TOPIC_RESULT, handler);
+        // Live events only: tasks that already exist come from the `includeExisting` snapshot. A
+        // retaining transport (Redis Streams) would otherwise replay an earlier run's completion
+        // into this stream and trigger an extra continuation turn.
+        try {
+          await pubsub.subscribe(TOPIC_RESULT, handler, { startFrom: 'latest' });
+        } finally {
+          onSubscribed?.();
+        }
 
         const close = () => {
           void pubsub.unsubscribe(TOPIC_RESULT, handler);
@@ -1127,56 +1166,58 @@ export class BackgroundTaskManager {
 
         // 2. Emit snapshot of existing in-flight tasks (running + suspended).
         if (!includeExisting) return;
+        const snapshotChunk = (task: BackgroundTask) => {
+          const base = {
+            taskId: task.id,
+            toolName: task.toolName,
+            toolCallId: task.toolCallId,
+            agentId: task.agentId,
+            runId: task.runId,
+            args: task.args,
+          };
+          return task.status === 'suspended'
+            ? {
+                type: 'background-task-suspended',
+                payload: { ...base, suspendPayload: task.suspendPayload, suspendedAt: task.suspendedAt },
+              }
+            : { type: 'background-task-running', payload: { ...base, startedAt: task.startedAt } };
+        };
         try {
           const storage = await manager.getStorage();
-          if (taskId) {
-            const task = await storage.getTask(taskId);
-            if (task && task.status === 'running' && matchesResource(task.resourceId)) {
-              controller.enqueue({
-                type: 'background-task-running',
-                payload: {
-                  taskId: task.id,
-                  toolName: task.toolName,
-                  toolCallId: task.toolCallId,
-                  agentId: task.agentId,
-                  runId: task.runId,
-                  startedAt: task.startedAt,
-                  args: task.args,
-                },
-              });
-            }
-          } else {
-            const { tasks: existing } = await storage.listTasks({
-              agentId,
-              runId,
-              threadId,
-              resourceId,
-              status: ['running'],
-            });
+          const existing = taskId
+            ? [await storage.getTask(taskId)].filter(
+                (task): task is BackgroundTask =>
+                  !!task &&
+                  (task.status === 'running' || task.status === 'suspended') &&
+                  (!agentId || task.agentId === agentId) &&
+                  (!runId || task.runId === runId) &&
+                  (!threadId || task.threadId === threadId),
+              )
+            : (
+                await storage.listTasks({
+                  agentId,
+                  runId,
+                  threadId,
+                  resourceId,
+                  status: ['running', 'suspended'],
+                })
+              ).tasks;
 
-            for (const task of existing) {
-              if (abortSignal?.aborted) break;
-              if (!matchesResource(task.resourceId)) continue;
-              try {
-                controller.enqueue({
-                  type: 'background-task-running',
-                  payload: {
-                    taskId: task.id,
-                    toolName: task.toolName,
-                    toolCallId: task.toolCallId,
-                    agentId: task.agentId,
-                    runId: task.runId,
-                    startedAt: task.startedAt,
-                    args: task.args,
-                  },
-                });
-              } catch {
-                break;
-              }
+          for (const task of existing) {
+            if (abortSignal?.aborted) break;
+            if (!matchesResource(task.resourceId)) continue;
+            if (liveTaskIds.has(task.id)) continue;
+            try {
+              controller.enqueue(snapshotChunk(task));
+            } catch {
+              break;
             }
           }
         } catch {
           // Storage not available — continue with live events only
+        } finally {
+          snapshotPending = false;
+          liveTaskIds.clear();
         }
       },
     });

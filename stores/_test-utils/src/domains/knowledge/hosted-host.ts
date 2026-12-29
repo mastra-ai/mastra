@@ -10,13 +10,12 @@ import type {
   KnowledgeImporterServiceHost,
 } from '@mastra/core/knowledge';
 import type { MastraCompositeStore } from '@mastra/core/storage';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { KnowledgeImporterHostFixture } from './importer-host';
 
-/** Lease short enough to lapse in a test, long enough that a live runner renews it comfortably. */
-const LEASE_MS = 600;
-const lapse = () => new Promise(resolve => setTimeout(resolve, LEASE_MS + 250));
+// Live runs must outlast the test, even when the database is slow.
+const LEASE_MS = 3_600_000;
 
 /**
  * A service host (`createKnowledgeImporterHost` with `leaseMs`, r352 S1–S5): Platform's
@@ -52,7 +51,20 @@ export function createKnowledgeHostedImporterHostTests(
     };
     const guard = async () => (await knowledge.getStorage()).importers!.readWriterGuard();
     const runRow = async (runId: string) => (await knowledge.getStorage()).importers!.getRun(runId);
-    return { knowledge, host, scopeExists, guard, runRow };
+    // Transactions can create new importer views. Move only their lease clock, not the
+    // process clock that also drives transaction timeouts. Restore it before the next run.
+    async function advanceClock<T>(ms: number, check: () => Promise<T>) {
+      const importers = (await knowledge.getStorage()).importers!;
+      const now = await importers.now();
+      const proto: typeof importers = Object.getPrototypeOf(importers);
+      const clock = vi.spyOn(proto, 'now').mockResolvedValue(new Date(now.getTime() + ms));
+      try {
+        return await check();
+      } finally {
+        clock.mockRestore();
+      }
+    }
+    return { knowledge, host, scopeExists, guard, runRow, advanceClock };
   }
 
   async function start(host: KnowledgeImporterServiceHost, options = {}) {
@@ -91,37 +103,50 @@ export function createKnowledgeHostedImporterHostTests(
 
   describe('service importer host: lease (S1)', () => {
     it('admits heartbeats, flushes and finish while the lease is renewed', async () => {
-      const { host } = setup();
+      const { host, knowledge, advanceClock } = setup();
       const run = await start(host);
       await flush(host, run, 1, 'one');
-      for (let i = 0; i < 3; i++) {
-        await new Promise(resolve => setTimeout(resolve, LEASE_MS / 3));
+      // Heartbeats write real database time. Age the start by half a lease instead
+      // of faking the write, then cross the original expiry but not the renewed one.
+      const importers = (await knowledge.getStorage()).importers!;
+      const proto: typeof importers = Object.getPrototypeOf(importers);
+      const lockRun = proto.lockRun;
+      const aged = vi.spyOn(proto, 'lockRun').mockImplementation(async function (this: typeof importers, id) {
+        const row = await lockRun.call(this, id);
+        return row && { ...row, startedAt: new Date(row.startedAt.getTime() - LEASE_MS / 2) };
+      });
+      try {
         expect(await host.heartbeat(run.runId, run.generation)).toEqual({ cancel: false });
+        await advanceClock((3 * LEASE_MS) / 4, async () => {
+          await flush(host, run, 2, 'two');
+          await expect(host.finishRun(finishOf(run, 2))).resolves.toMatchObject({ outcome: 'succeeded' });
+        });
+      } finally {
+        aged.mockRestore();
       }
-      await flush(host, run, 2, 'two');
-      await expect(host.finishRun(finishOf(run, 2))).resolves.toMatchObject({ outcome: 'succeeded' });
     });
 
     it('refuses a heartbeat, a new flush and a finish once the lease lapsed, and the heartbeat does not revive it', async () => {
-      const { host, runRow } = setup();
+      const { host, runRow, advanceClock } = setup();
       const run = await start(host);
       const first = await flush(host, run, 1, 'one');
       const renewed = (await runRow(run.runId))!.heartbeatAt;
-      await lapse();
-
-      await expect(host.heartbeat(run.runId, run.generation)).rejects.toMatchObject(conflict('run_not_active'));
-      expect((await runRow(run.runId))!.heartbeatAt).toEqual(renewed);
-      await expect(flush(host, run, 2, 'two')).rejects.toMatchObject(conflict('run_not_active'));
-      await expect(host.finishRun(finishOf(run, 1))).rejects.toMatchObject(conflict('run_not_active'));
-      // A committed receipt never depends on the run still being live.
-      await expect(flush(host, run, 1, 'one')).resolves.toEqual(first);
+      await advanceClock(LEASE_MS, async () => {
+        await expect(host.heartbeat(run.runId, run.generation)).rejects.toMatchObject(conflict('run_not_active'));
+        expect((await runRow(run.runId))!.heartbeatAt).toEqual(renewed);
+        await expect(flush(host, run, 2, 'two')).rejects.toMatchObject(conflict('run_not_active'));
+        await expect(host.finishRun(finishOf(run, 1))).rejects.toMatchObject(conflict('run_not_active'));
+        // A committed receipt never depends on the run still being live.
+        await expect(flush(host, run, 1, 'one')).resolves.toEqual(first);
+      });
     });
 
     it('refuses a finish past the run deadline even while the lease holds', async () => {
-      const { host } = setup();
-      const run = await start(host, { deadline: Date.now() + 300 });
-      await new Promise(resolve => setTimeout(resolve, 400));
-      await expect(host.finishRun(finishOf(run, 0))).rejects.toMatchObject(conflict('run_not_active'));
+      const { host, advanceClock } = setup();
+      const run = await start(host, { deadline: Date.now() + LEASE_MS / 4 });
+      await expect(advanceClock(LEASE_MS / 2, () => host.finishRun(finishOf(run, 0)))).rejects.toMatchObject(
+        conflict('run_not_active'),
+      );
     });
 
     it('answers a heartbeat on a canceled run with cancel and does not renew it', async () => {
@@ -137,18 +162,16 @@ export function createKnowledgeHostedImporterHostTests(
 
   describe('service importer host: expiry sweep and marked abandonment (S2, S3)', () => {
     it('ends runs past their lease or deadline, marked as ended by the host', async () => {
-      const { host, runRow } = setup();
+      const { host, runRow, advanceClock } = setup();
       const lapsed = await start(host);
-      await lapse();
-      expect((await host.expireRuns()).expired).toEqual([lapsed.runId]);
+      expect((await advanceClock(LEASE_MS, () => host.expireRuns())).expired).toEqual([lapsed.runId]);
       expect(await runRow(lapsed.runId)).toMatchObject({
         status: 'failed',
         finish: expect.objectContaining({ by: 'host', error: expect.objectContaining({ code: 'lease_expired' }) }),
       });
 
-      const late = await start(host, { deadline: Date.now() + 200 });
-      await new Promise(resolve => setTimeout(resolve, 300));
-      expect((await host.expireRuns()).expired).toEqual([late.runId]);
+      const late = await start(host, { deadline: Date.now() + LEASE_MS / 4 });
+      expect((await advanceClock(LEASE_MS / 2, () => host.expireRuns())).expired).toEqual([late.runId]);
       expect((await runRow(late.runId))!.finish).toMatchObject({
         by: 'host',
         error: expect.objectContaining({ code: 'deadline_exceeded' }),
@@ -157,11 +180,10 @@ export function createKnowledgeHostedImporterHostTests(
     });
 
     it('ends a canceled run that lapsed as canceled, without chaining', async () => {
-      const { host, runRow } = setup();
+      const { host, runRow, advanceClock } = setup();
       const run = await start(host);
       await host.requestCancel(run.runId);
-      await lapse();
-      expect((await host.expireRuns()).expired).toEqual([run.runId]);
+      expect((await advanceClock(LEASE_MS, () => host.expireRuns())).expired).toEqual([run.runId]);
       expect(await runRow(run.runId)).toMatchObject({
         status: 'canceled',
         finish: expect.objectContaining({ by: 'host', chain: false }),
@@ -176,11 +198,10 @@ export function createKnowledgeHostedImporterHostTests(
     });
 
     it("refuses the app's finish after the host ended the run, but still replays its committed flushes", async () => {
-      const { host } = setup();
+      const { host, advanceClock } = setup();
       const run = await start(host);
       const first = await flush(host, run, 1, 'one');
-      await lapse();
-      await host.expireRuns();
+      await advanceClock(LEASE_MS, () => host.expireRuns());
       await expect(host.finishRun(finishOf(run, 1))).rejects.toMatchObject(conflict('run_not_active'));
       await expect(flush(host, run, 1, 'one')).resolves.toEqual(first);
       await expect(flush(host, run, 1, 'changed')).rejects.toMatchObject(conflict('digest_mismatch'));
@@ -201,10 +222,9 @@ export function createKnowledgeHostedImporterHostTests(
     });
 
     it('reads the receipt the host recorded for a run it ended, canceled ones included', async () => {
-      const { host } = setup();
+      const { host, advanceClock } = setup();
       const lapsed = await start(host);
-      await lapse();
-      await host.expireRuns();
+      await advanceClock(LEASE_MS, () => host.expireRuns());
       expect(await host.readRun(lapsed.runId)).toMatchObject({
         status: 'failed',
         receipt: { outcome: 'failed', chain: false, error: expect.objectContaining({ code: 'lease_expired' }) },

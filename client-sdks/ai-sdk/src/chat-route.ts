@@ -1167,7 +1167,8 @@ export function chatRoute<OUTPUT = undefined, UI_MESSAGE extends SupportedUIMess
         return new Response(null, { status: 204 });
       }
       const runRecord = await agentObj.__getRunRecord(runId);
-      if (!runRecord || runRecord.status === 'finished') {
+      // A suspended run emits nothing until it is resumed, so following it would hold the client open.
+      if (!runRecord || runRecord.status !== 'running') {
         return new Response(null, { status: 204 });
       }
 
@@ -1175,7 +1176,7 @@ export function chatRoute<OUTPUT = undefined, UI_MESSAGE extends SupportedUIMess
         return new Response(null, { status: 404 });
       }
 
-      const observed = await agentObj.observe(runId);
+      const observed = await agentObj.observe(runId, { closeOnSuspend: true });
       const uiMessageStream = createChatUIMessageStream({
         result: observed.output,
         messages: [],

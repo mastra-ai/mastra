@@ -37,3 +37,14 @@ it('refuses unsupported ranges without retrying a broader query', async () => {
   await store.listPageActivity({ read: 'all' });
   expect(send.mock.lastCall?.[0]).toMatch(/\/listPageActivity$/);
 });
+
+it('rejects folderId rather than letting a service ignore it', async () => {
+  const send = vi.fn();
+  vi.stubGlobal('fetch', send);
+  const store = await storage();
+  expect(store.getCapabilities().supportsActivityFolder).not.toBe(true);
+  await expect(store.listPageActivity({ read: 'all', order: 'asc', folderId: 'folder' })).rejects.toBeInstanceOf(
+    KnowledgeUnsupportedCapabilityError,
+  );
+  expect(send).not.toHaveBeenCalled();
+});

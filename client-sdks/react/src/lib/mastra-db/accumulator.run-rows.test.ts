@@ -66,6 +66,28 @@ const states = (row: MastraDBMessage | undefined) =>
     .map(part => (part as { state?: string }).state);
 
 describe('live rows match stored rows', () => {
+  it.each([
+    ['pending', [pending('u2', 'Also this')]],
+    ['delivered', [pending('u2', 'Also this'), userMessage('u2', 'Also this')]],
+  ])('keeps a failure on its run when a mid-step message is %s (#34053)', (_state, message) => {
+    const rows = run([
+      start('a1'),
+      stepStart('a1'),
+      ...text('t1', 'Before. '),
+      ...message,
+      c('error', { payload: { error: 'timed out' } }),
+    ]);
+    expect(rows.map(row => row.role)).toEqual(['assistant', 'assistant', 'user']);
+    expect(rows[0]!.id).toBe('a1');
+    expect(rows[1]!.content.metadata?.status).toBe('error');
+    expect(rows[2]!.id).toBe('u2');
+  });
+
+  it('adds a failure at the end when its run has no reply yet', () => {
+    const rows = run([pending('u2', 'Hello'), c('error', { payload: { error: 'timed out' } })]);
+    expect(rows.map(row => row.role)).toEqual(['user', 'assistant']);
+  });
+
   it('keeps the rest of a step on the open reply after a mid-step user message', () => {
     const rows = run([
       start('a1'),

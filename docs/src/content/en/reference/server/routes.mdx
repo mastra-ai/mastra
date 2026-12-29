@@ -227,6 +227,10 @@ The route returns:
 | `GET` | `/api/workflows/:workflowId/runs` | List workflow runs |
 | `GET` | `/api/workflows/:workflowId/runs/:runId` | Get specific run |
 
+### List runs pagination
+
+`GET /api/workflows/:workflowId/runs` returns one page of runs at a time. Use `page` (starts at `0`) and `perPage` to move through them. `perPage` defaults to `100`, and a value above `100` returns a `400` error. The response's `total` is the number of runs across all pages.
+
 ### Run counts response
 
 The `/api/workflows/run-counts` endpoint returns counts of `running` and [`suspended`](/docs/workflows/suspend-and-resume) runs for every registered workflow. The record is keyed by the workflow's registry key from the Mastra config, and the server may cache the response for a few seconds:

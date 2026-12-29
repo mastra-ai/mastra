@@ -229,6 +229,8 @@ export type LoopConfig<OUTPUT = undefined> = {
   beforeDeadlineSave?: () => Promise<boolean | void>;
   /** @internal Runs when an output processor trips during the total-deadline pass. */
   onDeadlineTripwire?: (turn: MessageList) => Promise<void>;
+  /** @internal Wraps the output processors that run once the model is done. They also save the reply. */
+  whileSavingReply?: <T>(save: () => Promise<T>) => Promise<T>;
 };
 
 /**

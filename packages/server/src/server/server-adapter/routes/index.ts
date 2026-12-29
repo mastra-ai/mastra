@@ -266,6 +266,17 @@ export const ALL_SERVER_ROUTES: readonly ServerRoute[] = [
  */
 export const SERVER_ROUTES: readonly ServerRoute[] = ALL_SERVER_ROUTES.filter(route => !OPT_IN_ROUTE_SET.has(route));
 
+const VAULT_ROUTE_SET = new Set<ServerRoute>(VAULT_ROUTES);
+
+/**
+ * The {@link SERVER_ROUTES} this Mastra instance mounts. Vault routes are left out unless a Vault is configured.
+ */
+export function getServerRoutes(mastra: Mastra): readonly ServerRoute[] {
+  // Older @mastra/core versions have no getVault().
+  if ((mastra as Partial<Pick<Mastra, 'getVault'>>).getVault?.()) return SERVER_ROUTES;
+  return SERVER_ROUTES.filter(route => !VAULT_ROUTE_SET.has(route));
+}
+
 /**
  * Union type of all individual route arrays.
  * Built from the per-domain `as const` tuples to preserve each route's specific schema types.

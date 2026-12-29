@@ -1,6 +1,7 @@
 name: Publish to npm
-# Dane finds the run it dispatched by this title, and tells an alpha publish
-# from a stable one on the same commit.
+# Whoever dispatched the run (the reilly-mastra-bot release app, or a person)
+# finds it by this title, and tells an alpha publish from a stable one on the
+# same commit.
 run-name: npm publish ${{ inputs.publish_type }} on ${{ github.ref_name }}
 
 permissions:
@@ -29,16 +30,13 @@ on:
         required: false
         type: boolean
         default: false
-  push:
-    branches:
-      - main
 
 concurrency: ${{ github.workflow }}-${{ github.ref }}
 
 jobs:
   # ===========================================
-  # PRERELEASE: Triggered on push to main/0.x, or dispatched (Dane dispatches
-  # it on the open release branch once its checks are green).
+  # PRERELEASE: Dispatched by the reilly-mastra-bot release app on the open
+  # release branch once its checks are green, or by hand.
   # ===========================================
   # The full build (docs site included) needs more memory than a GitHub-hosted
   # runner has: there it hung until GitHub dropped the runner. It runs here on
@@ -48,10 +46,8 @@ jobs:
   prerelease_build:
     if: |
       github.repository == 'mastra-ai/mastra' &&
-      (
-        (github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore: version packages') && github.event.head_commit.author.username == 'dane-ai-mastra[bot]') ||
-        (github.event_name == 'workflow_dispatch' && github.event.inputs.publish_type == 'prerelease')
-      )
+      github.event_name == 'workflow_dispatch' &&
+      github.event.inputs.publish_type == 'prerelease'
     runs-on: starsling-ubuntu-26.04
     timeout-minutes: 30
     permissions:
@@ -82,7 +78,7 @@ jobs:
       - name: Verify alpha prerelease state
         run: |
           if [ ! -f .changeset/pre.json ]; then
-            echo "::error::.changeset/pre.json is missing. Run the Cron Alpha Version workflow first to restore alpha prerelease mode."
+            echo "::error::.changeset/pre.json is missing. Restore alpha prerelease mode by dispatching this workflow from main with publish_type: enter-prerelease, then retry."
             exit 1
           fi
 
@@ -107,6 +103,9 @@ jobs:
   prerelease:
     needs: prerelease_build
     runs-on: ubuntu-latest
+    # Named so a repo admin can limit it to main and release/* and npm can
+    # require it per package. GitHub creates it on first use.
+    environment: npm-release
     timeout-minutes: 30
     permissions:
       contents: read
@@ -147,17 +146,20 @@ jobs:
         uses: actions/download-artifact@484a0b528fb4d7bd804637ccb632e47a0e638317
         with:
           name: prerelease-build-output
-          path: ${{ runner.temp }}
+          path: ${{ runner.temp }}/prerelease-build
 
       - name: Unpack build output
-        run: tar -xzf "$RUNNER_TEMP/build-output.tgz"
+        run: tar -xzf "$RUNNER_TEMP/prerelease-build/build-output.tgz"
 
       # Tarballs packed by an earlier attempt of this run, so a re-run uploads
       # the bytes npm or Google may already have instead of a fresh pack. If
       # they are gone, --reuse-from downloads a version from the registry that
-      # already has it instead of packing it again. prerelease_google uploads
-      # the same tarballs to Google Artifact Registry for release branches.
+      # already has it instead of packing it again. Only on a re-run: a first
+      # attempt always packs, so whatever already sits in Google Artifact
+      # Registry can't decide what npm ships. prerelease_google uploads the
+      # same tarballs to Google Artifact Registry for release branches.
       - name: Restore packed tarballs
+        if: ${{ github.run_attempt > 1 }}
         continue-on-error: true
         uses: actions/download-artifact@484a0b528fb4d7bd804637ccb632e47a0e638317
         with:
@@ -168,13 +170,19 @@ jobs:
       # needs no Google token.
       - name: Publish packages
         run: |
-          node .github/scripts/publish-packages.mjs \
-            --tag alpha \
-            --pack-dir "$RUNNER_TEMP/tarballs" \
-            --reuse-from https://us-central1-npm.pkg.dev/mastra-cloud/mastra-npm
+          args=(--tag alpha --pack-dir "$RUNNER_TEMP/tarballs")
+          if [[ "$RUN_ATTEMPT" -gt 1 ]]; then
+            args+=(--reuse-from https://us-central1-npm.pkg.dev/mastra-cloud/mastra-npm)
+          fi
+          if [[ "$DRY_RUN" == 'true' ]]; then
+            args+=(--dry-run)
+          fi
+          node .github/scripts/publish-packages.mjs "${args[@]}"
         env:
           NPM_CONFIG_PROVENANCE: true
           REQUIRE_PACKAGE_DOCS: 'true'
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          DRY_RUN: ${{ inputs.dry_run }}
 
       - name: Save packed tarballs for a re-run
         if: always()
@@ -190,6 +198,7 @@ jobs:
           retention-days: 1
 
       - name: Upload studio and factory assets to R2 (production)
+        if: ${{ !inputs.dry_run }}
         continue-on-error: true
         uses: ./.github/actions/upload-r2-assets
         with:
@@ -229,7 +238,7 @@ jobs:
       GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
 
   # ===========================================
-  # STABLE RELEASE: Manual trigger only. Dispatched on a release/* branch (Dane),
+  # STABLE RELEASE: Manual trigger only. Dispatched on a release/* branch,
   # it ships the published alpha on that branch plus one version commit under
   # pre-latest, then moves latest. Dispatched anywhere else, it releases main.
   # ===========================================
@@ -258,13 +267,13 @@ jobs:
       base: ${{ steps.base.outputs.sha }}
       versioned: ${{ steps.version.outputs.versioned }}
     steps:
-      # On a release branch, the dispatched commit, not the branch tip: what was
-      # approved is what ships. Otherwise main.
+      # The dispatched commit, not the branch tip: what was approved (and what
+      # stable_preflight checks) is what ships.
       - name: Checkout repo
         uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
         timeout-minutes: 20
         with:
-          ref: ${{ env.RELEASE_BRANCH == 'true' && github.sha || 'main' }}
+          ref: ${{ github.sha }}
           # Changesets looks up the commit that added each pending changeset (and
           # its parent) to write changelog links, so it needs history back to the
           # last stable release. Partial clone: full history without every
@@ -274,27 +283,34 @@ jobs:
           fetch-tags: true
           persist-credentials: false
 
+      - name: Setup Node.js 24.x
+        uses: actions/setup-node@04be95cf3511ea51ebf9f224ddfb99cc7ab87cd4
+        with:
+          node-version: 24.22.1
+          package-manager-cache: false
+
       # "Re-run" keeps the dispatched (alpha) commit. If an earlier attempt already
       # pushed the stable version commit on top of it, build on that commit instead
       # of versioning again (a second version commit could not be pushed). Any other
       # move of the branch, or a child that is more than a version commit, means it
       # is no longer the approved commit.
       - name: Build on the approved commit
-        if: env.RELEASE_BRANCH == 'true'
+        env:
+          BRANCH: ${{ env.RELEASE_BRANCH == 'true' && github.ref_name || 'main' }}
         run: |
-          git fetch --quiet origin "refs/heads/$GITHUB_REF_NAME"
+          git fetch --quiet origin "refs/heads/$BRANCH"
           head=$(git rev-parse FETCH_HEAD)
           if [[ "$head" != "$GITHUB_SHA" && "$(git rev-parse "$head^")" != "$GITHUB_SHA" ]]; then
-            echo "::error::$GITHUB_REF_NAME moved since $GITHUB_SHA was dispatched (head $head); stable only ships the approved commit."
+            echo "::error::$BRANCH moved since $GITHUB_SHA was dispatched (head $head); stable only ships the approved commit."
             exit 1
           fi
           if [[ "$head" != "$GITHUB_SHA" ]]; then
             # Only the stable version commit an earlier attempt pushed may sit on top:
-            # it leaves prerelease mode and changes nothing but versions.
-            others=$(git diff --name-only "$GITHUB_SHA" "$head" \
-              | grep -vE '(^|/)package\.json$|(^|/)CHANGELOG\.md$|^\.changeset/' || true)
-            if git cat-file -e "$head:.changeset/pre.json" 2>/dev/null || [[ -n "$others" ]]; then
-              echo "::error::$head on top of $GITHUB_SHA is not the stable version commit${others:+ (it changes ${others//$'\n'/, })}; stable only ships the approved commit."
+            # it leaves prerelease mode and changes nothing but versions. The check runs
+            # from the dispatched commit, before the child is checked out.
+            if git cat-file -e "$head:.changeset/pre.json" 2>/dev/null \
+              || ! node .github/scripts/check-version-changes.mjs "$GITHUB_SHA" "$head"; then
+              echo "::error::$head on top of $GITHUB_SHA is not the stable version commit; stable only ships the approved commit."
               exit 1
             fi
             echo "Re-run: building on the version commit $head an earlier attempt pushed."
@@ -317,12 +333,6 @@ jobs:
         name: Install pnpm
         with:
           run_install: false
-
-      - name: Setup Node.js 24.x
-        uses: actions/setup-node@04be95cf3511ea51ebf9f224ddfb99cc7ab87cd4
-        with:
-          node-version: 24.22.1
-          package-manager-cache: false
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -364,9 +374,186 @@ jobs:
           compression-level: 0
           retention-days: 1
 
-  stable:
+  # Checks every publishable package exists on npm and trusts this workflow, before the
+  # version commit is pushed and before anything publishes. It runs the repo's script, so
+  # it gets no app credentials. It checks out the dispatched commit, which stable_build
+  # builds and stable_version requires, not the base stable_build reports (an untrusted
+  # output): package names don't change when versioning.
+  stable_preflight:
     needs: stable_build
     runs-on: ubuntu-latest
+    # Named so a repo admin can limit it to main and release/* and npm can
+    # require it per package. GitHub creates it on first use.
+    environment: npm-release
+    timeout-minutes: 15
+    env:
+      RELEASE_BRANCH: ${{ startsWith(github.ref, 'refs/heads/release/') }}
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
+        timeout-minutes: 20
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      # The preflight script only needs pnpm to list the workspace, not installed
+      # dependencies.
+      - uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271
+        name: Install pnpm
+        with:
+          run_install: false
+
+      - name: Setup Node.js 24.x
+        uses: actions/setup-node@04be95cf3511ea51ebf9f224ddfb99cc7ab87cd4
+        with:
+          node-version: 24.22.1
+          registry-url: 'https://registry.npmjs.org'
+          package-manager-cache: false
+
+      - name: Ensure npm 11.5.1+ for OIDC
+        # Pinned: this job can get npm publish rights. Keep in step with setup-pnpm-node.
+        run: npm install -g npm@12.2.3
+
+      # See the prerelease job for --oidc and --retry-404 details.
+      - name: Preflight - verify publishable packages exist on npm and trust this workflow
+        run: node .github/scripts/check-npm-packages-exist.mjs --oidc --retry-404 300000
+
+  # The app key and its tokens stay out of any job that installs dependencies or runs repo
+  # code: install scripts could rewrite ./.github/actions/app-auth before it runs, or plant a
+  # git hook or credential helper that captures the token on push. So the release is split:
+  # stable_version only checks, commits and pushes the version commit; stable installs and
+  # publishes with no app credentials; stable_tags pushes the tags stable made; and
+  # stable_notify comments on linked issues with the job token.
+  #
+  # stable_build ran dependency code, so its outputs are untrusted: this job checks that
+  # the base is the commit a stable release may ship, and that the patch only bumps
+  # versions, before committing it. Nothing from the checkout is run.
+  stable_version:
+    needs: [stable_build, stable_preflight]
+    runs-on: ubuntu-latest
+    # Named so a repo admin can limit it to main and release/* and npm can
+    # require it per package. GitHub creates it on first use.
+    environment: npm-release
+    timeout-minutes: 30
+    env:
+      RELEASE_BRANCH: ${{ startsWith(github.ref, 'refs/heads/release/') }}
+      PUSH: ${{ needs.stable_build.outputs.versioned == 'true' && !inputs.dry_run }}
+    permissions:
+      contents: read
+    outputs:
+      # The commit stable publishes from: the pushed version commit, or the built base
+      # when nothing is pushed (stable then applies the version patch itself).
+      ref: ${{ steps.release-commit.outputs.ref }}
+    steps:
+      - name: Initial checkout
+        uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
+        timeout-minutes: 20
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      # Loaded from the workflow's own checkout, before anything from stable_build is
+      # touched. Nothing in this job installs dependencies or runs repo code.
+      - name: Dane App Auth
+        id: app-auth
+        if: env.PUSH == 'true'
+        uses: ./.github/actions/app-auth
+        with:
+          client-id: ${{ vars.DANE_CLIENT_ID }}
+          private-key: ${{ secrets.DANE_APP_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+
+      # The re-checkout replaces the workflow's files, so keep the check from the
+      # dispatched commit.
+      - name: Keep the version check
+        run: |
+          mkdir -p "$RUNNER_TEMP/trusted"
+          cp .github/scripts/check-version-changes.mjs "$RUNNER_TEMP/trusted/"
+
+      - name: Setup Node.js 24.x
+        uses: actions/setup-node@04be95cf3511ea51ebf9f224ddfb99cc7ab87cd4
+        with:
+          node-version: 24.22.1
+          package-manager-cache: false
+
+      - name: Re-checkout
+        uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
+        timeout-minutes: 20
+        with:
+          ref: ${{ needs.stable_build.outputs.base }}
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+
+      # GitHub serves any commit by SHA from this repo, including unmerged fork heads, so
+      # the SHA alone proves nothing. Same rule stable_build applies before building.
+      - name: Check the base is the commit to ship
+        env:
+          BASE: ${{ needs.stable_build.outputs.base }}
+        run: |
+          if [[ ! "$BASE" =~ ^[0-9a-f]{40}$ || "$(git rev-parse HEAD)" != "$BASE" ]]; then
+            echo "::error::stable_build reported an unexpected base: $BASE"; exit 1
+          fi
+          # Preflight checked the dispatched commit, so only it, or the stable version commit
+          # an earlier attempt pushed on top of it, may ship.
+          branch=main; if [[ "$RELEASE_BRANCH" == 'true' ]]; then branch=$GITHUB_REF_NAME; fi
+          git fetch --quiet origin "refs/heads/$branch"
+          head=$(git rev-parse FETCH_HEAD)
+          if [[ "$BASE" != "$GITHUB_SHA" ]]; then
+            if [[ "$BASE" != "$head" || "$(git rev-parse "$BASE^")" != "$GITHUB_SHA" ]] \
+              || git cat-file -e "$BASE:.changeset/pre.json" 2>/dev/null \
+              || ! node "$RUNNER_TEMP/trusted/check-version-changes.mjs" "$GITHUB_SHA" "$BASE"; then
+              echo "::error::$BASE is neither the dispatched commit $GITHUB_SHA nor its stable version commit on $branch."; exit 1
+            fi
+          elif ! git merge-base --is-ancestor "$BASE" "$head"; then
+            echo "::error::$BASE is not on $branch."; exit 1
+          fi
+
+      - name: Download build output
+        if: env.PUSH == 'true'
+        uses: actions/download-artifact@484a0b528fb4d7bd804637ccb632e47a0e638317
+        with:
+          name: stable-build-output
+          path: ${{ runner.temp }}/stable-build
+
+      - name: Apply and check the version changes
+        if: env.PUSH == 'true'
+        run: |
+          git apply --index "$RUNNER_TEMP/stable-build/version.patch"
+          node "$RUNNER_TEMP/trusted/check-version-changes.mjs" HEAD :index
+
+      # app-auth set the app's git identity.
+      - name: Commit the version changes
+        if: env.PUSH == 'true'
+        run: |
+          git commit -m 'chore: version - exit prerelease mode' --no-verify
+
+      - name: Push version changes
+        if: env.PUSH == 'true'
+        run: git -c core.hooksPath=/dev/null push origin "HEAD:refs/heads/$PUSH_BRANCH"
+        env:
+          # A credential helper for this step only hands git the token.
+          DANE_TOKEN: ${{ steps.app-auth.outputs.token }}
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: credential.https://github.com.helper
+          GIT_CONFIG_VALUE_0: '!f() { if [ "$1" = get ]; then echo username=x-access-token; echo "password=$DANE_TOKEN"; fi; }; f'
+          PUSH_BRANCH: ${{ env.RELEASE_BRANCH == 'true' && github.ref_name || 'main' }}
+
+      - name: Record the release commit
+        id: release-commit
+        run: echo "ref=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  stable:
+    needs: [stable_build, stable_version]
+    runs-on: ubuntu-latest
+    # Named so a repo admin can limit it to main and release/* and npm can
+    # require it per package. GitHub creates it on first use.
+    environment: npm-release
     # Publishing, plus up to 40 minutes waiting for npm to serve the versions
     # before latest moves.
     timeout-minutes: 75
@@ -378,51 +565,36 @@ jobs:
     outputs:
       core-version: ${{ steps.core-version.outputs.version }}
       core-minor-or-major: ${{ steps.core-version.outputs.minor_or_major }}
+      has-tags: ${{ steps.tags.outputs.has-tags }}
     steps:
-      - name: Initial checkout
+      - name: Checkout the release commit
         uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
         timeout-minutes: 20
         with:
-          fetch-depth: 1
-          persist-credentials: false
-
-      - name: Dane App Auth
-        id: app-auth
-        uses: ./.github/actions/app-auth
-        with:
-          client-id: ${{ vars.DANE_CLIENT_ID }}
-          private-key: ${{ secrets.DANE_APP_PRIVATE_KEY }}
-          repositories: ${{ github.event.repository.name }}
-          permission-contents: write
-          permission-issues: write
-
-      # The commit stable_build built (it checked that it is the approved one).
-      - name: Re-checkout with app token
-        uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
-        timeout-minutes: 20
-        with:
-          token: ${{ steps.app-auth.outputs.token }}
-          ref: ${{ needs.stable_build.outputs.base }}
+          ref: ${{ needs.stable_version.outputs.ref }}
           fetch-depth: 0
           filter: blob:none
           fetch-tags: true
-          persist-credentials: true
+          persist-credentials: false
 
       - name: Download build output
         uses: actions/download-artifact@484a0b528fb4d7bd804637ccb632e47a0e638317
         with:
           name: stable-build-output
-          path: ${{ runner.temp }}
+          path: ${{ runner.temp }}/stable-build
 
-      - name: Commit the version changes
-        if: needs.stable_build.outputs.versioned == 'true'
+      # stable_version pushed the version commit unless this is a dry run. A dry run
+      # applies it here so it publishes what a real run would.
+      - name: Commit the version changes (dry run)
+        if: needs.stable_build.outputs.versioned == 'true' && inputs.dry_run
         run: |
-          git apply --index "$RUNNER_TEMP/version.patch"
-          git commit -m 'chore: version - exit prerelease mode' --no-verify
+          git apply --index "$RUNNER_TEMP/stable-build/version.patch"
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -m 'chore: version - exit prerelease mode' --no-verify
 
       # Keep setup and R2 upload inline here rather than calling local composite
-      # actions: this job checked out needs.stable_build.outputs.base, which may
-      # predate edits to ./.github/actions/* on the workflow's branch.
+      # actions: this job checked out the release commit, which may predate edits to
+      # ./.github/actions/* on the workflow's branch.
       - name: Isolate pnpm store and cache
         run: |
           echo "pnpm_config_store_dir=$RUNNER_TEMP/pnpm-store" >> "$GITHUB_ENV"
@@ -441,25 +613,14 @@ jobs:
           package-manager-cache: false
 
       - name: Ensure npm 11.5.1+ for OIDC
-        run: npm install -g npm@latest
+        # Pinned: this job can publish to npm. Keep in step with setup-pnpm-node.
+        run: npm install -g npm@12.2.3
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      # Fail before the version commit is pushed to main and before anything
-      # publishes. See the prerelease job for --oidc and --retry-404 details.
-      - name: Preflight - verify publishable packages exist on npm and trust this workflow
-        run: node .github/scripts/check-npm-packages-exist.mjs --oidc --retry-404 300000
-
       - name: Unpack build output
-        run: tar -xzf "$RUNNER_TEMP/build-output.tgz"
-
-      - name: Push version changes
-        if: needs.stable_build.outputs.versioned == 'true' && !inputs.dry_run
-        run: git push origin "HEAD:refs/heads/$PUSH_BRANCH"
-        env:
-          GITHUB_TOKEN: ${{ steps.app-auth.outputs.token }}
-          PUSH_BRANCH: ${{ env.RELEASE_BRANCH == 'true' && github.ref_name || 'main' }}
+        run: tar -xzf "$RUNNER_TEMP/stable-build/build-output.tgz"
 
       # On a release branch, publish under pre-latest so users see nothing while
       # this runs or if it fails, then move latest once npm serves every version
@@ -511,24 +672,130 @@ jobs:
             --delete || status=$?
           exit "$status"
 
-      # App tokens expire after an hour, and waiting for npm can take this job
-      # past that. A fresh token (also written to .netrc) for the tag push and
-      # the issue notifications.
-      - name: Dane App Auth (refresh)
-        id: app-auth-refresh
+      # Tags are made here, where changesets is installed, and handed to stable_tags as a
+      # bundle of tag objects only. Nothing here can push them.
+      # Changesets ignores git's exit code and its output format changes between versions,
+      # so check the result instead: every public workspace package must have its
+      # name@version tag (made now, or by an earlier release if its version didn't change).
+      - name: Add tags
+        id: tags
         if: ${{ !inputs.dry_run }}
+        env:
+          GIT_COMMITTER_NAME: github-actions[bot]
+          GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+        run: |
+          set -o pipefail
+          pnpm changeset git-tag | tee "$RUNNER_TEMP/git-tag.log"
+          mapfile -t expected < <(pnpm -r ls --depth -1 --json \
+            | jq -r '.[] | select(.private != true) | "\(.name)@\(.version)"')
+          if (( ${#expected[@]} == 0 )); then
+            echo "::error::Found no public workspace packages to check tags for."; exit 1
+          fi
+          missing=0
+          for tag in "${expected[@]}"; do
+            if ! git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+              echo "::error::No tag $tag after changeset git-tag."; missing=1
+            fi
+          done
+          if (( missing )); then exit 1; fi
+          mapfile -t tags < <(git tag --points-at HEAD)
+          echo "All ${#expected[@]} public packages are tagged; ${#tags[@]} tags point at the release commit"
+          mkdir -p "$RUNNER_TEMP/release-tags"
+          if (( ${#tags[@]} )); then
+            git bundle create "$RUNNER_TEMP/release-tags/tags.bundle" "${tags[@]/#/refs/tags/}" ^HEAD
+            echo "has-tags=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has-tags=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Upload tags
+        if: ${{ !inputs.dry_run && steps.tags.outputs.has-tags == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: stable-release-tags
+          path: ${{ runner.temp }}/release-tags
+          if-no-files-found: error
+          retention-days: 1
+
+  stable_tags:
+    needs: [stable_version, stable]
+    if: ${{ !inputs.dry_run }}
+    runs-on: ubuntu-latest
+    # Named so a repo admin can limit it to main and release/* and npm can
+    # require it per package. GitHub creates it on first use.
+    environment: npm-release
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Initial checkout
+        uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
+        timeout-minutes: 20
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      # Nothing in this job runs the repo's install scripts, so loading app-auth from
+      # the checkout is safe.
+      - name: Dane App Auth
+        id: app-auth
+        if: needs.stable.outputs.has-tags == 'true'
         uses: ./.github/actions/app-auth
         with:
           client-id: ${{ vars.DANE_CLIENT_ID }}
           private-key: ${{ secrets.DANE_APP_PRIVATE_KEY }}
           repositories: ${{ github.event.repository.name }}
           permission-contents: write
-          permission-issues: write
 
-      - name: Add tags
-        if: ${{ !inputs.dry_run }}
+      - name: Checkout the release commit
+        uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
+        timeout-minutes: 20
+        with:
+          ref: ${{ needs.stable_version.outputs.ref }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Download tags
+        if: needs.stable.outputs.has-tags == 'true'
+        uses: actions/download-artifact@484a0b528fb4d7bd804637ccb632e47a0e638317
+        with:
+          name: stable-release-tags
+          path: ${{ runner.temp }}/release-tags
+
+      # The bundle comes from a job that ran dependency code, so treat it as data:
+      # take only tags, and only package@version names on the release commit.
+      - name: Import tags
         run: |
-          pnpm changeset git-tag
+          bundle="$RUNNER_TEMP/release-tags/tags.bundle"
+          if [[ ! -f "$bundle" ]]; then
+            echo "No tags to push"
+            exit 0
+          fi
+          git fetch --no-tags "$bundle" 'refs/tags/*:refs/tags/*'
+          head=$(git rev-parse HEAD)
+          count=0
+          while IFS= read -r tag; do
+            if [[ ! "$tag" =~ ^(@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*@[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+              echo "::error::Unexpected tag name: $tag"
+              exit 1
+            fi
+            if [[ "$(git rev-parse "refs/tags/$tag^{commit}")" != "$head" ]]; then
+              echo "::error::$tag does not point at the release commit $head"
+              exit 1
+            fi
+            count=$((count + 1))
+          done < <(git for-each-ref --format='%(refname:strip=2)' refs/tags)
+          echo "Imported $count tags"
+
+      - name: Push tags
+        if: needs.stable.outputs.has-tags == 'true'
+        env:
+          # A credential helper for this step only hands git the token.
+          DANE_TOKEN: ${{ steps.app-auth.outputs.token }}
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: credential.https://github.com.helper
+          GIT_CONFIG_VALUE_0: '!f() { if [ "$1" = get ]; then echo username=x-access-token; echo "password=$DANE_TOKEN"; fi; }; f'
+        run: |
           # GitHub validates rulesets per pushed ref and rejects the whole push with
           # "Timed out validating the rule" when a release has ~80 tags, so push the
           # release's tags in small batches and retry a batch that fails.
@@ -538,16 +805,41 @@ jobs:
             refs=()
             for tag in "${tags[@]:i:10}"; do refs+=("refs/tags/$tag:refs/tags/$tag"); done
             for attempt in 1 2 3; do
-              # The empty value drops the header the re-checkout saved with the
-              # first token, so git authenticates through .netrc's fresh one.
-              if git -c http.https://github.com/.extraheader= push origin "${refs[@]}"; then break; fi
+              if git -c core.hooksPath=/dev/null push origin "${refs[@]}"; then break; fi
               if [[ $attempt == 3 ]]; then exit 1; fi
               sleep $((attempt * 15))
             done
           done
 
+  # Installs and runs the notification script, so it uses the job token, which can only
+  # write issues, and no app credentials.
+  stable_notify:
+    needs: stable_tags
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
+        timeout-minutes: 20
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271
+        name: Install pnpm
+        with:
+          run_install: false
+
+      - name: Setup Node.js 24.x
+        uses: actions/setup-node@04be95cf3511ea51ebf9f224ddfb99cc7ab87cd4
+        with:
+          node-version: 24.22.1
+          package-manager-cache: false
+
       - name: Notify linked issues (stable released)
-        if: ${{ !inputs.dry_run }}
         continue-on-error: true
         run: |
           pnpm install --ignore-workspace --ignore-scripts
@@ -555,7 +847,7 @@ jobs:
         working-directory: scripts/release-issue-notification
         env:
           MODE: stable-released
-          GITHUB_TOKEN: ${{ steps.app-auth-refresh.outputs.token }}
+          GITHUB_TOKEN: ${{ github.token }}
           OWNER: ${{ github.repository_owner }}
           REPO: ${{ github.event.repository.name }}
 
@@ -595,16 +887,68 @@ jobs:
   # release branch leaves main alone: the next release cut enters it on its
   # own branch.
   enter_prerelease:
-    needs: stable
+    needs: [stable, stable_tags]
     if: |
       always() &&
       github.repository == 'mastra-ai/mastra' &&
       github.event_name == 'workflow_dispatch' &&
       (
-        (github.event.inputs.publish_type == 'stable' && !inputs.dry_run && needs.stable.result == 'success' && !startsWith(github.ref, 'refs/heads/release/')) ||
+        (github.event.inputs.publish_type == 'stable' && !inputs.dry_run && needs.stable_tags.result == 'success' && !startsWith(github.ref, 'refs/heads/release/')) ||
         github.event.inputs.publish_type == 'enter-prerelease'
       )
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      changed: ${{ steps.enter.outputs.changed }}
+    steps:
+      # No app credentials here: setup-pnpm-node installs dependencies with scripts on.
+      # enter_prerelease_push commits the result.
+      - name: Checkout
+        uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
+        timeout-minutes: 20
+        with:
+          fetch-depth: 0
+          # Partial clone: full history without every historical file version.
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Setup pnpm and Node.js
+        uses: ./.github/actions/setup-pnpm-node
+        with:
+          package-manager-cache: 'false'
+          isolate-store: 'true'
+
+      - name: Enter prerelease mode
+        id: enter
+        run: |
+          git pull
+          if [[ -f .changeset/pre.json ]]; then
+            echo "Already in prerelease mode; no changes needed."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          pnpm changeset pre enter alpha
+          mkdir -p "$RUNNER_TEMP/prerelease"
+          cp .changeset/pre.json "$RUNNER_TEMP/prerelease/pre.json"
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Upload prerelease state
+        if: steps.enter.outputs.changed == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: prerelease-state
+          path: ${{ runner.temp }}/prerelease/pre.json
+          retention-days: 1
+
+  enter_prerelease_push:
+    needs: enter_prerelease
+    if: ${{ always() && needs.enter_prerelease.outputs.changed == 'true' && !inputs.dry_run }}
+    runs-on: ubuntu-latest
+    # Named so a repo admin can limit it to main and release/* and npm can
+    # require it per package. GitHub creates it on first use.
+    environment: npm-release
+    timeout-minutes: 20
     permissions:
       contents: read
     steps:
@@ -615,6 +959,8 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
+      # Nothing in this job installs dependencies, so loading app-auth from the
+      # checkout is safe.
       - name: Dane App Auth
         id: app-auth
         uses: ./.github/actions/app-auth
@@ -624,41 +970,45 @@ jobs:
           repositories: ${{ github.event.repository.name }}
           permission-contents: write
 
-      - name: Re-checkout with app token
+      - name: Checkout main
         uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
         timeout-minutes: 20
         with:
-          token: ${{ steps.app-auth.outputs.token }}
-          fetch-depth: 0
-          # Partial clone: full history without every historical file version.
-          filter: blob:none
-          persist-credentials: true
+          ref: main
+          fetch-depth: 1
+          persist-credentials: false
 
-      - name: Setup pnpm and Node.js
-        uses: ./.github/actions/setup-pnpm-node
+      - name: Download prerelease state
+        uses: actions/download-artifact@484a0b528fb4d7bd804637ccb632e47a0e638317
         with:
-          package-manager-cache: 'false'
-          isolate-store: 'true'
+          name: prerelease-state
+          path: ${{ runner.temp }}/prerelease
 
-      - name: Enter prerelease mode
+      # The file comes from a job that ran dependency code, so check its shape and
+      # commit only that file.
+      - name: Commit prerelease mode
         run: |
-          git pull
           if [[ -f .changeset/pre.json ]]; then
-            echo "Already in prerelease mode; no changes needed."
+            echo "main is already in prerelease mode; nothing to push."
             exit 0
           fi
-          pnpm changeset pre enter alpha
-          git add -A
+          state="$RUNNER_TEMP/prerelease/pre.json"
+          # Changesets v3 writes exactly this. Anything else fails rather than reaching main.
+          jq -se '. == [{"mode": "pre", "tag": "alpha"}]' "$state" > /dev/null ||
+            { echo "::error::Unexpected .changeset/pre.json"; exit 1; }
+          cp "$state" .changeset/pre.json
+          git add .changeset/pre.json
           git commit -m 'chore: version - enter prerelease mode' --no-verify
+          echo "PUSH=true" >> "$GITHUB_ENV"
 
       - name: Push prerelease changes
-        if: ${{ !inputs.dry_run }}
-        run: |
-          git fetch origin main
-          git rebase origin/main
-          git push origin HEAD:main
+        if: env.PUSH == 'true'
+        run: git push origin HEAD:main
         env:
-          GITHUB_TOKEN: ${{ steps.app-auth.outputs.token }}
+          DANE_TOKEN: ${{ steps.app-auth.outputs.token }}
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: credential.https://github.com.helper
+          GIT_CONFIG_VALUE_0: '!f() { if [ "$1" = get ]; then echo username=x-access-token; echo "password=$DANE_TOKEN"; fi; }; f'
 
   # ===========================================
   # SNAPSHOT & PLAYGROUND SNAPSHOT: Manual trigger only (non-main branches)
@@ -712,6 +1062,9 @@ jobs:
   snapshot:
     needs: snapshot_build
     runs-on: ubuntu-latest
+    # Snapshots publish from any branch, so they get their own environment:
+    # npm-release can then be limited to main and release/*.
+    environment: npm-snapshot
     timeout-minutes: 30
     permissions:
       contents: read
@@ -756,10 +1109,10 @@ jobs:
         uses: actions/download-artifact@484a0b528fb4d7bd804637ccb632e47a0e638317
         with:
           name: ${{ inputs.publish_type }}-build-output
-          path: ${{ runner.temp }}
+          path: ${{ runner.temp }}/snapshot-build
 
       - name: Unpack build output
-        run: tar -xzf "$RUNNER_TEMP/build-output.tgz"
+        run: tar -xzf "$RUNNER_TEMP/snapshot-build/build-output.tgz"
 
       - name: Version snapshot packages
         run: |

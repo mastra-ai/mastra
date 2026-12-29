@@ -1,0 +1,71 @@
+name: Check app-auth token scope
+
+# Fails when a workflow mints a Dane token for every repository in the org
+# (`owner:` without `repositories:`) or requests `permission-administration`
+# outside SCOPE_EXCEPTIONS, requests a permission outside ALLOWED_PERMISSIONS or
+# none at all, or mints an app token without ./.github/actions/app-auth. Rules
+# are in .github/scripts/check-app-auth-scope.mjs.
+on:
+  # No base-branch or paths filter: a required check that a paths filter skips
+  # stays "Expected" and blocks the PR. PRs that don't touch .github/ pass after
+  # the first step. No base-branch filter, so stacked PRs are checked too.
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  check:
+    name: Check app-auth token scope
+    runs-on: starsling-ubuntu-26.04-2
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Check whether the PR touches .github/
+        id: changed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          count=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files" \
+            --jq '[.[] | select((.filename | startswith(".github/")) or ((.previous_filename // "") | startswith(".github/")))] | length' |
+            awk '{ n += $1 } END { print n + 0 }')
+          # The files API lists at most 3,000 files, so a bigger PR could hide a .github/ change.
+          total=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq .changed_files)
+          if [ "$count" -gt 0 ] || [ "$total" -ge 3000 ]; then github=true; else github=false; fi
+          echo "github=$github" >> "$GITHUB_OUTPUT"
+          echo "Files under .github/ changed: $count of $total listed"
+
+      - name: Checkout repo
+        if: steps.changed.outputs.github == 'true'
+        uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
+        timeout-minutes: 20
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      # The check parses workflows with the root `yaml` devDependency.
+      - name: Setup pnpm and Node.js
+        if: steps.changed.outputs.github == 'true'
+        uses: ./.github/actions/setup-pnpm-node
+
+      - name: Test the check
+        if: steps.changed.outputs.github == 'true'
+        run: node --test .github/scripts/check-app-auth-scope.test.mjs
+
+      - name: Check app-auth token scope
+        if: steps.changed.outputs.github == 'true'
+        run: node .github/scripts/check-app-auth-scope.mjs .github/workflows .github/actions
+
+      # The union of permissions and repositories behind one private key is what
+      # the app has to be granted, and no single workflow shows it. Runs even
+      # when the check above fails, so the scope is in front of whoever fixes it.
+      - name: Report app-auth call sites
+        if: ${{ !cancelled() && steps.changed.outputs.github == 'true' }}
+        run: node .github/scripts/check-app-auth-scope.mjs --inventory .github/workflows >> "$GITHUB_STEP_SUMMARY"

@@ -24,6 +24,21 @@ describe('resolveAutoModelId', () => {
     expect(resolveAutoModelId(undefined)).toBeUndefined();
   });
 
+  it.each(['constructor', 'toString', '__proto__', 'mastra/constructor'])(
+    'keeps the main model for an unmapped provider named %s',
+    provider => {
+      const id = `${provider}/model`;
+      expect(resolveAutoModelId(id, { canUseProvider: () => false })).toBe(id);
+    },
+  );
+
+  it('honors an explicit mapping for constructor', () => {
+    const autoModels = { constructor: 'constructor/cheap' };
+    expect(resolveAutoModelId('constructor/model', { autoModels, canUseProvider: () => false })).toBe(
+      'constructor/cheap',
+    );
+  });
+
   it('prefers Gemini when the Google key is set', () => {
     vi.stubEnv('GOOGLE_GENERATIVE_AI_API_KEY', 'test-key');
     expect(resolveAutoModelId('openai/gpt-5.5')).toBe('google/gemini-3.5-flash-lite');

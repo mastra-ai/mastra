@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
+import { MessageList } from '../../agent/message-list';
 import { createTool } from '../../tools';
 import type { ProcessInputStepArgs } from '../index';
 import { ToolSearchProcessor } from './tool-search';
@@ -14,11 +15,7 @@ function tool(id: string, description: string) {
 }
 
 function stepArgs(tools: Record<string, unknown>): ProcessInputStepArgs {
-  const systemMessages: string[] = [];
-  return {
-    tools,
-    messageList: { addSystem: (m: string) => systemMessages.push(m) },
-  } as unknown as ProcessInputStepArgs;
+  return { tools, messageList: new MessageList() } as unknown as ProcessInputStepArgs;
 }
 
 /** The step result's tools, untyped for terse meta-tool invocation in tests. */

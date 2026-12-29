@@ -85,6 +85,26 @@ describe('MemoryMessageRefs', () => {
     expect(hydrated).toEqual(JSON.parse(JSON.stringify(state)));
   });
 
+  it('restores tool arguments in the key order they were stored', async () => {
+    const rows = storedRows();
+    const args = { zip: '75001', options: { units: 'c', days: [{ to: 2, from: 1 }] }, city: 'Paris' };
+    (rows[1]!.content.parts[1] as any).toolInvocation.args = args;
+    const { load } = storage(rows);
+    const list = new MessageList({ threadId: 't', resourceId: 'r' });
+    list.add(rows, 'memory');
+    const state = list.serialize();
+    const refs = new MemoryMessageRefs();
+    await refs.verify(state, load);
+    const dehydrated = refs.dehydrate(state);
+    expect(dehydrated.messages.map(isMemoryMessageRef)).toEqual([true, true]);
+
+    for (const reader of [refs, new MemoryMessageRefs()]) {
+      const { messages } = await reader.hydrate(dehydrated, load);
+      const part = messages[1]!.content.parts[1] as any;
+      expect(JSON.stringify(part.toolInvocation.args)).toBe(JSON.stringify(args));
+    }
+  });
+
   it('ignores framework token caches at all supported metadata locations without losing stored content', async () => {
     const rows = storedRows();
     const { load } = storage(rows);

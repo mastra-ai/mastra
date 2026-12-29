@@ -15,8 +15,7 @@ import { ChatTranscriptContext } from '@mastra/playground-ui/domains/factory/ses
 import type { ChatTranscriptApi } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatTranscriptContext';
 import { initialTranscript } from '@mastra/playground-ui/domains/factory/session/thread/chat/services/transcript';
 import { WorkspaceFilesProvider } from '../../context/WorkspaceFilesProvider';
-import { WorkspaceFilesToggle } from '../WorkspaceFilesToggle';
-import { WorkspacePanelDock } from '../WorkspacePanelDock';
+import { WorkspaceFilesToggle, WorkspacePanelDock } from '@mastra/playground-ui/domains/factory';
 
 const CHANGES_URL = `${TEST_BASE_URL}/web/workspace/changes`;
 const WORKSPACE = 'session-1';
@@ -316,7 +315,9 @@ describe('WorkspaceFiles', () => {
       await waitForMutationsIdle(client);
       await user.click(await screen.findByRole('button', { name: 'Show changes' }));
 
-      expect(await screen.findByRole('button', { name: 'Changes, 1 file' })).toHaveTextContent('AppSidebar.tsx');
+      expect(await screen.findByRole('button', { name: 'Changes, 1 file' })).toHaveAccessibleDescription(
+        /3 additions and 2 deletions/,
+      );
       expect(screen.getByRole('region', { name: 'Workspace' })).toHaveTextContent(/\+3\s*−2/);
       expect(screen.queryByRole('button', { name: 'Back to overview' })).not.toBeInTheDocument();
     });

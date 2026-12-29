@@ -226,16 +226,20 @@ export class ObservabilityPG extends ObservabilityStorage {
       return;
     }
 
+    let rootIndexesReady = true;
     for (const indexDef of this.getDefaultIndexDefinitions()) {
+      let ready = false;
       try {
-        await this.#db.createIndex(indexDef);
+        ready = await this.#db.createIndex(indexDef);
       } catch (error) {
         // Log but continue - indexes are performance optimizations
         this.logger?.warn?.(`Failed to create index ${indexDef.name}:`, error);
       }
+      if (!ready && indexDef.columns.includes('startedAtZ DESC')) rootIndexesReady = false;
     }
 
     // Superseded by the startedAtZ root-span indexes above; dropped after they exist so listTraces always has one.
+    if (!rootIndexesReady) return;
     // The lock wait is bounded so an open transaction on the spans table can't stall startup;
     // a busy table leaves the index for a later init to drop.
     const schemaPrefix = this.#schema !== 'public' ? `${schemaNamePrefix(this.#schema)}_` : '';

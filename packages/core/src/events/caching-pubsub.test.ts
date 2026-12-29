@@ -465,6 +465,51 @@ describe('CachingPubSub', () => {
       );
     });
 
+    it('does not replay history retained by the inner transport when options are omitted', async () => {
+      // Inner transport that retains history and replays it unless startFrom is 'latest'
+      // (the documented SubscribeOptions default is 'earliest', as Redis/Valkey Streams do).
+      class RetainingInner extends PubSub {
+        history: Event[] = [];
+        subs: EventCallback[] = [];
+        async publish(_topic: string, event: Omit<Event, 'id' | 'createdAt'>) {
+          const e = { ...event, id: String(this.history.length), createdAt: new Date() } as Event;
+          this.history.push(e);
+          for (const s of this.subs) await s(e, async () => {});
+        }
+        async subscribe(_topic: string, cb: EventCallback, options?: SubscribeOptions) {
+          if (options?.startFrom !== 'latest') for (const e of this.history) await cb(e, async () => {});
+          this.subs.push(cb);
+        }
+        async unsubscribe() {}
+        async flush() {}
+      }
+      const seenTypes = async (options?: SubscribeOptions) => {
+        const wrapped = new CachingPubSub(new RetainingInner(), new InMemoryServerCache());
+        const seen: string[] = [];
+        await wrapped.publish('t', { type: 'historical', runId: 'run-1', data: {} });
+        await wrapped.subscribe('t', e => void seen.push(e.type), options);
+        await wrapped.publish('t', { type: 'live', runId: 'run-1', data: {} });
+        return seen;
+      };
+      expect(await seenTypes()).toEqual(['live']);
+      expect(await seenTypes({ startFrom: 'latest' })).toEqual(['live']);
+      expect(await seenTypes({ startFrom: 'earliest' })).toEqual(['historical', 'live']);
+    });
+
+    it('leaves grouped subscriptions on the transport default start position', async () => {
+      const subscribeSpy = vi.fn(async () => {});
+      class StubInner extends PubSub {
+        async publish() {}
+        subscribe = subscribeSpy;
+        async unsubscribe() {}
+        async flush() {}
+      }
+      const wrapped = new CachingPubSub(new StubInner(), cache);
+      const cb = () => {};
+      await wrapped.subscribe('t', cb, { group: 'workers' });
+      expect(subscribeSpy).toHaveBeenCalledWith('t', cb, { group: 'workers' });
+    });
+
     it('forwards options (including startFrom and batch) verbatim to the inner PubSub', async () => {
       const subscribeSpy = vi.fn(async () => {});
       class StubInner extends PubSub {

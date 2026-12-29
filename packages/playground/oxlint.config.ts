@@ -59,6 +59,19 @@ const E2E_BDD_MESSAGE =
   "Outer test.describe = the unit, inner test.describe('when …') = ONE precondition, each test = ONE outcome. " +
   'See the e2e-tests-studio skill.';
 
+// Drawn straight from the library, text would miss what playground-ui gives every other text.
+const markdownImportRule: ['error', { paths: { name: string; message: string }[] }] = [
+  'error',
+  {
+    paths: [
+      {
+        name: 'react-markdown',
+        message: 'Draw markdown with `MarkdownRenderer` from `@mastra/playground-ui/components/MarkdownRenderer`.',
+      },
+    ],
+  },
+];
+
 export default defineConfig({
   extends: [rootConfig, recommended],
   ignorePatterns: [
@@ -70,6 +83,7 @@ export default defineConfig({
     'e2e/tests/__utils__/**',
   ],
   rules: {
+    'no-restricted-imports': markdownImportRule,
     'typescript/no-unnecessary-type-assertion': 'error',
     'typescript/no-unnecessary-template-expression': 'error',
     'typescript/no-unnecessary-type-arguments': 'error',
@@ -85,6 +99,11 @@ export default defineConfig({
     'mastra/sentence-case-labels': 'error',
   },
   overrides: [
+    {
+      // The root config turns the rule off in tests.
+      files: ['**/__tests__/**', '**/*.{test,spec}.*'],
+      rules: { 'no-restricted-imports': markdownImportRule },
+    },
     {
       // Outside pages, a centred max-w-* column is a reading measure inside a panel (chat, form, call).
       files: ['**/*'],

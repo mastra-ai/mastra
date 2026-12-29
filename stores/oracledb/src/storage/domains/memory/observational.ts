@@ -377,7 +377,15 @@ export async function createReflectionGeneration(
       });
       // The text was rewritten (not only appended to) since the snapshot: the reflection is stale.
       if (!plan) return stored;
-      return rollOverOMRow(ctx, connection, stored, plan.observations, plan.tokenCount, input.newRecordId);
+      return rollOverOMRow(
+        ctx,
+        connection,
+        stored,
+        plan.observations,
+        plan.tokenCount,
+        input.newRecordId,
+        currentRecord.metadata,
+      );
     });
   } catch (error) {
     if (error instanceof MastraError) throw error;
@@ -388,7 +396,8 @@ export async function createReflectionGeneration(
 /**
  * Create the next generation from the stored (live, row-locked) record and retire it in the
  * same transaction. Buffered chunks move to the new generation; the cursor, buffering markers,
- * flags, and counters carry over; buffered reflection state does not.
+ * flags, and counters carry over; buffered reflection state does not. `snapshotMetadata` is
+ * merged over the stored metadata.
  */
 export async function rollOverOMRow(
   ctx: MemoryContext,
@@ -397,6 +406,7 @@ export async function rollOverOMRow(
   observations: string,
   tokenCount: number,
   newRecordId: string | undefined,
+  snapshotMetadata?: Record<string, unknown>,
 ): Promise<ObservationalMemoryRecord> {
   const now = new Date();
   const record: ObservationalMemoryRecord = {
@@ -421,7 +431,7 @@ export async function rollOverOMRow(
     lastBufferedAtTime: stored.lastBufferedAtTime ?? null,
     bufferedObservationChunks: stored.bufferedObservationChunks?.length ? stored.bufferedObservationChunks : undefined,
     config: stored.config,
-    metadata: stored.metadata,
+    metadata: snapshotMetadata ? { ...stored.metadata, ...snapshotMetadata } : stored.metadata,
     observedTimezone: stored.observedTimezone,
     supersededBy: null,
   };

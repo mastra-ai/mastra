@@ -6,7 +6,7 @@ import { MessageAttachments } from '../attachments/message-attachments';
 import { Message } from '@/ds/components/Message';
 
 const meta = {
-  title: 'AI/Sent Attachments',
+  title: 'AI/Attachments/Sent',
   component: MessageAttachment,
   args: { type: 'file' },
   parameters: {
@@ -34,6 +34,7 @@ const brightImage =
 const transparentImage =
   '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="200"><circle cx="160" cy="100" r="72" fill="#a3e8c0"/><path d="m125 100 25 25 50-50" fill="none" stroke="#182c25" stroke-width="12"/></svg>';
 
+/** The caption stays readable under bright and transparent images. */
 export const ImageSafeZone: Story = {
   render: () => (
     <div className="flex flex-wrap items-start gap-4">
@@ -82,6 +83,7 @@ export const Pdf: Story = {
   },
 };
 
+/** A spreadsheet can't be previewed, so its card links to the file. */
 export const Excel: Story = {
   args: {
     type: 'file',
@@ -91,6 +93,7 @@ export const Excel: Story = {
   },
 };
 
+/** Opens a preview from the keyboard, and gives focus back when it closes. */
 export const Text: Story = {
   args: {
     type: 'document',
@@ -114,6 +117,7 @@ export const LongFilename: Story = {
   args: { ...Text.args, name: 'conversation-review-notes-with-a-long-filename-and-unicode-é日本語.txt' },
 };
 
+/** The file didn't come with the message, so there is nothing to open. */
 export const UnavailableFile: Story = {
   args: { type: 'file', name: 'archive.zip', contentType: 'application/zip' },
 };
@@ -151,6 +155,7 @@ export const InConversation: Story = {
   ),
 };
 
+/** A message with a file and no text. */
 export const AttachmentOnly: Story = {
   render: () => (
     <Message
@@ -167,6 +172,7 @@ export const AttachmentOnly: Story = {
   ),
 };
 
+/** The image couldn't load, and the card says so. */
 export const BrokenImage: Story = {
   args: { type: 'image', name: 'unavailable.png', contentType: 'image/png', src: 'data:image/png;base64,invalid' },
 };

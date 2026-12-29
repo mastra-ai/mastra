@@ -63,8 +63,10 @@ export const factoryKeys = {
   /** Under `boardCatalog`, so invalidating the catalog also refreshes the board. */
   board: (factoryProjectId: string | undefined, boardKey: string) =>
     [...factoryKeys.boardCatalog(factoryProjectId), 'board', boardKey] as const,
+  /** Every write to the project's boards. */
+  boardWrites: (factoryProjectId: string | undefined) => ['factory', 'board-write', factoryProjectId ?? null] as const,
   boardWrite: (factoryProjectId: string | undefined, boardKey: string) =>
-    ['factory', 'board-write', factoryProjectId ?? null, boardKey] as const,
+    [...factoryKeys.boardWrites(factoryProjectId), boardKey] as const,
   intakeRoutes: (factoryProjectId: string | undefined) => ['intake', 'routes', factoryProjectId ?? null] as const,
   /** Under `intakeRoutes`, so a rule change refreshes the dry run, the tests, the skips and the reroute preview. */
   intakeDryRun: (factoryProjectId: string | undefined) =>

@@ -249,6 +249,17 @@ describe('stored run signals', () => {
     expect(signals.takeFollowUpInput(key, [a, b], [a, b])?.id).toBe('a');
   });
 
+  // No other run answers a queued message, so one whose follow-up failed to start would otherwise wait forever.
+  it('a follow-up input that failed to start is tried again only once another run ended', () => {
+    const signals = createStoredRunSignals<never>();
+    const a = message('a');
+
+    expect(signals.takeFollowUpInput(key, [a], [a], 'first-run')?.id).toBe('a');
+    expect(signals.takeFollowUpInput(key, [a], [a], 'first-run')).toBeUndefined();
+    expect(signals.takeFollowUpInput(key, [a], [a], 'second-run')?.id).toBe('a');
+    expect(signals.takeFollowUpInput(key, [a], [a], 'second-run')).toBeUndefined();
+  });
+
   it("a thread's end-of-run checks run one after another, and a failed one goes to its handler", async () => {
     const signals = createStoredRunSignals<never>();
     const order: string[] = [];

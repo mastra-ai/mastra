@@ -2,6 +2,8 @@
 
 Cloudflare KV store for Mastra, providing scalable and serverless storage for threads, messages, workflow snapshots, and evaluations. Supports both Cloudflare Workers KV Bindings and the REST API for flexible deployment in serverless and Node.js environments.
 
+> **Deprecated:** Workers KV storage (`CloudflareKVStorage`). Use [`CloudflareDOStorage`](https://mastra.ai/integrations/databases/cloudflare-durable-objects), `@mastra/cloudflare-d1`, `@mastra/pg`, or `@mastra/libsql`. For evented workflows and agents, use storage that supports them, such as `@mastra/pg`. The [integration guide](https://mastra.ai/integrations/databases/cloudflare-kv) lists the limits.
+
 ## Installation
 
 ```bash
@@ -49,6 +51,7 @@ const messages = await store.listMessages({ threadId: 'thread-123' });
 
 ## Documentation
 
+- [Cloudflare Durable Objects integration guide](https://mastra.ai/integrations/databases/cloudflare-durable-objects)
 - [Cloudflare KV integration guide](https://mastra.ai/integrations/databases/cloudflare-kv)
 - [Storage reference](https://mastra.ai/reference/storage/overview)
 
