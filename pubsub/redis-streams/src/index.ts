@@ -2015,10 +2015,12 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
   /** Let #withinCloseLimit give up CLOSE_TIMEOUT_MS from now. */
   #startCloseLimit(): ReturnType<typeof setTimeout> {
     this.#closeLimitPassed = false;
-    return setTimeout(() => {
-      this.#closeLimitPassed = true;
-      for (const giveUp of this.#closeLimitWaiters) giveUp();
-    }, CLOSE_TIMEOUT_MS);
+    return setTimeout(() => this.#endCloseLimit(), CLOSE_TIMEOUT_MS);
+  }
+
+  #endCloseLimit(): void {
+    this.#closeLimitPassed = true;
+    for (const giveUp of this.#closeLimitWaiters) giveUp();
   }
 
   /** Wait for `work`, but not past the time limit of a close(). Returns whether it settled. */
@@ -2090,7 +2092,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
       } finally {
         clearTimeout(quitTimer);
         // A setup given up on above must not wait for the server when it discards its reader.
-        this.#closeLimitPassed = true;
+        this.#endCloseLimit();
       }
     }
   }

@@ -459,6 +459,7 @@ export function defineSubscribeTests(fixture: StreamsFixture) {
     });
 
     it.each([
+      { step: 'connecting the writer', matches: writerConnects },
       { step: 'creating its group', matches: createsGroup },
       { step: 'connecting its reader', matches: readerConnects },
     ])('returns within seconds while a subscribe hangs $step, which then starts nothing', async ({ matches }) => {

@@ -1841,12 +1841,16 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
 
     this.#writerReleased = true;
     if (this.#writeClient.isOpen) {
+      const quitTimer = this.#startCloseLimit();
       try {
-        await this.#writeClient.quit();
+        // A writer that is still connecting closes once it has connected.
+        await this.#withinCloseLimit(this.#writeClient.quit());
       } catch (err) {
         this.#logger?.debug?.('valkey-streams: writer quit failed', {
           err: err instanceof Error ? err.message : err,
         });
+      } finally {
+        clearTimeout(quitTimer);
       }
     }
   }
