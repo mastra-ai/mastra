@@ -154,12 +154,17 @@ describe('project templates', () => {
         agent.instructions,
         ...(agent.skills ?? []).map(skill => config.skills?.[skill]?.instructions),
       ].join();
-      const named = text.match(/\b(factory|slack|incident_io|vanta|github|agent)_[a-z_]+\b/g) ?? [];
+      const named =
+        text.match(
+          /\b((factory|slack|incident_io|vanta|github|agent)_[a-z_]+|run_query|list_tables|get_table_schema)\b/g,
+        ) ?? [];
       const granted = [
         ...(agent.builtinTools ?? []),
         ...Object.values(agent.connections ?? {}).flatMap(
           connection => (connection as { allowTools?: string[] }).allowTools ?? [],
         ),
+        // MCP tools that need no approval, because a scheduled run has nobody to ask.
+        ...Object.values(agent.mcp ?? {}).flatMap(server => (server as { alwaysAllow?: string[] }).alwaysAllow ?? []),
         // Every Factory phase run gets this one.
         'factory_report_outcome',
         // A field of an incident, not a tool.
