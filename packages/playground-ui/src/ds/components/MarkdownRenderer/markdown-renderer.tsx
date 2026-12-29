@@ -9,6 +9,7 @@ import remend from 'remend';
 import { rehypeArriving } from './arriving';
 import { splitBlocks, splitList } from './blocks';
 import type { ListBlock } from './blocks';
+import { remarkKeepLineBreaks } from './line-breaks';
 import { MarkdownTable } from './markdown-table';
 import { remarkTableMarkdown } from './table-markdown';
 import { useSettledWords } from './use-settled';
@@ -40,6 +41,9 @@ export interface MarkdownRendererProps {
   tone?: keyof typeof markdownTones;
   /** The text is a prefix of one still being written: close the markers the stream has not reached. */
   streaming?: boolean;
+  /** The text is cut at a column width, as in a README or a SKILL.md: a single newline joins its two lines, and only
+   * two spaces or a backslash before it break them. Defaults to `false`: each newline shows, as its author saw it. */
+  hardWrapped?: boolean;
   /** For this package's own domains, which give markdown a syntax or an element of theirs: a caller elsewhere needs
    * neither. Remark plugins run after the built-in ones, e.g. to turn a syntax into elements. Keep it stable.
    * Each run sees one block, or one item of a list: to change a list itself, override `ul` or `ol` in `components`. */
@@ -73,6 +77,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
   size = 'body',
   tone = 'ink',
   streaming = false,
+  hardWrapped = false,
   remarkPlugins: extraRemarkPlugins,
   components: extraComponents,
 }: MarkdownRendererProps) {
@@ -116,6 +121,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
       listItem={listItem}
       components={components}
       unfinished={streaming && at === last}
+      hardWrapped={hardWrapped}
       extraRemarkPlugins={extraRemarkPlugins}
     />
   );
@@ -166,6 +172,7 @@ const MarkdownBlock = memo(function MarkdownBlock({
   settledWords,
   listItem,
   unfinished,
+  hardWrapped,
   extraRemarkPlugins,
 }: {
   components: Components;
@@ -175,15 +182,18 @@ const MarkdownBlock = memo(function MarkdownBlock({
   listItem?: ListItem;
   /** Still being written: exporting a table now would hand over part of it. */
   unfinished: boolean;
+  hardWrapped: boolean;
   extraRemarkPlugins?: RemarkPlugins;
 }) {
   const remarkPlugins = useMemo(() => {
     // The exports are for the built-in table: a host's own would only pass them on to the page.
     const exporting = !unfinished && components.table === MarkdownTable;
-    const builtIn = exporting ? EXPORTING_REMARK_PLUGINS : REMARK_PLUGINS;
-    const plugins = extraRemarkPlugins ? [...builtIn, ...extraRemarkPlugins] : builtIn;
-    return listItem === 'loose' ? [...plugins, remarkLooseList] : plugins;
-  }, [unfinished, components.table, extraRemarkPlugins, listItem]);
+    const plugins = [...(exporting ? EXPORTING_REMARK_PLUGINS : REMARK_PLUGINS), ...(extraRemarkPlugins ?? [])];
+    if (listItem === 'loose') plugins.push(remarkLooseList);
+    // Last: a host's syntax can span two lines, and would not be found in text already cut at the newline.
+    if (!hardWrapped) plugins.push(remarkKeepLineBreaks);
+    return plugins;
+  }, [unfinished, components.table, extraRemarkPlugins, listItem, hardWrapped]);
   const rehypePlugins = useMemo(() => {
     const arriving = settledWords === undefined ? SETTLED : [rehypeArriving(settledWords)];
     return listItem ? [rehypeListItem, ...arriving] : arriving;

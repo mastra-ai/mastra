@@ -10,7 +10,7 @@ export function WorkspaceAddSkillPreview({ content }: WorkspaceAddSkillPreviewPr
   return (
     <ScrollArea className="flex-1">
       <div className="p-4">
-        <MarkdownRenderer>{content}</MarkdownRenderer>
+        <MarkdownRenderer hardWrapped>{content}</MarkdownRenderer>
       </div>
     </ScrollArea>
   );

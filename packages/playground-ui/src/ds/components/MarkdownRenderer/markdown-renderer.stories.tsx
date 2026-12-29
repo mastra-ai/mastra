@@ -278,6 +278,24 @@ export const CaptionMuted: Story = {
   },
 };
 
+const TWO_LINE_PROSE = `Read the whole diff before
+writing a single comment.
+
+- **Tests**
+  Run the ones the change touches.
+- **Scope**\\
+  Name what does not belong.`;
+
+/** A message keeps each newline. A file cut at a column width sets `hardWrapped`, and joins them unless it asks for a break. */
+export const LineBreaks: Story = {
+  render: () => (
+    <div className="grid gap-8 md:grid-cols-2">
+      <MarkdownRenderer>{TWO_LINE_PROSE}</MarkdownRenderer>
+      <MarkdownRenderer hardWrapped>{TWO_LINE_PROSE}</MarkdownRenderer>
+    </div>
+  ),
+};
+
 export const HorizontalRule: Story = {
   args: {
     children: `## Section One
