@@ -103,6 +103,9 @@ jobs:
   prerelease:
     needs: prerelease_build
     runs-on: ubuntu-latest
+    # Named so a repo admin can limit it to main and release/* and npm can
+    # require it per package. GitHub creates it on first use.
+    environment: npm-release
     timeout-minutes: 30
     permissions:
       contents: read
@@ -369,6 +372,9 @@ jobs:
   stable_preflight:
     needs: stable_build
     runs-on: ubuntu-latest
+    # Named so a repo admin can limit it to main and release/* and npm can
+    # require it per package. GitHub creates it on first use.
+    environment: npm-release
     timeout-minutes: 15
     env:
       RELEASE_BRANCH: ${{ startsWith(github.ref, 'refs/heads/release/') }}
@@ -419,6 +425,9 @@ jobs:
   stable_version:
     needs: [stable_build, stable_preflight]
     runs-on: ubuntu-latest
+    # Named so a repo admin can limit it to main and release/* and npm can
+    # require it per package. GitHub creates it on first use.
+    environment: npm-release
     timeout-minutes: 30
     env:
       RELEASE_BRANCH: ${{ startsWith(github.ref, 'refs/heads/release/') }}
@@ -532,6 +541,9 @@ jobs:
   stable:
     needs: [stable_build, stable_version]
     runs-on: ubuntu-latest
+    # Named so a repo admin can limit it to main and release/* and npm can
+    # require it per package. GitHub creates it on first use.
+    environment: npm-release
     # Publishing, plus up to 40 minutes waiting for npm to serve the versions
     # before latest moves.
     timeout-minutes: 75
@@ -699,6 +711,9 @@ jobs:
     needs: [stable_version, stable]
     if: ${{ !inputs.dry_run }}
     runs-on: ubuntu-latest
+    # Named so a repo admin can limit it to main and release/* and npm can
+    # require it per package. GitHub creates it on first use.
+    environment: npm-release
     timeout-minutes: 30
     permissions:
       contents: read
@@ -920,6 +935,9 @@ jobs:
     needs: enter_prerelease
     if: ${{ always() && needs.enter_prerelease.outputs.changed == 'true' && !inputs.dry_run }}
     runs-on: ubuntu-latest
+    # Named so a repo admin can limit it to main and release/* and npm can
+    # require it per package. GitHub creates it on first use.
+    environment: npm-release
     timeout-minutes: 20
     permissions:
       contents: read
@@ -1034,6 +1052,9 @@ jobs:
   snapshot:
     needs: snapshot_build
     runs-on: ubuntu-latest
+    # Snapshots publish from any branch, so they get their own environment:
+    # npm-release can then be limited to main and release/*.
+    environment: npm-snapshot
     timeout-minutes: 30
     permissions:
       contents: read

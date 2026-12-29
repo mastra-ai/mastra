@@ -18,6 +18,8 @@ jobs:
     name: Build and Upload Studio
     if: ${{ github.repository == 'mastra-ai/mastra' }}
     runs-on: starsling-ubuntu-26.04
+    # Holds the production R2 keys once they move to environment secrets.
+    environment: studio-r2
     env:
       TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
       TURBO_TEAM: ${{ secrets.TURBO_TEAM }}
