@@ -184,23 +184,22 @@ const isClientConfig = (config: ClickhouseConfig): config is ClickhouseConfig & 
 /**
  * ClickHouse storage adapter for Mastra.
  *
+ * The `memory` and `workflows` domains are deprecated, see {@link MemoryStorageClickhouse} and
+ * {@link WorkflowsStorageClickhouse}. The `observability` and `scores` domains are not.
+ *
  * Access domain-specific storage via `getStore()`:
  *
  * @example
  * ```typescript
  * const storage = new ClickhouseStore({ id: 'my-store', url: '...', username: '...', password: '...' });
  *
- * // Access memory domain
- * const memory = await storage.getStore('memory');
- * await memory?.saveThread({ thread });
- *
- * // Access workflows domain
- * const workflows = await storage.getStore('workflows');
- * await workflows?.persistWorkflowSnapshot({ workflowName, runId, snapshot });
- *
  * // Access observability domain
  * const observability = await storage.getStore('observability');
  * await observability?.createSpan(span);
+ *
+ * // Access scores domain
+ * const scores = await storage.getStore('scores');
+ * await scores?.saveScore(score);
  * ```
  */
 export class ClickhouseStore extends MastraCompositeStore {
@@ -342,6 +341,9 @@ export class ClickhouseStore extends MastraCompositeStore {
  * Accepts the same configuration as `ClickhouseStore`, plus nested vNext
  * observability options. The underlying ClickHouse client is shared between every
  * domain, including observability.
+ *
+ * The `memory` and `workflows` domains are deprecated, see {@link MemoryStorageClickhouse} and
+ * {@link WorkflowsStorageClickhouse}. The `observability` and `scores` domains are not.
  *
  * @example
  * ```typescript

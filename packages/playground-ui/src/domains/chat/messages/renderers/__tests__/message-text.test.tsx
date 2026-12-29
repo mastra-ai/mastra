@@ -11,7 +11,7 @@ afterEach(cleanup);
 describe('MessageText', () => {
   describe('when text is a warning', () => {
     it('keeps the warning as a notice rather than adding table exports', () => {
-      render(<MessageText text={text} metadata={{ status: 'warning' }} tableActions />);
+      render(<MessageText text={text} metadata={{ status: 'warning' }} />);
       expect(screen.getByText('Warning')).not.toBeNull();
       expect(screen.getByText(text, { normalizer: value => value })).not.toBeNull();
       expect(screen.queryByRole('table')).toBeNull();
@@ -24,7 +24,6 @@ describe('MessageText', () => {
         <MessageText
           text={text}
           metadata={{ status: 'tripwire', tripwire: { processorId: 'guardrail', retry: false } }}
-          tableActions
         />,
       );
       expect(screen.getByText('Content Blocked')).not.toBeNull();
@@ -36,11 +35,10 @@ describe('MessageText', () => {
   });
 
   describe('when text is a completion check', () => {
-    it.each([true, false])('keeps the completion details collapsible without table exports (passed: %s)', passed => {
-      render(<MessageText text={text} metadata={{ completionResult: { passed } }} tableActions />);
+    it.each([true, false])('keeps the completion details collapsible (passed: %s)', passed => {
+      render(<MessageText text={text} metadata={{ completionResult: { passed } }} />);
       expect(screen.getByText(passed ? 'Complete' : 'Not Complete')).not.toBeNull();
       expect(screen.getByRole('table')).not.toBeNull();
-      expect(screen.queryByRole('button', { name: 'Copy table as markdown' })).toBeNull();
       fireEvent.click(screen.getByRole('button', { name: 'Hide completion check' }));
       expect(screen.queryByRole('table')).toBeNull();
       fireEvent.click(screen.getByRole('button', { name: 'Show completion check' }));

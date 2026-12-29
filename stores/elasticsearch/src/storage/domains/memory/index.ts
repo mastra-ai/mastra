@@ -35,6 +35,11 @@ import { getKey, processRecord } from '../utils';
 
 type StoredMessage = MastraDBMessage & { _index?: number };
 
+/**
+ * @deprecated Use the memory domain of `@mastra/pg` or `@mastra/libsql` instead. This class still works, but it
+ * can't hold a thread for one run at a time or reject writes from a server that lost a run. Durable agents need
+ * both to run on several servers.
+ */
 export class MemoryElasticSearch extends MemoryStorage {
   override readonly supportsPartialThreadUpdate = true;
   private db: ElasticSearchDB;

@@ -18,7 +18,9 @@ export function SkillMessage({ activation, defaultOpen }: { activation: SkillAct
       defaultOpen={defaultOpen}
     >
       <ScrollArea maxHeight="24rem" revealScrollbarOnHover={false}>
-        <MarkdownRenderer size="caption">{instructions}</MarkdownRenderer>
+        <MarkdownRenderer size="caption" hardWrapped>
+          {instructions}
+        </MarkdownRenderer>
       </ScrollArea>
     </SignalLine>
   );
