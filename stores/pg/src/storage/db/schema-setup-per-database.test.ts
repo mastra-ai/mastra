@@ -6,6 +6,7 @@ import { TEST_CONFIG } from '../test-utils';
 const { host, port, user, password, database } = TEST_CONFIG as any;
 const configFor = (db: string) => ({ host, port, user, password, database: db });
 
+// Each store gets its own temporary database; afterAll drops both.
 describe('schema setup across databases', () => {
   const suffix = `${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   const databaseA = `schema_setup_a_${suffix}`;
