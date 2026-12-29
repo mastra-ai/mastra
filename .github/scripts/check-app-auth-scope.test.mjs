@@ -608,6 +608,7 @@ ${with_}`;
     action('          run-id: ${{ github.run_id }}\n          repository: ${{ github.repository }}'),
     '      - run: gh run download "${{ github.run_id }}" -n outputs',
     '      - run: gh run download ${{ github.run_id }} -n outputs',
+    '      - run: gh run download "${{ github.run_id }}" -D "out;part" -n outputs',
     '      - run: gh run download "${{ github.run_id }}" --name=outputs -D "$RUNNER_TEMP/out" -p \'*.json\'',
     '      - run: |\n          gh run download "${{ github.run_id }}" \\\n            -n outputs',
   ];
@@ -631,6 +632,8 @@ ${with_}`;
     '      - run: |\n          gh run download "${{ github.run_id }}" \\\n            --repo someone/else -n outputs',
     '      - run: gh run download "${{ github.run_id }}" -Rsomeone/else',
     '      - run: gh run download "${{ github.run_id }}" --repo=someone/else',
+    '      - run: gh run download "${{ github.run_id }}" -D "out;part" --repo someone/else',
+    '      - run: gh run download "${{ github.run_id }}" -D "out --repo someone/else',
     '      - run: gh run download "${{ github.run_id }}" -n outputs -R',
   ];
   for (const steps of rejected) {

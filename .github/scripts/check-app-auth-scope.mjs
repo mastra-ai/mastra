@@ -255,6 +255,8 @@ const SHELL_WORD = /"(?:[^"\\]|\\.)*"|'[^']*'|\$\{\{[^}]*\}\}|[^\s"']+/g;
 const DOWNLOAD_FLAG = /^(?:-[nDp]|--(?:name|dir|pattern))$/;
 const DOWNLOAD_FLAG_WITH_VALUE = /^(?:-[nDp].|--(?:name|dir|pattern)=)/;
 function downloadsThisRun(args) {
+  // A quote left open means the command was cut inside a value; don't guess at the rest.
+  if (args.replace(SHELL_WORD, '').trim()) return false;
   const words = args.match(SHELL_WORD) ?? [];
   if (!/^(["']?)\$\{\{\s*github\.run_id\s*\}\}\1$/i.test(words[0] ?? '')) return false;
   for (let i = 1; i < words.length; i++) {
@@ -272,7 +274,14 @@ function downloadsOtherRun(step, inheritedEnv) {
     envs.some(env => Object.keys(env && typeof env === 'object' ? env : {}).some(name => GH_TARGET.test(name))) ||
     /\bGH_(?:REPO|HOST)\b/i.test(run);
   if (redirected) return true;
-  return downloads.some(match => !downloadsThisRun(match[1].trim()));
+  // The command ends at the first `;`, `&`, `|` or line break outside quotes and comments, so a
+  // value like `-D "out;part"` doesn't hide the flags after it.
+  const code = shellCode(run);
+  return downloads.some(match => {
+    const start = match.index + match[0].length - match[1].length;
+    const end = code.slice(start).search(/[\n;&|]/);
+    return !downloadsThisRun(run.slice(start, end === -1 ? run.length : start + end).trim());
+  });
 }
 
 // A job started by workflow_run or pull_request_target has the repository's
