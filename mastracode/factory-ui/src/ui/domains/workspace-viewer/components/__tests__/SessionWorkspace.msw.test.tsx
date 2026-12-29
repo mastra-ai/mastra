@@ -1067,6 +1067,38 @@ describe('SessionWorkspace', () => {
       expect(await screen.findByRole('button', { name: 'Changes, 1 file' })).toBeInTheDocument();
     });
 
+    it.each([
+      ['Try again', 'attach-failed'],
+      ['Wake sandbox', 'not-started'],
+    ] as const)(
+      'reads the changes after %s even where the overview may not read them by itself',
+      async (name, reason) => {
+        installHandlers();
+        server.use(
+          http.get(CHANGES_URL, () =>
+            HttpResponse.json({
+              workspacePath: WORKSPACE,
+              available: false,
+              reason,
+              changes: [],
+            } satisfies WorkspaceChanges),
+          ),
+          http.post(`${TEST_BASE_URL}/web/user-sessions/:sessionId/sandbox/start`, () =>
+            HttpResponse.json({ started: true }),
+          ),
+        );
+        const user = userEvent.setup();
+        const { rerender } = renderWithProviders(<OpenSessionWorkspace workspacePath={WORKSPACE} />);
+        const action = await screen.findByRole('button', { name });
+        rerender(<OpenSessionWorkspace workspacePath={WORKSPACE} readsChanges={false} />);
+        server.use(pendingChangesHandler());
+
+        await user.click(action);
+
+        expect(await screen.findByRole('button', { name: 'Changes, 1 file' })).toBeInTheDocument();
+      },
+    );
+
     it('takes focus back to the card when it can no longer be opened', async () => {
       installHandlers();
       server.use(http.get(CHANGES_URL, () => HttpResponse.json({ error: 'No sandbox' }, { status: 500 })));

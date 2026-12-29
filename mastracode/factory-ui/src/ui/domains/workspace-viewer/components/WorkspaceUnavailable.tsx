@@ -34,9 +34,12 @@ const NO_REASON = UNAVAILABLE['not-started'];
 export function WorkspaceUnavailable({
   workspacePath,
   reason,
+  onAction,
 }: {
   workspacePath: string;
   reason?: WorkspaceUnavailableReason;
+  /** The user asked for the workspace, so what was left unread to not wake its sandbox may be read. */
+  onAction: () => void;
 }) {
   const { message, action } = reason ? UNAVAILABLE[reason] : NO_REASON;
   return (
@@ -44,17 +47,31 @@ export function WorkspaceUnavailable({
       <Txt as="span" variant="caption" tone="muted">
         {message}
       </Txt>
-      {action?.kind === 'start' ? <StartSandboxButton workspacePath={workspacePath} label={action.label} /> : null}
-      {action?.kind === 'retry' ? <RetryReadButton workspacePath={workspacePath} /> : null}
+      {action?.kind === 'start' ? (
+        <StartSandboxButton workspacePath={workspacePath} label={action.label} onAction={onAction} />
+      ) : null}
+      {action?.kind === 'retry' ? <RetryReadButton workspacePath={workspacePath} onAction={onAction} /> : null}
     </div>
   );
 }
 
-function StartSandboxButton({ workspacePath, label }: { workspacePath: string; label: string }) {
+function StartSandboxButton({
+  workspacePath,
+  label,
+  onAction,
+}: {
+  workspacePath: string;
+  label: string;
+  onAction: () => void;
+}) {
   const start = useStartSessionSandbox(workspacePath);
+  const wake = () => {
+    onAction();
+    start.mutate();
+  };
   return (
     <>
-      <Button size="sm" onClick={() => start.mutate()} icon={<Power />} loading={start.isPending}>
+      <Button size="sm" onClick={wake} icon={<Power />} loading={start.isPending}>
         {label}
       </Button>
       {start.error ? (
@@ -66,15 +83,14 @@ function StartSandboxButton({ workspacePath, label }: { workspacePath: string; l
   );
 }
 
-function RetryReadButton({ workspacePath }: { workspacePath: string }) {
+function RetryReadButton({ workspacePath, onAction }: { workspacePath: string; onAction: () => void }) {
   const retry = useRetryWorkspaceRead(workspacePath);
+  const readAgain = () => {
+    onAction();
+    retry.mutate();
+  };
   return (
-    <Button
-      size="sm"
-      onClick={() => retry.mutate()}
-      icon={<IconArrowRotateCounterClockwise />}
-      loading={retry.isPending}
-    >
+    <Button size="sm" onClick={readAgain} icon={<IconArrowRotateCounterClockwise />} loading={retry.isPending}>
       Try again
     </Button>
   );
