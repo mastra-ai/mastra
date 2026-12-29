@@ -586,8 +586,9 @@ function runAutoResumeSuspendPayload(
   return value === undefined ? {} : { __autoResumeSuspendedTools: value };
 }
 
-/** Tries before a recalled save leaves the result to the run's own fold. */
-const MAX_RECALLED_SAVE_ATTEMPTS = 3;
+/** Tries before a recalled save gives up; a run on the thread saves between its steps, so tries back off. */
+const MAX_RECALLED_SAVE_ATTEMPTS = 5;
+const RECALLED_SAVE_BACKOFF_MS = 50;
 
 /** A recalled message changed in storage after the recall, so saving the copy would undo that change. */
 class RecalledThreadChangedError extends Error {}
@@ -3149,6 +3150,9 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
                   applied = true;
                 } else if (canRecall) {
                   for (let attempt = 0; attempt < MAX_RECALLED_SAVE_ATTEMPTS; attempt++) {
+                    if (attempt > 0) {
+                      await new Promise(resolve => setTimeout(resolve, RECALLED_SAVE_BACKOFF_MS * 2 ** (attempt - 1)));
+                    }
                     const { messages } = await memory.recall({
                       threadId: state.threadId,
                       resourceId: state.resourceId,
@@ -3184,13 +3188,17 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
                     }
                   }
                   if (!applied && recalled) {
-                    logger?.warn?.(
+                    // The call is already saved, so its run may have ended and nothing else will fold the
+                    // result in. The thread is not told the placeholder was replaced when it was not.
+                    logger?.error?.(
                       'Not saving a background result: the stored thread kept changing while it was saved',
                       {
                         runId,
                         taskId: params.taskId,
                       },
                     );
+                    resolveReconciliation({});
+                    return;
                   }
                 }
               } catch (error) {

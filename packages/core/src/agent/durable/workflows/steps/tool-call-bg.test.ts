@@ -119,12 +119,19 @@ function setupRegistry(overrides: Record<string, any> = {}) {
   return { messageList, saveQueueManager, bgManager, entry };
 }
 
-function executeStep(pubsub: any, initData: any, input?: any, resumeData?: any, actor?: unknown) {
+function executeStep(
+  pubsub: any,
+  initData: any,
+  input?: any,
+  resumeData?: any,
+  actor?: unknown,
+  mastra: any = { getLogger: () => undefined },
+) {
   const step = createDurableToolCallStep();
   return (step as any).execute({
     actor,
     inputData: input ?? baseInput(),
-    mastra: { getLogger: () => undefined },
+    mastra,
     suspend: vi.fn(),
     resumeData,
     requestContext: new Map(),
@@ -1881,6 +1888,11 @@ describe('background results applied on a worker that did not start the run', ()
       maxRetries: 0,
     } as any);
 
+    const notify = vi.fn(async () => {});
+    const mastra = {
+      getLogger: () => undefined,
+      listAgents: () => ({ agent: { id: AGENT_ID, __notifyBackgroundTaskFinished: notify } }),
+    };
     const onResults: Record<string, any> = {};
     const runTask: Record<string, () => Promise<unknown>> = {};
     for (const [toolCallId, taskId] of [
@@ -1914,6 +1926,7 @@ describe('background results applied on a worker that did not start the run', ()
         { ...baseInput(), toolCallId, ...(hooks.scopeGrant ? { scopeGrant: hooks.scopeGrant } : {}) },
         undefined,
         hooks.actor,
+        mastra,
       );
     }
 
@@ -1944,7 +1957,7 @@ describe('background results applied on a worker that did not start the run', ()
         .get('asst-1')
         .content.parts.filter((p: any) => p.type === 'tool-invocation')
         .map((p: any) => p.toolInvocation.result);
-    return { store, complete, finish, flushStarted, storedResults, memory, saveQueueManager, runTask };
+    return { store, complete, finish, flushStarted, storedResults, memory, saveQueueManager, runTask, notify };
   }
 
   it("does not save to the stored thread when the call's own transcript transform is not available here", async () => {
@@ -2070,7 +2083,32 @@ describe('background results applied on a worker that did not start the run', ()
     expect(state.storedResults()).toEqual([{ from: 't-a' }, 'Background task started']);
   });
 
-  it('leaves the result to the run when the stored message keeps changing', async () => {
+  it('saves the result once the stored message stops changing, then tells the thread', async () => {
+    let state: Awaited<ReturnType<typeof setup>>;
+    let changes = 0;
+    state = await setup({
+      duringRecall: () => {
+        // Each try reads twice (recall, then the check before saving), so seven changes outlast three tries.
+        if (changes >= 7) return;
+        const message = state.store.get('asst-1');
+        state.store.set('asst-1', {
+          ...message,
+          content: {
+            ...message.content,
+            parts: [...message.content.parts, { type: 'text', text: `reply ${++changes}` }],
+          },
+        });
+      },
+    });
+
+    await state.finish('t-a');
+
+    expect(state.storedResults()).toEqual([{ from: 't-a' }, 'Background task started']);
+    expect(state.store.get('asst-1').content.parts.filter((p: any) => p.type === 'text')).toHaveLength(7);
+    expect(state.notify).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not tell the thread the result replaced the placeholder when the stored message keeps changing', async () => {
     let state: Awaited<ReturnType<typeof setup>>;
     let saves = 0;
     state = await setup({
@@ -2091,6 +2129,7 @@ describe('background results applied on a worker that did not start the run', ()
     const parts = state.store.get('asst-1').content.parts;
     expect(parts.filter((p: any) => p.type === 'text')).toHaveLength(saves);
     expect(state.storedResults()).toEqual(['Background task started', 'Background task started']);
+    expect(state.notify).not.toHaveBeenCalled();
   });
 
   it('does not restore a message deleted after this worker read it', async () => {
