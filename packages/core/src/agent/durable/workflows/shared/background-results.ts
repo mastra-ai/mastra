@@ -227,6 +227,11 @@ export function hasAppliedBackgroundResults(entry: RunRegistryEntry | undefined)
   return false;
 }
 
+/** Whether this process's own hook has applied `taskId`'s result, for {@link foldBackgroundResults} to fold. */
+export function appliesBackgroundResultLocally(entry: RunRegistryEntry | undefined, taskId: string): boolean {
+  return !!entry?.runScope?.get(BACKGROUND_RESULTS)?.get(taskId)?.apply;
+}
+
 function holdsPlaceholder(messageList: MessageList, taskId: string, toolCallId: string): boolean {
   return messageList.get.all.db().some(
     message =>
