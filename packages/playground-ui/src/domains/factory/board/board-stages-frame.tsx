@@ -44,11 +44,9 @@ export function BoardStagesFrame({
   stages: stageViews,
   onDrop,
   toolbar,
-  badge,
   count,
   countLabel,
 }: Omit<BoardStagesProps, 'totalTaskCount'> & {
-  badge: (view: BoardStageView) => ReactNode;
   count: (view: BoardStageView) => ReactNode;
   countLabel: (view: BoardStageView) => string | undefined;
 }) {
@@ -86,7 +84,7 @@ export function BoardStagesFrame({
                     label={stageView.stage.label}
                     edits={stageView.edits}
                     taskCount={stageView.taskCount}
-                    badge={badge(stageView)}
+                    count={count(stageView)}
                     collapsed={stageView.collapsed}
                     hovered={hoveredStage === stageView.stage.id}
                     headerAction={

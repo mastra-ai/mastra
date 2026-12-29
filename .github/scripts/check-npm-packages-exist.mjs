@@ -16,7 +16,7 @@
 // time: a GitHub OIDC token for audience `npm:<registry host>` is POSTed to
 // <registry>/-/npm/v1/oidc/token/exchange/package/<name>. npm returns a
 // short-lived token only if the package has a trusted publisher for this repo
-// and workflow (and GitHub environment, if the publisher names one). That token
+// and workflow (and this job's GitHub environment, if the publisher names one). That token
 // is discarded unused and never printed. A granted token proves the exchange
 // works, not that the publish PUT will be accepted: npm uses the same exchange
 // for publish, stage publish and dist-tag, and the token's permissions can't
@@ -267,7 +267,7 @@ function printTrustInstructions({ pkg, refusal }) {
   console.error('  npm only hands this job a token when the package has a trusted');
   console.error('  publisher for GitHub repo mastra-ai/mastra, workflow npm-publish.yml.');
   console.error('  This package has none, one for another repo or workflow, or one limited');
-  console.error('  to a GitHub environment, so its publish would fail mid-release');
+  console.error("  to a GitHub environment other than this job's, so its publish would fail mid-release");
   console.error('  (ERR_PNPM_AUTH_TOKEN_EXCHANGE).');
   console.error('');
   console.error('  An npm org admin must configure it. After `npm login`, from a checkout of');

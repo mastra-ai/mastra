@@ -211,6 +211,33 @@ describe('SessionWorkspace', () => {
       expect(viewer.querySelector('pre [data-line] [style]')).toBeNull();
     });
 
+    it('marks the lines the branch added to it', async () => {
+      installHandlers();
+      server.use(
+        http.get(FILE_URL, () =>
+          HttpResponse.json({
+            ...typescriptFile,
+            path: AGENT_CHANGE.path,
+            content: 'export const agent = {};\nexport const kept = 1;\n',
+          }),
+        ),
+        patchesHandler({
+          branch: { changes: [AGENT_CHANGE], patches: { [AGENT_CHANGE.path]: AGENT_PATCH } },
+          uncommitted: { changes: [], patches: {} },
+        }),
+      );
+      const user = userEvent.setup();
+      renderWithProviders(<OpenSessionWorkspace workspacePath={WORKSPACE} />);
+      await openFiles(user);
+      await user.click(await screen.findByRole('treeitem', { name: /^src/ }));
+      await user.click(await screen.findByRole('treeitem', { name: /agent\.ts/ }));
+
+      const viewer = await screen.findByLabelText('Workspace file viewer');
+      const added = () => Array.from(viewer.querySelectorAll('[data-line="added"]'), line => line.textContent);
+      await waitFor(() => expect(added()).toEqual(['export const agent = {};\n']));
+      expect(viewer).toHaveTextContent('export const kept = 1;');
+    });
+
     it('still renders markdown as a document', async () => {
       installHandlers();
       server.use(http.get(FILE_URL, () => HttpResponse.json(markdownFile)));

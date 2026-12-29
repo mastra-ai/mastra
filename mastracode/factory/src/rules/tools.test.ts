@@ -11,9 +11,11 @@ import {
   createTriageWorkRegistry,
   reportedReviewWorkBoard,
 } from '../boards/test-utils.js';
+import { FactoryWorkItemStateProcessor } from '../session/work-item-state-processor.js';
 import { FactoryRunBindingRevokedError } from '../storage/domains/work-items/base.js';
 import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { createFactoryStorageForTests } from '../storage/test-utils.js';
+import { FactoryPhaseStateProcessor } from './processor.js';
 import { ingestToolResult } from './test-utils.js';
 import { createFactoryOutcomeTools } from './tools.js';
 
@@ -36,8 +38,8 @@ function requestContext(
     resourceId: overrides.resourceId ?? 'resource-1',
     threadId: overrides.threadId ?? 'thread-1',
     sessionId: overrides.resourceId ?? 'resource-1',
-    session: { id: 'session-1', ownerId: 'code', modeId: 'build' },
-    getState: () => ({ factoryProjectId: overrides.projectId ?? PROJECT_ID }),
+    session: { id: 'session-1', ownerId: 'code', modeId: 'build', modelId: 'openai/gpt-5.6-sol' },
+    getState: () => ({ factoryProjectId: overrides.projectId ?? PROJECT_ID, thinkingLevel: 'high' }),
   });
   return context;
 }
@@ -90,8 +92,14 @@ async function prepareBoundItem(
   });
 }
 
-async function execute(tool: ExecutableTool, context: RequestContext, input: unknown, toolCallId = 'tool-call-1') {
-  return tool.execute(input, { requestContext: context, agent: { toolCallId } });
+async function execute(
+  tool: ExecutableTool,
+  context: RequestContext,
+  input: unknown,
+  toolCallId = 'tool-call-1',
+  runId?: string,
+) {
+  return tool.execute(input, { requestContext: context, agent: { toolCallId, ...(runId ? { runId } : {}) } });
 }
 
 const HEAD_SHA = 'abc1234def000000000000000000000000000000';
@@ -1100,5 +1108,149 @@ describe('factory_report_outcome', () => {
     };
     expect(exact.success).toBe(true);
     expect(exact.data?.reason).toBe('y'.repeat(1_000));
+  });
+});
+
+describe('an outcome reported again by the run that reported it', () => {
+  const HANDOFF = 'Run the migration before the tests.';
+
+  /** A bound card in `stage`, its report tool, and the signals the session's next step would be sent. */
+  async function session(stage: string, role: 'work' | 'review', source?: 'github-pr') {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const { item } = await prepareBoundItem(storage, source, role);
+    await inPhase(storage, item.id, stage, 'work');
+    const context = requestContext();
+    const boards = source ? reportedReview : new Map([['work', workBoard]]);
+    const tool = (await createFactoryOutcomeTools({ requestContext: context, storage, boards }))
+      .factory_report_outcome as ExecutableTool;
+    const processors = {
+      phase: new FactoryPhaseStateProcessor({ configVersion: 'v1', boards, storage }),
+      workItem: new FactoryWorkItemStateProcessor({ boards, storage }),
+    };
+    const seen: Record<string, string | undefined> = {};
+    let steps: unknown[] = [];
+    let calls = 0;
+    return {
+      storage,
+      card: async () => (await storage.get({ orgId: 'org-1', id: item.id }))!,
+      report: async (input: Record<string, unknown>, runId: string | undefined = 'run-1') => {
+        const toolCallId = `report-${++calls}`;
+        await execute(tool, context, input, toolCallId, runId);
+        steps.push({ content: [{ type: 'tool-call', toolCallId, toolName: 'factory_report_outcome' }] });
+      },
+      newRun: () => {
+        steps = [];
+      },
+      /** What each signal says now; undefined when it has nothing new to say. */
+      signals: async () => {
+        const sent: Record<string, string | undefined> = {};
+        for (const [name, processor] of Object.entries(processors)) {
+          const signal = await processor.computeStateSignal({
+            requestContext: context,
+            steps,
+            threadId: 'thread-1',
+            resourceId: 'resource-1',
+            activeStateSignals: [],
+            deltasSinceSnapshot: [],
+            contextWindow: { hasSnapshot: seen[name] !== undefined },
+            ...(seen[name] !== undefined ? { lastSnapshot: { metadata: { state: { cacheKey: seen[name] } } } } : {}),
+          } as never);
+          if (signal) seen[name] = signal.cacheKey;
+          sent[name] = signal?.contents as string | undefined;
+        }
+        return sent;
+      },
+    };
+  }
+
+  it('sends the run nothing new, and tells it once that the phase is complete', async () => {
+    const run = await session('execute', 'work');
+    expect((await run.signals()).phase).toContain('Report one with factory_report_outcome');
+
+    await run.report({ outcome: 'review', reason: 'Opened.', details: HANDOFF });
+    const reported = await run.card();
+    const first = await run.signals();
+    expect(first.phase).toContain('this phase is complete: finish your reply, then stop');
+    expect(first.phase).not.toContain('Report again to change it');
+    expect(first.phase).not.toContain('Report one with factory_report_outcome');
+
+    await run.report({ outcome: 'review', reason: 'Opened.', details: HANDOFF });
+    await run.report({ outcome: 'review', reason: 'Opened.' });
+    expect(await run.card()).toEqual(reported);
+    expect(await run.signals()).toEqual({ phase: undefined, workItem: undefined });
+  });
+
+  it('keeps the details when a reworded repeat leaves them out, and replaces them when it names new ones', async () => {
+    const run = await session('execute', 'work');
+    await run.report({ outcome: 'review', reason: 'Opened.', details: HANDOFF });
+    await run.report({ outcome: 'review', reason: 'Still open.' });
+    expect((await run.card()).metadata?.outcomeRecords).toMatchObject({
+      execute: { reason: 'Still open.', details: HANDOFF },
+    });
+    await run.report({ outcome: 'review', reason: 'Still open.', details: 'Skip the migration.' });
+    expect((await run.card()).metadata).toMatchObject({
+      outcomeRecords: { execute: { details: 'Skip the migration.' } },
+      outcomeCounts: { execute: { review: 1 } },
+    });
+  });
+
+  it('still records a changed outcome, without the details of the one it replaces', async () => {
+    const run = await session('planning', 'work');
+    await run.report({ outcome: 'done', reason: 'Built.', details: HANDOFF });
+    await run.report({ outcome: 'rest', reason: 'Needs a person.' });
+    const { metadata } = await run.card();
+    expect(metadata?.phaseOutcome).toMatchObject({ outcome: 'rest' });
+    expect((metadata?.outcomeRecords as Record<string, unknown>).planning).not.toHaveProperty('details');
+  });
+
+  // The report's time names the move it asks for: reusing it would replay an earlier refusal.
+  it.each([
+    ['a later run', 'run-2'],
+    ['a run Factory cannot name', ''],
+  ])('records the same report from %s as a new one', async (_name, runId) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const run = await session('execute', 'work');
+      await run.report({ outcome: 'review', reason: 'Opened.' });
+      await run.signals();
+      const before = await run.card();
+
+      run.newRun();
+      expect((await run.signals()).phase).toContain('Report again to change it.');
+      vi.advanceTimersByTime(1_000);
+      await run.report({ outcome: 'review', reason: 'Opened.' }, runId);
+      const after = await run.card();
+      expect(after.revision).toBeGreaterThan(before.revision);
+      expect((after.metadata?.phaseOutcome as { at: string }).at).not.toBe(
+        (before.metadata?.phaseOutcome as { at: string }).at,
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('asks a review for another outcome once its change request moved to a new head', async () => {
+    const NEXT_SHA = 'def5678abc000000000000000000000000000000';
+    const run = await session('pr-review', 'review', 'github-pr');
+    const push = async (sha: string) => {
+      const { id } = await run.card();
+      await run.storage.update({
+        orgId: 'org-1',
+        id,
+        userId: 'user-1',
+        patch: { metadata: { pullRequestHeadSha: sha } },
+      });
+    };
+    await push(HEAD_SHA);
+    await run.report({ outcome: 'approve', reason: 'Good.', details: HANDOFF, headSha: HEAD_SHA });
+    expect((await run.signals()).phase).toContain('this phase is complete');
+
+    await push(NEXT_SHA);
+    expect((await run.signals()).phase).not.toContain('this phase is complete');
+    await run.report({ outcome: 'approve', reason: 'Good.', headSha: NEXT_SHA });
+    const record = ((await run.card()).metadata?.outcomeRecords as Record<string, unknown>)['pr-review'];
+    expect(record).toMatchObject({ headSha: NEXT_SHA });
+    expect(record).not.toHaveProperty('details');
+    expect((await run.signals()).phase).toContain('this phase is complete');
   });
 });
