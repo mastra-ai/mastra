@@ -24,7 +24,7 @@ describe('Factory board ordering', () => {
     renderWithProviders(<RouterProvider router={router} />);
     await within(await screen.findByTestId('board-column-triage')).findByText('Moved recently');
     const user = userEvent.setup();
-    await openPropertySubmenu(user, 'Board properties', 'Sort');
+    await openPropertySubmenu(user, 'Layout', 'Sort');
     expect(await screen.findByRole('menuitemradio', { name: 'Recently moved' })).toHaveAttribute(
       'aria-checked',
       'true',
@@ -57,7 +57,7 @@ describe('Factory board ordering', () => {
     const triage = await screen.findByTestId('board-column-triage');
     await within(triage).findByText('Moved recently');
     const user = userEvent.setup();
-    await pickPropertyOption(user, 'Board properties', 'Sort', 'Newest on board');
+    await pickPropertyOption(user, 'Layout', 'Sort', 'Newest on board');
 
     await waitFor(() => {
       const titles = within(triage)
@@ -67,7 +67,7 @@ describe('Factory board ordering', () => {
       expect(titles[1]).toContain('Moved recently');
     });
     expect(router.state.location.search).toBe('?sort=created-newest');
-    await openPropertySubmenu(user, 'Board properties', 'Sort');
+    await openPropertySubmenu(user, 'Layout', 'Sort');
     expect(await screen.findByRole('menuitemradio', { name: 'Newest on board' })).toHaveAttribute(
       'aria-checked',
       'true',
@@ -90,7 +90,7 @@ describe('Factory board view memory', () => {
   };
 
   const filterByLabel = async (label: 'later' | 'moved') => {
-    await togglePropertyOption(userEvent.setup(), 'Board properties', 'Label', label);
+    await togglePropertyOption(userEvent.setup(), 'Filter', 'Label', label);
   };
 
   const sidebarBoardLink = (name: 'Work' | 'Release Preview') =>
@@ -107,7 +107,7 @@ describe('Factory board view memory', () => {
     await within(await screen.findByTestId('board-column-triage')).findByText('Moved recently');
     await filterByLabel('later');
     const user = userEvent.setup();
-    await pickPropertyOption(user, 'Board properties', 'Sort', 'Newest on board');
+    await pickPropertyOption(user, 'Layout', 'Sort', 'Newest on board');
     await waitFor(() => expect(router.state.location.search).toBe('?label=later&sort=created-newest'));
     await leaveForOtherBoard();
 
@@ -167,8 +167,8 @@ describe('Factory board view memory', () => {
     await filterByLabel('later');
     await waitFor(() => expect(router.state.location.search).toBe('?label=later'));
     const user = userEvent.setup();
-    await openPropertiesMenu(user, 'Board properties');
-    await user.click(screen.getByRole('menuitem', { name: 'Reset to default' }));
+    await openPropertiesMenu(user, 'Filter');
+    await user.click(screen.getByRole('menuitem', { name: 'Clear filters' }));
     await waitFor(() => expect(router.state.location.search).toBe(''));
     await user.keyboard('{Escape}');
     await leaveForOtherBoard();

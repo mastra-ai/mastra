@@ -38,6 +38,17 @@ jobs:
       contents: read
 
     steps:
+      # Expressions compare strings without regard to case, so the if: above also matches refs/heads/MAIN.
+      # The shell comparison is exact.
+      - name: Require the exact main ref
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          if [ "$REF" != "refs/heads/main" ]; then
+            echo "::error::This job runs only from refs/heads/main, not $REF"
+            exit 1
+          fi
+
       - name: Checkout repository
         uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
         timeout-minutes: 20

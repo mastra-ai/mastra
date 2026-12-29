@@ -363,7 +363,7 @@ describe('Board work-item activity', () => {
     await waitForMutationsIdle(client);
 
     await screen.findByText('Authored issue');
-    await togglePropertyOption(user, 'Board properties', 'Involves', /octocat/);
+    await togglePropertyOption(user, 'Filter', 'Involves', /octocat/);
 
     await waitFor(() => {
       expect(new URLSearchParams(router.state.location.search).get('teammate')).toBe('github:octocat');
@@ -372,16 +372,16 @@ describe('Board work-item activity', () => {
     expect(screen.getByText('Assigned issue')).toBeInTheDocument();
     expect(screen.queryByText('Unrelated issue')).not.toBeInTheDocument();
 
-    await togglePropertyOption(user, 'Board properties', 'Involves', /octocat/);
-    await togglePropertyOption(user, 'Board properties', 'Assignee', /octocat/);
+    await togglePropertyOption(user, 'Filter', 'Involves', /octocat/);
+    await togglePropertyOption(user, 'Filter', 'Assignee', /octocat/);
     await waitFor(() => {
       expect(new URLSearchParams(router.state.location.search).get('assignee')).toBe('github:octocat');
     });
     expect(screen.queryByText('Authored issue')).not.toBeInTheDocument();
     expect(screen.getByText('Assigned issue')).toBeInTheDocument();
 
-    await openPropertiesMenu(user, 'Board properties');
-    await user.click(screen.getByRole('menuitem', { name: 'Reset to default' }));
+    await openPropertiesMenu(user, 'Filter');
+    await user.click(screen.getByRole('menuitem', { name: 'Clear filters' }));
     await waitFor(() => {
       expect(new URLSearchParams(router.state.location.search).get('assignee')).toBeNull();
     });
@@ -389,7 +389,7 @@ describe('Board work-item activity', () => {
     expect(screen.getByText('Assigned issue')).toBeInTheDocument();
     expect(screen.getByText('Unrelated issue')).toBeInTheDocument();
     await closePropertiesMenus(user);
-    expect(screen.getByRole('button', { name: 'Board properties' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Filter' })).toBeInTheDocument();
   });
 
   it('restores work filters from a shared URL', async () => {
@@ -438,7 +438,7 @@ describe('Board work-item activity', () => {
     await waitForMutationsIdle(client);
 
     await screen.findByText('Linear planning item');
-    await togglePropertyOption(user, 'Board properties', 'Author', /Linear Ada/i);
+    await togglePropertyOption(user, 'Filter', 'Author', /Linear Ada/i);
 
     expect(screen.getByText('Linear planning item')).toBeInTheDocument();
   });
@@ -493,22 +493,22 @@ describe('Board work-item activity', () => {
     await waitForMutationsIdle(client);
 
     await screen.findByText('Authored PR');
-    await togglePropertyOption(user, 'Board properties', 'Involves', /octocat/);
+    await togglePropertyOption(user, 'Filter', 'Involves', /octocat/);
 
     expect(screen.getByText('Authored PR')).toBeInTheDocument();
     expect(screen.getByText('Assigned PR')).toBeInTheDocument();
     expect(screen.getByText('Requested PR')).toBeInTheDocument();
     expect(screen.queryByText('Worked PR')).not.toBeInTheDocument();
 
-    await togglePropertyOption(user, 'Board properties', 'Involves', /octocat/);
-    await togglePropertyOption(user, 'Board properties', 'Review requested', /octocat/);
+    await togglePropertyOption(user, 'Filter', 'Involves', /octocat/);
+    await togglePropertyOption(user, 'Filter', 'Review requested', /octocat/);
 
     expect(screen.queryByText('Authored PR')).not.toBeInTheDocument();
     expect(screen.queryByText('Assigned PR')).not.toBeInTheDocument();
     expect(screen.getByText('Requested PR')).toBeInTheDocument();
 
-    await togglePropertyOption(user, 'Board properties', 'Review requested', /octocat/);
-    await togglePropertyOption(user, 'Board properties', 'Worked on by', /You$/);
+    await togglePropertyOption(user, 'Filter', 'Review requested', /octocat/);
+    await togglePropertyOption(user, 'Filter', 'Worked on by', /You$/);
 
     expect(screen.getByText('Worked PR')).toBeInTheDocument();
     expect(screen.queryByText('Authored PR')).not.toBeInTheDocument();
