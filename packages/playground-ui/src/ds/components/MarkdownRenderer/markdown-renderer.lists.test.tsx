@@ -1,32 +1,41 @@
 // @vitest-environment jsdom
-import type { Root } from 'mdast';
 import { renderToStaticMarkup } from 'react-dom/server';
 import Markdown from 'react-markdown';
-import type { Components } from 'react-markdown';
+import type { Components, Options } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { describe, expect, it } from 'vitest';
 
+import { diffMarkdown, remarkDiffMarks } from '../MarkdownDiff/diff-markdown';
+import { remarkKeepLineBreaks } from './line-breaks';
 import { MarkdownRenderer } from './markdown-renderer';
+import { remarkKnowledgeChatLinks } from '@/domains/knowledge/lib/remarkKnowledgeLinks';
 
-// The built-in code and link elements carry their own chrome, so both sides draw
+// The built-in code, link and table elements carry their own chrome, so both sides draw
 // them the same plain way and only the markdown itself can differ.
 const PLAIN: Components = {
   pre: ({ node: _node, ...props }) => <pre {...props} />,
   code: ({ node: _node, ...props }) => <code {...props} />,
   a: ({ node: _node, ...props }) => <a {...props} />,
+  table: ({ children }) => <table>{children}</table>,
 };
 
-const whole = (markdown: string) =>
+type RemarkPlugins = NonNullable<Options['remarkPlugins']>;
+
+const whole = (markdown: string, plugins: RemarkPlugins = []) =>
   renderToStaticMarkup(
-    <div className="mastra-markdown">
-      <Markdown remarkPlugins={[remarkGfm]} components={PLAIN}>
+    <div data-size="body" className="mastra-markdown">
+      <Markdown remarkPlugins={[remarkGfm, ...plugins, remarkKeepLineBreaks]} components={PLAIN}>
         {markdown}
       </Markdown>
     </div>,
   );
 
-const rendered = (markdown: string) =>
-  renderToStaticMarkup(<MarkdownRenderer components={PLAIN}>{markdown}</MarkdownRenderer>);
+const rendered = (markdown: string, plugins?: RemarkPlugins) =>
+  renderToStaticMarkup(
+    <MarkdownRenderer components={PLAIN} remarkPlugins={plugins}>
+      {markdown}
+    </MarkdownRenderer>,
+  );
 
 describe('MarkdownRenderer lists', () => {
   it.each([
@@ -86,6 +95,7 @@ describe('MarkdownRenderer lists', () => {
     ['tab-indented items', '-\ta\n-\tb\n\t- c'],
     ['an item that starts with a blank line', '-\n  a\n- b\n- c'],
     ['a hard line break inside an item', '- one  \n  two\n- three'],
+    ['items written over several lines', '- one\n  still one\n- two\n\n  second\n  paragraph\n\n- three'],
   ])('renders %s exactly as the whole list does, at every line it streams through', (_, markdown) => {
     const lines = markdown.split('\n');
 
@@ -112,7 +122,7 @@ describe('MarkdownRenderer lists', () => {
 
     expect(renderToStaticMarkup(<MarkdownRenderer components={components}>{markdown}</MarkdownRenderer>)).toBe(
       renderToStaticMarkup(
-        <div className="mastra-markdown">
+        <div data-size="body" className="mastra-markdown">
           <Markdown remarkPlugins={[remarkGfm]} components={components}>
             {markdown}
           </Markdown>
@@ -121,14 +131,37 @@ describe('MarkdownRenderer lists', () => {
     );
   });
 
-  it('keeps what a host plugin does to the list itself', () => {
-    const tagLists = () => (tree: Root) => {
-      for (const node of tree.children) if (node.type === 'list') node.data = { hProperties: { className: 'host' } };
-    };
-    const markdown = '- one\n- two\n- three';
+  const STEPS = '1. Greet the customer\n2. Lead with the answer\n   then the detail\n3. Offer a refund\n4. Close';
 
-    expect(renderToStaticMarkup(<MarkdownRenderer remarkPlugins={[tagLists]}>{markdown}</MarkdownRenderer>)).toContain(
-      '<ul class="host">',
-    );
+  it.each<[string, RemarkPlugins, string]>([
+    [
+      'links to Knowledge pages',
+      [remarkKnowledgeChatLinks],
+      '- see [[docs#a\\|b|the guide]]\n- docs:mastra#guides/memory\n  - [[nested#page]]\n- plain',
+    ],
+    [
+      'a list with an item added and another reworded',
+      [remarkDiffMarks],
+      diffMarkdown(STEPS, STEPS.replace('4. Close', '4. Name the next step\n5. Close').replace('answer', 'fix'))
+        .markdown,
+    ],
+    [
+      'a bullet turned into a task beside nested changes',
+      [remarkDiffMarks],
+      diffMarkdown('- a\n- b\n  - b1\n- c **bold**\n- d', '- [ ] a\n- b\n  - b2\n  - b3\n- c **bolder** `x`').markdown,
+    ],
+    [
+      'a spaced list that lost an item',
+      [remarkDiffMarks],
+      diffMarkdown('1. one\n\n2. two\n\n3. three\n\n4. four', '1. one\n\n2. three\n\n3. four').markdown,
+    ],
+  ])('renders %s exactly as the whole list does, at every line it streams through', (_, plugins, markdown) => {
+    const lines = markdown.split('\n');
+
+    for (let end = 1; end <= lines.length; end++) {
+      const prefix = lines.slice(0, end).join('\n');
+
+      expect(rendered(prefix, plugins), prefix).toBe(whole(prefix, plugins));
+    }
   });
 });

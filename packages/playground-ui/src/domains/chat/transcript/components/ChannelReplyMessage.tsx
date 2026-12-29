@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { streamedArgs } from '../services/streamed-args';
-import { MarkdownRenderer } from '@/ds/components/MarkdownRenderer';
+import { MessageProse } from '@/domains/chat/messages/renderers/message-prose';
 import { Txt } from '@/ds/components/Txt';
 import { SlackIcon } from '@/ds/icons/SlackIcon';
 
@@ -33,7 +33,7 @@ export function ChannelReplyMessage({
     status === 'running' ? 'Sending to Slack…' : status === 'error' ? 'Error sending to Slack' : 'Sent to Slack';
   return (
     <div role="group" aria-label="Reply in Slack thread" className="my-3">
-      <MarkdownRenderer streaming={status === 'running'}>{text}</MarkdownRenderer>
+      <MessageProse text={text} streaming={status === 'running'} />
       <div className="mt-1 flex flex-wrap items-center gap-2 text-muted-foreground">
         {footer?.model}
         <span role="status" className="flex items-center gap-1">

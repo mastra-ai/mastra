@@ -39,16 +39,21 @@ const proseTheme = EditorView.theme({
     paddingLeft: 'var(--markdown-quote-inset)',
   },
   '.cm-line.cm-md-fence-line': {
-    backgroundColor: 'var(--fill)',
-    padding: '0 0.75em',
+    backgroundColor: 'var(--markdown-code-fill)',
+    padding: '0 var(--markdown-code-inset-inline)',
     fontFamily: 'var(--font-mono)',
-    fontSize: '0.875em',
+    fontSize: 'var(--markdown-code-size)',
+    lineHeight: 'var(--markdown-code-leading)',
   },
-  '.cm-line.cm-md-fence-start': { borderTopLeftRadius: '6px', borderTopRightRadius: '6px', paddingTop: '0.25em' },
+  '.cm-line.cm-md-fence-start': {
+    borderTopLeftRadius: 'var(--markdown-code-radius)',
+    borderTopRightRadius: 'var(--markdown-code-radius)',
+    paddingTop: 'var(--markdown-code-inset-block)',
+  },
   '.cm-line.cm-md-fence-end': {
-    borderBottomLeftRadius: '6px',
-    borderBottomRightRadius: '6px',
-    paddingBottom: '0.25em',
+    borderBottomLeftRadius: 'var(--markdown-code-radius)',
+    borderBottomRightRadius: 'var(--markdown-code-radius)',
+    paddingBottom: 'var(--markdown-code-inset-block)',
   },
   '.cm-md-fence-line .cm-md-code': { backgroundColor: 'transparent', padding: '0', fontSize: 'inherit' },
   '.cm-line.cm-md-rule-line': {

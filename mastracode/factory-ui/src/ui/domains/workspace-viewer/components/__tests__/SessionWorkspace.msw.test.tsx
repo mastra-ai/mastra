@@ -334,6 +334,20 @@ describe('SessionWorkspace', () => {
       expect(viewer.querySelector('pre')).toBeNull();
     });
 
+    it('joins the lines of a markdown file cut at a column width', async () => {
+      installHandlers();
+      const content = 'Read the whole diff before\nwriting a comment.\n';
+      server.use(http.get(FILE_URL, () => HttpResponse.json({ ...markdownFile, content })));
+      const user = userEvent.setup();
+      renderWithProviders(<OpenSessionWorkspace workspacePath={WORKSPACE} />);
+      await openFiles(user);
+      await user.click(await screen.findByText('README.md'));
+
+      const viewer = await screen.findByLabelText('Workspace file viewer');
+      const paragraph = await within(viewer).findByText(/Read the whole diff before/);
+      expect(paragraph.querySelector('br')).toBeNull();
+    });
+
     it('keeps unsupported files out of the code renderer', async () => {
       installHandlers();
       server.use(

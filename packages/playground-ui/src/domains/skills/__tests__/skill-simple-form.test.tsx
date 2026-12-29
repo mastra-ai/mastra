@@ -98,4 +98,19 @@ describe('SkillSimpleForm', () => {
       expect(screen.queryAllByRole('textbox')).toHaveLength(0);
     });
   });
+
+  it('joins the wrapped lines of a SKILL.md when read only', () => {
+    render(
+      <SkillSimpleForm
+        readOnly
+        name="review"
+        onNameChange={() => {}}
+        description=""
+        onDescriptionChange={() => {}}
+        instructions={'Read the whole diff before\nwriting a comment.'}
+        onInstructionsChange={() => {}}
+      />,
+    );
+    expect(screen.getByText(/Read the whole diff/).querySelector('br')).toBeNull();
+  });
 });

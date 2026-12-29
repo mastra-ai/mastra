@@ -87,7 +87,7 @@ export function FileView({ path, file, patch, liveEdit, following, onScrollByHan
           <ScrollAreaViewport ref={viewportRef}>
             {formatted ? (
               <div className="p-3 pb-16">
-                <MarkdownRenderer>{content}</MarkdownRenderer>
+                <MarkdownRenderer hardWrapped>{content}</MarkdownRenderer>
               </div>
             ) : (
               <FileCode
