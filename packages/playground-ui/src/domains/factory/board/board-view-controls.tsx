@@ -114,6 +114,8 @@ export function BoardViewControls<Sort extends string, FieldId extends string = 
   };
   const nameView = (anchor: Naming['anchor'], viewId?: string) => setNaming({ open: true, anchor, viewId });
   const namedView = savedViews.views.find(candidate => candidate.id === naming.viewId);
+  // Another tab may delete the view being renamed: the name typed for it must not save a new one.
+  const namingOpen = naming.open && (naming.viewId === undefined || namedView !== undefined);
 
   return (
     <>
@@ -217,21 +219,23 @@ export function BoardViewControls<Sort extends string, FieldId extends string = 
         }
         aside={aside}
       />
-      {savedViews.error && !naming.open && (
+      {savedViews.error && !namingOpen && (
         <Txt role="alert" variant="caption" tone="destructive">
           {savedViews.error}
         </Txt>
       )}
       <RenamePopover
-        open={naming.open}
+        open={namingOpen}
         onOpenChange={open => setNaming(current => ({ ...current, open }))}
         anchor={naming.anchor}
         label="View name"
         name={namedView?.name ?? ''}
-        suggestion={namedView ? undefined : suggestedViewName(activeFilters(view))}
+        suggestion={naming.viewId === undefined ? suggestedViewName(activeFilters(view)) : undefined}
         maxLength={MAX_SAVED_VIEW_NAME_CHARS}
         onRename={async name => {
-          const stored = await (namedView ? savedViews.rename(namedView.id, name) : view.saveAsView(name));
+          const stored = await (naming.viewId === undefined
+            ? view.saveAsView(name)
+            : savedViews.rename(naming.viewId, name));
           if (!stored) throw new Error('This browser couldn’t save the view');
         }}
       />

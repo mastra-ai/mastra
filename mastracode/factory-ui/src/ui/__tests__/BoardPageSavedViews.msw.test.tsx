@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { createMemoryRouter, RouterProvider } from 'react-router';
@@ -295,6 +295,30 @@ describe('Factory board saved views', () => {
       'All cards',
       'Afterlater',
     ]);
+  });
+
+  it('stops renaming a view that another tab deletes, without saving a new one', async () => {
+    stubWorkBoard();
+    const router = createMemoryRouter(createAppRoutes(), {
+      initialEntries: [`/factories/${FACTORY_ID}/work?layout=board`],
+    });
+    renderWithProviders(<RouterProvider router={router} />);
+    const user = userEvent.setup();
+    await screen.findByRole('group', { name: 'Board columns' });
+    await saveKanbanView(user);
+    await pickViewAction(user, 'Kanban', 'Rename');
+    const field = await screen.findByRole('textbox', { name: 'View name' });
+    await user.clear(field);
+    await user.type(field, 'Triage');
+
+    const [storageKey] = Object.keys(localStorage).filter(key => localStorage.getItem(key)?.includes('Kanban'));
+    act(() => {
+      localStorage.removeItem(storageKey);
+      window.dispatchEvent(new StorageEvent('storage', { key: storageKey }));
+    });
+    await waitFor(() => expect(screen.queryByRole('textbox', { name: 'View name' })).not.toBeInTheDocument());
+    expect(await screen.findByRole('button', { name: 'View: All cards' })).toBeInTheDocument();
+    expect(localStorage.getItem(storageKey)).toBeNull();
   });
 
   it('searches within a saved view without changing it', async () => {
