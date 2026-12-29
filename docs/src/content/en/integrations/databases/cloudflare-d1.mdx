@@ -61,7 +61,7 @@ export default {
 } satisfies ExportedHandler<Env>
 ```
 
-Pass the binding itself, not a session from `withSession()`. A session can read from a replica that's behind and miss what another Worker wrote.
+Pass the binding itself, not a session from `withSession()`.
 
 With `CloudflareDeployer`, create the store [inside `new Mastra()`](/reference/deployer/cloudflare#cloudflare-bindings).
 
@@ -129,12 +129,11 @@ The script prints `Storage works`, and the database has the tables your Worker u
 
 - A thread has one active run at a time. After a crash, another Worker can take the thread over.
 - A [signal](/docs/signals/overview) sent to a running evented agent is stored in the database and reaches the run on any Worker.
-- An evented step that's delivered twice doesn't save its result twice.
 - Working memory and thread metadata updates from several Workers are merged.
 
-The Workers also need to share a PubSub backend and a server cache. See [running across processes](/docs/signals/running-across-processes#configuration) for the configuration. In a Worker you write yourself, call `await mastra.startWorkers()` before you start an evented workflow. Without it, the run never finishes.
+The Workers also need to share a PubSub backend and a server cache. See [running across processes](/docs/signals/running-across-processes#configuration) for the configuration. In a Worker you write yourself, call `await mastra.startWorkers()` before you start an evented workflow.
 
-These features need the Workers binding. Through the REST API or a custom `client`, evented workflows throw in `createRun()`, signals stay in the memory of one process, and runs stored with version 2 aren't visible.
+These features need the Workers binding. The REST API and a custom `client` don't support them.
 
 ### Storage version 2
 
@@ -166,6 +165,10 @@ const memoryStore = await storage.getStore('memory')
 ```
 
 To create the tables from a deployment step instead, set `disableInit: true` on the store your Worker uses, and call `init()` in that step [from Node.js](#connect-from-nodejs). Run the step again when you upgrade `@mastra/cloudflare-d1`, before you deploy the Worker.
+
+## Upgrading
+
+Upgrade all Workers that share the database together, because an older version of `@mastra/cloudflare-d1` can't read the runs and signals that newer Workers store. Pause new requests, let running ones finish, and deploy to 100% of traffic instead of using a gradual deployment.
 
 ## Constructor parameters
 
@@ -248,5 +251,4 @@ await memoryStore.updateThreadResourceId({ threadId: 'thread-1', resourceId: 'us
 ## Limits
 
 - One message, step result, or workflow state can have up to 2 MB, D1's limit for a row. With storage version 1, the whole workflow run must fit. Images stored in messages can exceed it, see [handling large attachments](/docs/memory/memory-processors#handling-large-attachments).
-- Keep the `concurrency` of [`.foreach()`](/reference/workflows/workflow-methods/foreach) at 10 or lower, and avoid larger `.parallel()` blocks. Parallel writes to one run are retried when they conflict, which adds queries, and Cloudflare limits the [queries per Worker invocation](https://developers.cloudflare.com/d1/platform/limits/). A write that conflicts 50 times throws, which can take a few minutes.
-- Thread IDs that start with `mastra-queue:` are reserved.
+- Keep the `concurrency` of [`.foreach()`](/reference/workflows/workflow-methods/foreach) at 10 or lower. Parallel writes to one run add queries, and Cloudflare limits the [queries per Worker invocation](https://developers.cloudflare.com/d1/platform/limits/).

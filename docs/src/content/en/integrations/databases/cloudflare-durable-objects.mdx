@@ -130,10 +130,9 @@ The Worker accepts requests from anyone. Check who is calling before you pass a 
 
 - A thread has one active run at a time.
 - A [signal](/docs/signals/overview) sent to a running evented agent is stored in the database until the run takes it.
-- An evented step that's delivered twice doesn't save its result twice.
 - Concurrent updates to working memory and thread metadata are merged.
 
-Call `await mastra.startWorkers()` in the object before you start an evented workflow. Without it, the run never finishes. Evented agents don't need the call.
+Call `await mastra.startWorkers()` in the object before you start an evented workflow.
 
 ### Storage version 2
 
@@ -164,9 +163,7 @@ const memoryStore = await storage.getStore('memory')
 
 ## Upgrading
 
-You can upgrade `@mastra/cloudflare` with a gradual deployment, because Cloudflare runs [one version of each object](https://developers.cloudflare.com/workers/versions-and-deployments/gradual-deployments/with-durable-objects/) at a time. `init()` updates the tables when an object starts on the new version.
-
-After a rollback to a release without storage version 2, the object can't read the runs that evented agents stored with it. To keep new runs readable, set [`durable.storageVersion`](/reference/agents/durable-agent) to `1` before you upgrade, and remove it when you no longer need to roll back.
+You can upgrade `@mastra/cloudflare` with a gradual deployment, because Cloudflare runs [one version of each object](https://developers.cloudflare.com/workers/versions-and-deployments/gradual-deployments/with-durable-objects/) at a time. `Mastra` updates the tables when an object starts on the new version.
 
 ## Constructor parameters
 
@@ -197,7 +194,7 @@ After a rollback to a release without storage version 2, the object can't read t
       name: 'sql',
       type: 'SqlStorage',
       description:
-        "Deprecated: pass `storage`. Takes `ctx.storage.sql` instead, which has no transactions. Evented workflows then throw in `createRun()`, signals aren't stored, and storage version 2 isn't available.",
+        'Deprecated: pass `storage`, which [durable agents and workflows](#durable-agents-and-workflows) need.',
       isOptional: true,
     },
   ]}
@@ -226,5 +223,4 @@ await memoryStore.updateThreadResourceId({ threadId: 'thread-1', resourceId: 'us
 
 ## Limits
 
-- One message, step result, or workflow state can have up to 8 MB. With storage version 1, the whole workflow run must fit.
-- Thread IDs that start with `mastra-queue:` are reserved.
+One message, step result, or workflow state can have up to 8 MB, the [limit for a row](https://developers.cloudflare.com/durable-objects/platform/limits/#sql-storage-limits). With storage version 1, the whole workflow run must fit.

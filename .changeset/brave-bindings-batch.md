@@ -6,7 +6,7 @@ Added durable agents and workflows across several Workers that share one D1 data
 
 - A thread has one active run at a time, and another Worker can take it over after a crash.
 - A signal sent to a running evented agent reaches it on any Worker.
-- Evented workflows can use D1 as their store, and a step that's delivered twice doesn't save its result twice.
+- Evented workflows can use D1 as their store.
 - Workflows can set `storageVersion: 2`, which saves only what changed at each step. Evented agents use it by default.
 - Working memory and thread metadata updates from several Workers are merged.
 - Threads can be cloned, and messages can be listed by resource.
@@ -17,7 +17,7 @@ const mastra = new Mastra({
 });
 ```
 
-The REST API and custom clients don't get these features, because Cloudflare only guarantees that a batch is rolled back as a whole for the binding.
+The REST API and custom clients don't support these features.
 
 **Changed `saveThread()`**
 
@@ -33,11 +33,10 @@ await memoryStore.updateThreadResourceId({ threadId: thread.id, resourceId: 'use
 
 **Upgrading**
 
-- Upgrade all Workers that share the database together: stop the old version before the new one takes traffic. An older version can't read the runs that evented agents now store, doesn't see stored signals, and can run a turn on the same thread as a new Worker. `durable.storageVersion: 1` only keeps new runs readable by the old version. It doesn't make it safe to run both versions together.
-- Don't use a gradual deployment. Requests that are already running finish on the old version, so pause new requests and let them finish before you deploy.
+- Upgrade all Workers that share the database together, because an older version can't read the runs and signals that new Workers store. Pause new requests, let running ones finish, and deploy to 100% of traffic instead of using a gradual deployment.
 - Requires `@mastra/core` 1.90.0 or later.
-- If you set `disableInit: true`, run `init()` before you deploy. It adds one column and two tables.
-- Keep the `concurrency` of `.foreach()` at 10 or lower. Parallel writes to one run are retried when they conflict, and a write that conflicts 50 times throws.
+- If you set `disableInit: true`, run `init()` before you deploy.
+- Keep the `concurrency` of `.foreach()` at 10 or lower.
 
 **Fixed**
 
