@@ -67,6 +67,7 @@ export const incidentIoScenario: Scenario = {
           ['incident_io_list_maintenance_windows', { page_size: 5 }],
           ['incident_io_list_escalations', { incident_id: incidentId, page_size: 5 }],
           ['incident_io_list_escalation_paths', { page_size: 5 }],
+          ['incident_io_list_status_pages', { page_size: 5 }],
           ['incident_io_list_incident_participants', { incident_id: incidentId }],
           ['incident_io_list_incident_participant_workloads', { incident_id: incidentId }],
           ['incident_io_list_incident_timeline_items', { incident_id: incidentId, page_size: 5 }],
@@ -295,10 +296,11 @@ export const incidentIoScenario: Scenario = {
       );
     }
 
-    const [callSessions, escalations, escalationPaths] = await Promise.all([
+    const [callSessions, escalations, escalationPaths, statusPages] = await Promise.all([
       safeList('incident_io_list_call_sessions', { incident_id: incidentId, page_size: 1 }),
       safeList('incident_io_list_escalations', { page_size: 1 }),
       safeList('incident_io_list_escalation_paths', { page_size: 1 }),
+      safeList('incident_io_list_status_pages', { page_size: 1 }),
     ]);
     const readAlertId = probeId(alertId, `alert-smoke-${runId}`);
     const reads: Array<[string, Record<string, unknown>]> = [
@@ -311,6 +313,10 @@ export const incidentIoScenario: Scenario = {
       ],
       ['incident_io_get_escalation', { id: probeId(firstId(escalations), `escalation-smoke-${runId}`) }],
       ['incident_io_get_escalation_path', { id: probeId(firstId(escalationPaths), `path-smoke-${runId}`) }],
+      [
+        'incident_io_list_status_page_incidents',
+        { status_page_id: probeId(firstId(statusPages), `status-page-smoke-${runId}`), page_size: 5 },
+      ],
     ];
     for (const [toolId, input] of reads) {
       steps.push(await probeTool(call, tools, toolId.replace('incident_io_', '').replaceAll('_', ' '), toolId, input));

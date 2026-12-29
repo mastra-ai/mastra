@@ -235,7 +235,7 @@ export const TOOL_PROVIDERS: Record<string, ToolProviderDocs> = {
     ownership: 'generated-page',
     category: 'Other providers',
     summary:
-      'manage incidents, follow-ups, and actions, add notes and links to alerts, and read escalations, schedules, and catalog entries',
+      'manage incidents, follow-ups, and actions, annotate alerts, and read escalations, status pages, schedules, and catalog entries',
     emit: true,
   },
   jira: {
