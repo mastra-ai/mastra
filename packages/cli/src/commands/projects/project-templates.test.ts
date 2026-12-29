@@ -19,6 +19,7 @@ type Template = {
       builtinTools?: string[];
       builtinToolApproval?: string[];
       instructions: string;
+      description?: string;
       sharedFiles?: 'read' | 'write';
       unattendedEdits?: boolean;
       vault?: { github?: { app?: string; preset?: string } };
@@ -65,11 +66,20 @@ describe('project templates', () => {
     expect(keysNamed(config, 'secret')).toEqual([]);
   });
 
+  it.each(templates)('%s keeps agent descriptions within the 200 characters setup accepts', file => {
+    const config = parseProjectConfig(file, readFileSync(join(dir, file), 'utf8')) as Template;
+    for (const { description = '' } of Object.values(config.agents ?? {})) {
+      expect(description.length).toBeLessThanOrEqual(200);
+    }
+  });
+
   it.each(templates)('%s asks a person before an agent changes agents, unless it edits unattended', file => {
     const config = parseProjectConfig(file, readFileSync(join(dir, file), 'utf8')) as Template;
     for (const agent of Object.values(config.agents ?? {})) {
       const { builtinTools = [], builtinToolApproval = [], unattendedEdits, instructions } = agent;
-      const changesAgents = ['create_agent', 'update_agent', 'update_self'].filter(tool => builtinTools.includes(tool));
+      const changesAgents = ['create_agent', 'update_agent', 'update_self', 'create_skill', 'update_skill'].filter(
+        tool => builtinTools.includes(tool),
+      );
       if (!unattendedEdits) {
         expect(builtinToolApproval).toEqual(expect.arrayContaining(changesAgents));
       } else if (changesAgents.length) {
@@ -78,6 +88,18 @@ describe('project templates', () => {
         expect(instructions).toMatch(/Widen access only when a person asks/);
       }
     }
+  });
+
+  it.each([
+    ['blue-team.project.yaml', 'coordinator'],
+    ['red-team.project.yaml', 'threat-modeler'],
+  ])('%s lets its leader read and change the whole team, never unattended', (file, leader) => {
+    const config = parseProjectConfig(file, readFileSync(join(dir, file), 'utf8')) as Template;
+    const { builtinTools, unattendedEdits } = config.agents![leader]!;
+    expect(builtinTools).toEqual(
+      expect.arrayContaining(['list_agents', 'get_agent', 'update_agent', 'update_self', 'get_skill', 'update_skill']),
+    );
+    expect(unattendedEdits).toBeUndefined();
   });
 
   it.each(templates)('%s tells agents who can message each other what they do for each other', file => {
