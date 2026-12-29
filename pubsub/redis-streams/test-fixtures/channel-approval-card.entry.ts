@@ -229,9 +229,15 @@ if (role === 'a') {
     return Boolean(card);
   }, 'the approval card');
   await redis.set(key('card'), card!);
-  // A person takes a moment to click. The card posts before the run's pause is saved, and a click that
-  // beats the save is refused (the card stays unanswered), which this scenario isn't about.
-  await sleep(1_000);
+  // The card posts before the run's pause is saved, and a click that beats the save is refused (the card
+  // stays unanswered), which this scenario isn't about. Click once the run is findable the way the click
+  // handler finds it: suspended on this tool call in storage.
+  await until(async () => {
+    const { runs } = await mastra
+      .getAgent('approval-agent')
+      .listSuspendedRuns({ threadId: THREAD_ID, resourceId: RESOURCE_ID });
+    return runs.some(run => run.toolCalls.some(toolCall => toolCall.toolCallId === 'call-1'));
+  }, 'the run to be saved as suspended on call-1');
   await channels.sdk.processAction({
     actionId: `${action}:call-1`,
     adapter: channels.adapters[PLATFORM],
