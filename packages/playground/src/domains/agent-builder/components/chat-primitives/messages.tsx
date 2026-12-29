@@ -218,7 +218,9 @@ export const MessageRow = ({ message }: MessageRowProps) => {
   const metadata = message.content.metadata;
 
   const renderers: MessageRenderers = {
-    Text: part => <Txtmessage txt={part.text ?? ''} role={displayRole} metadata={metadata} />,
+    Text: part => (
+      <Txtmessage txt={part.text ?? ''} role={displayRole} metadata={metadata} streaming={part.state === 'streaming'} />
+    ),
     Reasoning: part => {
       const state = 'state' in part ? part.state : undefined;
       if (state !== 'streaming') return null;
@@ -260,10 +262,12 @@ export const Txtmessage = ({
   txt,
   role,
   metadata,
+  streaming,
 }: {
   txt: string;
   role: MastraDBMessage['role'] | null;
   metadata?: MessageMetadata;
+  streaming: boolean;
 }) => {
   if (role === 'user') {
     return (
@@ -276,7 +280,12 @@ export const Txtmessage = ({
   if (role === 'assistant' || role === 'system') {
     return (
       <Message from="assistant" flush className="max-w-[80%]">
-        <MessageText text={txt} metadata={metadata} externalLinkTarget={role === 'assistant' ? 'window' : undefined} />
+        <MessageText
+          text={txt}
+          metadata={metadata}
+          externalLinkTarget={role === 'assistant' ? 'window' : undefined}
+          streaming={streaming}
+        />
       </Message>
     );
   }
