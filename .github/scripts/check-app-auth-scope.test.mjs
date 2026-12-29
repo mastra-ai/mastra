@@ -599,6 +599,33 @@ test("rejects downloading another run's artifacts in a workflow_run job", () => 
   }
 });
 
+test('accepts download-artifact of this run, and rejects other runs, repositories and every gh run download', () => {
+  const action = with_ => `      - uses: actions/download-artifact@484a0b528fb4d7bd804637ccb632e47a0e638317
+        with:
+${with_}`;
+  const allowed = [
+    action('          run-id: ${{ github.run_id }}'),
+    action('          run-id: ${{ github.run_id }}\n          repository: ${{ github.repository }}'),
+  ];
+  for (const steps of allowed) {
+    const { problems } = checkWorkflow('follow-up.yml', followUp('workflow_run', steps), new Map(), new Map());
+    assert.deepEqual(problems, [], steps);
+  }
+  const rejected = [
+    action('          run-id: ${{ github.run_id }}\n          repository: someone/else'),
+    action('          run-id: ${{ github.event.workflow_run.id }}\n          repository: ${{ github.repository }}'),
+    // A command line can reach another repository in too many ways to check, so none count as this run.
+    '      - run: gh run download "${{ github.run_id }}" -n outputs',
+    '      - run: gh run download "${{ github.run_id }}" -D out\\;part --repo someone/else',
+    '      - env:\n          DOWNLOAD_ARGS: out --repo someone/else\n        run: gh run download "${{ github.run_id }}" -D $DOWNLOAD_ARGS',
+    '      - run: gh run download "${{ github.run_id }}" -D "out;part" --repo someone/else',
+  ];
+  for (const steps of rejected) {
+    const { problems } = checkWorkflow('follow-up.yml', followUp('workflow_run', steps), new Map(), new Map());
+    assert.equal(problems.length, 1, steps);
+  }
+});
+
 test('accepts a workflow_run job that checks out main and reads only its own artifacts', () => {
   const steps = `      - uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
         with:
@@ -756,32 +783,49 @@ test('rejects a guard whose exit 1 does not run on a mismatch', () => {
   }
 });
 
-test('accepts guards that exit on a mismatch in other common shapes', () => {
-  const env = `      - env:
+// The guard's run script as a step, indented under `run: |`.
+const guardStep = script => `      - env:
           REF: \${{ github.ref }}
         run: |
-`;
-  for (const guard of [
-    `${env}          [ "$REF" != "refs/heads/main" ] && exit 1`,
-    `${env}          [[ "$REF" != "refs/heads/main" ]] && { echo "::error::wrong ref"; exit 1; }`,
-    `${env}          if [ "$REF" != "refs/heads/main" ]; then
-            echo "::error::Wrong ref, use main or else fix the trigger"
-            exit 1
-          fi`,
-    `${env}          if [ "$REF" != "refs/heads/main" ]; then
-            echo "::error::bad ref #1"; exit 1
-          fi`,
-    `${env}          if [[ $REF != 'refs/heads/main' ]]
-          then
-            echo "::error::wrong ref"
-            exit 1
-          fi`,
+${script
+  .split('\n')
+  .map(line => `          ${line}`)
+  .join('\n')}`;
+
+// What the guard does in the shell Actions uses (bash -e) for a given ref.
+const runGuard = (script, ref) =>
+  spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', script], { env: { REF: ref } }).status;
+
+test('accepts guards that exit on a mismatch in other common shapes, and they pass on main', () => {
+  for (const script of [
+    '[ "$REF" != "refs/heads/main" ] && exit 1\necho "ref ok"',
+    '[ "$REF" != "refs/heads/main" ] && exit 1; echo "ref ok"',
+    '[[ "$REF" != "refs/heads/main" ]] && { echo "::error::wrong ref"; exit 1; }\necho "ref ok"',
+    'if [ "$REF" != "refs/heads/main" ]; then\n  echo "::error::Wrong ref, use main or else fix the trigger"\n  exit 1\nfi',
+    'if [ "$REF" != "refs/heads/main" ]; then\n  echo "::error::bad ref #1"; exit 1\nfi',
+    'if [[ $REF != \'refs/heads/main\' ]]\nthen\n  echo "::error::wrong ref"\n  exit 1\nfi',
   ]) {
     assert.deepEqual(
-      checkWorkflow('publish.yml', refJob("github.ref == 'refs/heads/main'", guard)).problems,
+      checkWorkflow('publish.yml', refJob("github.ref == 'refs/heads/main'", guardStep(script))).problems,
       [],
-      guard,
+      script,
     );
+    assert.equal(runGuard(script, 'refs/heads/main'), 0, `passes on main: ${script}`);
+    assert.equal(runGuard(script, 'refs/heads/MAIN'), 1, `fails on MAIN: ${script}`);
+  }
+});
+
+test('rejects a chained guard that is the last command, since it fails on main too', () => {
+  for (const script of [
+    '[ "$REF" != "refs/heads/main" ] && exit 1',
+    '[[ "$REF" != "refs/heads/main" ]] && { echo "::error::wrong ref"; exit 1; }',
+    '[ "$REF" != "refs/heads/main" ] && exit 1 # nothing after this',
+    '[ "$REF" != "refs/heads/main" ] && exit 1;',
+    '[ "$REF" != "refs/heads/main" ] && exit 1 && echo ok',
+  ]) {
+    assert.equal(runGuard(script, 'refs/heads/main'), 1, `fails on main: ${script}`);
+    const { problems } = checkWorkflow('publish.yml', refJob("github.ref == 'refs/heads/main'", guardStep(script)));
+    assert.equal(problems.length, 1, script);
   }
 });
 
