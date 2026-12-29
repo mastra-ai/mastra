@@ -846,30 +846,6 @@ describe('transcript reducer message entries', () => {
     });
   });
 
-  it('shows the arguments being written once when a stream that reconnects sends them again', () => {
-    let state = transcriptReducer(initialTranscript, {
-      type: 'event',
-      event: { type: 'message_start', message: dbMessage('turn-1', 'assistant', [{ type: 'text', text: 'editing' }]) },
-    });
-    const write = (argsTextDelta: string) => {
-      state = transcriptReducer(state, {
-        type: 'event',
-        event: { type: 'tool_input_start', toolCallId: 'tool-1', toolName: 'write_file' },
-      });
-      state = transcriptReducer(state, {
-        type: 'event',
-        event: { type: 'tool_input_delta', toolCallId: 'tool-1', argsTextDelta },
-      });
-    };
-
-    write('{"path":"a.ts",');
-    write('{"path":"a.ts","content":"const');
-
-    expect(state.entries[0]).toMatchObject({
-      runtimeTools: { 'tool-1': { argsText: '{"path":"a.ts","content":"const' } },
-    });
-  });
-
   it('rewrites the entry when the same turn comes back under a new message id', () => {
     // The engine adopts the run loop's message id only while its own message is
     // still empty, so a turn can start streaming under one identity and keep

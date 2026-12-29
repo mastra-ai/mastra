@@ -759,7 +759,7 @@ export interface AgentControllerDisplayState {
 
   // ── Streaming tool input ─────────────────────────────────────────────
   /** Partial JSON buffers for tools whose arguments are being streamed */
-  toolInputBuffers: Map<string, { text: string; toolName: string; messageId?: string }>;
+  toolInputBuffers: Map<string, { text: string; toolName: string }>;
 
   // ── Tool approval ────────────────────────────────────────────────────
   /**

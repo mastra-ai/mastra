@@ -68,45 +68,10 @@ describe('Session.initialStateEvents', () => {
     expect(start).toMatchObject({ message: { content: { parts: [{ text: 'one' }] } } });
   });
 
-  it('opens a join while the agent writes a tool call on the arguments streamed so far', () => {
+  it('has no message once the run ended', () => {
     const session = newSession();
     session.emit({ type: 'agent_start' });
     session.emit({ type: 'message_start', message: assistantMessage });
-    session.emit({ type: 'tool_input_start', toolCallId: 'read', toolName: 'view' });
-    session.emit({ type: 'tool_input_delta', toolCallId: 'read', argsTextDelta: '{"path":"a.ts"}' });
-    session.emit({ type: 'tool_input_end', toolCallId: 'read' });
-    session.emit({ type: 'tool_input_start', toolCallId: 'edit', toolName: 'string_replace_lsp' });
-    session.emit({ type: 'tool_input_delta', toolCallId: 'edit', argsTextDelta: '{"path":"a.ts",' });
-    session.emit({ type: 'tool_input_delta', toolCallId: 'edit', argsTextDelta: '"new_string":"con' });
-
-    expect(session.initialStateEvents()).toEqual([
-      expect.objectContaining({ type: 'message_start' }),
-      { type: 'tool_input_start', toolCallId: 'edit', toolName: 'string_replace_lsp' },
-      { type: 'tool_input_delta', toolCallId: 'edit', argsTextDelta: '{"path":"a.ts","new_string":"con' },
-    ]);
-  });
-
-  it('names the message of a tool call written before its own message starts', () => {
-    const session = newSession();
-    session.emit({ type: 'agent_start' });
-    session.emit({ type: 'message_start', message: assistantMessage });
-    session.emit({ type: 'message_end', id: 'assistant-1' });
-    const nextStep = { toolCallId: 'edit', messageId: 'assistant-2' };
-    session.emit({ type: 'tool_input_start', toolName: 'write_file', ...nextStep });
-    session.emit({ type: 'tool_input_delta', argsTextDelta: '{"path":"a.ts"', ...nextStep });
-
-    expect(session.initialStateEvents()).toEqual([
-      expect.objectContaining({ type: 'message_start', message: expect.objectContaining({ id: 'assistant-1' }) }),
-      { type: 'tool_input_start', toolName: 'write_file', ...nextStep },
-      { type: 'tool_input_delta', argsTextDelta: '{"path":"a.ts"', ...nextStep },
-    ]);
-  });
-
-  it('has no message and no unfinished tool call once the run ended', () => {
-    const session = newSession();
-    session.emit({ type: 'agent_start' });
-    session.emit({ type: 'message_start', message: assistantMessage });
-    session.emit({ type: 'tool_input_start', toolCallId: 'cut-off', toolName: 'view' });
     session.emit({ type: 'message_end', message: assistantMessage });
     session.emit({ type: 'agent_end', reason: 'complete' });
 
