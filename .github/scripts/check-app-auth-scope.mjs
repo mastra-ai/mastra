@@ -13,6 +13,12 @@
 // - every secret is handed over without being named: `secrets: inherit` to a
 //   workflow outside .github/workflows, or the whole `secrets` context in an
 //   expression such as `toJSON(secrets)`.
+// - a workflow_run or pull_request_target job checks out the PR's code or
+//   downloads another run's artifacts outside PR_CODE_EXCEPTIONS. Those
+//   triggers run with this repository's secrets and a write token.
+// - a job's `if:` tests `github.ref ==` a literal, but its first step does not
+//   compare the ref exactly. Expressions ignore case, so `refs/heads/MAIN`
+//   passes `github.ref == 'refs/heads/main'`.
 // Input names are compared in lowercase, as the runner matches them.
 //
 // `--inventory` prints what each credential pair is asked for across the whole
@@ -40,6 +46,22 @@ export const SCOPE_EXCEPTIONS = new Map([
     'Creates the missing mastra-ai/<template> repositories and pushes their first commit. ' +
       'A token cannot be scoped to a repository that does not exist yet, and creating one needs ' +
       'administration: write. Manual, opt-in and main-only; the sync job that runs on every push is scoped.',
+  ],
+]);
+
+// workflow_run and pull_request_target jobs that are allowed to run or read
+// the PR's code, as `<workflow file>:<job id>` mapped to the reason. These
+// triggers get this repository's secrets even for a fork's PR, so the job must
+// treat what it reads as untrusted. Same review bar as SCOPE_EXCEPTIONS.
+export const PR_CODE_EXCEPTIONS = new Map([
+  [
+    'secrets.test-workspaces.yml:check-changes',
+    "Downloads Prebuild's list of changed workspaces and reads it as data, after checking it is for the head commit.",
+  ],
+  [
+    'secrets.test-workspaces.yml:test-cloud',
+    "Runs the PR's own workspace tests with the cloud test keys. Same-repository PRs only, and only on a commit " +
+      'someone with write access approved (check-changes decides).',
   ],
 ]);
 
@@ -209,7 +231,62 @@ function checkWholeSecrets(file, workflow) {
   return problems;
 }
 
-export function checkWorkflow(file, text, exceptions = SCOPE_EXCEPTIONS) {
+const PRIVILEGED_TRIGGERS = ['workflow_run', 'pull_request_target'];
+// The PR's branch or commit as a workflow_run or pull_request_target event names it.
+const PR_HEAD = /github\.(event\.(workflow_run\.head_|pull_request\.head\b)|head_ref\b)/i;
+
+const triggers = on => (typeof on === 'string' ? [on] : Array.isArray(on) ? on.map(String) : Object.keys(on ?? {}));
+
+// A job started by workflow_run or pull_request_target has the repository's
+// secrets and a write token, so the PR's code must not reach it: not checked
+// out, and not as another run's artifacts.
+function checkPrCode(file, jobId, job, excepted) {
+  const problems = [];
+  for (const [index, step] of (job?.steps ?? []).entries()) {
+    const where = `${file}: job "${jobId}", step "${step?.name ?? step?.id ?? `#${index + 1}`}"`;
+    const uses = String(step?.uses ?? '');
+    const inputs = lowercaseKeys(step?.with);
+    let what;
+    if (/^actions\/checkout@/i.test(uses) && [inputs.ref, inputs.repository].some(v => PR_HEAD.test(String(v ?? '')))) {
+      what = "checks out the PR's code";
+    } else if (/^actions\/download-artifact@/i.test(uses) && !isBlank(inputs['run-id'])) {
+      what = "downloads another run's artifacts, which the PR's code can write";
+    } else if (/\bgh\s+run\s+download\b/.test(String(step?.run ?? ''))) {
+      what = "downloads another run's artifacts, which the PR's code can write";
+    }
+    if (what && !excepted) {
+      problems.push(
+        `${where}: ${what}, in a job started by ${PRIVILEGED_TRIGGERS.join(' or ')}, which has this repository's ` +
+          'secrets. Do it in the pull_request workflow instead, or add this job to PR_CODE_EXCEPTIONS in ' +
+          '.github/scripts/check-app-auth-scope.mjs after a security review.',
+      );
+    }
+    if (what && excepted) return { problems, used: true };
+  }
+  return { problems, used: false };
+}
+
+// `github.ref == 'refs/heads/main'` in an `if:` also matches `refs/heads/MAIN`:
+// expressions compare strings without regard to case. The job's first step has
+// to compare the ref exactly, in the shell, and fail.
+const REF_EQUALS = /github\.ref(_name)?\s*==\s*'([^']*)'/gi;
+
+function checkRefGuard(file, jobId, job) {
+  const refs = [...String(job?.if ?? '').matchAll(REF_EQUALS)].map(match => match[2]);
+  if (refs.length === 0) return [];
+  const first = String(job?.steps?.[0]?.run ?? '');
+  const guarded = ref =>
+    /\bexit\s+1\b/.test(first) && new RegExp(`!=\\s*["']${ref.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}["']`).test(first);
+  return refs
+    .filter(ref => !guarded(ref))
+    .map(
+      ref =>
+        `${file}: job "${jobId}" runs only when \`github.ref == '${ref}'\`, which also matches other casings of it. ` +
+        `Make its first step compare the ref exactly and exit 1 (\`[ "$REF" != "${ref}" ]\`), as sync-templates.yml does.`,
+    );
+}
+
+export function checkWorkflow(file, text, exceptions = SCOPE_EXCEPTIONS, prCodeExceptions = PR_CODE_EXCEPTIONS) {
   let workflow;
   try {
     workflow = parse(text, { merge: true });
@@ -218,8 +295,16 @@ export function checkWorkflow(file, text, exceptions = SCOPE_EXCEPTIONS) {
   }
   const problems = [];
   const used = [];
+  const privileged = triggers(workflow?.on).some(name => PRIVILEGED_TRIGGERS.includes(name));
   for (const [jobId, job] of Object.entries(workflow?.jobs ?? {})) {
     const where = (step, index) => `${file}: job "${jobId}", step "${step?.name ?? step?.id ?? `#${index + 1}`}"`;
+    if (privileged) {
+      const key = exceptionKey(file, jobId);
+      const result = checkPrCode(file, jobId, job, prCodeExceptions.has(key));
+      problems.push(...result.problems);
+      if (result.used) used.push(key);
+    }
+    problems.push(...checkRefGuard(file, jobId, job));
     for (const [index, step] of (job?.steps ?? []).entries()) {
       if (!usesAppAuth(step)) continue;
       const key = exceptionKey(file, jobId);
@@ -279,7 +364,7 @@ export function checkActions(directory) {
   return problems;
 }
 
-export function checkWorkflows(directory, exceptions = SCOPE_EXCEPTIONS) {
+export function checkWorkflows(directory, exceptions = SCOPE_EXCEPTIONS, prCodeExceptions = PR_CODE_EXCEPTIONS) {
   const problems = [];
   const used = new Set();
   const names = readdirSync(directory)
@@ -287,7 +372,7 @@ export function checkWorkflows(directory, exceptions = SCOPE_EXCEPTIONS) {
     .sort();
   for (const name of names) {
     const file = path.join(directory, name);
-    const result = checkWorkflow(file, readFileSync(file, 'utf8'), exceptions);
+    const result = checkWorkflow(file, readFileSync(file, 'utf8'), exceptions, prCodeExceptions);
     problems.push(...result.problems);
     for (const key of result.used) used.add(key);
   }
@@ -296,13 +381,18 @@ export function checkWorkflows(directory, exceptions = SCOPE_EXCEPTIONS) {
   // Only for workflows actually in this directory: a file that is not here says
   // nothing about whether its job still needs the scope.
   const present = new Set(names);
-  for (const key of exceptions.keys()) {
-    if (present.has(key.slice(0, key.lastIndexOf(':'))) && !used.has(key)) {
-      problems.push(
-        `SCOPE_EXCEPTIONS has \`${key}\`, but no app-auth step in that job requests a wider scope. ` +
-          'Either the job was renamed, or it no longer needs the exception: fix the key or remove the ' +
-          'entry in .github/scripts/check-app-auth-scope.mjs.',
-      );
+  for (const [list, keys, unused] of [
+    ['SCOPE_EXCEPTIONS', exceptions.keys(), 'no app-auth step in that job requests a wider scope'],
+    ['PR_CODE_EXCEPTIONS', prCodeExceptions.keys(), "that job no longer reads the PR's code"],
+  ]) {
+    for (const key of keys) {
+      if (present.has(key.slice(0, key.lastIndexOf(':'))) && !used.has(key)) {
+        problems.push(
+          `${list} has \`${key}\`, but ${unused}. ` +
+            'Either the job was renamed, or it no longer needs the exception: fix the key or remove the ' +
+            'entry in .github/scripts/check-app-auth-scope.mjs.',
+        );
+      }
     }
   }
   return { problems, used: [...used] };
@@ -501,7 +591,10 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   }
   // Print the exceptions every run, so a reviewer reading a green check still
   // sees which jobs hold a wide token and why.
-  for (const key of used) console.log(`::notice::Allowed by SCOPE_EXCEPTIONS: ${key} — ${SCOPE_EXCEPTIONS.get(key)}`);
+  for (const key of used) {
+    const list = SCOPE_EXCEPTIONS.has(key) ? 'SCOPE_EXCEPTIONS' : 'PR_CODE_EXCEPTIONS';
+    console.log(`::notice::Allowed by ${list}: ${key} — ${SCOPE_EXCEPTIONS.get(key) ?? PR_CODE_EXCEPTIONS.get(key)}`);
+  }
   console.log(
     `Every app token in ${directory}${actions ? ` and ${actions}` : ''} is minted by app-auth, ` +
       'scoped to named repositories and limited to ALLOWED_PERMISSIONS.',

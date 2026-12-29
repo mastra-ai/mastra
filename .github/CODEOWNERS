@@ -223,3 +223,11 @@
 /examples/ @wardpeet @abhiaiyer91 @TylerBarnes
 /explorations/ @wardpeet @abhiaiyer91 @TylerBarnes
 /mastracode/ @wardpeet @abhiaiyer91 @TylerBarnes
+
+# ============================================================================
+# .github/ — workflows, actions and the checks that guard them
+# ============================================================================
+# Last so nothing above overrides it. A PR can edit the check it runs, so the
+# check-app-auth-scope script and workflow need a person's review. Owners are
+# people only (SEC-551); making code-owner review required is a ruleset setting.
+/.github/ @abhiaiyer91 @wardpeet

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -11,6 +11,7 @@ import {
   checkWorkflows,
   collectCallSites,
   formatInventory,
+  PR_CODE_EXCEPTIONS,
   SCOPE_EXCEPTIONS,
   summarizeCredentials,
 } from './check-app-auth-scope.mjs';
@@ -553,4 +554,142 @@ test('a multi-line repositories list stays on one table row', () => {
   const row = report.split('\n').find(line => line.includes('multi.yml'));
   assert.match(row, /\| `mastra mastra-docs` \| contents: write \|$/);
   assert.match(report, /- Repository access: `mastra mastra-docs`$/m);
+});
+
+const followUp = (trigger, steps, id = 'follow-up') => `name: Fixture
+on:
+  ${trigger}:
+    workflows: [CI]
+    types: [completed]
+jobs:
+  ${id}:
+    runs-on: ubuntu-latest
+    steps:
+${steps}
+`;
+
+test('rejects checking out the PR head in a workflow_run job', () => {
+  const steps = `      - uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
+        with:
+          ref: \${{ github.event.workflow_run.head_sha }}`;
+  const { problems } = checkWorkflow('follow-up.yml', followUp('workflow_run', steps), new Map(), new Map());
+  assert.equal(problems.length, 1);
+  assert.match(problems[0], /follow-up\.yml: job "follow-up", step "#1": checks out the PR's code/);
+});
+
+test('rejects checking out the PR head in a pull_request_target job, whatever the casing', () => {
+  for (const ref of ['${{ github.event.pull_request.head.sha }}', '${{ GITHUB.HEAD_REF }}']) {
+    const steps = `      - uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
+        with:
+          Ref: ${ref}`;
+    const { problems } = checkWorkflow('target.yml', followUp('pull_request_target', steps), new Map(), new Map());
+    assert.equal(problems.length, 1, ref);
+  }
+});
+
+test("rejects downloading another run's artifacts in a workflow_run job", () => {
+  const action = `      - uses: actions/download-artifact@484a0b528fb4d7bd804637ccb632e47a0e638317
+        with:
+          run-id: \${{ github.event.workflow_run.id }}`;
+  const cli = `      - run: gh run download "$RUN_ID" -n outputs`;
+  for (const steps of [action, cli]) {
+    const { problems } = checkWorkflow('follow-up.yml', followUp('workflow_run', steps), new Map(), new Map());
+    assert.equal(problems.length, 1);
+    assert.match(problems[0], /downloads another run's artifacts/);
+  }
+});
+
+test('accepts a workflow_run job that checks out main and reads only its own artifacts', () => {
+  const steps = `      - uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
+        with:
+          ref: main
+      - uses: actions/download-artifact@484a0b528fb4d7bd804637ccb632e47a0e638317
+        with:
+          name: report`;
+  const { problems } = checkWorkflow('follow-up.yml', followUp('workflow_run', steps), new Map(), new Map());
+  assert.deepEqual(problems, []);
+});
+
+test('the same checkout is fine in a pull_request workflow', () => {
+  const text = `name: Fixture
+on: pull_request
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
+        with:
+          ref: \${{ github.event.pull_request.head.sha }}
+`;
+  assert.deepEqual(checkWorkflow('ci.yml', text, new Map(), new Map()).problems, []);
+});
+
+test('a PR_CODE_EXCEPTIONS job may read PR code, and an unused entry is reported', t => {
+  const steps = `      - uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
+        with:
+          ref: \${{ github.event.workflow_run.head_sha }}`;
+  const exceptions = new Map([['follow-up.yml:follow-up', 'fixture']]);
+  const allowed = checkWorkflow('follow-up.yml', followUp('workflow_run', steps), new Map(), exceptions);
+  assert.deepEqual(allowed, { problems: [], used: ['follow-up.yml:follow-up'] });
+
+  const directory = mkdtempSync(path.join(tmpdir(), 'check-app-auth-scope-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  writeFileSync(path.join(directory, 'follow-up.yml'), followUp('workflow_run', '      - run: echo safe'));
+  const { problems } = checkWorkflows(directory, new Map(), exceptions);
+  assert.equal(problems.length, 1);
+  assert.match(
+    problems[0],
+    /PR_CODE_EXCEPTIONS has `follow-up\.yml:follow-up`, but that job no longer reads the PR's code/,
+  );
+});
+
+test('the standing PR_CODE_EXCEPTIONS cover the cloud-test workflow as it is', () => {
+  const text = readFileSync(new URL('../workflows/secrets.test-workspaces.yml', import.meta.url), 'utf8');
+  const { problems, used } = checkWorkflow('secrets.test-workspaces.yml', text);
+  assert.deepEqual(problems, []);
+  assert.deepEqual(used.sort(), [...PR_CODE_EXCEPTIONS.keys()].sort());
+});
+
+const refJob = (condition, firstStep) => `name: Fixture
+on: workflow_dispatch
+jobs:
+  publish:
+    if: \${{ ${condition} }}
+    runs-on: ubuntu-latest
+    steps:
+${firstStep}
+      - run: echo publish
+`;
+
+const exactGuard = `      - env:
+          REF: \${{ github.ref }}
+        run: |
+          if [ "$REF" != "refs/heads/main" ]; then
+            exit 1
+          fi`;
+
+test("rejects a job gated on github.ref == '...' without an exact first-step check", () => {
+  for (const condition of [
+    "github.ref == 'refs/heads/main'",
+    "github.repository == 'x' && GITHUB.REF == 'refs/heads/main'",
+  ]) {
+    const { problems } = checkWorkflow('publish.yml', refJob(condition, '      - run: echo hi'));
+    assert.equal(problems.length, 1, condition);
+    assert.match(problems[0], /job "publish" runs only when `github\.ref == 'refs\/heads\/main'`/);
+  }
+  const later = checkWorkflow(
+    'publish.yml',
+    refJob("github.ref == 'refs/heads/main'", `      - run: echo first\n${exactGuard}`),
+  );
+  assert.equal(later.problems.length, 1, 'the check has to come first');
+  const other = checkWorkflow('publish.yml', refJob("github.ref_name == 'main'", exactGuard));
+  assert.equal(other.problems.length, 1, 'the check has to compare the same ref');
+});
+
+test('accepts an exact first-step check, and != conditions need none', () => {
+  assert.deepEqual(checkWorkflow('publish.yml', refJob("github.ref == 'refs/heads/main'", exactGuard)).problems, []);
+  assert.deepEqual(
+    checkWorkflow('publish.yml', refJob("github.ref != 'refs/heads/main'", '      - run: echo hi')).problems,
+    [],
+  );
 });
