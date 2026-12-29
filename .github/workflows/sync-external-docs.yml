@@ -77,6 +77,12 @@ jobs:
         env:
           # Push events have no inputs, so they sync every target.
           TARGET: ${{ inputs.target || 'all' }}
+          # The target repos are private and are cloned fresh, so no checkout credential covers them.
+          # A credential helper for this step only hands git the app token; it is never written to disk.
+          DANE_TOKEN: ${{ steps.app-auth.outputs.token }}
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: credential.https://github.com.helper
+          GIT_CONFIG_VALUE_0: '!f() { if [ "$1" = get ]; then echo username=x-access-token; echo "password=$DANE_TOKEN"; fi; }; f'
         run: node .github/scripts/sync-docs.mjs --push --target "$TARGET"
 
       - name: Alert on failure
