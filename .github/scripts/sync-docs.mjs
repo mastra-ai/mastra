@@ -12,8 +12,8 @@
 //   node sync-docs.mjs --target <name|all> --into <dir>   mirror into a local checkout, no git
 //   node sync-docs.mjs --target <name|all> --push         clone the target repo, commit, push
 //
-// --push relies on ambient git credentials (in CI: ./.github/actions/app-auth,
-// which writes the app token to ~/.netrc). Remote URLs never contain a token.
+// --push relies on ambient git credentials (in CI: a credential helper the
+// "Sync docs" step sets for the app token). Remote URLs never contain a token.
 
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';

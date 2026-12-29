@@ -19,7 +19,7 @@ const MAX_DETAILS_LENGTH = 20_000;
 /** What a Factory tool's execute gets: the call's request context and its agent run. */
 export interface ToolExecution {
   requestContext: RequestContext;
-  agent?: { toolCallId?: string };
+  agent?: { toolCallId?: string; runId?: string };
 }
 
 /** The card a session works, in the working phase it works it in. */

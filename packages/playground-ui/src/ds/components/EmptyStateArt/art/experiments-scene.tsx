@@ -1,4 +1,5 @@
 import type { SceneProps } from './scene-style';
+import './experiments-scene.css';
 
 export function ExperimentsScene({ id }: SceneProps) {
   return (

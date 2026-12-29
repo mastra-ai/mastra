@@ -1,4 +1,5 @@
 import type { SceneProps } from './scene-style';
+import './memory-scene.css';
 
 export function MemoryScene({ id }: SceneProps) {
   return (

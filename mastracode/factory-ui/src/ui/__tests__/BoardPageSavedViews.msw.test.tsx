@@ -152,6 +152,7 @@ describe('Factory board saved views', () => {
     await user.click(screen.getByRole('menuitem', { name: 'Save as view' }));
     await user.click(screen.getByRole('button', { name: 'Save view' }));
     const selectedView = screen.getByRole('button', { name: 'Untitled view', pressed: true });
+    await user.click(screen.getByRole('button', { name: 'Search cards' }));
     const search = screen.getByRole('searchbox', { name: 'Search cards' });
 
     await user.type(search, 'later');
@@ -176,7 +177,7 @@ describe('Factory board saved views', () => {
     await screen.findByTestId('board-column-queued');
     await user.click(within(boards).getByRole('link', { name: 'Work' }));
     await within(await screen.findByTestId('board-column-triage')).findByText('Created later');
-    expect(screen.getByRole('searchbox', { name: 'Search cards' })).toHaveValue('');
+    expect(screen.getByRole('button', { name: 'Search cards' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Untitled view', pressed: true })).toBeInTheDocument();
   });
 
@@ -191,19 +192,21 @@ describe('Factory board saved views', () => {
     await within(triage).findByText('Moved recently');
     await user.click(screen.getByRole('button', { name: 'New view' }));
     await user.click(screen.getByRole('button', { name: 'Save view' }));
+    await user.click(screen.getByRole('button', { name: 'Search cards' }));
     await user.type(screen.getByRole('searchbox', { name: 'Search cards' }), 'Created');
     await waitFor(() => expect(within(triage).queryByText('Moved recently')).not.toBeInTheDocument());
 
     await user.click(screen.getByRole('button', { name: 'All cards' }));
-    expect(screen.getByRole('searchbox', { name: 'Search cards' })).toHaveValue('');
+    expect(screen.getByRole('button', { name: 'Search cards' })).toBeInTheDocument();
     expect(within(triage).getByText('Moved recently')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Search cards' }));
     await user.type(screen.getByRole('searchbox', { name: 'Search cards' }), 'missing');
     await waitFor(() => expect(within(triage).queryByText('Created later')).not.toBeInTheDocument());
     await openPropertiesMenu(user, 'Board properties');
     expect(screen.queryByRole('menuitem', { name: 'Save as view' })).not.toBeInTheDocument();
     await closePropertiesMenus(user);
     await user.click(screen.getByRole('button', { name: 'Untitled view' }));
-    expect(screen.getByRole('searchbox', { name: 'Search cards' })).toHaveValue('');
+    expect(screen.getByRole('button', { name: 'Search cards' })).toBeInTheDocument();
     expect(within(triage).getByText('Created later')).toBeInTheDocument();
   });
 });

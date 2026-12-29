@@ -74,6 +74,17 @@ describe('Default grouped issue list', () => {
     expect(within(row).getByRole('link', { name: /^Manual: ?Moved recently$/ })).toBeVisible();
   });
 
+  it('counts a phase the same way in the list and in the columns', async () => {
+    renderBoard();
+    const user = userEvent.setup();
+    const triageCount = '2 of 2 visible board tasks in Triage';
+    expect(await screen.findByRole('img', { name: triageCount })).toHaveTextContent('2');
+
+    await user.click(screen.getByRole('radio', { name: 'Board' }));
+    await screen.findByRole('group', { name: 'Board columns' });
+    expect(screen.getByRole('img', { name: triageCount })).toHaveTextContent('2');
+  });
+
   it('collapses groups independently and expands them with the keyboard', async () => {
     renderBoard();
     const user = userEvent.setup();

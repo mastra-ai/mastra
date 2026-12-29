@@ -315,7 +315,9 @@ describe('WorkspaceFiles', () => {
       await waitForMutationsIdle(client);
       await user.click(await screen.findByRole('button', { name: 'Show changes' }));
 
-      expect(await screen.findByRole('button', { name: 'Changes, 1 file' })).toHaveTextContent('AppSidebar.tsx');
+      expect(await screen.findByRole('button', { name: 'Changes, 1 file' })).toHaveAccessibleDescription(
+        /3 additions and 2 deletions/,
+      );
       expect(screen.getByRole('region', { name: 'Workspace' })).toHaveTextContent(/\+3\s*−2/);
       expect(screen.queryByRole('button', { name: 'Back to overview' })).not.toBeInTheDocument();
     });

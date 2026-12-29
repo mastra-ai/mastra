@@ -9,6 +9,12 @@ on:
       head_sha:
         required: true
         type: string
+      run_redis:
+        required: true
+        type: boolean
+      run_valkey:
+        required: true
+        type: boolean
     secrets:
       TURBO_TOKEN:
         required: false
@@ -20,7 +26,7 @@ permissions: {}
 jobs:
   worker-takeover:
     name: Worker takeover (Redis + Postgres)
-    if: ${{ github.repository == 'mastra-ai/mastra' }}
+    if: ${{ github.repository == 'mastra-ai/mastra' && inputs.run_redis }}
     runs-on: starsling-ubuntu-26.04
     timeout-minutes: 30
     permissions:
@@ -145,7 +151,7 @@ jobs:
   # timed waits. The fixtures are typechecked there.
   threads-across-servers:
     name: Threads across servers (Redis + Postgres)
-    if: ${{ github.repository == 'mastra-ai/mastra' }}
+    if: ${{ github.repository == 'mastra-ai/mastra' && inputs.run_redis }}
     runs-on: starsling-ubuntu-26.04
     timeout-minutes: 30
     permissions:
@@ -228,3 +234,38 @@ jobs:
         env:
           NODE_OPTIONS: '--max_old_space_size=8192'
           MASTRA_AGENT_THREAD_LEASE_TTL_MS: '3000'
+
+  # The whole package suite. `pnpm test` starts Valkey from the package's compose file, and the
+  # eviction tests start their own servers. No build: workspace packages resolve from source.
+  valkey-streams:
+    name: Valkey Streams
+    if: ${{ github.repository == 'mastra-ai/mastra' && inputs.run_valkey }}
+    runs-on: starsling-ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      # Mounts the StarSling Disks pnpm store (setup-pnpm-node).
+      id-token: write
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
+        timeout-minutes: 20
+        with:
+          ref: ${{ inputs.head_sha }}
+          persist-credentials: false
+
+      # Read before any step runs: keep the checkout above as the first step, and this step without if:.
+      - name: Speed up checkout with the StarSling git mirror
+        uses: starslingdev/disks@de780d2849eb11f317f7e393de0949f100dd4eb2 # v0.2.0
+        with:
+          git-mirror: true
+
+      - name: Setup pnpm and Node.js
+        uses: ./.github/actions/setup-pnpm-node
+
+      - name: Run Valkey Streams tests
+        run: pnpm test
+        working-directory: pubsub/valkey-streams
+        env:
+          NODE_OPTIONS: '--max_old_space_size=8192'

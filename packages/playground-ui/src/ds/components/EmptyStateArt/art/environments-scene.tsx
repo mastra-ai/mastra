@@ -1,5 +1,6 @@
 import { s } from './scene-style';
 import type { SceneProps } from './scene-style';
+import './environments-scene.css';
 
 export function EnvironmentsScene({ id }: SceneProps) {
   return (
