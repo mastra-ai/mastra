@@ -65,13 +65,14 @@ function StartSandboxButton({
   onAction: () => void;
 }) {
   const start = useStartSessionSandbox(workspacePath);
-  const wake = () => {
-    onAction();
-    start.mutate();
-  };
   return (
     <>
-      <Button size="sm" onClick={wake} icon={<Power />} loading={start.isPending}>
+      <Button
+        size="sm"
+        onClick={() => start.mutate(undefined, { onSuccess: onAction })}
+        icon={<Power />}
+        loading={start.isPending}
+      >
         {label}
       </Button>
       {start.error ? (

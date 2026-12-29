@@ -7,7 +7,7 @@ import {
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { UserEvent } from '@testing-library/user-event';
-import { http, HttpResponse } from 'msw';
+import { delay, http, HttpResponse } from 'msw';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { WorkspaceChangePatches, WorkspaceChanges, WorkspaceChangesScope } from '@internal/factory-contract';
@@ -1098,6 +1098,37 @@ describe('SessionWorkspace', () => {
         expect(await screen.findByRole('button', { name: 'Changes, 1 file' })).toBeInTheDocument();
       },
     );
+
+    it('keeps saying why the sandbox did not start where the overview may not read changes by itself', async () => {
+      installHandlers();
+      server.use(
+        http.get(CHANGES_URL, () =>
+          HttpResponse.json({
+            workspacePath: WORKSPACE,
+            available: false,
+            reason: 'not-started',
+            changes: [],
+          } satisfies WorkspaceChanges),
+        ),
+      );
+      const user = userEvent.setup();
+      const { client, rerender } = renderWithProviders(<OpenSessionWorkspace workspacePath={WORKSPACE} />);
+      const wake = await screen.findByRole('button', { name: 'Wake sandbox' });
+      rerender(<OpenSessionWorkspace workspacePath={WORKSPACE} readsChanges={false} />);
+      server.use(
+        http.get(CHANGES_URL, () => HttpResponse.json({ error: 'No sandbox' }, { status: 500 })),
+        http.post(`${TEST_BASE_URL}/web/user-sessions/:sessionId/sandbox/start`, async () => {
+          await delay(100);
+          return HttpResponse.json({ error: 'Invalid API key' }, { status: 502 });
+        }),
+      );
+
+      await user.click(wake);
+      await waitForMutationsIdle(client);
+
+      expect(await screen.findByText('Invalid API key')).toBeInTheDocument();
+      expect(screen.queryByText('No sandbox')).not.toBeInTheDocument();
+    });
 
     it('takes focus back to the card when it can no longer be opened', async () => {
       installHandlers();
