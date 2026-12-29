@@ -117,7 +117,9 @@ export class WorkflowDefinitionsStorageDO extends WorkflowDefinitionsStorage {
     }
 
     for (const field of ['inputSchema', 'outputSchema', 'graph'] as const) {
-      if (!input[field]) throw new Error(`Cannot create workflow definition "${input.id}": ${field} is required.`);
+      // `false` is a valid JSON Schema.
+      if (input[field] == null)
+        throw new Error(`Cannot create workflow definition "${input.id}": ${field} is required.`);
     }
     const record = { status: 'active', ...given, id: input.id, source: 'storage', createdAt: now };
     // Another upsert can create the row after the read above. This one then updates it.

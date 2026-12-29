@@ -236,7 +236,7 @@ export class MemoryTransactions {
       this.#readThread(sourceThreadId),
       this.#readThread(newThreadId),
       {
-        sql: `SELECT id FROM ${messages} WHERE ${conditions.map(({ sql }) => sql).join(' AND ')}
+        sql: `SELECT id, createdAt FROM ${messages} WHERE ${conditions.map(({ sql }) => sql).join(' AND ')}
           ORDER BY createdAt DESC, id DESC LIMIT ?`,
         // SQLite reads a negative limit as none.
         params: [...conditions.flatMap(({ params }) => params), options?.messageLimit || -1],
@@ -263,9 +263,10 @@ export class MemoryTransactions {
       createdAt: now,
       updatedAt: now,
     };
-    const copies = newestFirst.map(row => [row.id as string, crypto.randomUUID()] as const);
+    const copies = newestFirst.map(row => [row.id as string, crypto.randomUUID(), row.createdAt as string] as const);
     const copied = JSON.stringify(copies);
-    const fromCopied = `FROM json_each(?) c JOIN ${messages} m ON m.id = c.value ->> '$[0]' AND m.thread_id = ?`;
+    const fromCopied = `FROM json_each(?) c JOIN ${messages} m
+      ON m.id = c.value ->> '$[0]' AND m.createdAt = c.value ->> '$[2]' AND m.thread_id = ?`;
     return {
       guards: [
         { sql: `NOT EXISTS (SELECT 1 FROM ${threads} WHERE id = ?)`, params: [newThreadId] },
@@ -289,7 +290,7 @@ export class MemoryTransactions {
           params: [thread.id, thread.resourceId, copied, sourceThreadId],
         },
       ],
-      result: () => ({ thread, messageIdMap: Object.fromEntries(copies) }),
+      result: () => ({ thread, messageIdMap: Object.fromEntries(copies.map(([id, copy]) => [id, copy])) }),
     };
   }
 

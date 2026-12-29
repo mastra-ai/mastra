@@ -12,8 +12,8 @@ import {
   RUN_FENCE_CONFLICT_ERROR_ID,
   takenQueueThreadId,
 } from '@mastra/core/storage';
-import * as workflowsApi from '@mastra/core/workflows';
 import { createTool } from '@mastra/core/tools';
+import * as workflowsApi from '@mastra/core/workflows';
 import type { WorkflowRunState } from '@mastra/core/workflows';
 import * as evented from '@mastra/core/workflows/evented';
 import { Miniflare } from 'miniflare';
@@ -412,6 +412,34 @@ describe('a write that lands between the read and the batch of another', () => {
     expect(await workflows.loadWorkflowRunHeader(child)).toBeNull();
   });
 
+  it('clones no message that was replaced by one outside the date filter', async () => {
+    const memory = (await store.getStore('memory'))!;
+    const thread = await memory.saveThread({ thread: createSampleThread() as StorageThreadType });
+    const message = {
+      id: randomUUID(),
+      threadId: thread.id,
+      resourceId: thread.resourceId,
+      role: 'user' as const,
+      createdAt: new Date('2026-01-01'),
+      content: { format: 2 as const, parts: [{ type: 'text' as const, text: 'hi' }] },
+    };
+    await memory.saveMessages({ messages: [message] });
+
+    const replace = async () => {
+      await memory.deleteMessages([message.id]);
+      await memory.saveMessages({ messages: [{ ...message, createdAt: new Date('2026-03-01') }] });
+    };
+    const { binding: interrupted, interrupt } = interruptedBefore(/^\s*INSERT INTO .*_messages/, replace);
+    const writer = new D1Store({ id: 'clone', binding: interrupted, tablePrefix, disableInit: true });
+    const { messageIdMap } = await (await writer.getStore('memory'))!.copyThread({
+      sourceThreadId: thread.id,
+      options: { messageFilter: { endDate: new Date('2026-02-01') } },
+    });
+
+    expect(interrupt).toHaveBeenCalledOnce();
+    expect(messageIdMap).toEqual({});
+  });
+
   it('returns the title that is stored when only the metadata is updated', async () => {
     const memory = (await store.getStore('memory'))!;
     const thread = await memory.saveThread({ thread: createSampleThread() as StorageThreadType });
@@ -520,11 +548,13 @@ describe('without the Workers binding', () => {
     expect(await workflows.loadWorkflowSnapshot(run)).toBeNull();
 
     const definitions = (await rest.getStore('workflowDefinitions'))!;
-    const definition = { id: 'dynamic', inputSchema: {}, outputSchema: {}, graph: [] };
+    const definition = { id: 'dynamic', inputSchema: false, outputSchema: {}, graph: [] };
     await Promise.all([
       definitions.upsert({ ...definition, description: 'both' }),
       definitions.upsert({ ...definition, authorId: 'me' }),
     ]);
-    expect((await definitions.list()).definitions).toMatchObject([{ description: 'both', authorId: 'me' }]);
+    expect((await definitions.list()).definitions).toMatchObject([
+      { inputSchema: false, description: 'both', authorId: 'me' },
+    ]);
   });
 });

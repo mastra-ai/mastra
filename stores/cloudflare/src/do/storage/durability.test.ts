@@ -218,12 +218,14 @@ describe('with the deprecated `sql` option', () => {
     expect((await memory.listMessages({ threadId: thread.id })).messages).toHaveLength(1);
 
     const definitions = (await store.getStore('workflowDefinitions'))!;
-    const definition = { id: 'dynamic', inputSchema: {}, outputSchema: {}, graph: [] };
+    const definition = { id: 'dynamic', inputSchema: false, outputSchema: {}, graph: [] };
     await Promise.all([
       definitions.upsert({ ...definition, description: 'both' }),
       definitions.upsert({ ...definition, authorId: 'me' }),
     ]);
-    expect((await definitions.list()).definitions).toMatchObject([{ description: 'both', authorId: 'me' }]);
+    expect((await definitions.list()).definitions).toMatchObject([
+      { inputSchema: false, description: 'both', authorId: 'me' },
+    ]);
   });
 });
 
