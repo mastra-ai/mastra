@@ -12,7 +12,10 @@ const changed = profile.replace('Lima', 'Paris');
 function model(prompts: string[][], text: string) {
   return new MockLanguageModelV2({
     doStream: async ({ prompt }) => {
-      prompts.push(prompt.map(message => JSON.stringify(message)));
+      // The adapter stamps reloaded signal parts with a new internal creation time.
+      prompts.push(
+        prompt.map(message => JSON.stringify(message, (key, value) => (key === 'createdAt' ? undefined : value))),
+      );
       return {
         stream: convertArrayToReadableStream([
           { type: 'stream-start' as const, warnings: [] },
@@ -67,7 +70,7 @@ for (const adapter of ['memory', 'libsql']) {
       const { agent, memory } = build();
       await memory.createThread(chat);
       const update = (workingMemory: string) => memory.updateWorkingMemory({ ...chat, workingMemory });
-      await update(mode === 'json' ? JSON.stringify({ name: 'Indigo' }) : profile);
+      if (mode !== 'empty') await update(mode === 'json' ? JSON.stringify({ name: 'Indigo' }) : profile);
       async function turn(thread = chat.threadId) {
         const current = mode === 'restart' ? build() : { agent, memory };
         const result = await current.agent.stream(`Schedule ${prompts.length}?`, {
@@ -167,6 +170,14 @@ for (const adapter of ['memory', 'libsql']) {
       await turn();
       const om = (await memory.omEngine)!;
       const snapshot = (await signals())[0]!;
+      await turn();
+      const control = await setup('empty');
+      await control.turn();
+      await control.turn();
+      const controlOM = (await control.memory.omEngine)!;
+      expect((await om.getRecord(chat.threadId, chat.resourceId))!.pendingMessageTokens).toBe(
+        (await controlOM.getRecord(chat.threadId, chat.resourceId))!.pendingMessageTokens,
+      );
       const messages = await om.loadUnobservedMessages(chat);
       expect(messages.map(row => row.id)).not.toContain(snapshot.id);
       const pending = (await om.getStatus(chat)).pendingTokens;
