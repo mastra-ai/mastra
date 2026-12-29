@@ -75,7 +75,6 @@ overrides:
   pacote@21.5.1>sigstore: ^5.0.3
   files-sdk@1.9.0>@openai/agents: ^0.12.1
   pino@>=9.0.0 <10.1.1: 10.4.0
-  vite-plugin-solid@2.11.17>merge-anything: 6.0.9
   '@docusaurus/plugin-sitemap@3.10.2>sitemap': 8.0.1
   '@docusaurus/plugin-content-blog@3.10.2>feed': 5.0.0
   yaml@>=1.0.0 <1.10.3: 1.10.3
