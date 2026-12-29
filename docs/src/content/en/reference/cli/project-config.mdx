@@ -49,8 +49,6 @@ mastra projects create --config project.yaml --validate-only
 mastra projects create --config project.yaml
 ```
 
-You can also download a [project template](https://github.com/mastra-ai/mastra/tree/main/packages/cli/project-templates) and pass its local path to `--config`.
-
 ## File format
 
 YAML files can't use anchors or aliases, and files ending in `.json` are read as JSON. Keys for agents, connections, boards, phases, Knowledge pages, grants and version control bindings are lowercase slugs: a letter, then up to 62 lowercase letters, digits or hyphens, such as `billing-support`. Short text fields such as names and labels hold 1 to 200 characters.
