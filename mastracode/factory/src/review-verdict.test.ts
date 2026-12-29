@@ -16,8 +16,7 @@ describe('requestsChangesVerdict', () => {
   });
 
   it('reads the hidden verdict a published review opens with', () => {
-    const body =
-      '<!-- Verdict: request changes -->\n<!-- Merge risk: low (4/5, 5 is safest) -->\n\n### Changes requested';
+    const body = '<!-- Verdict: request changes -->\n<!-- Merge risk: low -->\n\n### Changes requested';
     expect(normalizedVerdictLine(body)).toBe('verdict: request changes');
     expect(requestsChangesVerdict(body)).toBe(true);
     expect(requestsChangesVerdict(`> Opened by @DSchau\n\n${body}`)).toBe(true);

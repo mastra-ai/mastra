@@ -4,14 +4,14 @@
 
 Factory reviews on GitHub now show the verdict and the merge risk at a glance. A heading and a small animated drawing say **Approved** or **Changes requested**. Five lines below them show how risky the change is to merge, from minimal to critical. The two are separate: an approved change can still be risky to merge.
 
-The reviewer rates the change itself, from 1 (critical) to 5 (minimal), and passes the rating to `source_control_review_change_request` as `mergeRisk`. The tool refuses a verdict without one.
+The reviewer rates the change itself and passes the rating to `source_control_review_change_request` as `mergeRisk`. The rating is optional: a verdict without one is published without the lines.
 
 ```ts
 source_control_review_change_request({
   changeRequestId: 42,
   event: 'approve',
   body: '## Verdict: approve\nReviewed head: <full sha>\n\nSafe to merge.',
-  mergeRisk: { level: 4, reason: 'A local bug fix with a regression test.' },
+  mergeRisk: { level: 'low', reason: 'A local bug fix with a regression test.' },
 });
 ```
 

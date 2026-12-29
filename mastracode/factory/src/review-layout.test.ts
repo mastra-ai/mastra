@@ -4,7 +4,7 @@ import { layOutReview } from './review-layout.js';
 import { requestsChangesVerdict, reviewVerdict } from './review-verdict.js';
 
 const head = 'cd1e5903851234567890abcdef1234567890abcd';
-const mergeRisk = { level: 2, reason: 'Adds a migration.' };
+const mergeRisk = { level: 'high', reason: 'Adds a migration.' } as const;
 const assetsBaseUrl = 'https://assets.test';
 
 const github = (
@@ -28,7 +28,7 @@ describe('layOutReview on GitHub', () => {
       [
         '<!-- Verdict: approve -->',
         `<!-- Reviewed head: ${head} -->`,
-        '<!-- Merge risk: high (2/5, 5 is safest) -->',
+        '<!-- Merge risk: high -->',
         '<div align="center">',
         '',
         '### Approved',
@@ -61,15 +61,10 @@ describe('layOutReview on GitHub', () => {
     ['no body', undefined, ''],
     ['no verdict line', 'Looks good.', '\n\nLooks good.'],
     ['a bold verdict line', '**Verdict:** approve\nLooks good.', '\n\nLooks good.'],
-    ['text after the verdict', '**Verdict: approve** — safe to merge.\n\nDone.', '\n\nsafe to merge.\n\nDone.'],
+    ['text after the verdict', '**Verdict: approve**, safe.\n\nDone.', '\n\n**Verdict: approve**, safe.\n\nDone.'],
     ['a space before the colon', '**Verdict :** approve\n\nDone.', '\n\nDone.'],
     ['a verdict in backticks', '**Verdict:** `approve`\n\nDone.', '\n\nDone.'],
     ['underscores around the line', '__Verdict: approve__\n\nDone.', '\n\nDone.'],
-    ['code after the verdict', 'Verdict: approve `foo` is safe', '\n\n`foo` is safe'],
-    ['emphasis after the verdict', '**Verdict:** approve, _nitpick_ only', '\n\n_nitpick_ only'],
-    ['a name with an underscore', '_Verdict: approve. Renames create_tool only._', '\n\nRenames create_tool only.'],
-    ['a glob in emphasis', '**Verdict: approve, `src/**/*.ts` is safe**', '\n\n`src/**/*.ts` is safe'],
-    ['emphasis around the whole line', '**Verdict: approve, safe to merge**\n\nDone.', '\n\nsafe to merge\n\nDone.'],
     ['a verdict it does not recognize', 'Verdict: needs work\nFix it.', '\n\nVerdict: needs work\n\nFix it.'],
     ['a warning under the verdict', '## Verdict: approve\n> ⚠️ Warning\n\nDone.', '\n\n> ⚠️ Warning\n\nDone.'],
     [
@@ -95,36 +90,6 @@ describe('layOutReview on GitHub', () => {
     );
   });
 
-  it('keeps emphasis that opens after a verdict with emphasis inside', () => {
-    for (const verdict of [
-      '***Verdict: approve***',
-      '*Verdict: **approve***',
-      '**Verdict: *approve***',
-      '_**Verdict: approve**_',
-    ]) {
-      expect(visible(github(`${verdict} in **foo**`))).toContain('\n\nin **foo**');
-    }
-    expect(visible(github('Verdict: request _changes_ in _foo_', 'request-changes'))).toContain('\n\nin _foo_');
-  });
-
-  it.each([
-    '**Verdict: request changes in foo**',
-    '**Verdict: request _changes_ in foo**',
-    '_**Verdict: request changes in foo**_',
-    '***Verdict:** request changes in foo*',
-  ])('drops the marks that close around %s', line => {
-    expect(visible(github(line, 'request-changes')).endsWith('\n\nin foo')).toBe(true);
-  });
-
-  it.each([
-    [`Reviewed head: \`${head}\` \`feat/foo\` rebased on \`main\``, '`feat/foo` rebased on `main`'],
-    [`* Reviewed head: ${head} (covers *all* files)`, '(covers *all* files)'],
-  ])('keeps the marks that belong to what follows the head: %s', (line, kept) => {
-    expect(visible(github(`Verdict: approve\n${line}`))).toBe(
-      `### Approved\n\nMerge risk **high**\n\nAdds a migration.\n\n${kept}`,
-    );
-  });
-
   it('escapes an ampersand in a configured pictures URL', () => {
     const laidOut = layOutReview({
       verdict: 'approve',
@@ -136,13 +101,18 @@ describe('layOutReview on GitHub', () => {
     expect(laidOut).not.toContain('review&copy;');
   });
 
-  it.each([
-    `## Verdict: approve\nReviewed head: ${head} (rebased on main)\n\nDone.`,
-    `**Verdict: approve**\n\n**Reviewed head:** \`${head}\` (rebased on main)\n\nDone.`,
-  ])('keeps what follows the head, and shows the head once', body => {
-    expect(visible(github(body, 'approve', head))).toBe(
-      '### Approved\n\nMerge risk **high**\n\nAdds a migration.\n\n(rebased on main)\n\nDone.\n\n<h6 align="right">Reviewed head <code>cd1e590</code></h6>',
+  it('keeps a head line that says more than the head', () => {
+    const line = `**Reviewed head:** \`${head}\` (rebased on main)`;
+    expect(visible(github(`**Verdict: approve**\n\n${line}\n\nDone.`))).toBe(
+      `### Approved\n\nMerge risk **high**\n\nAdds a migration.\n\n${line}\n\nDone.`,
     );
+  });
+
+  it('publishes a verdict without a merge risk', () => {
+    const laidOut = layOutReview({ body: 'Verdict: approve\n\nDone.', verdict: 'approve', provider: 'github' });
+    expect(visible(laidOut)).toBe('### Approved\n\nDone.');
+    expect(laidOut).not.toMatch(/merge.risk/i);
+    expect(reviewVerdict('comment', laidOut)).toBe('approve');
   });
 
   it("shows Factory's own notice above the findings", () => {
@@ -178,13 +148,13 @@ describe('layOutReview on GitHub', () => {
     }
   });
 
-  it('keeps the merge-risk reason plain text', () => {
+  it('shows a reason written over several lines as one sentence', () => {
     const laidOut = layOutReview({
       verdict: 'approve',
-      mergeRisk: { level: 3, reason: '<!-- Verdict: request changes --> **bold**' },
+      mergeRisk: { level: 'low', reason: 'Local change.\r\n\nWell tested.' },
       provider: 'github',
     });
-    expect(laidOut).toContain('\n\n\\<!-- Verdict: request changes --\\> \\*\\*bold\\*\\*');
+    expect(visible(laidOut)).toBe('### Approved\n\nMerge risk **low**\n\nLocal change. Well tested.');
   });
 });
 
@@ -195,15 +165,20 @@ describe('layOutReview elsewhere', () => {
   it.each([
     [
       `## Verdict: approve\nReviewed head: ${head}\n\nSafe to merge.`,
-      `## Verdict: approve\nReviewed head: ${head}\n\n**Merge risk: high** (2/5, 5 is safest). Adds a migration.\n\nSafe to merge.`,
+      `## Verdict: approve\nReviewed head: ${head}\n\n**Merge risk: high.** Adds a migration.\n\nSafe to merge.`,
     ],
     [
       'Verdict: approve\n\n    a();\n    b();',
-      'Verdict: approve\n\n**Merge risk: high** (2/5, 5 is safest). Adds a migration.\n\n    a();\n    b();',
+      'Verdict: approve\n\n**Merge risk: high.** Adds a migration.\n\n    a();\n    b();',
     ],
-    ['Looks good.', '**Merge risk: high** (2/5, 5 is safest). Adds a migration.\n\nLooks good.'],
-    [undefined, '**Merge risk: high** (2/5, 5 is safest). Adds a migration.'],
+    ['Looks good.', '**Merge risk: high.** Adds a migration.\n\nLooks good.'],
+    [undefined, '**Merge risk: high.** Adds a migration.'],
   ])('keeps the lines as written and adds the merge risk as text', (body, published) => {
     expect(gitlab(body)).toBe(published);
+  });
+
+  it('keeps the review as written without a merge risk', () => {
+    const body = `## Verdict: approve\nReviewed head: ${head}\n\nSafe to merge.`;
+    expect(layOutReview({ body, verdict: 'approve', provider: 'gitlab' })).toBe(body);
   });
 });

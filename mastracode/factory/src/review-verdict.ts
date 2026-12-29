@@ -38,6 +38,11 @@ export function leadingVerdict(body: string | undefined): 'approve' | 'request-c
   return match[1]!.startsWith('approve') ? 'approve' : 'request-changes';
 }
 
+/** Whether a line names a verdict `leadingVerdict` reads and says nothing else. */
+export function namesOnlyVerdict(line: string): boolean {
+  return /^verdict: ?(?:approved?|request changes|changes requested)[ .]*$/.test(normalizedVerdictLine(line) ?? '');
+}
+
 /** Whether a body opens the way `layOutReview` publishes one, so it is not a verdict written for this pass. */
 export function opensLaidOut(body: string | undefined): boolean {
   return HIDDEN_VERDICT_LINE.test(verdictLine(body) ?? '');

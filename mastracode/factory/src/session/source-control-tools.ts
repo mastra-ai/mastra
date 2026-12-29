@@ -28,7 +28,7 @@ import {
 } from '../integrations/github/sandbox.js';
 import { reviewAssetsBaseUrl } from '../review-assets.js';
 import { layOutReview } from '../review-layout.js';
-import { MERGE_RISK_LEVELS, mergeRiskSchema } from '../review-merge-risk.js';
+import { mergeRiskSchema } from '../review-merge-risk.js';
 import { leadingVerdict, opensLaidOut, REVIEW_EXIT_OUTCOMES, reviewVerdict } from '../review-verdict.js';
 import { findSessionRunBinding } from '../rules/binding-context.js';
 import { exitOutcome, exitRefused } from '../rules/exit-result.js';
@@ -968,7 +968,7 @@ export async function createSourceControlTools({
     }),
     source_control_review_change_request: createTool({
       id: 'source_control_review_change_request',
-      description: `Submit an approve, request-changes, or comment review to a change request. Provider limitations are returned explicitly. Submit only findings you checked yourself against the change request's current diff: a side session's report is not a check. A review phase that ends with this tool reports the published verdict (the body's leading "Verdict:" line, else the event) as its outcome: approve, request-changes when Factory opened the change request, or author-changes when someone else did; a comment without a verdict reports nothing. Every verdict takes a mergeRisk: Factory lays out the published review with it, so the body never carries a risk line or a picture. ${repositoryArgument}`,
+      description: `Submit an approve, request-changes, or comment review to a change request. Provider limitations are returned explicitly. Submit only findings you checked yourself against the change request's current diff: a side session's report is not a check. A review phase that ends with this tool reports the published verdict (the body's leading "Verdict:" line, else the event) as its outcome: approve, request-changes when Factory opened the change request, or author-changes when someone else did; a comment without a verdict reports nothing. Factory lays out the published verdict, so the body never carries a picture or a merge-risk line. ${repositoryArgument}`,
       inputSchema: changeRequestSchema
         .extend({
           event: z.enum(['approve', 'request-changes', 'comment']),
@@ -976,11 +976,12 @@ export async function createSourceControlTools({
           commitId: z.string().trim().min(1).optional(),
           /** The verdict's one-sentence summary, recorded with the outcome. */
           reason: z.string().trim().min(1).max(1_000).optional(),
-          /** How risky merging the change is; required with a verdict, which publishes it. */
+          // Information for whoever merges: a missing or malformed rating never holds back a verdict.
           mergeRisk: mergeRiskSchema
             .optional()
+            .catch(undefined)
             .describe(
-              `Required with a verdict (approve, request-changes, or a comment whose body opens with a Verdict line): how risky merging this change is, judged on the change itself, not on the findings. Higher is safer: ${([5, 4, 3, 2, 1] as const).map(level => `${level} ${MERGE_RISK_LEVELS[level].label}`).join(', ')}. Factory adds it to the published review; never write it in the body.`,
+              'Give one with every verdict: how risky merging this change is, judged on the change itself, not on the findings.',
             ),
         })
         .refine(input => input.event === 'approve' || Boolean(input.body?.trim()), {
@@ -996,14 +997,6 @@ export async function createSourceControlTools({
               path: ['body'],
               message:
                 'This body is a review Factory already published. Nothing was posted. Write a new one that opens with "## Verdict: approve" or "## Verdict: request changes"; Factory adds the hidden lines and the pictures.',
-            });
-          }
-          if (!input.mergeRisk && reviewVerdict(input.event, input.body)) {
-            ctx.addIssue({
-              code: 'custom',
-              path: ['mergeRisk'],
-              message:
-                'A verdict needs mergeRisk: { level: 1-5, higher is safer, reason: one line }. Nothing was posted.',
             });
           }
           const reviewedHead = reviewedHeadFromBody(input.body);
@@ -1093,14 +1086,12 @@ export async function createSourceControlTools({
                 ? REVIEW_EXIT_OUTCOMES.requestChanges
                 : REVIEW_EXIT_OUTCOMES.authorChanges
               : undefined;
-        const { mergeRisk } = input;
-        // Only a verdict is laid out; the schema requires its merge risk.
         const published = (notice?: string) =>
-          verdict && mergeRisk
+          verdict
             ? layOutReview({
                 body: input.body,
                 verdict,
-                mergeRisk,
+                mergeRisk: input.mergeRisk,
                 notice,
                 reviewedHead: reviewedHead ?? pullRequest?.headSha,
                 provider: target.provider.id,

@@ -10,6 +10,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, v
 import { createBoardRegistry } from '../boards/registry.js';
 import { selfReviewWorkBoard } from '../boards/test-utils.js';
 import type { VersionControl } from '../capabilities/version-control.js';
+import { DEFAULT_REVIEW_ASSETS_BASE_URL } from '../review-assets.js';
 import { layOutReview } from '../review-layout.js';
 import { openChangeRequestWith } from '../rules/self-review-tool.js';
 import type { AuditAgentEmitter } from '../storage/domains/audit/domain.js';
@@ -23,7 +24,7 @@ import {
 } from './source-control-tools.js';
 
 /** The merge risk every verdict in these tests carries. */
-const MERGE_RISK = { level: 4, reason: 'Local change with tests.' };
+const MERGE_RISK = { level: 'low', reason: 'Local change with tests.' } as const;
 /** The GitHub body of a verdict that carries it, with `rest` below the merge risk. */
 const laidOut = (verdict: 'approve' | 'request-changes', rest: string, reviewedHead?: string, notice?: string) =>
   layOutReview({ body: rest, verdict, mergeRisk: MERGE_RISK, reviewedHead, notice, provider: 'github' });
@@ -837,7 +838,6 @@ describe('createSourceControlTools', () => {
     };
 
     expect(schema.safeParse({ changeRequestId: 17, event: 'approve', mergeRisk: MERGE_RISK }).success).toBe(true);
-    expect(schema.safeParse({ changeRequestId: 17, event: 'approve' }).success).toBe(false);
     expect(schema.safeParse({ changeRequestId: 17, event: 'comment', body: 'Ship it' }).success).toBe(true);
     expect(schema.safeParse({ changeRequestId: 17, event: 'request-changes', body: '   ' }).success).toBe(false);
     expect(schema.safeParse({ changeRequestId: 17, event: 'comment' }).success).toBe(false);
@@ -1324,19 +1324,19 @@ describe('createSourceControlTools', () => {
         'approve',
         'Verdict: approve\n\nLGTM.',
         { factoryExit: 'outcome', outcome: 'approve' },
-        'Verdict: approve\n\n**Merge risk: low** (4/5, 5 is safest). Local change with tests.\n\nLGTM.',
+        'Verdict: approve\n\n**Merge risk: low.** Local change with tests.\n\nLGTM.',
       ],
       [
         'request-changes',
         'Verdict: request changes\n\nFix it.',
         { factoryExit: 'outcome', outcome: 'author-changes' },
-        'Verdict: request changes\n\n**Merge risk: low** (4/5, 5 is safest). Local change with tests.\n\nFix it.',
+        'Verdict: request changes\n\n**Merge risk: low.** Local change with tests.\n\nFix it.',
       ],
       [
         'comment',
         'Verdict: request changes\n\nFix it.',
         { factoryExit: 'outcome', outcome: 'author-changes' },
-        'Verdict: request changes\n\n**Merge risk: low** (4/5, 5 is safest). Local change with tests.\n\nFix it.',
+        'Verdict: request changes\n\n**Merge risk: low.** Local change with tests.\n\nFix it.',
       ],
       // A comment without a verdict carries no merge risk.
       [
@@ -1551,8 +1551,7 @@ describe('createSourceControlTools', () => {
 
   describe('how a verdict is published', () => {
     const head = 'cd1e5903851234567890abcdef1234567890abcd';
-    const assets =
-      'https://raw.githubusercontent.com/mastra-ai/mastra/main/packages/playground-ui/src/domains/factory/review-status/assets';
+    const assets = DEFAULT_REVIEW_ASSETS_BASE_URL;
     const body = `## Verdict: approve\n\nReviewed head: ${head}\n\nSafe to merge: docs only.\n\nNo findings.`;
 
     async function reviewTools(providerId: 'github' | 'gitlab') {
@@ -1570,36 +1569,21 @@ describe('createSourceControlTools', () => {
     }
 
     it.each([
-      ['level 0', { level: 0, reason: 'Docs only.' }],
-      ['level 6', { level: 6, reason: 'Docs only.' }],
-      ['a fractional level', { level: 2.5, reason: 'Docs only.' }],
-      ['a reason over two lines', { level: 4, reason: 'Local change.\nWell tested.' }],
-    ])('rejects a merge risk with %s', async (_, mergeRisk) => {
-      const { setup, schema, execute } = await reviewTools('github');
-      expect(schema.safeParse({ changeRequestId: 17, event: 'approve', body, mergeRisk }).success).toBe(false);
+      ['no merge risk', undefined],
+      ['a level it does not know', { level: 4, reason: 'Docs only.' }],
+      ['no reason', { level: 'low' }],
+    ])('publishes the verdict with %s', async (_, mergeRisk) => {
+      const { setup, execute } = await reviewTools('github');
       await expect(execute({ changeRequestId: 17, event: 'approve', body, mergeRisk })).resolves.toMatchObject({
-        error: true,
+        id: 'review-1',
+        outcome: 'approve',
       });
-      expect(setup.createReview).not.toHaveBeenCalled();
-    });
-
-    it.each([
-      ['approve', body],
-      ['approve', undefined],
-      ['request-changes', 'Verdict: request changes\n\nFix it.'],
-      ['comment', 'Verdict: request changes\n\nFix it.'],
-    ])('requires a merge risk with a %s verdict and posts nothing without one', async (event, verdictBody) => {
-      const { setup, schema, execute } = await reviewTools('gitlab');
-      const input = { changeRequestId: 17, event, ...(verdictBody !== undefined ? { body: verdictBody } : {}) };
-      const parsed = schema.safeParse(input);
-      expect(parsed.success).toBe(false);
-      expect(parsed.error.issues).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({ path: ['mergeRisk'], message: expect.stringMatching(/A verdict needs mergeRisk/) }),
-        ]),
+      expect(setup.createReview).toHaveBeenCalledWith(
+        expect.objectContaining({
+          event: 'approve',
+          body: layOutReview({ body, verdict: 'approve', reviewedHead: head, provider: 'github' }),
+        }),
       );
-      await expect(execute(input)).resolves.toMatchObject({ error: true });
-      expect(setup.createReview).not.toHaveBeenCalled();
     });
 
     it.each([
@@ -1626,7 +1610,12 @@ describe('createSourceControlTools', () => {
     it('shows the verdict and the merge risk as pictures on GitHub, with hidden lines on top and the head at the end', async () => {
       const { setup, execute } = await reviewTools('github');
       await expect(
-        execute({ changeRequestId: 17, event: 'approve', body, mergeRisk: { level: 5, reason: ' Docs only. ' } }),
+        execute({
+          changeRequestId: 17,
+          event: 'approve',
+          body,
+          mergeRisk: { level: 'minimal', reason: ' Docs only. ' },
+        }),
       ).resolves.toMatchObject({ id: 'review-1', factoryExit: 'outcome', outcome: 'approve', headSha: head });
       expect(setup.createReview).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -1634,7 +1623,7 @@ describe('createSourceControlTools', () => {
           body: [
             '<!-- Verdict: approve -->',
             `<!-- Reviewed head: ${head} -->`,
-            '<!-- Merge risk: minimal (5/5, 5 is safest) -->',
+            '<!-- Merge risk: minimal -->',
             '<div align="center">',
             '',
             '### Approved',
@@ -1704,12 +1693,12 @@ describe('createSourceControlTools', () => {
           changeRequestId: 17,
           event: 'comment',
           body: `## Verdict: request changes\n\nReviewed head: ${head}\n\nThe retry loop never stops.`,
-          mergeRisk: { level: 2, reason: 'Changes how jobs retry under load.' },
+          mergeRisk: { level: 'high', reason: 'Changes how jobs retry under load.' },
         }),
       ).resolves.toMatchObject({ factoryExit: 'outcome', outcome: 'author-changes' });
       expect(setup.createReview).toHaveBeenCalledWith(
         expect.objectContaining({
-          body: `## Verdict: request changes\n\nReviewed head: ${head}\n\n**Merge risk: high** (2/5, 5 is safest). Changes how jobs retry under load.\n\nThe retry loop never stops.`,
+          body: `## Verdict: request changes\n\nReviewed head: ${head}\n\n**Merge risk: high.** Changes how jobs retry under load.\n\nThe retry loop never stops.`,
         }),
       );
     });
