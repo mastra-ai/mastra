@@ -9,7 +9,7 @@ packages:
 
 A project config is a YAML or JSON file that describes a project of managed agents: the agents and their instructions and tools, the accounts they connect to, the credentials in each agent's Vault, Knowledge pages and files, and Factory boards and intake rules. [`mastra projects create --config`](/reference/cli/mastra#mastra-projects) sends it to the platform, which validates it and returns a setup link.
 
-A config never holds secrets or IDs from another organization. It refers to everything by local keys, and the setup page in your browser asks for the accounts, repositories, GitHub organization, secrets and [variables](#variables) the config needs. You can share a config, commit it, or have an agent write it.
+A config never holds secrets or IDs from another organization. It refers to everything by local keys, and the setup page in your browser asks for the accounts, repositories, GitHub organization, secrets and [variables](#variables) the config needs. You can share a config, commit it, or have an agent write it. For complete configs to start from, see the [project templates](https://github.com/mastra-ai/mastra/tree/main/packages/cli/project-templates).
 
 ## Usage example
 

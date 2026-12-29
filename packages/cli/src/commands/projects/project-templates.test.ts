@@ -173,6 +173,8 @@ describe('project templates', () => {
     const assessments = red!.factory!.boards!['security-assessments']!.phases;
     const agentMoves = assessments.flatMap(phase => (phase.outcomes ?? []).map(({ to }) => to));
     expect(agentMoves).not.toContain('hand-off');
+    // An agent can still move a card there with the tool; without autoStart that run waits for a person.
+    expect(assessments.find(phase => phase.key === 'hand-off')?.autoStart).toBeUndefined();
     const maintenance = blue!.factory!.boards!['security-maintenance']!.phases;
     expect(maintenance[0]).toMatchObject({ key: 'intake', kind: 'resting' });
     expect(maintenance.find(phase => phase.key === 'fix')?.autoStart).toBeUndefined();
