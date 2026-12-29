@@ -239,55 +239,17 @@ const PR_HEAD =
 
 const triggers = on => (typeof on === 'string' ? [on] : Array.isArray(on) ? on.map(String) : Object.keys(on ?? {}));
 
-// This run's own ID, which selects this run's artifacts, not the PR's.
+// This run's own ID, which selects this run's artifacts, not the PR's. Only actions/download-artifact
+// can use it: its inputs are plain YAML, while a `gh run download` command line can be written to
+// reach another repository in too many ways to check, so every `gh run download` is flagged.
 const CURRENT_RUN_ID = /^\$\{\{\s*github\.run_id\s*\}\}$/i;
 const isCurrentRepository = value =>
   isBlank(value) || /^\$\{\{\s*github\.repository\s*\}\}$/i.test(String(value).trim());
 
-// `gh run download` of anything but this run. Only `${{ github.run_id }}` as the first argument
-// counts: Actions fills it in before the shell runs, so the script can't change it, unlike
-// `$GITHUB_RUN_ID`. After it, only the name, pattern and directory flags are allowed, so no
-// spelling of `-R`/`--repo` (`-Rx`, `--repo=x`, after a `\` line break) gets through.
-// GH_REPO/GH_HOST set in the workflow, job or step env or anywhere in the script also count
-// as another run.
-const GH_TARGET = /^GH_(?:REPO|HOST)$/i;
-const SHELL_WORD = /"(?:[^"\\]|\\.)*"|'[^']*'|\$\{\{[^}]*\}\}|[^\s"']+/g;
-const DOWNLOAD_FLAG = /^(?:-[nDp]|--(?:name|dir|pattern))$/;
-const DOWNLOAD_FLAG_WITH_VALUE = /^(?:-[nDp].|--(?:name|dir|pattern)=)/;
-function downloadsThisRun(args) {
-  // A quote left open means the command was cut inside a value; don't guess at the rest.
-  if (args.replace(SHELL_WORD, '').trim()) return false;
-  const words = args.match(SHELL_WORD) ?? [];
-  if (!/^(["']?)\$\{\{\s*github\.run_id\s*\}\}\1$/i.test(words[0] ?? '')) return false;
-  for (let i = 1; i < words.length; i++) {
-    if (DOWNLOAD_FLAG.test(words[i]) && i + 1 < words.length) i++;
-    else if (!DOWNLOAD_FLAG_WITH_VALUE.test(words[i])) return false;
-  }
-  return true;
-}
-function downloadsOtherRun(step, inheritedEnv) {
-  const run = String(step?.run ?? '').replace(/\\\r?\n/g, ' ');
-  const downloads = [...run.matchAll(/\bgh\s+run\s+download\b([^\n;&|]*)/g)];
-  if (downloads.length === 0) return false;
-  const envs = [...inheritedEnv, step?.env];
-  const redirected =
-    envs.some(env => Object.keys(env && typeof env === 'object' ? env : {}).some(name => GH_TARGET.test(name))) ||
-    /\bGH_(?:REPO|HOST)\b/i.test(run);
-  if (redirected) return true;
-  // The command ends at the first `;`, `&`, `|` or line break outside quotes and comments, so a
-  // value like `-D "out;part"` doesn't hide the flags after it.
-  const code = shellCode(run);
-  return downloads.some(match => {
-    const start = match.index + match[0].length - match[1].length;
-    const end = code.slice(start).search(/[\n;&|]/);
-    return !downloadsThisRun(run.slice(start, end === -1 ? run.length : start + end).trim());
-  });
-}
-
 // A job started by workflow_run or pull_request_target has the repository's
 // secrets and a write token, so the PR's code must not reach it: not checked
 // out, and not as another run's artifacts.
-function checkPrCode(file, jobId, job, excepted, workflowEnv) {
+function checkPrCode(file, jobId, job, excepted) {
   const problems = [];
   for (const [index, step] of (job?.steps ?? []).entries()) {
     const where = `${file}: job "${jobId}", step "${step?.name ?? step?.id ?? `#${index + 1}`}"`;
@@ -302,7 +264,7 @@ function checkPrCode(file, jobId, job, excepted, workflowEnv) {
       !(CURRENT_RUN_ID.test(String(inputs['run-id']).trim()) && isCurrentRepository(inputs.repository))
     ) {
       what = "downloads another run's artifacts, which the PR's code can write";
-    } else if (downloadsOtherRun(step, [workflowEnv, job?.env])) {
+    } else if (/\bgh\s+run\s+download\b/.test(String(step?.run ?? ''))) {
       what = "downloads another run's artifacts, which the PR's code can write";
     }
     if (what && !excepted) {
@@ -433,7 +395,7 @@ export function checkWorkflow(file, text, exceptions = SCOPE_EXCEPTIONS, prCodeE
     const where = (step, index) => `${file}: job "${jobId}", step "${step?.name ?? step?.id ?? `#${index + 1}`}"`;
     if (privileged) {
       const key = exceptionKey(file, jobId);
-      const result = checkPrCode(file, jobId, job, prCodeExceptions.has(key), workflow?.env);
+      const result = checkPrCode(file, jobId, job, prCodeExceptions.has(key));
       problems.push(...result.problems);
       if (result.used) used.push(key);
     }
