@@ -93,9 +93,12 @@
     margin-bottom: 0;
   }
 
-  /* `pre-wrap` keeps single newlines as line breaks, the way chat authors expect. */
   .mastra-markdown p {
     margin: var(--markdown-block-gap) 0;
+  }
+
+  /* Spaces are part of the code a sentence quotes. Newlines never reach it: markdown reads them as spaces. */
+  .mastra-markdown p code {
     white-space: pre-wrap;
   }
 

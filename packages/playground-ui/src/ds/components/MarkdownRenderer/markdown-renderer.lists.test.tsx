@@ -6,8 +6,9 @@ import remarkGfm from 'remark-gfm';
 import { describe, expect, it } from 'vitest';
 
 import { diffMarkdown, remarkDiffMarks } from '../MarkdownDiff/diff-markdown';
+import { remarkKeepLineBreaks } from './line-breaks';
 import { MarkdownRenderer } from './markdown-renderer';
-import { remarkKeepLineBreaks, remarkKnowledgeChatLinks } from '@/domains/knowledge/lib/remarkKnowledgeLinks';
+import { remarkKnowledgeChatLinks } from '@/domains/knowledge/lib/remarkKnowledgeLinks';
 
 // The built-in code, link and table elements carry their own chrome, so both sides draw
 // them the same plain way and only the markdown itself can differ.
@@ -23,7 +24,7 @@ type RemarkPlugins = NonNullable<Options['remarkPlugins']>;
 const whole = (markdown: string, plugins: RemarkPlugins = []) =>
   renderToStaticMarkup(
     <div data-size="body" className="mastra-markdown">
-      <Markdown remarkPlugins={[remarkGfm, ...plugins]} components={PLAIN}>
+      <Markdown remarkPlugins={[remarkGfm, ...plugins, remarkKeepLineBreaks]} components={PLAIN}>
         {markdown}
       </Markdown>
     </div>,
@@ -94,6 +95,7 @@ describe('MarkdownRenderer lists', () => {
     ['tab-indented items', '-\ta\n-\tb\n\t- c'],
     ['an item that starts with a blank line', '-\n  a\n- b\n- c'],
     ['a hard line break inside an item', '- one  \n  two\n- three'],
+    ['items written over several lines', '- one\n  still one\n- two\n\n  second\n  paragraph\n\n- three'],
   ])('renders %s exactly as the whole list does, at every line it streams through', (_, markdown) => {
     const lines = markdown.split('\n');
 
@@ -137,7 +139,6 @@ describe('MarkdownRenderer lists', () => {
       [remarkKnowledgeChatLinks],
       '- see [[docs#a\\|b|the guide]]\n- docs:mastra#guides/memory\n  - [[nested#page]]\n- plain',
     ],
-    ['kept line breaks', [remarkKeepLineBreaks], '- one\n  still one\n- two\n\n  second\n  paragraph\n\n- three'],
     [
       'a list with an item added and another reworded',
       [remarkDiffMarks],

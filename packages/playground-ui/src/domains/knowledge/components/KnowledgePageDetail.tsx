@@ -20,12 +20,7 @@ import { bodyLinks, knowledgePageRefIndex, noteMentionTarget, resolveKnowledgeBo
 import type { KnowledgePageRefIndex } from '../lib/pageRefs';
 import { KnowledgePagesByRef } from '../lib/pagesByRefContext';
 import { parseRecordSegments } from '../lib/recordText';
-import {
-  KNOWLEDGE_LABEL_PROPERTY,
-  KNOWLEDGE_REF_PROPERTY,
-  remarkKeepLineBreaks,
-  remarkKnowledgeLinks,
-} from '../lib/remarkKnowledgeLinks';
+import { KNOWLEDGE_LABEL_PROPERTY, KNOWLEDGE_REF_PROPERTY, remarkKnowledgeLinks } from '../lib/remarkKnowledgeLinks';
 import type {
   KnowledgeActivityAction,
   KnowledgePageActivityPayload,
@@ -153,7 +148,6 @@ function BodySpan({ node, ...props }: ComponentProps<'span'> & MarkdownElementPr
 }
 
 const BODY_REMARK_PLUGINS = [remarkKnowledgeLinks];
-const LINE_BREAK_REMARK_PLUGINS = [remarkKnowledgeLinks, remarkKeepLineBreaks];
 
 type LinkedPage = { page: KnowledgePagePayload; count: number };
 export type PageLinkLists = { in: LinkedPage[]; out: LinkedPage[] };
@@ -191,21 +185,15 @@ export function KnowledgeLinkedMarkdown({
   text,
   index,
   onPageClick,
-  keepLineBreaks = false,
 }: {
   text: string;
   index: KnowledgePageRefIndex;
   onPageClick: (page: KnowledgePagePayload, itemId?: string) => void;
-  /** Show single line breaks as written, as chat-like item text expects. */
-  keepLineBreaks?: boolean;
 }) {
   const links = useMemo(() => ({ index, onPageClick }), [index, onPageClick]);
   return (
     <BodyLinks.Provider value={links}>
-      <MarkdownRenderer
-        remarkPlugins={keepLineBreaks ? LINE_BREAK_REMARK_PLUGINS : BODY_REMARK_PLUGINS}
-        components={BODY_COMPONENTS}
-      >
+      <MarkdownRenderer remarkPlugins={BODY_REMARK_PLUGINS} components={BODY_COMPONENTS}>
         {text}
       </MarkdownRenderer>
     </BodyLinks.Provider>
