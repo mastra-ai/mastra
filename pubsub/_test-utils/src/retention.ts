@@ -318,8 +318,11 @@ export function defineRetentionTests(fixture: StreamsFixture) {
       const pubsub = ctx.create({ maxStreamLength: 5, logger: { warn } });
       const received = collector();
       await pubsub.subscribe(topic, received.cb);
-      for (let i = 0; i < 350; i++) await pubsub.publish(topic, numbered(i));
-      await waitFor(() => received.events.length === 350, 30_000);
+      for (let i = 1; i <= 350; i++) {
+        await pubsub.publish(topic, numbered(i));
+        // Only a named group keeps unread entries. Beyond the newest 5, a slow reader may miss some.
+        if (i % 5 === 0) await waitFor(() => received.events.length === i, 30_000);
+      }
       expect(await ctx.length(topic)).toBeLessThanOrEqual(5 + 100);
       expect(warn.mock.calls.filter(([message]) => message.includes('not trimmed'))).toEqual([]);
     });
