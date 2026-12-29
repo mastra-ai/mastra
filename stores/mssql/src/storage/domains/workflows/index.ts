@@ -1011,18 +1011,12 @@ export class WorkflowsMSSQL extends WorkflowsStorage {
     const expectedStatuses =
       expectedStatus === undefined ? undefined : Array.isArray(expectedStatus) ? expectedStatus : [expectedStatus];
     // An explicit empty list matches no status, so an existing row is never overwritten.
-    let guard =
+    const guard =
       expectedStatuses === undefined
         ? ''
         : expectedStatuses.length === 0
           ? ' AND 1 = 0'
           : ` AND JSON_VALUE(target.[snapshot], '$.status') IN (${expectedStatuses.map((_, i) => `@expectedStatus${i}`).join(', ')})`;
-    if (expectedLastTriggerEventId !== undefined) {
-      // INTERSECT matches two NULLs, which `=` does not.
-      guard += ` AND EXISTS (
-        SELECT (SELECT TOP (1) [value] FROM OPENJSON(target.[snapshot], '$.appliedTriggerEventIds') ORDER BY CAST([key] AS INT) DESC)
-        INTERSECT SELECT @expectedLastTriggerEventId)`;
-    }
     try {
       // Two first writes of a run can both take `WHEN NOT MATCHED`; the loser
       // gets a duplicate key (or a deadlock) and its retry takes `WHEN MATCHED`.
@@ -1036,9 +1030,6 @@ export class WorkflowsMSSQL extends WorkflowsStorage {
         request.input('createdAt', sql.DateTime2, createdAt ?? now);
         request.input('updatedAt', sql.DateTime2, updatedAt ?? now);
         expectedStatuses?.forEach((status, i) => request.input(`expectedStatus${i}`, status));
-        if (expectedLastTriggerEventId !== undefined) {
-          request.input('expectedLastTriggerEventId', sql.NVarChar, expectedLastTriggerEventId);
-        }
         const mergeSql = `MERGE INTO ${this.#snapshotTable} AS target
             USING (SELECT @workflow_name AS workflow_name, @run_id AS run_id) AS src
             ON target.workflow_name = src.workflow_name AND target.run_id = src.run_id
@@ -1055,6 +1046,15 @@ export class WorkflowsMSSQL extends WorkflowsStorage {
         const result = await request.query(mergeSql);
         return (result.rowsAffected[0] ?? 0) > 0;
       };
+      if (expectedLastTriggerEventId !== undefined) {
+        // Compared here, since SQL Server can't parse a snapshot nested deeper than 128 levels.
+        return await inTransaction(this.pool, async tx => {
+          if (resolvedFence) await assertRunFence(tx, this.#runOwnersTable, resolvedFence, 'persistWorkflowSnapshot');
+          const stored = await this.#lockSnapshot(tx, workflowName, runId);
+          if (stored && (stored.appliedTriggerEventIds?.at(-1) ?? null) !== expectedLastTriggerEventId) return false;
+          return write(tx);
+        });
+      }
       // A fenced write runs in a transaction, which retries on its own.
       if (!resolvedFence) return await retryWriteRace(() => write(this.pool));
       return await withRunFence(this.pool, this.#runOwnersTable, resolvedFence, 'persistWorkflowSnapshot', write);

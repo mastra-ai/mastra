@@ -72,6 +72,24 @@ describe('MSSQL guarded snapshot writes and run deletes', async () => {
     expect(await applyEvent('event-10', [...events, 'next'])).toBe(true);
   });
 
+  it('applies an event to a run whose result is nested deeper than SQL Server can parse', async () => {
+    const runId = randomUUID();
+    let output: unknown = 'bottom';
+    for (let depth = 0; depth < 200; depth++) output = { nested: output };
+    const context = { deep: { status: 'success', output, payload: {}, startedAt: 1, endedAt: 2 } } as any;
+    await workflows.persistWorkflowSnapshot({ workflowName, runId, snapshot: snapshotOf(runId, { context }) });
+    const applyEvent = (expectedLastTriggerEventId: string | null) =>
+      workflows.persistWorkflowSnapshot({
+        workflowName,
+        runId,
+        snapshot: snapshotOf(runId, { context, appliedTriggerEventIds: ['event-1'] }),
+        expectedLastTriggerEventId,
+      });
+
+    expect(await applyEvent(null)).toBe(true);
+    expect(await applyEvent(null)).toBe(false);
+  });
+
   it('does not bring back a run deleted between a read and the write based on it', async () => {
     const runId = randomUUID();
     const written = await workflows.persistWorkflowSnapshot({
