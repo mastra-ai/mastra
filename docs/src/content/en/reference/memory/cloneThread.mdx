@@ -282,6 +282,8 @@ When [Observational Memory](/docs/memory/observational-memory) is enabled, `clon
 - **Resource-scoped OM (deprecated, same `resourceId`)**: The OM record is shared between the source and cloned threads since they belong to the same resource. No duplication occurs, and a source branch's child-owned OM locator isn't retained.
 - **Resource-scoped OM (deprecated, different `resourceId`)**: The OM record is cloned to the new resource; when the source is a branch, its active record is snapshotted into the destination resource. Message IDs are remapped and any thread-identifying tags within observations are updated to reference the cloned thread.
 
+A clone made with `messageLimit` or `messageFilter` doesn't carry a cloned OM record, because the observations can describe messages that were left out. Its messages are observed again from the start. The exception is resource-scoped OM with the same `resourceId`, where the clone keeps sharing the source's record.
+
 Only the current (most recent) OM generation is cloned. Older history generations aren't copied. Transient processing state (observation/reflection in-progress flags) is reset on the cloned record.
 
 ### Copying only the context window

@@ -1,4 +1,5 @@
 export * from './factory-boards-nav';
+export * from './factory-board-menu';
 export * from './board';
 export * from './canvas';
 export * from './factory-sessions-nav';

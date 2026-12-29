@@ -9,6 +9,7 @@ import { BoardList, BoardListGroup } from './board-list';
 import { BoardScrollContext } from './board-scroll-context';
 import { BoardStageCreateButton } from './board-stage-create-button';
 import type { BoardStageCreate } from './board-stage-create-button';
+import type { PhaseHeadingEdits } from './phase-heading';
 import { TooltipProvider } from '@/ds/components/Tooltip';
 import { cn } from '@/utils/cn';
 
@@ -16,6 +17,8 @@ export interface BoardStageView {
   stage: { id: string; label: string };
   /** What the phase is drawn from: its stored icon and its kind. */
   phase?: PhaseLook;
+  /** Makes the phase's icon and name editable on its header; absent for someone who can't edit the board. */
+  edits?: PhaseHeadingEdits;
   /** Who works the phase's cards and how its work ends, when it has an agent or an exit tool. */
   setup?: ReactNode;
   taskCount: number;
@@ -41,11 +44,9 @@ export function BoardStagesFrame({
   stages: stageViews,
   onDrop,
   toolbar,
-  badge,
   count,
   countLabel,
 }: Omit<BoardStagesProps, 'totalTaskCount'> & {
-  badge: (view: BoardStageView) => ReactNode;
   count: (view: BoardStageView) => ReactNode;
   countLabel: (view: BoardStageView) => string | undefined;
 }) {
@@ -81,8 +82,9 @@ export function BoardStagesFrame({
                     phase={stageView.phase}
                     stage={stageView.stage.id}
                     label={stageView.stage.label}
+                    edits={stageView.edits}
                     taskCount={stageView.taskCount}
-                    badge={badge(stageView)}
+                    count={count(stageView)}
                     collapsed={stageView.collapsed}
                     hovered={hoveredStage === stageView.stage.id}
                     headerAction={
@@ -131,6 +133,7 @@ export function BoardStagesFrame({
                       stage={stageView.stage.id}
                       label={stageView.stage.label}
                       phase={stageView.phase}
+                      edits={stageView.edits}
                       count={count(stageView)}
                       countLabel={countLabel(stageView)}
                       open={stageView.groupOpen}

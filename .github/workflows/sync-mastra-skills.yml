@@ -13,44 +13,39 @@ concurrency:
   group: sync-mastra-skills
   cancel-in-progress: false
 
+env:
+  GENERATED_FILE: packages/server/src/server/mcp/official-skills.generated.ts
+  # Rewritten as a whole, so the publish job mirrors it, including removed files.
+  SKILL_DIR: packages/core/skills/mastra
+
 jobs:
+  # Installs dependencies and runs the sync, so it gets no app credentials. It hands the
+  # synced files to the publish job as an artifact.
   sync:
-    # Only run on the main repository, not on forks
-    if: ${{ github.repository == 'mastra-ai/mastra' }}
+    # Only run on the main repository, not on forks, and only from main.
+    if: ${{ github.repository == 'mastra-ai/mastra' && github.ref == 'refs/heads/main' }}
     runs-on: starsling-ubuntu-26.04
     timeout-minutes: 15
     env:
       HUSKY: 0
 
     steps:
-      - name: Initial checkout
+      - name: Require the exact main ref
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          if [ "$REF" != "refs/heads/main" ]; then
+            echo "::error::This job runs only from refs/heads/main, not $REF"
+            exit 1
+          fi
+
+      - name: Checkout
         uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
         timeout-minutes: 10
         with:
-          # Use default GITHUB_TOKEN for initial checkout
-          # This is needed to access the .github/actions/app-auth action
-          ref: main
+          ref: ${{ github.sha }}
           fetch-depth: 1
           persist-credentials: false
-
-      - name: Dane App Auth
-        id: app-auth
-        uses: ./.github/actions/app-auth
-        with:
-          client-id: ${{ vars.DANE_CLIENT_ID }}
-          private-key: ${{ secrets.DANE_APP_PRIVATE_KEY }}
-          repositories: ${{ github.event.repository.name }}
-          permission-contents: write
-          permission-pull-requests: write
-
-      - name: Re-checkout with app token
-        uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
-        timeout-minutes: 10
-        with:
-          ref: main
-          token: ${{ steps.app-auth.outputs.token }}
-          fetch-depth: 1
-          persist-credentials: true
 
       - name: Setup pnpm and Node.js
         uses: ./.github/actions/setup-pnpm-node
@@ -59,15 +54,80 @@ jobs:
         # Leaves the generated file untouched when the skills themselves haven't changed.
         run: pnpm --filter ./packages/server sync:mastra-skills
 
-      - name: Check for changes
-        id: git-check
+      - name: Collect the synced files
         run: |
-          if ! { git diff --quiet packages/server/src/server/mcp/official-skills.generated.ts packages/core/skills && [ -z "$(git ls-files --others --exclude-standard packages/core/skills)" ]; }; then
-            echo "changed=true" >> $GITHUB_OUTPUT
+          PAYLOAD="${RUNNER_TEMP}/payload"
+          mkdir -p "${PAYLOAD}/$(dirname "${GENERATED_FILE}")" "${PAYLOAD}/$(dirname "${SKILL_DIR}")"
+          cp "${GENERATED_FILE}" "${PAYLOAD}/${GENERATED_FILE}"
+          cp -R "${SKILL_DIR}" "${PAYLOAD}/${SKILL_DIR}"
+
+      - name: Upload the synced files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: synced-mastra-skills
+          path: ${{ runner.temp }}/payload
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+
+  # Holds the app token. It starts on a fresh runner, installs nothing and runs nothing from
+  # the artifact: the synced files are treated as data, checked and copied into place.
+  publish:
+    needs: sync
+    runs-on: starsling-ubuntu-26.04
+    timeout-minutes: 10
+    env:
+      BRANCH: ci/sync-mastra-skills
+      GH_REPO: ${{ github.repository }}
+
+    steps:
+      # The commit this run was triggered on, never a value from the sync job: this
+      # checkout's app-auth action receives the app key.
+      - name: Checkout
+        uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
+        timeout-minutes: 10
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Download the synced files
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: synced-mastra-skills
+          path: ${{ runner.temp }}/payload
+
+      - name: Check and apply the synced files
+        id: apply
+        run: |
+          PAYLOAD="${RUNNER_TEMP}/payload"
+          # Only plain files and directories, and no dot-files (.git, .gitattributes, ...).
+          BAD=$(find "${PAYLOAD}" -mindepth 1 \( \( ! -type f ! -type d \) -o -name '.*' \) -print)
+          if [ -n "${BAD}" ]; then
+            echo "::error::Unexpected entries in the artifact:"; echo "${BAD}"; exit 1
+          fi
+          # Every file must be the generated file or sit inside the skill directory.
+          while IFS= read -r f; do
+            rel="${f#"${PAYLOAD}"/}"
+            case "${rel}" in
+              "${GENERATED_FILE}" | "${SKILL_DIR}"/*) ;;
+              *) echo "::error::Unexpected file in the artifact: ${rel}"; exit 1 ;;
+            esac
+          done < <(find "${PAYLOAD}" -type f)
+          if [ ! -f "${PAYLOAD}/${GENERATED_FILE}" ] || [ ! -d "${PAYLOAD}/${SKILL_DIR}" ]; then
+            echo "::error::The artifact is missing ${GENERATED_FILE} or ${SKILL_DIR}"; exit 1
+          fi
+
+          cp "${PAYLOAD}/${GENERATED_FILE}" "${GENERATED_FILE}"
+          rm -rf "${SKILL_DIR}"
+          cp -R "${PAYLOAD}/${SKILL_DIR}" "${SKILL_DIR}"
+          git add -A -- "${GENERATED_FILE}" "${SKILL_DIR}"
+          if ! git diff --cached --quiet; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Create changeset
-        if: steps.git-check.outputs.changed == 'true'
+        if: steps.apply.outputs.changed == 'true'
         run: |
           if ls .changeset/automated-mastra-skills-*.md >/dev/null 2>&1; then
             echo "Automated skills changeset already exists, skipping"
@@ -81,34 +141,52 @@ jobs:
 
           Update the official Mastra skills served by the built-in MCP server and shipped in @mastra/core to the latest from github.com/mastra-ai/skills
           EOF
-            echo "CHANGESET_FILE=${CHANGESET_FILE}" >> $GITHUB_ENV
+            git add "${CHANGESET_FILE}"
           fi
+
+      - name: Dane App Auth
+        id: app-auth
+        uses: ./.github/actions/app-auth
+        with:
+          client-id: ${{ vars.DANE_CLIENT_ID }}
+          private-key: ${{ secrets.DANE_APP_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      # Only our own PR counts. `gh pr list --head` matches the branch name in forks too.
+      - name: Find the open sync pull request
+        id: pr
+        env:
+          GH_TOKEN: ${{ steps.app-auth.outputs.token }}
+        run: |
+          gh pr list --head "${BRANCH}" --state open --json number,isCrossRepository \
+            --jq '[.[] | select(.isCrossRepository == false)] | first // empty | "number=\(.number)"' >> "$GITHUB_OUTPUT"
 
       # Synced skills are served to every agent connecting to the built-in MCP server, so they land
       # through a pull request that CI checks and a maintainer reviews, never by pushing to main.
       # Each run rebuilds the branch from main, so the open PR always shows one fresh sync.
       - name: Open or update the sync pull request
-        if: steps.git-check.outputs.changed == 'true'
+        if: steps.apply.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ steps.app-auth.outputs.token }}
-          BRANCH: ci/sync-mastra-skills
+          PR: ${{ steps.pr.outputs.number }}
         run: |
-          COMMIT=$(grep -o '"commit":"[0-9a-f]*"' packages/server/src/server/mcp/official-skills.generated.ts | cut -d'"' -f4)
+          COMMIT=$(grep -o '"commit":"[0-9a-f]*"' "${GENERATED_FILE}" | head -n 1 | cut -d'"' -f4)
           git config user.name 'dane-ai-mastra[bot]'
           git config user.email 'dane-ai-mastra[bot]@users.noreply.github.com'
           git switch -c "${BRANCH}"
-          git add packages/server/src/server/mcp/official-skills.generated.ts packages/core/skills
-          if [ -n "${CHANGESET_FILE}" ]; then
-            git add "${CHANGESET_FILE}"
-          fi
           git commit -m "chore: sync official Mastra skills from mastra-ai/skills@${COMMIT}"
-          git push --force origin "HEAD:refs/heads/${BRANCH}"
+          # The token is given to this push only, never written to git config.
+          git -c core.hooksPath=/dev/null -c credential.helper= \
+            -c 'credential.helper=!f() { test "$1" = get && echo username=x-access-token && echo "password=${GH_TOKEN}"; }; f' \
+            push --force origin "HEAD:refs/heads/${BRANCH}"
 
           BODY="Updates the official Mastra skills served by the built-in MCP server to [mastra-ai/skills@${COMMIT}](https://github.com/mastra-ai/skills/commit/${COMMIT}).
 
           Review the diff before merging: \`official-skills.generated.ts\` is served as-is to every agent that connects to \`/api/mcp\`, and \`packages/core/skills/mastra\` ships in the \`@mastra/core\` npm package."
-          if [ -n "$(gh pr list --head "${BRANCH}" --state open --json number --jq '.[].number')" ]; then
-            gh pr edit "${BRANCH}" --body "${BODY}"
+          if [ -n "${PR}" ]; then
+            gh pr edit "${PR}" --body "${BODY}"
           else
             gh pr create --base main --head "${BRANCH}" \
               --title "chore: sync official Mastra skills" --body "${BODY}"
@@ -116,14 +194,11 @@ jobs:
 
       # When upstream is back to what main already serves, an open sync PR would propose stale skills.
       - name: Close an obsolete sync pull request
-        if: steps.git-check.outputs.changed != 'true'
+        if: steps.apply.outputs.changed != 'true' && steps.pr.outputs.number != ''
         env:
           GH_TOKEN: ${{ steps.app-auth.outputs.token }}
-          BRANCH: ci/sync-mastra-skills
+          PR: ${{ steps.pr.outputs.number }}
         run: |
           echo "ℹ️ Official Mastra skills unchanged"
-          PR=$(gh pr list --head "${BRANCH}" --state open --json number --jq '.[].number')
-          if [ -n "${PR}" ]; then
-            gh pr close "${PR}" --delete-branch \
-              --comment "Closing: the official Mastra skills on main already match mastra-ai/skills."
-          fi
+          gh pr close "${PR}" --delete-branch \
+            --comment "Closing: the official Mastra skills on main already match mastra-ai/skills."

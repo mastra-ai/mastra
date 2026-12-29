@@ -1,4 +1,5 @@
 import type { SceneProps } from './scene-style';
+import './scorers-scene.css';
 
 export function ScorersScene({ id }: SceneProps) {
   return (

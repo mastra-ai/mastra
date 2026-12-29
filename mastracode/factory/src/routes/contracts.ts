@@ -1492,6 +1492,7 @@ const modelListResponseSchema = z.object({
       provider: z.string(),
       modelName: z.string(),
       releaseDate: z.string().optional(),
+      deprecated: z.literal(true).optional(),
       hasApiKey: z.literal(true),
       reasoningOptions: z
         .array(

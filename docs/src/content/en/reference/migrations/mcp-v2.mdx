@@ -165,7 +165,9 @@ On a legacy-negotiated connection the shared verbs work (`tools/list`, `tools/ca
 
 ### OAuth clients are pre-registered or use a client ID metadata document
 
-`MCPOAuthClientProvider` no longer registers clients dynamically. Pass either `clientInformation` for a client you registered with the authorization server, or `clientMetadataUrl` (SEP-991) so the server fetches your client metadata from an HTTPS URL. Constructing the provider with neither throws, and no request is ever sent to a `registration_endpoint`.
+`MCPOAuthClientProvider` needs a client identity. Pass either `clientInformation` for a client you registered with the authorization server, or `clientMetadataUrl` (SEP-991) so the server fetches your client metadata from an HTTPS URL. Constructing the provider with neither throws. With `clientMetadataUrl`, the provider registers a client dynamically only when the server doesn't support metadata documents and has a `registration_endpoint`.
+
+`provider.clientInformation()` is now async. Pass the `issuer` to read the identity used with that server. It resolves to `undefined` until one has been negotiated.
 
 ```diff
   const authProvider = new MCPOAuthClientProvider({
@@ -257,7 +259,7 @@ Legacy `resources/subscribe` is removed from both sides. `resources.subscribe` n
 
 ### Dynamic client registration
 
-`registerClient`, `OAuthClientRegistrationError` and the `saveClientInformation`-driven registration fallback are removed. See the OAuth section above for the replacement.
+`registerClient` and `OAuthClientRegistrationError` are removed. `MCPOAuthClientProvider` still registers clients dynamically as a fallback when you pass `clientMetadataUrl`. See the OAuth section above for the replacement.
 
 ### Telling 1.x and 2.0 servers apart
 

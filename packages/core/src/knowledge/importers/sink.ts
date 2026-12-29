@@ -17,14 +17,16 @@ import {
   knowledgeLimits,
   MAX_KNOWLEDGE_PAGE_DEPTH,
   MAX_KNOWLEDGE_PAGE_DESCRIPTION_TOKENS,
+  MAX_KNOWLEDGE_PAGE_LIST_LIMIT,
   MAX_KNOWLEDGE_PAGE_SEGMENT_LENGTH,
 } from '../../storage/domains/knowledge/pages';
-import type { KnowledgePage, KnowledgeProvenance } from '../../storage/domains/knowledge/pages';
+import type { KnowledgeNote, KnowledgePage, KnowledgeProvenance } from '../../storage/domains/knowledge/pages';
 import {
   KnowledgeSchemaRequiredError,
   KnowledgeSequenceItemInvalidError,
   KnowledgeSequenceSchemaInvalidError,
 } from '../../storage/domains/knowledge/schemas';
+import type { KnowledgePropertySchema } from '../../storage/domains/knowledge/schemas';
 import type { KnowledgeItemLinkTargets } from '../links';
 import {
   KnowledgeLinkRefreshIncompleteError,
@@ -48,7 +50,9 @@ import {
 import { hasPageFacts, pageRecord, PageRecordInvalidError } from '../page-record';
 import type { KnowledgeSchemaRuntime } from '../schema-runtime';
 import {
+  DELETE_AFTER_WRITE,
   ImportOverlay,
+  LINKING_NODES_OVERFLOW,
   importChainPaths,
   importPathKey,
   KnowledgeImportBatchUnsupportedError,
@@ -67,6 +71,7 @@ import type {
   KnowledgeImportRefusalReason,
   KnowledgeImporterPageOp,
 } from './types';
+import { unstorableFieldFinder } from './unstorable-text';
 
 /**
  * Applies one flush's ops to pages and the node map, on a transaction view. Pages are found by id
@@ -86,12 +91,18 @@ const REMOVED_BODIES = new Set([REMOVED_PARENT_BODY, REMOVED_FOLDER_BODY, REMOVE
 export const ORIGINAL_BODY_NOTE = 'The body this page had before an importer took it over:\n\n';
 /** Every heading a kept-body note has been written with, newest first; removal recognizes them all. */
 const ORIGINAL_BODY_NOTE_HEADINGS = [ORIGINAL_BODY_NOTE, 'Written by hand before an importer took over this page:\n\n'];
+/** How kept-body note ids start. Stores match it too, in `getPagesWrittenOnlyBy`. */
+const ORIGINAL_BODY_NOTE_ID = 'knowledge-import-original:';
 /**
  * Kept-body notes on a page have ids starting with this. Each takeover writes a new one and removes
  * the earlier, so removal finds the body from the latest takeover. Notes written before takeovers
  * had their own id used the prefix alone.
  */
-const originalBodyNotePrefix = (pageId: string) => `knowledge-import-original:${pageId}`;
+const originalBodyNotePrefix = (pageId: string) => `${ORIGINAL_BODY_NOTE_ID}${pageId}`;
+const isKeptBodyNote = (pageId: string, note: KnowledgeNote) => {
+  const prefix = originalBodyNotePrefix(pageId);
+  return note.id === prefix || note.id.startsWith(`${prefix}:`);
+};
 
 /** Embedding work for after commit. */
 export type KnowledgeImportEmbedJob = { kind: 'index'; pageId: string } | { kind: 'remove'; pageId: string };
@@ -234,7 +245,10 @@ class BatchFallback extends Error {
 
 /** A per-item refusal: its savepoint rolls back and the flush goes on. */
 export class KnowledgeImportRefusalError extends Error {
-  constructor(readonly reason: KnowledgeImportRefusalReason) {
+  constructor(
+    readonly reason: KnowledgeImportRefusalReason,
+    readonly field?: string,
+  ) {
     super(`Knowledge import op refused: ${reason}`);
     this.name = 'KnowledgeImportRefusalError';
   }
@@ -456,7 +470,22 @@ function order(ops: KnowledgeImporterPageOp[]): KnowledgeImporterPageOp[] {
   return [...sorted, ...removes];
 }
 
+export interface ImportWork {
+  moves: number;
+  linkingVisits: number;
+  fallbackReason: 'none' | 'gather_passes' | 'linker_limit' | 'lock_churn' | 'other' | 'structured' | 'unsupported';
+}
+
+// Never copy an adapter error or an operation argument into a timeout warning.
+function fallbackReason(reason: string): ImportWork['fallbackReason'] {
+  if (reason === LINKING_NODES_OVERFLOW) return 'linker_limit';
+  if (reason === 'gather passes') return 'gather_passes';
+  if (reason === 'lock-churn') return 'lock_churn';
+  return 'other';
+}
+
 export interface KnowledgeImportSinkInput {
+  work?: ImportWork;
   schemas?: KnowledgeSchemaRuntime;
   /** A transaction view. */
   storage: KnowledgeStorage;
@@ -471,6 +500,11 @@ export interface KnowledgeImportSinkInput {
   settle?: KnowledgeImportSettleBudget;
 }
 
+type PageOpsInput = KnowledgeImportSinkInput & {
+  /** The definitions the flush's pages were checked against. */
+  definitions: Map<string, KnowledgePropertySchema>;
+};
+
 class RefusedFlush extends Error {
   constructor(readonly result: KnowledgeImportSinkResult) {
     super('Every page operation was refused.');
@@ -479,7 +513,34 @@ class RefusedFlush extends Error {
 
 class StaleAnchor extends Error {}
 
-export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput): Promise<KnowledgeImportSinkResult> {
+export async function applyKnowledgeImportFlush(flush: KnowledgeImportSinkInput): Promise<KnowledgeImportSinkResult> {
+  const definitions = new Map<string, KnowledgePropertySchema>();
+  // The store's registrations are read once for the whole flush, so the definitions it stores are the
+  // ones its items are checked against. Definitions of earlier revisions are read once for each schema.
+  const { storage } = flush;
+  let registrations: ReturnType<KnowledgeStorage['getSchemas']> | undefined;
+  const earlier = new Map<string, ReturnType<NonNullable<KnowledgeStorage['listSchemaDefinitions']>>>();
+  const input = {
+    ...flush,
+    schemas: flush.schemas?.inTransaction({
+      getSchemas: () => (registrations ??= storage.getSchemas()),
+      getSchemaDefinition: storage.getSchemaDefinition && (key => storage.getSchemaDefinition!(key)),
+      listSchemaDefinitions:
+        storage.listSchemaDefinitions &&
+        (({ name }) => {
+          if (!earlier.has(name)) earlier.set(name, storage.listSchemaDefinitions!({ name }));
+          return earlier.get(name)!;
+        }),
+    }),
+    definitions,
+  };
+  const result = await applyOps(input);
+  // Outside the savepoints in `applyOps`: a refused item must not take back a definition another page uses.
+  if (definitions.size) await input.schemas?.saveDefinitions(input.storage, definitions);
+  return result;
+}
+
+async function applyOps(input: PageOpsInput): Promise<KnowledgeImportSinkResult> {
   const ops = order(input.ops);
   if (!ops.some(op => op.op !== 'remove')) return applyPageOps({ ...input, ops }, false);
   if (input.binding.anchorPageId) {
@@ -507,7 +568,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
   }
 }
 
-async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolean): Promise<KnowledgeImportSinkResult> {
+async function applyPageOps(input: PageOpsInput, speculative: boolean): Promise<KnowledgeImportSinkResult> {
   const { binding, scope, provenance } = input;
   // The flush's stores. A batched flush swaps in its working copy while it decides (overlay.ts).
   let { storage, importers } = input;
@@ -567,8 +628,17 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
   };
   // Ops that can never land are refused before anything is read, so both save paths skip them.
   const rekey = !!storage.getCapabilities().supportsPageRekey;
+  const unstorable = unstorableFieldFinder(storage);
   let ops = input.ops.filter(op => {
     const sourceId = op.op === 'remove' ? op.sourceId : op.item.sourceId;
+    // Pages keep these three as escaped JSON text, which holds any string.
+    const lost = op.op === 'remove' ? unstorable({ sourceId }) : unstorable(op.item, ['properties', 'schema', 'type']);
+    if (lost) {
+      // Nothing could be saved under such an ID, so its removal is done.
+      if (op.op === 'remove') result.accepted.push({ sourceId, removed: true });
+      else result.refused.push({ sourceId, reason: 'invalid', field: lost });
+      return false;
+    }
     // The anchor sits at least one level below the scope; the depth under where it is now is checked
     // once it is read.
     const message =
@@ -583,15 +653,22 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
     result.refused.push({ sourceId, reason: 'invalid', ...(field ? { field } : {}) });
     return false;
   });
+  // Core sends a batch page records only when the store says it saves them.
+  const batchedRecords = !!input.storage.getCapabilities().supportsBatchedPageRecords;
   const validateRecord = async (
     item: Partial<Exclude<KnowledgeImporterPageOp, { op: 'remove' }>['item']>,
     current?: KnowledgePage,
     parent?: KnowledgePage,
   ) => {
     if (!hasPageFacts(item) && !(current && hasPageFacts(current)) && !parent?.requireStrictPages) return;
-    if (storage !== input.storage) throw new KnowledgeImportBatchUnsupportedError('structured page');
+    if (storage !== input.storage && !batchedRecords) throw new KnowledgeImportBatchUnsupportedError('structured page');
     try {
-      return await pageRecord(storage, input.schemas, item, { current, parent, expectedVersion: current?.version });
+      return await pageRecord(storage, input.schemas, item, {
+        current,
+        parent,
+        expectedVersion: current?.version,
+        definitions: input.definitions,
+      });
     } catch (error) {
       if (
         !(
@@ -753,6 +830,7 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
     if (anchorChanged) throw new RefusedFlush({ ...result, applied: false, embeds: [] });
     return result;
   }
+  const anchorPage = anchor?.page ?? null;
   const anchorPath = anchor?.keys ?? [];
   // A path counts from where the anchor is now: a person may have moved it nearer the scope or
   // further down.
@@ -817,12 +895,11 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
    */
   /** A page's live kept-body notes, oldest first. */
   const keptBodyNotes = async (pageId: string) => {
-    const prefix = originalBodyNotePrefix(pageId);
     const kept = [];
     let cursor: string | undefined;
     do {
       const out = await storage.listNotes({ pageId, read: 'all', ...(cursor ? { cursor } : {}) });
-      kept.push(...out.notes.filter(note => note.id === prefix || note.id.startsWith(`${prefix}:`)));
+      kept.push(...out.notes.filter(note => isKeptBodyNote(pageId, note)));
       cursor = out.nextCursor;
     } while (cursor);
     return kept;
@@ -830,20 +907,73 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
   /**
    * Saves the body a page has as it is taken over, in place of any earlier takeover's. An empty body
    * keeps no note, so a removal stubs the page rather than bringing back a body a person cleared.
+   * A body too long for a note can't be given back, so the item is refused and the page is left as it is.
    */
   const keepBody = async (pageId: string, body: string) => {
     for (const earlier of await keptBodyNotes(pageId)) {
       await storage.removeNote({ id: earlier.id, deletedBy: provenance.author, provenance });
     }
     if (!body) return;
-    await storage.addNote({
-      id: `${originalBodyNotePrefix(pageId)}:${randomUUID()}`,
-      pageId,
-      text: ORIGINAL_BODY_NOTE + body,
-      stampScopeIds: [scope.id],
-      mentions: [],
-      provenance,
-    });
+    try {
+      await storage.addNote({
+        id: `${originalBodyNotePrefix(pageId)}:${randomUUID()}`,
+        pageId,
+        text: ORIGINAL_BODY_NOTE + body,
+        stampScopeIds: [scope.id],
+        mentions: [],
+        provenance,
+      });
+    } catch (error) {
+      if ((error as Error).name !== 'KnowledgeTokenBoundError') throw error;
+      throw new KnowledgeImportRefusalError('occupied', 'body');
+    }
+  };
+  /**
+   * Whether only this binding wrote what the page holds now: it created the page and nobody else has
+   * edited it, or nobody else has since `kept`, the page's kept-body note, was written. The page's
+   * last writer doesn't tell: a rename by the importer can follow a person's edit. A page with
+   * missing history doesn't count. Call it with the page locked. It reads the store itself, as a
+   * batched save's working copy adds only this binding's own writes.
+   */
+  const writtenOnlyHere = async (page: KnowledgePage, kept: string | undefined) => {
+    const { author } = provenance;
+    if (!kept && page.createdBy.author !== author) return false;
+    const gathered = overlay?.writtenOnly(page.id);
+    if (gathered !== undefined) return gathered;
+    const store = input.storage;
+    if (store.getPagesWrittenOnlyBy) {
+      const noteIds = kept ? [kept] : [];
+      return (await store.getPagesWrittenOnlyBy({ pageIds: [page.id], noteIds, author })).length > 0;
+    }
+    const ascending = store.getCapabilities().supportsActivityAscending;
+    const events = [];
+    let cursor: string | undefined;
+    do {
+      const out = await store.listPageActivity({
+        pageId: page.id,
+        read: 'all',
+        limit: MAX_KNOWLEDGE_PAGE_LIST_LIMIT,
+        ...(ascending ? { order: 'asc' as const } : {}),
+        ...(cursor ? { cursor } : {}),
+      });
+      events.push(...out.events);
+      cursor = out.nextCursor;
+    } while (cursor);
+    if (!ascending) events.reverse();
+    let only = false;
+    // Someone else removing a kept-body note counts as an edit: removal may have put that text back
+    // on the page, and then only the note showed it wasn't this binding's.
+    for (const event of events) {
+      if (event.action === 'page-created') only = event.provenance.author === author;
+      else if (event.action === 'note-added' && event.noteId === kept) only = true;
+      else if (
+        event.provenance.author !== author &&
+        (event.action === 'page-updated' ||
+          (event.action === 'note-removed' && event.noteId?.startsWith(ORIGINAL_BODY_NOTE_ID)))
+      )
+        only = false;
+    }
+    return only;
   };
 
   const forget = async (node: KnowledgeImporterNodeRecord) => {
@@ -1083,6 +1213,7 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
       ...(key !== undefined && key !== page.key ? { key } : {}),
       provenance,
     });
+    if (input.work) input.work.moves++;
     const keys = [...parent.keys, moved.key!];
 
     const relinked: Relinked[] = [];
@@ -1095,6 +1226,7 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
       deferredLinkers = true;
     }
     for (const sourceId of linking.items.filter(id => id !== self).slice(0, MAX_KNOWLEDGE_LINK_REFRESH_SOURCES)) {
+      if (input.work) input.work.linkingVisits++;
       const node = await importers.getNode(binding.id, sourceId);
       if (!node) continue;
       let current: Awaited<ReturnType<typeof owned>>;
@@ -1179,6 +1311,7 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
         key: `~absorbing-${randomUUID()}`,
         provenance,
       });
+      if (input.work) input.work.moves++;
     }
     // The children end at the same paths once the item's page is at the folder's, so their links stand.
     for (const child of children.filter(child => child.id !== page.id)) {
@@ -1190,6 +1323,7 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
         parentId: page.id,
         provenance,
       });
+      if (input.work) input.work.moves++;
       const node = await importers.getNodeByPage(child.id);
       if (node?.bindingId === binding.id && node.parentSourceId === holder.sourceId) {
         await importers.saveNode({ ...node, parentSourceId: self });
@@ -1273,7 +1407,8 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
     // A page someone else wrote at the item's path is taken over: it keeps its id and children, and
     // the item's fields replace its own. The page's earlier body is kept in a note on the page, and comes
     // back when the source removes the item. A page another binding imported is taken too, and that
-    // binding stops tracking it; its next import writes the item again where it belongs. Only the
+    // binding stops tracking it; its next import writes the item again where it belongs. A page only
+    // this binding ever wrote is simply tracked again, with nothing to keep. Only the
     // page found at the path is locked; when the path is empty, the unique key on (parent, key)
     // refuses a page created there concurrently.
     const held = existing
@@ -1317,9 +1452,13 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
         adopted = !!fresh.body;
       } else {
         await release(fresh.id);
+        // A note can hold someone's text while the page holds only this binding's: from an earlier
+        // takeover, or a folder absorbed. That note stays, and removal gives its text back.
+        const kept = holder ? undefined : (await keptBodyNotes(fresh.id)).at(-1)?.id;
+        const ours = !holder && (await writtenOnlyHere(fresh, kept));
+        adopted = !ours || !!kept;
         // Saved whatever this op sends: a later upsert, not this one, may be what replaces the body.
-        if (!holder) await keepBody(fresh.id, fresh.body ?? '');
-        adopted = true;
+        if (!holder && !ours) await keepBody(fresh.id, fresh.body ?? '');
       }
       record = await validate(fresh, destination.page);
       page = await storage.updatePage({
@@ -1451,7 +1590,7 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
     return { page, change, moved, relinked };
   };
 
-  const runOps = async () => {
+  const orderedOps = async (ops: KnowledgeImporterPageOp[]) => {
     // Removes child-first: deepest current page first, so a parent removed with its children is deleted, not stubbed.
     const depth = new Map<string, number>();
     for (const op of ops) {
@@ -1466,7 +1605,11 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
       .filter((op): op is Extract<KnowledgeImporterPageOp, { op: 'remove' }> => op.op === 'remove')
       .sort((a, b) => depth.get(b.sourceId)! - depth.get(a.sourceId)!);
 
-    for (const op of [...writes, ...removes]) {
+    return [...writes, ...removes];
+  };
+
+  const runOps = async (group: KnowledgeImporterPageOp[], ordered = false) => {
+    for (const op of ordered ? group : await orderedOps(group)) {
       const sourceId = op.op === 'remove' ? op.sourceId : op.item.sourceId;
       const embeds: KnowledgeImportEmbedJob[] = [];
       madeFolders = [];
@@ -1601,22 +1744,33 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
       } catch (error) {
         const reason = refusalFor(error);
         if (!reason) throw error;
-        result.refused.push({ sourceId, reason });
+        const field = error instanceof KnowledgeImportRefusalError ? error.field : undefined;
+        result.refused.push({ sourceId, reason, ...(field && { field }) });
       }
     }
   };
 
-  if (
-    ops.some(op => op.op !== 'remove' && hasPageFacts(op.item)) ||
-    !canBatchImportFlush(input.storage, input.importers)
-  )
-    await runOps();
-  else if (ops.length) {
-    const fallback = await applyBatched(anchor?.page ?? null);
-    if (fallback) {
-      result.fallback = fallback;
-      await runOps();
+  const structured = !batchedRecords && ops.some(op => op.op !== 'remove' && hasPageFacts(op.item));
+  if (structured || !canBatchImportFlush(input.storage, input.importers)) {
+    if (input.work && ops.length) input.work.fallbackReason = structured ? 'structured' : 'unsupported';
+    await runOps(ops);
+  } else if (ops.length) await saveGroup(ops);
+
+  // A gather that overflowed has rolled back its savepoint. Split in execution order inside
+  // the same flush transaction. Resolve removal depths once, before any group moves a page.
+  async function saveGroup(group: KnowledgeImporterPageOp[], ordered = false): Promise<void> {
+    const fallback = await applyBatched(anchorPage, group, ordered);
+    if (!fallback) return;
+    if ((fallback === LINKING_NODES_OVERFLOW || fallback === DELETE_AFTER_WRITE) && group.length > 1) {
+      const sorted = ordered ? group : await orderedOps(group);
+      const mid = Math.floor(sorted.length / 2);
+      await saveGroup(sorted.slice(0, mid), true);
+      await saveGroup(sorted.slice(mid), true);
+      return;
     }
+    if (input.work) input.work.fallbackReason = fallbackReason(fallback);
+    result.fallback = fallback;
+    await runOps(group, ordered);
   }
   if (anchorChanged) {
     // A removal never needs a new target. Keep the anchor only for an accepted write.
@@ -1735,7 +1889,11 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
    * set-based statements, all in one savepoint (batched-flush plan v3.1). Returns why it fell back,
    * with the savepoint rolled back and the result as before, or null once the ops landed.
    */
-  async function applyBatched(folder: KnowledgePage | null): Promise<string | null> {
+  async function applyBatched(
+    folder: KnowledgePage | null,
+    ops: KnowledgeImporterPageOp[],
+    ordered: boolean,
+  ): Promise<string | null> {
     const writeOps = new Map(ops.flatMap(op => (op.op === 'remove' ? [] : [[op.item.sourceId, op] as const])));
     const removed = ops.flatMap(op => (op.op === 'remove' ? [op.sourceId] : []));
     const sourceIds = new Set<string>(removed);
@@ -1798,7 +1956,7 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
         notes: [],
         holders: [],
         subtrees: [],
-        linkTargets: removed,
+        linkTargets: [...removed],
         bindings: removed.length > 0,
         inPlace: removed.length === 0,
       };
@@ -1830,6 +1988,8 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
           (page!.parentId !== destination.id || (keyed(op) && page!.key !== leafOf(op)))
         ) {
           out.subtrees.push(page!.id);
+          // The subtree read returns descendants only. The moving page also has incoming links.
+          out.linkTargets.push(op.item.sourceId);
           if (page!.parentId) left.add(page!.parentId);
         }
         if (!op.item.path) continue;
@@ -1874,7 +2034,7 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
       return out;
     };
 
-    return batchedOver(folder, sourceIds, plan, runOps);
+    return batchedOver(folder, sourceIds, plan, () => runOps(ops, ordered));
   }
 
   /**
@@ -1890,11 +2050,14 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
   ): Promise<string | null> {
     const real = { storage: input.storage, importers: input.importers };
     const before = structuredClone(result);
+    const workBefore = input.work && { ...input.work };
     const deferredBefore = deferredLinkers;
     const linkBudgetBefore = linkBudget;
     const linksDeferredBefore = linksDeferred;
     const itemTargetsBefore = itemTargets;
     const reset = () => {
+      // Do not count decisions that the next gather or serial fallback will replay.
+      if (input.work) Object.assign(input.work, workBefore);
       const copy = structuredClone(before);
       Object.assign(result, copy);
       deferredLinkers = deferredBefore;
@@ -1920,10 +2083,27 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
             missing,
             locked,
             reread,
+            ...(real.storage.getPagesWrittenOnlyBy && {
+              writtenOnly: async notes =>
+                new Set(
+                  await real.storage.getPagesWrittenOnlyBy!({
+                    pageIds: [...notes.keys()],
+                    noteIds: [...notes]
+                      .flatMap(([id, list]) => list.filter(n => isKeptBodyNote(id, n)).slice(-1))
+                      .map(n => n.id),
+                    author: provenance.author,
+                  }),
+                ),
+            }),
           });
           if (!rows) throw new BatchFallback('lock-churn');
           locked = rows.locked;
-          const working = new ImportOverlay(rows, undefined, knowledgeLimits(input.storage));
+          const working = new ImportOverlay(
+            rows,
+            undefined,
+            knowledgeLimits(input.storage),
+            batchedRecords ? input.storage.getCapabilities() : undefined,
+          );
           reset();
           overlay = working;
           storage = working.storage;
@@ -1931,6 +2111,13 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
           try {
             await decide();
           } catch (error) {
+            // A new gather can time out before reset runs again.
+            if (
+              input.work &&
+              (error instanceof KnowledgeImportNotGatheredError || error instanceof KnowledgeImportRereadRequiredError)
+            ) {
+              Object.assign(input.work, workBefore);
+            }
             if (error instanceof KnowledgeImportNotGatheredError) {
               for (const [name, set] of Object.entries(working.missing)) {
                 const into = missing[name as keyof ImportOverlayMissing];
@@ -2113,6 +2300,7 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
       }
       return settledSlice;
     }
+    if (input.work && fallback) input.work.fallbackReason = fallbackReason(fallback);
     result.fallback = result.fallback ? `${result.fallback}; settle: ${fallback}` : `settle: ${fallback}`;
     return settleNodeByNode(budget);
   }

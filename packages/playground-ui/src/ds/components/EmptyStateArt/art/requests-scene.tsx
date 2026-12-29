@@ -1,4 +1,5 @@
 import type { SceneProps } from './scene-style';
+import './requests-scene.css';
 
 export function RequestsScene({ id }: SceneProps) {
   return (

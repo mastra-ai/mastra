@@ -1236,6 +1236,34 @@ describe('source-control session routes', () => {
     expect((await create({ branch: 'factory/card-8', visibility: 'public' })).status).toBe(400);
   });
 
+  it.each(['existing session', 'concurrent create'])(
+    'refuses a retried create that asks for another visibility (%s)',
+    async path => {
+      const { seed, sourceControl, projectRepository } = await seedGitLabRepository();
+      const app = buildApp([sourceControl], seed);
+      const sessionId = '33333333-3333-4333-8333-333333333333';
+      const create = (visibility?: 'org' | 'private') => {
+        // The first lookup misses when another request inserts the row right after it.
+        if (path === 'concurrent create') {
+          vi.spyOn(sourceControl.sessions, 'getBySessionId').mockResolvedValueOnce(null);
+        }
+        return app.request(`/web/source-control/projects/${projectRepository.id}/sessions`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ sessionId, visibility }),
+        });
+      };
+
+      expect((await create('private')).status).toBe(200);
+      expect((await create('private')).status).toBe(200);
+      expect((await create()).status).toBe(200);
+      const conflict = await create('org');
+      expect(conflict.status).toBe(409);
+      await expect(conflict.json()).resolves.toEqual({ error: 'Session ID conflict' });
+      await expect(sourceControl.sessions.getBySessionId(sessionId)).resolves.toMatchObject({ visibility: 'private' });
+    },
+  );
+
   it('starts a session created shared on its Factory resource, so teammates can reach its memory', async () => {
     const { seed, sourceControl, projectRepository, project } = await seedGitLabRepository();
     const controller = new AgentController<MastraCodeState>({

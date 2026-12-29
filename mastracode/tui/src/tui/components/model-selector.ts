@@ -4,7 +4,8 @@
 
 import { decodeKittyPrintable, fuzzyFilter, getKeybindings, matchesKey } from '@earendil-works/pi-tui';
 import type { Component, Focusable, TUI } from '@earendil-works/pi-tui';
-import { parseCodexModelSelection } from '@mastra/code-sdk/providers/model-ids';
+import { normalizeLegacyModelId, parseCodexModelSelection } from '@mastra/code-sdk/providers/model-ids';
+import { newestFirst } from '@mastra/core/llm/model-order';
 import type { MouseAware, MousePoint, MouseTarget } from '../mouse/hit-test.js';
 import { theme } from '../theme.js';
 import type { ListWindow } from './list-window.js';
@@ -29,6 +30,10 @@ export interface ModelItem {
   apiKeyEnvVar?: string;
   /** Number of times this model has been selected (for ranking) */
   useCount?: number;
+  /** ISO release date, when the catalog has one */
+  releaseDate?: string;
+  /** Due to be retired: listed only while it is the current model, or once its whole name is typed */
+  deprecated?: boolean;
   /** Optional label shown instead of the model ID */
   displayName?: string;
 }
@@ -77,6 +82,17 @@ export function makeCustomModelItem(id: string, models: ModelItem[]): ModelItem 
   };
 }
 
+/** The lab prefix of a router's model name: `anthropic/` in `anthropic/claude-opus-5`. */
+const labPrefix = (model: ModelItem) => model.modelName.slice(0, model.modelName.lastIndexOf('/') + 1);
+
+/** Whether `typed` is a model's whole name: `k3`, `kimi/k3`, or with a router's lab prefix. */
+function isNamed(model: ModelItem, typed: string): boolean {
+  const name = typed.trim().toLowerCase();
+  return [model.id, model.modelName, model.modelName.slice(labPrefix(model).length)].some(
+    candidate => candidate.toLowerCase() === name,
+  );
+}
+
 const MASTRACODE_GATEWAY_PREFIX = 'mastracode/';
 const FAST_SUFFIX = ':fast';
 
@@ -112,6 +128,9 @@ const MAX_VISIBLE = 12;
 
 export class ModelSelectorComponent implements Component, Focusable, Filterable, MenuChrome, MouseAware {
   focused = false;
+  /** Every model, deprecated ones included: typing a whole name finds any of them. */
+  private readonly catalog: ModelItem[];
+  /** The models on offer. */
   private readonly allModels: ModelItem[];
   private filteredModels: ModelItem[];
   private selectedIndex = 0;
@@ -131,11 +150,14 @@ export class ModelSelectorComponent implements Component, Focusable, Filterable,
     this.title = options.title ?? 'Select model';
     const models = toCanonicalModelItems(options.models);
     // A Fast selection marks its own row when the picker offers one, else its standard model's row.
+    // An id saved by an older version marks the row of the model it now resolves to.
+    const currentModelId = options.currentModelId && normalizeLegacyModelId(options.currentModelId);
     this.currentModelId =
-      options.currentModelId && !models.some(model => model.id === options.currentModelId)
-        ? parseCodexModelSelection(options.currentModelId).modelId
-        : options.currentModelId;
-    this.allModels = this.sortModels(models, this.currentModelId);
+      currentModelId && !models.some(model => model.id === currentModelId)
+        ? parseCodexModelSelection(currentModelId).modelId
+        : currentModelId;
+    this.catalog = this.sortModels(models, this.currentModelId);
+    this.allModels = this.catalog.filter(model => !model.deprecated || model.id === this.currentModelId);
     this.onSelectCallback = options.onSelect;
     this.onCancelCallback = options.onCancel;
     this.filteredModels = this.allModels;
@@ -174,17 +196,22 @@ export class ModelSelectorComponent implements Component, Focusable, Filterable,
     this.query = query;
     // Apply fuzzy filter if there's a query, otherwise show all
     // Sorting already puts models with API keys first
-    this.filteredModels = query
+    // A whole name comes first, so Enter never picks a newer model that merely contains it. An exact id comes before
+    // a router's model of that name.
+    const trimmed = query.trim();
+    const isTypedId = (model: ModelItem) => model.id.toLowerCase() === trimmed.toLowerCase();
+    const named = this.catalog
+      .filter(model => isNamed(model, query))
+      .sort((a, b) => Number(isTypedId(b)) - Number(isTypedId(a)));
+    const matching = query
       ? fuzzyFilter(this.allModels, query, m => `${m.displayName ?? ''} ${m.id} ${m.provider} ${m.modelName}`)
       : this.allModels;
+    this.filteredModels = named.length ? [...named, ...matching.filter(model => !named.includes(model))] : matching;
 
     // Show "Use: query" only for a complete provider/model-shaped ID.
     // Plain search terms should select the best catalog match on Enter.
-    const trimmed = query.trim();
     this.hasCustomItem =
-      trimmed.length > 0 &&
-      (trimmed.includes('/') || this.filteredModels.length === 0) &&
-      this.filteredModels[0]?.id !== trimmed;
+      trimmed.length > 0 && (trimmed.includes('/') || this.filteredModels.length === 0) && !named.some(isTypedId);
 
     this.selectedIndex = 0;
     this.updateList();
@@ -192,9 +219,9 @@ export class ModelSelectorComponent implements Component, Focusable, Filterable,
   }
 
   private sortModels(models: ModelItem[], currentModelId?: string): ModelItem[] {
-    const sorted = [...models];
+    const sorted = newestFirst(models);
 
-    // Sort: current first, then API key available, then by use count (desc), then alphabetical
+    // Sort: current first, then API key available, then by use count (desc), then by lab. Ties stay newest first.
     sorted.sort((a, b) => {
       // Current model always first
       const aIsCurrent = a.id === currentModelId;
@@ -215,8 +242,8 @@ export class ModelSelectorComponent implements Component, Focusable, Filterable,
       const providerCompare = a.provider.localeCompare(b.provider);
       if (providerCompare !== 0) return providerCompare;
 
-      // Then by model name
-      return a.modelName.localeCompare(b.modelName);
+      // Then by lab, for routers that resell several
+      return labPrefix(a).localeCompare(labPrefix(b));
     });
 
     return this.keepFastEntriesNextToStandard(sorted, currentModelId);
@@ -293,7 +320,7 @@ export class ModelSelectorComponent implements Component, Focusable, Filterable,
     } else if (kb.matches(keyData, 'tui.select.confirm')) {
       if (this.hasCustomItem && this.selectedIndex === 0) {
         const query = this.query.trim();
-        if (query) this.onSelectCallback(makeCustomModelItem(query, this.allModels));
+        if (query) this.onSelectCallback(makeCustomModelItem(query, this.catalog));
       } else {
         const selected = this.filteredModels[this.hasCustomItem ? this.selectedIndex - 1 : this.selectedIndex];
         if (selected) this.onSelectCallback(selected);

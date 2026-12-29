@@ -135,6 +135,7 @@ export type ProcessorOutputStreamPhaseType = {
   part?: unknown | null;
   streamParts: unknown[];
   state: Record<string, unknown>;
+  durableState?: Record<string, unknown>;
   messageList?: MessageList;
   retryCount?: number;
 };
@@ -213,6 +214,7 @@ export type ProcessorStepOutputType = {
   part?: unknown | null;
   streamParts?: unknown[];
   state?: Record<string, unknown>;
+  durableState?: Record<string, unknown>;
   result?: SerializableOutputResult;
   finishReason?: string;
   /** Provider-specific metadata for the step (e.g. Bedrock guardrail trace). */
@@ -596,6 +598,10 @@ export const ProcessorOutputStreamPhaseSchema = z.object({
   part: z.unknown().nullable().describe('The current chunk being processed. Can be null to skip.'),
   streamParts: z.array(z.unknown()).describe('All chunks seen so far'),
   state: z.record(z.string(), z.unknown()).describe('Mutable state object that persists across chunks'),
+  durableState: z
+    .record(z.string(), z.unknown())
+    .optional()
+    .describe("The processor's values for the whole run, saved by durable runs"),
   messageList: messageListSchema.optional(),
   retryCount: retryCountSchema,
 });
@@ -723,6 +729,7 @@ export const ProcessorStepOutputSchema: z.ZodType<ProcessorStepOutputType> = z.o
   part: z.unknown().nullable().optional(),
   streamParts: z.array(z.unknown()).optional(),
   state: z.record(z.string(), z.unknown()).optional(),
+  durableState: z.record(z.string(), z.unknown()).optional(),
 
   // Output result fields
   result: outputResultSchema.optional(),

@@ -1,4 +1,4 @@
-import type { InstalledBoardInfo, PullRequestStatus, WorkItem } from '@mastra/client-js';
+import type { InstalledBoardInfo, WorkItem } from '@mastra/client-js';
 import { createContext, useContext } from 'react';
 import type { ReactNode } from 'react';
 import type { BoardNavigation } from '../index';
@@ -9,14 +9,6 @@ export interface CardPanelRepository {
   provider?: 'github' | 'gitlab';
   projectRepositoryId?: string;
 }
-
-export interface CardWorkspaceSlots {
-  repository?: { slug: string; provider: 'github' | 'gitlab' };
-  changeRequest?: { badge: ReactNode; status: PullRequestStatus | undefined };
-}
-
-/** Renders the session's workspace section; absent when the card has no session yet. */
-export type CardWorkspaceSlot = (slots?: CardWorkspaceSlots) => ReactNode;
 
 /** What the card panel needs from the app it runs in: links, and the slots only that app draws. */
 export interface CardPanelHost {

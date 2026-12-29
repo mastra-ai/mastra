@@ -81,15 +81,11 @@ describe('project.getDatasetsStorage() and project.getExperimentsStorage()', () 
   afterEach(() => {
     vi.unstubAllEnvs();
     requests.length = 0;
+    standin.maxRows = undefined;
   });
 
-  it('returns core storage domains', () => {
-    expect(project.getDatasetsStorage()).toBeInstanceOf(DatasetsStorage);
-    expect(project.getExperimentsStorage()).toBeInstanceOf(ExperimentsStorage);
-  });
-
-  it("runs a local Mastra's experiment with the rows stored in the project", async () => {
-    const mastra = new Mastra({
+  const localMastra = () =>
+    new Mastra({
       logger: false,
       agents: {
         support: new Agent({ id: 'support', name: 'support', instructions: 'Answer.', model: supportModel() }),
@@ -101,6 +97,14 @@ describe('project.getDatasetsStorage() and project.getExperimentsStorage()', () 
         domains: { datasets: project.getDatasetsStorage(), experiments: project.getExperimentsStorage() },
       }),
     });
+
+  it('returns core storage domains', () => {
+    expect(project.getDatasetsStorage()).toBeInstanceOf(DatasetsStorage);
+    expect(project.getExperimentsStorage()).toBeInstanceOf(ExperimentsStorage);
+  });
+
+  it("runs a local Mastra's experiment with the rows stored in the project", async () => {
+    const mastra = localMastra();
 
     const dataset = await mastra.datasets.create({ name: 'storage-accessor' });
     await dataset.addItems({
@@ -143,6 +147,41 @@ describe('project.getDatasetsStorage() and project.getExperimentsStorage()', () 
       expect(headers.get('x-organization-id')).toBe(ORG_ID);
       expect(headers.get('x-mastra-core-version')).toBe(CORE_VERSION);
     }
+  });
+
+  it('runs, compares and summarizes experiments with more rows than the Platform answers in one read', async () => {
+    standin.maxRows = 3;
+    const mastra = localMastra();
+    const dataset = await mastra.datasets.create({ name: 'over-the-cap' });
+    await dataset.addItems({
+      items: Array.from({ length: 5 }, (_, i) => ({ input: `refund ${i}?`, groundTruth: 'Refunds take 5 days.' })),
+    });
+    const start = () => dataset.startExperiment({ targetType: 'agent', targetId: 'support', scorers: ['exact-match'] });
+    const first = await start();
+    const second = await start();
+    expect(first).toMatchObject({ status: 'completed', succeededCount: 5, failedCount: 0 });
+    expect(second).toMatchObject({ status: 'completed', succeededCount: 5, failedCount: 0 });
+
+    const { items } = await mastra.datasets.compareExperiments({
+      experimentIds: [first.experimentId, second.experimentId],
+    });
+    expect(items).toHaveLength(5);
+    for (const item of items) {
+      expect(item.results[first.experimentId]?.scores).toEqual({ 'exact-match': 1 });
+      expect(item.results[second.experimentId]?.scores).toEqual({ 'exact-match': 1 });
+    }
+
+    const summary = await (await mastra.getStorage()!.getStore('experiments'))!.getReviewSummary();
+    expect(summary).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ experimentId: first.experimentId, total: 5 }),
+        expect.objectContaining({ experimentId: second.experimentId, total: 5 }),
+      ]),
+    );
+    const unbounded = standin.requests.filter(
+      r => r.op === 'datasets.getItemsByVersion' || r.body.includes('"perPage":false'),
+    );
+    expect(unbounded).toEqual([]);
   });
 
   it("uses a project configured from the environment, including the token's project", async () => {

@@ -2,6 +2,7 @@ import { wrapSchemaWithNullTransform } from '@mastra/schema-compat';
 import type { SharedProviderOptions } from '../../llm/model/shared.types';
 import { toStandardSchema } from '../../schema';
 import { usesOpenAIStrictJsonSchema } from '../../stream/aisdk/v5/execute';
+import type { SerializableStructuredOutput } from './types';
 
 type StrictModel = Parameters<typeof usesOpenAIStrictJsonSchema>[0];
 
@@ -24,4 +25,12 @@ export function needsNullToUndefined(
 export function toLiveStructuredOutputSchema<T = unknown>(schema: unknown, nullToUndefined?: boolean) {
   const standard = toStandardSchema<any>(schema as any);
   return (nullToUndefined ? wrapSchemaWithNullTransform(standard) : standard) as ReturnType<typeof toStandardSchema<T>>;
+}
+
+/** The persisted structured output config, with its schema's keys in the order they were declared. */
+export function restoreStructuredOutputSchema(
+  structuredOutput: SerializableStructuredOutput | undefined,
+): SerializableStructuredOutput | undefined {
+  if (!structuredOutput?.schemaText) return structuredOutput;
+  return { ...structuredOutput, schema: JSON.parse(structuredOutput.schemaText) };
 }

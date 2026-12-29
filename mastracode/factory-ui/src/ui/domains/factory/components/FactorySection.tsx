@@ -6,10 +6,11 @@ import type { ComponentType, ReactNode } from 'react';
 import { NavLink, useLocation, useParams, useResolvedPath } from 'react-router';
 
 import { useServerFeatures } from '../../../../hooks/useServerFeatures';
-import { boardConfigPath, boardIntakePath, newBoardPath } from '../../boardConfig/boardConfigPaths';
+import { boardIntakePath, newBoardPath } from '../../boardConfig/boardConfigPaths';
 import { rememberedBoardPath } from '../services/boardViews';
 import { useOverlays } from '../../../lib/overlays';
 import { HrefLink } from '../../../ui/HrefLink';
+import { BoardRowActions } from './BoardRowActions';
 import { IconBrain } from '@mastra/playground-ui/icons/central/IconBrain';
 import { IconSettingsSliderHor } from '@mastra/playground-ui/icons/central/IconSettingsSliderHor';
 
@@ -51,16 +52,7 @@ export function FactorySection() {
             <IconSettingsSliderHor aria-hidden />
           </Button>
         )}
-        boardAction={board => (
-          <Sidebar.NavAction
-            aria-label={`Configure ${board.title}`}
-            tooltip="Configure board"
-            className="group-focus-within/nav-row:flex group-hover/nav-row:flex pointer-fine:hidden"
-            render={<NavLink to={boardConfigPath(factoryId, board.id)} onClick={() => overlays.close('sidebar')} />}
-          >
-            <IconSettingsSliderHor aria-hidden />
-          </Sidebar.NavAction>
-        )}
+        boardAction={board => <BoardRowActions factoryId={factoryId} board={board} />}
       />
       {features.data?.knowledge ? (
         <Sidebar.NavList>

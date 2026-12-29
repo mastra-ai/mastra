@@ -3,6 +3,7 @@ import {
   createStorageErrorId,
   isRunFenceConflictError,
   matchesExpectedWorkflowStatus,
+  mergeWorkflowStepResult,
   resolveRunFence,
   RUN_FENCING_TABLE_SCHEMAS,
   WorkflowsStorage,
@@ -454,12 +455,9 @@ export class WorkflowsMSSQL extends WorkflowsStorage {
         snapshot = typeof existingSnapshot === 'string' ? JSON.parse(existingSnapshot) : existingSnapshot;
       }
 
-      // Merge the new step result and request context
-      snapshot.context[stepId] = result;
-      if (state !== undefined) {
-        (snapshot.context as Record<string, unknown>).__state = state;
-      }
-      snapshot.requestContext = { ...snapshot.requestContext, ...requestContext };
+      // Concurrent foreach items each write the whole output array with only their own item set,
+      // so merge into the stored result instead of replacing it. The row lock serializes them.
+      mergeWorkflowStepResult({ snapshot, stepId, result, requestContext, state });
 
       // Upsert within the same transaction to handle both insert and update
       const upsertReq = new sql.Request(transaction);
@@ -605,6 +603,8 @@ export class WorkflowsMSSQL extends WorkflowsStorage {
     runId,
     resourceId,
     snapshot,
+    createdAt,
+    updatedAt,
     fence,
     expectedStatus,
   }: {
@@ -612,11 +612,13 @@ export class WorkflowsMSSQL extends WorkflowsStorage {
     runId: string;
     resourceId?: string;
     snapshot: WorkflowRunState;
+    createdAt?: Date;
+    updatedAt?: Date;
     fence?: RunFence;
     expectedStatus?: WorkflowRunStatus | WorkflowRunStatus[];
   }): Promise<boolean> {
     const table = getTableName({ indexName: TABLE_WORKFLOW_SNAPSHOT, schemaName: getSchemaName(this.schema) });
-    const now = new Date().toISOString();
+    const now = new Date();
     const expectedStatuses =
       expectedStatus === undefined ? undefined : Array.isArray(expectedStatus) ? expectedStatus : [expectedStatus];
     // An explicit empty list matches no status, so an existing row is never overwritten.
@@ -641,8 +643,8 @@ export class WorkflowsMSSQL extends WorkflowsStorage {
             request.input('run_id', runId);
             request.input('resourceId', resourceId);
             request.input('snapshot', JSON.stringify(snapshot));
-            request.input('createdAt', sql.DateTime2, new Date(now));
-            request.input('updatedAt', sql.DateTime2, new Date(now));
+            request.input('createdAt', sql.DateTime2, createdAt ?? now);
+            request.input('updatedAt', sql.DateTime2, updatedAt ?? now);
             expectedStatuses?.forEach((status, i) => request.input(`expectedStatus${i}`, status));
             const mergeSql = `MERGE INTO ${table} AS target
             USING (SELECT @workflow_name AS workflow_name, @run_id AS run_id) AS src

@@ -446,8 +446,9 @@ export async function createHonoServer(
     for (const m of serverMiddleware) {
       // Wrap with skipIfFrameworkPublic so user middleware cannot 401 routes
       // the framework declared public via `requiresAuth: false`
-      // (e.g. Studio sign-in endpoints like /api/auth/capabilities).
-      app.use(m.path, skipIfFrameworkPublic(m.handler));
+      // (e.g. Studio sign-in endpoints like /api/auth/capabilities),
+      // unless the entry opts in with `runOnPublicRoutes`.
+      app.use(m.path, m.runOnPublicRoutes ? m.handler : skipIfFrameworkPublic(m.handler));
     }
   }
 
@@ -583,6 +584,7 @@ export async function createHonoServer(
         return {
           path: '*',
           handler: middleware,
+          runOnPublicRoutes: false,
         };
       }
 
@@ -592,8 +594,10 @@ export async function createHonoServer(
     for (const middleware of middlewares) {
       // Wrap with skipIfFrameworkPublic so user middleware cannot 401 routes
       // the framework declared public via `requiresAuth: false`
-      // (e.g. Studio sign-in endpoints like /api/auth/capabilities).
-      app.use(middleware.path, skipIfFrameworkPublic(middleware.handler as unknown as HonoMiddlewareHandler));
+      // (e.g. Studio sign-in endpoints like /api/auth/capabilities),
+      // unless the entry opts in with `runOnPublicRoutes`.
+      const handler = middleware.handler as unknown as HonoMiddlewareHandler;
+      app.use(middleware.path, middleware.runOnPublicRoutes ? handler : skipIfFrameworkPublic(handler));
     }
   }
 

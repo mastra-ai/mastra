@@ -169,6 +169,130 @@ describe('SearchInput that collapses', () => {
   });
 });
 
+describe('SearchInput collapsible', () => {
+  function CollapsibleSearch({ initial = '' }: { initial?: string }) {
+    const [value, setValue] = useState(initial);
+    return (
+      <>
+        <SearchInput label="Search cards" collapsible value={value} onValueChange={setValue} />
+        <button type="button" onClick={() => setValue('from a view')}>
+          Apply view
+        </button>
+        <button type="button" onClick={() => setValue('')}>
+          Clear filters
+        </button>
+      </>
+    );
+  }
+  const button = () => screen.queryByRole('button', { name: 'Search cards' });
+  const field = () => screen.queryByRole<HTMLInputElement>('searchbox', { name: 'Search cards' });
+  const openField = () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Search cards' }));
+    return screen.getByRole<HTMLInputElement>('searchbox', { name: 'Search cards' });
+  };
+
+  it('rests as a collapsed button with no reachable field', () => {
+    render(<CollapsibleSearch />);
+
+    expect(button()?.getAttribute('aria-expanded')).toBe('false');
+    expect(field()).toBeNull();
+    expect(screen.getByLabelText('Search cards', { selector: 'input' }).hasAttribute('inert')).toBe(true);
+  });
+
+  it('opens into the focused field in place of the button', () => {
+    render(<CollapsibleSearch />);
+
+    const input = openField();
+
+    expect(document.activeElement).toBe(input);
+    expect(input.hasAttribute('inert')).toBe(false);
+    expect(button()).toBeNull();
+  });
+
+  it('clears on Escape, then closes on the next one and gives focus back to the button', () => {
+    render(<CollapsibleSearch />);
+    const input = openField();
+    fireEvent.change(input, { target: { value: 'voice' } });
+
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(input.value).toBe('');
+    expect(document.activeElement).toBe(input);
+
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(field()).toBeNull();
+    expect(document.activeElement).toBe(button());
+  });
+
+  it('closes when it loses focus while empty', () => {
+    render(<CollapsibleSearch />);
+    openField();
+
+    act(() => screen.getByRole('button', { name: 'Apply view' }).focus());
+
+    expect(field()).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Apply view' }));
+  });
+
+  it('stays open while it holds a query, and after the clear button empties it', () => {
+    render(<CollapsibleSearch />);
+    const input = openField();
+    fireEvent.change(input, { target: { value: 'voice' } });
+
+    act(() => input.blur());
+    expect(field()?.value).toBe('voice');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Clear search' }));
+    expect(field()?.value).toBe('');
+    expect(document.activeElement).toBe(input);
+  });
+
+  it('starts open on a query, and follows one set or cleared from outside', () => {
+    render(<CollapsibleSearch initial="voice" />);
+    expect(field()?.value).toBe('voice');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
+    expect(field()).toBeNull();
+    expect(button()).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Apply view' }));
+    expect(field()?.value).toBe('from a view');
+  });
+
+  it('stays open when the window loses focus', () => {
+    render(<CollapsibleSearch />);
+    const input = openField();
+
+    // The field is blurred but is still the document's active element.
+    fireEvent.blur(input);
+
+    expect(field()).toBe(input);
+  });
+
+  it('opens on the keyboard shortcut', () => {
+    setPlatform('MacIntel');
+    render(<SearchInput label="Search cards" collapsible shortcut value="" onValueChange={vi.fn()} />);
+
+    fireEvent.keyDown(window, { key: 'f', metaKey: true, shiftKey: true });
+
+    expect(document.activeElement).toBe(field());
+    expect(field()).toBeTruthy();
+  });
+
+  it('opens inside a form without submitting it', () => {
+    const onSubmit = vi.fn((event: { preventDefault: () => void }) => event.preventDefault());
+    render(
+      <form onSubmit={onSubmit}>
+        <SearchInput label="Search cards" collapsible value="" onValueChange={vi.fn()} />
+      </form>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Search cards' }));
+
+    expect(screen.getByRole('searchbox', { name: 'Search cards' })).toBe(document.activeElement);
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+});
+
 describe('SearchInput controlled and debounced', () => {
   function UrlSearch({ initial }: { initial: string }) {
     const [value, setValue] = useState(initial);

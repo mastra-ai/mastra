@@ -18,10 +18,15 @@ jobs:
     name: Build and Upload Studio
     if: ${{ github.repository == 'mastra-ai/mastra' }}
     runs-on: starsling-ubuntu-26.04
+    # Can hold the production STUDIO_R2_* keys as environment secrets. npm-publish.yml's
+    # prerelease, stable and snapshot jobs read the same keys (and skip the upload if
+    # they're missing), so set them in npm-release and npm-snapshot too, or keep them
+    # as repository secrets.
+    environment: studio-r2
+    # Local turbo cache only and no package-manager cache: the remote cache is
+    # written by PR runs from any branch, and this build ships to production.
     env:
-      TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
-      TURBO_TEAM: ${{ secrets.TURBO_TEAM }}
-      TURBO_CACHE: remote:r
+      TURBO_CACHE: local:rw
     steps:
       - name: Initial checkout
         uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
@@ -32,6 +37,9 @@ jobs:
 
       - name: Setup pnpm and Node.js
         uses: ./.github/actions/setup-pnpm-node
+        with:
+          package-manager-cache: 'false'
+          isolate-store: 'true'
 
       - name: Build packages
         run: pnpm turbo build --filter="mastra"

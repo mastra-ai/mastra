@@ -26,6 +26,7 @@ import { defineOperation, json, OperationError } from '../api/operation.js';
 import type { FactoryOperation, OperationCaller, OperationContext, OperationInput } from '../api/operation.js';
 import { resolveRoutedModelDefaults } from '../session/routed-model-defaults.js';
 import type { RoutedModelDefaults } from '../session/routed-model-defaults.js';
+import { listOwnFactorySessionThreads } from '../session/session-threads.js';
 import type { ModelDefaultRecord, ModelDefaultsStorage } from '../storage/domains/model-defaults/base.js';
 import type {
   ConfigRoutesDeps,
@@ -150,15 +151,43 @@ export async function resolveSessionModelPacks(
   });
 }
 
+/**
+ * The session's thread as stored, for a session that isn't live on this server. The request names the
+ * resource and thread, and access is only checked for the session, so the thread must be one of its own.
+ */
+async function storedSessionThread(
+  { controller, sourceControlSessions, workItems }: SessionThreadDeps,
+  { sessionId, resourceId, threadId }: SessionAddress,
+) {
+  const { queryThreads, queryThreadById } = controller;
+  const row = await sourceControlSessions?.getBySessionId(sessionId);
+  if (!row || !queryThreads || !queryThreadById) return undefined;
+  const threads = await listOwnFactorySessionThreads(
+    {
+      queryThreads: args => queryThreads.call(controller, args),
+      queryThreadById: args => queryThreadById.call(controller, args),
+    },
+    row,
+    workItems,
+  );
+  return threads.find(thread => thread.id === threadId && thread.resourceId === resourceId);
+}
+
+type SessionThreadDeps = Pick<ConfigRoutesDeps, 'controller' | 'sourceControlSessions' | 'workItems'>;
+
 export async function readSessionModelSelection(
-  controller: ModelCatalog,
-  { sessionId, threadId }: SessionAddress,
+  deps: SessionThreadDeps,
+  address: SessionAddress,
   { modelPackSet, phaseModel }: SessionModelPacks,
 ): Promise<ResolvedModelSelection> {
-  const session = await controller.getSession?.(sessionId);
-  const thread = await session?.thread?.getById?.({ threadId });
+  const session = await deps.controller.getSession?.(address.sessionId);
+  const thread = session
+    ? await session.thread?.getById?.({ threadId: address.threadId })
+    : await storedSessionThread(deps, address);
   const stored = parseStoredModelSelection(thread?.metadata?.[FACTORY_MODEL_SELECTION_SETTING]);
-  const route = resolveModelSelection(modelPackSet, stored, session?.model.get() || undefined, phaseModel);
+  const storedModelId = thread?.metadata?.currentModelId;
+  const modelId = session ? session.model.get() : typeof storedModelId === 'string' ? storedModelId : undefined;
+  const route = resolveModelSelection(modelPackSet, stored, modelId || undefined, phaseModel);
   if (route?.kind === 'pack') return { kind: 'pack', packId: route.pack.id };
   // The phase's single model: the session follows it, so the picker shows it rather than the session's own model.
   if (route?.kind === 'model') return { kind: 'model', ...route.model };
@@ -324,9 +353,21 @@ export function sessionModelRoute({
   });
 }
 
-function liveSessionModelWriter(controller: ModelCatalog): SessionModelWriter {
+function controllerSessionModelWriter(deps: SessionThreadDeps): SessionModelWriter {
+  const { controller } = deps;
   return async ({ c, address, target }) => {
     const session = await controller.getSession?.(address.sessionId);
+    // Another server may run this session, or none: save the pick on the thread for its next run.
+    if (!session && controller.setThreadModel && (await storedSessionThread(deps, address))) {
+      await controller.setThreadModel({
+        resourceId: address.resourceId,
+        threadId: address.threadId,
+        modelId: target.modelId,
+        ...(target.thinkingLevel ? { thinkingLevel: target.thinkingLevel } : {}),
+        metadata: { [FACTORY_MODEL_SELECTION_SETTING]: target.stored, [MODEL_FALLBACK_STATE_KEY]: undefined },
+      });
+      return;
+    }
     const thread = session?.thread;
     if (!session?.model.switch || !thread?.setSettingsOn) {
       return {
@@ -384,7 +425,7 @@ export function modelPackRoutes(
         const { modelPackSet, phaseModel } = await resolveSessionModelPacks(options, options.auth.tenant(c), address);
         return phaseModel ? { ...modelPackSet, phaseModel } : modelPackSet;
       },
-      write: liveSessionModelWriter(options.controller),
+      write: controllerSessionModelWriter(options),
     }),
   ];
 }

@@ -172,8 +172,8 @@ function callEvents(chunks: any[]) {
     .map(c => (c.payload.output as CodeModeProgressEvent).data);
 }
 
-function executeResult(chunks: any[]) {
-  return chunks.find(c => c.type === 'tool-result' && c.payload.toolCallId === 'call-exec')?.payload.result as
+function executeResult(chunks: any[], toolCallId = 'call-exec') {
+  return chunks.find(c => c.type === 'tool-result' && c.payload.toolCallId === toolCallId)?.payload.result as
     | PsychoscriptCodeModeResult
     | undefined;
 }
@@ -313,9 +313,10 @@ describe('nested approval', () => {
 
   it('asks again instead of running the tool when the same tool call id and code come back after a decline', async () => {
     // Tool call ids repeat across loop iterations: the model calls the same program under the
-    // declined call's id. The declined call's checkpoint must not count as an approval.
+    // declined call's id. The declined call's checkpoint must not count as an approval. Mastra
+    // renames the repeated id (#31609), so count every result the model got back.
     const script = scriptedModel(prompt => {
-      const answered = toolResultCount(prompt, 'call-exec');
+      const answered = toolResultCount(prompt);
       return answered < 2
         ? { toolCall: { id: 'call-exec', name: 'execute', input: { code: REFUND_PROGRAM } } }
         : { text: 'done' };
@@ -329,14 +330,20 @@ describe('nested approval', () => {
 
     expect(ran.refund).toBe(0);
     // The repeated call starts over and asks for approval of its own refund.
-    expect(afterDecline.filter(c => c.type === 'tool-call-approval').map(c => c.payload.toolName)).toEqual(['refund']);
+    const approvals = afterDecline.filter(c => c.type === 'tool-call-approval');
+    expect(approvals.map(c => c.payload.toolName)).toEqual(['refund']);
     expect(ran.getOrder).toBe(2);
 
     // One approval runs the repeated call's refund: its checkpoint counts it as the second
     // invocation, not the declined one's (#32731).
-    const approved = await collect(await agent.approveToolCall({ runId: first.runId, toolCallId: 'call-exec' }));
+    const repeatedCallId = approvals[0].payload.toolCallId;
+    expect(repeatedCallId).toMatch(/^call-exec_/);
+    const approved = await collect(await agent.approveToolCall({ runId: first.runId, toolCallId: repeatedCallId }));
     expect(approved.some(c => c.type === 'tool-call-approval')).toBe(false);
-    expect(executeResult(approved)).toMatchObject({ success: true, result: { refunded: 'a', amount: 100 } });
+    expect(executeResult(approved, repeatedCallId)).toMatchObject({
+      success: true,
+      result: { refunded: 'a', amount: 100 },
+    });
     expect(ran).toMatchObject({ getOrder: 2, refund: 1 });
   });
 

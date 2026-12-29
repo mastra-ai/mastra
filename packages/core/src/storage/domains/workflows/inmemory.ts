@@ -269,6 +269,11 @@ export class WorkflowsInMemory extends WorkflowsStorage {
     this.db = db;
   }
 
+  /** @internal See `InMemoryMemory.__inMemoryDb`. */
+  get __inMemoryDb(): InMemoryDB {
+    return this.db;
+  }
+
   supportsConcurrentUpdates(): boolean {
     return true;
   }

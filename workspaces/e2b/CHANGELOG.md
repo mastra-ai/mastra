@@ -1,5 +1,13 @@
 # @mastra/e2b
 
+## 0.20.1-alpha.1
+
+### Patch Changes
+
+- Updated `e2b` to 2.68 and `@daytona/sdk` to 0.234.3. `e2b` 2.68 requires `tar` 8, which fixes the open `tar` security advisories. `@daytona/sdk` 0.234.3 accepts `tar` 7 or 8; if your install still resolves `tar` 7 under it, add an override to `tar` `^8.1.4`. ([#34112](https://github.com/mastra-ai/mastra/pull/34112))
+- Updated dependencies [[`0476b34`](https://github.com/mastra-ai/mastra/commit/0476b34f2a02e878ca9bffefc0a2e587c3da07cb), [`89c1c35`](https://github.com/mastra-ai/mastra/commit/89c1c35f175a77e782af0bb13e9117bc188637d5), [`1191a39`](https://github.com/mastra-ai/mastra/commit/1191a39690676e4fd0df9c2179a7f13a02a822ed), [`73b5127`](https://github.com/mastra-ai/mastra/commit/73b5127192192bbd847324955e8a755f911eaedd), [`cdbed79`](https://github.com/mastra-ai/mastra/commit/cdbed79a244648988a10184dec4b88b34883a284)]:
+  - @mastra/core@1.92.0-alpha.9
+
 ## 0.20.1-alpha.0
 
 ### Patch Changes

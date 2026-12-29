@@ -94,3 +94,27 @@ export async function verifySessionToken(
   }
   return { ok: true, sessionId };
 }
+
+// Signed with the ticket, so a session token or stored record can never pass as one.
+const TICKET = 'vault-request.v1';
+
+/** Seals `claims` as `<kid>.<payload>.<mac>`. Signed, not encrypted: never put a secret in it. */
+export async function signTicket(claims: object, signer: GrantSigner): Promise<string> {
+  const payload = b64url(enc.encode(JSON.stringify(claims)));
+  const { keyId, mac } = await signer.sign(enc.encode(`${TICKET}.${payload}`));
+  return `${b64url(enc.encode(keyId))}.${payload}.${b64url(mac)}`;
+}
+
+/** The claims, or `null` unless `signer` sealed exactly this ticket. */
+export async function verifyTicket(ticket: string, signer: GrantSigner): Promise<object | null> {
+  const parts = typeof ticket === 'string' ? ticket.split('.') : [];
+  if (parts.length !== 3) return null;
+  const [kid, payload, mac] = parts as [string, string, string];
+  try {
+    const keyId = new TextDecoder('utf-8', { ignoreBOM: true, fatal: true }).decode(fromB64url(kid));
+    if (!(await signer.verify(keyId, enc.encode(`${TICKET}.${payload}`), fromB64url(mac)))) return null;
+    return JSON.parse(new TextDecoder().decode(fromB64url(payload)));
+  } catch {
+    return null;
+  }
+}

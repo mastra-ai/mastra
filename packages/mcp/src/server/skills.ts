@@ -206,7 +206,11 @@ function skillFilesFor(config: MCPServerSkillFiles, warn: (message: string) => v
     : isFilesystem(config.files)
       ? filesystemFiles(config.files)
       : memoryFiles(config.files, warn);
-  const root = config.root?.replace(/\/+$/, '') ?? '';
+  // A loop, not /\/+$/: that regex is quadratic on a long run of slashes followed by more text.
+  const rawRoot = config.root ?? '';
+  let end = rawRoot.length;
+  while (end > 0 && rawRoot[end - 1] === '/') end--;
+  const root = rawRoot.slice(0, end);
   if (root === '') return files;
   const at = (path: string) => (path === '' ? root : `${root}/${path}`);
   return { list: dir => files.list(at(dir)), read: path => files.read(at(path)) };

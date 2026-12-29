@@ -52,7 +52,7 @@ export function createStoredMessageLoader(memory: MastraMemory | undefined): Sto
  */
 export class MemoryMessageRefs {
   /** id → the stored row normalized the way a recall adds it. */
-  #stored = new Map<string, { canonical: string; matchKey: string; fingerprint: string }>();
+  #stored = new Map<string, { json: string; matchKey: string; fingerprint: string }>();
   /** Recalled ids that storage could not return; not retried on later stores. */
   #unavailable = new Set<string>();
   /** Ids a successful load did not return: deleted, so later restores skip the lookup. */
@@ -94,8 +94,12 @@ export class MemoryMessageRefs {
     for (const row of rows) {
       const normalized = normalizeStoredMessage(row, memoryInfo);
       if (!normalized) continue;
-      const canonical = stableStringify(normalized);
-      this.#stored.set(row.id, { canonical, matchKey: matchKey(normalized), fingerprint: fingerprint(canonical) });
+      this.#stored.set(row.id, {
+        // Restored from as stored: only the comparisons ignore key order.
+        json: JSON.stringify(normalized),
+        matchKey: matchKey(normalized),
+        fingerprint: fingerprint(stableStringify(normalized)),
+      });
       this.#unavailable.delete(row.id);
       this.#deleted.delete(row.id);
     }
@@ -157,7 +161,7 @@ export class MemoryMessageRefs {
           },
         );
       }
-      messages.push(JSON.parse(stored.canonical) as SerializedMessage);
+      messages.push(JSON.parse(stored.json) as SerializedMessage);
     }
     return { ...state, messages };
   }

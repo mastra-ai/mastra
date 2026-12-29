@@ -855,6 +855,43 @@ describe('MastraModelOutput', () => {
       expect(toolCalls[0]!.payload).toMatchObject({ toolCallId, toolName: 'my-tool', args: {} });
     });
 
+    it('records why streamed args could not be parsed instead of an empty-args call (#32385)', async () => {
+      const runId = 'test-run';
+      const toolCallId = 'tool-1';
+      const argsTextDelta = '{"query":"SELECT secret';
+      const output = new MastraModelOutput({
+        model: { modelId: 'test-model', provider: 'test', version: 'v3' },
+        stream: createChunkStream([
+          {
+            type: 'tool-call-input-streaming-start',
+            runId,
+            from: ChunkFrom.AGENT,
+            payload: { toolCallId, toolName: 'my-tool' },
+          },
+          {
+            type: 'tool-call-delta',
+            runId,
+            from: ChunkFrom.AGENT,
+            payload: { toolCallId, toolName: 'my-tool', argsTextDelta },
+          },
+          { type: 'tool-call-input-streaming-end', runId, from: ChunkFrom.AGENT, payload: { toolCallId } },
+          createStepFinishChunk(runId),
+          createFinishChunk(runId),
+        ] as ChunkType[]),
+        messageList: new MessageList({ threadId: 'test-thread' }),
+        messageId: 'msg-1',
+        options: { runId },
+      });
+
+      await output.consumeStream();
+
+      const [toolCall] = await output.toolCalls;
+      expect(toolCall!.payload.args).toBeUndefined();
+      expect(toolCall!.payload.argsParseError).toBe(
+        `the JSON ended before it was complete, ${argsTextDelta.length} characters received`,
+      );
+    });
+
     it('records streamed args once at step end when no final tool-call arrives', async () => {
       const runId = 'test-run';
       const toolCallId = 'tool-1';
