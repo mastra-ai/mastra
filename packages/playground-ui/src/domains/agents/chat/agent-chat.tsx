@@ -1,5 +1,7 @@
 import { MastraClientError } from '@mastra/client-js';
+import { threadPromptSuggestion } from '@mastra/react/chat';
 import { useAgentMessages } from '@mastra/react/hooks/agents';
+import { useThread } from '@mastra/react/hooks/memory';
 import { useEffect, useRef } from 'react';
 import type { ComponentType, PropsWithChildren, ReactNode } from 'react';
 import { ChatProvider } from './chat-provider';
@@ -9,7 +11,7 @@ import type { ChatProps } from './types';
 import { Button } from '@/ds/components/Button';
 import { Txt } from '@/ds/components/Txt';
 
-export type AgentChatProps = Omit<ChatProps, 'initialMessages'> & {
+export type AgentChatProps = Omit<ChatProps, 'initialMessages' | 'initialPromptSuggestion'> & {
   memory?: boolean;
   messageId?: string;
   suggestedPrompts?: string[];
@@ -53,6 +55,18 @@ export function AgentChat({
     memory: memory ?? false,
     requestContext,
   });
+
+  // Read the saved suggestion again on every open: it is saved after each reply, so a cached thread is behind.
+  const { data: storedThread } = useThread({
+    threadId,
+    agentId,
+    requestContext,
+    queryOptions: {
+      enabled: Boolean(memory) && !isNewThread,
+      staleTime: 0,
+    },
+  });
+  const initialPromptSuggestion = threadPromptSuggestion(storedThread?.metadata);
 
   useEffect(() => {
     if (!messageId || !data || isMessagesLoading) return;
@@ -104,7 +118,7 @@ export function AgentChat({
 
   return (
     <RuntimeFeatures {...chat}>
-      <ChatProvider {...chat} initialMessages={messages}>
+      <ChatProvider {...chat} initialMessages={messages} initialPromptSuggestion={initialPromptSuggestion}>
         <ComposerFeatures {...thread}>
           <Thread {...thread} />
         </ComposerFeatures>

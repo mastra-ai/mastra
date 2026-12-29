@@ -25,6 +25,8 @@ import {
 } from './extract-tasks';
 import { extractRunIdFromMessages } from './extractRunIdFromMessages';
 import { mergeHistoryIntoConversation, mergeReconnectHistory } from './merge-history';
+import { readPromptSuggestion, readPushedPromptSuggestion, shownPromptSuggestion } from './prompt-suggestion';
+import type { PromptSuggestion } from './prompt-suggestion';
 import { convertSignalDataToBase64String } from './signal-data';
 import type { ClientToolsInput, ClientToolsResolver, ModelSettings } from './types';
 import { createUserMessage } from './user-message';
@@ -232,6 +234,11 @@ export interface MastraChatProps {
    * so a host can name the thread before it exists.
    */
   newThread?: boolean;
+  /**
+   * The suggestion saved on the thread (`thread.metadata.mastra.promptSuggestion`), shown on load. Not needed with
+   * `withInitialHistory`, which brings it along.
+   */
+  initialPromptSuggestion?: PromptSuggestion;
 }
 
 interface SharedArgs {
@@ -438,6 +445,7 @@ export const useChat = ({
   streamPath,
   withInitialHistory,
   newThread,
+  initialPromptSuggestion,
 }: MastraChatProps) => {
   const threadSignalsDisabled = enableThreadSignals === false;
   const _currentRunId = useRef<string | undefined>(undefined);
@@ -487,6 +495,11 @@ export const useChat = ({
 
   const baseClient = useMastraClient();
   const [isRunning, setIsRunning] = useState(false);
+  // The latest word on a thread's suggestion from its subscription: one saved in its history, one pushed, or none
+  // once a run started. Until then the thread shows the suggestion it was loaded with.
+  const [threadSuggestion, setThreadSuggestion] = useState<
+    { threadId: string | undefined; suggestion: PromptSuggestion | undefined } | undefined
+  >(undefined);
   const [subscriptionHistory, setSubscriptionHistory] = useState<
     { key: string; messages: MastraDBMessage[] } | undefined
   >(undefined);
@@ -858,7 +871,15 @@ export const useChat = ({
                 // History arrives on every reopen, so only live chunks prove the
                 // stream is healthy; otherwise accept-then-close never backs off.
                 if (chunk.type !== 'thread-history') _threadReconnectAttemptsRef.current = 0;
+                if (chunk.type === 'data-prompt-suggestion' && isDataChunk(chunk)) {
+                  const pushed = readPushedPromptSuggestion(chunk.data);
+                  if (pushed?.threadId === threadId) setThreadSuggestion({ threadId, suggestion: pushed });
+                  return;
+                }
+                if (chunk.type === 'start') setThreadSuggestion({ threadId, suggestion: undefined });
                 if (chunk.type === 'thread-history') {
+                  const saved = readPromptSuggestion(chunk.payload.promptSuggestion);
+                  if (saved) setThreadSuggestion({ threadId, suggestion: saved });
                   // The run that was streaming when the connection dropped.
                   const interruptedRunId =
                     chunk.payload.activeRunId ?? (liveRunFinished.current ? undefined : liveRunId.current);
@@ -2030,6 +2051,18 @@ export const useChat = ({
     sendMessage,
     queueMessage,
     isRunning,
+    /**
+     * The user's likely next message, while it still follows the last message and no run is going. The server
+     * decides which runs make one; it arrives on the thread subscription, so it needs `enableThreadSignals`.
+     */
+    promptSuggestion: shownPromptSuggestion({
+      suggestion:
+        threadSuggestion && threadSuggestion.threadId === threadId
+          ? threadSuggestion.suggestion
+          : initialPromptSuggestion,
+      messages,
+      isRunning,
+    }),
     activeRunId: isRunning || isAwaitingToolApproval ? _currentRunId.current : undefined,
     isAwaitingToolApproval,
     messages,

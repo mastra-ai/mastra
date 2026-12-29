@@ -110,6 +110,8 @@ export const chefAgent = new Agent({
     myWorkflow,
   },
   memory,
+  // Studio shows the likely next message as the composer placeholder; Tab fills it.
+  defaultOptions: { suggestNextPrompt: true },
   voice: new OpenAIVoice(),
 });
 

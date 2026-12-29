@@ -2,6 +2,7 @@ import type { AgentControllerEvent, AgentControllerSessionState } from '@mastra/
 import { isKnownAgentControllerEvent } from '@mastra/client-js';
 import type { TokenUsage } from '@mastra/core/agent-controller';
 import { MODEL_FALLBACK_PART_TYPE, parseModelFallbackPart } from '@mastra/core/llm/reasoning';
+import type { PromptSuggestion } from '@mastra/react/chat';
 import { replaceEqualDeep } from '@tanstack/react-query';
 
 import type { OMBudgets } from './om';
@@ -22,6 +23,8 @@ export interface ChatRuntimeState {
   bufferingMessages: boolean;
   bufferingObservations: boolean;
   goal?: GoalSnapshot;
+  /** The user's likely next message, until a run starts. Show it only per `shownPromptSuggestion`. */
+  promptSuggestion?: PromptSuggestion;
   runsStarted: number;
   tokensPerSec: number;
   /** Assistant message the decode window measures; a different message starts a new window. */
@@ -123,12 +126,15 @@ export function runtimeReducer(state: ChatRuntimeState, action: RuntimeAction): 
         ...state,
         runsStarted: state.runsStarted + 1,
         fallbackModelId: undefined,
+        promptSuggestion: undefined,
         tokensPerSec: 0,
         _decodeMessageId: undefined,
         _decodeStartedAt: 0,
         _decodeLastDeltaAt: 0,
         _decodeHasReasoning: false,
       };
+    case 'prompt_suggestion':
+      return { ...state, promptSuggestion: { text: event.text, afterMessageId: event.afterMessageId } };
     case 'agent_end':
       return {
         ...state,

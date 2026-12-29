@@ -46,6 +46,7 @@ import { AGENT_THINKING_DEFAULT, personalThinkingDefault } from '../chat/service
 import { managedAgentTranscript } from './managedAgentTranscript';
 import { readThreadPreview, saveThreadPreview } from './threadPreviews';
 import { browserTimeZoneAttributes } from '@/domains/agents/chat/browser-time-zone';
+import { ChatPromptSuggestionContext } from '@/domains/chat/context/chat-context';
 import type { PendingImage } from '@/domains/chat/transcript';
 import { createLocalMessageId, localUserMessage } from '@/domains/chat/transcript/services/transcript';
 import type { NoticeEntry } from '@/domains/chat/transcript/services/transcript';
@@ -685,7 +686,9 @@ function ManagedThread({
                   <ChatThinkingContext.Provider value={thinking}>
                     <ChatCommandsProvider>
                       <ComposerImagesContext.Provider value={{ images, setImages }}>
-                        <ChatAnnotationsProvider>{children}</ChatAnnotationsProvider>
+                        <ChatPromptSuggestionContext.Provider value={chat.promptSuggestion}>
+                          <ChatAnnotationsProvider>{children}</ChatAnnotationsProvider>
+                        </ChatPromptSuggestionContext.Provider>
                       </ComposerImagesContext.Provider>
                     </ChatCommandsProvider>
                   </ChatThinkingContext.Provider>

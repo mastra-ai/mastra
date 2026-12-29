@@ -75,6 +75,8 @@ export const ChatRunningContext = createContext<RunningContextValue>({
 export const ChatSendContext = createContext<SendContextValue>({ send: () => {} });
 export const ChatTasksContext = createContext<TasksContextValue>({ tasks: [] });
 export const ChatAgentContext = createContext<AgentContextValue | undefined>(undefined);
+/** The message the user is likely to send next, once the agent has finished a turn; absent otherwise. */
+export const ChatPromptSuggestionContext = createContext<string | undefined>(undefined);
 
 export const useChatMessages = (): MastraDBMessage[] => useContext(ChatMessagesContext).messages;
 export const useChatRunning = (): RunningContextValue => useContext(ChatRunningContext);
@@ -82,3 +84,4 @@ export const useChatSend = (): SendContextValue['send'] => useContext(ChatSendCo
 export const useChatModelContext = (): SendContextValue['setModelContext'] =>
   useContext(ChatSendContext).setModelContext;
 export const useChatTasks = (): TaskItem[] => useContext(ChatTasksContext).tasks;
+export const useChatPromptSuggestion = (): string | undefined => useContext(ChatPromptSuggestionContext);
