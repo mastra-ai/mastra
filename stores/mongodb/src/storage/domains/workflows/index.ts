@@ -1735,9 +1735,11 @@ export class WorkflowsStorageMongoDB extends WorkflowsStorage {
         const { matchedCount, upsertedCount } = await update();
         if (matchedCount || upsertedCount) return true;
         if (requireStoredRun) return false;
+        const isStored = () => collection.findOne(run, { projection: { _id: 1 }, readPreference: 'primary', session });
         // The run is stored: its guards refused the write, or another first write landed since.
-        if (await collection.findOne(run, { projection: { _id: 1 }, readPreference: 'primary', session })) {
-          return (await update()).matchedCount > 0;
+        if (await isStored()) {
+          if ((await update()).matchedCount) return true;
+          if (await isStored()) return false;
         }
         await collection.insertOne({ ...row, ...created }, { ignoreUndefined: true, session });
         return true;

@@ -125,6 +125,39 @@ describe('MongoDB workflow snapshot writes', () => {
     expect((await load(runId))?.appliedTriggerEventIds).toEqual(['$first', 'second']);
   });
 
+  it('stores a first write when another server creates and deletes the run meanwhile', async () => {
+    const client = new MongoClient(uri);
+    const runId = randomUUID();
+    const snapshot = { runId, status: 'running', context: {}, value: {} } as unknown as WorkflowRunState;
+    let updates = 0;
+    const getCollection = async (name: string) =>
+      new Proxy(client.db(dbName).collection(name), {
+        get(collection, key) {
+          const value = Reflect.get(collection, key, collection);
+          if (key !== 'updateOne') return typeof value === 'function' ? value.bind(collection) : value;
+          return async (...args: unknown[]) => {
+            updates++;
+            if (updates === 2) await workflows.deleteWorkflowRunById({ workflowName, runId });
+            const result = await value.apply(collection, args);
+            if (updates === 1) await workflows.persistWorkflowSnapshot({ workflowName, runId, snapshot });
+            return result;
+          };
+        },
+      });
+    const connectorHandler = { getCollection, close: () => client.close() } as any;
+    const slow = new MongoDBStore({ id: 'slow-writer', connectorHandler, disableInit: true });
+    try {
+      const writer = (await slow.getStore('workflows'))!;
+      const write = { workflowName, runId, snapshot, expectedStatus: 'running' as const };
+
+      expect(await writer.persistWorkflowSnapshot(write)).toBe(true);
+      expect(updates).toBe(2);
+      expect(await load(runId)).toMatchObject({ status: 'running' });
+    } finally {
+      await slow.close();
+    }
+  });
+
   it('does not bring back a deleted run when the write requires a stored one', async () => {
     const { runId, stored } = await seed();
     await workflows.deleteWorkflowRunById({ workflowName, runId });
