@@ -24,7 +24,8 @@ import {
   extractTasksFromToolResultChunk,
 } from './extract-tasks';
 import { extractRunIdFromMessages } from './extractRunIdFromMessages';
-import { mergeHistoryIntoConversation, mergeReconnectHistory } from './merge-history';
+import { isStoredChunk, mergeHistoryIntoConversation, mergeReconnectHistory } from './merge-history';
+import type { StreamedStep } from './merge-history';
 import { convertSignalDataToBase64String } from './signal-data';
 import type { ClientToolsInput, ClientToolsResolver, ModelSettings } from './types';
 import { createUserMessage } from './user-message';
@@ -482,6 +483,9 @@ export const useChat = ({
   const liveRunId = useRef<string | undefined>(undefined);
   const abortedRunIds = useRef(new Set<string>());
   const liveRunFinished = useRef(false);
+  const streamedStep = useRef<StreamedStep | undefined>(undefined);
+  // When the first step this page streamed of each message started: history holds the ones before it.
+  const streamedFrom = useRef<ReadonlyMap<string, number>>(new Map());
   const pendingRunStatuses = useRef<Map<string, ThreadRunStatusChunk> | undefined>(undefined);
   const [isAwaitingToolApproval, setIsAwaitingToolApproval] = useState(false);
 
@@ -544,12 +548,14 @@ export const useChat = ({
 
     if (sameThread) {
       const latestRunId = liveRunId.current;
+      const streamedSteps = streamedFrom.current;
       setMessages(current =>
         mergeHistoryIntoConversation({
           conversation: current,
           history: formattedMessages,
           previousHistory: previous.formattedMessages,
           latestRunId,
+          streamedFrom: streamedSteps,
         }),
       );
       setTasks(liveTasks.current ?? extractLatestTasksFromMessages(formattedMessages));
@@ -563,6 +569,8 @@ export const useChat = ({
       liveApprovalIds.current.clear();
       liveRunId.current = undefined;
       liveRunFinished.current = false;
+      streamedStep.current = undefined;
+      streamedFrom.current = new Map();
       if (previous) setIsRunning(false);
       setMessages(formattedMessages);
       setTasks(extractLatestTasksFromMessages(formattedMessages));
@@ -694,7 +702,18 @@ export const useChat = ({
       // same run id. Tool updates addressed by tool-call id still apply.
       if (runId && abortedRunIds.current.has(runId) && LATE_MODEL_OUTPUT.has(chunk.type)) return;
       if (runId && chunk.type === 'abort') abortedRunIds.current.add(runId);
+      if (chunk.type === 'step-start') {
+        const { messageId, startedAt } = chunk.payload ?? {};
+        streamedStep.current = runId && messageId ? { runId, messageId, startedAt } : undefined;
+        if (messageId && startedAt !== undefined && !streamedFrom.current.has(messageId)) {
+          streamedFrom.current = new Map(streamedFrom.current).set(messageId, startedAt);
+        }
+      }
+      // From here on the step writes what nobody stored yet.
+      if (chunk.type === 'tool-call-resumed') streamedStep.current = undefined;
+      const step = streamedStep.current?.runId === runId ? streamedStep.current : undefined;
       setMessages(prev => {
+        if (isStoredChunk(chunk, prev, step)) return prev;
         // A failure already shown is replayed when the stream reopens: once is enough.
         if (chunk.type === 'error' && runId && showsFailure(prev, runId, chunk.payload.error)) return prev;
         const metadata = { mode: 'stream' as const, runId };
@@ -914,6 +933,7 @@ export const useChat = ({
                   const previousHistory = lastHydration.current?.formattedMessages ?? [];
                   // The run the page follows now: history's active run, adopted above, or the one it followed last.
                   const latestRunId = liveRunId.current;
+                  const streamedSteps = streamedFrom.current;
                   setMessages(current =>
                     mergeHistoryIntoConversation({
                       conversation: current,
@@ -921,6 +941,7 @@ export const useChat = ({
                       previousHistory,
                       activeRunId: isReconnect ? interruptedRunId : undefined,
                       latestRunId,
+                      streamedFrom: streamedSteps,
                     }),
                   );
                   setSubscriptionHistory({

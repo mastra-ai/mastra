@@ -3,7 +3,7 @@ import type { ChunkType } from '@mastra/core/stream';
 import { describe, expect, it } from 'vitest';
 import { CLIENT_MESSAGE_ID_KEY } from '../lib/mastra-db';
 import { accumulateChunk } from '../lib/mastra-db/accumulator';
-import { mergeHistoryIntoConversation } from './merge-history';
+import { isStoredChunk, mergeHistoryIntoConversation } from './merge-history';
 
 const runId = 'run-1';
 const chunk = (type: string, payload: Record<string, unknown> = {}) =>
@@ -158,5 +158,156 @@ describe('opening on history after a run ended unstored while the page could not
       'msg-2',
       'user-3',
     ]);
+  });
+});
+
+// A stream opened mid-run sends again every step that hasn't finished, and leaves out the ones that were saved.
+describe('opening on a reply whose steps come from both history and the stream', () => {
+  const messageId = 'msg-1';
+  const startedAt = 2_000;
+  const step = { runId, messageId, startedAt };
+  const text = (value: string, createdAt?: number) => ({ type: 'text' as const, text: value, createdAt });
+  const tool = (toolCallId: string, createdAt?: number) => ({
+    type: 'tool-invocation' as const,
+    toolInvocation: { state: 'call' as const, toolCallId, toolName: 'refund', args: {} },
+    createdAt,
+  });
+  const progress = (percent: number, createdAt?: number) => ({
+    type: 'data-progress' as const,
+    data: { percent },
+    createdAt,
+  });
+  const reply = (parts: object[], metadata: Record<string, unknown> = {}) =>
+    ({
+      id: messageId,
+      role: 'assistant',
+      createdAt: new Date('2026-11-28T00:00:00Z'),
+      // The page leaves out the time of what it builds from the stream.
+      content: { format: 2, parts: JSON.parse(JSON.stringify(parts)), metadata },
+    }) as MastraDBMessage;
+
+  const textChunk = chunk('text-delta', { id: 'x1', text: 'Found' });
+  const reasoningChunk = chunk('reasoning-delta', { id: 'r1', text: 'Hmm' });
+  const toolChunk = chunk('tool-call', { toolCallId: 't2', toolName: 'refund', args: {} });
+  const progressChunk = { ...chunk('data-progress'), data: { percent: 50 } } as unknown as ChunkType;
+
+  describe('when history came first', () => {
+    const isStored = (
+      sent: ChunkType,
+      parts: object[],
+      sentStep: typeof step | Omit<typeof step, 'startedAt'> = step,
+    ) => isStoredChunk(sent, [user, reply(parts)], sentStep);
+
+    it('leaves out what history holds of the step', () => {
+      const parts = [
+        text('Looking', 1_100),
+        tool('t1', 1_200),
+        text('Found', 2_100),
+        tool('t2', 2_100),
+        progress(50, 2_200),
+      ];
+      const sent = [textChunk, reasoningChunk, toolChunk, progressChunk];
+      expect(sent.map(c => isStored(c, parts))).toEqual([true, true, true, true]);
+    });
+
+    it('adds a step that is not stored yet, even with the words of an earlier one', () => {
+      const parts = [text('Found', 1_100), tool('t1', 1_200), progress(50, 1_300)];
+      const sent = [textChunk, reasoningChunk, toolChunk, progressChunk];
+      expect(sent.map(c => isStored(c, parts))).toEqual([false, false, false, false]);
+    });
+
+    it("does not take an earlier step's tool call, stored again when the run went on, for the step", () => {
+      expect(isStored(textChunk, [text('Looking', 1_100), tool('t1', 2_500)])).toBe(false);
+    });
+
+    it('does not take what a tool reported, stored before the step was, for the step', () => {
+      expect(isStored(textChunk, [progress(10, 2_100)])).toBe(false);
+      expect(isStored(progressChunk, [progress(10, 2_100)])).toBe(false);
+    });
+
+    it('goes on with a step the page itself streamed', () => {
+      expect(isStored(textChunk, [text('Fou')])).toBe(false);
+      expect(isStored(toolChunk, [tool('t2')])).toBe(false);
+    });
+
+    it('takes what becomes of a stored tool call', () => {
+      const sent = ['tool-call-approval', 'tool-call-suspended', 'tool-result', 'tool-error'].map(type =>
+        chunk(type, { toolCallId: 't2', toolName: 'refund' }),
+      );
+      expect(sent.map(c => isStored(c, [tool('t2', 2_100)]))).toEqual([false, false, false, false]);
+    });
+
+    it('goes by the tool call alone when the server did not say when the step started', () => {
+      const parts = [text('Found', 2_100), tool('t2', 2_100)];
+      const unknown = { runId, messageId };
+      expect([textChunk, toolChunk].map(c => isStored(c, parts, unknown))).toEqual([false, true]);
+    });
+  });
+
+  describe('when the stream came first', () => {
+    const merge = (live: MastraDBMessage, stored: MastraDBMessage, streamedFrom = new Map([[messageId, startedAt]])) =>
+      mergeHistoryIntoConversation({
+        conversation: [live],
+        history: [user, stored],
+        previousHistory: [],
+        latestRunId: runId,
+        streamedFrom,
+      });
+    const shown = (conversation: MastraDBMessage[]) =>
+      conversation
+        .filter(({ role }) => role === 'assistant')
+        .flatMap(({ content }) =>
+          content.parts.map(part =>
+            part.type === 'text'
+              ? part.text
+              : part.type === 'tool-invocation'
+                ? part.toolInvocation.toolCallId
+                : part.type,
+          ),
+        );
+    const firstStep = [text('Looking', 1_100), tool('t1', 1_200)];
+
+    it('puts the steps the stream left out above the ones it sent', () => {
+      expect(shown(merge(reply([text('Found')]), reply(firstStep)))).toEqual(['Looking', 't1', 'Found']);
+    });
+
+    it('shows a step that both hold once', () => {
+      const stored = reply([...firstStep, text('Found', 2_100), tool('t2', 2_100)]);
+      expect(shown(merge(reply([text('Found'), tool('t2')]), stored))).toEqual(['Looking', 't1', 'Found', 't2']);
+    });
+
+    it('shows a step without a word that both hold once', () => {
+      const stored = reply([...firstStep, tool('t2', 2_100)]);
+      expect(shown(merge(reply([tool('t2')]), stored))).toEqual(['Looking', 't1', 't2']);
+    });
+
+    it("keeps an earlier step's tool call that was stored again when the run went on", () => {
+      const stored = reply([text('Looking', 1_100), tool('t1', 2_500)]);
+      expect(shown(merge(reply([text('Found')]), stored))).toEqual(['Looking', 't1', 'Found']);
+    });
+
+    it('adds them once when history is read again', () => {
+      const stored = reply(firstStep);
+      const [, merged] = merge(reply([text('Found')]), stored);
+      expect(merge(merged!, stored)[1]).toBe(merged);
+    });
+
+    it('leaves a reply the page streamed from its first step as it is', () => {
+      const live = reply([text('Found'), tool('t2')]);
+      const stored = reply([{ type: 'step-start', createdAt: 1_900 }, text('Found', 2_100), tool('t2', 2_100)]);
+      expect(merge(live, stored)[1]).toBe(live);
+    });
+
+    it('does not ask again for an approval the stream has moved past', () => {
+      const pendingToolApprovals = { t1: { toolCallId: 't1' } };
+      const stored = reply(firstStep, { pendingToolApprovals, requireApprovalMetadata: pendingToolApprovals, kept: 1 });
+      const [, merged] = merge(reply([text('Found')], { mode: 'stream' }), stored);
+      expect(merged?.content.metadata).toEqual({ mode: 'stream', kept: 1 });
+    });
+
+    it('keeps what the page streamed when the server did not say when its steps started', () => {
+      const live = reply([text('Found')]);
+      expect(merge(live, reply(firstStep), new Map())[1]).toBe(live);
+    });
   });
 });

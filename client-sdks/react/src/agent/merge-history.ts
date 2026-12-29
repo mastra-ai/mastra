@@ -1,5 +1,7 @@
 import type { MastraDBMessage } from '@mastra/core/agent/message-list';
+import type { ChunkType } from '@mastra/core/stream';
 import { CLIENT_MESSAGE_ID_KEY } from '../lib/mastra-db';
+import type { MastraDBMessageMetadata } from '../lib/mastra-db';
 import { isRecord } from './extract-tasks';
 
 const liveClientMessageId = (message: MastraDBMessage): string | undefined => {
@@ -15,12 +17,117 @@ const storedClientMessageId = (message: MastraDBMessage): string | undefined => 
   return typeof clientMessageId === 'string' ? clientMessageId : undefined;
 };
 
+type Part = MastraDBMessage['content']['parts'][number];
+
+/** The step a run is streaming: the message it is saved in, and when the server started it, by the server's clock. */
+export type StreamedStep = { runId: string; messageId: string; startedAt?: number };
+
+const TOOL_CALL_CHUNKS = new Set<string>([
+  'tool-call',
+  'tool-call-input-streaming-start',
+  'tool-call-delta',
+  'tool-call-input-streaming-end',
+]);
+
+const WRITING_CHUNKS = new Set<string>([
+  'text-start',
+  'text-delta',
+  'text-end',
+  'reasoning-start',
+  'reasoning-delta',
+  'reasoning-end',
+  'reasoning-signature',
+  'redacted-reasoning',
+  'source',
+  'file',
+]);
+
+const isDataPart = (part: Part) => part.type.startsWith('data-');
+
+// The server stamps the parts it stores. The ones the page builds from the stream have no time.
+const isStoredPart = (part: Part) => 'createdAt' in part || 'updatedAt' in part;
+
+const isStoredSince = (part: Part, startedAt: number) =>
+  'createdAt' in part && typeof part.createdAt === 'number' && part.createdAt >= startedAt;
+
+// Tells which step a part is from. A tool call can't: resuming a run stamps its older ones again. Nor can a step's
+// marker, which is stored before the step starts, nor a data part, which can be stored before the step's text is.
+const isWritingSince = (part: Part, startedAt: number) =>
+  part.type !== 'tool-invocation' && part.type !== 'step-start' && !isDataPart(part) && isStoredSince(part, startedAt);
+
+const isSameData = (part: Part, other: { type: string; data?: unknown }) =>
+  part.type === other.type && 'data' in part && JSON.stringify(part.data) === JSON.stringify(other.data);
+
+const isSamePart = (part: Part, other: Part) =>
+  part.type === 'tool-invocation'
+    ? other.type === 'tool-invocation' && part.toolInvocation.toolCallId === other.toolInvocation.toolCallId
+    : isDataPart(part) && isSameData(part, other);
+
+/**
+ * Whether the conversation holds what this chunk adds, from history. A stream opened mid-run sends again every step
+ * that hasn't finished, and one that waits on the user is stored by then: added again, it would show twice. A step's
+ * text, reasoning and tool calls are stored together once the model wrote them all, so one stored part tells for the step.
+ */
+export const isStoredChunk = (chunk: ChunkType, conversation: MastraDBMessage[], step: StreamedStep | undefined) => {
+  const isToolCall = TOOL_CALL_CHUNKS.has(chunk.type);
+  const isWriting = WRITING_CHUNKS.has(chunk.type);
+  if (!step || !(isToolCall || isWriting || chunk.type.startsWith('data-'))) return false;
+  const parts = conversation.find(message => message.id === step.messageId)?.content.parts ?? [];
+  const { startedAt = Infinity } = step;
+  if (isWriting) return parts.some(part => isWritingSince(part, startedAt));
+  if (isToolCall) {
+    const { toolCallId } = (chunk as { payload: { toolCallId: string } }).payload;
+    return parts.some(
+      part => part.type === 'tool-invocation' && part.toolInvocation.toolCallId === toolCallId && isStoredPart(part),
+    );
+  }
+  return parts.some(part => isStoredSince(part, startedAt) && isSameData(part, chunk));
+};
+
+/**
+ * A reply the page streamed before history arrived, with the steps history holds from before that. A stream opened
+ * mid-run leaves out the steps that were saved, and sends all of the ones after: history gives the first, the stream
+ * the rest.
+ */
+const withStoredSteps = (live: MastraDBMessage, stored: MastraDBMessage, streamedFrom?: number): MastraDBMessage => {
+  const { parts } = live.content;
+  // Built on the stored reply already.
+  if (parts.some(isStoredPart)) return live;
+  const isStepStreamed = streamedFrom !== undefined;
+  // The stream didn't say when the steps it sent started, so which of the stored ones they are can't be told.
+  if (!isStepStreamed && !parts.every(isDataPart)) return live;
+
+  const end = isStepStreamed ? stored.content.parts.findIndex(part => isWritingSince(part, streamedFrom)) : -1;
+  const before = (end === -1 ? stored.content.parts : stored.content.parts.slice(0, end)).filter(
+    part => !parts.some(streamed => isSamePart(part, streamed)),
+  );
+  // The step's own marker, at most: the page streamed the whole reply.
+  if (before.every(part => part.type === 'step-start')) return live;
+
+  const metadata = { ...stored.content.metadata } as MastraDBMessageMetadata;
+  if (isStepStreamed) {
+    // What the reply waits for belongs to its last step. The stream sends that one, and what became of it.
+    delete metadata.pendingToolApprovals;
+    delete metadata.requireApprovalMetadata;
+    delete metadata.suspendedTools;
+  }
+  return {
+    ...live,
+    content: {
+      ...live.content,
+      parts: [...before, ...parts],
+      metadata: { ...metadata, ...live.content.metadata },
+    },
+  };
+};
+
 export const mergeHistoryIntoConversation = ({
   conversation,
   history,
   previousHistory,
   activeRunId,
   latestRunId,
+  streamedFrom,
 }: {
   conversation: MastraDBMessage[];
   history: MastraDBMessage[];
@@ -37,6 +144,8 @@ export const mergeHistoryIntoConversation = ({
    * stored since, so the latest run goes on into its own message.
    */
   latestRunId?: string;
+  /** When the first step the page streamed of each message started, by message id. */
+  streamedFrom?: ReadonlyMap<string, number>;
 }): MastraDBMessage[] => {
   const previousById = new Map(previousHistory.map(message => [message.id, message]));
   const fromActiveRun = (message: MastraDBMessage) =>
@@ -49,7 +158,11 @@ export const mergeHistoryIntoConversation = ({
 
   const mergedHistory = history.map(message => {
     const liveCopy = liveById.get(message.id);
-    if (liveCopy) return liveCopy;
+    if (liveCopy) {
+      return liveCopy.role === 'assistant'
+        ? withStoredSteps(liveCopy, message, streamedFrom?.get(message.id))
+        : liveCopy;
+    }
     const clientMessageId = storedClientMessageId(message);
     if (!clientMessageId || !liveClientMessageIds.has(clientMessageId)) return message;
     // Rows key on the client id; keeping it stops the user row remounting mid-answer.
