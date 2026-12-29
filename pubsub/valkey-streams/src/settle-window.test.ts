@@ -14,7 +14,10 @@ afterEach(() => {
 // pending over several reclaim passes after ack() was called.
 it('does not redeliver an entry while its ack is still being settled', async () => {
   const evalScript = ValkeyStreamsClient.prototype.eval;
-  vi.spyOn(ValkeyStreamsClient.prototype, 'eval').mockImplementation(async function (...args) {
+  vi.spyOn(ValkeyStreamsClient.prototype, 'eval').mockImplementation(async function (
+    this: ValkeyStreamsClient,
+    ...args
+  ) {
     if (args[0].includes('redis.pcall("XPENDING"')) await sleep(500);
     return evalScript.apply(this, args);
   });

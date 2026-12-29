@@ -13,10 +13,12 @@ const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 it('does not redeliver an entry while its ack is still being settled', async () => {
   const client = createClient({ url: REDIS_URL }) as RedisClientType;
   const evalScript = client.eval.bind(client);
-  client.eval = (async (...args: Parameters<typeof evalScript>) => {
-    if (String(args[0]).includes('redis.pcall("XPENDING"')) await sleep(500);
-    return evalScript(...args);
-  }) as typeof client.eval;
+  Object.assign(client, {
+    eval: async (...args: Parameters<typeof evalScript>) => {
+      if (String(args[0]).includes('redis.pcall("XPENDING"')) await sleep(500);
+      return evalScript(...args);
+    },
+  });
   const pubsub = new RedisStreamsPubSub({
     client,
     keyPrefix: `settle-window-${randomUUID()}`,
