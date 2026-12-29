@@ -11,9 +11,7 @@ packages:
 
 :::warning[Deprecated: memory and workflows]
 
-Storing `memory` and `workflows` in Elasticsearch is deprecated. Use [PostgreSQL](/integrations/databases/postgresql) or [libSQL](/integrations/databases/libsql) for them.
-
-Elasticsearch can't update a run atomically or hold it for one server. Evented workflows throw in `createRun()`, and evented agents fall back to the in-process engine. When [durable agents](/docs/harness/durable-agents#run-ownership) run on several servers, writes from a server that lost a run aren't rejected.
+Storing `memory` and `workflows` in Elasticsearch is deprecated. Use [another storage](/reference/storage/compatibility) for them instead.
 
 :::
 
@@ -133,4 +131,4 @@ The script prints `Storage works`. If it throws, check `ELASTICSEARCH_URL`, the 
 
 ## Managed indexes
 
-Each Mastra table is one index of the same name, such as `mastra_scorers`, created on first use. Records are stored as JSON documents, so you don't manage index mappings. Reads return the latest write, because every write refreshes the index.
+Each Mastra table is one index of the same name, such as `mastra_scorers`, created on first use. Records are stored as JSON documents, so you don't manage index mappings.

@@ -141,8 +141,6 @@ The script prints `Storage works`. If it throws, check the `url` and, for a remo
 
 - A thread has one active run at a time. After a crash, another process can take the thread over.
 - A [signal](/docs/signals/overview) sent to a running evented agent is stored in the database and reaches the run on any process.
-- An evented step that's delivered twice doesn't save its result twice.
-- Thread metadata updates from several processes are merged. libSQL doesn't support atomic merges of [working memory](/docs/memory/working-memory#concurrent-updates), so those updates can overwrite each other.
 
 The processes also need a [shared PubSub backend and server cache](/docs/signals/running-across-processes#configuration).
 

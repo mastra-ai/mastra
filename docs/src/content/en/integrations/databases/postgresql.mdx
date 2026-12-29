@@ -145,8 +145,7 @@ The script prints `Storage works`. If it throws, check `DATABASE_URL` and that t
 
 - A thread has one active run at a time. After a crash, another server can take the thread over.
 - A [signal](/docs/signals/overview) sent to a running evented agent is stored in the database and reaches the run on any server.
-- An evented step that's delivered twice doesn't save its result twice.
-- Working memory and thread metadata updates from several servers are merged. PostgreSQL supports atomic merges.
+- [Working memory](/docs/memory/working-memory#concurrent-updates) updates from several servers are merged atomically.
 
 The servers also need a [shared PubSub backend and server cache](/docs/signals/running-across-processes#configuration).
 

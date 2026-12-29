@@ -28,5 +28,5 @@ function withBadges(node: React.ReactNode): React.ReactNode {
 
 /** Shows the cells `Yes`, `Partial`, `No` and `Deprecated` of a Markdown table as badges. */
 export function CompatibilityTable({ children }: React.PropsWithChildren) {
-  return <div className="[--ifm-table-cell-padding:0.5rem]">{withBadges(children)}</div>
+  return <div className="[&_td]:px-2! [&_th]:px-2!">{withBadges(children)}</div>
 }

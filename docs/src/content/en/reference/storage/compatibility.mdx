@@ -43,9 +43,9 @@ Some features need extra setup, which is on the storage's page. To use more than
 
 [^trace-queries]: Traces are saved and listed, but you can't [search or group them with queries](/reference/observability/tracing/advanced-queries).
 
-[^tenants]: `forTenant()` throws, so schedules can't be kept apart by tenant.
+[^tenants]: Schedules can't be kept apart by tenant with `forTenant()`.
 
-[^om-copy]: Cloning or branching a thread that has observations fails, and so does `updateObservationalMemoryConfig()`.
+[^om-copy]: Threads with observations can't be cloned or branched, and `updateObservationalMemoryConfig()` isn't available.
 
 [^dynamic]: [Dynamic workflows](/docs/workflows/dynamic-workflows) aren't saved, so they're gone after a restart.
 
@@ -59,7 +59,7 @@ Some features need extra setup, which is on the storage's page. To use more than
 
 [^logs-only]: Logs only.
 
-[^no-evented]: Evented workflows don't run, and evented agents use the default engine. Durable agents need PubSub [leases](/docs/signals/running-across-processes#thread-ownership-and-leases) on several servers, and `storageVersion: 2` isn't available.
+[^no-evented]: Evented workflows and agents aren't supported. Durable agents need PubSub [leases](/docs/signals/running-across-processes#thread-ownership-and-leases) on several servers, and `storageVersion: 2` isn't available.
 
 [^local-file]: The database is a local file, and only one process can use it.
 
