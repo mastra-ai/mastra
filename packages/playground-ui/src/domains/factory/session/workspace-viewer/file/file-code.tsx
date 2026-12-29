@@ -113,19 +113,21 @@ export function FileCode({ path, content, language, added, edit, following, view
     tokens: lineTokens(line, passes),
   });
 
+  // A small file is drawn whole, so the browser's own search finds everything in it.
+  const nearViewportRef = content.length > MAX_HIGHLIGHT_LENGTH ? viewportRef : undefined;
   const endRef = useEndInSight(viewportRef, following ? edit?.toolCallId : undefined, typed.length);
 
   return (
     <pre aria-label={path} className="m-0 w-max min-w-full pb-16 text-body-sm [tab-size:2] text-foreground">
       <code className="block font-[inherit]" style={{ minWidth: `calc(${longest}ch + 6rem)` }}>
-        <CodeRows lines={coloredBefore} />
-        <CodeRows lines={removed.map(line => color(line, [filePass, editPass]))} />
+        <CodeRows lines={coloredBefore} viewportRef={nearViewportRef} />
+        <CodeRows lines={removed.map(line => color(line, [filePass, editPass]))} viewportRef={nearViewportRef} />
         <CodeRows
           lines={typed.map(line => color(line, [editPass, filePass]))}
           typing={edit?.typing}
           endRef={edit ? endRef : undefined}
         />
-        <CodeRows lines={coloredAfter} />
+        <CodeRows lines={coloredAfter} viewportRef={nearViewportRef} />
       </code>
     </pre>
   );

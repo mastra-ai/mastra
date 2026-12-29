@@ -1,8 +1,9 @@
 import { memo } from 'react';
-import type { Ref } from 'react';
+import type { Ref, RefObject } from 'react';
 
 import type { CodeLine, CodeLineTone } from './code-lines';
 import type { HighlightToken } from '@/ds/components/CodeEditor';
+import { useInView } from '@/hooks/use-in-view';
 import { cn } from '@/lib/utils';
 
 const CHUNK_LINES = 64;
@@ -10,6 +11,8 @@ const CHUNK_LINES = 64;
 export interface ColoredLine extends CodeLine {
   tokens: readonly HighlightToken[];
 }
+
+const heightOf = (lines: readonly ColoredLine[]) => `${lines.length * 1.25}rem`;
 
 const rowClass = cn(
   'relative me-6 block h-5 ps-16 whitespace-pre',
@@ -91,7 +94,7 @@ const CodeChunk = memo(
     return (
       <span
         className="block [content-visibility:auto]"
-        style={{ containIntrinsicBlockSize: `auto ${lines.length * 1.25}rem` }}
+        style={{ containIntrinsicBlockSize: `auto ${heightOf(lines)}` }}
       >
         {lines.map((line, at) => (
           <CodeRow key={at} line={line} typing={typing && at === lines.length - 1} />
@@ -105,26 +108,48 @@ const CodeChunk = memo(
     previous.lines.every((line, at) => sameLine(line, next.lines[at])),
 );
 
-/** Lines of code in chunks; `typing` draws the agent's cursor at their end, and `endRef` marks it. */
+/** Holds a chunk's place, and draws its lines while they are within a screen of showing. */
+function ChunkNearScreen({
+  lines,
+  viewportRef,
+}: {
+  lines: readonly ColoredLine[];
+  viewportRef: RefObject<HTMLElement | null>;
+}) {
+  const { inView, setRef } = useInView({ root: viewportRef, rootMargin: '100%' });
+  return (
+    <span ref={setRef} className="block" style={{ height: heightOf(lines) }}>
+      {inView ? <CodeChunk lines={lines} typing={false} /> : null}
+    </span>
+  );
+}
+
+/**
+ * Lines of code in chunks; `typing` draws the agent's cursor at their end, and `endRef` marks it. Given what they
+ * scroll in, only the chunks near the screen are drawn.
+ */
 export const CodeRows = memo(function CodeRows({
   lines,
   typing = false,
   endRef,
+  viewportRef,
 }: {
   lines: readonly ColoredLine[];
   typing?: boolean;
   endRef?: Ref<HTMLSpanElement>;
+  viewportRef?: RefObject<HTMLElement | null>;
 }) {
   const chunks = Array.from({ length: Math.ceil(lines.length / CHUNK_LINES) }, (_, at) => at);
   return (
     <>
-      {chunks.map(at => (
-        <CodeChunk
-          key={at}
-          lines={lines.slice(at * CHUNK_LINES, (at + 1) * CHUNK_LINES)}
-          typing={typing && at === chunks.length - 1}
-        />
-      ))}
+      {chunks.map(at => {
+        const chunk = lines.slice(at * CHUNK_LINES, (at + 1) * CHUNK_LINES);
+        return viewportRef ? (
+          <ChunkNearScreen key={at} lines={chunk} viewportRef={viewportRef} />
+        ) : (
+          <CodeChunk key={at} lines={chunk} typing={typing && at === chunks.length - 1} />
+        );
+      })}
       {endRef ? <span ref={endRef} aria-hidden className="block" /> : null}
     </>
   );

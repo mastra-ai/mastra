@@ -22,6 +22,7 @@ export function FilesPane({
   data,
   editedPath,
   repositoryProviders,
+  onSearchClose,
   unavailable,
 }: {
   state: WorkspaceViewerState;
@@ -29,6 +30,7 @@ export function FilesPane({
   /** The file the agent is editing. */
   editedPath?: string;
   repositoryProviders?: RepositoryProviders;
+  onSearchClose: () => void;
   unavailable: UnavailableRenderer;
 }) {
   const { filePath, openFolders, showHidden, query, actions } = state;
@@ -68,6 +70,7 @@ export function FilesPane({
           index={data.index}
           query={query}
           onQueryChange={actions.setQuery}
+          onClose={onSearchClose}
           marks={marks}
           onOpenFile={actions.openFile}
           unavailable={unavailable}

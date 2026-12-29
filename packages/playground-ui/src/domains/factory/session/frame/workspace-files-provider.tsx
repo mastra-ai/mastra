@@ -55,9 +55,10 @@ export function WorkspaceFilesProvider({
   const readsChanges = panelToggle?.open === true || (Boolean(workspacePath) && awakeWorkspace === workspacePath);
   const setOpen = (next: boolean) => setToggled({ layoutRevision, open: next });
 
-  // Kept here because the chat gives way to a larger card. Another workspace starts over, as its card does.
+  // Kept here because the chat gives way to a larger card. Leaving a workspace forgets it, as its card starts over.
   const panelKey = workspacePanelKey({ workspacePath, threadId });
   const [sized, setSized] = useState<{ panelKey: string; size: WorkspacePanelSize }>();
+  if (sized && sized.panelKey !== panelKey) setSized(undefined);
   const cardSize = sized?.panelKey === panelKey ? sized.size : undefined;
   const setCardSize = useCallback((size: WorkspacePanelSize) => setSized({ panelKey, size }), [panelKey]);
 

@@ -46,9 +46,9 @@ export const FileTree = memo(function FileTree({
 }: FileTreeProps) {
   const state = { open: openFolders, listings: folders, showHidden };
   // A folder holding nothing but another one opens it too, once it is read.
-  const toOpen = foldersToOpen(state).join('\n');
+  const toOpen = foldersToOpen(state).join('\0');
   useEffect(() => {
-    if (toOpen) toOpen.split('\n').forEach(path => onFolderOpenChange(path, true));
+    if (toOpen) toOpen.split('\0').forEach(path => onFolderOpenChange(path, true));
   }, [toOpen, onFolderOpenChange]);
 
   if (root.status === 'failed') return <CenteredNote tone="destructive">{root.message}</CenteredNote>;

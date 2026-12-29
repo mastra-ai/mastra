@@ -10,7 +10,8 @@ import { SearchInput } from '@/ds/components/SearchInput';
 interface FileSearchProps {
   index: WorkspaceViewerData['index'];
   query: string;
-  onQueryChange: (query: string | undefined) => void;
+  onQueryChange: (query: string) => void;
+  onClose: () => void;
   marks: ChangeMarks;
   onOpenFile: (path: string) => void;
   unavailable: UnavailableRenderer;
@@ -19,8 +20,21 @@ interface FileSearchProps {
 }
 
 /** Finds a file by name: a field, then what matches in place of the tree. */
-export function FileSearch({ index, query, onQueryChange, marks, onOpenFile, unavailable, children }: FileSearchProps) {
-  const finder = useFileFinder({ query, onQueryChange, index, boost: marks.files, onOpen: onOpenFile });
+export function FileSearch({
+  index,
+  query,
+  onQueryChange,
+  onClose,
+  marks,
+  onOpenFile,
+  unavailable,
+  children,
+}: FileSearchProps) {
+  const open = (path: string) => {
+    onOpenFile(path);
+    onClose();
+  };
+  const finder = useFileFinder({ query, onClose, index, boost: marks.files, onOpen: open });
   return (
     <>
       <div className="shrink-0 px-2 pb-1.5">
@@ -31,7 +45,7 @@ export function FileSearch({ index, query, onQueryChange, marks, onOpenFile, una
           placeholder="Go to file"
           value={query}
           onValueChange={onQueryChange}
-          onClose={() => onQueryChange(undefined)}
+          onClose={onClose}
           onKeyDown={finder.onKeyDown}
           role="combobox"
           aria-autocomplete="list"

@@ -1139,6 +1139,17 @@ describe('live session file tree', () => {
     expect((await request('file', 'workspacePath=unknown&path=README.md')).status).toBe(403);
   });
 
+  it('answers a checkout that git cannot read as a server error, whatever git says about it', async () => {
+    const { parent } = await seedHostCheckouts();
+    await rm(join(parent, 'repo'), { recursive: true });
+    const { deps } = makeSessionFs({ session: makeSession() });
+    const files = await requestSessionRoute('/web/workspace/files', deps);
+
+    const response = await files(`?workspacePath=${makeSession().sessionId}`);
+    expect((await response.json()).error).toContain('No such file or directory');
+    expect(response.status).toBe(500);
+  });
+
   it("refuses another user's private session before touching its sandbox", async () => {
     const { executeCommand } = await seedHostCheckouts();
     const { deps } = makeSessionFs({ session: makeSession({ visibility: 'private' }) });

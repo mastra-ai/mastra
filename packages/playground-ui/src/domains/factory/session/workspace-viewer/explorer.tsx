@@ -66,6 +66,11 @@ export function Explorer({ state, data, subject, agentName, repositoryProviders,
   const setChangeFolderOpen = useCallback((path: string, open: boolean) => {
     setChangeFolders(previous => ({ ...previous, [path]: open }));
   }, []);
+  const searchButtonRef = useRef<HTMLButtonElement>(null);
+  const closeSearch = () => {
+    actions.setQuery(undefined);
+    searchButtonRef.current?.focus();
+  };
   const changes = patches.status === 'ready' && patches.value.changes.length > 0 ? patches.value : undefined;
 
   const back = (
@@ -92,7 +97,7 @@ export function Explorer({ state, data, subject, agentName, repositoryProviders,
       {!twoPanes && inChanges && changes ? (
         <JumpToFile changes={changes} repositoryProviders={repositoryProviders} onJump={jump} />
       ) : null}
-      <ExplorerActions state={state} data={data} />
+      <ExplorerActions state={state} data={data} searchButtonRef={searchButtonRef} />
     </div>
   );
 
@@ -115,6 +120,7 @@ export function Explorer({ state, data, subject, agentName, repositoryProviders,
       data={data}
       editedPath={editedPath}
       repositoryProviders={repositoryProviders}
+      onSearchClose={closeSearch}
       unavailable={unavailable}
     />
   );
