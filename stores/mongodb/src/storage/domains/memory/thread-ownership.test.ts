@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { createSampleMessageV2 } from '@internal/storage-test-utils';
 import type { MemoryStorage } from '@mastra/core/storage';
+import { Memory } from '@mastra/memory';
 import { MongoClient } from 'mongodb';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { MongoDBStore } from '../../index';
@@ -83,6 +84,37 @@ describe.each(deployments)('MongoDB memory shared by processes ($name)', ({ uri 
       const { messages } = await memory.listMessages({ threadId: 'transfer' });
       expect(messages.map(message => message.resourceId)).toEqual(['user-2']);
       expect(await memory.updateThreadResourceId({ threadId: 'transfer', resourceId: 'user-2' })).toEqual(moved);
+    });
+
+    it('finishes a move without transactions when the caller tries again after an error', async () => {
+      await seedThread('interrupted');
+      const client = new MongoClient(uri);
+      let failures = 1;
+      const getCollection = async (name: string) =>
+        new Proxy(client.db(dbName).collection(name), {
+          get(collection, key) {
+            if (key === 'updateMany' && name === 'mastra_messages' && failures-- > 0) {
+              return async () => Promise.reject(new Error('connection lost'));
+            }
+            const value = Reflect.get(collection, key, collection);
+            return typeof value === 'function' ? value.bind(collection) : value;
+          },
+        });
+      const store = new MongoDBStore({
+        id: 'interrupted',
+        connectorHandler: { getCollection, close: () => client.close() } as any,
+        disableInit: true,
+      });
+      const app = new Memory({ storage: store });
+      const move = () => app.updateThreadResourceId({ threadId: 'interrupted', resourceId: 'user-2' });
+      try {
+        await expect(move()).rejects.toThrow('connection lost');
+        expect((await move()).resourceId).toBe('user-2');
+        const { messages } = await memory.listMessages({ threadId: 'interrupted' });
+        expect(messages.map(message => message.resourceId)).toEqual(['user-2']);
+      } finally {
+        await store.close();
+      }
     });
 
     it('rejects the move of a thread that does not exist', async () => {

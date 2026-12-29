@@ -1580,7 +1580,8 @@ export class MemoryStorageMongoDB extends MemoryStorage {
 
   /**
    * Moves the thread and its messages in one transaction where the deployment has them. A standalone
-   * server moves the thread first, and calling this again finishes a move that was cut short.
+   * server moves the thread after its messages: `Memory` skips a thread that already has the new
+   * owner, so only then does calling it again finish a move that was cut short.
    */
   override async updateThreadResourceId({
     threadId,
@@ -1593,6 +1594,13 @@ export class MemoryStorageMongoDB extends MemoryStorage {
       const threads = await this.getCollection(TABLE_THREADS);
       const messages = await this.getCollection(TABLE_MESSAGES);
       return await this.#connector.withTransaction(async session => {
+        const moveMessages = () =>
+          messages.updateMany(
+            { thread_id: threadId, resourceId: { $ne: resourceId } },
+            { $set: { resourceId } },
+            { session },
+          );
+        if (!session && (await threads.findOne({ id: threadId }, { projection: { _id: 1 } }))) await moveMessages();
         const owner = { $literal: resourceId };
         const updatedAt = { $cond: [{ $eq: ['$resourceId', owner] }, '$updatedAt', new Date()] };
         const thread = await threads.findOneAndUpdate({ id: threadId }, [{ $set: { resourceId: owner, updatedAt } }], {
@@ -1600,11 +1608,8 @@ export class MemoryStorageMongoDB extends MemoryStorage {
           session,
         });
         if (!thread) throw new Error(`Thread "${threadId}" not found`);
-        await messages.updateMany(
-          { thread_id: threadId, resourceId: { $ne: resourceId } },
-          { $set: { resourceId } },
-          { session },
-        );
+        // Without a transaction, this moves the messages saved since the first pass.
+        await moveMessages();
         return toThread(thread);
       });
     } catch (error) {
