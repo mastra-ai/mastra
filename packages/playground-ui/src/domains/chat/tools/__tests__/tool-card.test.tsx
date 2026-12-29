@@ -10,6 +10,7 @@ import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { MessageRow } from '../../messages/message-row';
 import { AgentBadge } from '../badges/agent-badge';
+import type { AgentMessage } from '../badges/agent-badge';
 import type { SubAgentResult } from '../badges/recorded-sub-agent-messages';
 import { ToolCard, ToolCardInner } from '../tool-card';
 import type { ToolCardProps } from '../tool-card';
@@ -647,7 +648,7 @@ describe('ToolCard dispatch', () => {
 
   // An unclosed marker the sub-agent will not come back to is its own text, not one on its way.
   describe('when a sub-agent has stopped writing', () => {
-    const halfWritten = [{ type: 'text', content: 'Refunded **ord_88' }];
+    const halfWritten: AgentMessage[] = [{ type: 'text', content: 'Refunded **ord_88' }];
     const parked = { toolCallId: 'call-1', toolName: 'agent-head', args: {} };
 
     it.each<[string, Partial<ToolCardProps>]>([
