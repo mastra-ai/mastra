@@ -94,6 +94,15 @@ export type StorageRequest =
       expected?: Record<string, any>;
     }
   | {
+      op: 'compareAndSetThreadMetadata';
+      tableName: TABLE_NAMES | string;
+      id: string;
+      resourceId?: string;
+      expected: Record<string, unknown>;
+      metadata: Record<string, unknown>;
+      updatedAt: string;
+    }
+  | {
       op: 'updateThread';
       tableName: TABLE_NAMES | string;
       id: string;

@@ -13,6 +13,7 @@ import {
   executeRetentionPrune,
   resolveRetentionTargets,
   retentionCutoffMs,
+  mergeWorkflowStepResult,
 } from '@mastra/core/storage';
 import type {
   ClaimRunOwnershipInput,
@@ -407,11 +408,9 @@ export class WorkflowsDSQL extends WorkflowsStorage {
               snapshot = typeof existingSnapshot === 'string' ? JSON.parse(existingSnapshot) : existingSnapshot;
             }
 
-            snapshot.context[stepId] = result;
-            if (state !== undefined) {
-              (snapshot.context as Record<string, unknown>).__state = state;
-            }
-            snapshot.requestContext = { ...snapshot.requestContext, ...requestContext };
+            // Concurrent foreach items each write the whole output array with only their own item set,
+            // so merge into the stored result instead of replacing it.
+            mergeWorkflowStepResult({ snapshot, stepId, result, requestContext, state });
 
             const now = new Date();
             await t.none(

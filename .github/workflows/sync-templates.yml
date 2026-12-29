@@ -1,5 +1,14 @@
 name: Sync Template Repositories
 
+# Pushes each directory under templates/ to the mastra-ai repository of the same name.
+#
+# Two jobs, so the token minted on every push never carries repository administration rights:
+# - sync-templates: every push to templates/** and manual runs from main. Token is scoped to the existing
+#   template repositories with contents: write only. Templates without a repository are skipped with a warning.
+# - create-template-repos: manual runs with "create-repositories" enabled, from main only. Creates missing
+#   template repositories (and pushes their first commit) and refreshes descriptions from package.json.
+#   Creating a repository needs an org-wide token with administration: write, so it never runs automatically.
+
 on:
   push:
     branches:
@@ -7,6 +16,12 @@ on:
     paths:
       - 'templates/**' # Only trigger when templates change
   workflow_dispatch: # Allow manual triggers
+    inputs:
+      create-repositories:
+        description: 'Also create missing template repositories and refresh repository descriptions (needs an org-wide admin token; main only)'
+        required: false
+        default: false
+        type: boolean
 
 # Queue instead of cancelling: a cancelled run could stop partway through pushing to the template repos.
 # One queue per ref, so a manual run from another branch can't replace a waiting main sync.
@@ -19,20 +34,75 @@ concurrency:
 jobs:
   sync-templates:
     name: Sync Template Repositories
-    if: ${{ github.repository == 'mastra-ai/mastra' }}
+    # Runs after create-template-repos so it lists and fills repositories that job just made, and never pushes a
+    # first commit at the same time. !cancelled() keeps it running when that job is skipped (every push) or fails
+    # partway, so a repository created without its first commit still gets one.
+    needs: create-template-repos
+    # Manual runs must come from main too: this job pushes the checked-out branch's templates to the public repositories.
+    if: ${{ !cancelled() && github.repository == 'mastra-ai/mastra' && github.ref == 'refs/heads/main' }}
     runs-on: starsling-ubuntu-26.04
     permissions:
       contents: read
 
     steps:
-      - name: Initial checkout
+      # Expressions compare strings without regard to case, so the if: above also matches refs/heads/MAIN.
+      # The shell comparison is exact.
+      - name: Require the exact main ref
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          if [ "$REF" != "refs/heads/main" ]; then
+            echo "::error::This job runs only from refs/heads/main, not $REF"
+            exit 1
+          fi
+
+      - name: Checkout repository
         uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
         timeout-minutes: 20
+        # The branch tip, not the event's commit: whichever queued run survives syncs the newest templates.
         with:
-          # Use default GITHUB_TOKEN for initial checkout
-          # This is needed to access the .github/actions/app-auth action
-          fetch-depth: 1
+          ref: ${{ github.ref }}
           persist-credentials: false
+
+      # The script only uses Node built-ins, so nothing is installed.
+      - name: Setup Node.js
+        uses: actions/setup-node@04be95cf3511ea51ebf9f224ddfb99cc7ab87cd4
+        with:
+          node-version: 24.22.1
+          package-manager-cache: false
+
+      # Same source of truth as the script: every template-* directory under templates/ (plus weather-agent)
+      # maps to mastra-ai/<directory>. Anything else is skipped, so the token never covers other repositories.
+      # Only repositories that already exist are listed, since a token cannot be minted for a missing one.
+      # Template repositories are public, so the job's own GITHUB_TOKEN can check them.
+      - name: List template repositories
+        id: repos
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          names=()
+          for dir in templates/*/; do
+            name="$(basename "$dir")"
+            if [[ ! "$name" =~ ^(template-[a-z0-9-]+|weather-agent)$ ]]; then
+              echo "::warning::Skipping templates/$name: not a template-* directory or weather-agent"
+              continue
+            fi
+            if err="$(gh api "repos/mastra-ai/$name" --silent 2>&1)"; then
+              names+=("$name")
+            elif [[ "$err" == *"HTTP 404"* ]]; then
+              echo "::warning::mastra-ai/$name does not exist and will be skipped. Run this workflow manually with \"create-repositories\" enabled to create it."
+            else
+              # Anything but a 404 (rate limit, outage) must not quietly drop a repository from the sync.
+              echo "::error::Could not check mastra-ai/$name: $err"
+              exit 1
+            fi
+          done
+          # An empty list would mint a token for every repository in the org.
+          if [ "${#names[@]}" -eq 0 ]; then
+            echo "::error::No existing template repositories found"
+            exit 1
+          fi
+          echo "names=$(IFS=,; echo "${names[*]}")" >> "$GITHUB_OUTPUT"
 
       - name: Dane App Auth
         id: app-auth
@@ -41,21 +111,9 @@ jobs:
           client-id: ${{ vars.DANE_CLIENT_ID }}
           private-key: ${{ secrets.DANE_APP_PRIVATE_KEY }}
           owner: mastra-ai
+          # Scope the token to the template repositories only.
+          repositories: ${{ steps.repos.outputs.names }}
           permission-contents: write
-          permission-administration: write
-
-      - name: Checkout repository
-        uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
-        timeout-minutes: 20
-        # The branch tip, not the event's commit: whichever queued run survives syncs the newest templates.
-        with:
-          ref: ${{ github.ref }}
-
-      - name: Setup pnpm and Node.js
-        uses: ./.github/actions/setup-pnpm-node
-
-      - name: Install dependencies
-        run: pnpm --config.trust-policy=no-check add -w --no-lockfile @octokit/rest fs-extra dotenv
 
       - name: Run Template Sync Script
         env:
@@ -63,4 +121,61 @@ jobs:
           ORGANIZATION: 'mastra-ai'
           USERNAME: '${{ steps.app-auth.outputs.app-slug }}[bot]'
           EMAIL: '${{ steps.app-auth.outputs.user-id }}+${{ steps.app-auth.outputs.app-slug }}[bot]@users.noreply.github.com'
+          MODE: sync
+        run: node .github/scripts/sync-templates.js
+
+  create-template-repos:
+    name: Create Template Repositories
+    # Manual, opt-in, main only: this is the only place the workflow mints an administration token.
+    if: ${{ github.repository == 'mastra-ai/mastra' && github.event_name == 'workflow_dispatch' && inputs.create-repositories && github.ref == 'refs/heads/main' }}
+    runs-on: starsling-ubuntu-26.04
+    permissions:
+      contents: read
+
+    steps:
+      # Expressions compare strings without regard to case, so the if: above also matches refs/heads/MAIN.
+      # The shell comparison is exact.
+      - name: Require the exact main ref
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          if [ "$REF" != "refs/heads/main" ]; then
+            echo "::error::This job runs only from refs/heads/main, not $REF"
+            exit 1
+          fi
+
+      - name: Checkout repository
+        uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
+        timeout-minutes: 20
+        with:
+          ref: main
+          persist-credentials: false
+
+      # The script only uses Node built-ins, so nothing is installed.
+      - name: Setup Node.js
+        uses: actions/setup-node@04be95cf3511ea51ebf9f224ddfb99cc7ab87cd4
+        with:
+          node-version: 24.22.1
+          package-manager-cache: false
+
+      - name: Dane App Auth
+        id: app-auth
+        uses: ./.github/actions/app-auth
+        with:
+          client-id: ${{ vars.DANE_CLIENT_ID }}
+          private-key: ${{ secrets.DANE_APP_PRIVATE_KEY }}
+          # Org-wide on purpose: a token cannot be scoped to a repository that does not exist yet,
+          # and the same token must be able to push the first commit to the repository it creates.
+          allow-org-wide: 'true'
+          owner: mastra-ai
+          permission-contents: write
+          permission-administration: write
+
+      - name: Create missing template repositories
+        env:
+          GITHUB_TOKEN: ${{ steps.app-auth.outputs.token }}
+          ORGANIZATION: 'mastra-ai'
+          USERNAME: '${{ steps.app-auth.outputs.app-slug }}[bot]'
+          EMAIL: '${{ steps.app-auth.outputs.user-id }}+${{ steps.app-auth.outputs.app-slug }}[bot]@users.noreply.github.com'
+          MODE: create
         run: node .github/scripts/sync-templates.js

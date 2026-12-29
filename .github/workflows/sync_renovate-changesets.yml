@@ -13,17 +13,17 @@ jobs:
     runs-on: starsling-ubuntu-26.04
     if: startsWith(github.head_ref, 'renovate/') && github.repository == 'mastra-ai/mastra'
     permissions:
-      pull-requests: write
+      contents: read
     steps:
-      - name: Re-checkout with app token
+      # No saved credentials: the install step below runs dependency code from the PR.
+      - name: Checkout
         uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
         timeout-minutes: 20
         with:
           fetch-depth: 0
           # Partial clone: full history without every historical file version.
           filter: blob:none
-          token: ${{ secrets.RENOVATE_PAT  }}
-          persist-credentials: true
+          persist-credentials: false
 
       - name: Setup pnpm and Node.js
         uses: ./.github/actions/setup-pnpm-node
@@ -33,8 +33,10 @@ jobs:
 
       - name: Check for standalone package.json changes
         id: check-standalone-packages
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          if git diff --name-only ${{ github.event.pull_request.base.sha }} HEAD | grep -q -E "(examples|e2e-tests|integration-tests)/.*package.json"; then
+          if git diff --name-only "$BASE_SHA" HEAD | grep -q -E "(examples|e2e-tests|integration-tests)/.*package.json"; then
             echo "standalone_changed=true" >> "$GITHUB_OUTPUT"
           else
             echo "standalone_changed=false" >> "$GITHUB_OUTPUT"
@@ -46,18 +48,45 @@ jobs:
           git config --global user.name 'Dane - AI (Mastra)'
           git config --global user.email '199639756+daneatmastra@users.noreply.github.com'
 
+      # The changesets action runs with the token and formats its changesets with the repo's
+      # Prettier config, which can name plugins or be a JS file it would load. Only run it with
+      # main's config.
+      - name: Check the Prettier config is main's
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if ! git diff --quiet "$BASE_SHA" HEAD -- .prettierrc; then
+            echo "::error::This PR changes .prettierrc"; exit 1
+          fi
+          OTHER=$(git ls-files -- '.prettierrc.*' 'prettier.config.*')
+          if [ -n "$OTHER" ] || jq -e 'has("prettier")' package.json > /dev/null; then
+            echo "::error::Unexpected Prettier config: ${OTHER:-package.json prettier key}"; exit 1
+          fi
+
+      # The action writes its token to ~/.netrc for its own fetch and push; the next step
+      # deletes it before anything from the PR runs.
       - name: Create/Update Changesets
         uses: 'wardpeet/changesets-dependencies-action@f11b16181c79e07d62b112c2f32c9db534a9df09'
         env:
           GITHUB_TOKEN: ${{ secrets.RENOVATE_PAT  }}
-          SKIP_CREDENTIALS: '1'
           INCLUDE_DEV_DEPS: '1'
 
-      - name: Install dependencies
+      - name: Remove the changesets action's credentials
+        if: always()
+        run: rm -f ~/.netrc
+
+      - name: Update standalone lockfiles
+        id: lockfiles
         if: steps.check-standalone-packages.outputs.standalone_changed == 'true'
         run: bash ./.github/scripts/install-deps.bash ${{ github.event.pull_request.base.sha }}
 
-      - name: Approve PR
-        run: gh pr review ${{ github.event.pull_request.number }} --approve
+      # A PAT push, so CI runs on the new commit. The token is given to this push only.
+      - name: Push lockfile updates
+        if: steps.lockfiles.outputs.committed == 'true'
         env:
-          GH_TOKEN: ${{ github.token }}
+          RENOVATE_PAT: ${{ secrets.RENOVATE_PAT  }}
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          git -c core.hooksPath=/dev/null -c credential.helper= \
+            -c 'credential.helper=!f() { test "$1" = get && echo username=x-access-token && echo "password=${RENOVATE_PAT}"; }; f' \
+            push origin "HEAD:refs/heads/${HEAD_REF}"

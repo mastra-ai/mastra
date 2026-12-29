@@ -9,6 +9,10 @@ on:
 permissions:
   contents: read
   pull-requests: read
+  # Reading the approval comments and reporting the result are both things the
+  # job's own token can do. Only the org-membership lookup needs the app.
+  issues: read
+  checks: write
 
 concurrency:
   # Keep PR updates and approval-comment updates from canceling each other.
@@ -113,6 +117,10 @@ jobs:
           sparse-checkout: .github/actions
           sparse-checkout-cone-mode: false
 
+      # The only thing this workflow needs an app for: org membership is not a
+      # repository-scoped permission, so GITHUB_TOKEN cannot read it. Everything
+      # else in the step below runs on GITHUB_TOKEN, so this token holds one
+      # read-only scope and no write anywhere.
       - name: Generate GitHub App token
         if: steps.check_major.outputs.has_major_changeset == 'true'
         id: app-auth
@@ -121,16 +129,17 @@ jobs:
           client-id: ${{ vars.DANE_CLIENT_ID }}
           private-key: ${{ secrets.DANE_APP_PRIVATE_KEY }}
           repositories: ${{ github.event.repository.name }}
-          permission-checks: write
-          permission-issues: read
           permission-members: read
 
       - name: Check if major version bump is allowed
         if: steps.check_major.outputs.has_major_changeset == 'true'
         id: check_approval
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
+        env:
+          # Passed as an environment variable so that only the membership
+          # request below sees it; `github` is the job's own GITHUB_TOKEN.
+          APP_TOKEN: ${{ steps.app-auth.outputs.token }}
         with:
-          github-token: ${{ steps.app-auth.outputs.token }}
           script: |
             const prNumber = context.payload?.pull_request?.number || context.payload?.issue?.number;
             const { owner, repo } = context.repo;
@@ -178,37 +187,73 @@ jobs:
             // Cache membership results to avoid duplicate API calls
             const membershipCache = new Map();
 
+            // The one call the app token is for. Deliberately a bare fetch and
+            // not `github.rest.orgs.checkMembershipForUser`: `github` carries
+            // GITHUB_TOKEN, and Octokit's auth hook overwrites a per-request
+            // Authorization header, so sending the app token through it is not
+            // possible without a second client.
+            //
+            // The comment's own `author_association` is not a substitute. GitHub
+            // computes it from what the *caller* can see, so an organization
+            // member whose membership is private reads as CONTRIBUTOR to a
+            // repository-scoped token: 31 of this org's 50 members are private.
             const checkMembership = async (username) => {
               if (membershipCache.has(username)) {
                 return membershipCache.get(username);
               }
 
+              let response;
               try {
-                await github.rest.orgs.checkMembershipForUser({
-                  org: owner,
-                  username,
-                });
-                membershipCache.set(username, true);
-                return true;
+                response = await fetch(
+                  `https://api.github.com/orgs/${encodeURIComponent(owner)}/members/${encodeURIComponent(username)}`,
+                  {
+                    headers: {
+                      accept: 'application/vnd.github+json',
+                      authorization: `Bearer ${process.env.APP_TOKEN}`,
+                      'x-github-api-version': '2022-11-28',
+                    },
+                    // This endpoint answers 302 to a caller that cannot read the
+                    // org's membership, redirecting to the *public* members
+                    // endpoint. Following that would quietly turn this into a
+                    // public-membership check and reject every private member, so
+                    // the redirect has to surface as an error instead.
+                    redirect: 'manual',
+                  },
+                );
               } catch (error) {
-                // 403: Token lacks org:read permission - this is a configuration error
-                if (error.status === 403) {
-                  const msg = `Permission denied checking org membership. Ensure the GitHub App has "Organization members: Read" permission. Error: ${error.message}`;
-                  await reportCheckResult('failure', 'Permission Error', msg);
-                  core.setFailed(msg);
-                  throw error;
-                }
-                // 404: User is not a member of the org - this is expected for non-members
-                if (error.status === 404) {
-                  membershipCache.set(username, false);
-                  return false;
-                }
-                // Other errors (network issues, rate limits, etc.) - rethrow to fail loudly
-                const msg = `Unexpected error checking org membership for ${username}: ${error.message}`;
+                // The request never completed (network or DNS failure). Report it
+                // on the PR so a comment-triggered run can't leave an earlier
+                // result standing.
+                const msg = `Could not check org membership for ${username}: ${error.message}`;
                 await reportCheckResult('failure', 'Unexpected Error', msg);
                 core.setFailed(msg);
                 throw error;
               }
+
+              // 204: user is a member.
+              if (response.status === 204) {
+                membershipCache.set(username, true);
+                return true;
+              }
+              // 404: user is not a member - expected for non-members.
+              if (response.status === 404) {
+                membershipCache.set(username, false);
+                return false;
+              }
+              // 302/403: the token cannot see this org's membership at all, which
+              // is a configuration error rather than an answer about the user.
+              if (response.status === 302 || response.status === 403) {
+                const msg = `Permission denied checking org membership (HTTP ${response.status}). Ensure the GitHub App has "Organization members: Read" permission.`;
+                await reportCheckResult('failure', 'Permission Error', msg);
+                core.setFailed(msg);
+                throw new Error(msg);
+              }
+              // Anything else (rate limits, outages) - fail loudly rather than
+              // silently treating it as "not a member".
+              const msg = `Unexpected error checking org membership for ${username}: HTTP ${response.status} ${await response.text().catch(() => '(response body unreadable)')}`;
+              await reportCheckResult('failure', 'Unexpected Error', msg);
+              core.setFailed(msg);
+              throw new Error(msg);
             };
 
             // Check membership for all approval comment authors

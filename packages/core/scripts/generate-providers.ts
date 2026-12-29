@@ -24,6 +24,8 @@ async function generateProviderRegistry(gateways: MastraModelGateway[]) {
     console.warn(
       `\nFailed to fetch from gateways: ${failedGateways.join(', ')}. Skipping generation to avoid writing partial provider data.`,
     );
+    // Exit non-zero so callers can tell a skipped run from one that found nothing new.
+    process.exitCode = 1;
     return;
   }
 
