@@ -745,6 +745,10 @@ test('rejects a guard whose exit 1 does not run on a mismatch', () => {
     'commented-out exit': `${env}          if [ "$REF" != "refs/heads/main" ]; then
             echo "wrong ref" # exit 1
           fi`,
+    'exit only as text': `${env}          if [ "$REF" != "refs/heads/main" ]; then echo exit 1; fi`,
+    'exit only in a string': `${env}          if [ "$REF" != "refs/heads/main" ]; then echo "exit 1"; fi`,
+    'comparison only in a comment': `${env}          # if [ "$REF" != "refs/heads/main" ]; then exit 1; fi
+          echo hi`,
   };
   for (const [name, guard] of Object.entries(guards)) {
     const { problems } = checkWorkflow('publish.yml', refJob("github.ref == 'refs/heads/main'", guard));
@@ -760,6 +764,13 @@ test('accepts guards that exit on a mismatch in other common shapes', () => {
   for (const guard of [
     `${env}          [ "$REF" != "refs/heads/main" ] && exit 1`,
     `${env}          [[ "$REF" != "refs/heads/main" ]] && { echo "::error::wrong ref"; exit 1; }`,
+    `${env}          if [ "$REF" != "refs/heads/main" ]; then
+            echo "::error::Wrong ref, use main or else fix the trigger"
+            exit 1
+          fi`,
+    `${env}          if [ "$REF" != "refs/heads/main" ]; then
+            echo "::error::bad ref #1"; exit 1
+          fi`,
     `${env}          if [[ $REF != 'refs/heads/main' ]]
           then
             echo "::error::wrong ref"

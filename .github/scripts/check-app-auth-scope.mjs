@@ -285,24 +285,75 @@ function refVariables(step) {
   return names;
 }
 
+// `exit 1` as a command: at the start of a line or after `;`, `{`, `then` or `&&`.
+const EXIT_COMMAND = /(?:^|[\n;{]|&&|\bthen\b)\s*exit\s+1\b/;
+
+// The run script with comments removed and quoted text blanked (same length, so indexes line
+// up with the original). Bash ignores a quoted `#`, and words in strings aren't commands.
+function shellCode(script) {
+  let out = '';
+  let quote = null;
+  for (let i = 0; i < script.length; i++) {
+    const c = script[i];
+    if (quote) {
+      if (c === '\\' && quote === '"' && i + 1 < script.length) {
+        out += '  ';
+        i++;
+      } else if (c === quote) {
+        quote = null;
+        out += c;
+      } else {
+        out += c === '\n' ? '\n' : ' ';
+      }
+    } else if (c === '"' || c === "'") {
+      quote = c;
+      out += c;
+    } else if (c === '#' && (i === 0 || /\s/.test(script[i - 1]))) {
+      while (i < script.length && script[i] !== '\n') {
+        out += ' ';
+        i++;
+      }
+      if (i < script.length) out += '\n';
+    } else {
+      out += c;
+    }
+  }
+  return out;
+}
+
 function checkRefGuard(file, jobId, job) {
   const refs = [...String(job?.if ?? '').matchAll(REF_EQUALS)].map(match => match[1] ?? match[2]);
   if (refs.length === 0) return [];
   const first = job?.steps?.[0];
-  // Drop shell comments so a commented-out `# exit 1` doesn't count as the exit.
-  const run = String(first?.run ?? '').replace(/(^|\s)#.*$/gm, '$1');
+  const run = String(first?.run ?? '');
   // A guard that can be skipped or whose failure is ignored doesn't stop the job.
   const runs = first && first.if === undefined && !first['continue-on-error'];
   const variables = refVariables(first).map(escape).join('|');
-  // The exit has to be what runs on a mismatch: inside `if [ ... != ref ]; then ... fi`
+  // The exit has to be what runs on a mismatch: a command in `if [ ... != ref ]; then ... fi`
   // (before any else/elif), or chained as `[ ... != ref ] && exit 1` / `&& { ...; exit 1; }`.
+  // Words inside quotes and comments don't count, so `echo "else"` or `# exit 1` can't fool it.
   const guarded = ref => {
     if (!runs) return false;
-    const test = `\\[\\[?\\s*["']?\\$\\{?(?:${variables})\\}?["']?\\s*!=\\s*["']${escape(ref)}["']\\s*\\]\\]?`;
-    const branch = new RegExp(`\\bif\\s+${test}\\s*(?:;|\\n)\\s*then\\b((?:(?!\\b(?:fi|else|elif)\\b)[\\s\\S])*)`);
-    const chained = new RegExp(`${test}\\s*&&\\s*(?:exit\\s+1\\b|\\{[^}]*\\bexit\\s+1\\b[^}]*\\})`);
-    const body = run.match(branch)?.[1];
-    return (body !== undefined && /(?:^|[\s;])exit\s+1\b/.test(body)) || chained.test(run);
+    const test = new RegExp(
+      `\\[\\[?\\s*["']?\\$\\{?(?:${variables})\\}?["']?\\s*!=\\s*["']${escape(ref)}["']\\s*\\]\\]?`,
+      'g',
+    );
+    const code = shellCode(run);
+    for (const match of run.matchAll(test)) {
+      // Only a comparison that is itself code, not inside a comment or a string.
+      if (code.slice(match.index, match.index + 1) !== run[match.index]) continue;
+      const before = code.slice(0, match.index);
+      const after = code.slice(match.index + match[0].length);
+      if (/(?:^|[\s;])if\s*$/.test(before)) {
+        const then = after.match(/^\s*(?:;|\n)\s*then\b/);
+        if (!then) continue;
+        const body = after.slice(then[0].length).split(/\b(?:fi|else|elif)\b/)[0];
+        if (EXIT_COMMAND.test(body)) return true;
+      } else if (/^\s*&&\s*(?:exit\s+1\b|\{[^}]*(?:^|[\s;{])exit\s+1\b[^}]*\})/.test(after)) {
+        return true;
+      }
+    }
+    return false;
   };
   return refs
     .filter(ref => !guarded(ref))
