@@ -18,7 +18,7 @@ const SORT_ICONS: Record<BoardSort, LucideIcon> = {
   'created-oldest': IconFilterAsc,
 };
 
-export function boardPropertiesMenuProps(
+export function boardViewControlsProps(
   view: BoardView,
   fields: readonly FactoryBoardFilterField[],
   currentUserId?: string,
