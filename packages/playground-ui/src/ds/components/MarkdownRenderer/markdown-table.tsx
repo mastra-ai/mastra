@@ -11,9 +11,9 @@ import { cn } from '@/lib/utils';
 const actionClassName = 'pointer-coarse:min-h-11 pointer-coarse:min-w-11';
 
 /**
- * The actions float over the table's top edge: they take no room, and sit between the line of text above and the
- * headings without covering either. A table that opens the text shows them over its last heading instead, only while
- * in use. On touch, where they never hide, the last heading makes room for them (markdown-renderer.css).
+ * The actions float over the table's top edge: they take no room, and fit between the letters of the line above and
+ * those of the headings. A table that opens the text shows them over its last heading instead, only while in use.
+ * On touch, where they never hide, they follow the table on a line of their own.
  */
 export function MarkdownTable({ node, children }: ComponentProps<'table'> & ExtraProps) {
   const markdown = node?.properties.tableMarkdown;
@@ -31,7 +31,9 @@ export function MarkdownTable({ node, children }: ComponentProps<'table'> & Extr
           aria-label="Table actions"
           data-slot="markdown-table-actions"
           className={cn(
-            'absolute -top-4 right-1.5 rounded-full bg-card shadow-raised pointer-coarse:top-0 pointer-coarse:right-0',
+            // One em up is the only height that clears both lines: any higher covers descenders, any lower capitals.
+            'absolute top-[-1em] right-1.5 rounded-full bg-card shadow-raised',
+            'pointer-coarse:static pointer-coarse:mt-1 pointer-coarse:ml-auto',
             // Nothing above to float into: a scroller that starts here would cut them off.
             'pointer-fine:group-first/table:top-1.5',
             // The mouse leaves focus on the button it pressed: only a keyboard's focus keeps them on screen.
