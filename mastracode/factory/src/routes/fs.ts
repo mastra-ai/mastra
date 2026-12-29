@@ -1425,6 +1425,8 @@ export interface WorkspaceRoutesOptions {
 
 /** The status a failed workspace read answers with, from its message. */
 function workspaceErrorStatus(message: string): 400 | 403 | 404 | 500 {
+  // What a failed command printed can hold any of the words below.
+  if (message.startsWith('Unable to ')) return 500;
   if (['outside', 'relative', 'escapes', 'not approved', 'not available'].some(refusal => message.includes(refusal))) {
     return 403;
   }
