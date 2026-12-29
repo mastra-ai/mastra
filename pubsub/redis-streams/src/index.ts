@@ -476,6 +476,13 @@ async function sendBounded<T>(client: RedisClientType, streamKey: string, args: 
 const CONTROL_COMMAND_TIMEOUT_MS = 250;
 
 /**
+ * How long close() waits for an unreachable server while it stops its readers
+ * and removes their private groups. Long enough for a client to reconnect
+ * after a short outage: its attempts are up to a second apart by then.
+ */
+const CLOSE_TIMEOUT_MS = 2_500;
+
+/**
  * Mastra PubSub backed by Redis Streams.
  *
  * - Each topic maps to a Redis stream key `<prefix>:<topic>`.
@@ -759,6 +766,9 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
   #localCallbacks: Map<string, Map<EventCallback, Set<ReturnType<typeof setTimeout>>>> = new Map();
   #localRetryPolicies = new WeakMap<Set<ReturnType<typeof setTimeout>>, readonly string[]>();
   #closed = false;
+  #closeLimitPassed = false;
+  /** Called when the time limit of close() passes; see #withinCloseLimit. */
+  #closeLimitWaiters: Set<() => void> = new Set();
   /** Set once close() has drained publishes and is about to release the writer. */
   #writerReleased = false;
   #evictionPolicyChecked = false;
@@ -1430,7 +1440,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
     // private fan-out group nothing will read from.
     if (attempt.cancelled) {
       if (!isGrouped) {
-        await this.#destroyFanoutGroup(topic, streamKey, group).catch(destroyErr => {
+        await this.#withinCloseLimit(this.#destroyFanoutGroup(topic, streamKey, group)).catch(destroyErr => {
           this.#logger?.debug?.('redis-streams: xGroupDestroy failed', { topic, group, error: errorText(destroyErr) });
         });
       }
@@ -1724,8 +1734,9 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
     // drained below.
     await this.#cancelBlockingRead(sub);
 
+    // From here on, close() stops waiting for a server that does not answer.
     try {
-      await disconnect(sub.readClient);
+      if (!(await this.#withinCloseLimit(disconnect(sub.readClient)))) sub.readClient.destroy();
     } catch (err) {
       this.#logger?.debug?.('redis-streams: reader quit failed', {
         topic: sub.topic,
@@ -1735,7 +1746,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
 
     if (sub.loop) {
       try {
-        await sub.loop;
+        await this.#withinCloseLimit(sub.loop);
       } catch (err) {
         // loop exits naturally when readClient closes; surface only at debug.
         this.#logger?.debug?.('redis-streams: read loop exited with error', {
@@ -1746,12 +1757,14 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
     }
 
     // Clearing the timer prevents future claims, but an issued claim still owns work.
-    await sub.reclaimLoop;
+    if (sub.reclaimLoop) await this.#withinCloseLimit(sub.reclaimLoop);
 
     // For fan-out, drop the private group entirely so the stream can be reclaimed.
+    // While the writer reconnects the command waits in its queue. If the server is
+    // not back before the limit, the group stays until the stream expires.
     if (!sub.isGrouped) {
       try {
-        await this.#destroyFanoutGroup(sub.topic, sub.streamKey, sub.group);
+        await this.#withinCloseLimit(this.#destroyFanoutGroup(sub.topic, sub.streamKey, sub.group));
       } catch (err) {
         this.#logger?.debug?.('redis-streams: xGroupDestroy failed', {
           topic: sub.topic,
@@ -1993,6 +2006,28 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
     return isLoadingError(error);
   }
 
+  /** Let #withinCloseLimit give up CLOSE_TIMEOUT_MS from now. */
+  #startCloseLimit(): ReturnType<typeof setTimeout> {
+    this.#closeLimitPassed = false;
+    return setTimeout(() => {
+      this.#closeLimitPassed = true;
+      for (const giveUp of this.#closeLimitWaiters) giveUp();
+    }, CLOSE_TIMEOUT_MS);
+  }
+
+  /** Wait for `work`, but not past the time limit of a close(). Returns whether it settled. */
+  async #withinCloseLimit(work: Promise<unknown>): Promise<boolean> {
+    let giveUp!: () => void;
+    const limit = new Promise<boolean>(resolve => (giveUp = () => resolve(false)));
+    if (this.#closeLimitPassed) giveUp();
+    this.#closeLimitWaiters.add(giveUp);
+    try {
+      return await Promise.race([work.then(() => true), limit]);
+    } finally {
+      this.#closeLimitWaiters.delete(giveUp);
+    }
+  }
+
   /**
    * Disconnect all clients and stop all subscription loops.
    */
@@ -2006,6 +2041,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
       }
     }
     this.#localCallbacks.clear();
+    const cleanupTimer = this.#startCloseLimit();
 
     // Let in-flight subscribes finish registering before the snapshot below,
     // so a subscription that lands mid-close is torn down rather than leaked.
@@ -2020,8 +2056,9 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
     const subs = new Set(this.#subscriptions.values());
     await Promise.all([...subs].flatMap(sub => [...sub.members.keys()].map(cb => this.unsubscribe(sub.topic, cb))));
     if (this.#pendingRedeliveries.size > 0) {
-      await Promise.allSettled([...this.#pendingRedeliveries]);
+      await this.#withinCloseLimit(Promise.allSettled([...this.#pendingRedeliveries]));
     }
+    clearTimeout(cleanupTimer);
 
     // Let publishes that were accepted before close() reach the stream. A
     // workflow's terminal event is often the last thing written before
@@ -2031,12 +2068,16 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
 
     this.#writerReleased = true;
     if (this.#writeClient.isOpen) {
+      // Its own limit, so acks still on the wire are not cut off after a long flush.
+      const quitTimer = this.#startCloseLimit();
       try {
-        await disconnect(this.#writeClient);
+        if (!(await this.#withinCloseLimit(disconnect(this.#writeClient)))) this.#writeClient.destroy();
       } catch (err) {
         this.#logger?.debug?.('redis-streams: writer quit failed', {
           err: err instanceof Error ? err.message : err,
         });
+      } finally {
+        clearTimeout(quitTimer);
       }
     }
   }

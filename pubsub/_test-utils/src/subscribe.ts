@@ -443,24 +443,21 @@ export function defineSubscribeTests(fixture: StreamsFixture) {
       expect(Date.now() - startedAt).toBeLessThan(3_000);
     });
 
-    ctx.itUnless('close-waits-out-outage')(
-      'returns within seconds during an outage with subscriptions open',
-      async () => {
-        const proxy = await ctx.proxy();
-        const pubsub = ctx.create({ url: proxy.url, reclaimIntervalMs: 100 });
-        await pubsub.subscribe('grouped', () => {}, { group: 'workers' });
-        await pubsub.subscribe('fan-out', () => {});
-        await proxy.stop();
-        await sleep(100);
-        const closing = pubsub.close().then(() => 'closed');
-        try {
-          expect(await Promise.race([closing, sleep(3_000)])).toBe('closed');
-        } finally {
-          await proxy.start();
-          await closing;
-        }
-      },
-    );
+    it('returns within seconds during an outage with subscriptions open', async () => {
+      const proxy = await ctx.proxy();
+      const pubsub = ctx.create({ url: proxy.url, reclaimIntervalMs: 100 });
+      await pubsub.subscribe('grouped', () => {}, { group: 'workers' });
+      await pubsub.subscribe('fan-out', () => {});
+      await proxy.stop();
+      await sleep(100);
+      const closing = pubsub.close().then(() => 'closed');
+      try {
+        expect(await Promise.race([closing, sleep(3_000)])).toBe('closed');
+      } finally {
+        await proxy.start();
+        await closing;
+      }
+    });
 
     ctx.itUnless('close-leaves-group-after-outage')(
       'removes its group when the server is back a second later',
