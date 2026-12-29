@@ -67,7 +67,7 @@ function dockMinPx(page: Page) {
   });
 }
 
-/** Leaves only playground-ui's own stylesheets able to register `--panel-reveal`, as in a host that registers nothing. */
+/** Leaves only playground-ui's own stylesheets able to register the panel's properties, as in a host that registers nothing. */
 function dropHostRegistrations(page: Page) {
   return page.evaluate(() => {
     for (const sheet of Array.from(document.styleSheets)) {
@@ -75,7 +75,7 @@ function dropHostRegistrations(page: Page) {
       if (source?.includes('/playground-ui/')) continue;
       for (let index = sheet.cssRules.length - 1; index >= 0; index--) {
         const rule = sheet.cssRules[index];
-        if (rule instanceof CSSPropertyRule && rule.name === '--panel-reveal') sheet.deleteRule(index);
+        if (rule instanceof CSSPropertyRule && rule.name.startsWith('--panel-')) sheet.deleteRule(index);
       }
     }
   });
@@ -120,7 +120,7 @@ test.describe('Session panel with a heavy session', () => {
     await relayToFixture(context, baseURL);
   });
 
-  test('keeps the title in place and the conversation still across every view, clear of the session actions', async ({
+  test('keeps the title in place across every view, and the conversation clear beside it, as wide as before on the way back', async ({
     page,
   }, testInfo) => {
     const panel = await openPanel(page);
@@ -135,17 +135,24 @@ test.describe('Session panel with a heavy session', () => {
 
     await openChanges(panel);
     for (const view of ['Changes', 'Files'] as const) {
-      await panel.getByRole('tab', { name: view }).click();
       if (view === 'Changes')
         await expect(panel.getByRole('button', { name: /^Renamed .*agent-runner\.ts/ })).toBeVisible();
-      if (view === 'Files') await expect(panel.getByRole('tree')).toBeVisible();
+      if (view === 'Files') {
+        await panel.getByRole('button', { name: 'Show files' }).click();
+        await expect(panel.getByRole('tree')).toBeVisible();
+      }
+      await transitionsEnd(page);
       const { y, height } = await boxOf(title);
       expect(y).toBe(before.title.y);
       expect(height).toBeLessThanOrEqual(lineHeight);
-      expect(await boxOf(conversation)).toEqual(before.conversation);
+      const beside = await boxOf(conversation);
+      expect(beside.x + beside.width).toBeLessThan((await boxOf(panel)).x);
       await page.screenshot({ path: testInfo.outputPath(`${view.toLowerCase()}.png`) });
     }
     await panel.getByRole('button', { name: 'Back to overview' }).click();
+    await transitionsEnd(page);
+    const { x, width } = await boxOf(conversation);
+    expect({ x, width }).toEqual({ x: before.conversation.x, width: before.conversation.width });
 
     const more = panel.getByRole('button', { name: 'Show more' });
     const preview = panel.locator(`[id="${await more.getAttribute('aria-controls')}"]`);
@@ -155,6 +162,27 @@ test.describe('Session panel with a heavy session', () => {
     await transitionsEnd(page);
     expect((await boxOf(preview)).height).toBeGreaterThan(collapsed.height * 2);
     await panel.screenshot({ path: testInfo.outputPath('overview-expanded.png') });
+  });
+
+  test('covers the chat when expanded, out of reach behind it, and gives it back', async ({ page }, testInfo) => {
+    const panel = await openPanel(page);
+    await openChanges(panel);
+    await transitionsEnd(page);
+    const composer = page.getByRole('region', { name: 'Thread composer' });
+    const before = { panel: await boxOf(panel), composer: await boxOf(composer) };
+
+    await panel.getByRole('button', { name: 'Expand' }).click();
+    await transitionsEnd(page);
+    expect((await boxOf(panel)).x).toBeLessThan(before.composer.x);
+    const prompt = composer.getByRole('textbox');
+    await prompt.focus();
+    await expect(prompt).not.toBeFocused();
+    await page.screenshot({ path: testInfo.outputPath('expanded.png') });
+
+    await panel.getByRole('button', { name: 'Collapse' }).click();
+    await transitionsEnd(page);
+    expect(await boxOf(panel)).toEqual(before.panel);
+    expect(await boxOf(composer)).toEqual(before.composer);
   });
 
   for (const { name, width, height } of [
@@ -354,7 +382,7 @@ test.describe('Session panel with a heavy session', () => {
   }, testInfo) => {
     const panel = await openPanel(page);
     await openChanges(panel);
-    await panel.getByRole('tab', { name: 'Files' }).click();
+    await panel.getByRole('button', { name: 'Go to file' }).click();
     const finder = panel.getByRole('combobox', { name: 'Go to file' });
 
     await finder.fill('core agent run');
@@ -366,8 +394,7 @@ test.describe('Session panel with a heavy session', () => {
     await expect(panel.getByRole('region', { name: 'Workspace file viewer' })).toContainText('export function step0');
     await page.screenshot({ path: testInfo.outputPath('file.png') });
 
-    await panel.getByRole('button', { name: 'Back to files' }).click();
-    await finder.press('Escape');
+    await expect(finder).toHaveCount(0);
     await expect(panel.getByRole('treeitem', { name: /agent-runner\.ts/, selected: true })).toBeVisible();
   });
 

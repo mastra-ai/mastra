@@ -9,7 +9,7 @@ import { server } from '../../../../../../e2e/ui/msw-server';
 import { TEST_BASE_URL, renderWithProviders, waitForMutationsIdle } from '../../../../../../e2e/ui/render';
 import { createUserSession } from '../../../workspaces/services/user-sessions';
 import type { FactoryUserSession } from '@internal/factory-contract';
-import { WorkspaceViewerPanel } from '../WorkspaceViewerPanel';
+import { OpenSessionWorkspace } from './OpenSessionWorkspace';
 
 const CHANGES_URL = `${TEST_BASE_URL}/web/workspace/changes`;
 const SESSION_ID = 'session-public-1';
@@ -88,7 +88,7 @@ function installHandlers({
 function renderPanel(sessionId: string | null = SESSION_ID, client?: Parameters<typeof renderWithProviders>[1]) {
   return renderWithProviders(
     <>
-      <WorkspaceViewerPanel
+      <OpenSessionWorkspace
         workspacePath={WORKSPACE}
         factoryProjectId={FACTORY_ID}
         sessionId={sessionId ?? undefined}
