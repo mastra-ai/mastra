@@ -1,5 +1,6 @@
 import { s } from './scene-style';
 import type { SceneProps } from './scene-style';
+import './workspaces-scene.css';
 
 export function WorkspacesScene({ id }: SceneProps) {
   return (

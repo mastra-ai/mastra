@@ -104,6 +104,12 @@ const unmappedRelease = defineBoard({
   phases: { ...release.phases, build: { ...release.phases.build, exitTool: { id: 'task_check' } } },
 });
 
+/** Release, with no exit tool: the agent ends Build by reporting its outcome. */
+const reportedRelease = defineBoard({
+  ...release,
+  phases: { ...release.phases, build: { ...release.phases.build, exitTool: undefined } },
+});
+
 /** Approves the phase's exit tool, then reports the outcome its approval names none for. */
 function reportingPublisher(): (text: string) => ToolCall | undefined {
   let step = 0;
@@ -1708,6 +1714,53 @@ describe.each([
         'an approved call that names none lets you report one with factory_report_outcome',
       );
       expect((await read(quick)).metadata?.phaseOutcome).toMatchObject({ outcome: 'done', reason: 'Published.' });
+    } finally {
+      await runtime.close();
+    }
+  }, 60_000);
+  it('tells the agent once that its phase is complete, however often its run repeats the report', async () => {
+    const requests: string[] = [];
+    const REPEATS = 5;
+    let reports = 0;
+    fakeModel(requests, text => {
+      if (!text.includes(PUBLISH) || !text.includes('quick fix') || reports >= REPEATS) return undefined;
+      reports += 1;
+      return {
+        name: 'factory_report_outcome',
+        args: {
+          outcome: 'done',
+          reason: 'Published.',
+          // Only the first report hands anything over.
+          ...(reports === 1 ? { details: 'Tag the release before announcing it.' } : {}),
+        },
+      };
+    });
+    const runtime = await startFactory(reportedRelease, 'build', [publishSkill], { boardEngine });
+    try {
+      const { card, read, workItems } = runtime;
+      const update = vi.spyOn(workItems, 'update');
+      const quick = await card('quick fix', ['effort:low']);
+      await vi.waitFor(async () => expect((await read(quick)).stages).toEqual(['done']), { timeout: 15_000 });
+
+      expect(reports).toBe(REPEATS);
+      const stamps = update.mock.calls.flatMap(([input]) => input.patch.metadata?.phaseOutcome ?? []);
+      expect(stamps).toEqual([expect.objectContaining({ outcome: 'done', runId: expect.any(String) })]);
+      expect((await read(quick)).metadata?.outcomeRecords).toMatchObject({
+        build: { details: 'Tag the release before announcing it.' },
+      });
+
+      // What the model was sent after each report: the card's change once, then nothing more.
+      const steps = requests.filter(text => text.includes(PUBLISH) && text.includes('quick fix'));
+      const afterReports = steps.slice(1, REPEATS + 1);
+      expect(afterReports).toHaveLength(REPEATS);
+      const count = (text: string, part: string) => text.split(part).length - 1;
+      expect(afterReports.map(text => count(text, 'so this phase is complete: finish your reply, then stop'))).toEqual(
+        afterReports.map(() => 1),
+      );
+      expect(afterReports.map(text => count(text, 'Last outcome: Done (done) in build'))).toEqual(
+        afterReports.map(() => 1),
+      );
+      expect(afterReports.at(-1)).not.toContain('Report again to change it');
     } finally {
       await runtime.close();
     }

@@ -1,9 +1,9 @@
 import type { ReactNode } from 'react';
 import type { DragPayload } from './board-drag';
-import { PhaseIcon, laneHeaderTintClass, phasePaint } from './board-icons';
+import { PhaseIcon } from './board-icons';
 import type { BoardStageId, PhaseLook } from './board-icons';
 import { BOARD_LIST_GROUP_HEADER_LAYOUT_CLASS } from './board-layout';
-import { PhaseHeadingIcon, PhaseHeadingName } from './phase-heading';
+import { PhaseHeadingIcon, PhaseHeadingName, PhaseHeadingPill } from './phase-heading';
 import type { PhaseHeadingEdits } from './phase-heading';
 import { useBoardDropZone } from './use-board-drop-zone';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/ds/components/Collapsible';
@@ -40,11 +40,11 @@ export function BoardListGroup({
 }: {
   stage: BoardStageId;
   label: string;
-  /** What the phase's icon and header tint are drawn from: its stored icon and its kind. */
+  /** What the phase's icon and pill are drawn from: its stored icon and its kind. */
   phase?: PhaseLook;
   /** Makes the phase's icon and name editable; absent for someone who can't edit the board. */
   edits?: PhaseHeadingEdits;
-  /** Beside the label: the group's card count, or a skeleton while the cards load. */
+  /** In the pill, after the label: a `PhaseTaskCount`, or a skeleton while the cards load. */
   count: ReactNode;
   /** The count as the group's toggle announces it, once it is known. */
   countLabel?: string;
@@ -56,7 +56,6 @@ export function BoardListGroup({
   children: ReactNode;
 }) {
   const dropZone = useBoardDropZone({ stage, onDrop });
-  const paint = phasePaint(phase ?? {});
   const toggleLabel = countLabel === undefined ? label : `${label}, ${countLabel}`;
 
   return (
@@ -72,32 +71,35 @@ export function BoardListGroup({
         className={cn(
           'col-span-full transition-colors motion-reduce:transition-none',
           BOARD_LIST_GROUP_HEADER_LAYOUT_CLASS,
-          dropZone.isDragOver ? 'bg-fill-hover' : laneHeaderTintClass(paint),
+          dropZone.isDragOver && 'bg-fill-hover',
         )}
-        style={paint.style}
       >
         {edits ? (
           // The toggle is only the chevron, its hit area the rest of the header: the icon and the name, on top of it,
           // are buttons of their own.
-          <div className="relative flex min-w-0 flex-1 items-center gap-1.5">
+          <div className="relative isolate flex min-w-0 flex-1 items-center gap-1.5">
+            <PhaseHeadingPill phase={phase}>
+              <PhaseHeadingIcon label={label} phase={phase} edits={edits} className="relative z-10" />
+              <Txt as="h2" variant="label" tone="ink" className="m-0 min-w-0">
+                <PhaseHeadingName label={label} edits={edits} className="relative z-10" />
+              </Txt>
+              {count}
+            </PhaseHeadingPill>
             <CollapsibleTrigger aria-label={toggleLabel} className="after:absolute after:inset-x-0 after:-inset-y-1">
-              <DisclosureChevron direction="right" className="size-3.5" />
+              <DisclosureChevron direction="right" tone="muted" className="size-3.5" />
             </CollapsibleTrigger>
-            <PhaseHeadingIcon label={label} phase={phase} edits={edits} className="relative" />
-            <Txt as="h2" variant="card-title-strong" tone="ink" className="m-0 min-w-0">
-              <PhaseHeadingName label={label} edits={edits} className="relative" />
-            </Txt>
-            {count}
           </div>
         ) : (
           <h2 className="m-0 min-w-0 flex-1">
-            <CollapsibleTrigger aria-label={toggleLabel}>
-              <DisclosureChevron direction="right" className="size-3.5" />
-              <PhaseIcon kind={phase?.kind} icon={phase?.icon} decorative />
-              <Txt as="span" variant="card-title-strong" tone="ink" truncate>
-                {label}
-              </Txt>
-              {count}
+            <CollapsibleTrigger aria-label={toggleLabel} className="max-w-full">
+              <PhaseHeadingPill phase={phase}>
+                <PhaseIcon kind={phase?.kind} icon={phase?.icon} decorative />
+                <Txt as="span" variant="label" tone="ink" truncate>
+                  {label}
+                </Txt>
+                {count}
+              </PhaseHeadingPill>
+              <DisclosureChevron direction="right" tone="muted" className="size-3.5" />
             </CollapsibleTrigger>
           </h2>
         )}

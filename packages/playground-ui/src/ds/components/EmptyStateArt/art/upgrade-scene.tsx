@@ -1,5 +1,6 @@
 import { s } from './scene-style';
 import type { SceneProps } from './scene-style';
+import './upgrade-scene.css';
 
 export function UpgradeScene({ id }: SceneProps) {
   return (
