@@ -178,10 +178,12 @@ const MarkdownBlock = memo(function MarkdownBlock({
   extraRemarkPlugins?: RemarkPlugins;
 }) {
   const remarkPlugins = useMemo(() => {
-    const builtIn = unfinished ? REMARK_PLUGINS : EXPORTING_REMARK_PLUGINS;
+    // The exports are for the built-in table: a host's own would only pass them on to the page.
+    const exporting = !unfinished && components.table === MarkdownTable;
+    const builtIn = exporting ? EXPORTING_REMARK_PLUGINS : REMARK_PLUGINS;
     const plugins = extraRemarkPlugins ? [...builtIn, ...extraRemarkPlugins] : builtIn;
     return listItem === 'loose' ? [...plugins, remarkLooseList] : plugins;
-  }, [unfinished, extraRemarkPlugins, listItem]);
+  }, [unfinished, components.table, extraRemarkPlugins, listItem]);
   const rehypePlugins = useMemo(() => {
     const arriving = settledWords === undefined ? SETTLED : [rehypeArriving(settledWords)];
     return listItem ? [rehypeListItem, ...arriving] : arriving;

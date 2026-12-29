@@ -774,7 +774,7 @@ describe('TranscriptEntries tool rows', () => {
 
     // `Message` spaces the prose it holds.
     const assistantProse = screen.getByText('All 36 tests passed.').closest('.mastra-markdown');
-    expect(assistantProse?.parentElement).toHaveClass('[&>:where(.mastra-markdown)]:my-3');
+    expect(assistantProse?.parentElement).toHaveClass('[&>:where(.mastra-markdown:not(:empty))]:my-3');
   });
 
   // The time a reader looks for lives in the message's action bar, so a call's line carries none of its own.

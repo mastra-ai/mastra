@@ -30,6 +30,18 @@ describe('Markdown table copy', () => {
       ]);
       expect(rendered.hasAttribute('tableMarkdown')).toBe(false);
       expect(rendered.hasAttribute('tableCsv')).toBe(false);
+      expect(screen.getByRole('group', { name: 'Table actions' }).dataset.slot).toBe('buttons-group');
+    });
+  });
+
+  describe('when a host draws tables itself', () => {
+    it('hands it no export attribute to leak into the page', () => {
+      render(
+        <MarkdownRenderer components={{ table: ({ node: _node, ...props }) => <table {...props} /> }}>
+          {table}
+        </MarkdownRenderer>,
+      );
+      expect(screen.getByRole('table').getAttributeNames()).toEqual([]);
     });
   });
 
