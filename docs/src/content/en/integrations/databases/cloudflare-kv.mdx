@@ -10,7 +10,7 @@ setup_prompt: false
 
 :::warning[Deprecated]
 
-`CloudflareKVStorage` is deprecated. Use [Cloudflare Durable Objects](/integrations/databases/cloudflare-durable-objects), [Cloudflare D1](/integrations/databases/cloudflare-d1), [PostgreSQL](/integrations/databases/postgresql), or [libSQL](/integrations/databases/libsql).
+`CloudflareKVStorage` is deprecated. Use [Cloudflare Durable Objects](/integrations/databases/cloudflare-durable-objects), [Cloudflare D1](/integrations/databases/cloudflare-d1), [PostgreSQL](/integrations/databases/postgresql), or [libSQL](/integrations/databases/libsql). For evented workflows and agents, use PostgreSQL or libSQL.
 
 KV can't update a run atomically or hold it for one server. Evented workflows throw in `createRun()`, evented agents fall back to the in-process engine, and canceling a suspended workflow run doesn't store the canceled status. When [durable agents](/docs/harness/durable-agents#run-ownership) run on several servers, writes from a server that lost a run aren't rejected.
 
