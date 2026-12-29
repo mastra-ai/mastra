@@ -1,7 +1,6 @@
 import type { RpcEventPayload } from '@opencode/client';
-import type { z } from 'zod';
-import { sessionActivitySchema, statusAnswerSchema, statusSchema } from '../rpc.js';
 import type { MastraOm, RpcActivity, RpcSessionActivity, RpcStatus } from '../rpc.js';
+import { ACTIVITY_FALLBACK } from '../texts.js';
 import type { MastraOmClient } from './rpc-client.js';
 
 // The memory status of the sessions one server answers for, shared by the TUI and the desktop
@@ -13,8 +12,8 @@ const ACTIVITY_LIMIT = 20;
 const REFRESH_INTERVAL = 60_000;
 
 /**
- * `unavailable`: no server part at the location; `mismatch`: its answer does not parse, so it runs
- * another version of the plugin; `failed`: the fetch failed otherwise.
+ * `unavailable`: no server part at the location; `mismatch`: its answer has another shape, so it
+ * runs another version of the plugin; `failed`: the fetch failed otherwise.
  */
 type Availability = 'loading' | 'ready' | 'unavailable' | 'mismatch' | 'failed';
 
@@ -90,7 +89,7 @@ export function createStatusSource(port: StatusPort, hooks: StatusHooks = {}): S
     const current = () => !controller.signal.aborted && sessions.get(sessionID) === entry;
     try {
       const answer = await port.fetch(sessionID, entry.directory, controller.signal);
-      const result = valid(statusAnswerSchema, answer, 'status.get');
+      const result = known(isStatusAnswer, answer, 'status.get');
       if (result !== undefined) safely(() => hooks.status?.(result.status));
       if (!current()) return;
       update(
@@ -116,7 +115,7 @@ export function createStatusSource(port: StatusPort, hooks: StatusHooks = {}): S
   const handlers: RawHandlers = {
     status: payload =>
       safely(() => {
-        const status = valid(statusSchema, payload, 'status.changed');
+        const status = known(isStatus, payload, 'status.changed');
         if (status === undefined) return;
         safely(() => hooks.status?.(status));
         const entry = sessions.get(status.sessionID);
@@ -126,7 +125,7 @@ export function createStatusSource(port: StatusPort, hooks: StatusHooks = {}): S
       }),
     activity: payload =>
       safely(() => {
-        const activity = valid(sessionActivitySchema, payload, 'activity');
+        const activity = known(isSessionActivity, payload, 'activity');
         if (activity === undefined) return;
         safely(() => hooks.activity?.(activity));
         const entry = sessions.get(activity.sessionID);
@@ -263,11 +262,48 @@ export function subscribeEvents(events: MastraOmClient['events'], handlers: RawH
   return () => controller.abort();
 }
 
-// Strict: a server part of another version answers in another shape (`mismatch`).
-function valid<T>(schema: z.ZodType<T>, payload: unknown, event: string): T | undefined {
-  const parsed = schema.safeParse(payload);
-  if (parsed.success) return parsed.data;
-  console.error(`[mastra-om] Ignored a ${event} payload this plugin version cannot read`, parsed.error.issues[0]);
+const PHASES: readonly unknown[] = ['idle', 'buffering', 'observing', 'reflecting'] satisfies RpcStatus['phase'][];
+const REASONS: readonly unknown[] = [
+  undefined,
+  'child',
+  'backlog',
+  'detached',
+  'disabled',
+  'invalid-options',
+  'error',
+] satisfies RpcStatus['reason'][];
+
+// The server checks what it sends against its own schemas, so these only tell apart a server part
+// of another plugin version: what the UI computes with or has no words for.
+function isStatus(value: unknown): value is RpcStatus {
+  const status = value as Partial<RpcStatus> | null | undefined;
+  return (
+    typeof status?.sessionID === 'string' &&
+    typeof status.managed === 'boolean' &&
+    typeof status.pendingTokens === 'number' &&
+    typeof status.observationTokens === 'number' &&
+    PHASES.includes(status.phase) &&
+    REASONS.includes(status.reason)
+  );
+}
+
+function isActivity(value: unknown): value is RpcActivity {
+  const entry = value as Partial<RpcActivity> | null | undefined;
+  return typeof entry?.at === 'number' && typeof entry.text === 'string' && String(entry.kind) in ACTIVITY_FALLBACK;
+}
+
+function isSessionActivity(value: unknown): value is RpcSessionActivity {
+  return isActivity(value) && typeof (value as Partial<RpcSessionActivity>).sessionID === 'string';
+}
+
+function isStatusAnswer(value: unknown): value is { status: RpcStatus; activity: RpcActivity[] } {
+  const answer = value as { status?: unknown; activity?: unknown } | null | undefined;
+  return isStatus(answer?.status) && Array.isArray(answer?.activity) && answer.activity.every(isActivity);
+}
+
+function known<T>(check: (value: unknown) => value is T, payload: unknown, event: string): T | undefined {
+  if (check(payload)) return payload;
+  console.error(`[mastra-om] Ignored a ${event} payload this plugin version cannot read`);
   return undefined;
 }
 

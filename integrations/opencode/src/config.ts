@@ -1,6 +1,7 @@
 import type { ObservationalMemoryConfig } from '@mastra/memory/processors';
 import { z } from 'zod';
-import { DEFAULT_RATIOS, messageTokensSchema, observationTokensSchema } from './rpc.js';
+import { DEFAULT_RATIOS } from './constants.js';
+import { messageTokensSchema, observationTokensSchema } from './rpc.js';
 import * as texts from './texts.js';
 
 /**
@@ -43,8 +44,9 @@ function formatNumber(value: number | bigint): string {
   return Number(value).toLocaleString('en-US');
 }
 
-/** One sentence per invalid option, path first, joined with "; ". */
-export function describeOptionsError(error: z.ZodError): string {
+/** One sentence per invalid option, path first, joined with "; "; undefined for another error. */
+export function describeOptionsError(error: unknown): string | undefined {
+  if (!(error instanceof z.ZodError)) return undefined;
   return error.issues
     .map(issue => {
       const where = issue.path.map(String).join('.');

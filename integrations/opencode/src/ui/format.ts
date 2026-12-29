@@ -1,11 +1,4 @@
-import {
-  isRatio,
-  MAX_TOKENS,
-  MIN_MESSAGE_TOKENS,
-  MIN_OBSERVATION_TOKENS,
-  messageTokensSchema,
-  observationTokensSchema,
-} from '../rpc.js';
+import { isRatio, MAX_TOKENS, MIN_MESSAGE_TOKENS, MIN_OBSERVATION_TOKENS } from '../constants.js';
 import type { Observations, RpcActivity, RpcSessionActivity, RpcStatus, Settings, SettingsView } from '../rpc.js';
 import * as texts from '../texts.js';
 import type { SessionView } from './status-source.js';
@@ -288,8 +281,7 @@ const PRESETS: Record<ThresholdKey, readonly number[]> = {
   observationTokens: [10_000, 20_000, 30_000, 40_000, 60_000, 80_000, 100_000, 150_000],
 };
 
-// Limits come from the RPC contract, so neither UI offers a value the server rejects.
-const SCHEMAS = { messageTokens: messageTokensSchema, observationTokens: observationTokensSchema } as const;
+// The RPC contract checks the same limits, so neither UI offers a value the server rejects.
 const MINIMUM: Record<ThresholdKey, number> = {
   messageTokens: MIN_MESSAGE_TOKENS,
   observationTokens: MIN_OBSERVATION_TOKENS,
@@ -331,6 +323,7 @@ export function isOverridden(view: SettingsView, key: ThresholdKey): boolean {
 export function parseThreshold(key: ThresholdKey, input: string): { value: number | null } | { error: string } {
   const text = input.trim();
   if (text === '') return { value: null };
-  const parsed = /^\d+$/.test(text) ? SCHEMAS[key].safeParse(Number(text)) : undefined;
-  return parsed?.success ? { value: parsed.data } : { error: thresholdHint(key) };
+  const { min, max } = thresholdBounds(key);
+  const value = /^\d+$/.test(text) ? Number(text) : Number.NaN;
+  return value >= min && value <= max ? { value } : { error: thresholdHint(key) };
 }

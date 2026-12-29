@@ -1,4 +1,3 @@
-import { z } from 'zod';
 import { describeOptionsError } from '../config.js';
 import type { RpcActivity, RpcStatus, SettingsPatch, SettingsView } from '../rpc.js';
 import * as texts from '../texts.js';
@@ -53,7 +52,7 @@ export function inertMessage(status: RpcStatus): string | undefined {
 
 /** Worded with the server's `describeOptionsError`, so it matches the inert part's `lastError`. */
 export function optionsToast(error: unknown): string {
-  return offToast(error instanceof z.ZodError ? describeOptionsError(error) : texts.OPTIONS_INVALID);
+  return offToast(describeOptionsError(error) ?? texts.OPTIONS_INVALID);
 }
 
 export function offToast(message: string): string {

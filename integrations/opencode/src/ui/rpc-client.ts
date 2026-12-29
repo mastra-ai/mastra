@@ -1,47 +1,29 @@
-import type { RpcCallOptions, RpcClient } from '@opencode/client';
-import { MastraOm } from '../rpc.js';
+import type { RpcClient } from '@opencode/client';
+import type { MastraOm } from '../rpc.js';
 
-// The RPC client both UI bundles share: imports only `../rpc.js` and types.
+// What both UIs share of calling the server part. Types only from `../rpc.js`: the desktop window
+// cannot load its schemas.
 
 export type MastraOmClient = RpcClient<typeof MastraOm>;
-
-/**
- * The first event of every (re)connection; events published while disconnected are lost
- * (client/src/solid/connection.ts).
- */
-export const RECONNECTED = 'server.connected';
-
-export interface RpcHost {
-  rpc(definition: typeof MastraOm): MastraOmClient;
-}
 
 // The host's one-shot CLI commands wait as long for a location's plugins (cli/src/services/plugin-startup.ts).
 const LOAD_WAIT = 5_000;
 const RETRY_WAIT = 250;
 
-type Method = Exclude<keyof MastraOmClient, 'events'>;
-
 /**
  * A cold location answers `rpc.unavailable` until its plugins load, instead of waiting
  * (core/src/rpc.ts), so a call that meets it is sent again for up to {@link LOAD_WAIT}.
  */
-export function pluginRpc(client: RpcHost): MastraOmClient {
-  const rpc = client.rpc(MastraOm);
-  const retried = (name: Method) => async (input: never, options?: RpcCallOptions) => {
-    const deadline = Date.now() + LOAD_WAIT;
-    for (;;) {
-      try {
-        return await (rpc[name] as (input: never, options?: RpcCallOptions) => Promise<unknown>)(input, options);
-      } catch (error) {
-        if (rpcError(error).type !== 'rpc.unavailable' || Date.now() >= deadline) throw error;
-        await new Promise(resolve => setTimeout(resolve, RETRY_WAIT));
-      }
+export async function retryCold<T>(call: () => Promise<T>): Promise<T> {
+  const deadline = Date.now() + LOAD_WAIT;
+  for (;;) {
+    try {
+      return await call();
+    } catch (error) {
+      if (rpcError(error).type !== 'rpc.unavailable' || Date.now() >= deadline) throw error;
+      await new Promise(resolve => setTimeout(resolve, RETRY_WAIT));
     }
-  };
-  return Object.assign(
-    { events: rpc.events },
-    Object.fromEntries((Object.keys(MastraOm.methods) as Method[]).map(name => [name, retried(name)])),
-  ) as unknown as MastraOmClient;
+  }
 }
 
 /**

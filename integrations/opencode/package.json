@@ -66,8 +66,8 @@
     "@mastra/core": "workspace:*",
     "@mastra/libsql": "workspace:*",
     "@mastra/memory": "workspace:*",
-    "@opencode/client": "2.5.1",
-    "@opencode/plugin": "2.5.1",
+    "@opencode/client": "2.6.7",
+    "@opencode/plugin": "2.6.7",
     "zod": "catalog:"
   },
   "peerDependencies": {
@@ -90,17 +90,15 @@
     "@internal/ai-sdk-v5": "workspace:*",
     "@internal/lint": "workspace:*",
     "@internal/types-builder": "workspace:*",
-    "@opencode/sdk": "2.5.1",
-    "@opencode/theme": "2.5.1",
-    "@opentui/core": "0.9.13",
-    "@opentui/solid": "0.9.13",
+    "@opencode/sdk": "2.6.7",
+    "@opencode/theme": "2.6.7",
+    "@opentui/core": "0.9.18",
+    "@opentui/solid": "0.9.18",
     "@types/node": "22.20.8",
-    "jsdom": "30.1.3",
     "solid-js": "1.9.17",
     "tsdown": "0.23.10",
     "typescript": "catalog:",
     "vite": "8.3.8",
-    "vite-plugin-solid": "2.11.17",
     "vitest": "catalog:"
   }
 }
