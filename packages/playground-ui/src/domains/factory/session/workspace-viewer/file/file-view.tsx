@@ -56,7 +56,7 @@ export function FileView({ path, file, patch }: FileViewProps) {
           <ScrollAreaViewport ref={viewportRef}>
             {language === 'markdown' ? (
               <div className="p-3 pb-16">
-                <MarkdownRenderer>{content}</MarkdownRenderer>
+                <MarkdownRenderer hardWrapped>{content}</MarkdownRenderer>
               </div>
             ) : (
               <FileCode path={path} content={content} language={language} added={added} viewportRef={viewportRef} />

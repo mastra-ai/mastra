@@ -212,9 +212,7 @@ export function PlanContent({ children, ...props }: PlanContentProps) {
 
   return (
     <CollapsibleBox data-slot="plan-content" state={state} {...props}>
-      <div className="[&_code]:bg-muted">
-        <MarkdownRenderer>{children}</MarkdownRenderer>
-      </div>
+      <MarkdownRenderer>{children}</MarkdownRenderer>
     </CollapsibleBox>
   );
 }

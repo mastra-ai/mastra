@@ -243,7 +243,7 @@ exceptions:
   - 'Browser Use Cloud'
   - 'ClickHouse Managed Postgres'
   - 'Claude Agent SDK'
-  - 'Cloudflare Durable Objects Storage'
+  - 'Cloudflare Durable Objects'
   - 'Composite Auth'
   - 'Cursor Agent SDK'
   - 'DynamoDB Local'
