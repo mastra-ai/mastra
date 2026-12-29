@@ -107,6 +107,10 @@ test('alpha versions docs once, archives changesets and preserves them for stabl
   checkVersion();
   run('git', 'rm', '-q', '.changeset/config.json');
   assert.throws(checkVersion, error => /\.changeset\/config\.json \(D\)/.test(error.stdout));
+  // Deleting prerelease state and the archive without versioning applies none of them.
+  run('git', 'reset', '-q', '--hard');
+  run('git', 'rm', '-rq', '.changeset/pre.json', '.changeset/pre');
+  assert.throws(checkVersion, error => /without versioning/.test(error.stdout));
 });
 
 test('full snapshot pins the docs server to the core snapshot', t => {

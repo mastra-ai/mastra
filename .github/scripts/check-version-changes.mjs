@@ -24,6 +24,7 @@ const fail = message => {
 };
 
 const manifests = [];
+let consumedChangesets = false;
 const fields = git('diff', '--raw', '--no-renames', '--no-abbrev', '-z', ...range).split('\0');
 for (let i = 0; i + 1 < fields.length; i += 2) {
   const [meta, path] = [fields[i], fields[i + 1]];
@@ -38,7 +39,7 @@ for (let i = 0; i + 1 < fields.length; i += 2) {
     status === 'D' &&
     (path === '.changeset/pre.json' || /^\.changeset\/(?:pre\/)?(?!README\.md$)[^/]+\.md$/.test(path))
   )
-    continue;
+    consumedChangesets = true;
   else fail(`${path} (${status}) changed; only package.json versions, CHANGELOG.md and consumed .changeset files may.`);
 }
 
@@ -66,4 +67,8 @@ for (const path of manifests) {
     );
   if (!ok) fail(`${path} changes more than its version and dependency ranges.`);
 }
+// Removing changesets without bumping anything would ship a release that applied none of
+// them, e.g. a commit that only deletes pre.json and the archive.
+if (consumedChangesets && !manifests.some(path => read(from, path).version !== read(to, path).version))
+  fail('Changesets were removed without versioning any package.');
 console.log(`Version changes checked: ${manifests.length} package.json files, versions and dependency ranges only.`);
