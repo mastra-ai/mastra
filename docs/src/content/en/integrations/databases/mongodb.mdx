@@ -85,7 +85,6 @@ The script prints `Storage works`. If it throws, check `MONGODB_URI` and that th
 
 - A thread has one active run at a time. After a crash, another server can take the thread over.
 - A [signal](/docs/signals/overview) sent to a running evented agent is stored in the database and reaches the run on any server.
-- An evented step that's delivered twice doesn't save its result twice.
 - Working memory and thread metadata updates from several servers are merged.
 
 The servers also need to share a PubSub backend and a server cache. See [running across processes](/docs/signals/running-across-processes#configuration) for the configuration.
@@ -97,17 +96,15 @@ Some features need MongoDB transactions, which need a replica set or a sharded c
 | Feature | Replica set or sharded cluster | Standalone server or `connectorHandler` |
 | - | - | - |
 | Memory and workflow runs | Yes | Yes |
-| Guards against steps delivered twice | Yes | Yes |
 | Merged working memory and thread metadata | Yes | Yes |
 | [Run ownership](/docs/harness/durable-agents#run-ownership) and one active run per thread | Yes | No |
 | Signals stored in the database | Yes | No |
 | Storage version 2 | Yes | No |
-| Knowledge scopes with a [parent-bound `none` rule](/reference/knowledge/scope-declarations#deny-a-principal-with-none) | Yes | No |
 | Knowledge [search by meaning](/docs/knowledge/search#add-search-by-meaning) | Yes | No |
 
 Knowledge doesn't work with `connectorHandler`.
 
-In a [`MastraCompositeStore`](/reference/storage/composite) with `disableInit: true`, name the replica set in the connection string, for example `mongodb://host/?replicaSet=rs0`. Otherwise workflows that set `storageVersion: 2` fail. A `mongodb+srv` string needs no change.
+In a [`MastraCompositeStore`](/reference/storage/composite) with `disableInit: true`, name the replica set in the connection string, for example `mongodb://host/?replicaSet=rs0`. A `mongodb+srv` string needs no change.
 
 ### Storage version 2
 
@@ -213,7 +210,7 @@ Pass either `uri` and `dbName`, or `connectorHandler`.
       name: 'skipDefaultIndexes',
       type: 'boolean',
       description:
-        "Doesn't create the default indexes. Create the ones you need yourself. Stored signals and observational memory need a unique index on `id` in `mastra_messages` and `mastra_observational_memory`. Storage version 2 needs one on `{ workflow_name: 1, run_id: 1, seq: 1 }` in `mastra_workflow_run_entries` to avoid scans. Without a unique index on `{ threadId: 1, id: 1 }` in `mastra_notifications`, concurrent notifications with the same `idempotencyKey` can be stored twice.",
+        "Doesn't create the default indexes. Create the ones you need yourself. Stored signals and observational memory need a unique index on `id` in `mastra_messages` and `mastra_observational_memory`. Storage version 2 needs one on `{ workflow_name: 1, run_id: 1, seq: 1 }` in `mastra_workflow_run_entries`, and notifications need one on `{ threadId: 1, id: 1 }` in `mastra_notifications`.",
       isOptional: true,
       defaultValue: 'false',
     },
@@ -257,7 +254,4 @@ await memoryStore?.updateThreadResourceId({ threadId: 'thread-1', resourceId: 'u
 
 ## Limits
 
-- One message, step result, or workflow state can have up to 16 MiB, MongoDB's limit for a document. With storage version 1, the whole workflow run must fit, and the output of an evented `foreach` can have up to 8 MiB.
-- Thread IDs that start with `mastra-queue:` are reserved.
-- When a server stops in the middle of a write, other servers wait for that transaction to expire before they continue the same run or thread. MongoDB's `transactionLifetimeLimitSeconds` sets the time, 60 seconds by default.
-- Don't shard `mastra_messages`, `mastra_workflow_runs`, or `mastra_workflow_run_entries`.
+One message, step result, or workflow state can have up to 16 MiB, MongoDB's limit for a document. With storage version 1, the whole workflow run must fit.
