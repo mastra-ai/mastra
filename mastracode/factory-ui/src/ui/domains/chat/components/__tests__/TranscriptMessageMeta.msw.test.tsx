@@ -49,25 +49,6 @@ describe('message meta', () => {
       CREATED_AT.toISOString(),
       CREATED_AT.toISOString(),
     ]);
-    expect(screen.getAllByRole('button', { name: 'Copy message' })).toHaveLength(2);
-  });
-
-  it('copies the message text, not the tool traffic around it', async () => {
-    const user = userEvent.setup();
-    renderEntries([
-      messageEntry('assistant-1', 'assistant', [
-        { type: 'text', text: 'reading the file' },
-        {
-          type: 'tool-invocation',
-          toolInvocation: { state: 'result', toolCallId: 'call-1', toolName: 'read', args: {}, result: 'contents' },
-        },
-        { type: 'text', text: 'done' },
-      ]),
-    ]);
-
-    await user.click(screen.getByRole('button', { name: 'Copy message' }));
-
-    expect(await navigator.clipboard.readText()).toBe('reading the file\n\ndone');
   });
 
   it('stamps a reply once however many messages the server cut it into', () => {
@@ -78,28 +59,14 @@ describe('message meta', () => {
     ]);
 
     expect(container.querySelectorAll('time')).toHaveLength(2);
-    expect(screen.getAllByRole('button', { name: 'Copy message' })).toHaveLength(2);
   });
 
-  it('copies the whole reply from the message that closes it', async () => {
-    const user = userEvent.setup();
-    renderEntries([
-      messageEntry('assistant-1', 'assistant', [{ type: 'text', text: 'reading the file' }]),
-      messageEntry('assistant-2', 'assistant', [{ type: 'text', text: 'shipped' }]),
-    ]);
-
-    await user.click(screen.getByRole('button', { name: 'Copy message' }));
-
-    expect(await navigator.clipboard.readText()).toBe('reading the file\n\nshipped');
-  });
-
-  it('waits for the reply to finish before offering to copy it', () => {
+  it('waits for the reply to finish before stamping it', () => {
     const { container } = renderEntries([
       messageEntry('assistant-1', 'assistant', [{ type: 'text', text: 'still writ' }], true),
     ]);
 
     expect(container.querySelector('time')).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Copy message' })).toBeNull();
   });
 
   it('stamps the reply only when the run stops answering', () => {
@@ -119,7 +86,7 @@ describe('message meta', () => {
     expect(container.querySelectorAll('time')).toHaveLength(2);
   });
 
-  it('stamps a finished reply only once its last word has landed on screen', () => {
+  it('stamps a reply with its last word, which lands as soon as the reply finishes', () => {
     vi.useFakeTimers();
     const words = Array.from({ length: 30 }, (_, index) => `word${index + 1}`).join(' ');
     const user = messageEntry('user-1', 'user', [{ type: 'text', text: 'ship it' }]);
@@ -128,43 +95,33 @@ describe('message meta', () => {
     const { container, rerender } = renderWithProviders(
       <TranscriptEntries entries={[user, reply(true)]} onApprove={() => {}} onRespond={() => {}} running />,
     );
-
-    rerender(<TranscriptEntries entries={[user, reply()]} onApprove={() => {}} onRespond={() => {}} />);
     act(() => void vi.advanceTimersByTime(300));
 
+    expect(container.textContent).toContain('word1');
     expect(container.textContent).not.toContain('word30');
-    expect(screen.getAllByRole('button', { name: 'Copy message' })).toHaveLength(1);
+    expect(container.querySelectorAll('time')).toHaveLength(1);
 
-    act(() => void vi.advanceTimersByTime(5000));
+    rerender(<TranscriptEntries entries={[user, reply()]} onApprove={() => {}} onRespond={() => {}} />);
 
     expect(container.textContent).toContain('word30');
-    expect(screen.getAllByRole('button', { name: 'Copy message' })).toHaveLength(2);
+    expect(container.querySelectorAll('time')).toHaveLength(2);
   });
 
   it('waits for an earlier step of the reply still being written in before stamping the last one', () => {
-    vi.useFakeTimers();
-    const words = Array.from({ length: 60 }, (_, index) => `word${index + 1}`).join(' ');
     const user = messageEntry('user-1', 'user', [{ type: 'text', text: 'ship it' }]);
     const first = (streaming?: boolean) =>
-      messageEntry('assistant-1', 'assistant', [{ type: 'text', text: words }], streaming);
+      messageEntry('assistant-1', 'assistant', [{ type: 'text', text: 'reading the file' }], streaming);
     const last = messageEntry('assistant-2', 'assistant', [{ type: 'text', text: 'done' }]);
-    const { container, rerender } = renderWithProviders(
-      <TranscriptEntries entries={[user, first(true)]} onApprove={() => {}} onRespond={() => {}} running />,
-    );
+    const { container, rerender } = renderEntries([user, first(true), last]);
+
+    expect(container.querySelectorAll('time')).toHaveLength(1);
 
     rerender(<TranscriptEntries entries={[user, first(), last]} onApprove={() => {}} onRespond={() => {}} />);
-    act(() => void vi.advanceTimersByTime(300));
 
-    expect(container.textContent).not.toContain('word60');
-    expect(screen.getAllByRole('button', { name: 'Copy message' })).toHaveLength(1);
-
-    act(() => void vi.advanceTimersByTime(10000));
-
-    expect(container.textContent).toContain('word60');
-    expect(screen.getAllByRole('button', { name: 'Copy message' })).toHaveLength(2);
+    expect(container.querySelectorAll('time')).toHaveLength(2);
   });
 
-  it('leaves a message with nothing to copy unstamped, its tool line included', () => {
+  it('leaves a message without prose unstamped, its tool line included', () => {
     const { container } = renderEntries([
       messageEntry('assistant-1', 'assistant', [
         {
@@ -175,7 +132,6 @@ describe('message meta', () => {
     ]);
 
     expect(screen.getByRole('group', { name: 'Read' })).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Copy message' })).toBeNull();
     expect(container.querySelector('time')).toBeNull();
   });
 

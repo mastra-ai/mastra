@@ -1,6 +1,6 @@
 import { useBoardNavigation, boardLayoutFromParams, boardLayoutParams } from '../board';
 
-import type { BoardLayout } from '../board';
+import type { BoardLayout, BoardViewContent } from '../board';
 import type { BoardKind } from '../card';
 import {
   boardFilterItems,
@@ -17,9 +17,14 @@ import type { FactoryBoardViewSettings } from './board-saved-views';
 import { boardSortFromParams, boardSortParams, DEFAULT_BOARD_SORT } from './board-sort';
 import type { BoardSort } from './board-sort';
 import { useSavedViews } from '@/ds/components/SavedViews';
-import type { SavedViewsController } from '@/ds/components/SavedViews';
+import type { SavedView, SavedViewContent, SavedViewsController } from '@/ds/components/SavedViews';
 
 export const BOARD_SEARCH_QUERY = 'search';
+
+/** A saved view as the board reads it, or what the board shows now. */
+export interface FactoryBoardViewContent extends BoardViewContent<BoardSort> {
+  filters: BoardFilterState;
+}
 
 export interface BoardView {
   searchParams: URLSearchParams;
@@ -28,14 +33,18 @@ export interface BoardView {
   search: string;
   sort: BoardSort;
   layout: BoardLayout;
-  newViewSettings: FactoryBoardViewSettings;
+  /** The layout All cards has, or goes back to once the open view is left. */
+  allCardsLayout: BoardLayout;
+  contentOf: (savedView: SavedView<FactoryBoardViewSettings>) => FactoryBoardViewContent;
   setFilters: (next: BoardFilterState) => void;
   clearFilters: () => void;
   setSearch: (next: string) => void;
   setSort: (next: BoardSort) => void;
   setLayout: (next: BoardLayout) => void;
-  resetProperties: () => void;
-  saveAsView: () => void;
+  /** Takes every filter off, leaving the search and sort. */
+  resetFilters: () => void;
+  /** Saves what the board shows as a new view and opens it. False when it couldn't be stored. */
+  saveAsView: (name: string) => boolean;
 }
 
 export function useBoardView({
@@ -56,18 +65,20 @@ export function useBoardView({
 
   const replaceParams = replaceSearchParams;
 
+  const openView = (viewId: string | undefined, from: URLSearchParams = searchParams) => {
+    const params = new URLSearchParams(from);
+    if (viewId) params.set(BOARD_VIEW_QUERY, viewId);
+    else params.delete(BOARD_VIEW_QUERY);
+    params.delete(BOARD_SEARCH_QUERY);
+    clearOpenCard(params);
+    replaceParams(params);
+  };
+
   const savedViews = useSavedViews<FactoryBoardViewSettings>({
     storageKey: savedBoardViewsStorageKey(factoryProjectId, kind),
     settingsSchema: boardViewSettingsSchema,
     activeViewId: searchParams.get(BOARD_VIEW_QUERY) ?? undefined,
-    onActiveViewChange: viewId => {
-      const params = new URLSearchParams(searchParams);
-      if (viewId) params.set(BOARD_VIEW_QUERY, viewId);
-      else params.delete(BOARD_VIEW_QUERY);
-      params.delete(BOARD_SEARCH_QUERY);
-      clearOpenCard(params);
-      replaceParams(params);
-    },
+    onActiveViewChange: viewId => openView(viewId),
   });
 
   const { applied } = savedViews;
@@ -75,12 +86,26 @@ export function useBoardView({
     sort: boardSortFromParams(searchParams, currentUserId),
     layout: boardLayoutFromParams(searchParams),
   };
-  const storedFilters = applied
-    ? boardFilterStateFromItems(applied.filters, reviewsPullRequests)
-    : boardFiltersFromParams(searchParams, reviewsPullRequests);
-  const filters = withPeopleFolded(storedFilters, personId);
-  const settings = applied?.settings ?? pageSettings;
-  const sort = settings.sort === 'recent-mine' && !currentUserId ? DEFAULT_BOARD_SORT : settings.sort;
+  const contentOf = ({ filters, settings }: SavedViewContent<FactoryBoardViewSettings>): FactoryBoardViewContent => ({
+    filters: withPeopleFolded(boardFilterStateFromItems(filters, reviewsPullRequests), personId),
+    sort: settings.sort === 'recent-mine' && !currentUserId ? DEFAULT_BOARD_SORT : settings.sort,
+    layout: settings.layout,
+  });
+  const { filters, sort, layout } = applied
+    ? contentOf(applied)
+    : {
+        ...pageSettings,
+        filters: withPeopleFolded(boardFiltersFromParams(searchParams, reviewsPullRequests), personId),
+      };
+  const noFilters = boardFilterStateFromItems([], reviewsPullRequests);
+
+  const setFilters = (next: BoardFilterState) => {
+    const stored = withPeopleUnfolded(next, personId);
+    const params = applied ? new URLSearchParams(searchParams) : boardFilterParams(searchParams, stored);
+    clearOpenCard(params);
+    if (applied) savedViews.change({ filters: boardFilterItems(stored) });
+    if (params.toString() !== searchParams.toString()) replaceParams(params);
+  };
 
   return {
     searchParams,
@@ -88,8 +113,9 @@ export function useBoardView({
     filters,
     search: searchParams.get(BOARD_SEARCH_QUERY) ?? '',
     sort,
-    layout: settings.layout,
-    newViewSettings: { ...settings, sort },
+    layout,
+    allCardsLayout: pageSettings.layout,
+    contentOf,
     setSearch: next => {
       const params = new URLSearchParams(searchParams);
       if (next) params.set(BOARD_SEARCH_QUERY, next);
@@ -97,18 +123,24 @@ export function useBoardView({
       clearOpenCard(params);
       replaceSearchParams(params);
     },
-    setFilters: (next: BoardFilterState) => {
-      const stored = withPeopleUnfolded(next, personId);
-      const params = applied ? new URLSearchParams(searchParams) : boardFilterParams(searchParams, stored);
-      clearOpenCard(params);
-      if (applied) savedViews.change({ filters: boardFilterItems(stored) });
-      if (params.toString() !== searchParams.toString()) replaceParams(params);
+    setFilters,
+    resetFilters: () => setFilters(noFilters),
+    saveAsView: name => {
+      const viewId = savedViews.add({
+        name,
+        filters: boardFilterItems(withPeopleUnfolded(filters, personId)),
+        settings: { sort, layout },
+      });
+      if (!viewId) return false;
+      // The filters and sort now belong to the view, so All cards goes back to every card.
+      openView(
+        viewId,
+        applied ? searchParams : boardSortParams(boardFilterParams(searchParams, noFilters), DEFAULT_BOARD_SORT),
+      );
+      return true;
     },
-    saveAsView: () => savedViews.create({ ...settings, sort }, boardFilterItems(withPeopleUnfolded(filters, personId))),
     clearFilters: () => {
-      const params = applied
-        ? new URLSearchParams(searchParams)
-        : boardFilterParams(searchParams, boardFilterStateFromItems([], reviewsPullRequests));
+      const params = applied ? new URLSearchParams(searchParams) : boardFilterParams(searchParams, noFilters);
       params.delete(BOARD_SEARCH_QUERY);
       clearOpenCard(params);
       if (applied) savedViews.change({ filters: [] });
@@ -121,18 +153,6 @@ export function useBoardView({
     setLayout: (next: BoardLayout) => {
       if (applied) savedViews.change({ settings: { ...applied.settings, layout: next } });
       else replaceParams(boardLayoutParams(searchParams, next));
-    },
-    resetProperties: () => {
-      if (applied) {
-        savedViews.change({ filters: [], settings: { ...applied.settings, sort: DEFAULT_BOARD_SORT } });
-        return;
-      }
-      const params = boardSortParams(
-        boardFilterParams(searchParams, boardFilterStateFromItems([], reviewsPullRequests)),
-        DEFAULT_BOARD_SORT,
-      );
-      clearOpenCard(params);
-      replaceParams(params);
     },
   };
 }

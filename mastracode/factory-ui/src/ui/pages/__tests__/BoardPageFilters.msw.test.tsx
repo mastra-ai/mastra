@@ -109,7 +109,7 @@ function renderBoard(initialSearch = '', extraWorkItems: WorkItem[] = []) {
   );
 }
 
-const MENU = 'Board properties';
+const MENU = 'Filter';
 
 describe('BoardPage filters', () => {
   it('offers pull request labels on Work filtered to pull requests and filters pull request cards by them', async () => {
@@ -281,24 +281,87 @@ describe('BoardPage filters', () => {
     await closePropertiesMenus(user);
   });
 
-  it('resets every filter and the sort in one step', async () => {
+  it('shows each filter and the sort in use as a chip that takes it off', async () => {
     const user = userEvent.setup();
     const { client } = renderBoard('?label=bug&sort=created-newest');
     expect(await screen.findByText('Card bug')).toBeInTheDocument();
     await waitForMutationsIdle(client);
-    const trigger = screen.getByRole('button', { name: 'Board properties, 2 changed' });
-    expect(trigger).toHaveTextContent('2');
-    await user.hover(trigger);
-    const tooltip = await screen.findByRole('tooltip');
-    expect(tooltip).toHaveTextContent('Sort:');
-    expect(tooltip).toHaveTextContent('Label: bug');
-    await user.unhover(trigger);
-    await openPropertiesMenu(user, MENU);
-    await user.click(screen.getByRole('menuitem', { name: 'Reset to default' }));
+
+    await user.click(screen.getByRole('button', { name: 'Remove Label: bug' }));
     await waitFor(() => expect(screen.getByTestId('board-url')).not.toHaveTextContent('label='));
-    expect(screen.getByTestId('board-url')).not.toHaveTextContent('sort=');
+    expect(screen.getByTestId('board-url')).toHaveTextContent('sort=created-newest');
+    await user.click(screen.getByRole('button', { name: 'Remove Sort: Newest on board' }));
+    await waitFor(() => expect(screen.getByTestId('board-url')).not.toHaveTextContent('sort='));
+    expect(screen.queryByRole('button', { name: /^Remove / })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument();
+  });
+
+  it('changes a filter from its chip, which says a card needs every label', async () => {
+    const user = userEvent.setup();
+    const { client } = renderBoard('?label=bug');
+    expect(await screen.findByText('Card bug')).toBeInTheDocument();
+    await waitForMutationsIdle(client);
+
+    await user.click(screen.getByRole('button', { name: 'Change Label: bug' }));
+    await user.click(await screen.findByRole('menuitemcheckbox', { name: /^documentation$/ }));
     await closePropertiesMenus(user);
-    expect(screen.getByRole('button', { name: 'Board properties' })).toBeInTheDocument();
+
+    expect(screen.getByRole('group', { name: 'Label: bug and documentation' })).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText('Card bug')).not.toBeInTheDocument());
+    expect(screen.getByText('Card both')).toBeInTheDocument();
+  });
+
+  it('searches afresh each time a chip is opened', async () => {
+    const user = userEvent.setup();
+    const { client } = renderBoard(
+      '?author=github:alice',
+      Array.from({ length: 9 }, (_, index) => workItem(`extra-${index}`, 'issue', { author: `person-${index}` })),
+    );
+    expect(await screen.findByText('Card bug')).toBeInTheDocument();
+    await waitForMutationsIdle(client);
+
+    await user.click(screen.getByRole('button', { name: /^Change Author: / }));
+    await user.type(await screen.findByRole('textbox', { name: 'Search author' }), 'nobody');
+    expect(await screen.findByText('No matches')).toBeInTheDocument();
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByText('No matches')).not.toBeInTheDocument());
+
+    await user.click(screen.getByRole('button', { name: /^Change Author: / }));
+    expect(await screen.findByRole('textbox', { name: 'Search author' })).toHaveValue('');
+    expect(screen.getByRole('menuitemcheckbox', { name: /person-3/ })).toBeInTheDocument();
+  });
+
+  it('keeps a chip while its menu is open, to swap one value for another', async () => {
+    const user = userEvent.setup();
+    const { client } = renderBoard('?label=bug');
+    expect(await screen.findByText('Card bug')).toBeInTheDocument();
+    await waitForMutationsIdle(client);
+
+    await user.click(screen.getByRole('button', { name: 'Change Label: bug' }));
+    await user.click(await screen.findByRole('menuitemcheckbox', { name: /^bug$/ }));
+    expect(screen.getByRole('menuitemcheckbox', { name: /^bug$/ })).toHaveAttribute('aria-checked', 'false');
+    await user.click(screen.getByRole('menuitemcheckbox', { name: /^documentation$/ }));
+    expect(await screen.findByText('Card docs')).toBeInTheDocument();
+    await user.click(screen.getByRole('menuitemcheckbox', { name: /^documentation$/ }));
+    await user.keyboard('{Escape}');
+
+    await waitFor(() => expect(screen.getByRole('button', { name: MENU })).toHaveFocus());
+    expect(screen.queryByRole('group', { name: /^Label:/, hidden: true })).not.toBeInTheDocument();
+  });
+
+  it('moves the focus to the filter button when a chip is removed', async () => {
+    const user = userEvent.setup();
+    const { client } = renderBoard('?label=bug&sort=created-newest');
+    expect(await screen.findByText('Card bug')).toBeInTheDocument();
+    await waitForMutationsIdle(client);
+
+    await user.click(screen.getByRole('button', { name: 'Remove Label: bug' }));
+    expect(screen.queryByRole('group', { name: /^Label:/ })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: MENU })).toHaveFocus();
+
+    await user.click(screen.getByRole('button', { name: 'Remove Sort: Newest on board' }));
+    expect(screen.queryByRole('group', { name: /^Sort:/ })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: MENU })).toHaveFocus();
   });
 
   it('labels a multi-pick with its count', async () => {

@@ -1,9 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod/v4';
+import { BackgroundTaskManager } from '../../../../background-tasks/manager';
 import { TOOL_ABORT_NOTICE } from '../../../../loop/shared/tool-abort-grace';
 import { MastraTimeoutError } from '../../../../loop/timeout';
 import { BACKGROUND_WORK_CONTEXT } from '../../../../processors/background-work-signals';
+import { RequestContext } from '../../../../request-context';
 import { PUBSUB_SYMBOL } from '../../../../workflows/constants';
+import { CAPTURE_DURABLE_TOOL_REQUEST_CONTEXT, getRunAgentScopes, setRunAgentScopes } from '../../../scopes';
 import { globalRunRegistry } from '../../run-registry';
 import { createDurableToolCallStep } from './tool-call';
 
@@ -28,6 +31,11 @@ vi.mock('../../utils/resolve-runtime', async () => ({
   ).restoreWorkerApprovalPolicy,
 }));
 
+vi.mock('../../memory-fga', async importOriginal => ({
+  ...(await importOriginal<typeof import('../../memory-fga')>()),
+  authorizeDurableMemory: vi.fn(async () => {}),
+}));
+
 vi.mock('../../stream-adapter', () => ({
   emitChunkEvent: vi.fn().mockResolvedValue(undefined),
   emitSuspendedEvent: vi.fn().mockResolvedValue(undefined),
@@ -36,6 +44,7 @@ vi.mock('../../stream-adapter', () => ({
 const { createBackgroundTask } = await import('../../../../background-tasks/create');
 const { resolveBackgroundConfig } = await import('../../../../background-tasks/resolve-config');
 const { emitChunkEvent } = await import('../../stream-adapter');
+const { authorizeDurableMemory } = await import('../../memory-fga');
 const { resolveTool: _resolveTool } = await import('../../utils/resolve-runtime');
 
 const RUN_ID = 'run-bg-1';
@@ -110,11 +119,19 @@ function setupRegistry(overrides: Record<string, any> = {}) {
   return { messageList, saveQueueManager, bgManager, entry };
 }
 
-function executeStep(pubsub: any, initData: any, input?: any, resumeData?: any) {
+function executeStep(
+  pubsub: any,
+  initData: any,
+  input?: any,
+  resumeData?: any,
+  actor?: unknown,
+  mastra: any = { getLogger: () => undefined },
+) {
   const step = createDurableToolCallStep();
   return (step as any).execute({
+    actor,
     inputData: input ?? baseInput(),
-    mastra: { getLogger: () => undefined },
+    mastra,
     suspend: vi.fn(),
     resumeData,
     requestContext: new Map(),
@@ -164,6 +181,37 @@ describe('durable tool-call background task dispatch', () => {
       mastra: { backgroundTask: { taskId: 'task-abc', status: 'running' } },
     });
     expect(waitForCompletion).not.toHaveBeenCalled();
+    expect(result.providerMetadata.mastra.backgroundTask).not.toHaveProperty('callTranscript');
+  });
+
+  it('marks the placeholder when the call passed its own transcript transform', async () => {
+    setupRegistry();
+    vi.mocked(resolveBackgroundConfig).mockReturnValue({
+      runInBackground: true,
+      disposition: 'deferred',
+      timeoutMs: 30_000,
+      maxRetries: 2,
+    } as any);
+    const mockTask = { id: 'task-abc' };
+    vi.mocked(createBackgroundTask).mockReturnValue({
+      dispatch: vi.fn().mockResolvedValue({ task: mockTask, fallbackToSync: false }),
+      checkIfRunning: vi.fn().mockResolvedValue(false),
+      restart: vi.fn(),
+      task: mockTask,
+      cancel: vi.fn(),
+      waitForCompletion: vi.fn(),
+    } as any);
+
+    const result = await executeStep(
+      mockPubsub(),
+      makeInitData({
+        options: { requireToolApproval: false, transform: { targets: ['transcript'], callTranscript: true } },
+      }),
+    );
+
+    expect(result.providerMetadata).toMatchObject({
+      mastra: { backgroundTask: { taskId: 'task-abc', status: 'running', callTranscript: true } },
+    });
   });
 
   it('waits for an awaited task and returns its authoritative result', async () => {
@@ -1433,9 +1481,74 @@ describe('durable tool-call background task dispatch', () => {
       }
       expect(saveQueueManager.flushMessages).toHaveBeenCalledWith(messageList, 'thread-1', undefined, {
         beforePersist: expect.any(Function),
+        throwOnError: true,
       });
     },
   );
+
+  describe('result applied to the run that is still live in this process', () => {
+    async function completeLive(registryOverrides: Record<string, any> = {}, initOverrides: Record<string, any> = {}) {
+      const pubsub = mockPubsub();
+      const { messageList, saveQueueManager } = setupRegistry(registryOverrides);
+      messageList.updateToolInvocation.mockReturnValue(true);
+      const baseInit = makeInitData();
+      const initData = { ...baseInit, state: { ...baseInit.state, ...initOverrides } };
+      const notify = vi.fn().mockResolvedValue(undefined);
+      const mastra = {
+        getLogger: () => undefined,
+        listAgents: () => ({ agent: { id: AGENT_ID, __notifyBackgroundTaskFinished: notify } }),
+      };
+      let onResult: any;
+      vi.mocked(resolveBackgroundConfig).mockReturnValue({
+        runInBackground: true,
+        disposition: 'deferred',
+        timeoutMs: 30_000,
+        maxRetries: 0,
+      } as any);
+      vi.mocked(createBackgroundTask).mockImplementation((_mgr: any, opts: any) => {
+        onResult = opts.context.onResult;
+        return {
+          dispatch: vi.fn().mockResolvedValue({ task: { id: 't-live' }, fallbackToSync: false }),
+          checkIfRunning: vi.fn().mockResolvedValue(false),
+          restart: vi.fn(),
+          task: { id: 't-live' },
+          cancel: vi.fn(),
+          waitForCompletion: vi.fn(),
+        } as any;
+      });
+      await executeStep(pubsub, initData, baseInput(), undefined, undefined, mastra);
+      await onResult({
+        runId: RUN_ID,
+        taskId: 't-live',
+        toolCallId: TOOL_CALL_ID,
+        toolName: TOOL_NAME,
+        agentId: AGENT_ID,
+        result: { summary: 'real result' },
+        status: 'completed',
+        startedAt: new Date(),
+        completedAt: new Date(),
+      });
+      return { messageList, saveQueueManager, notify };
+    }
+
+    it('tells the thread the result was saved once the save succeeds', async () => {
+      const { notify } = await completeLive();
+      expect(notify).toHaveBeenCalledWith(expect.objectContaining({ taskId: 't-live', resultSaved: true }));
+    });
+
+    it('does not say the result was saved when the save fails, and keeps it in the run', async () => {
+      const saveQueueManager = { flushMessages: vi.fn().mockRejectedValue(new Error('storage down')) };
+      const { messageList, notify } = await completeLive({ saveQueueManager });
+      expect(messageList.updateToolInvocation).toHaveBeenCalled();
+      expect(notify).toHaveBeenCalledWith(expect.objectContaining({ taskId: 't-live', resultSaved: false }));
+    });
+
+    it('does not say the result was saved when memory is read-only', async () => {
+      const { saveQueueManager, notify } = await completeLive({}, { memoryConfig: { readOnly: true } });
+      expect(saveQueueManager.flushMessages).not.toHaveBeenCalled();
+      expect(notify).toHaveBeenCalledWith(expect.objectContaining({ taskId: 't-live', resultSaved: false }));
+    });
+  });
 
   it('onExecution hook updates message metadata with startedAt/taskId', async () => {
     const pubsub = mockPubsub();
@@ -1750,5 +1863,372 @@ describe('durable tool-call model override policy (#31614, #31612)', () => {
     });
 
     expect(seen).toEqual([{ enabled: true }]);
+  });
+});
+
+describe('background results applied on a worker that did not start the run', () => {
+  const placeholder = (toolCallId: string, taskId: string) => ({
+    type: 'tool-invocation' as const,
+    toolInvocation: {
+      state: 'result' as const,
+      toolCallId,
+      toolName: TOOL_NAME,
+      args: {},
+      result: 'Background task started',
+    },
+    providerMetadata: { mastra: { backgroundTask: { taskId, status: 'running' } } },
+  });
+  const completedPart = (toolCallId: string, taskId: string) => ({
+    ...placeholder(toolCallId, taskId),
+    toolInvocation: { ...placeholder(toolCallId, taskId).toolInvocation, result: { from: taskId } },
+    providerMetadata: { mastra: { backgroundTask: { taskId, status: 'completed' } } },
+  });
+
+  /**
+   * A stored thread whose assistant message holds placeholders for `t-a` and `t-b`, on a worker whose
+   * registry has no live conversation. Saves replace whole messages, as storage adapters do.
+   */
+  async function setup(
+    hooks: {
+      duringRecall?: () => void;
+      flushDelay?: (taskIds: string[]) => Promise<void>;
+      actor?: unknown;
+      scopeGrant?: unknown;
+      toolExecute?: (args: unknown, options: any) => unknown;
+    } = {},
+    initOverrides: Record<string, any> = {},
+  ) {
+    const store = new Map<string, any>([
+      [
+        'user-1',
+        {
+          id: 'user-1',
+          role: 'user',
+          content: { format: 2, parts: [{ type: 'text', text: 'go' }] },
+          createdAt: new Date(1),
+        },
+      ],
+      [
+        'asst-1',
+        {
+          id: 'asst-1',
+          role: 'assistant',
+          content: { format: 2, parts: [placeholder('call-a', 't-a'), placeholder('call-b', 't-b')] },
+          createdAt: new Date(2),
+        },
+      ],
+    ]);
+    const memory = {
+      recall: vi.fn(async () => {
+        const messages = structuredClone([...store.values()]);
+        hooks.duringRecall?.();
+        return { messages };
+      }),
+    };
+    const flushStarted: string[] = [];
+    const saveQueueManager = {
+      flushMessages: vi.fn(async (list: any, _threadId: string, _config: unknown, options?: any) => {
+        await options?.beforePersist?.();
+        const messages = structuredClone(list.get.all.db());
+        const applied = messages
+          .flatMap((m: any) => m.content.parts)
+          .filter((p: any) => p.providerMetadata?.mastra?.backgroundTask?.status === 'completed')
+          .map((p: any) => p.providerMetadata.mastra.backgroundTask.taskId);
+        flushStarted.push(applied.join(','));
+        await hooks.flushDelay?.(applied);
+        for (const message of messages) store.set(message.id, message);
+      }),
+    };
+    const tasks: Record<string, any> = {};
+    // A real manager supplies the per-thread save queue; task reads come from the fake store.
+    const bgManager = Object.assign(new BackgroundTaskManager(), {
+      config: {},
+      listTasks: vi.fn(),
+      getTask: vi.fn(async (id: string) => tasks[id] ?? null),
+    });
+    vi.mocked(resolveBackgroundConfig).mockReturnValue({
+      runInBackground: true,
+      disposition: 'deferred',
+      timeoutMs: 30_000,
+      maxRetries: 0,
+    } as any);
+
+    const notify = vi.fn(async () => {});
+    const mastra = {
+      getLogger: () => undefined,
+      listAgents: () => ({ agent: { id: AGENT_ID, __notifyBackgroundTaskFinished: notify } }),
+    };
+    const onResults: Record<string, any> = {};
+    const runTask: Record<string, () => Promise<unknown>> = {};
+    for (const [toolCallId, taskId] of [
+      ['call-a', 't-a'],
+      ['call-b', 't-b'],
+    ] as const) {
+      vi.mocked(createBackgroundTask).mockImplementationOnce((_mgr: any, opts: any) => {
+        onResults[taskId] = opts.context.onResult;
+        runTask[taskId] = () => opts.context.executor.execute(opts.args, {});
+        return {
+          dispatch: vi.fn().mockResolvedValue({ task: { id: taskId }, fallbackToSync: false }),
+          checkIfRunning: vi.fn().mockResolvedValue(false),
+          restart: vi.fn(),
+          task: { id: taskId },
+          cancel: vi.fn(),
+          waitForCompletion: vi.fn(),
+        } as any;
+      });
+      setupRegistry({
+        messageList: undefined,
+        memory,
+        saveQueueManager,
+        backgroundTaskManager: bgManager,
+        ...(hooks.toolExecute
+          ? { tools: { [TOOL_NAME]: { execute: vi.fn(hooks.toolExecute), backgroundConfig: { enabled: true } } } }
+          : {}),
+      });
+      await executeStep(
+        mockPubsub(),
+        makeInitData(initOverrides),
+        { ...baseInput(), toolCallId, ...(hooks.scopeGrant ? { scopeGrant: hooks.scopeGrant } : {}) },
+        undefined,
+        hooks.actor,
+        mastra,
+      );
+    }
+
+    // The manager records a task's terminal status before it calls `onResult`.
+    const complete = (taskId: string) => {
+      tasks[taskId] = {
+        id: taskId,
+        runId: RUN_ID,
+        toolCallId: taskId === 't-a' ? 'call-a' : 'call-b',
+        toolName: TOOL_NAME,
+        status: 'completed',
+        result: { from: taskId },
+      };
+    };
+    const finish = (taskId: string) => {
+      complete(taskId);
+      const task = tasks[taskId];
+      return onResults[taskId]({
+        ...task,
+        taskId,
+        agentId: AGENT_ID,
+        startedAt: new Date(),
+        completedAt: new Date(),
+      });
+    };
+    const storedResults = () =>
+      store
+        .get('asst-1')
+        .content.parts.filter((p: any) => p.type === 'tool-invocation')
+        .map((p: any) => p.toolInvocation.result);
+    return { store, complete, finish, flushStarted, storedResults, memory, saveQueueManager, runTask, notify };
+  }
+
+  it("does not save to the stored thread when the call's own transcript transform is not available here", async () => {
+    const { finish, storedResults, memory, saveQueueManager } = await setup(
+      {},
+      { options: { requireToolApproval: false, transform: { targets: ['transcript'], callTranscript: true } } },
+    );
+
+    await finish('t-a');
+
+    expect(memory.recall).not.toHaveBeenCalled();
+    expect(saveQueueManager.flushMessages).not.toHaveBeenCalled();
+    expect(storedResults()).toEqual(['Background task started', 'Background task started']);
+  });
+
+  it('does not say the result was saved when the stored thread cannot be written', async () => {
+    const { finish, storedResults, saveQueueManager, notify } = await setup();
+    saveQueueManager.flushMessages.mockImplementationOnce(
+      async (_list: any, _t: string, _c: unknown, options?: any) => {
+        // The real queue only rejects on a storage error when the caller asks it to.
+        if (options?.throwOnError) throw new Error('storage unavailable');
+      },
+    );
+
+    await finish('t-a');
+
+    expect(saveQueueManager.flushMessages).toHaveBeenCalledTimes(1);
+    expect(storedResults()).toEqual(['Background task started', 'Background task started']);
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({ taskId: 't-a', resultSaved: false }));
+  });
+
+  it('does not read or save the stored thread when memory access is denied', async () => {
+    const { finish, storedResults, memory, saveQueueManager, notify } = await setup();
+    vi.mocked(authorizeDurableMemory).mockRejectedValueOnce(new Error('denied'));
+
+    await finish('t-a');
+
+    expect(memory.recall).not.toHaveBeenCalled();
+    expect(saveQueueManager.flushMessages).not.toHaveBeenCalled();
+    expect(storedResults()).toEqual(['Background task started', 'Background task started']);
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({ taskId: 't-a', resultSaved: false }));
+  });
+
+  it("checks memory access as this segment's caller, not the actor the run started with", async () => {
+    const caller = { type: 'user', id: 'user-2' };
+    const { finish } = await setup(
+      { actor: caller },
+      { options: { requireToolApproval: false, actor: { type: 'system', id: 'scheduler' } } },
+    );
+
+    await finish('t-a');
+
+    const actors = vi.mocked(authorizeDurableMemory).mock.calls.map(([, args]) => (args as any).actor);
+    expect(actors.length).toBeGreaterThan(0);
+    expect(actors.every(actor => actor === caller)).toBe(true);
+  });
+
+  it('checks memory access with the scopes the tool narrowed its request context to', async () => {
+    const { finish, runTask } = await setup(
+      {
+        scopeGrant: { version: 1, scopes: ['notes:read', 'notes:write'] },
+        // The tool drops one of the run's scopes from its request context while it runs.
+        toolExecute: async (_args, options) => {
+          const toolContext = new RequestContext();
+          options[CAPTURE_DURABLE_TOOL_REQUEST_CONTEXT](toolContext);
+          setRunAgentScopes(toolContext, ['notes:read']);
+          return { from: 't-a' };
+        },
+      },
+      { requestContextEntries: {} },
+    );
+
+    await runTask['t-a']!();
+    await finish('t-a');
+
+    const scopes = vi
+      .mocked(authorizeDurableMemory)
+      .mock.calls.map(([, args]) => getRunAgentScopes((args as any).requestContext));
+    expect(scopes.length).toBeGreaterThan(0);
+    expect(scopes.every(s => s.length === 1 && s[0] === 'notes:read')).toBe(true);
+  });
+
+  it('saves results one at a time so a slow save does not put back a newer result', async () => {
+    let releaseFirst!: () => void;
+    const firstHeld = new Promise<void>(resolve => (releaseFirst = resolve));
+    const { finish, flushStarted, storedResults } = await setup({
+      // Hold the first save until the second task has finished and saved.
+      flushDelay: applied => (applied.length === 1 && applied[0] === 't-a' ? firstHeld : Promise.resolve()),
+    });
+
+    const first = finish('t-a');
+    await vi.waitFor(() => expect(flushStarted).toEqual(['t-a']));
+    const second = finish('t-b');
+    await new Promise(resolve => setTimeout(resolve, 20));
+    releaseFirst();
+    await Promise.all([first, second]);
+
+    expect(storedResults()).toEqual([{ from: 't-a' }, { from: 't-b' }]);
+  });
+
+  it("keeps a result another process saved while this worker's copy was being read", async () => {
+    let state: Awaited<ReturnType<typeof setup>>;
+    state = await setup({
+      // Another worker finishes t-b and saves it after this worker has read the thread.
+      duringRecall: () => {
+        state.complete('t-b');
+        const message = state.store.get('asst-1');
+        state.store.set('asst-1', {
+          ...message,
+          content: { ...message.content, parts: [placeholder('call-a', 't-a'), completedPart('call-b', 't-b')] },
+        });
+      },
+    });
+
+    await state.finish('t-a');
+
+    expect(state.storedResults()).toEqual([{ from: 't-a' }, { from: 't-b' }]);
+  });
+
+  it("keeps the run's reply text saved to the message after this worker read it", async () => {
+    let state: Awaited<ReturnType<typeof setup>>;
+    let replied = false;
+    state = await setup({
+      // The run that made the call saves its reply into the same message after this worker read it.
+      duringRecall: () => {
+        if (replied) return;
+        replied = true;
+        const message = state.store.get('asst-1');
+        state.store.set('asst-1', {
+          ...message,
+          content: { ...message.content, parts: [...message.content.parts, { type: 'text', text: 'dispatched' }] },
+        });
+      },
+    });
+
+    await state.finish('t-a');
+
+    const parts = state.store.get('asst-1').content.parts;
+    expect(parts.filter((p: any) => p.type === 'text').map((p: any) => p.text)).toEqual(['dispatched']);
+    expect(state.storedResults()).toEqual([{ from: 't-a' }, 'Background task started']);
+  });
+
+  it('saves the result once the stored message stops changing, then tells the thread', async () => {
+    let state: Awaited<ReturnType<typeof setup>>;
+    let changes = 0;
+    state = await setup({
+      duringRecall: () => {
+        // Each try reads twice (recall, then the check before saving), so seven changes outlast three tries.
+        if (changes >= 7) return;
+        const message = state.store.get('asst-1');
+        state.store.set('asst-1', {
+          ...message,
+          content: {
+            ...message.content,
+            parts: [...message.content.parts, { type: 'text', text: `reply ${++changes}` }],
+          },
+        });
+      },
+    });
+
+    await state.finish('t-a');
+
+    expect(state.storedResults()).toEqual([{ from: 't-a' }, 'Background task started']);
+    expect(state.store.get('asst-1').content.parts.filter((p: any) => p.type === 'text')).toHaveLength(7);
+    expect(state.notify).toHaveBeenCalledTimes(1);
+    expect(state.notify).toHaveBeenCalledWith(expect.objectContaining({ taskId: 't-a', resultSaved: true }));
+  });
+
+  it('tells the thread the task finished, not that its result was saved, when the stored message keeps changing', async () => {
+    let state: Awaited<ReturnType<typeof setup>>;
+    let saves = 0;
+    state = await setup({
+      duringRecall: () => {
+        const message = state.store.get('asst-1');
+        state.store.set('asst-1', {
+          ...message,
+          content: {
+            ...message.content,
+            parts: [...message.content.parts, { type: 'text', text: `reply ${++saves}` }],
+          },
+        });
+      },
+    });
+
+    await state.finish('t-a');
+
+    const parts = state.store.get('asst-1').content.parts;
+    expect(parts.filter((p: any) => p.type === 'text')).toHaveLength(saves);
+    expect(state.storedResults()).toEqual(['Background task started', 'Background task started']);
+    expect(state.notify).toHaveBeenCalledTimes(1);
+    expect(state.notify).toHaveBeenCalledWith(expect.objectContaining({ taskId: 't-a', resultSaved: false }));
+  });
+
+  it('does not restore a message deleted after this worker read it', async () => {
+    let state: Awaited<ReturnType<typeof setup>>;
+    let deleted = false;
+    state = await setup({
+      duringRecall: () => {
+        if (deleted) return;
+        deleted = true;
+        state.store.delete('asst-1');
+      },
+    });
+
+    await state.finish('t-a');
+
+    expect(state.store.has('asst-1')).toBe(false);
   });
 });
