@@ -742,6 +742,9 @@ test('rejects a guard whose exit 1 does not run on a mismatch', () => {
             exit 1
           fi`,
     'exit on success': `${env}          [ "$REF" != "refs/heads/main" ] || exit 1`,
+    'commented-out exit': `${env}          if [ "$REF" != "refs/heads/main" ]; then
+            echo "wrong ref" # exit 1
+          fi`,
   };
   for (const [name, guard] of Object.entries(guards)) {
     const { problems } = checkWorkflow('publish.yml', refJob("github.ref == 'refs/heads/main'", guard));

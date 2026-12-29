@@ -289,7 +289,8 @@ function checkRefGuard(file, jobId, job) {
   const refs = [...String(job?.if ?? '').matchAll(REF_EQUALS)].map(match => match[1] ?? match[2]);
   if (refs.length === 0) return [];
   const first = job?.steps?.[0];
-  const run = String(first?.run ?? '');
+  // Drop shell comments so a commented-out `# exit 1` doesn't count as the exit.
+  const run = String(first?.run ?? '').replace(/(^|\s)#.*$/gm, '$1');
   // A guard that can be skipped or whose failure is ignored doesn't stop the job.
   const runs = first && first.if === undefined && !first['continue-on-error'];
   const variables = refVariables(first).map(escape).join('|');
