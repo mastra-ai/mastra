@@ -192,6 +192,7 @@ export abstract class ObservationStrategy {
             for (const message of messages) this.deps.observedMessageIds.delete(message.id);
           }
           abortSignal?.throwIfAborted();
+          if (this.retriesPerThread) break;
         }
       }
       abortSignal?.throwIfAborted();
@@ -849,6 +850,8 @@ export abstract class ObservationStrategy {
     contextRecord?: ObservationalMemoryRecord | null;
   }>;
   /** `observerContext` is the previous observations after the `previousObserverTokens` budget. */
+  protected readonly retriesPerThread: boolean = false;
+
   abstract observe(
     observerContext: string,
     messages: MastraDBMessage[],

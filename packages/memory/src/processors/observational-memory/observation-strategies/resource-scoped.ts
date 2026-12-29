@@ -33,6 +33,7 @@ import { buildMessageRange } from '../observational-memory';
 import { formatMessagesForObserver } from '../observer-agent';
 import { getLineageHead } from '../record-lineage';
 import { getMaxThreshold } from '../thresholds';
+import { WorkingMemoryConflict } from '../working-memory-extractor';
 
 import { ObservationStrategy } from './base';
 import type { StrategyDeps } from './base';
@@ -324,7 +325,13 @@ export class ResourceScopedObservationStrategy extends ObservationStrategy {
     }
   }
 
+  protected override readonly retriesPerThread = true;
+  private observerContext = '';
+  private wasTruncated = false;
+
   async observe(observerContext: string, _messages: MastraDBMessage[], wasTruncated: boolean) {
+    this.observerContext = observerContext;
+    this.wasTruncated = wasTruncated;
     const maxTokensPerBatch =
       this.observationConfig.maxTokensPerBatch ?? OBSERVATIONAL_MEMORY_DEFAULTS.observation.maxTokensPerBatch;
     const orderedThreadIds = this.threadOrder.filter(tid => this.threadsWithMessages.has(tid));
@@ -355,10 +362,19 @@ export class ResourceScopedObservationStrategy extends ObservationStrategy {
       batches.push(currentBatch);
     }
 
+    await this.observeBatches(batches);
+    return {
+      observations: '',
+      usage: this.totalBatchUsage.totalTokens > 0 ? this.totalBatchUsage : undefined,
+      providerMetadata: this.lastBatchProviderMetadata,
+    };
+  }
+
+  private async observeBatches(batches: { threadIds: string[]; threadMap: Map<string, MastraDBMessage[]> }[]) {
     const batchResults = await Promise.all(
       batches.map(async batch => {
         return this.deps.observer.callMultiThread(
-          observerContext,
+          this.observerContext,
           batch.threadMap,
           batch.threadIds,
           this.opts.abortSignal,
@@ -370,7 +386,7 @@ export class ResourceScopedObservationStrategy extends ObservationStrategy {
           this.opts.record.observedTimezone,
           this.opts.agent,
           this.opts.currentModel,
-          wasTruncated,
+          this.wasTruncated,
         );
       }),
     );
@@ -388,12 +404,6 @@ export class ResourceScopedObservationStrategy extends ObservationStrategy {
         this.lastBatchProviderMetadata = batchResult.providerMetadata;
       }
     }
-
-    return {
-      observations: '',
-      usage: this.totalBatchUsage.totalTokens > 0 ? this.totalBatchUsage : undefined,
-      providerMetadata: this.lastBatchProviderMetadata,
-    };
   }
 
   async process(_output: ObserverOutput, existingObservations: string): Promise<ProcessedObservation> {
@@ -404,48 +414,64 @@ export class ResourceScopedObservationStrategy extends ObservationStrategy {
       const threadMessages = this.messagesByThread.get(threadId) ?? [];
       if (threadMessages.length === 0) continue;
 
-      const result = this.multiThreadResults.get(threadId);
+      let result = this.multiThreadResults.get(threadId);
       if (!result) continue;
 
       const previousValues = getPriorExtractedValues(
         this.priorMetadataByThread.get(threadId),
         this.observationConfig.extractors,
       );
-      const hookedValues = await applyExtractorHooks({
-        source: 'observer',
-        extractors: result.extractors ?? this.observationConfig.extractors,
-        values: result.extractedValues,
-        failures: result.extractionFailures,
-        previousValues,
-        rawObservations: result.observations,
-        recentMessages: () =>
-          formatMessagesForObserver(threadMessages, {
-            maxPartLength: 500,
-            timeZone: this.opts.record.observedTimezone,
-            includeReasoning: this.observationConfig.observeReasoning,
-          }),
-        threadId,
-        resourceId: this.resourceId,
-        mainAgent: this.opts.agent,
-        memory: this.deps.memory,
-        sendSignal: this.opts.agent
-          ? async signal => {
-              const delivery = this.opts.agent!.sendSignal(signal, {
-                resourceId: this.resourceId,
-                threadId,
-                ifActive: { behavior: 'deliver' },
-                ifIdle: { behavior: 'persist' },
-              });
-              await delivery.accepted;
-              return delivery.signal;
-            }
-          : undefined,
-        sendStateSignal: this.opts.sendStateSignal,
-        writer: this.opts.writer,
-        abortSignal: this.opts.abortSignal,
-        requestContext: this.opts.requestContext,
-        observationCommitted: this.observationCommitted,
-      });
+      const runHooks = (value: NonNullable<typeof result>) =>
+        applyExtractorHooks({
+          source: 'observer',
+          extractors: value.extractors ?? this.observationConfig.extractors,
+          values: value.extractedValues,
+          failures: value.extractionFailures,
+          previousValues,
+          rawObservations: value.observations,
+          recentMessages: () =>
+            formatMessagesForObserver(threadMessages, {
+              maxPartLength: 500,
+              timeZone: this.opts.record.observedTimezone,
+              includeReasoning: this.observationConfig.observeReasoning,
+            }),
+          threadId,
+          resourceId: this.resourceId,
+          mainAgent: this.opts.agent,
+          memory: this.deps.memory,
+          sendSignal: this.opts.agent
+            ? async signal => {
+                const delivery = this.opts.agent!.sendSignal(signal, {
+                  resourceId: this.resourceId,
+                  threadId,
+                  ifActive: { behavior: 'deliver' },
+                  ifIdle: { behavior: 'persist' },
+                });
+                await delivery.accepted;
+                return delivery.signal;
+              }
+            : undefined,
+          sendStateSignal: this.opts.sendStateSignal,
+          writer: this.opts.writer,
+          abortSignal: this.opts.abortSignal,
+          requestContext: this.opts.requestContext,
+          observationCommitted: this.observationCommitted,
+        });
+      let hookedValues;
+      try {
+        hookedValues = await runHooks(result);
+      } catch (error) {
+        if (!(error instanceof WorkingMemoryConflict)) throw error;
+        this.opts.abortSignal?.throwIfAborted();
+        // Earlier chats have already saved their changes. Refresh only this
+        // chat against that text, without repeating their extractor hooks.
+        for (const message of threadMessages) this.deps.observedMessageIds.delete(message.id);
+        this.multiThreadResults.delete(threadId);
+        await this.observeBatches([{ threadIds: [threadId], threadMap: new Map([[threadId, threadMessages]]) }]);
+        result = this.multiThreadResults.get(threadId);
+        if (!result) throw error;
+        hookedValues = await runHooks(result);
+      }
       this.observationResults.push({
         threadId,
         threadMessages,

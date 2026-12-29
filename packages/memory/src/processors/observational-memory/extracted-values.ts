@@ -341,7 +341,10 @@ export async function applyExtractorHooks(opts: {
         failures.push({ slug: extractor.slug, error: parsed.error.message });
       }
     } catch (error) {
-      if (opts.abortSignal?.aborted || error instanceof WorkingMemoryConflict) throw error;
+      // Only observation cycles can retry a stale working-memory snapshot. A
+      // summary or reflection still returns its text and reports the failed field.
+      if (opts.abortSignal?.aborted || (opts.observationCommitted && error instanceof WorkingMemoryConflict))
+        throw error;
       if (!isHook) {
         delete values[extractor.slug];
       }
