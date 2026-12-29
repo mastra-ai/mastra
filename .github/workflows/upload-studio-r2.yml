@@ -18,10 +18,10 @@ jobs:
     name: Build and Upload Studio
     if: ${{ github.repository == 'mastra-ai/mastra' }}
     runs-on: starsling-ubuntu-26.04
+    # Local turbo cache only and no package-manager cache: the remote cache is
+    # written by PR runs from any branch, and this build ships to production.
     env:
-      TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
-      TURBO_TEAM: ${{ secrets.TURBO_TEAM }}
-      TURBO_CACHE: remote:r
+      TURBO_CACHE: local:rw
     steps:
       - name: Initial checkout
         uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
@@ -32,6 +32,9 @@ jobs:
 
       - name: Setup pnpm and Node.js
         uses: ./.github/actions/setup-pnpm-node
+        with:
+          package-manager-cache: 'false'
+          isolate-store: 'true'
 
       - name: Build packages
         run: pnpm turbo build --filter="mastra"
