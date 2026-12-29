@@ -1086,6 +1086,32 @@ describe('SessionWorkspace', () => {
       expect(screen.getByRole('region', { name: 'Workspace' })).toHaveFocus();
     });
 
+    it('leaves the focus in the composer when the card changes while someone types', async () => {
+      installHandlers();
+      server.use(http.get(CHANGES_URL, () => HttpResponse.json({ error: 'No sandbox' }, { status: 500 })));
+      const user = userEvent.setup();
+      const workspaceWith = (chat: ChatTranscriptApi) => (
+        <ChatTranscriptContext.Provider value={chat}>
+          <OpenSessionWorkspace workspacePath={WORKSPACE} />
+          <textarea aria-label="Message" />
+        </ChatTranscriptContext.Provider>
+      );
+      const { rerender } = renderWithProviders(workspaceWith(AGENT_AT_WORK));
+      await user.click(await screen.findByRole('button', { name: 'Show files' }));
+      await user.click(await screen.findByRole('button', { name: 'Back to overview' }));
+      expect(await screen.findByRole('button', { name: 'Show files' })).toHaveFocus();
+      const composer = screen.getByRole('textbox', { name: 'Message' });
+      await user.click(composer);
+
+      rerender(workspaceWith({ ...AGENT_AT_WORK, busy: false }));
+      expect(await screen.findByText('No sandbox')).toBeInTheDocument();
+      expect(composer).toHaveFocus();
+
+      rerender(workspaceWith(AGENT_AT_WORK));
+      expect(await screen.findByRole('button', { name: 'Show files' })).toBeInTheDocument();
+      expect(composer).toHaveFocus();
+    });
+
     it('still opens while the agent works, to show the file it is typing', async () => {
       installHandlers();
       server.use(

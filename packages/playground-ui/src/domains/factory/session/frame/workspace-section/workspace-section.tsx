@@ -177,80 +177,77 @@ interface WorkspaceSectionProps {
  * The session's branch and what it changed, as one card of the session panel. The whole card opens the
  * changes, unless nothing can be read: then it says why. The branch icon copies the branch's name.
  */
-export function WorkspaceSection({ changes, ...props }: WorkspaceSectionProps) {
-  if (changes.state === 'unreachable') return <UnreachableWorkspace {...props} notice={changes.notice} />;
-  return <OpenableWorkspace {...props} changes={changes} />;
-}
-
-function UnreachableWorkspace({
-  workspace,
-  branchPlaceholder,
-  notice,
-  action,
-  autoFocus,
-}: Omit<WorkspaceSectionProps, 'changes' | 'onOpen'> & { notice: ReactNode }) {
-  const cardRef = useRef<HTMLElement>(null);
-  // The button that opened the workspace is gone, so the card itself takes the focus back.
-  useEffect(() => {
-    if (autoFocus) cardRef.current?.focus();
-  }, [autoFocus]);
-  return (
-    <section ref={cardRef} tabIndex={-1} aria-label="Workspace" className={cn(cardClass, 'outline-none')}>
-      <div className={rowClass}>
-        {workspace ? <BranchCopyButton branch={workspace.branch} /> : leadIcon}
-        <span className={cn(rowClass, 'grow')} title={branchTitle(workspace)}>
-          <BranchLabel workspace={workspace} placeholder={branchPlaceholder} />
-        </span>
-        {action}
-        {/* Where the chevron of a card that opens would be. */}
-        <Txt as="span" variant="caption" tone="muted" className="mx-2 shrink-0">
-          Changes unavailable
-        </Txt>
-      </div>
-      <div className="flex min-w-0 px-2 py-1">{notice}</div>
-    </section>
-  );
-}
-
-function OpenableWorkspace({
+export function WorkspaceSection({
   workspace,
   branchPlaceholder,
   changes,
   action,
   onOpen,
-  autoFocus,
-}: Omit<WorkspaceSectionProps, 'changes'> & { changes: OpenableChanges }) {
+  autoFocus = false,
+}: WorkspaceSectionProps) {
   const detailsId = useId();
+  const openable = changes.state !== 'unreachable';
+  const cardRef = useRef<HTMLElement>(null);
+  const openRef = useRef<HTMLButtonElement>(null);
+  // Takes the focus a removed control left behind, never one the user has since put elsewhere.
+  useEffect(() => {
+    if (autoFocus && document.activeElement === document.body) (openRef.current ?? cardRef.current)?.focus();
+  }, [autoFocus, openable]);
+  const branch = <BranchLabel workspace={workspace} placeholder={branchPlaceholder} />;
   return (
-    <section aria-label="Workspace" className={cn(cardClass, surfaceStateLayerStyle)}>
+    <section
+      ref={cardRef}
+      tabIndex={openable ? undefined : -1}
+      aria-label="Workspace"
+      className={cn(cardClass, openable ? surfaceStateLayerStyle : 'outline-none')}
+    >
       <div className={rowClass}>
         {workspace ? <BranchCopyButton branch={workspace.branch} /> : leadIcon}
-        <button
-          type="button"
-          autoFocus={autoFocus}
-          aria-label={changesName(changes)}
-          aria-describedby={detailsId}
-          title={branchTitle(workspace)}
-          onClick={onOpen}
-          // Stretched over the card, so the card is the target; what sits beside the button stays above it.
-          className={cn(
-            rowClass,
-            'grow cursor-pointer text-left outline-none after:absolute after:inset-0 after:rounded-[inherit]',
-            'focus-visible:after:outline-1 focus-visible:after:outline-border-focus focus-visible:after:outline-solid',
-          )}
-        >
-          <BranchLabel workspace={workspace} placeholder={branchPlaceholder} />
-          <span className="ml-auto flex shrink-0 pl-1">
-            <ChangesGlance changes={changes} />
+        {openable ? (
+          <button
+            ref={openRef}
+            type="button"
+            aria-label={changesName(changes)}
+            aria-describedby={detailsId}
+            title={branchTitle(workspace)}
+            onClick={onOpen}
+            // Stretched over the card, so the card is the target; what sits beside the button stays above it.
+            className={cn(
+              rowClass,
+              'grow cursor-pointer text-left outline-none after:absolute after:inset-0 after:rounded-[inherit]',
+              'focus-visible:after:outline-1 focus-visible:after:outline-border-focus focus-visible:after:outline-solid',
+            )}
+          >
+            {branch}
+            <span className="ml-auto flex shrink-0 pl-1">
+              <ChangesGlance changes={changes} />
+            </span>
+          </button>
+        ) : (
+          <span className={cn(rowClass, 'grow')} title={branchTitle(workspace)}>
+            {branch}
           </span>
-        </button>
+        )}
+        {/* In one place whether or not the card opens, so a dialog opened from it outlives the switch. */}
         {action ? <span className="relative z-1 flex shrink-0">{action}</span> : null}
-        {chevron}
+        {openable ? (
+          chevron
+        ) : (
+          <Txt as="span" variant="caption" tone="muted" className="mx-2 shrink-0">
+            Changes unavailable
+          </Txt>
+        )}
       </div>
-      <ChangesNotes changes={changes} />
-      <span id={detailsId} className="sr-only">
-        <WorkspaceDetails workspace={workspace} changes={changes} />
-      </span>
+      {openable ? (
+        <>
+          <ChangesNotes changes={changes} />
+          <span id={detailsId} className="sr-only">
+            <WorkspaceDetails workspace={workspace} changes={changes} />
+          </span>
+        </>
+      ) : (
+        <div className="flex min-w-0 px-2 py-1">{changes.notice}</div>
+      )}
     </section>
   );
 }
