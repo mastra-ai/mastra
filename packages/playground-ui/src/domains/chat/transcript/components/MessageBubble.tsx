@@ -320,7 +320,7 @@ export function MessageBubble({
 /** What neither side said: spaced like a reply, with its non-prose parts in quieter ink. */
 function MutedMessage({ children }: { children: ReactNode }) {
   return (
-    <div className={textStyle({ variant: 'caption', tone: 'muted' })}>
+    <div data-annotatable="false" className={textStyle({ variant: 'caption', tone: 'muted' })}>
       <Message from="assistant">{children}</Message>
     </div>
   );
