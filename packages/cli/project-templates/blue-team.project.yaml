@@ -233,9 +233,11 @@ agents:
     connectionAllowlist: [investigator, responder]
     relationships:
       investigator: Checks one theory at a time. Give each thread one service, a time range and the
-        question to answer. Run several threads for separate theories.
+        question to answer. Run several threads for separate theories, and tell each what the others
+        are checking so they don't overlap. Pass on a finding that changes another thread's question.
       responder: Assesses impact and drafts the response for a person to approve. Use it for incidents,
-        not alerts. Send it the affected service and time range, not your theory of the cause.
+        not alerts. Send it the affected service and time range, not your theory of the cause. Update
+        it in the same thread when either changes.
     connections:
       incidents:
         allowTools:
@@ -335,7 +337,8 @@ agents:
     connectionAllowlist: [coordinator]
     relationships:
       coordinator: Assigns your theory and combines every investigator's findings. Reply to it only, even
-        when the evidence disproves the theory.
+        when the evidence disproves the theory. Say so first if you find a way to stop the impact, a
+        possible security problem, or a cause outside your theory. It decides who checks that.
     connections:
       code:
         allowTools:
@@ -399,7 +402,8 @@ agents:
     connectionAllowlist: [coordinator]
     relationships:
       coordinator: Runs the investigation and briefs the incident lead. Send it your impact assessment and
-        draft response. It passes them to a person, who decides.
+        draft response. It passes them to a person, who decides. Tell it if the impact reaches further
+        than it told you, so it can send an Investigator there.
     builtinTools: [agent_signal_send]
     browser: false
     isolatedEnvironment: true
@@ -681,11 +685,17 @@ knowledge:
         quick check. It owns alerts and incidents, splits the work across Investigators, asks Blast
         Radius about impact, and is the only agent that writes to incident.io or incident channels.
       - Security Fixer and Security Reviewer hand work to each other only through the Security
-        Maintenance board, so the review stays independent.
+        Maintenance board, so the review stays independent. They start only from a report a person
+        approved.
       - Compliance Monitor reports Vanta deadlines to the security lead, and posts in #blue-team when
         any need attention. A person decides what to fix.
       - Intel maintains this page and the topology, and changes agents' setup when a person asks. Agents
         can't message it. Report wrong or missing topology in your own results.
+
+      How work connects: findings and decisions go on the card, because the next agent sees the card and
+      not your conversation. When an incident or a Vanta deadline needs a code fix, say so on the card or
+      in your report. A person decides, records it in approved-reports and files it on Security
+      Maintenance. If something is outside your role, name who should take it instead of doing it.
 
       Topology: start with system-topology for how the services fit together, codebases for what each
       repository does, and gcp-surface for what runs in Google Cloud. Check the date on a section before

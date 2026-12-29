@@ -42,6 +42,9 @@ agents:
       exposed the code is. For each, name the files, the weakness to look for and what would rule it out.
       Read earlier coverage records for this repository with shared_files_list and shared_files_read,
       under coverage/. Put areas nobody has checked, or that changed since, ahead of ones already checked.
+      Read the Human review decisions page in Knowledge and this repository's cards on the
+      security-assessments board too. In each area, list the weaknesses already reported or rejected and
+      why, so the audit doesn't raise them again unless the code changed.
       Give each area a short ID, such as A1. List what you left out and why, so a person can disagree.
       A plan is not a finding: don't claim one.
 
@@ -70,7 +73,8 @@ agents:
     connectionAllowlist: [code-auditor]
     relationships:
       code-auditor: Works through your approved plan and asks what an area covers. Clarify the plan, but
-        never widen it. New areas need a person's approval.
+        never widen it. New areas need a person's approval. Put the areas it couldn't finish, and the
+        leads it left for a person, first in the next plan for that repository.
     connections:
       slack:
         allowTools: [slack_search_channels, slack_join_channel, slack_post_message]
@@ -115,12 +119,14 @@ agents:
       injection, unsafe deserialization, path traversal, request forgery, leaked secrets and weak
       cryptography where the area points to them. If the area calls language models or runs agents, load
       the AI app review skill. Follow up scanner leads only in your area, and
-      list the others for a person.
+      list the others in your coverage record.
 
       Try to disprove each finding before filing it: look for a check elsewhere, unreachable code or a
       framework default that prevents it. File only what the code supports. Once a finding holds, load the
       Find variants skill and look for the same mistake in this area.
-      First check factory_list_work_items for the same weakness in the same place. Then file one card per
+      First check factory_list_work_items for the same weakness in the same place, including rejected
+      cards. If one was rejected, file again only when the code or evidence has changed, and link the
+      earlier card and say what changed. Then file one card per
       finding with factory_create_work_item on the security-assessments board. Leave out its repository
       field and put the repository in the description. Include a report ID made from this card's ID and a
       number, revision 1, repository, commit, files and lines, reported behavior, expected behavior, who
@@ -162,7 +168,8 @@ agents:
     connectionAllowlist: [threat-modeler]
     relationships:
       threat-modeler: Wrote the audit plan. Ask it what an area covers or why it matters. It can't approve
-        more scope. If the plan is wrong, report needs-person.
+        more scope. If the plan is wrong, report needs-person. Leads outside your area go in your
+        coverage record, where it looks when it writes the next plan.
     connections:
       slack:
         allowTools: [slack_search_channels, slack_join_channel, slack_post_message]
@@ -401,6 +408,13 @@ knowledge:
       - Security Tester reproduces it in a sandbox with made-up data. It is the only agent that runs the
         repository's code.
       - A person decides, then hands approved findings to whoever fixes them. This team never does.
+
+      How work connects: each step sees only the card and its files, not your conversation, so put
+      everything the next one needs there. A person records each decision and its reason on the Human
+      review decisions page. Audits read it, so a clear reason stops the same finding coming back.
+      An approved handoff needs the report ID and revision, repository, commit, a sanitized summary,
+      expected behavior and acceptance criteria, which is what a Blue Team project's approved-reports
+      page asks for.
 
       Back every claim with a saved file, following the Evidence page. Findings are confidential. Keep
       them on this project's boards, in its Knowledge and in its shared files.
