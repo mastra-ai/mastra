@@ -1,74 +1,51 @@
-import type { Context } from '@opencode/plugin/gui';
-import { createSignal } from 'solid-js';
 import * as texts from '../texts.js';
 import { createAttachGuard, failureDetail } from '../ui/actions.js';
-import { sessionLocation } from './status.js';
-import type { SessionTarget, StatusStore } from './status.js';
+import type { Store, Target } from './store.js';
 
-// Each action reports its outcome in a toast and never rejects: the menu calls them from click
-// handlers the host does not watch.
-
-type Ui = Pick<Context, 'dialogs' | 'toast'>;
-
+/** Each reports its outcome in a toast and never rejects. */
 export interface Actions {
-  /** Call it from a click handler, so the confirmation outlives the menu that closes under it. */
-  clear(target: SessionTarget): Promise<void>;
-  attach(target: SessionTarget): Promise<void>;
-  /** Reactive. */
-  attaching(target: SessionTarget): boolean;
+  clear(target: Target): Promise<void>;
+  attach(target: Target): Promise<void>;
+  attaching(target: Target): boolean;
 }
 
 /** Session ids are unique per server only. */
-function keyOf(target: SessionTarget): string {
-  return `${target.server.id}\n${target.sessionID}`;
-}
+const keyOf = (target: Target) => `${target.server}\n${target.sessionID}`;
 
-export function createActions(ui: Ui, store: StatusStore): Actions {
-  const [version, setVersion] = createSignal(0);
-  const guard = createAttachGuard(() => setVersion(value => value + 1));
+export function createActions({ Dialog, Toast }: WindowServices, store: Store): Actions {
+  const guard = createAttachGuard(() => store.changed.Fire());
   const detail = (error: unknown) => failureDetail(error) ?? texts.UNKNOWN_ERROR;
 
   return {
     async clear(target) {
       try {
-        const confirmed = await ui.dialogs.confirm({
+        const confirmed = await Dialog.ConfirmAsync({
           title: texts.CLEAR_TITLE,
-          description: texts.CLEAR_MESSAGE,
-          confirm: texts.CLEAR_CONFIRM,
-          danger: true,
+          body: texts.CLEAR_MESSAGE,
+          confirmLabel: texts.CLEAR_CONFIRM,
+          destructive: true,
         });
         if (!confirmed) return;
-        await store.rpc(target).clear({ sessionID: target.sessionID }, sessionLocation(target.directory));
-        ui.toast.show({ title: texts.DESKTOP_CLEARED, variant: 'success' });
+        await store.call('clear', { sessionID: target.sessionID }, target);
+        Toast.Success(texts.DESKTOP_CLEARED);
       } catch (error) {
-        ui.toast.show({ title: texts.CLEAR_FAILED, description: detail(error), variant: 'error' });
+        Toast.Error(texts.CLEAR_FAILED, detail(error));
       }
       await store.refresh(target);
     },
     async attach(target) {
       const outcome = await guard.run(
         keyOf(target),
-        () => store.rpc(target).attach({ sessionID: target.sessionID }, sessionLocation(target.directory)),
+        () => store.call('attach', { sessionID: target.sessionID }, target),
         () => store.refresh(target),
-        () => store.current(target)?.status?.attach !== undefined,
+        () => store.view(target)?.status?.attach !== undefined,
       );
       if (outcome?.kind === 'started' || outcome?.kind === 'running') {
-        ui.toast.show(texts.DESKTOP_ATTACH_STARTED);
+        Toast.Info(texts.DESKTOP_ATTACH_STARTED.title, texts.DESKTOP_ATTACH_STARTED.description);
       }
-      if (outcome?.kind === 'unavailable') {
-        ui.toast.show({
-          title: texts.ATTACH_UNAVAILABLE,
-          ...(outcome.reason === '' ? {} : { description: outcome.reason }),
-          icon: 'warning',
-        });
-      }
-      if (outcome?.kind === 'failed') {
-        ui.toast.show({ title: texts.ATTACH_FAILED, description: detail(outcome.error), variant: 'error' });
-      }
+      if (outcome?.kind === 'unavailable') Toast.Info(texts.ATTACH_UNAVAILABLE, outcome.reason || undefined);
+      if (outcome?.kind === 'failed') Toast.Error(texts.ATTACH_FAILED, detail(outcome.error));
     },
-    attaching(target) {
-      version();
-      return guard.busy(keyOf(target));
-    },
+    attaching: target => guard.busy(keyOf(target)),
   };
 }

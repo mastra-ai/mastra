@@ -178,7 +178,7 @@ export const KEY_HINTS = {
 
 // Desktop
 export const UNKNOWN_ERROR = 'Unknown error';
-export const CLOSE = 'Close';
+export const SAVE = 'Save';
 export const RECENT_ACTIVITY = 'Recent activity';
 export const DESKTOP_ATTACH_STARTED = { title: 'Attaching memory', description: 'Progress shows in the memory pill.' };
 export const DESKTOP_CLEARED = 'Memory cleared';
@@ -186,6 +186,8 @@ export const MORE_SUMMARY = 'Current task and suggested response';
 export const MENU_ACTIONS = { view: 'View', attach: 'Attach', settings: 'Settings', clear: 'Clear' } as const;
 export const PAGE_NOT_INSTALLED =
   "Memory is not installed on this computer's server. Add @mastra/opencode to the plugins in opencode.json.";
+export const SETTINGS_UNREACHABLE =
+  "These settings can't be changed while a session on another server is in front. Switch to a session on this computer, then open them again.";
 export const SETTINGS_PAGE_DESCRIPTION = `These thresholds apply to sessions on this computer's server. ${FROM_NEXT_MESSAGE}`;
 export const CHANGED_HERE_SENTENCE = 'Changed here.';
 export const projectDefault = (percent: number) =>

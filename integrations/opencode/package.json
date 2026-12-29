@@ -29,7 +29,7 @@
         "default": "./dist/rpc.js"
       }
     },
-    "./gui-experimental": "./dist/gui-experimental.cjs",
+    "./gui-experimental": "./dist/gui/plugin.toml",
     "./package.json": "./package.json"
   },
   "scripts": {

@@ -33,7 +33,7 @@ export interface RawHandlers {
 
 export interface StatusPort {
   /** `status.get` for the session at its directory; the answer is read here. */
-  fetch(sessionID: string, directory: string, signal: AbortSignal): Promise<unknown>;
+  fetch(sessionID: string, directory: string): Promise<unknown>;
   /** Whether a fetch failed because the location has no server part. */
   missing(error: unknown): boolean;
   /** Called again after every reconnect: a dropped stream ends the subscription. */
@@ -63,7 +63,8 @@ interface Entry {
   readonly listeners: Set<(view: SessionView) => void>;
   /** Lets a fetch tell whether a newer `status.changed` arrived while it ran. */
   statusEvents: number;
-  fetch?: AbortController;
+  /** Of the newest fetch: neither UI can abort a call, so an older one's answer is dropped. */
+  fetch?: object;
 }
 
 /** Nothing it does throws into the caller, a timer or the event stream. */
@@ -80,15 +81,14 @@ export function createStatusSource(port: StatusPort, hooks: StatusHooks = {}): S
   const load = async (sessionID: string) => {
     const entry = sessions.get(sessionID);
     if (entry === undefined) return;
-    entry.fetch?.abort();
-    const controller = new AbortController();
-    entry.fetch = controller;
+    const fetch = {};
+    entry.fetch = fetch;
     const statusEvents = entry.statusEvents;
     // Replaced only by an activity event (`withActivity`), so a change means one arrived meanwhile.
     const activity = entry.view.activity;
-    const current = () => !controller.signal.aborted && sessions.get(sessionID) === entry;
+    const current = () => entry.fetch === fetch && sessions.get(sessionID) === entry;
     try {
-      const answer = await port.fetch(sessionID, entry.directory, controller.signal);
+      const answer = await port.fetch(sessionID, entry.directory);
       const result = known(isStatusAnswer, answer, 'status.get');
       if (result !== undefined) safely(() => hooks.status?.(result.status));
       if (!current()) return;
@@ -100,15 +100,11 @@ export function createStatusSource(port: StatusPort, hooks: StatusHooks = {}): S
       );
     } catch (error) {
       if (current()) update(entry, withFailure(entry.view, port.missing(error) ? 'unavailable' : 'failed'));
-    } finally {
-      if (entry.fetch === controller) entry.fetch = undefined;
     }
   };
 
   const drop = (sessionID: string, entry: Entry) => {
-    if (sessions.get(sessionID) !== entry) return;
-    entry.fetch?.abort();
-    sessions.delete(sessionID);
+    if (sessions.get(sessionID) === entry) sessions.delete(sessionID);
   };
 
   // A throw here would end the host's event loop for this subscription.

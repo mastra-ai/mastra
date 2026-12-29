@@ -1,0 +1,9 @@
+id = "mastra-om"
+name = "Mastra memory"
+version = "{{version}}"
+contract = "1.22"
+description = "Observational Memory of the session above its composer: status, observations and thresholds"
+entry = "init.js"
+homepage = "https://mastra.ai/integrations/coding-agents/opencode"
+license = "Apache-2.0"
+capabilities = ["server-rpc"]

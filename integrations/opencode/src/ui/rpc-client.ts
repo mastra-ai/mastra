@@ -21,7 +21,7 @@ export async function retryCold<T>(call: () => Promise<T>): Promise<T> {
       return await call();
     } catch (error) {
       if (rpcError(error).type !== 'rpc.unavailable' || Date.now() >= deadline) throw error;
-      await new Promise(resolve => setTimeout(resolve, RETRY_WAIT));
+      await new Promise<void>(resolve => setTimeout(() => resolve(), RETRY_WAIT));
     }
   }
 }
