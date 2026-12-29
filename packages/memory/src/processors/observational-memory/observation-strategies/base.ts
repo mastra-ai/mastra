@@ -9,6 +9,7 @@ import { omDebug, omError } from '../debug';
 import { formatOmError, getOmFailureMetadata, isOmModelExecutionError } from '../error';
 import {
   findLastCompletedObservationBoundary,
+  findNewestOwnMessage,
   getObservableMessages,
   getUnobservedParts,
   stripThreadTags,
@@ -632,7 +633,7 @@ export abstract class ObservationStrategy {
     const observedIds = new Set(observed.map(m => m.id));
     const list = threadId === this.opts.threadId ? this.opts.messageList : undefined;
     const listMessages = list ? getObservableMessages(list) : [];
-    const live = [...listMessages].reverse().find(m => m.role === 'assistant');
+    const live = findNewestOwnMessage(listMessages, 'assistant', threadId);
     if (live && (observedIds.has(live.id) || !hasUnobservedContent(live))) {
       await this.attachMarker(marker, live, live.content.parts.length, threadId, resourceId);
       return;
@@ -792,30 +793,21 @@ export abstract class ObservationStrategy {
     resourceId?: string,
   ): Promise<boolean> {
     if (this.opts.abortSignal?.aborted || !messageList) return false;
-    const allMsgs = getObservableMessages(messageList);
-    for (let i = allMsgs.length - 1; i >= 0; i--) {
-      const msg = allMsgs[i];
-      if (msg?.role === 'assistant' && msg.content?.parts && Array.isArray(msg.content.parts)) {
-        const markerData = marker.data as { cycleId?: string } | undefined;
-        const alreadyPresent =
-          markerData?.cycleId &&
-          msg.content.parts.some((p: any) => p?.type === marker.type && p?.data?.cycleId === markerData.cycleId);
-        if (!alreadyPresent) {
-          msg.content.parts.push(marker as any);
-        }
-        try {
-          await this.messageHistory.persistMessages({
-            messages: [msg],
-            threadId,
-            resourceId,
-          });
-        } catch (e) {
-          omDebug(`[OM:persistMarker] failed to save marker to DB: ${e}`);
-        }
-        return true;
-      }
+    const msg = findNewestOwnMessage(getObservableMessages(messageList), 'assistant', threadId);
+    if (!msg) return false;
+    const markerData = marker.data as { cycleId?: string } | undefined;
+    const alreadyPresent =
+      markerData?.cycleId &&
+      msg.content.parts.some((p: any) => p?.type === marker.type && p?.data?.cycleId === markerData.cycleId);
+    if (!alreadyPresent) {
+      msg.content.parts.push(marker as any);
     }
-    return false;
+    try {
+      await this.messageHistory.persistMessages({ messages: [msg], threadId, resourceId });
+    } catch (e) {
+      omDebug(`[OM:persistMarker] failed to save marker to DB: ${e}`);
+    }
+    return true;
   }
 
   // ── Abstract phase methods ──────────────────────────────────
