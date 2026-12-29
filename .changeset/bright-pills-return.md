@@ -2,4 +2,4 @@
 '@mastra/opencode': minor
 ---
 
-Rewrote the desktop part of `@mastra/opencode` for the native OpenCode Desktop. It now needs OpenCode Desktop 2.7 or later, and older versions no longer show the **Memory** pill, settings page or toasts. Desktop asks you to enable the plugin the first time and again after each plugin update.
+Added support for OpenCode 2.7. The **Memory** pill, settings page and toasts show again in OpenCode Desktop, which needs version 2.7 or later for them. Desktop asks you to enable the plugin the first time and again after each plugin update.
