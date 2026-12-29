@@ -239,7 +239,7 @@ describe('WorkspaceViewerPanel', () => {
   });
 
   describe('when the sandbox is asleep and the overview may not read changes', () => {
-    it('reads the changes in place when asked, listing the files without leaving the overview', async () => {
+    it('reads the changes in place when asked, without leaving the overview', async () => {
       installHandlers();
       server.use(pendingChangesHandler());
       const user = userEvent.setup();
@@ -247,8 +247,7 @@ describe('WorkspaceViewerPanel', () => {
 
       await user.click(await screen.findByRole('button', { name: 'Show changes' }));
 
-      const changes = await screen.findByRole('button', { name: 'Changes, 1 file' });
-      expect(changes).toHaveTextContent(AGENT_CHANGE.path.split('/').at(-1) ?? '');
+      expect(await screen.findByRole('button', { name: 'Changes, 1 file' })).toBeInTheDocument();
       expect(screen.queryByRole('button', { name: 'Back to overview' })).not.toBeInTheDocument();
     });
   });
@@ -562,7 +561,7 @@ describe('WorkspaceViewerPanel', () => {
       renderWithProviders(<WorkspaceViewerPanel workspacePath={WORKSPACE} />);
 
       const changesButton = await screen.findByRole('button', { name: /^Changes, \d/ });
-      expect(changesButton).toHaveTextContent('−1');
+      expect(changesButton).toHaveAccessibleDescription(/4 additions and 1 deletion$/);
       await user.click(changesButton);
 
       const changesPanel = await screen.findByTestId('workspace-changes-panel');

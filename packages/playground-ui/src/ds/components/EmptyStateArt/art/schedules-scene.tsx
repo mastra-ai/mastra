@@ -1,4 +1,5 @@
 import type { SceneProps } from './scene-style';
+import './schedules-scene.css';
 
 export function SchedulesScene({ id }: SceneProps) {
   return (

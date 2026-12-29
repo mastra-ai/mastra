@@ -8,6 +8,21 @@ export interface FastifyAuthMiddlewareOptions {
   requiresAuth?: boolean;
 }
 
+export function getAuthPath(request: FastifyRequest, router: 'fastify' | 'hono' = 'fastify'): string | undefined {
+  const { routerOptions, useSemicolonDelimiter } = request.server.initialConfig;
+  const semicolonDelimiter =
+    routerOptions && 'useSemicolonDelimiter' in routerOptions
+      ? routerOptions.useSemicolonDelimiter
+      : useSemicolonDelimiter;
+  const pathname = request.url.split(router === 'fastify' && semicolonDelimiter ? /[?#;]/ : /[?#]/, 1)[0] || '/';
+  try {
+    // Preserve encoded percent signs so distinct resource IDs stay distinct.
+    return decodeURI(pathname.replaceAll('%25', '%2525'));
+  } catch {
+    return undefined;
+  }
+}
+
 function toWebRequest(request: FastifyRequest): globalThis.Request {
   const protocol = request.protocol || 'http';
   const host = request.headers.host || 'localhost';
@@ -46,7 +61,8 @@ export function createAuthMiddleware({
     request.requestContext ??= new RequestContext();
     request.mastra ??= mastra;
 
-    const path = String(request.url.split('?')[0] || '/');
+    const path = getAuthPath(request);
+    if (!path) return reply.code(400).send({ error: 'Invalid URL encoding' });
     const method = String(request.method || 'GET');
     const customRouteAuthConfig = new Map<string, boolean>(request.customRouteAuthConfig ?? []);
     // Don't reclassify a custom route the app declared public (requiresAuth: false).

@@ -13,6 +13,7 @@ import {
   hasErrorCode,
   normalizePerPage,
   matchesExpectedWorkflowStatus,
+  mergeWorkflowStepResult,
   matchesRunFence,
   isRunFenceConflictError,
   isWorkflowStepConflictError,
