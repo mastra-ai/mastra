@@ -186,12 +186,14 @@ const MarkdownBlock = memo(function MarkdownBlock({
   extraRemarkPlugins?: RemarkPlugins;
 }) {
   const remarkPlugins = useMemo(() => {
-    const plugins = [...(unfinished ? REMARK_PLUGINS : EXPORTING_REMARK_PLUGINS), ...(extraRemarkPlugins ?? [])];
+    // The exports are for the built-in table: a host's own would only pass them on to the page.
+    const exporting = !unfinished && components.table === MarkdownTable;
+    const plugins = [...(exporting ? EXPORTING_REMARK_PLUGINS : REMARK_PLUGINS), ...(extraRemarkPlugins ?? [])];
     if (listItem === 'loose') plugins.push(remarkLooseList);
     // Last: a host's syntax can span two lines, and would not be found in text already cut at the newline.
     if (!hardWrapped) plugins.push(remarkKeepLineBreaks);
     return plugins;
-  }, [unfinished, extraRemarkPlugins, listItem, hardWrapped]);
+  }, [unfinished, components.table, extraRemarkPlugins, listItem, hardWrapped]);
   const rehypePlugins = useMemo(() => {
     const arriving = settledWords === undefined ? SETTLED : [rehypeArriving(settledWords)];
     return listItem ? [rehypeListItem, ...arriving] : arriving;

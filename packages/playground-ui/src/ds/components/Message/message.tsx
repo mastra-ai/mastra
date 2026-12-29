@@ -64,7 +64,7 @@ export function Message({
               !isUser &&
                 (flush
                   ? '[&>.mastra-markdown:not(:empty):has(~:not(:empty))]:mb-3 [&>:not(:empty)~.mastra-markdown:not(:empty)]:mt-3'
-                  : '[&>:where(.mastra-markdown)]:my-3'),
+                  : '[&>:where(.mastra-markdown:not(:empty))]:my-3'),
               !isUser && footer && '[&>:last-child]:mb-0',
             )}
           >
