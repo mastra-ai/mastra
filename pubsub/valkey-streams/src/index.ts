@@ -755,8 +755,7 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
   /**
    * Destroy a stopped reader's private group. GLIDE gives up on a command after
    * `requestTimeout`, so while close() still waits it is sent again: destroying
-   * a group twice changes nothing. If the server is not back before the limit,
-   * the group stays until the stream expires.
+   * a group twice changes nothing.
    */
   async #removeFanoutGroup(sub: Subscription): Promise<void> {
     const destroy = async () => {

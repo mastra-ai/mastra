@@ -275,7 +275,7 @@ await pubsub.trimTopic('agent.thread.thread-abc', { runId: 'run-123' })
 
 ### `close()`
 
-Closes the Redis connections and stops all subscriptions. Call this during graceful shutdown. If Redis is unreachable, it waits about 2.5 seconds for the subscriptions to stop. A publish that's still retrying can keep it open until `publishRetryBudgetMs` runs out.
+Closes the Redis connections and stops all subscriptions. Call this during graceful shutdown. If Redis is unreachable, it returns within a few seconds unless a publish is still retrying.
 
 ```typescript
 await pubsub.close()
