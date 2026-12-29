@@ -57,6 +57,7 @@ jobs:
         with:
           name: synced-mastra-skills
           path: ${{ runner.temp }}/payload
+          include-hidden-files: true
           if-no-files-found: error
           retention-days: 1
 
