@@ -1652,6 +1652,9 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
               logger?.warn?.(`[DurableAgent] Error ending observability spans: ${error}`);
             }
 
+            // After the spans end, so the wait does not count as the run's time.
+            await finishResult.suggestNextPrompt?.();
+
             // A recovery that finds this step saved ends its own spans with the same outcome and
             // republishes FINISH with the same stop cause.
             return { ...finalOutput, tracingTermination: termination, ...(stopCause && { stopCause }) };

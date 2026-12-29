@@ -65,7 +65,15 @@ export const STREAM_WORKFLOW_BUILDER_ROUTE = createRoute({
       if (!builder?.enabled) throw new HTTPException(404, { message: 'Workflow builder is not enabled' });
       const agent = builder.getAgent();
 
-      const { messages, memory: memoryOption, requestContext: bodyRequestContext, scopes: _scopes, ...rest } = params;
+      const {
+        messages,
+        memory: memoryOption,
+        requestContext: bodyRequestContext,
+        scopes: _scopes,
+        // A paid model call, so only server code turns it on.
+        suggestNextPrompt: _suggestNextPrompt,
+        ...rest
+      } = params;
       validateBody({ messages });
       stripClientAuthoredTurnMarks(messages);
       stripClientAuthoredTurnMarks((rest as { context?: unknown }).context);

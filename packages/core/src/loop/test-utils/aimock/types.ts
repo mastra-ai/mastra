@@ -341,6 +341,8 @@ export interface RunLoopScenarioOptions {
    * with `setObjective()` on the exposed agent to set a durable objective.
    */
   goal?: any;
+  /** Forwarded to `agent.stream({ suggestNextPrompt })`. */
+  suggestNextPrompt?: any;
   /**
    * Objective text to set on the agent before streaming via `setObjective()`.
    * Requires `goal` config to be set. When provided, the objective is set

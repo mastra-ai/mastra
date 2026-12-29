@@ -1085,6 +1085,8 @@ function createAgenticLoopWorkflow(options: InngestDurableAgenticWorkflowOptions
             await fireDurableErrorHooks(hookEvent, agentLookup, deadlineError, state.accumulatedUsage);
           }
 
+          if (!deadlineError) await finishResult.suggestNextPrompt?.();
+
           return finalOutput;
         },
         { id: 'map-final-output' },

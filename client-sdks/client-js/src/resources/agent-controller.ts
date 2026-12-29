@@ -176,6 +176,7 @@ const KNOWN_AGENT_CONTROLLER_EVENT_TYPES = new Set<string>(
     thread_deleted: true,
     thread_owner_changed: true,
     thread_title_updated: true,
+    prompt_suggestion: true,
     subagent_start: true,
     subagent_text_delta: true,
     subagent_tool_start: true,

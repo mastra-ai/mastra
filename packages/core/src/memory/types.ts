@@ -74,6 +74,11 @@ export type ThreadOMMetadata = {
  */
 export type ThreadMastraMetadata = {
   om?: ThreadOMMetadata;
+  /**
+   * The user's predicted next message, saved after a run that asked for one. Show it only while
+   * the thread's last message is `afterMessageId`.
+   */
+  promptSuggestion?: { text: string; afterMessageId: string };
 };
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -132,6 +137,22 @@ export function setThreadOMMetadata(
       },
     },
   };
+}
+
+/**
+ * The next-message suggestion an agent saved on a thread, from `mastra.promptSuggestion`.
+ * Returns undefined when there is none or its shape is invalid.
+ * @experimental
+ */
+export function getThreadPromptSuggestion(
+  threadMetadata?: Record<string, unknown>,
+): NonNullable<ThreadMastraMetadata['promptSuggestion']> | undefined {
+  const mastra = threadMetadata?.mastra;
+  if (!isPlainObject(mastra)) return undefined;
+  const suggestion = mastra.promptSuggestion;
+  if (!isPlainObject(suggestion)) return undefined;
+  const { text, afterMessageId } = suggestion;
+  return typeof text === 'string' && typeof afterMessageId === 'string' ? { text, afterMessageId } : undefined;
 }
 
 /**

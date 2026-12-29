@@ -462,6 +462,7 @@ export async function runLoopScenario(opts: RunLoopScenarioOptions): Promise<Loo
     streamUntilIdle,
     agentBackgroundTasks,
     goal,
+    suggestNextPrompt,
     objective,
     onIterationComplete,
     clientTools,
@@ -624,6 +625,7 @@ export async function runLoopScenario(opts: RunLoopScenarioOptions): Promise<Loo
     ...(toolsets ? { toolsets } : {}),
     ...(clientTools ? { clientTools } : {}),
     ...(toolChoice ? { toolChoice } : {}),
+    ...(suggestNextPrompt !== undefined ? { suggestNextPrompt } : {}),
     ...memoryOption,
   };
 

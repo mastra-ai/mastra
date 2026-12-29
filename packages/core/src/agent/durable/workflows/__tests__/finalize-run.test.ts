@@ -234,6 +234,55 @@ describe('runDurableFinishSideEffects', () => {
     expect(generateThreadTitle).not.toHaveBeenCalled();
   });
 
+  // Same as the title: the suggestion is a thread write, checked after the OM turn is saved.
+  it('makes no suggestion for an observational-memory run when memory writes are denied', async () => {
+    authorizeDurableMemory.mockImplementation(async (_checks, input) => {
+      if (input.permission === 'memory:write') throw new Error('memory write denied');
+    });
+    const generatePromptSuggestion = vi.fn().mockResolvedValue(undefined);
+    globalRunRegistry.set('run-1', {
+      isPlaceholder: false,
+      outputProcessors: [],
+      generatePromptSuggestion,
+    } as unknown as RunRegistryEntry);
+
+    const result = await runDurableFinishSideEffects({
+      runId: 'run-1',
+      initData: makeInitData(
+        { threadId: 'thread-1', resourceId: 'resource-1', threadExists: true, observationalMemory: true },
+        { suggestNextPrompt: true },
+      ),
+      messageListState: makeMessageListState(),
+    });
+    await result.suggestNextPrompt?.();
+
+    expect(generatePromptSuggestion).not.toHaveBeenCalled();
+  });
+
+  it('makes a suggestion for an observational-memory run the principal may write', async () => {
+    const generatePromptSuggestion = vi.fn().mockResolvedValue(undefined);
+    globalRunRegistry.set('run-1', {
+      isPlaceholder: false,
+      outputProcessors: [],
+      generatePromptSuggestion,
+    } as unknown as RunRegistryEntry);
+
+    const result = await runDurableFinishSideEffects({
+      runId: 'run-1',
+      initData: makeInitData(
+        { threadId: 'thread-1', resourceId: 'resource-1', threadExists: true, observationalMemory: true },
+        { suggestNextPrompt: true },
+      ),
+      messageListState: makeMessageListState(),
+    });
+
+    await result.suggestNextPrompt?.();
+
+    expect(generatePromptSuggestion).toHaveBeenCalledWith(
+      expect.objectContaining({ runId: 'run-1', threadId: 'thread-1', resourceId: 'resource-1' }),
+    );
+  });
+
   // #30478: the OM processor has already persisted the turn, so the run is titled like a regular Agent run.
   it('generates a title for an observational-memory run without flushing messages', async () => {
     const generateThreadTitle = vi.fn().mockResolvedValue(undefined);

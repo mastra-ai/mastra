@@ -332,7 +332,13 @@ export interface ModelGenerationAttributes extends AIBaseAttributes {
    */
   tools?: ModelToolDefinition[];
   /** Type of result/output this LLM call produced */
-  resultType?: 'tool_selection' | 'response_generation' | 'reasoning' | 'planning' | 'title_generation';
+  resultType?:
+    | 'tool_selection'
+    | 'response_generation'
+    | 'reasoning'
+    | 'planning'
+    | 'title_generation'
+    | 'prompt_suggestion';
   /** Token usage statistics */
   usage?: UsageStats;
   /** Whether one or more model steps omitted a primary token count */

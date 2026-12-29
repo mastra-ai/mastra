@@ -2119,6 +2119,13 @@ The stored history of a thread, emitted at the start of a thread subscription.
               description:
                 'Run holding thread ownership during hydration, or null when idle. Use thread-run-status for the outcome.',
             },
+            {
+              name: 'promptSuggestion',
+              type: '{ text: string; afterMessageId: string }',
+              isOptional: true,
+              description:
+                "**Experimental.** The saved prediction of the user's next message. Show it only while no newer message from the user or the agent follows `afterMessageId`.",
+            },
           ],
         },
       ],
@@ -2127,6 +2134,30 @@ The stored history of a thread, emitted at the start of a thread subscription.
 />
 
 For queue-count events on the same thread, see the [Thread events reference](/reference/signals/thread-events).
+
+### data-prompt-suggestion
+
+:::warning[Experimental]
+Prompt suggestions are experimental and may change in a minor release.
+:::
+
+The user's predicted next message, pushed after a run that set `suggestNextPrompt`. It arrives after the run's `finish`, so only thread subscribers receive it. The run's own stream doesn't carry it. See [Prompt suggestions](/docs/agents/prompt-suggestions).
+
+```typescript
+type PromptSuggestionChunk = {
+  type: 'data-prompt-suggestion'
+  runId: string
+  traceId?: string
+  from: ChunkFrom
+  metadata?: Record<string, any>
+  transient: true
+  data: {
+    threadId: string
+    text: string
+    afterMessageId: string
+  }
+}
+```
 
 ### thread-run-status
 

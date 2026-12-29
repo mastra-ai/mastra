@@ -19,7 +19,7 @@ import type {
 } from './gateways/base.js';
 import { defaultGateways } from './gateways/defaults.js';
 import { GatewayManager } from './gateways/index.js';
-import { gatewayServesObservationalMemory } from './gateways/mastra.js';
+import { gatewayServesObservationalMemory, MastraGateway } from './gateways/mastra.js';
 import { ModelsDevGateway } from './gateways/models-dev.js';
 import { applyOpencodeCallTimeSessionHeader, applyOpencodeSessionHeader } from './gateways/opencode-session-header.js';
 
@@ -354,6 +354,22 @@ export class ModelRouterLanguageModel implements MastraLanguageModelV2 {
       !this.config.url &&
       this.gateway instanceof ModelsDevGateway &&
       !this.gateway._hasEndpointOverride(this.config.routerId)
+    );
+  }
+
+  /**
+   * Another model on this model's route: same gateways, key, headers and API format. Undefined when the route
+   * may not serve it: a custom `url`, a moved endpoint, or a gateway that is not the provider's own API or Mastra's.
+   * @param modelId - `provider/model` ID, without a gateway prefix
+   * @internal
+   */
+  _withModel(modelId: ModelRouterModelId): ModelRouterLanguageModel | undefined {
+    const { url, routerId, apiKey, headers, api } = this.config;
+    if (url || !(this._callsProviderDirectly() || this.gateway instanceof MastraGateway)) return undefined;
+    const prefix = routerId.startsWith(`${this.gatewayId}/`) ? `${this.gatewayId}/` : '';
+    return new ModelRouterLanguageModel(
+      { id: `${prefix}${modelId}` as `${string}/${string}`, apiKey, headers, api },
+      this.hasCustomGateways ? this.#manager.gateways : undefined,
     );
   }
 

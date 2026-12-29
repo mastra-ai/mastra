@@ -34,6 +34,7 @@ import type {
 } from '../llm/model/base.types';
 import type { ModelConfigModelSettings } from '../llm/model/model-settings';
 import type { ProviderOptions } from '../llm/model/provider-options';
+import type { MastraLanguageModel } from '../llm/model/shared.types';
 import type { IMastraLogger } from '../logger';
 import type { ReasoningLevel } from '../loop/types';
 import type { Mastra } from '../mastra';
@@ -66,6 +67,7 @@ import type { AgentSkillsInput } from '../skills/types';
 import type { MastraModelOutput } from '../stream/base/output';
 import type {
   AgentChunkType,
+  PromptSuggestionChunk,
   ThreadHistoryChunk,
   ThreadRunStatusChunk,
   CustomChunkWriter,
@@ -485,6 +487,7 @@ export interface AgentThreadSubscription<
   /** With `withInitialHistory`, the first chunk is a `thread-history` chunk. */
   stream: AsyncIterable<
     | AgentChunkType<OUTPUT>
+    | PromptSuggestionChunk
     | (WITH_RUN_STATUS extends true ? ThreadRunStatusChunk : never)
     | (WITH_HISTORY extends true ? ThreadHistoryChunk : never)
   >;
@@ -1370,6 +1373,10 @@ export type AgentExecuteOnFinishOptions = {
    * serverless freeze-after-response without blocking `generate()`/`stream()`.
    */
   waitUntil?: WaitUntilFn;
+  /** The run's `suggestNextPrompt`. Already unset for runs that were aborted or tripwired. */
+  suggestNextPrompt?: AgentExecutionOptions['suggestNextPrompt'];
+  /** Model the run used. */
+  model?: MastraLanguageModel;
 };
 
 export type AgentMethodType = 'generate' | 'stream' | 'generateLegacy' | 'streamLegacy';

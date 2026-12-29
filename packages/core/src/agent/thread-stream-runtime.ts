@@ -11,7 +11,7 @@ import { reachesOtherProcesses } from '../events/reach';
 import type { EventCallback } from '../events/types';
 import { AGENTIC_LOOP_WORKFLOW_ID } from '../loop/loop-builder';
 import { persistGeneratedMessages } from '../memory/internal';
-import { parseMemoryRequestContext } from '../memory/types';
+import { getThreadPromptSuggestion, parseMemoryRequestContext } from '../memory/types';
 import type { MastraDBMessage } from '../memory/types';
 import {
   MASTRA_AUTH_TOKEN_KEY,
@@ -31,6 +31,7 @@ import { stripModelSnapshots } from '../stream/strip-model-snapshots';
 import { ChunkFrom } from '../stream/types';
 import type {
   ChunkType,
+  PromptSuggestionChunk,
   ThreadHistoryChunk,
   ThreadRunStatusChunk,
   UserMessagePendingChunk,
@@ -1288,6 +1289,8 @@ type AgentThreadStreamRuntimeEvent =
   | { type: 'signals-cancelled'; signalIds: string[] }
   // runId is the run whose trim removes the entry; a cancellation has no owning run.
   | { type: 'user-message-presentation'; runId?: string; chunk: UserMessagePendingChunk | UserMessageCancelledChunk }
+  /** The user's predicted next message, saved on the thread after a run. Subscribers get it as a transient chunk. */
+  | { type: 'prompt-suggestion'; runId: string; threadId: string; text: string; afterMessageId: string }
   | { type: 'user-message-delivered'; signalId: string }
   // The owner admitted a forwarded message on admittedRunId. Unlike the presentation, it carries no runId of its own, so
   // the run's trim keeps it for a forwarder that reads the thread after that run ended.
@@ -1959,6 +1962,27 @@ export class AgentThreadStreamRuntime {
   /** @internal Wakes the runs that wait for a thread whose run failed before it registered. */
   async announceUnstartedRun({ pubsub, key }: HeldThread, runId: string): Promise<void> {
     await this.#publishAndWait(pubsub, key, { type: 'run-discarded', runId, streamId: runId });
+  }
+
+  /**
+   * Push the user's predicted next message to the thread's subscribers in every process.
+   * Subscribers receive it as a transient `data-prompt-suggestion` chunk.
+   */
+  async publishPromptSuggestion(
+    pubsub: PubSub | undefined,
+    options: AgentThreadIdentityOptions & { runId: string },
+    suggestion: { text: string; afterMessageId: string },
+  ): Promise<void> {
+    const key = this.#threadKey(options.resourceId, options.threadId);
+    await this.#publishAndWait(pubsub, key, {
+      type: 'prompt-suggestion',
+      runId: options.runId,
+      threadId: options.threadId,
+      text: suggestion.text,
+      afterMessageId: suggestion.afterMessageId,
+    });
+    // The run's own trim is over by now, and later subscribers read the suggestion from the thread.
+    this.#trimRunLater(pubsub, key, options.runId);
   }
 
   /**
@@ -10162,7 +10186,8 @@ export class AgentThreadStreamRuntime {
     if (!memory) return { messages: [], hasMore: false };
     // The controller subscribes as soon as it creates a thread, before memory
     // may hold it; a thread that doesn't exist yet has no history.
-    if (!(await memory.getThreadById({ threadId: options.threadId }))) return { messages: [], hasMore: false };
+    const thread = await memory.getThreadById({ threadId: options.threadId });
+    if (!thread) return { messages: [], hasMore: false };
     const perPage =
       typeof options.withInitialHistory === 'object' && options.withInitialHistory.perPage !== undefined
         ? options.withInitialHistory.perPage
@@ -10180,7 +10205,8 @@ export class AgentThreadStreamRuntime {
     const messages = [...result.messages].sort(
       (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime(),
     );
-    return { messages, hasMore: result.hasMore };
+    const promptSuggestion = getThreadPromptSuggestion(thread.metadata);
+    return { messages, hasMore: result.hasMore, ...(promptSuggestion ? { promptSuggestion } : {}) };
   }
 
   async subscribeToThread<OUTPUT = unknown>(
@@ -10210,7 +10236,7 @@ export class AgentThreadStreamRuntime {
     const settledRunIds = new Map<string, string>();
     const reportedSuspensions = new Set<string>();
     const reportedInterruptions = new Set<string>();
-    const presentations: Array<UserMessagePendingChunk | UserMessageCancelledChunk> = [];
+    const presentations: Array<UserMessagePendingChunk | UserMessageCancelledChunk | PromptSuggestionChunk> = [];
     const presentedSignalIds = new Set<string>();
     const settledSignalIds = new Set<string>();
     const waiters: Array<() => void> = [];
@@ -10741,6 +10767,17 @@ export class AgentThreadStreamRuntime {
       if (!data) return;
       if (data.type === 'user-message-presentation') {
         enqueuePresentation(data.chunk);
+        return;
+      }
+      if (data.type === 'prompt-suggestion') {
+        presentations.push({
+          type: 'data-prompt-suggestion',
+          runId: data.runId,
+          from: ChunkFrom.AGENT,
+          data: { threadId: data.threadId, text: data.text, afterMessageId: data.afterMessageId },
+          transient: true,
+        });
+        wake();
         return;
       }
       if (data.type === 'user-message-delivered') {
@@ -11520,6 +11557,10 @@ export class AgentThreadStreamRuntime {
     function* takePresentations() {
       while (presentations.length) {
         const chunk = presentations.shift()!;
+        if (chunk.type === 'data-prompt-suggestion') {
+          yield chunk;
+          continue;
+        }
         if (chunk.type === 'data-user-message-pending' && settledSignalIds.has(chunk.data.id)) continue;
         if (!isSignalChunkExcluded(chunk, options.hideSignals)) yield chunk;
       }

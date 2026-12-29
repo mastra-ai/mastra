@@ -1784,6 +1784,11 @@ export class SessionRunEngine {
         }
 
         if (chunk.type === 'thread-history') continue;
+        // Pushed after its run ended, whichever call or process ran it, so it must not open a new run.
+        if (chunk.type === 'data-prompt-suggestion') {
+          this.#session.emit({ type: 'prompt_suggestion', ...chunk.data });
+          continue;
+        }
 
         const runId = ('runId' in chunk ? chunk.runId : undefined) ?? subscription.activeRunId();
         const abortedRunId = this.#session.stream.abortedRunId({ subscription });

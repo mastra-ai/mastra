@@ -603,6 +603,14 @@ export class DurableAgent<
     return this.#wrappedAgent.__getGoalConfig();
   }
 
+  override __suggestNextPromptAfterRun(options: Parameters<Agent['__suggestNextPromptAfterRun']>[0]) {
+    return this.#wrappedAgent.__suggestNextPromptAfterRun(options);
+  }
+
+  override __abortPromptSuggestion(threadId: string, resourceId: string) {
+    this.#wrappedAgent.__abortPromptSuggestion(threadId, resourceId);
+  }
+
   override __getRunHooks() {
     return this.#wrappedAgent.__getRunHooks();
   }

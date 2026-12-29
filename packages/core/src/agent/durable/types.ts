@@ -291,6 +291,8 @@ export interface SerializableDurableOptions {
   toolCallConcurrency?: ToolCallConcurrency;
   /** Whether to auto-resume suspended tools */
   autoResumeSuspendedTools?: boolean;
+  /** Whether to suggest the user's next prompt after the run. The settings stay in the process that prepared it. */
+  suggestNextPrompt?: boolean;
   /** Maximum processor retries per generation */
   maxProcessorRetries?: number;
   /** Whether to include raw chunks in the stream */
@@ -1154,6 +1156,18 @@ export interface RunRegistryEntry {
   /** `memory.onTitleGenerated` from the call options. Non-serializable, like generateThreadTitle. */
   onTitleGenerated?: (title: string) => void | Promise<void>;
   /**
+   * Set when the run's `suggestNextPrompt` is on: predicts, saves and pushes the user's next
+   * message after the run. Non-serializable, like generateThreadTitle: a process that did not
+   * prepare the run uses the settings in the agent's `defaultOptions` instead.
+   */
+  generatePromptSuggestion?: (args: {
+    runId: string;
+    threadId: string;
+    resourceId: string;
+    requestContext: RequestContext;
+    tracingContext?: TracingContext;
+  }) => Promise<void>;
+  /**
    * Signal messages already present in the `messageList` at run start (from
    * persisted history). These are echoed as `data-signal` stream data parts
    * so the client sees them without re-fetching history. The array is spliced
@@ -1346,6 +1360,12 @@ export interface DurableAgentStreamOptions<OUTPUT = undefined> {
   context?: AgentExecutionOptions<OUTPUT>['context'];
   /** Memory configuration for conversation persistence and retrieval */
   memory?: AgentExecutionOptions<OUTPUT>['memory'];
+  /**
+   * Predict the user's next message once the run ends. See `AgentExecutionOptions.suggestNextPrompt`.
+   * A process that didn't prepare the run takes the settings from the agent's `defaultOptions`.
+   * @experimental
+   */
+  suggestNextPrompt?: AgentExecutionOptions<OUTPUT>['suggestNextPrompt'];
   /** Scopes this run acts with. See `AgentExecutionOptions.scopes`. */
   scopes?: string[];
   /** Unique identifier for this execution run */

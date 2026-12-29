@@ -1,0 +1,156 @@
+---
+title: "Prompt suggestions | Agents"
+description: "Predict the message a user is likely to send next, and offer it in a chat composer as a one-key shortcut."
+packages:
+  - "@mastra/core"
+  - "@mastra/client-js"
+---
+
+# Prompt suggestions
+
+:::warning[Experimental]
+Prompt suggestions are experimental and may change in a minor release.
+:::
+
+Prompt suggestions predict the message a user is likely to send next in a conversation with an agent. Once the agent finishes a reply, a chat composer can show the prediction as its placeholder. The user accepts it with a single key or types something else. Each suggestion comes from a short call to a low-cost model that reads the thread's recent messages.
+
+The agent makes the suggestion itself, right after a run that asked for one. It saves the suggestion on the memory thread and pushes it to everyone watching the thread, so a client never has to ask.
+
+## Requirements
+
+- The agent has [memory](/docs/memory/overview), and the run passes the thread and resource the user is chatting in. Suggestions read the thread's stored messages, so a run without memory has nothing to predict from.
+- The agent's model, or the suggestion model, uses the AI SDK v5 interface or later.
+
+## Turn on prompt suggestions
+
+Set `suggestNextPrompt` in the agent's `defaultOptions` to suggest after each reply to the user:
+
+```typescript title="src/mastra/agents/support-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { Memory } from '@mastra/memory'
+
+export const supportAgent = new Agent({
+  id: 'support-agent',
+  name: 'Support Agent',
+  description: 'Helps customers with orders, deliveries, and returns.',
+  instructions: 'You help customers with their orders. Answer briefly and offer the next step.',
+  model: '__ROUTER_ANTHROPIC_MODEL_SONNET__',
+  memory: new Memory(),
+  defaultOptions: { suggestNextPrompt: true },
+})
+```
+
+Prompt suggestions are off when `suggestNextPrompt` is unset. Each suggestion is a model call you pay for, so you decide which runs make one. A single run can also set `suggestNextPrompt` on [`stream()`](/reference/streaming/agents/stream) or [`generate()`](/reference/agents/generate):
+
+```typescript title="src/chat.ts"
+const result = await supportAgent.stream('Where is my order?', {
+  memory: { thread: 'thread-123', resource: 'user-123' },
+  suggestNextPrompt: true,
+})
+```
+
+A run's value applies over the agent's default:
+
+| Run sets | Result |
+| - | - |
+| Nothing | The default from `defaultOptions` |
+| `true` | Suggests, with the default's settings |
+| `false` | No suggestion |
+| An object | Suggests, with the run's settings over the default's |
+
+`defaultOptions` can be a function of the request context, so you can suggest only for some users.
+
+Runs nobody would read a suggestion for never make one, whatever the option says:
+
+- A run started by a notification, a reminder, or another automated signal instead of a user's message
+- A run that answers in a [channel](/docs/channels) such as Slack, which has no composer to show it in
+
+The agent routes of `@mastra/server` and [`chatRoute()`](/reference/ai-sdk/chat-route) drop a `suggestNextPrompt` sent by a client, in the request body and in `streamOptions`. HTTP runs follow the agent's `defaultOptions`.
+
+## Configure the suggestion
+
+Pass an object instead of `true` to choose the model and limits:
+
+```typescript title="src/mastra/agents/support-agent.ts"
+export const supportAgent = new Agent({
+  // ...
+  defaultOptions: {
+    suggestNextPrompt: {
+      model: '__ROUTER_OPENAI_MODEL_LUNA__',
+      lastTurns: 8,
+    },
+  },
+})
+```
+
+By default `model` is `'auto'`, which picks a low-cost model from the same provider as the run's model:
+
+| Provider | Suggestion model |
+| - | - |
+| Anthropic | `__ROUTER_ANTHROPIC_MODEL_HAIKU__` |
+| OpenAI | `__ROUTER_OPENAI_MODEL_LUNA__` |
+| Google | `__ROUTER_GOOGLE_MODEL_FLASH_LITE__` |
+| DeepSeek | `__ROUTER_DEEPSEEK_MODEL_FLASH__` |
+
+`'auto'` calls the low-cost model with the API key and headers of the run's model. It uses the run's own model for any other provider, for an AI SDK model instance, and for a model with a custom `url` or gateway, because those may not serve another model.
+
+The model reads the last 12 conversation turns by default (`lastTurns`). A suggestion longer than 200 characters is discarded (`maxLength`). Predicting a short message doesn't need reasoning. The call asks the model to think as little as it can. Set `providerOptions` to change that, or `instructions` to replace the built-in system prompt. See [`suggestNextPrompt`](/reference/streaming/agents/stream) for every option.
+
+## How suggestions work
+
+Once the run ends, the agent writes the suggestion in the background. The run's `finish` doesn't wait for it. When a suggestion is made, the agent:
+
+1. Saves it on the thread as `thread.metadata.mastra.promptSuggestion`, so a reopened conversation still offers it.
+1. Pushes a [`data-prompt-suggestion`](/reference/streaming/ChunkType#data-prompt-suggestion) chunk to [`subscribeToThread()`](/reference/agents/agent#subscribetothreadoptions) subscribers.
+
+Both carry the same `{ text, afterMessageId }`. `afterMessageId` is the agent reply the suggestion follows.
+
+- **Only after a run that ended normally:** A run that was aborted, failed, suspended, or stopped by a tripwire gets no suggestion.
+- **Only where a user can reply:** Delegated subagents, forked subagents, agent network steps, and experiment items get no suggestion, even when their agent turns suggestions on.
+- **Settings from `defaultOptions` across processes:** When another process finishes a durable run, or a run resumes after a tool approval, it keeps the run's choice to suggest or not. It takes the model and other settings from `defaultOptions`, not from the run.
+- **Skipped for structured output and read-only memory:** A run with structured output, or with read-only memory, gets no suggestion. A suggestion still being written stops when a new run starts on the thread, or after 20 seconds.
+- **One model call per run that asks:** The call is part of the run's trace. Opening or reloading a conversation reads the saved suggestion and makes no call.
+- **Recent messages only:** Long messages are shortened and tool results aren't sent.
+- **Discarded when empty or too long:** When the model answers `NONE`, returns no text, or writes more than `maxLength` characters, nothing is saved. A long suggestion is dropped, not cut.
+- **Never fails the run:** A failed model call logs a warning and saves nothing. A composer has no error to show for a missing suggestion.
+
+## Read a suggestion
+
+Subscribe to the thread. With `withInitialHistory`, the first chunk holds the saved suggestion, and later ones arrive as they're made:
+
+```typescript title="src/chat.ts"
+const subscription = await supportAgent.subscribeToThread({
+  threadId: 'thread-123',
+  resourceId: 'user-123',
+  withInitialHistory: true,
+})
+
+for await (const chunk of subscription.stream) {
+  if (chunk.type === 'thread-history') {
+    console.log(chunk.payload.promptSuggestion?.text)
+  } else if (chunk.type === 'data-prompt-suggestion') {
+    console.log(chunk.data.text) // "Can I return it without the receipt?"
+  }
+}
+```
+
+To read the saved suggestion without a subscription, pass the thread's metadata to `getThreadPromptSuggestion()`:
+
+```typescript title="src/chat.ts"
+import { getThreadPromptSuggestion } from '@mastra/core/memory'
+
+const thread = await memory.getThreadById({ threadId: 'thread-123' })
+const suggestion = getThreadPromptSuggestion(thread?.metadata) // { text, afterMessageId } or undefined
+```
+
+An [agent controller](/docs/harness/agent-controller) session emits each suggestion as a `prompt_suggestion` event with `{ threadId, text, afterMessageId }`. Clients of `mastraClient.getAgentController(id)` receive it with the session's other events.
+
+## Show a suggestion
+
+Show a suggestion only while no run is going and no newer message from the user or the agent follows its `afterMessageId`. Ignore [signals](/docs/signals/overview) stored after it, such as a goal's reminder. A composer also hides the suggestion while the user has a draft.
+
+## Related
+
+- [`Agent.stream()` options](/reference/streaming/agents/stream)
+- [`Agent.generate()` options](/reference/agents/generate)
+- [Memory](/docs/memory/overview)
