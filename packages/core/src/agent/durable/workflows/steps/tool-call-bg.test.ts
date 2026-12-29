@@ -1973,6 +1973,22 @@ describe('background results applied on a worker that did not start the run', ()
     expect(storedResults()).toEqual(['Background task started', 'Background task started']);
   });
 
+  it('does not say the result was saved when the stored thread cannot be written', async () => {
+    const { finish, storedResults, saveQueueManager, notify } = await setup();
+    saveQueueManager.flushMessages.mockImplementationOnce(
+      async (_list: any, _t: string, _c: unknown, options?: any) => {
+        // The real queue only rejects on a storage error when the caller asks it to.
+        if (options?.throwOnError) throw new Error('storage unavailable');
+      },
+    );
+
+    await finish('t-a');
+
+    expect(saveQueueManager.flushMessages).toHaveBeenCalledTimes(1);
+    expect(storedResults()).toEqual(['Background task started', 'Background task started']);
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({ taskId: 't-a', resultSaved: false }));
+  });
+
   it('does not read or save the stored thread when memory access is denied', async () => {
     const { finish, storedResults, memory, saveQueueManager, notify } = await setup();
     vi.mocked(authorizeDurableMemory).mockRejectedValueOnce(new Error('denied'));

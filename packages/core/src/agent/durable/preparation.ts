@@ -431,7 +431,7 @@ async function prepareInScope<OUTPUT>(
   let threadObject: StorageThreadType | undefined;
   let threadExists = false;
   const callMemoryConfig = execOptions?.memory?.options;
-  const memoryAuthorizationChecks = new Map<MastraFGAPermissionInput, Promise<void>>();
+  const memoryAuthorizationChecks = new Map<string, Promise<void>>();
   const authorizeMemory = (permission: MastraFGAPermissionInput) =>
     authorizeDurableMemory(memoryAuthorizationChecks, {
       mastra,

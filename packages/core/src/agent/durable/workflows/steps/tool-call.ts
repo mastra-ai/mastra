@@ -3139,6 +3139,8 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
                           await assertNotSuperseded();
                           await assertRecalledUnchanged();
                         },
+                        // A recalled list is discarded after this, so a failed write must not count as saved.
+                        ...(recalled ? { throwOnError: true } : {}),
                       }),
                     );
                   }
@@ -3150,6 +3152,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
                   await applyAndSave(list);
                   applied = true;
                 } else if (canRecall) {
+                  let saveFailed = false;
                   for (let attempt = 0; attempt < MAX_RECALLED_SAVE_ATTEMPTS; attempt++) {
                     if (attempt > 0) {
                       await new Promise(resolve => setTimeout(resolve, RECALLED_SAVE_BACKOFF_MS * 2 ** (attempt - 1)));
@@ -3185,10 +3188,19 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
                       applied = true;
                       break;
                     } catch (error) {
-                      if (!(error instanceof RecalledThreadChangedError)) throw error;
+                      if (error instanceof RecalledThreadChangedError) continue;
+                      // Losing the run is not a save failure: stop as before.
+                      if (isExecutionFenceError(error)) throw error;
+                      saveFailed = true;
+                      logger?.error?.('Could not save a background result to the stored thread', {
+                        runId,
+                        taskId: params.taskId,
+                        error,
+                      });
+                      break;
                     }
                   }
-                  if (!applied && recalled) {
+                  if (!applied && recalled && !saveFailed) {
                     // The call is already saved, so its run may have ended and nothing else will fold the
                     // result in.
                     logger?.error?.(

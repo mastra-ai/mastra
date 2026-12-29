@@ -3,24 +3,42 @@ import type { CheckThreadFGAOptions } from '../../memory/thread-fga';
 import { checkThreadFGA } from '../../memory/thread-fga';
 import type { RunRegistryEntry } from './types';
 
-export function getDurableMemoryAuthorizationChecks(
-  entry?: RunRegistryEntry,
-): Map<MastraFGAPermissionInput, Promise<void>> {
+export function getDurableMemoryAuthorizationChecks(entry?: RunRegistryEntry): Map<string, Promise<void>> {
   if (!entry) return new Map();
   return (entry.memoryAuthorizationChecks ??= new Map());
 }
 
+/**
+ * A run's segments can run as different callers in the same process, so a check is reused only for
+ * the same permission, thread, actor, user and tenant. A caller that cannot be keyed is checked every time.
+ */
+function checkKey(options: CheckThreadFGAOptions & { permission: MastraFGAPermissionInput }): string | undefined {
+  try {
+    return JSON.stringify([
+      options.permission,
+      options.threadId,
+      options.actor ?? null,
+      options.user ?? null,
+      options.requestContext?.get('organizationId') ?? null,
+    ]);
+  } catch {
+    return undefined;
+  }
+}
+
 export function authorizeDurableMemory(
-  checks: Map<MastraFGAPermissionInput, Promise<void>>,
+  checks: Map<string, Promise<void>>,
   options: CheckThreadFGAOptions & { permission: MastraFGAPermissionInput },
 ): Promise<void> {
-  const existingCheck = checks.get(options.permission);
+  const key = checkKey(options);
+  if (key === undefined) return checkThreadFGA(options);
+  const existingCheck = checks.get(key);
   if (existingCheck) return existingCheck;
 
   const check = checkThreadFGA(options).catch(error => {
-    checks.delete(options.permission);
+    checks.delete(key);
     throw error;
   });
-  checks.set(options.permission, check);
+  checks.set(key, check);
   return check;
 }

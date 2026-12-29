@@ -936,7 +936,7 @@ export interface RunRegistryEntry {
   /** Memory instance for thread creation and message persistence */
   memory?: MastraMemory;
   /** Successful in-flight memory authorization checks shared across this run. */
-  memoryAuthorizationChecks?: Map<MastraFGAPermissionInput, Promise<void>>;
+  memoryAuthorizationChecks?: Map<string, Promise<void>>;
   /** The language model instance (non-serializable, has doStream method) */
   model: MastraLanguageModel;
   /** Model list for fallback support (stores actual model instances) */
