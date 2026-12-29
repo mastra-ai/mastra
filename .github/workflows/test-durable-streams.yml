@@ -229,7 +229,7 @@ jobs:
       # each on its own thread, schema and prefix, so a file runs 3 cases at once (describe.concurrent
       # with --maxConcurrency).
       - name: Run thread tests
-        run: pnpm vitest run --file-parallelism --max-workers=4 --maxConcurrency=3 src/thread-waiting.test.ts src/thread-crash-recovery.test.ts src/thread-approvals.test.ts src/thread-messages.test.ts src/thread-follow-ups.test.ts src/thread-following-and-stopping.test.ts src/shutdown-handoff-agent.test.ts
+        run: pnpm vitest run --file-parallelism --max-workers=4 --maxConcurrency=3 src/thread-waiting.test.ts src/thread-crash-recovery.test.ts src/thread-approvals.test.ts src/thread-messages.test.ts src/thread-follow-ups.test.ts src/thread-following-and-stopping.test.ts src/shutdown-handoff-agent.test.ts src/channel-approval-card-cross-process.test.ts
         working-directory: pubsub/redis-streams
         env:
           NODE_OPTIONS: '--max_old_space_size=8192'

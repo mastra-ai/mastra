@@ -126,9 +126,8 @@ test.describe('Factory board virtualization', () => {
           await page.goto('/factories/fp-1/work');
           await expect(page.getByRole('article', { name: 'Large task 1999', exact: true })).toBeVisible();
           if (layout === 'board') {
-            await page.getByRole('button', { name: 'New view', exact: true }).click();
-            await page.getByRole('radio', { name: 'Board', exact: true }).click();
-            await page.getByRole('button', { name: 'Save view', exact: true }).click();
+            await page.getByRole('button', { name: 'Layout: List', exact: true }).click();
+            await page.getByRole('menuitemradio', { name: 'Board', exact: true }).click();
             await expect(page.getByRole('group', { name: 'Board columns' })).toBeVisible();
           }
           const cards = page.getByTestId('work-item-card');
@@ -229,9 +228,8 @@ test.describe('Factory board virtualization', () => {
       );
       await page.goto('/factories/fp-1/work');
       await expect(page.getByRole('article', { name: 'Large task 119', exact: true })).toBeVisible();
-      await page.getByRole('button', { name: 'New view', exact: true }).click();
-      await page.getByRole('radio', { name: 'Board', exact: true }).click();
-      await page.getByRole('button', { name: 'Save view', exact: true }).click();
+      await page.getByRole('button', { name: 'Layout: List', exact: true }).click();
+      await page.getByRole('menuitemradio', { name: 'Board', exact: true }).click();
       await expect(page.getByRole('group', { name: 'Board columns' })).toBeVisible();
 
       await page

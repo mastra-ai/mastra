@@ -28,7 +28,7 @@ Storage adapters use the shared core retention contract for `prune()`, or a data
 | Google Cloud Spanner | `prune()` | Observability spans, plus metrics when metrics storage is enabled. Durable agent run fencing (`runOwnership`, `runFences`) |
 | DynamoDB | `prune()` | Durable agent run fencing (`runOwnership`, `runFences`) |
 | Convex | `prune()` | Durable agent run fencing (`runOwnership`, `runFences`). Redeploy your Convex functions after upgrading |
-| Cloudflare D1 and Durable Objects | `prune()` | Durable agent run fencing (`runOwnership`, `runFences`) |
+| Cloudflare D1 and [Durable Objects](/integrations/databases/cloudflare-durable-objects) | `prune()` | Durable agent run fencing (`runOwnership`, `runFences`) |
 | ClickHouse | Native TTL | Observability spans, metrics, logs, scores, and feedback. When all five signals have finite retention, deletion-request records expire after the longest signal retention plus 30 days |
 
 ## Storage-specific maintenance

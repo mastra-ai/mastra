@@ -10,7 +10,7 @@ import type { AgentChunkType, ChunkType } from '../stream/types';
 import type { AgentChannels } from './agent-channels';
 import { runStaticDriver } from './chat-driver-static';
 import { runStreamingDriver } from './chat-driver-streaming';
-import type { PendingApprovalRecord } from './stream-helpers';
+import type { PendingApprovalRecord, RunningToolCards } from './stream-helpers';
 import type { ChannelAdapterBaseConfig, ToolDisplay, ToolDisplayFn } from './types';
 
 /**
@@ -42,6 +42,8 @@ export interface ChatChannelRenderContext {
   takePendingApproval: (toolCallId: string) => PendingApprovalRecord | undefined;
   /** Resolves once an Approve click's own edit of this card has landed, so the tool's outcome lands after it. */
   beforeCardOutcome?: (messageId: string) => Promise<void>;
+  /** Lets the process rendering a tool call's outcome retire a running card another process posted. */
+  runningToolCards?: RunningToolCards;
   wrapStream: (stream: AsyncIterable<AgentChunkType<any>>) => AsyncIterable<AgentChunkType<any>>;
   typingGate: { active: boolean };
   formatError?: ChannelAdapterBaseConfig['formatError'];
@@ -355,6 +357,7 @@ export class ChatChannelOutputProcessor {
             getPendingApproval: render.getPendingApproval,
             takePendingApproval: render.takePendingApproval,
             beforeCardOutcome: render.beforeCardOutcome,
+            runningToolCards: render.runningToolCards,
             typingGate: render.typingGate,
             formatError,
             textFormat: render.textFormat,
@@ -372,6 +375,7 @@ export class ChatChannelOutputProcessor {
             getPendingApproval: render.getPendingApproval,
             takePendingApproval: render.takePendingApproval,
             beforeCardOutcome: render.beforeCardOutcome,
+            runningToolCards: render.runningToolCards,
             formatError,
             textFormat: render.textFormat,
             onAbort: render.onAbort,

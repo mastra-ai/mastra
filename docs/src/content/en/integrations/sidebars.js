@@ -545,6 +545,12 @@ const sidebars = {
         },
         {
           type: 'doc',
+          id: 'databases/cloudflare-durable-objects',
+          label: 'Cloudflare Durable Objects',
+          customProps: { icon: 'https://cdn.simpleicons.org/cloudflare?viewbox=auto&size=28' },
+        },
+        {
+          type: 'doc',
           id: 'databases/cloudflare-kv',
           label: 'Cloudflare KV',
           customProps: { icon: 'https://cdn.simpleicons.org/cloudflare?viewbox=auto&size=28' },
