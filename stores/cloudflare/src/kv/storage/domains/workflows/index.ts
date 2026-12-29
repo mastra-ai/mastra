@@ -16,6 +16,12 @@ import type { StepResult, WorkflowRunState } from '@mastra/core/workflows';
 import { CloudflareKVDB, resolveCloudflareConfig } from '../../db';
 import type { CloudflareDomainConfig } from '../../types';
 
+/**
+ * @deprecated Use the workflows domain of `@mastra/pg` or `@mastra/libsql` instead. This class still works, but it
+ * can't apply concurrent updates to a run or reject writes from a server that lost the run. Evented workflows throw
+ * in `createRun()`, evented agents fall back to the in-process engine, and canceling a suspended workflow run
+ * doesn't store the canceled status. KV is also eventually consistent, so a resume can read an old snapshot.
+ */
 export class WorkflowsStorageCloudflare extends WorkflowsStorage {
   #db: CloudflareKVDB;
 
