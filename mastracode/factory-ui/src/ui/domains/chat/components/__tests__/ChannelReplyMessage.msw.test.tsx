@@ -1,6 +1,5 @@
 import type { MastraDBMessage } from '@mastra/core/agent-controller';
 import { screen, within } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 
 import { renderWithProviders } from '../../../../../../e2e/ui/render';
@@ -93,9 +92,8 @@ describe('reply_in_thread in the transcript', () => {
     expect(screen.queryByText(/"posted"/)).not.toBeInTheDocument();
   });
 
-  it('gives a Slack post its own footer, apart from the text only the web UI sees', async () => {
-    const user = userEvent.setup();
-    renderEntries([
+  it('gives a Slack post its own footer, apart from the text only the web UI sees', () => {
+    const { container } = renderEntries([
       replyEntry({ state: 'result', args: { text: 'Hello world' }, result: { posted: true } }, [
         { type: 'text', text: 'I posted hello world in the thread.' },
       ]),
@@ -105,30 +103,27 @@ describe('reply_in_thread in the transcript', () => {
     expect(within(post).getByText('Hello world')).toBeInTheDocument();
     expect(within(post).getByText('Sent to Slack')).toBeInTheDocument();
     expect(within(post).getByText(/^Claude Opus 4\.6/)).toBeInTheDocument();
-    // Model first, like every agent footer, then where it went, then copy and time.
+    // Model first, like every agent footer, then where it went, then the time.
     expect(post.textContent).toMatch(/Claude Opus 4\.6.*Sent to Slack/);
     expect(post.querySelector('time')?.getAttribute('datetime')).toBe(CREATED_AT.toISOString());
     expect(within(post).queryByText(/I posted hello world/)).not.toBeInTheDocument();
     expect(screen.getAllByText('Sent to Slack')).toHaveLength(1);
-
-    const [postCopy, turnCopy] = screen.getAllByRole('button', { name: 'Copy message' });
-    await user.click(postCopy);
-    expect(await navigator.clipboard.readText()).toBe('Hello world');
-    await user.click(turnCopy);
-    expect(await navigator.clipboard.readText()).toBe('I posted hello world in the thread.');
+    // The turn's own text closes with a second footer, outside the post.
+    expect(within(post).getAllByText(/^Claude Opus 4\.6/)).toHaveLength(1);
+    expect(screen.getAllByText(/^Claude Opus 4\.6/)).toHaveLength(2);
+    expect(container.querySelectorAll('time')).toHaveLength(2);
   });
 
-  it('a turn that only posted to Slack has one footer, on the post', async () => {
-    const user = userEvent.setup();
-    renderEntries([replyEntry({ state: 'result', args: { text: 'Hello world' }, result: { posted: true } })]);
+  it('a turn that only posted to Slack has one footer, on the post', () => {
+    const { container } = renderEntries([
+      replyEntry({ state: 'result', args: { text: 'Hello world' }, result: { posted: true } }),
+    ]);
 
     const post = screen.getByRole('group', { name: 'Reply in Slack thread' });
     expect(screen.getAllByText(/^Claude Opus 4\.6/)).toHaveLength(1);
     expect(within(post).getByText(/^Claude Opus 4\.6/)).toBeInTheDocument();
-    const copies = screen.getAllByRole('button', { name: 'Copy message' });
-    expect(copies).toHaveLength(1);
-    await user.click(copies[0]);
-    expect(await navigator.clipboard.readText()).toBe('Hello world');
+    expect(container.querySelectorAll('time')).toHaveLength(1);
+    expect(post.querySelector('time')).not.toBeNull();
   });
 
   it('gives a post its footer as soon as it is sent, while the turn keeps going', () => {
@@ -139,7 +134,7 @@ describe('reply_in_thread in the transcript', () => {
 
     const post = screen.getByRole('group', { name: 'Reply in Slack thread' });
     expect(within(post).getByText('Sent to Slack')).toBeInTheDocument();
-    expect(within(post).getByRole('button', { name: 'Copy message' })).toBeInTheDocument();
+    expect(post.querySelector('time')).not.toBeNull();
   });
 
   it('marks a reply still being written, and one that failed, on the post itself', () => {
@@ -161,8 +156,8 @@ describe('reply_in_thread in the transcript', () => {
     const post = screen.getByRole('group', { name: 'Reply in Slack thread' });
     expect(within(post).getByText('Error sending to Slack')).toBeInTheDocument();
     expect(within(post).queryByText('Sent to Slack')).not.toBeInTheDocument();
-    // Nothing went out, so there's no posted message to copy or time.
-    expect(within(post).queryByRole('button', { name: 'Copy message' })).not.toBeInTheDocument();
+    // Nothing went out, so there's no posted message to time.
+    expect(post.querySelector('time')).toBeNull();
   });
 });
 

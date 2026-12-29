@@ -63,10 +63,12 @@ DropdownMenuTrigger.displayName = 'DropdownMenuTrigger';
 type DropdownMenuSubTriggerProps = MenuPrimitive.SubmenuTrigger.Props & {
   inset?: boolean;
   hint?: React.ReactNode;
+  /** Takes the chevron's place, for a submenu that isn't a row's next step, such as the actions of the row beside it. */
+  indicator?: React.ReactNode;
 };
 
 const DropdownMenuSubTrigger = React.forwardRef<HTMLDivElement, DropdownMenuSubTriggerProps>(
-  ({ className, inset, hint, children, ...props }, ref) => (
+  ({ className, inset, hint, indicator, children, ...props }, ref) => (
     <MenuPrimitive.SubmenuTrigger
       ref={ref}
       className={cn(menuItemClass, inset && menuItemInsetClass, className)}
@@ -79,7 +81,7 @@ const DropdownMenuSubTrigger = React.forwardRef<HTMLDivElement, DropdownMenuSubT
         </span>
       )}
       <span className={cn(menuItemTrailingIconClass, hint != null && 'ml-0')}>
-        <IconChevronDownMedium className="-rotate-90" />
+        {indicator ?? <IconChevronDownMedium className="-rotate-90" />}
       </span>
     </MenuPrimitive.SubmenuTrigger>
   ),
@@ -157,6 +159,8 @@ type DropdownMenuContentProps = MenuPopupProps &
   DropdownMenuContentPositionerProps & {
     container?: HTMLElement;
     size?: 'default' | 'sm';
+    /** Fixed content above the scrolling options, such as a search field. */
+    header?: React.ReactNode;
   };
 
 const DropdownMenuContent = React.forwardRef<HTMLDivElement, DropdownMenuContentProps>(
@@ -177,6 +181,7 @@ const DropdownMenuContent = React.forwardRef<HTMLDivElement, DropdownMenuContent
       arrowPadding,
       disableAnchorTracking,
       collisionAvoidance,
+      header,
       children,
       ...props
     },
@@ -214,6 +219,7 @@ const DropdownMenuContent = React.forwardRef<HTMLDivElement, DropdownMenuContent
             )}
             {...props}
           >
+            {header && <div className="shrink-0">{header}</div>}
             <MenuScrollArea size={size}>{children}</MenuScrollArea>
           </MenuPrimitive.Popup>
         </MenuPrimitive.Positioner>
@@ -231,7 +237,8 @@ type DropdownMenuMultilineProps = {
   multiline?: boolean;
 };
 
-const menuItemMultilineClass = 'items-start';
+// The first line is 4px taller than an icon: half of that centres the icon and the check on it.
+const menuItemMultilineClass = 'items-start [&>:is(svg,[data-slot=menu-item-check])]:mt-0.5';
 
 type DropdownMenuItemProps = MenuPrimitive.Item.Props &
   DropdownMenuMultilineProps & {
@@ -284,7 +291,7 @@ const DropdownMenuCheckboxItem = React.forwardRef<
     {...props}
   >
     {children}
-    <MenuPrimitive.CheckboxItemIndicator className={menuItemCheckClass}>
+    <MenuPrimitive.CheckboxItemIndicator data-slot="menu-item-check" className={menuItemCheckClass}>
       <IconCheckmark2Medium />
     </MenuPrimitive.CheckboxItemIndicator>
   </MenuPrimitive.CheckboxItem>
@@ -301,7 +308,7 @@ const DropdownMenuRadioItem = React.forwardRef<
     {...props}
   >
     {children}
-    <MenuPrimitive.RadioItemIndicator className={menuItemCheckClass}>
+    <MenuPrimitive.RadioItemIndicator data-slot="menu-item-check" className={menuItemCheckClass}>
       <IconCheckmark2Medium />
     </MenuPrimitive.RadioItemIndicator>
   </MenuPrimitive.RadioItem>
@@ -442,17 +449,26 @@ function DropdownMenu({
   open,
   defaultOpen,
   onOpenChange,
+  onOpenChangeComplete,
   children,
   modal,
 }: {
   open?: boolean;
   defaultOpen?: boolean;
   onOpenChange?: MenuPrimitive.Root.Props['onOpenChange'];
+  /** After the menu has opened or closed, its animation done. */
+  onOpenChangeComplete?: MenuPrimitive.Root.Props['onOpenChangeComplete'];
   children: React.ReactNode;
   modal?: boolean;
 }) {
   return (
-    <DropdownMenuRoot modal={modal} open={open} defaultOpen={defaultOpen} onOpenChange={onOpenChange}>
+    <DropdownMenuRoot
+      modal={modal}
+      open={open}
+      defaultOpen={defaultOpen}
+      onOpenChange={onOpenChange}
+      onOpenChangeComplete={onOpenChangeComplete}
+    >
       {children}
     </DropdownMenuRoot>
   );

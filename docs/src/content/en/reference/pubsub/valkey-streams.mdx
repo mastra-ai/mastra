@@ -168,32 +168,23 @@ Add `credentials` or `useTLS` to the configuration when the server needs them. R
 An event is delivered again in these cases:
 
 - The handler calls `nack`. The event returns after `redeliveryDelayMs` with a higher `deliveryAttempt`. A `nack` at `maxDeliveryAttempts` drops it.
-- The consumer stops, or its handler hangs. After `reclaimIdleMs`, another consumer in the group takes the event. In a group with one consumer, the event waits until another one joins or the process restarts.
+- The consumer stops, or its handler hangs. After `reclaimIdleMs`, another consumer in the group takes the event.
 
-Call `extend` in a handler that runs longer than `reclaimIdleMs` to keep its event. Once another consumer has taken an event, a late `ack` or `nack` from the first one does nothing.
+Call `extend` in a handler that runs longer than `reclaimIdleMs` to keep its event.
 
 `maxDeliveryAttempts` is checked only on a `nack`. If an event can crash its consumer, check `deliveryAttempt` in the handler, as the evented workflow engine does.
 
 ## Publish retries
 
-Until `publishRetryBudgetMs` runs out, `publish` retries after a dropped connection and these replies:
+`publish` retries when the connection drops, and while Valkey restarts or fails over. When `publishRetryBudgetMs` runs out, it rejects with the last error it retried, or with `PublishRetryBudgetExhaustedError` from `@mastra/valkey-streams`.
 
-- `LOADING`, while Valkey restarts
-- `MOVED`, `ASK`, `READONLY`, `TRYAGAIN`, `CLUSTERDOWN`, and `MASTERDOWN`, during a failover
-- `ERR server closed connection`, from a proxy
-
-It then rejects with the last error it retried, or with `PublishRetryBudgetExhaustedError` from `@mastra/valkey-streams`. Valkey can still store a write that's waiting for its reply at that point.
-
-A publish that times out isn't sent again, because Valkey may still run it. When the connection drops after Valkey stored the event but before it replied, the retry stores it twice, so subscribers can receive the same event ID twice.
+After a retry, subscribers can receive the same event ID twice.
 
 ## Acknowledged entries
 
 On the topics in `deleteAcknowledgedTopics`, an entry is deleted once every consumer group on the stream has acknowledged it. The default topics carry the large events of the evented workflow engine, which are read once. A deleted entry can't be replayed, so add your own topic only when nothing needs its handled events. Other topics keep acknowledged entries for late subscribers, up to `maxStreamLength`.
 
-On the listed topics, `maxStreamLength` never removes an entry that a `group` still holds or hasn't read. Such a stream can grow past the limit, and the pubsub then logs a warning at most once a minute. This protection has two limits:
-
-- It starts when the first `group` subscribes. Before that, a long backlog can lose its oldest entries.
-- Subscribers without a `group` don't protect entries.
+On the listed topics, `maxStreamLength` never removes an entry that a `group` still holds or hasn't read. Such a stream can grow past the limit, and the pubsub then logs a warning.
 
 A `group` that nothing reads anymore, such as one left by an old deployment, keeps every later entry. If the warning continues while your workers are up, remove that group with `XGROUP DESTROY`.
 
@@ -206,7 +197,7 @@ To reclaim streams created without an expiry, follow the [Redis Streams runbook]
 ## Cleanup and shutdown
 
 - `clearTopic(topic)` deletes a topic's stream and consumer groups. Mastra calls it when a run ends.
-- `unsubscribe(topic, callback)` stops a subscription. It also cancels a `subscribe()` that's still connecting, without waiting for Valkey.
+- `unsubscribe(topic, callback)` stops a subscription.
 - `flush()` waits for publishes in progress.
 - `close()` stops all subscriptions and closes the connections. If Valkey is unreachable, it returns within a few seconds unless a publish is still retrying.
 
