@@ -1,4 +1,5 @@
 import type { SceneProps } from './scene-style';
+import './browsers-scene.css';
 
 export function BrowsersScene({ id }: SceneProps) {
   return (

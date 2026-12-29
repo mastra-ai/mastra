@@ -3,6 +3,7 @@ import {
   createStorageErrorId,
   isRunFenceConflictError,
   matchesExpectedWorkflowStatus,
+  mergeWorkflowStepResult,
   resolveRunFence,
   RUN_FENCING_TABLE_SCHEMAS,
   WorkflowsStorage,
@@ -454,12 +455,9 @@ export class WorkflowsMSSQL extends WorkflowsStorage {
         snapshot = typeof existingSnapshot === 'string' ? JSON.parse(existingSnapshot) : existingSnapshot;
       }
 
-      // Merge the new step result and request context
-      snapshot.context[stepId] = result;
-      if (state !== undefined) {
-        (snapshot.context as Record<string, unknown>).__state = state;
-      }
-      snapshot.requestContext = { ...snapshot.requestContext, ...requestContext };
+      // Concurrent foreach items each write the whole output array with only their own item set,
+      // so merge into the stored result instead of replacing it. The row lock serializes them.
+      mergeWorkflowStepResult({ snapshot, stepId, result, requestContext, state });
 
       // Upsert within the same transaction to handle both insert and update
       const upsertReq = new sql.Request(transaction);

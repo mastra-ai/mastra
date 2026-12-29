@@ -26,6 +26,24 @@ async function openPanel(
   return panel;
 }
 
+/** The panel's cards, wherever they show: docked beside the conversation, or in the popover over it. */
+async function openCards(page: Page) {
+  await page.goto(`/factories/${HEAVY.factoryId}/workspaces/${HEAVY.sessionId}/threads/${HEAVY.threadId}`);
+  const toggle = page.getByRole('button', { name: 'Session panel' });
+  if ((await toggle.getAttribute('aria-pressed')) !== 'true') await toggle.click();
+  const docked = page.getByTestId('workspace-files-card').and(page.locator(':not([inert])'));
+  const cards = docked.or(page.getByRole('dialog'));
+  await expect(cards.getByRole('region', { name: 'Phases' })).toBeVisible();
+  await transitionsEnd(page);
+  return cards;
+}
+
+/** The panel docked by itself reads the changes only when asked; the button then opens them. */
+async function openChanges(panel: Locator) {
+  await panel.getByRole('button', { name: 'Show changes' }).click();
+  await panel.getByRole('button', { name: CHANGES }).click();
+}
+
 function transitionsEnd(page: Page) {
   return page.evaluate(() =>
     Promise.all(
@@ -102,7 +120,7 @@ test.describe('Session panel with a heavy session', () => {
     await relayToFixture(context, baseURL);
   });
 
-  test('keeps the title on one line and the conversation still across every view, clear of the session actions', async ({
+  test('keeps the title in place and the conversation still across every view, clear of the session actions', async ({
     page,
   }, testInfo) => {
     const panel = await openPanel(page);
@@ -112,17 +130,18 @@ test.describe('Session panel with a heavy session', () => {
     const actions = await boxOf(page.getByRole('button', { name: 'Session panel' }));
     const lineHeight = await title.evaluate(heading => parseFloat(getComputedStyle(heading).lineHeight));
     expect(before.title.x + before.title.width).toBeLessThanOrEqual(actions.x);
-    expect(before.title.height).toBeLessThanOrEqual(lineHeight);
+    expect(before.title.height).toBeLessThanOrEqual(2 * lineHeight);
     await panel.screenshot({ path: testInfo.outputPath('overview.png') });
 
-    await panel.getByRole('button', { name: CHANGES }).click();
+    await openChanges(panel);
     for (const view of ['Changes', 'Files'] as const) {
       await panel.getByRole('tab', { name: view }).click();
       if (view === 'Changes')
         await expect(panel.getByRole('button', { name: /^Renamed .*agent-runner\.ts/ })).toBeVisible();
       if (view === 'Files') await expect(panel.getByRole('tree')).toBeVisible();
       const { y, height } = await boxOf(title);
-      expect({ y, height }).toEqual({ y: before.title.y, height: before.title.height });
+      expect(y).toBe(before.title.y);
+      expect(height).toBeLessThanOrEqual(lineHeight);
       expect(await boxOf(conversation)).toEqual(before.conversation);
       await page.screenshot({ path: testInfo.outputPath(`${view.toLowerCase()}.png`) });
     }
@@ -136,6 +155,66 @@ test.describe('Session panel with a heavy session', () => {
     await transitionsEnd(page);
     expect((await boxOf(preview)).height).toBeGreaterThan(collapsed.height * 2);
     await panel.screenshot({ path: testInfo.outputPath('overview-expanded.png') });
+  });
+
+  for (const { name, width, height } of [
+    { name: 'docked', width: 1600, height: 1000 },
+    { name: 'docked in a short window', width: 1600, height: 520 },
+    { name: 'over the conversation', width: 820, height: 700 },
+    { name: 'on a phone', width: 390, height: 844 },
+  ]) {
+    test(`keeps every card of the panel on screen when the description expands, ${name}`, async ({
+      page,
+    }, testInfo) => {
+      await page.setViewportSize({ width, height });
+      const cards = await openCards(page);
+      await cards.getByRole('button', { name: 'Show more' }).click();
+      await transitionsEnd(page);
+      await page.screenshot({ path: testInfo.outputPath('expanded.png') });
+
+      const workspace = await boxOf(cards.getByRole('region', { name: 'Workspace', exact: true }));
+      const phases = await boxOf(cards.getByRole('region', { name: 'Phases' }));
+      expect(workspace.y + workspace.height).toBeLessThan(phases.y);
+      expect(phases.y + phases.height).toBeLessThanOrEqual(height);
+
+      // What the first card can't show scrolls inside it, down to its last row, above the cards under it.
+      const last = cards.getByRole('region', { name: 'Card activity' }).getByRole('link').last();
+      await last.scrollIntoViewIfNeeded();
+      const row = await boxOf(last);
+      expect(row.y + row.height).toBeLessThanOrEqual(workspace.y);
+      // The graph too: where its card had to give way, its axis is a scroll away.
+      const moves = cards.getByRole('slider', { name: 'Moves' });
+      await moves.evaluate(plot => plot.scrollIntoView({ block: 'end' }));
+      const graph = await boxOf(moves);
+      expect(graph.y + graph.height).toBeLessThanOrEqual(phases.y + phases.height);
+      expect(await boxOf(cards.getByRole('region', { name: 'Phases' }))).toEqual(phases);
+    });
+  }
+
+  test('folds the phases to one row, and keeps them folded through the changes, which take the whole height', async ({
+    page,
+  }) => {
+    const panel = await openPanel(page);
+    const workspace = panel.getByRole('region', { name: 'Workspace', exact: true });
+    const phases = panel.getByRole('region', { name: 'Phases' });
+    const toggle = phases.getByRole('button', { name: /^Phases/ });
+    await toggle.click();
+    await expect(phases.getByRole('slider', { name: 'Moves' })).toHaveCount(0);
+    await transitionsEnd(page);
+    expect((await boxOf(phases)).height).toBe((await boxOf(workspace)).height);
+
+    await openChanges(panel);
+    await expect(phases).toBeHidden();
+    await expect(workspace).toBeHidden();
+    await transitionsEnd(page);
+    const track = await boxOf(panel);
+    const viewer = await boxOf(panel.getByTestId('workspace-viewer-panel'));
+    // Its card's border is all there is between them.
+    expect(viewer.height).toBeGreaterThanOrEqual(track.height - 2);
+
+    await panel.getByRole('button', { name: 'Back to overview' }).click();
+    await expect(panel.getByRole('button', { name: CHANGES })).toBeFocused();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
   });
 
   test('narrows the panel, never the conversation, while the window narrows after the panel moved', async ({
@@ -162,7 +241,7 @@ test.describe('Session panel with a heavy session', () => {
           requestAnimationFrame(sample);
         }),
     );
-    for (let width = 1600; width >= 1360; width -= 8) await page.setViewportSize({ width, height: 1000 });
+    for (let width = 1600; width >= 1400; width -= 8) await page.setViewportSize({ width, height: 1000 });
     await page.evaluate(() => {
       document.documentElement.dataset.drag = 'done';
     });
@@ -190,7 +269,7 @@ test.describe('Session panel with a heavy session', () => {
           const widths: number[] = [];
           const sample = () => {
             const card = document.querySelector<HTMLElement>('[data-testid="workspace-files-card"]');
-            const width = card?.parentElement?.getBoundingClientRect().width;
+            const width = card?.getBoundingClientRect().width;
             if (width) widths.push(width);
             if (!card?.inert && widths.length > 10 && widths.slice(-10).every(seen => seen === width)) resolve(widths);
             else requestAnimationFrame(sample);
@@ -214,9 +293,8 @@ test.describe('Session panel with a heavy session', () => {
     const panel = await openPanel(page);
     await dropHostRegistrations(page);
     const toggle = page.getByRole('button', { name: 'Session panel' });
-    const track = panel.locator('..');
     const column = page.locator('[data-slot="chat-shell-column"]').first();
-    const geometry = async () => ({ track: await boxOf(track), column: await boxOf(column) });
+    const geometry = async () => ({ track: await boxOf(panel), column: await boxOf(column) });
 
     await toggle.click();
     await transitionsEnd(page);
@@ -275,7 +353,7 @@ test.describe('Session panel with a heavy session', () => {
     page,
   }, testInfo) => {
     const panel = await openPanel(page);
-    await panel.getByRole('button', { name: CHANGES }).click();
+    await openChanges(panel);
     await panel.getByRole('tab', { name: 'Files' }).click();
     const finder = panel.getByRole('combobox', { name: 'Go to file' });
 

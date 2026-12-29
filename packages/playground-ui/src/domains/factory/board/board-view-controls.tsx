@@ -77,13 +77,7 @@ export function BoardViewControls<Sort extends string, FieldId extends string = 
           value={view.search}
           onValueChange={view.setSearch}
           size="sm"
-          className="w-48 max-w-full max-sm:min-w-0 max-sm:flex-1"
-          onKeyDown={event => {
-            if (event.key === 'Escape') {
-              event.preventDefault();
-              view.setSearch('');
-            }
-          }}
+          collapsible
         />
       }
       aside={aside}

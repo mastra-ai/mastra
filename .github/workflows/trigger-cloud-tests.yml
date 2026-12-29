@@ -38,6 +38,8 @@ jobs:
             exit 1
           fi
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          # Built with jq so a branch name can't change the payload's structure.
+          echo "payload=$(jq -cn --arg branch "$GITHUB_REF_NAME" --arg sha "$sha" '{branch: $branch, sha: $sha}')" >> "$GITHUB_OUTPUT"
 
       - name: Trigger mastra-cloud integration tests
         uses: peter-evans/repository-dispatch@28959ce8df70de7be546dd1250a005dd32156697 # v4
@@ -45,4 +47,4 @@ jobs:
           token: ${{ secrets.MASTRA_CLOUD_PAT }}
           repository: mastra-ai/mastra-cloud
           event-type: test-mastra-branch
-          client-payload: '{"branch": "${{ github.ref_name }}", "sha": "${{ steps.tip.outputs.sha }}"}'
+          client-payload: ${{ steps.tip.outputs.payload }}

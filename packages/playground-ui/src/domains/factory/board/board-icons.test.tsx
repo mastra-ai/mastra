@@ -2,7 +2,7 @@
 import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { BoardIcon, PhaseIcon, laneHeaderTintClass, phaseAppearance, phasePaint } from './board-icons';
+import { BoardIcon, PhaseIcon, phaseAppearance, phasePaint } from './board-icons';
 import type { BoardPhaseKind } from './board-icons';
 
 afterEach(() => {
@@ -123,18 +123,16 @@ describe('BoardIcon', () => {
 });
 
 describe('lane tints', () => {
-  it('tint the lane header, the span and the marks in the hue stored on the phase', () => {
+  it('tint the phase pill, the span and the marks in the hue stored on the phase', () => {
     const paint = phasePaint({ kind: 'terminal', icon: { name: 'trophy', hue: 70 } });
 
     expect(paint.style).toEqual({ '--icon-hue': 70 });
-    expect(laneHeaderTintClass(paint)).toContain('from-icon-hue-subtle');
     expect(paint.tile).toBe('bg-icon-hue-subtle');
     expect(paint.strongTile).toBe('bg-icon-hue-strong');
   });
 
   it('tint a phase without an icon in its kind default hue', () => {
     expect(phasePaint({ kind: 'working' }).style).toEqual({ '--icon-hue': 256 });
-    expect(laneHeaderTintClass(phasePaint({ kind: 'resting' }))).toContain('from-fill-subtle');
     expect(phasePaint({ kind: 'resting' }).style).toBeUndefined();
   });
 });

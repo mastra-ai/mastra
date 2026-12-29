@@ -1,11 +1,12 @@
-import { readFileSync } from 'node:fs';
+import { globSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { build } from 'vite';
 import { describe, expect, it } from 'vitest';
 
 type Matrix = [number, number, number, number, number, number];
 
-const stylesheet = fileURLToPath(new URL('./empty-state-art.css', import.meta.url));
+const directory = fileURLToPath(new URL('.', import.meta.url));
+const stylesheets = globSync('**/*.css', { cwd: directory }).map(file => directory + file);
 const identity: Matrix = [1, 0, 0, 1, 0, 0];
 
 const multiply = ([a, b, c, d, e, f]: Matrix, [g, h, i, j, k, l]: Matrix): Matrix => [
@@ -270,7 +271,7 @@ function changedAnimatedValues(expected: ReturnType<typeof animatedValues>, actu
   return [...movedPoses, ...changedValues].map(([key]) => key);
 }
 
-async function minified(path: string) {
+async function minified(paths: string[]) {
   const output = await build({
     configFile: false,
     logLevel: 'silent',
@@ -278,7 +279,8 @@ async function minified(path: string) {
       {
         name: 'stylesheet-entry',
         resolveId: id => (id === 'stylesheet-entry' ? '\0stylesheet-entry' : null),
-        load: id => (id === '\0stylesheet-entry' ? `import ${JSON.stringify(path)};` : null),
+        load: id =>
+          id === '\0stylesheet-entry' ? paths.map(path => `import ${JSON.stringify(path)};`).join('\n') : null,
       },
     ],
     build: { write: false, rolldownOptions: { input: 'stylesheet-entry' } },
@@ -306,8 +308,8 @@ describe('EmptyStateArt stylesheet', () => {
   });
 
   it('keeps every animated value through a production Vite build', async () => {
-    const expected = animatedValues(readFileSync(stylesheet, 'utf8'));
-    const built = await minified(stylesheet);
+    const expected = animatedValues(stylesheets.map(path => readFileSync(path, 'utf8')).join('\n'));
+    const built = await minified(stylesheets);
     const actual = animatedValues(built);
     expect(expected.poses.size + expected.values.size).toBeGreaterThan(5000);
     expect(changedAnimatedValues(expected, actual)).toEqual([]);

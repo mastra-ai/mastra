@@ -351,6 +351,80 @@ export const ModelUnavailable: Story = {
   },
 };
 
+/** No provider offers the session's model: the trigger says so, and its menu still picks another. */
+export const ModelNotConfigured: Story = {
+  parameters: inSession({ models: { activeModelId: 'mistral/mistral-large' } }),
+  play: async ({ canvasElement }) => {
+    const model = within(canvasElement).getByRole('button', {
+      name: 'Session model, Mistral Large is not configured',
+    });
+    await expect(model).toBeEnabled();
+  },
+};
+
+/** The session isn't ready yet: the trigger keeps its place and look, disabled. */
+export const ModelBeforeSessionReady: Story = {
+  parameters: inSession({
+    connection: 'connecting',
+    session: { sessionEnabled: false },
+    models: { activeModelId: 'mistral/mistral-large' },
+  }),
+  play: async ({ canvasElement }) => {
+    const model = within(canvasElement).getByRole('button', { name: /once the session is ready\.$/ });
+    await expect(model).toHaveAttribute('aria-disabled', 'true');
+  },
+};
+
+/** No provider is connected, so there is no model to pick. */
+export const NoModels: Story = {
+  parameters: inSession({
+    models: {
+      activeModelId: 'openai/gpt-4o-mini',
+      catalog: { modelScope: 'user', projectModelScope: 'user', models: [] },
+    },
+    hostData: { voice: { ...voice, needsSetup: true } },
+  }),
+  play: async ({ canvasElement }) => {
+    const model = within(canvasElement).getByRole('button', { name: /^Session model, GPT-4o Mini is not configured/ });
+    await expect(model).toHaveAttribute('aria-disabled', 'true');
+  },
+};
+
+/** An organization's Factory with no credential links to where one is added. */
+export const NeedsOrganizationCredential: Story = {
+  parameters: inSession({
+    models: {
+      activeModelId: 'openai/gpt-4o-mini',
+      catalog: { modelScope: 'factory', projectModelScope: 'factory', models: [] },
+    },
+  }),
+  play: async ({ canvasElement }) => {
+    await expect(within(canvasElement).getByRole('link', { name: 'needs an organization credential' })).toHaveAttribute(
+      'href',
+      '/settings/models',
+    );
+  },
+};
+
+export const ModelListUnavailable: Story = {
+  parameters: inSession({
+    models: {
+      catalog: {
+        modelScope: 'user',
+        projectModelScope: 'user',
+        models: undefined,
+        modelsError: new Error('The model list could not be read.'),
+      },
+    },
+  }),
+  play: async ({ canvasElement }) => {
+    await expect(within(canvasElement).getByLabelText('Claude Sonnet 4.5: model list unavailable')).toHaveAttribute(
+      'title',
+      'The model list could not be read.',
+    );
+  },
+};
+
 /** The picked model failed, so the run fell back to another; the trigger names the one that ran. */
 export const ModelFallback: Story = {
   parameters: inSession({ models: { fallbackModelId: 'anthropic/claude-haiku-4-5' } }),

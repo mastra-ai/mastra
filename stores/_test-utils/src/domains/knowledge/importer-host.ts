@@ -4862,6 +4862,19 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
         expect(found).toEqual(['good']);
       });
 
+      it('fails a run that saves it in state, and keeps the earlier state', async () => {
+        const { knowledge, run } = feed();
+        await run(ctx => ctx.state.set('cursor', 'before'));
+        if (!(await refusesText(knowledge))) return;
+        const failed = await run(ctx => ctx.state.set('cursor', text));
+        expect(failed).toMatchObject({ outcome: 'failed' });
+        let cursor: string | undefined;
+        await run(async ctx => {
+          cursor = await ctx.state.get('cursor');
+        });
+        expect(cursor).toBe('before');
+      });
+
       it('refuses only the sequence items the store cannot hold', async () => {
         const { knowledge, run, refusals } = feed();
         const occurredAt = '2026-11-29T10:00:00.000Z';
