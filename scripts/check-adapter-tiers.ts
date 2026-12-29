@@ -91,9 +91,22 @@ function holdsInCi(condition: ts.Expression, adapter: string) {
   return [...text.matchAll(/process\.env\.(\w+)/g)].every(([, variable]) => isSetInCi(variable, adapter) !== negated);
 }
 
-/** Whether the call runs in CI, given the `if`, `describe.skip`, `describe.skipIf` and `describe.runIf` around it. */
-function runsInCi(call: ts.Node, adapter: string) {
+/** The name of a helper such as `const withPeer = () => {}` or `function withPeer() {}`. */
+function helperName(node: ts.Node) {
+  if (ts.isFunctionDeclaration(node)) return node.name?.text;
+  const isFunction = ts.isArrowFunction(node) || ts.isFunctionExpression(node);
+  if (isFunction && ts.isVariableDeclaration(node.parent)) return node.parent.name.getText();
+}
+
+/**
+ * Whether the call runs in CI, given the `if`, `describe.skip`, `describe.skipIf` and `describe.runIf` around it.
+ * A call inside a helper runs when a call of the helper does.
+ */
+function runsInCi(call: ts.Node, adapter: string, helpers: string[] = []): boolean {
   for (let node = call.parent; node; node = node.parent) {
+    const helper = helperName(node);
+    if (helper)
+      return !helpers.includes(helper) && callsInCi(helper, call.getSourceFile(), adapter, [...helpers, helper]);
     if (ts.isIfStatement(node) && !holdsInCi(node.expression, adapter)) return false;
     let callee: ts.Expression | undefined = ts.isCallExpression(node) ? node.expression : undefined;
     while (callee && (ts.isCallExpression(callee) || ts.isPropertyAccessExpression(callee))) {
@@ -110,11 +123,15 @@ function runsInCi(call: ts.Node, adapter: string) {
   return true;
 }
 
-function runsSuite(suite: string, testFiles: string[], adapter: string) {
+function callsInCi(name: string, file: ts.SourceFile, adapter: string, helpers?: string[]) {
   const search = (node: ts.Node): boolean =>
-    (ts.isCallExpression(node) && node.expression.getText() === suite && runsInCi(node, adapter)) ||
+    (ts.isCallExpression(node) && node.expression.getText() === name && runsInCi(node, adapter, helpers)) ||
     (ts.forEachChild(node, search) ?? false);
-  return testFiles.some(file => readFileSync(file, 'utf-8').includes(suite) && search(parse(file)));
+  return search(file);
+}
+
+function runsSuite(suite: string, testFiles: string[], adapter: string) {
+  return testFiles.some(file => readFileSync(file, 'utf-8').includes(suite) && callsInCi(suite, parse(file), adapter));
 }
 
 const problems: string[] = [];
