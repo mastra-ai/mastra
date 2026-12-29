@@ -264,13 +264,6 @@ Each key under `agents` creates one managed agent. Other parts of the config ref
       isOptional: true,
     },
     {
-      name: 'recordLearnings',
-      type: 'boolean',
-      description:
-        "Lets the agent add pages and notes to the project's learnings in Knowledge, in every run, including scheduled runs and Factory cards. Every agent in the project can read them. An agent with only this setting can't change or delete a learning. Unset means off.",
-      isOptional: true,
-    },
-    {
       name: 'sharedFiles',
       type: "'read' | 'write'",
       description:
