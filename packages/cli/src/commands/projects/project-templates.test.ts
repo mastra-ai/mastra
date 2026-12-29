@@ -135,6 +135,18 @@ describe('project templates', () => {
     }
   });
 
+  it('blue-team.project.yaml leaves the pages that approve or excuse activity to people', () => {
+    const file = 'blue-team.project.yaml';
+    const config = parseProjectConfig(file, readFileSync(join(dir, file), 'utf8')) as Template & {
+      knowledge: { key: string }[];
+    };
+    const forbidden = config.agents!.intel!.instructions.replace(/\s+/g, ' ').match(/Never edit ([^:]+):/)?.[1];
+    for (const page of ['expected-activity', 'custom-checks', 'approved-reports', 'remediations']) {
+      expect(config.knowledge.map(({ key }) => key)).toContain(page);
+      expect(forbidden).toContain(page);
+    }
+  });
+
   it.each(templates)('%s gives agents the tools their instructions and skills name', file => {
     const config = parseProjectConfig(file, readFileSync(join(dir, file), 'utf8')) as Template;
     for (const [key, agent] of Object.entries(config.agents ?? {})) {
