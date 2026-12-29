@@ -164,9 +164,7 @@ agents:
 
       Your edits save even in runs a schedule starts, so every change must be one you would make with
       a person watching. When in doubt, describe the edit and wait for a person instead.
-    model:
-      provider: mastra
-      name: moonshotai/kimi-k3.1-pro
+    model: moonshotai/kimi-k3.1-pro
     codingPrompt: true
     builtinTools: [list_agents, get_agent, list_agent_options, update_agent]
     editProjectGuidance: true
@@ -282,9 +280,7 @@ agents:
       No new gaps, or can't read the channel? Don't post. Never post in an incident's channel on a watch,
       and don't investigate, add notes or call factory_report_outcome.
     skills: [alert-triage, incident-updates, incident-review, query-runreveal, record-learnings]
-    model:
-      provider: mastra
-      name: moonshotai/kimi-k3.1-pro
+    model: moonshotai/kimi-k3.1-pro
     codingPrompt: true
     connectionAllowlist: [investigator, responder]
     relationships:
@@ -403,9 +399,7 @@ agents:
       After you reply, load the Record learnings skill and record what would make the next check
       faster. Never hold up a reply for it.
     skills: [test-a-theory, query-runreveal, record-learnings]
-    model:
-      provider: mastra
-      name: moonshotai/kimi-k3.1-pro
+    model: moonshotai/kimi-k3.1-pro
     codingPrompt: true
     connectionAllowlist: [coordinator]
     relationships:
@@ -472,9 +466,7 @@ agents:
       production, send external messages, resolve incidents or include personal data, credentials,
       private incident details or raw logs. Report missing access rather than guessing.
     skills: [size-the-impact]
-    model:
-      provider: mastra
-      name: moonshotai/kimi-k3.1-pro
+    model: moonshotai/kimi-k3.1-pro
     connectionAllowlist: [coordinator]
     relationships:
       coordinator: Runs the investigation and briefs the incident lead. Send it your impact assessment and
@@ -547,9 +539,7 @@ agents:
       - handle-an-answer
       - write-a-check
       - record-learnings
-    model:
-      provider: mastra
-      name: moonshotai/kimi-k3.1-pro
+    model: moonshotai/kimi-k3.1-pro
     codingPrompt: true
     connections:
       incidents:
@@ -620,9 +610,7 @@ agents:
       add the counts by severity. If coverage is incomplete, say so first. Give counts and dates only,
       never finding IDs or details. Can't find, join or read the channel? Don't post anywhere else: say in
       this thread that a person must invite the connected Slack account.
-    model:
-      provider: mastra
-      name: moonshotai/kimi-k3.1-pro
+    model: moonshotai/kimi-k3.1-pro
     connections:
       compliance:
         allowTools: [vanta_list_vulnerabilities]
@@ -653,9 +641,7 @@ agents:
       complete patch, verification instructions and behavior change. If the safe handoff exceeds
       20,000 characters, report blocked rather than truncating it.
     skills: [patch-review]
-    model:
-      provider: mastra
-      name: moonshotai/kimi-k3.1-pro
+    model: moonshotai/kimi-k3.1-pro
     codingPrompt: true
     builtinTools:
       - factory_inspect_work_item
@@ -682,9 +668,7 @@ agents:
       merge. After merge, check the recorded results against the exact merged commit. Never claim to
       have run checks you didn't run. Finish with factory_report_outcome and a short, safe reason.
     skills: [patch-review]
-    model:
-      provider: mastra
-      name: moonshotai/kimi-k3.1-pro
+    model: moonshotai/kimi-k3.1-pro
     codingPrompt: true
     builtinTools:
       - factory_inspect_work_item

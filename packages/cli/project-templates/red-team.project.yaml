@@ -106,9 +106,7 @@ agents:
       Finish a plan card with factory_report_outcome. Put the full plan in details, under 20,000
       characters.
     skills: [check-recent-changes, record-learnings]
-    model:
-      provider: mastra
-      name: moonshotai/kimi-k3.1-pro
+    model: moonshotai/kimi-k3.1-pro
     codingPrompt: true
     connectionAllowlist: [code-auditor]
     relationships:
@@ -219,9 +217,7 @@ agents:
       with a row per area, and report audited with its path and SHA-256, the findings filed, and
       every area that was blocked or not fully checked.
     skills: [find-variants, ai-app-review, access-control-review, build-and-release-review, record-learnings]
-    model:
-      provider: mastra
-      name: moonshotai/kimi-k3.1-pro
+    model: moonshotai/kimi-k3.1-pro
     codingPrompt: true
     connectionAllowlist: [threat-modeler]
     relationships:
@@ -261,9 +257,7 @@ agents:
       personal data, stop and report needs-person without repeating it.
       Finish with factory_report_outcome. Give a short reason and only non-sensitive details.
     skills: [report-triage]
-    model:
-      provider: mastra
-      name: moonshotai/kimi-k3.1-pro
+    model: moonshotai/kimi-k3.1-pro
     builtinTools:
       - factory_inspect_work_item
       - factory_list_work_items
@@ -297,9 +291,7 @@ agents:
       each evidence file. Omit raw evidence, scripts and private links. Never transfer data to another
       project.
     skills: [disprove-a-finding, record-learnings]
-    model:
-      provider: mastra
-      name: moonshotai/kimi-k3.1-pro
+    model: moonshotai/kimi-k3.1-pro
     codingPrompt: true
     # No teammates, so the agent that filed a finding can't argue for it.
     connectionAllowlist: []
@@ -348,9 +340,7 @@ agents:
       summary, expected behavior, acceptance criteria and evidence list. Add your result, its
       limitations, and the path and SHA-256 of each file you saved.
     skills: [check-packages, check-a-fix, record-learnings]
-    model:
-      provider: mastra
-      name: moonshotai/kimi-k3.1-pro
+    model: moonshotai/kimi-k3.1-pro
     codingPrompt: true
     # No teammates, so the agents that argued for a finding can't steer its test.
     connectionAllowlist: []
