@@ -36,9 +36,10 @@ export const BOARD_LIST_ROW_TRACKS =
 /** A loading placeholder for a list row, on the same tracks. */
 export const BOARD_LIST_ROW_LAYOUT_CLASS = `${dataListOwnTracksRowStyles} ${BOARD_LIST_ROW_TRACKS}`;
 
-export const BOARD_LIST_GROUP_HEADER_LAYOUT_CLASS = 'mb-1 flex min-h-9 items-center gap-2 rounded-lg py-1 pr-1 pl-3';
+export const BOARD_LIST_GROUP_HEADER_LAYOUT_CLASS = 'mt-1 mb-2 flex min-h-7 items-center gap-2 rounded-full pr-1';
 
-export const BOARD_LIST_GROUP_HEADER_SURFACE_CLASS = 'bg-fill-subtle dark:bg-card';
+/** The pill around a phase's icon and name, whose icon lines up with the icons of the list rows under it. */
+export const PHASE_HEADING_PILL_LAYOUT_CLASS = 'flex h-7 min-w-0 items-center gap-2 rounded-full px-3';
 
 export const BOARD_SCROLL_SURFACE_CLASS =
   '[container-type:inline-size] m-px min-h-0 min-w-0 flex-1 [scrollbar-gutter:stable] overflow-auto overscroll-x-contain rounded-[calc(var(--studio-frame-radius,1.125rem)-1px)] lg:overscroll-x-auto';

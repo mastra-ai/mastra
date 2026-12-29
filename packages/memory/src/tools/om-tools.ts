@@ -530,7 +530,11 @@ export async function searchMessagesForResource({
   if (compactCount > 0) {
     sections.push(
       `Showing ${freshCount} excerpts and ${compactCount} already-in-context references.` +
-        (freshCount < clampedTopK ? ' Backfill is bounded; fewer excerpts do not mean history is exhausted.' : ''),
+        (freshCount === 0
+          ? ' Every match this search found is already in context. Use those references or read their source messages before searching again.'
+          : freshCount < clampedTopK
+            ? ' Backfill is bounded; fewer excerpts do not mean history is exhausted.'
+            : ''),
     );
   }
   for (let i = 0; i < ordered.length; i++) {

@@ -14,45 +14,68 @@ concurrency:
   group: regenerate-providers-docs
   cancel-in-progress: false
 
+env:
+  # Everything the generators write. The publish job accepts nothing else from the artifact.
+  GENERATED_FILES: >-
+    packages/core/src/llm/model/provider-registry.json
+    packages/core/src/llm/model/provider-types.generated.d.ts
+    docs/src/content/en/models/index.mdx
+    docs/src/content/en/models/environment-variables.mdx
+    docs/src/content/en/models/sidebars.js
+    observability/mastra/src/metrics/pricing-data.json
+  # Rewritten as a whole, so the publish job mirrors them, including removed files.
+  GENERATED_DIRS: >-
+    packages/core/src/llm/model/capabilities
+    docs/src/content/en/models/providers
+    docs/src/content/en/models/gateways
+
 jobs:
   regenerate:
-    # Only run on the main repository, not on forks
-    if: ${{ github.repository == 'mastra-ai/mastra' }}
+    # Only run on the main repository, not on forks, and only from main.
+    if: ${{ github.repository == 'mastra-ai/mastra' && github.ref == 'refs/heads/main' }}
     runs-on: starsling-ubuntu-26.04
     timeout-minutes: 30
+    outputs:
+      # Whether each generator finished. A skipped generator leaves main's files in the artifact,
+      # which looks the same as "nothing changed", so publish must not close the PR on it.
+      registry-ok: ${{ steps.registry.outcome == 'success' }}
+      pricing-ok: ${{ steps.pricing.outcome == 'success' }}
     env:
       HUSKY: 0
 
     steps:
+      # Expressions compare strings without regard to case, so the if: above also matches refs/heads/MAIN.
+      # The shell comparison is exact.
+      - name: Require the exact main ref
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          if [ "$REF" != "refs/heads/main" ]; then
+            echo "::error::This job runs only from refs/heads/main, not $REF"
+            exit 1
+          fi
+
       - name: Initial checkout
         uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
         timeout-minutes: 20
         with:
           # Use default GITHUB_TOKEN for initial checkout
           # This is needed to access the .github/actions/app-auth action
-          ref: main
+          ref: ${{ github.sha }}
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Dane App Auth
-        id: app-auth
-        uses: ./.github/actions/app-auth
-        with:
-          client-id: ${{ vars.DANE_CLIENT_ID }}
-          private-key: ${{ secrets.DANE_APP_PRIVATE_KEY }}
-          repositories: ${{ github.event.repository.name }}
-          permission-contents: write
-
-      - name: Re-checkout with app token
+      # This job installs dependencies and runs the generators, so it gets no app credentials.
+      # It hands the generated files to the publish job as an artifact.
+      - name: Re-checkout with full history
         uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
         timeout-minutes: 20
         with:
-          ref: main
-          token: ${{ steps.app-auth.outputs.token }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
           # Partial clone: full history without every historical file version.
           filter: blob:none
-          persist-credentials: true
+          persist-credentials: false
 
       - name: Setup pnpm and Node.js
         uses: ./.github/actions/setup-pnpm-node
@@ -68,29 +91,145 @@ jobs:
         run: pnpm turbo build --filter @internal/core --filter @mastra/schema-compat
 
       - name: Generate provider registry and model documentation
+        id: registry
+        # Fails without writing anything if a gateway can't be fetched. Pricing still runs.
+        continue-on-error: true
         run: pnpm --filter @mastra/core generate:model-router
 
       - name: Generate model pricing
+        id: pricing
         # The pricing snapshot bundled in @mastra/observability comes from the same models.dev
         # catalog. If this fails, the committed snapshot stays and the registry update still runs.
         continue-on-error: true
         run: pnpm --filter @mastra/observability generate:pricing
 
-      - name: Check for changes
-        id: git-check
+      - name: Warn about a skipped generator
+        if: steps.registry.outcome != 'success' || steps.pricing.outcome != 'success'
+        env:
+          REGISTRY: ${{ steps.registry.outcome }}
+          PRICING: ${{ steps.pricing.outcome }}
+        run: echo "::warning::Generation did not finish (registry ${REGISTRY}, pricing ${PRICING}). Unfinished output is discarded, and the open regeneration PR is left alone."
+
+      # The registry generator, docs generator and formatter run in sequence. If a later one fails,
+      # the earlier ones' output is partial, so put every registry and docs path back to the
+      # commit it started from. Pricing is a separate step and keeps its result.
+      - name: Discard partial registry output
+        if: steps.registry.outcome != 'success'
+        env:
+          PRICING_FILE: observability/mastra/src/metrics/pricing-data.json
         run: |
-          git add --intent-to-add packages/core/src/llm/model/capabilities/
-          if ! git diff --exit-code packages/core/src/llm/model/provider-registry.json packages/core/src/llm/model/provider-types.generated.d.ts packages/core/src/llm/model/capabilities/ docs/src/content/en/models/; then
-            echo "providers_changed=true" >> $GITHUB_OUTPUT
-            echo "changed=true" >> $GITHUB_OUTPUT
+          for f in ${GENERATED_FILES}; do
+            if [ "$f" != "${PRICING_FILE}" ]; then
+              git checkout HEAD -- "$f"
+            fi
+          done
+          for d in ${GENERATED_DIRS}; do
+            git checkout HEAD -- "$d"
+            git clean -fdq -- "$d"
+          done
+
+      - name: Collect the generated files
+        run: |
+          PAYLOAD="${RUNNER_TEMP}/payload"
+          for f in ${GENERATED_FILES}; do
+            mkdir -p "${PAYLOAD}/$(dirname "$f")"
+            cp "$f" "${PAYLOAD}/$f"
+          done
+          for d in ${GENERATED_DIRS}; do
+            if [ -d "$d" ]; then
+              mkdir -p "${PAYLOAD}/$(dirname "$d")"
+              cp -R "$d" "${PAYLOAD}/$d"
+              # The handwritten _meta.ts is restored from the checkout on the publish side, so
+              # leave it out; a formatter rewrite of it can't fail the publish job.
+              rm -f "${PAYLOAD}/$d/_meta.ts"
+            fi
+          done
+
+      - name: Upload the generated files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: generated-provider-registry
+          path: ${{ runner.temp }}/payload
+          if-no-files-found: error
+          retention-days: 1
+
+  # Holds the app token. It starts on a fresh runner, installs nothing and runs nothing from
+  # the artifact: the generated files are treated as data, checked and copied into place.
+  publish:
+    needs: regenerate
+    runs-on: starsling-ubuntu-26.04
+    timeout-minutes: 15
+    env:
+      BRANCH: ci/regenerate-provider-registry
+      GH_REPO: ${{ github.repository }}
+
+    steps:
+      # The commit this run was triggered on, never a value from the regenerate job: this
+      # checkout's app-auth action receives the app key.
+      - name: Checkout
+        uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
+        timeout-minutes: 20
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Download the generated files
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: generated-provider-registry
+          path: ${{ runner.temp }}/payload
+
+      - name: Check and apply the generated files
+        id: apply
+        run: |
+          PAYLOAD="${RUNNER_TEMP}/payload"
+          # Only plain files and directories, and no dot-files (.git, .gitattributes, ...).
+          BAD=$(find "${PAYLOAD}" -mindepth 1 \( \( ! -type f ! -type d \) -o -name '.*' \) -print)
+          if [ -n "${BAD}" ]; then
+            echo "::error::Unexpected entries in the artifact:"; echo "${BAD}"; exit 1
           fi
-          if ! git diff --quiet observability/mastra/src/metrics/pricing-data.json; then
-            echo "pricing_changed=true" >> $GITHUB_OUTPUT
-            echo "changed=true" >> $GITHUB_OUTPUT
+          # Every file must be one of the generated files, or a file the generators write directly
+          # inside a generated directory (no subdirectories).
+          while IFS= read -r f; do
+            rel="${f#"${PAYLOAD}"/}"
+            ok=false
+            for g in ${GENERATED_FILES}; do [ "$rel" = "$g" ] && ok=true; done
+            name="${rel##*/}"
+            case "${rel%/*}:${name}" in
+              packages/core/src/llm/model/capabilities:*.json) ok=true ;;
+              docs/src/content/en/models/providers:*.mdx | docs/src/content/en/models/gateways:*.mdx) ok=true ;;
+            esac
+            if [ "$ok" != true ]; then
+              echo "::error::Unexpected file in the artifact: ${rel}"; exit 1
+            fi
+          done < <(find "${PAYLOAD}" -type f)
+
+          for g in ${GENERATED_FILES}; do
+            if [ ! -f "${PAYLOAD}/$g" ]; then
+              echo "::error::Missing from the artifact: $g"; exit 1
+            fi
+            cp "${PAYLOAD}/$g" "$g"
+          done
+          for d in ${GENERATED_DIRS}; do
+            rm -rf "$d"
+            if [ -d "${PAYLOAD}/$d" ]; then cp -R "${PAYLOAD}/$d" "$d"; fi
+            # The handwritten _meta.ts always comes from this checkout.
+            if git cat-file -e "HEAD:$d/_meta.ts" 2>/dev/null; then git checkout HEAD -- "$d/_meta.ts"; fi
+          done
+
+          git add -A -- packages/core/src/llm/model docs/src/content/en/models observability/mastra/src/metrics/pricing-data.json
+          if ! git diff --cached --quiet -- packages/core/src/llm/model docs/src/content/en/models; then
+            echo "providers_changed=true" >> "$GITHUB_OUTPUT"
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+          if ! git diff --cached --quiet -- observability/mastra/src/metrics/pricing-data.json; then
+            echo "pricing_changed=true" >> "$GITHUB_OUTPUT"
+            echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Create changeset
-        if: steps.git-check.outputs.providers_changed == 'true'
+        if: steps.apply.outputs.providers_changed == 'true'
         run: |
           # Check if an automated provider registry changeset already exists
           if [ -d .changeset ]; then
@@ -122,7 +261,7 @@ jobs:
           fi
 
       - name: Create pricing changeset
-        if: steps.git-check.outputs.pricing_changed == 'true'
+        if: steps.apply.outputs.pricing_changed == 'true'
         run: |
           if ls .changeset/automated-model-pricing-*.md >/dev/null 2>&1; then
             echo "Automated pricing changeset already exists, skipping"
@@ -140,34 +279,84 @@ jobs:
             echo "PRICING_CHANGESET_FILE=${PRICING_CHANGESET_FILE}" >> $GITHUB_ENV
           fi
 
-      - name: Commit and push changes
-        if: steps.git-check.outputs.changed == 'true'
+      - name: Dane App Auth
+        id: app-auth
+        uses: ./.github/actions/app-auth
+        with:
+          client-id: ${{ vars.DANE_CLIENT_ID }}
+          private-key: ${{ secrets.DANE_APP_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      # Only our own PR counts. `gh pr list --head` matches the branch name in forks too.
+      - name: Find the open regeneration pull request
+        id: pr
+        env:
+          GH_TOKEN: ${{ steps.app-auth.outputs.token }}
         run: |
-          git add packages/core/src/llm/model/provider-registry.json
-          git add packages/core/src/llm/model/provider-types.generated.d.ts
-          # The generator rewrites and adds per-provider capability files. These
-          # must be staged too; otherwise they linger as unstaged/untracked
-          # changes that abort the rebase below and never make it onto main.
-          git add packages/core/src/llm/model/capabilities/
-          git add docs/src/content/en/models/
-          git add observability/mastra/src/metrics/pricing-data.json
+          gh pr list --head "${BRANCH}" --state open --json number,isCrossRepository,reviewDecision \
+            --jq '[.[] | select(.isCrossRepository == false)] | first // empty
+                  | "number=\(.number)\ndecision=\(.reviewDecision // "")"' >> "$GITHUB_OUTPUT"
+
+      # Generated output lands through a PR so CI checks it. Each run rebuilds the branch from main
+      # and force-pushes it, so there is always at most one open regeneration PR.
+      - name: Open or update the regeneration pull request
+        id: publish
+        if: steps.apply.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app-auth.outputs.token }}
+          PR: ${{ steps.pr.outputs.number }}
+          DECISION: ${{ steps.pr.outputs.decision }}
+        run: |
+          # An approval covers what the reviewer saw. Replacing an approved PR's contents would
+          # leave that approval standing on changes nobody reviewed, so wait for it to merge.
+          # reviewDecision only counts approvals from people with write access.
+          if [ "${DECISION}" = "APPROVED" ]; then
+            echo "::notice::The open regeneration PR is approved; leaving it as is. The next run after it merges picks up newer data."
+            exit 0
+          fi
+
+          git config user.name 'dane-ai-mastra[bot]'
+          git config user.email 'dane-ai-mastra[bot]@users.noreply.github.com'
+          git switch -c "${BRANCH}"
           if [ -n "${CHANGESET_FILE}" ]; then
             git add "${CHANGESET_FILE}"
           fi
           if [ -n "${PRICING_CHANGESET_FILE}" ]; then
             git add "${PRICING_CHANGESET_FILE}"
           fi
-          git commit -m "chore: regenerate providers, docs and pricing [skip ci]"
-          # Use --autostash as a safeguard so any unexpected leftover unstaged
-          # changes don't abort the rebase with "cannot pull with rebase: You
-          # have unstaged changes." Autostash safely stashes and restores them.
-          git pull --rebase --autostash
-          git push
+          git commit -m "chore: regenerate providers, docs and pricing"
+          # The token is given to this push only, never written to git config.
+          git -c credential.helper= \
+            -c 'credential.helper=!f() { test "$1" = get && echo username=x-access-token && echo "password=${GH_TOKEN}"; }; f' \
+            push --force origin "HEAD:refs/heads/${BRANCH}"
+
+          BODY="Regenerates the provider registry, model documentation and bundled model pricing from models.dev.
+
+          Generated by the scheduled \`Regenerate Providers & Docs\` workflow. The branch is rebuilt from \`main\` on every run, so this PR always shows one fresh regeneration."
+          if [ -n "${PR}" ]; then
+            gh pr edit "${PR}" --body "${BODY}"
+          else
+            gh pr create --base main --head "${BRANCH}" \
+              --title "chore: regenerate providers, docs and pricing" --body "${BODY}"
+          fi
+          echo "published=true" >> "$GITHUB_OUTPUT"
 
       - name: Log summary
-        if: steps.git-check.outputs.changed == 'true'
-        run: echo "✅ Providers and documentation updated with changeset and committed to main"
+        if: steps.publish.outputs.published == 'true'
+        run: echo "✅ Providers and documentation updated with changeset and opened as a pull request"
 
-      - name: Log no changes
-        if: steps.git-check.outputs.changed != 'true'
-        run: echo "ℹ️ No changes detected in providers or documentation"
+      - name: Close an obsolete regeneration pull request
+        # Only when both generators finished, so "no change" is real, and never an approved PR.
+        if: >-
+          steps.apply.outputs.changed != 'true' && steps.pr.outputs.number != '' &&
+          steps.pr.outputs.decision != 'APPROVED' &&
+          needs.regenerate.outputs.registry-ok == 'true' && needs.regenerate.outputs.pricing-ok == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app-auth.outputs.token }}
+          PR: ${{ steps.pr.outputs.number }}
+        run: |
+          echo "ℹ️ No changes detected in providers or documentation"
+          gh pr close "${PR}" --delete-branch \
+            --comment "Closing: main already matches the regenerated providers, docs and pricing."

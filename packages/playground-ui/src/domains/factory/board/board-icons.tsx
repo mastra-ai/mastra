@@ -1,11 +1,9 @@
 import { ICON_HUES, parseIconAppearance } from '@internal/icons';
 import type { IconAppearance, StoredIcon } from '@internal/icons';
-import { BOARD_LIST_GROUP_HEADER_SURFACE_CLASS } from './board-layout';
 import { ICON_CATALOG } from '@/ds/components/IconPicker/icon-catalog';
 import { iconPaint } from '@/ds/components/IconPicker/icon-paint';
 import type { IconPaint } from '@/ds/components/IconPicker/icon-paint';
 import { IconKanbanView } from '@/ds/icons/central/IconKanbanView';
-import { cn } from '@/utils/cn';
 
 /** How a phase behaves: waiting on someone, being worked, or finished. Mirrors `@mastra/factory/boards`. */
 export type BoardPhaseKind = 'resting' | 'working' | 'terminal';
@@ -43,12 +41,6 @@ export function phaseAppearance({ kind, icon }: PhaseLook): IconAppearance {
 // eslint-disable-next-line react-refresh/only-export-components -- helper intentionally co-located with the components that use it
 export function phasePaint(look: PhaseLook): IconPaint {
   return iconPaint(phaseAppearance(look).hue);
-}
-
-/** Lane headers fade the phase's tint into a band: raised card in dark, a fill in light where card is white. */
-// eslint-disable-next-line react-refresh/only-export-components -- helper intentionally co-located with the components that use it
-export function laneHeaderTintClass(paint: IconPaint): string {
-  return cn(BOARD_LIST_GROUP_HEADER_SURFACE_CLASS, 'bg-linear-to-r to-transparent', paint.fadeFrom);
 }
 
 export const unfocusedStageClass = 'opacity-30';

@@ -1,4 +1,5 @@
 import type { SceneProps } from './scene-style';
+import './alerts-scene.css';
 
 export function AlertsScene({ id }: SceneProps) {
   return (

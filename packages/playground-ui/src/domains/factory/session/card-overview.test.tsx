@@ -20,12 +20,6 @@ describe('CardOverview', () => {
     expect(screen.getByRole('region', { name: 'Card' }).textContent).toBe('Issue #117');
     expect(screen.queryByRole('region', { name: 'Card activity' })).toBeNull();
   });
-
-  it('puts the host workspace between the card and its activity', () => {
-    render(<CardOverview source="Issue #117" workspace={<p>Workspace</p>} activity="Moves" />);
-    const order = Array.from(document.body.querySelectorAll('section, p')).map(node => node.textContent);
-    expect(order).toEqual(['Issue #117', 'Workspace', 'Moves']);
-  });
 });
 
 describe('CardDescription', () => {

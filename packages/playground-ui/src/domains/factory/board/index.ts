@@ -3,6 +3,7 @@ export * from './board-column';
 export * from './board-list';
 export * from './board-stage-create-button';
 export * from './board-icons';
+export * from './phase-heading';
 export * from './board-drag';
 export * from './board-layout';
 export * from './board-scroll-context';
