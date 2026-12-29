@@ -291,3 +291,40 @@ describe('repro #15367 — cross-thread messages with resource-scoped OM', () =>
     expect(threadA.messages.map(m => m.id)).toContain('cross-thread-user-1');
   }, 60000);
 });
+
+it.each(['observation', 'reflection'])(
+  'keeps %s markers on the current thread in shared history',
+  async operationType => {
+    const storage = new InMemoryStore();
+    const memory = new Memory({
+      storage,
+      options: { observationalMemory: { scope: 'resource', model: createSimpleModel(resourceObserverText) } },
+    });
+    const resourceId = 'shared';
+    const list = new MessageList({ threadId: 'B', resourceId });
+    for (const threadId of ['B', 'A']) {
+      await memory.createThread({ threadId, resourceId });
+      await memory.saveMessages({
+        messages: [
+          {
+            threadId,
+            resourceId,
+            id: `row-${threadId}`,
+            role: operationType === 'reflection' ? 'user' : 'assistant',
+            createdAt: new Date(threadId === 'B' ? 1 : 2),
+            content: { format: 2, parts: [{ type: 'text', text: threadId }] },
+          },
+        ],
+      });
+    }
+    const store = await storage.getStore('memory');
+    const rows = async (threadId: string) =>
+      (await store!.listMessages({ threadId, resourceId, perPage: false })).messages;
+    const before = structuredClone(await rows('A'));
+    list.add([...(await rows('B')), ...(await rows('A'))], 'memory');
+    const marker = { type: 'data-om-failed', data: { operationType, cycleId: 'cycle' } };
+    expect(await (await memory.omEngine)!.persistMarkerToMessage(marker, list, '', resourceId)).toBe(true);
+    expect(await rows('A')).toEqual(before);
+    expect((await rows('B'))[0]?.content.parts).toContainEqual(marker);
+  },
+);
