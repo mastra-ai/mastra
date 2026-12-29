@@ -6,10 +6,11 @@ import Cloudflare from 'cloudflare';
 import { BackgroundTasksStorageD1 } from './domains/background-tasks';
 import { MemoryStorageD1 } from './domains/memory';
 import { ScoresStorageD1 } from './domains/scores';
+import { WorkflowDefinitionsStorageD1 } from './domains/workflow-definitions';
 import { WorkflowsStorageD1 } from './domains/workflows';
 
 // Export domain classes for direct use with MastraStorage composition
-export { BackgroundTasksStorageD1, MemoryStorageD1, ScoresStorageD1, WorkflowsStorageD1 };
+export { BackgroundTasksStorageD1, MemoryStorageD1, ScoresStorageD1, WorkflowDefinitionsStorageD1, WorkflowsStorageD1 };
 export type { D1DomainConfig } from './db';
 
 /**
@@ -169,6 +170,7 @@ export class D1Store extends MastraCompositeStore {
     let workflows: WorkflowsStorageD1;
     let memory: MemoryStorageD1;
     let backgroundTasks: BackgroundTasksStorageD1;
+    let workflowDefinitions: WorkflowDefinitionsStorageD1;
 
     if (this.binding) {
       const domainConfig = { binding: this.binding, tablePrefix: this.tablePrefix };
@@ -176,12 +178,14 @@ export class D1Store extends MastraCompositeStore {
       workflows = new WorkflowsStorageD1(domainConfig);
       memory = new MemoryStorageD1(domainConfig);
       backgroundTasks = new BackgroundTasksStorageD1(domainConfig);
+      workflowDefinitions = new WorkflowDefinitionsStorageD1(domainConfig);
     } else {
       const domainConfig = { client: this.client!, tablePrefix: this.tablePrefix };
       scores = new ScoresStorageD1(domainConfig);
       workflows = new WorkflowsStorageD1(domainConfig);
       memory = new MemoryStorageD1(domainConfig);
       backgroundTasks = new BackgroundTasksStorageD1(domainConfig);
+      workflowDefinitions = new WorkflowDefinitionsStorageD1(domainConfig);
     }
 
     this.stores = {
@@ -189,6 +193,7 @@ export class D1Store extends MastraCompositeStore {
       workflows,
       memory,
       backgroundTasks,
+      workflowDefinitions,
     };
   }
 

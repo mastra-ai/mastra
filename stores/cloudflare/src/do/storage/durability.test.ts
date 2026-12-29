@@ -6,6 +6,7 @@ import type { DurableObjectStorage } from '@cloudflare/workers-types';
 import { createSampleThread } from '@internal/storage-test-utils';
 import { Mastra } from '@mastra/core/mastra';
 import type { MastraDBMessage, StorageThreadType } from '@mastra/core/memory';
+import { createTool } from '@mastra/core/tools';
 import * as workflowsApi from '@mastra/core/workflows';
 import * as evented from '@mastra/core/workflows/evented';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -107,6 +108,38 @@ describe('in a Durable Object', async () => {
     );
   });
 
+  it('loads and runs a dynamic workflow in a Mastra instance started later', async () => {
+    const start = async (storage: CloudflareDOStorage) => {
+      const double = createTool({
+        id: 'double',
+        description: 'Doubles a number',
+        inputSchema: z.object({ value: z.number() }),
+        outputSchema: z.object({ doubled: z.number() }),
+        execute: async ({ value }) => ({ doubled: value * 2 }),
+      });
+      const mastra = new Mastra({ logger: false, storage, tools: { double } });
+      await mastra.startWorkers();
+      onTestFinished(() => mastra.stopWorkers());
+      return mastra;
+    };
+    const schemaOf = (property: string) => ({
+      type: 'object',
+      properties: { [property]: { type: 'number' } },
+      required: [property],
+    });
+    const first = await start(store);
+    await first.addDynamicWorkflow({
+      id: 'dynamic',
+      inputSchema: schemaOf('value'),
+      outputSchema: schemaOf('doubled'),
+      graph: [{ type: 'tool', id: 'double', toolId: 'double' }],
+    });
+
+    const later = await start(other);
+    const run = await later.getWorkflow('dynamic').createRun();
+    expect(await run.start({ inputData: { value: 21 } })).toMatchObject({ status: 'success', result: { doubled: 42 } });
+  });
+
   it('saves none of a batch of messages when one of them fails', async () => {
     const memory = (await store.getStore('memory'))!;
     const thread = await memory.saveThread({ thread: createSampleThread() as StorageThreadType });
@@ -183,6 +216,14 @@ describe('with the deprecated `sql` option', () => {
     const thread = await memory.saveThread({ thread: createSampleThread() as StorageThreadType });
     await memory.saveMessages({ messages: [messageOf(thread, 'hi')] });
     expect((await memory.listMessages({ threadId: thread.id })).messages).toHaveLength(1);
+
+    const definitions = (await store.getStore('workflowDefinitions'))!;
+    const definition = { id: 'dynamic', inputSchema: {}, outputSchema: {}, graph: [] };
+    await Promise.all([
+      definitions.upsert({ ...definition, description: 'both' }),
+      definitions.upsert({ ...definition, authorId: 'me' }),
+    ]);
+    expect((await definitions.list()).definitions).toMatchObject([{ description: 'both', authorId: 'me' }]);
   });
 });
 

@@ -19,6 +19,8 @@ const mastra = new Mastra({
 
 The REST API and custom clients don't support these features.
 
+Dynamic workflows are now stored in D1, with every kind of connection, so they're still there after a restart.
+
 **Changed `saveThread()`**
 
 It now throws when the thread belongs to another resource. Move a thread and its messages with `updateThreadResourceId()`:

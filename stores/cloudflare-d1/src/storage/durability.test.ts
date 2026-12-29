@@ -13,6 +13,7 @@ import {
   takenQueueThreadId,
 } from '@mastra/core/storage';
 import * as workflowsApi from '@mastra/core/workflows';
+import { createTool } from '@mastra/core/tools';
 import type { WorkflowRunState } from '@mastra/core/workflows';
 import * as evented from '@mastra/core/workflows/evented';
 import { Miniflare } from 'miniflare';
@@ -239,6 +240,38 @@ describe('writes from two Workers', () => {
     });
     expect((await memory.listMessages({ threadId: thread.id })).messages).toEqual([]);
   });
+});
+
+it('loads and runs a dynamic workflow in a Mastra instance started later', async () => {
+  const start = async (storage: D1Store) => {
+    const double = createTool({
+      id: 'double',
+      description: 'Doubles a number',
+      inputSchema: z.object({ value: z.number() }),
+      outputSchema: z.object({ doubled: z.number() }),
+      execute: async ({ value }) => ({ doubled: value * 2 }),
+    });
+    const mastra = new Mastra({ logger: false, storage, tools: { double } });
+    await mastra.startWorkers();
+    onTestFinished(() => mastra.stopWorkers());
+    return mastra;
+  };
+  const schemaOf = (property: string) => ({
+    type: 'object',
+    properties: { [property]: { type: 'number' } },
+    required: [property],
+  });
+  const first = await start(store);
+  await first.addDynamicWorkflow({
+    id: 'dynamic',
+    inputSchema: schemaOf('value'),
+    outputSchema: schemaOf('doubled'),
+    graph: [{ type: 'tool', id: 'double', toolId: 'double' }],
+  });
+
+  const later = await start(peer);
+  const run = await later.getWorkflow('dynamic').createRun();
+  expect(await run.start({ inputData: { value: 21 } })).toMatchObject({ status: 'success', result: { doubled: 42 } });
 });
 
 describe('canceling a suspended run', () => {
@@ -485,5 +518,13 @@ describe('without the Workers binding', () => {
     expect((await workflows.getWorkflowRunById(run))?.snapshot).toMatchObject({ status: 'running' });
     await workflows.deleteWorkflowRunById(run);
     expect(await workflows.loadWorkflowSnapshot(run)).toBeNull();
+
+    const definitions = (await rest.getStore('workflowDefinitions'))!;
+    const definition = { id: 'dynamic', inputSchema: {}, outputSchema: {}, graph: [] };
+    await Promise.all([
+      definitions.upsert({ ...definition, description: 'both' }),
+      definitions.upsert({ ...definition, authorId: 'me' }),
+    ]);
+    expect((await definitions.list()).definitions).toMatchObject([{ description: 'both', authorId: 'me' }]);
   });
 });

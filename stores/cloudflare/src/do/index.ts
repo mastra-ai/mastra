@@ -7,10 +7,11 @@ import type { DOConnection, DODomainConfig } from './storage/db';
 import { BackgroundTasksStorageDO } from './storage/domains/background-tasks';
 import { MemoryStorageDO } from './storage/domains/memory';
 import { ScoresStorageDO } from './storage/domains/scores';
+import { WorkflowDefinitionsStorageDO } from './storage/domains/workflow-definitions';
 import { WorkflowsStorageDO } from './storage/domains/workflows';
 
 // Export domain classes for direct use with MastraStorage composition
-export { BackgroundTasksStorageDO, MemoryStorageDO, ScoresStorageDO, WorkflowsStorageDO };
+export { BackgroundTasksStorageDO, MemoryStorageDO, ScoresStorageDO, WorkflowDefinitionsStorageDO, WorkflowsStorageDO };
 export type { DODomainConfig } from './storage/db';
 export { DODB } from './storage/db';
 
@@ -105,6 +106,7 @@ export class CloudflareDOStorage extends MastraCompositeStore {
         workflows: new WorkflowsStorageDO(domainConfig),
         scores: new ScoresStorageDO(domainConfig),
         backgroundTasks: new BackgroundTasksStorageDO(domainConfig),
+        workflowDefinitions: new WorkflowDefinitionsStorageDO(domainConfig),
       };
 
       this.logger.info('Using Durable Objects SqlStorage');

@@ -18,6 +18,8 @@ new CloudflareDOStorage({ storage: ctx.storage });
 - Concurrent updates to working memory and thread metadata are merged.
 - Threads can be cloned, and messages can be listed by resource.
 
+Dynamic workflows are now stored in the object's database, also with `sql`, so they're still there after a restart.
+
 **Changed `saveThread()`**
 
 It now throws when the thread belongs to another resource. Move a thread and its messages with `updateThreadResourceId()`:
