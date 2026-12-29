@@ -97,7 +97,6 @@ Regular text after the quote.`,
 
 export const Tables: Story = {
   args: {
-    tableActions: true,
     children: `## Agent Comparison
 
 | Agent Name | Model | Temperature | Max Tokens |
@@ -124,13 +123,6 @@ const FACTORY_TABLE = `One factory, **Acme Platform**, with 19 cards.
 export const ChatTable: Story = {
   args: {
     children: FACTORY_TABLE,
-  },
-};
-
-export const ChatTableWithActions: Story = {
-  args: {
-    ...ChatTable.args,
-    tableActions: true,
   },
 };
 

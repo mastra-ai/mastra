@@ -1,7 +1,8 @@
 /* Markdown typography. Plain CSS rather than one React wrapper per element:
  * markers, task lists and tables need selectors no `[&_x]` class string carries
- * readably. Declared in `@layer components`, so a surface that needs another
- * tone or size overrides it with a utility on the renderer itself.
+ * readably. A surface that needs another size or ink picks it with the
+ * renderer's `size` and `tone`, which are utilities: declared in
+ * `@layer components`, these rules give way to them.
  *
  * A component stylesheet can load before the app's Tailwind entry, and the
  * first sheet to name a layer fixes its rank. Restating the full order keeps
@@ -204,6 +205,12 @@
     color: var(--foreground);
     font-size: var(--text-column);
     font-weight: var(--text-column--font-weight);
+  }
+
+  /* The box around a table and its actions spaces it, since the table's own margin stops at its scroller. `:where`
+     lets the first and last blocks of a text drop it. */
+  .mastra-markdown :where([data-slot='markdown-table']) {
+    margin: 0.9em 0;
   }
 
   /* Keep the first row's rounded hover fill clear of the highlighted header. */

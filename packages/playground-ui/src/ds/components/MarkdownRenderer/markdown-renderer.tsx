@@ -1,6 +1,6 @@
 import type { Root } from 'mdast';
 import { memo, useMemo } from 'react';
-import type { MouseEvent, MouseEventHandler, ReactNode } from 'react';
+import type { ComponentProps, ReactNode } from 'react';
 import Markdown from 'react-markdown';
 import type { Components, ExtraProps, Options } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -17,8 +17,6 @@ import { InlineCode } from '@/ds/components/InlineCode';
 import { cn } from '@/lib/utils';
 
 import './markdown-renderer.css';
-
-export type MarkdownExternalLinkTarget = 'tab' | 'window';
 
 type RemarkPlugins = NonNullable<Options['remarkPlugins']>;
 type RehypePlugins = NonNullable<Options['rehypePlugins']>;
@@ -40,22 +38,20 @@ const markdownTones = {
 
 export interface MarkdownRendererProps {
   children: string;
-  className?: string;
   /** Text size of the prose. `body` is the `body-sm` role, the size of regular UI text; `caption` for markdown set
    * inside a detail or a fold. Defaults to `body`. */
   size?: keyof typeof markdownSizes;
   /** Ink of the prose. `muted` for text that steps back (a thought, a suggestion); `inherit` takes the ink of the
    * surface it sits on. Defaults to `ink`. Headings, bold text and links keep their own ink. */
   tone?: keyof typeof markdownTones;
-  externalLinkTarget?: MarkdownExternalLinkTarget;
   /** The text is a prefix of one still being written: close the markers the stream has not reached. */
   streaming?: boolean;
-  /** Opt in to table copy/download controls; disabled while this text is streaming. */
-  tableActions?: boolean;
-  /** Remark plugins run after the built-in ones, e.g. to turn a syntax of the host's into elements. Keep it stable.
+  /** For this package's own domains, which give markdown a syntax or an element of theirs: a caller elsewhere needs
+   * neither. Remark plugins run after the built-in ones, e.g. to turn a syntax into elements. Keep it stable.
    * Each run sees one block, or one item of a list: to change a list itself, override `ul` or `ol` in `components`. */
   remarkPlugins?: RemarkPlugins;
-  /** Element overrides merged over the built-in ones. Keep it stable: a new object re-renders every block. */
+  /** For this package's own domains too. Element overrides merged over the built-in ones. Keep it stable: a new
+   * object re-renders every block. */
   components?: Components;
 }
 
@@ -80,20 +76,16 @@ export interface MarkdownRendererProps {
  */
 export const MarkdownRenderer = memo(function MarkdownRenderer({
   children,
-  className,
   size = 'body',
   tone = 'ink',
-  externalLinkTarget = 'tab',
   streaming = false,
-  tableActions = false,
   remarkPlugins: extraRemarkPlugins,
   components: extraComponents,
 }: MarkdownRendererProps) {
   const shown = decodeEscapedNewlines(children);
-  const baseComponents = (tableActions ? TABLE_COMPONENTS : DEFAULT_COMPONENTS)[externalLinkTarget];
   const components = useMemo(
-    () => (extraComponents ? { ...baseComponents, ...extraComponents } : baseComponents),
-    [baseComponents, extraComponents],
+    () => (extraComponents ? { ...COMPONENTS, ...extraComponents } : COMPONENTS),
+    [extraComponents],
   );
   // A list cut into items draws its own `<ul>`/`<ol>`, which an override of either would not reach.
   const listsWhole = Boolean(components.ul ?? components.ol);
@@ -129,15 +121,14 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
       settledWords={settledWords(spans[at])}
       listItem={listItem}
       components={components}
-      streaming={streaming}
-      tableActions={tableActions}
+      unfinished={streaming && at === last}
       extraRemarkPlugins={extraRemarkPlugins}
     />
   );
   let next = 0;
 
   return (
-    <div className={cn('mastra-markdown', markdownSizes[size], markdownTones[tone], className)}>
+    <div className={cn('mastra-markdown', markdownSizes[size], markdownTones[tone])}>
       {blocks.map((block, index) => {
         const first = next;
 
@@ -180,8 +171,7 @@ const MarkdownBlock = memo(function MarkdownBlock({
   content,
   settledWords,
   listItem,
-  streaming,
-  tableActions,
+  unfinished,
   extraRemarkPlugins,
 }: {
   components: Components;
@@ -189,15 +179,17 @@ const MarkdownBlock = memo(function MarkdownBlock({
   settledWords?: number;
   /** The content is one item of a list drawn by `MarkdownList`, which says whether that list is loose. */
   listItem?: ListItem;
-  streaming: boolean;
-  tableActions: boolean;
+  /** Still being written: exporting a table now would hand over part of it. */
+  unfinished: boolean;
   extraRemarkPlugins?: RemarkPlugins;
 }) {
   const remarkPlugins = useMemo(() => {
-    const builtIn = tableActions && !streaming ? COPYABLE_REMARK_PLUGINS : REMARK_PLUGINS;
+    // The exports are for the built-in table: a host's own would only pass them on to the page.
+    const exporting = !unfinished && components.table === MarkdownTable;
+    const builtIn = exporting ? EXPORTING_REMARK_PLUGINS : REMARK_PLUGINS;
     const plugins = extraRemarkPlugins ? [...builtIn, ...extraRemarkPlugins] : builtIn;
     return listItem === 'loose' ? [...plugins, remarkLooseList] : plugins;
-  }, [tableActions, streaming, extraRemarkPlugins, listItem]);
+  }, [unfinished, components.table, extraRemarkPlugins, listItem]);
   const rehypePlugins = useMemo(() => {
     const arriving = settledWords === undefined ? SETTLED : [rehypeArriving(settledWords)];
     return listItem ? [rehypeListItem, ...arriving] : arriving;
@@ -302,42 +294,23 @@ function MarkdownCodeBlock({
   );
 }
 
-const POPUP_WINDOW_FEATURES = 'popup=yes,width=720,height=800,resizable=yes,scrollbars=yes';
+function MarkdownLink({ href, title, children }: ComponentProps<'a'>) {
+  const isExternal = /^https?:\/\//i.test(href ?? '');
 
-function isPlainLeftClick(event: MouseEvent): boolean {
-  return event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
-}
-
-function markdownLink(externalLinkTarget: MarkdownExternalLinkTarget): NonNullable<Components['a']> {
-  return function MarkdownLink({ href, title, children }) {
-    const isExternal = /^https?:\/\//i.test(href ?? '');
-
-    const openInPopup: MouseEventHandler<HTMLAnchorElement> = event => {
-      if (!isExternal || externalLinkTarget !== 'window' || !isPlainLeftClick(event)) return;
-
-      const popup = window.open(href, '_blank', POPUP_WINDOW_FEATURES);
-      if (!popup) return;
-
-      popup.opener = null;
-      event.preventDefault();
-    };
-
-    return (
-      <a
-        href={href}
-        title={title}
-        onClick={openInPopup}
-        target={isExternal ? '_blank' : undefined}
-        rel={isExternal ? 'noopener noreferrer' : undefined}
-      >
-        {children}
-      </a>
-    );
-  };
+  return (
+    <a
+      href={href}
+      title={title}
+      target={isExternal ? '_blank' : undefined}
+      rel={isExternal ? 'noopener noreferrer' : undefined}
+    >
+      {children}
+    </a>
+  );
 }
 
 const REMARK_PLUGINS = [remarkGfm];
-const COPYABLE_REMARK_PLUGINS = [remarkGfm, remarkTableMarkdown];
+const EXPORTING_REMARK_PLUGINS = [remarkGfm, remarkTableMarkdown];
 
 // Links stay text until their URL lands: remend's placeholder href would render
 // a live anchor to nowhere. No math is rendered here, so pairing `$$` would only
@@ -355,16 +328,6 @@ function MarkdownInlineCode({ children, className }: { children?: ReactNode; cla
 const COMPONENTS: Components = {
   pre: MarkdownCodeBlock,
   code: MarkdownInlineCode,
-  a: markdownLink('tab'),
-};
-
-const WINDOW_COMPONENTS: Components = {
-  ...COMPONENTS,
-  a: markdownLink('window'),
-};
-
-const DEFAULT_COMPONENTS = { tab: COMPONENTS, window: WINDOW_COMPONENTS };
-const TABLE_COMPONENTS = {
-  tab: { ...COMPONENTS, table: MarkdownTable },
-  window: { ...WINDOW_COMPONENTS, table: MarkdownTable },
+  a: MarkdownLink,
+  table: MarkdownTable,
 };
