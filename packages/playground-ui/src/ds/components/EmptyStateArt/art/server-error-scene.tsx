@@ -1,4 +1,5 @@
 import type { SceneProps } from './scene-style';
+import './server-error-scene.css';
 
 export function ServerErrorScene({ id }: SceneProps) {
   return (

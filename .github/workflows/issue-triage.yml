@@ -10,6 +10,7 @@ jobs:
     runs-on: starsling-ubuntu-26.04
     permissions:
       contents: read
+      issues: read
 
     steps:
       - name: Checkout repository
@@ -17,15 +18,6 @@ jobs:
         timeout-minutes: 20
         with:
           persist-credentials: false
-
-      - name: Dane App Auth
-        id: app-auth
-        uses: ./.github/actions/app-auth
-        with:
-          client-id: ${{ vars.DANE_CLIENT_ID }}
-          private-key: ${{ secrets.DANE_APP_PRIVATE_KEY }}
-          repositories: ${{ github.event.repository.name }}
-          permission-issues: read
 
       - name: Setup Node.js 22.x
         uses: actions/setup-node@04be95cf3511ea51ebf9f224ddfb99cc7ab87cd4
@@ -38,15 +30,14 @@ jobs:
         working-directory: scripts/gh-issue-triage
 
       - name: Label Issue
-        run: npx tsx index.ts
+        run: node index.ts
         working-directory: scripts/gh-issue-triage
         env:
-          GITHUB_PERSONAL_ACCESS_TOKEN: ${{ steps.app-auth.outputs.token }}
+          GITHUB_PERSONAL_ACCESS_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           OWNER: ${{ github.repository_owner }}
           REPO: ${{ github.event.repository.name }}
           ISSUE_NUMBER: ${{ github.event.issue.number }}
           MASTRA_BASE_URL: ${{ vars.MASTRA_CLOUD_BASE_URL }}
           SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
-          SLACK_TEAM_ID: ${{ secrets.SLACK_TEAM_ID }}
           CHANNEL_ID: ${{ secrets.CHANNEL_ID }}
           MASTRA_TRIAGE_JWT_KEY: ${{ secrets.MASTRA_TRIAGE_JWT_KEY }}

@@ -93,6 +93,17 @@ jobs:
       contents: read
       security-events: read
     steps:
+      # Expressions compare strings without regard to case, so the if: above also matches refs/heads/MAIN.
+      # The shell comparison is exact.
+      - name: Require the exact main ref
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          if [ "$REF" != "refs/heads/main" ]; then
+            echo "::error::This job runs only from refs/heads/main, not $REF"
+            exit 1
+          fi
+
       # Marks this run as one that reports an unfinished scan, so later scans can tell it from
       # runs of the earlier version of this workflow, which skipped cancelled scans silently.
       - name: Note that the scan did not finish

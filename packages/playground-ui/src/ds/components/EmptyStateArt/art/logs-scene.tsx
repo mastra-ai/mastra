@@ -1,5 +1,6 @@
 import { s } from './scene-style';
 import type { SceneProps } from './scene-style';
+import './logs-scene.css';
 
 export function LogsScene({ id }: SceneProps) {
   return (
