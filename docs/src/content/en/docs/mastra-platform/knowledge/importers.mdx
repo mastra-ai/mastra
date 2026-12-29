@@ -16,6 +16,7 @@ Mastra platform includes importers for these tools:
 - Confluence
 - Fathom
 - Fireflies
+- GitHub
 - Google Drive
 - Granola
 - HubSpot
@@ -25,6 +26,8 @@ Mastra platform includes importers for these tools:
 - Pylon
 - Zendesk
 
+Studio's **Add importer** window shows the sources available to you.
+
 For any other tool, [run your own importer](#run-your-own-importers) from your app.
 
 ## Add an importer
@@ -33,9 +36,11 @@ Each importer reads through a [Connect](/docs/mastra-platform/connect) connectio
 
 Add an importer in the project's Knowledge area. Choose the source and account to read from, choose a schedule, and run the first import.
 
-Pages show up after the first run finishes. An importer you add in Studio writes under a page named after its source in your organization's scope, for example `org:<orgId>#notion`. Organization members can read those pages in Studio. An agent can read them only when its run holds `org:<orgId>`, and a coding agent connected through MCP only when its agent scope is granted access. To send an importer's pages to another scope, such as a team or customer scope, set it up with the [setup MCP](/docs/mastra-platform/knowledge/setup-mcp).
+Pages show up after the first run finishes. An importer you add in Studio writes under a page named after its source in your organization's scope, for example `org:<orgId>#notion`. Organization members can read those pages in Studio. An agent can read them only when its run holds `org:<orgId>`, and a coding agent connected through MCP only when its agent scope is granted access. To send an importer's pages to another scope, such as a team or customer scope, change its **Destination** in Studio, or set it up with the [setup MCP](/docs/mastra-platform/knowledge/setup-mcp).
 
 PostHog also needs the IDs of the projects to import. Find each one in the project's PostHog URL, after `/project/`.
+
+GitHub imports one repository per importer: its merged pull requests, direct commits, and issues. It starts with the 20 latest changes on the default branch and all open issues, then adds new changes and issues as they change. It doesn't import comments or files. It can read private repositories that the connection has access to. Anyone who can read the destination scope can read the imported pages, whether or not they have access on GitHub.
 
 Google Drive can import Docs, Sheets, Slides, PDFs, text files, and Office documents, limited by the importer's `fileTypes` setting. If a file can't be read, the importer may create a metadata-only page that records why it was skipped.
 
@@ -53,9 +58,13 @@ An importer's run history lists each run with the pages it created, updated, and
 
 Start a run manually or stop a run in progress. By default, stopping a run also pauses the importer's schedule. The setup MCP can stop a run without changing the schedule.
 
+### Review refused records
+
+Knowledge can refuse a record, for example when another page already holds its place. An importer's page in Studio shows admins each refused record and the reason. For an importer your app runs, an admin can fix the cause and retry the refused records from there. The importer must have a `replay` method, and your app must be deployed with releases of `@mastra/platform` and `@mastra/core` that support retries.
+
 ## Change or remove an importer
 
-An importer always writes to the place it was set up with. To move its pages somewhere else, remove the importer and add a new one with the new target. The new importer imports everything again, and the pages the old one wrote stay where they are.
+To send a built-in importer's pages somewhere else, change its **Destination** in Studio. The next run imports everything again into the new place. Pages already imported stay in place and stop syncing. For an importer your app runs, remove it and add it again with the new destination.
 
 Removing an importer deletes its schedule and run history. Pages it already imported stay in Knowledge.
 

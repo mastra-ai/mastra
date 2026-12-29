@@ -18,16 +18,24 @@ Add a curator in the project's Knowledge area and configure its settings:
 | Setting | What it does |
 | - | - |
 | **Name** | The curator's display name. |
-| **Instructions** | What pages to write from what changed, and how to keep them current. At most 8 KB. |
+| **Sync instructions** | What pages to write from what changed, and how to keep them current. At most 8 KB. |
+| **Seed instructions** | Optional. How to organize the pages that already exist when the curator starts. Leave it blank to use the sync instructions. At most 8 KB. |
 | **Model** | The Gateway model the curator runs on. |
+| **Memory model** | The Gateway model the curator's memory runs on. |
+| **Classifier model** | The model that sorts items for the curator. Automatic picks one for you. |
 | **Reads** | The scopes it reads. Leave it empty to read what the importers it runs after write. |
 | **Writes** | The scopes it may write. It creates and edits pages anywhere in them. To limit it to one page and the pages under it, enter a page path, for example `kb:notes#digests`. |
 | **Runs after importers** | Importers whose runs start the curator when they finish. |
+| **Runs after curators** | Curators whose work starts this one. It runs once, after the other curator and its follow-up runs succeed. Add the other curator's write areas to **Reads**. |
 | **Schedule** | When it runs on its own. |
 
-A curator with no import triggers and no schedule runs only when started manually.
+A curator with no importer or curator triggers and no schedule runs only when started manually.
 
 Write instructions the way you'd brief a person: what pages exist, what belongs on each, and what to leave alone.
+
+### The curator's own notes
+
+Each curator can keep working notes, such as a list of items to finish later, in a scope of its own. People who can browse the instance's Knowledge can open these pages.
 
 ### Clear a curator's memory
 
@@ -43,7 +51,7 @@ A run that reaches its time limit continues in a follow-up run from where it sto
 
 The curator's run history lists its runs. A run's log shows each page it created, edited, moved, or deleted, with a before-and-after comparison. An importer run also lists the curator runs it started.
 
-Reverting a run undoes its changes, except on pages someone changed since. Merges and deletes are listed but not undone.
+Reverting a run undoes its changes, except on pages someone changed since. Pages it deleted come back under their original IDs, without their pins. A deleted page can stay deleted, for example when its parent page is gone, something else has taken its place, or your plan has no room for it. Merges are listed but not undone.
 
 Stopping a run also pauses the curator's schedule. Pausing a curator prevents new scheduled and manual runs until you resume it. An active run can finish. Resuming doesn't replay runs skipped while paused.
 
