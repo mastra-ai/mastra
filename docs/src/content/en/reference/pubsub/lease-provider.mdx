@@ -15,7 +15,7 @@ Thread leases are legacy, because [durable agents on shared storage](/docs/signa
 
 Leasing is separate from pub/sub. A `LeaseProvider` implementation needs actual lock coordination, whether through an atomic Redis operation such as `SET` or Lua or through an in-memory map for a single process. For backends that omit leasing, the signals runtime preserves single-process behavior with a no-op provider.
 
-[`RedisStreamsPubSub`](/reference/pubsub/redis-streams) and [`ValkeyStreamsPubSub`](/reference/pubsub/valkey-streams) implement `LeaseProvider`, which lets signals coordinate across instances in distributed and serverless deployments.
+A distributed backend that implements `LeaseProvider` lets signals coordinate across instances in distributed and serverless deployments. See the **Leases** column in [choosing a backend](/docs/server/pubsub#choosing-a-backend).
 
 ## Usage example
 
@@ -160,7 +160,5 @@ When the configured pub/sub backend doesn't implement `LeaseProvider`, the runti
 ## Related
 
 - [PubSub](/reference/pubsub/base): The event delivery contract, separate from leasing
-- [RedisStreamsPubSub](/reference/pubsub/redis-streams): Implements `LeaseProvider` on Redis
-- [ValkeyStreamsPubSub](/reference/pubsub/valkey-streams): Implements `LeaseProvider` on Valkey
 - [Signals](/docs/signals/overview): The runtime that uses leasing to coordinate thread execution across processes
 - [Channels](/docs/channels): Uses leasing to coordinate agent runs in serverless and multi-instance deployments

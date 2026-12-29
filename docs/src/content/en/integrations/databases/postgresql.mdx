@@ -139,6 +139,21 @@ npx tsx --env-file=.env src/verify-storage.ts
 
 The script prints `Storage works`. If it throws, check `DATABASE_URL` and that the user can create tables.
 
+## Durable agents and workflows
+
+[Durable agents](/docs/harness/durable-agents) and [evented workflows](/docs/server/pubsub#evented-workflows-and-agents) can run on several servers that share one database:
+
+- A thread has one active run at a time. After a crash, another server can take the thread over.
+- A [signal](/docs/signals/overview) sent to a running evented agent is stored in the database and reaches the run on any server.
+- An evented step that's delivered twice doesn't save its result twice.
+- Working memory and thread metadata updates from several servers are merged.
+
+The database needs no extra setup. The servers also need to share a PubSub backend and a server cache. See [running across processes](/docs/signals/running-across-processes#configuration) for the configuration.
+
+### Storage version 2
+
+Evented agents save only what changed at each step. To store a workflow's runs the same way, set the experimental [`storageVersion`](/reference/workflows/workflow) option to `2`.
+
 ## Production setup
 
 ### Managed PostgreSQL and connection poolers

@@ -1,4 +1,6 @@
-Tier 1 pubsubs: Redis Streams and Valkey Streams. Google Cloud Pub/Sub is tier 2: it gets fixes, new features are optional
+Durability tiers: `pubsub/TIERS.md`. What users see: the "Choosing a backend" table in `docs/src/content/en/docs/server/pubsub.mdx`
 
-- Add a new capability to both tier 1 pubsubs. They share no tests, so add the tests to both
-- When you fix a bug in one pubsub, check the others for it, tier 2 included
+- Add every new event delivery capability to all tier 1 adapters, with its shared tests running for each
+- When you fix a bug in one adapter, check all the others and fix it wherever it exists
+- Tier 2 adapters get fixes. New capabilities are optional
+- When an adapter gains or loses a feature in the table, update the table in the same PR

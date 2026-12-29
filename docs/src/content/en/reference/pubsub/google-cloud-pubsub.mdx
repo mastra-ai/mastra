@@ -10,7 +10,7 @@ packages:
 
 `GoogleCloudPubSub` is a [`PubSub`](/reference/pubsub/base) implementation backed by [Google Cloud Pub/Sub](https://cloud.google.com/pubsub/docs). It delivers events across processes and hosts using Google Cloud topics and subscriptions, with ordered delivery and message acknowledgment.
 
-Use it for distributed deployments on Google Cloud. For single-process delivery, use [`EventEmitterPubSub`](/reference/pubsub/event-emitter). For Redis or Valkey, use [`RedisStreamsPubSub`](/reference/pubsub/redis-streams) or [`ValkeyStreamsPubSub`](/reference/pubsub/valkey-streams).
+Use it for distributed deployments on Google Cloud. For single-process delivery, use [`EventEmitterPubSub`](/reference/pubsub/event-emitter). For other distributed backends, see [choosing a backend](/docs/server/pubsub#choosing-a-backend).
 
 Each topic maps to a Google Cloud topic. Subscriptions with a group share a subscription. Members compete for events. Subscriptions without a group create a per-instance subscription. Every instance receives every event.
 

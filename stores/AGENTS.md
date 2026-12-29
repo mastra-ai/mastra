@@ -1,5 +1,7 @@
-Tier 1 storages: Postgres, LibSQL, MongoDB, MySQL, SQL Server, Cloudflare D1, Cloudflare Durable Objects. The other tiers are in `docs/src/content/en/reference/storage/support-tiers.mdx`
+Durability tiers: `stores/TIERS.md`. What users see: `docs/src/content/en/reference/storage/compatibility.mdx`
 
-- Add a new memory or workflows capability to every tier 1 storage, with its shared tests from `stores/_test-utils` turned on in each
-- `createTestSuite` skips the tests of a capability that a storage reports as unsupported, and some suites, such as `createSignalAdmissionTest`, must be called separately. Check that the new tests run
-- When you fix a bug in one storage, check the others for it, tier 2 included
+- Add every new durability capability of the memory or workflows domain to all tier 1 adapters, with its shared tests running for each
+- When you fix a bug in one adapter, check all the others and fix it wherever it exists
+- Tier 2 adapters get fixes. New capabilities are optional
+- When an adapter gains or loses a feature in the compatibility table, update the table in the same PR
+- `createTestSuite` skips a capability the store reports as unsupported, and some suites must be called separately. Check that the tests of a new capability ran

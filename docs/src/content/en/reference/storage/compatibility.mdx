@@ -1,0 +1,35 @@
+---
+title: "Reference: Storage compatibility | Storage"
+description: "Which storage adapters support durable agents on several servers, evented workflows, Observational Memory, and schedules."
+packages:
+  - "@mastra/core"
+---
+
+# Storage compatibility
+
+If you aren't sure which storage to use, choose [PostgreSQL](/integrations/databases/postgresql).
+
+| Storage | [Durable agents on several servers](/docs/signals/running-across-processes#durable-agents-on-shared-storage) | [Evented workflows](/docs/server/pubsub#evented-workflows-and-agents) | [Observational Memory](/docs/memory/observational-memory) | [Schedules](/docs/harness/schedules) |
+| - | - | - | - | - |
+| [PostgreSQL](/integrations/databases/postgresql) | Yes | Yes | Yes | Yes |
+| [libSQL](/integrations/databases/libsql) | Yes, with a [remote database](/integrations/databases/libsql#connection-types) | Yes, on several servers with a [remote database](/integrations/databases/libsql#connection-types) | Yes | Yes |
+| [MongoDB](/integrations/databases/mongodb) | Yes, on a [replica set or sharded cluster](/integrations/databases/mongodb#deployment-requirements) | Yes | Yes | Yes |
+| [MySQL](/integrations/databases/mysql) | Yes | Yes | Yes | Yes |
+| [MSSQL](/integrations/databases/mssql) | Yes, with [compatibility level](/integrations/databases/mssql#compatibility-level) 130 or higher | Yes, with [compatibility level](/integrations/databases/mssql#compatibility-level) 130 or higher | Yes | No |
+| [Cloudflare D1](/integrations/databases/cloudflare-d1) | Yes, with the [Workers binding](/integrations/databases/cloudflare-d1#durable-agents-and-workflows) | Yes, with the [Workers binding](/integrations/databases/cloudflare-d1#durable-agents-and-workflows) | No | No |
+| [Cloudflare Durable Objects](/integrations/databases/cloudflare-kv#cloudflare-durable-objects-storage) | Yes, with [one object per thread](/integrations/databases/cloudflare-kv#cloudflare-durable-objects-storage) | Yes, inside [one object](/integrations/databases/cloudflare-kv#cloudflare-durable-objects-storage) | No | No |
+| [Aurora DSQL](/integrations/databases/aurora-dsql) | Yes, with [PubSub leases](/docs/signals/running-across-processes#thread-ownership-and-leases) | Yes, on [one server](/docs/server/pubsub#evented-workflows-and-agents) | No | No |
+| [Convex](/integrations/databases/convex) | Yes, with [PubSub leases](/docs/signals/running-across-processes#thread-ownership-and-leases) | Yes, on [one server](/docs/server/pubsub#evented-workflows-and-agents) | Yes | Yes |
+| [DynamoDB](/integrations/databases/dynamodb) | Yes, with [PubSub leases](/docs/signals/running-across-processes#thread-ownership-and-leases) | Yes, on [one server](/docs/server/pubsub#evented-workflows-and-agents) | No | No |
+| [Google Cloud Spanner](/integrations/databases/spanner) | Yes, with [PubSub leases](/docs/signals/running-across-processes#thread-ownership-and-leases) | Yes, on [one server](/docs/server/pubsub#evented-workflows-and-agents) | No | Yes |
+| [OracleDB](/integrations/databases/oracledb) | Yes, with [PubSub leases](/docs/signals/running-across-processes#thread-ownership-and-leases) | Yes, on [one server](/docs/server/pubsub#evented-workflows-and-agents) | Yes | No |
+| [Redis](/integrations/databases/redis) | Yes, with [PubSub leases](/docs/signals/running-across-processes#thread-ownership-and-leases) | No | No | No |
+| [Turso](/reference/storage/turso) | No | Yes, on [one server](/docs/server/pubsub#evented-workflows-and-agents) | Yes | Yes |
+| [Upstash](/integrations/databases/upstash) | Yes, with [PubSub leases](/docs/signals/running-across-processes#thread-ownership-and-leases) | Yes, on [one server](/docs/server/pubsub#evented-workflows-and-agents) | No | No |
+| [Valkey](/integrations/databases/valkey) | Yes, with [PubSub leases](/docs/signals/running-across-processes#thread-ownership-and-leases) | No | No | No |
+| [ClickHouse](/integrations/databases/clickhouse) (deprecated) | No | No | No | No |
+| [Cloudflare KV](/integrations/databases/cloudflare-kv) (deprecated) | No | No | No | No |
+| [Elasticsearch](/integrations/databases/elasticsearch) (deprecated) | No | No | No | No |
+| [LanceDB](/integrations/databases/lancedb) (deprecated) | No | No | No | No |
+
+Deprecated means for memory and workflows. Combine adapters for only some domains, such as ClickHouse for observability, with another adapter through [composite storage](/reference/storage/composite).

@@ -17,7 +17,7 @@ Mastra storage is organized into domains. Each domain owns a set of tables or co
 
 `MastraCompositeStore` can route the following domain keys:
 
-Not every storage adapter implements every domain. Composite storage lets you mix adapters per domain when the adapter packages export the corresponding domain classes.
+Not every storage adapter implements every domain. [Storage compatibility](/reference/storage/compatibility) compares the features they support. Composite storage lets you mix adapters per domain when the adapter packages export the corresponding domain classes.
 
 | Domain | Description |
 | - | - |
@@ -66,7 +66,7 @@ The schema definitions below cover the built-in database-backed tables documente
       name: 'thread_id',
       type: 'text',
       description:
-        'Parent thread reference (`threads.id`). Stores that [keep pending signals](/docs/server/pubsub#storage-for-several-processes) use `mastra-queue:pending:<threadId>` or `mastra-queue:taken:<threadId>` instead while the row is a pending signal. No read by thread or resource returns it.',
+        'Parent thread reference (`threads.id`). Stores that [keep pending signals](/docs/server/pubsub#signals-sent-to-a-running-evented-agent) use `mastra-queue:pending:<threadId>` or `mastra-queue:taken:<threadId>` instead while the row is a pending signal. No read by thread or resource returns it.',
       constraints: [{ type: 'nullable', value: false }],
     },
     {

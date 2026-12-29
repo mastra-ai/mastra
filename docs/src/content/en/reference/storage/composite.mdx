@@ -127,7 +127,7 @@ export const mastra = new Mastra({
 
 ### Pending signals and the memory domain
 
-Evented agents keep the [pending signals](/docs/server/pubsub#signals-sent-to-a-running-evented-agent) of an active run in the `memory` domain of the agent's storage. To run them on several processes, route `memory` to a store that [shares pending signals](/docs/server/pubsub#storage-for-several-processes). With another store, the signals stay in process memory and don't reach steps that run elsewhere.
+Evented agents keep the [pending signals](/docs/server/pubsub#signals-sent-to-a-running-evented-agent) of an active run in the `memory` domain of the agent's storage. To run them on several processes, route `memory` to storage that supports [durable agents on several servers](/reference/storage/compatibility) without leases. With another store, the signals stay in process memory and don't reach steps that run elsewhere.
 
 ### Disabling a domain
 

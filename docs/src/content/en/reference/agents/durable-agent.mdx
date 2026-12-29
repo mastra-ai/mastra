@@ -156,7 +156,7 @@ Returns: `DurableAgent`
       type: '1 | 2',
       isOptional: true,
       description:
-        'Experimental. How new runs of this agent are stored. `1` rewrites the whole run on every save. `2` saves only what changed at each step, which cuts storage writes for long runs. Version 2 needs a storage adapter that supports it, see [storage for several processes](/docs/server/pubsub#storage-for-several-processes), or `InMemoryStore`. On another adapter, the agent stores new runs as version 1, and logs a warning when version 2 was set on the agent or on `Mastra`. A run keeps the version it was stored with, so a run resumed after changing this option continues in that version.',
+        'Experimental. How new runs of this agent are stored. `1` rewrites the whole run on every save. `2` saves only what changed at each step, which cuts storage writes for long runs. Version 2 needs `InMemoryStore` or a storage adapter with **Storage version 2** on its [page](/docs/storage#supported-providers). On another adapter, the agent stores new runs as version 1, and logs a warning when version 2 was set on the agent or on `Mastra`. A run keeps the version it was stored with, so a run resumed after changing this option continues in that version.',
       defaultValue: "Mastra's `durable.storageVersion`, else 1",
     },
   ]}
@@ -228,7 +228,7 @@ Returns: `EventedAgent` (a subclass of `DurableAgent`)
       type: '1 | 2',
       isOptional: true,
       description:
-        'Experimental. How new runs of this agent are stored. `1` rewrites the whole run on every save. `2` saves only what changed at each step, which cuts storage writes for long runs. Version 2 needs a storage adapter that supports it, see [storage for several processes](/docs/server/pubsub#storage-for-several-processes), or `InMemoryStore`. On another adapter, the agent stores new runs as version 1, and logs a warning when version 2 was set on the agent or on `Mastra`. A run keeps the version it was stored with, so a run resumed after changing this option continues in that version.',
+        'Experimental. How new runs of this agent are stored. `1` rewrites the whole run on every save. `2` saves only what changed at each step, which cuts storage writes for long runs. Version 2 needs `InMemoryStore` or a storage adapter with **Storage version 2** on its [page](/docs/storage#supported-providers). On another adapter, the agent stores new runs as version 1, and logs a warning when version 2 was set on the agent or on `Mastra`. A run keeps the version it was stored with, so a run resumed after changing this option continues in that version.',
       defaultValue: "Mastra's `durable.storageVersion`, else 2",
     },
   ]}
