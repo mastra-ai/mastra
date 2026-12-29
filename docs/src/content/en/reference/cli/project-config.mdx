@@ -24,9 +24,7 @@ agents:
   support:
     name: Support
     instructions: Answer billing questions using the project handbook.
-    model:
-      provider: mastra
-      name: __GATEWAY_API_OPENAI_MODEL__
+    model: __GATEWAY_API_OPENAI_MODEL__
     browser: false
     connections:
       github:
@@ -166,9 +164,9 @@ Each key under `agents` creates one managed agent. Other parts of the config ref
     { name: 'instructions', type: 'string', description: "The agent's instructions, up to 100,000 characters." },
     {
       name: 'model',
-      type: "{ provider: 'mastra'; name: string }",
+      type: 'string',
       description:
-        'A Mastra Gateway model, with its provider/model ID in name, as in the usage example. Omit it for the default model.',
+        "A Mastra Gateway model ID, written as provider/model. Omit it for the default model. You can change an agent's model later in Studio.",
       isOptional: true,
     },
     {
