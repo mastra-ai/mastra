@@ -186,6 +186,9 @@ agents:
       field and put the repository in the description. Include a report ID made from this card's ID and a
       number, revision 1, repository, commit, files and lines, reported behavior, expected behavior, who
       could trigger it, severity and why, confidence, and acceptance criteria for a fix.
+      Severity: critical if an outsider can take over accounts or systems, or read many customers' data;
+      high if a signed-in user can reach another customer's data or gain admin rights; medium if it
+      needs unusual conditions or exposes little; low if it only helps another attack.
       File at most ten per run, most severe first, and list any others in your outcome.
 
       Save proof as you go with shared_files_save, following the Evidence page in Knowledge: scanner
