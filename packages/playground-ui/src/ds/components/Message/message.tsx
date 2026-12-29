@@ -60,10 +60,10 @@ export function Message({
               isUser && '[&_[data-slot=code-block]]:[contain:none]',
               isUser && pending && 'border border-dashed border-border',
               // The one place that sets text apart from what surrounds it: a tool row, a card, another text.
-              // A part that draws nothing leaves an empty box, which is not a neighbour.
+              // A part that draws nothing, blank text included, leaves an empty box: it is no neighbour and takes no room.
               !isUser &&
                 (flush
-                  ? '[&>.mastra-markdown:has(~:not(:empty))]:mb-3 [&>:not(:empty)~.mastra-markdown]:mt-3'
+                  ? '[&>.mastra-markdown:not(:empty):has(~:not(:empty))]:mb-3 [&>:not(:empty)~.mastra-markdown:not(:empty)]:mt-3'
                   : '[&>:where(.mastra-markdown)]:my-3'),
               !isUser && footer && '[&>:last-child]:mb-0',
             )}
@@ -79,7 +79,7 @@ export function Message({
 
 /**
  * Stacks messages that space themselves (see `Message`'s margins) and drops that margin at its two edges, so
- * the room around the group is its container's alone.
+ * the room around the group is its container's alone. Between two messages, both margins count.
  */
 export function MessageGroup({ className, ...props }: ComponentProps<'div'>) {
   return (
@@ -88,6 +88,9 @@ export function MessageGroup({ className, ...props }: ComponentProps<'div'>) {
       {...props}
       className={cn(
         'flex flex-col [&>[data-slot=message]:first-child]:mt-0 [&>[data-slot=message]:last-child]:mb-0',
+        // An assistant's margin sits on its prose.
+        '[&>[data-slot=message]:first-child_[data-slot=message-content]>.mastra-markdown:first-child]:mt-0',
+        '[&>[data-slot=message]:last-child_[data-slot=message-content]>.mastra-markdown:last-child]:mb-0',
         className,
       )}
     />

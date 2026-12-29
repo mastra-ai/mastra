@@ -176,6 +176,13 @@ describe('MarkdownRenderer', () => {
     expect(link.rel).toBe('noopener noreferrer');
   });
 
+  // `Message` keeps no room around a text that draws nothing, which it can only tell from an empty box.
+  it.each(['', '\n\n', '  \n'])('leaves its box empty for a blank text (%j)', blank => {
+    const { container } = render(<MarkdownRenderer>{blank}</MarkdownRenderer>);
+
+    expect(container.querySelector('.mastra-markdown')?.matches(':empty')).toBe(true);
+  });
+
   it('treats a plain http link as external too', () => {
     render(<MarkdownRenderer>{'[Docs](http://example.com/docs)'}</MarkdownRenderer>);
 
