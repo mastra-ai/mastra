@@ -1,0 +1,229 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-sdk-v5/test';
+import { Agent } from '@mastra/core/agent';
+import { InMemoryStore } from '@mastra/core/storage';
+import { LibSQLStore } from '@mastra/libsql';
+import { Memory } from '@mastra/memory';
+import { PostgresStore } from '@mastra/pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+
+function streamText(text: string) {
+  return {
+    stream: convertArrayToReadableStream([
+      { type: 'stream-start' as const, warnings: [] },
+      { type: 'text-start' as const, id: 't' },
+      { type: 'text-delta' as const, id: 't', delta: text },
+      { type: 'text-end' as const, id: 't' },
+      {
+        type: 'finish' as const,
+        finishReason: 'stop' as const,
+        usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+      },
+    ]),
+  };
+}
+
+const pgConnectionString = process.env.DB_URL || 'postgres://postgres:password@localhost:5434/mastra';
+
+const stores = [
+  {
+    name: 'InMemory',
+    async open() {
+      return { store: new InMemoryStore(), close: async () => {} };
+    },
+  },
+  {
+    name: 'LibSQL',
+    async open() {
+      const directory = await mkdtemp(join(tmpdir(), 'om-concurrent-'));
+      const store = new LibSQLStore({ id: 'om-concurrent', url: `file:${join(directory, 'memory.db')}` });
+      return { store, close: async () => rm(directory, { recursive: true, force: true }) };
+    },
+  },
+  {
+    name: 'Postgres',
+    async open() {
+      const schemaName = `om_concurrent_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      const store = new PostgresStore({
+        id: 'om-concurrent-pg',
+        connectionString: pgConnectionString,
+        schemaName,
+      });
+      await store.init();
+      return {
+        store,
+        close: async () => {
+          await store.db.none(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
+          await store.close();
+        },
+      };
+    },
+  },
+];
+import { z } from 'zod';
+import { APICallError } from '@internal/ai-sdk-v5';
+
+describe.each(stores)('resource working memory ($name)', ({ open }) => {
+  let storage: InMemoryStore | LibSQLStore | PostgresStore;
+  let cleanup: () => Promise<unknown>;
+  beforeAll(async () => {
+    const opened = await open();
+    storage = opened.store;
+    cleanup = opened.close;
+    await storage.init();
+  });
+  afterAll(() => cleanup());
+  async function setup(
+    schema: boolean,
+    conflict: (prompt: string) => Promise<string>,
+    overflow = false,
+    scope: 'thread' | 'resource' = 'thread',
+    buffer = false,
+  ) {
+    const resourceId = crypto.randomUUID(),
+      threadId = `${resourceId}-A`;
+    const observer = new MockLanguageModelV2({
+      doStream: async o => {
+        const prompt = o.prompt
+          .map(m =>
+            typeof m.content === 'string' ? m.content : m.content.map(p => ('text' in p ? p.text : '')).join(''),
+          )
+          .join('\n');
+        const note = '<observations>Customer supplied a budget.</observations>';
+        if (schema)
+          return streamText(
+            o.responseFormat?.type === 'json'
+              ? JSON.stringify({ 'working-memory': JSON.parse(await conflict(prompt)) })
+              : note,
+          );
+        const text = await conflict(prompt);
+        const output = `${note}\n<working-memory>${text}</working-memory>`;
+        return streamText(scope === 'thread' ? output : `<thread id="${threadId}">${output}</thread>`);
+      },
+    });
+    const memory = new Memory({
+      storage,
+      options: {
+        workingMemory: {
+          enabled: true,
+          ...(schema
+            ? {
+                schema: z.object({
+                  seed: z.string().optional(),
+                  tone: z.string().optional(),
+                  budget: z.string().optional(),
+                }),
+              }
+            : {}),
+        },
+        observationalMemory: {
+          scope,
+          observation: {
+            model: observer,
+            manageWorkingMemory: true,
+            messageTokens: overflow ? 100000 : buffer ? 2000 : 100,
+            bufferTokens: buffer ? 0.1 : false,
+          },
+          reflection: { model: observer, observationTokens: 40000 },
+        },
+      },
+    });
+    let reject = overflow;
+    let recovering = false;
+    const actor = new MockLanguageModelV2({
+      doStream: async () => {
+        if (reject) {
+          if (recovering) reject = false;
+          throw new APICallError({
+            message: 'prompt is too long: 210345 tokens > 200000 maximum',
+            url: 'https://api.example.com/v1/messages',
+            requestBodyValues: {},
+            statusCode: 400,
+          });
+        }
+        return streamText('OK');
+      },
+    });
+    const agent = new Agent({ id: 'actor', name: 'actor', instructions: 'Reply', model: actor, memory });
+    for (const id of [threadId, `${resourceId}-B`]) await memory.createThread({ resourceId, threadId: id });
+    const save = (workingMemory: string) =>
+      memory.updateWorkingMemory({ threadId: `${resourceId}-B`, resourceId, workingMemory });
+    await save(schema ? '{"seed":"existing"}' : 'existing');
+    return {
+      save,
+      read: () => memory.getWorkingMemory({ threadId, resourceId }),
+      record: async () => (await storage.getStore('memory'))!.getObservationalMemory(threadId, resourceId),
+      recover() {
+        recovering = true;
+      },
+      async run() {
+        const st = await agent.stream((recovering ? 'NEXT ' : 'BUDGET5000 ') + 'word '.repeat(800), {
+          memory: { thread: threadId, resource: resourceId },
+        });
+        await st.consumeStream();
+        await memory.settled();
+        if (st.error) throw st.error;
+        return st.text;
+      },
+    };
+  }
+  it.each([
+    '{"seed":"existing","budget":"5000"}',
+    '{"budget":"5000"}',
+    '{"seed":null}',
+    '{}',
+    'null',
+    '{"tone":"casual"}',
+  ])('merges only changed JSON fields: %s', async output => {
+    const ctx = await setup(true, async () => {
+      await ctx.save('{"seed":"existing","tone":"formal"}');
+      return output;
+    });
+    await ctx.run();
+    const expected = output.includes('5000')
+      ? { tone: 'formal', budget: '5000', ...(output.includes('existing') ? { seed: 'existing' } : {}) }
+      : output.includes('casual')
+        ? { tone: 'casual' }
+        : output.includes('seed')
+          ? { tone: 'formal' }
+          : { seed: 'existing', tone: 'formal' };
+    expect(JSON.parse((await ctx.read())!)).toEqual(expected);
+  });
+  it.each(['thread', 'resource', 'buffer'] as const)('retries Markdown against fresh text (%s)', async mode => {
+    let calls = 0;
+    const ctx = await setup(
+      false,
+      async prompt => {
+        if (++calls === 1) await ctx.save('existing formal');
+        return prompt.includes('existing formal') ? 'existing formal budget' : 'existing budget';
+      },
+      false,
+      mode === 'resource' ? 'resource' : 'thread',
+      mode === 'buffer',
+    );
+    await ctx.run();
+    expect(await ctx.read()).toBe('existing formal budget');
+    expect(calls).toBe(2);
+  });
+  it.each([false, true])('leaves messages pending after two conflicts (overflow: %s)', async overflow => {
+    let calls = 0;
+    const ctx = await setup(
+      false,
+      async prompt => {
+        if (++calls <= 2) await ctx.save('formal ' + calls);
+        return prompt.includes('BUDGET5000') && prompt.includes('formal 2') ? 'formal 2 budget' : 'stale budget';
+      },
+      overflow,
+    );
+    if (overflow) await expect(ctx.run()).rejects.toThrow(/prompt is too long/);
+    else expect(await ctx.run()).toBe('OK');
+    expect(calls).toBe(2);
+    expect(await ctx.read()).toBe('formal 2');
+    expect((await ctx.record())?.lastObservedAt).toBeFalsy();
+    ctx.recover();
+    await ctx.run();
+    expect(await ctx.read()).toBe('formal 2 budget');
+  });
+});
