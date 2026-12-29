@@ -136,11 +136,10 @@ function modelRow(role: string, model: string): UiNode {
 
 function activityRow(entry: RpcActivity, index: number): UiNode {
   const failed = entry.kind === 'failure';
-  const text = activityText(entry);
   return ui.row({ key: `activity-${index}`, w: 'full', gap: 8, align: 'start' }, [
     ui.text(relativeTime(entry.at, Date.now()), { ...SMALL, color: 'text-faint', tabular: true, noWrap: true, w: 28 }),
     ui.col({ grow: 1, shrink: true, minW: 0 }, [
-      failed ? look.copyable(text, LONGEST_WORD, ERROR) : ui.text(look.breakable(text, LONGEST_WORD), BODY),
+      look.copyable(activityText(entry), LONGEST_WORD, failed ? ERROR : BODY),
       failed && ui.text(texts.failureHint(entry.role), HINT),
     ]),
   ]);

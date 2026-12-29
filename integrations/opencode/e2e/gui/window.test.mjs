@@ -204,6 +204,7 @@ describe('memory menu', () => {
     const message = `No answer from https://example.com/${'x'.repeat(40)}`;
     await start(answers({ lastError: { message, at: 1 } }));
     expect(textsOf(app.menu())).toContain(message);
+    expect(find(app.menu(), node => node.type === 'markdown').props.color).toBe('status-danger');
   });
 
   it('clears memory only after the user confirms', async () => {

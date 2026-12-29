@@ -1,3 +1,4 @@
+import { plainMarkdown } from '../ui/format.js';
 import { ui } from './host.js';
 
 export const MEMORY_ICON = 'outline-brain';
@@ -13,19 +14,24 @@ export const ERROR = { ...LINE, color: 'status-danger' } as const;
 /** Of a memo that draws ages. */
 export const minute = () => Math.floor(Date.now() / 60_000);
 
-const longWords = (longest: number) => new RegExp(`[^\\s-]{${longest + 1},}`, 'gu');
-
-/** Whether a word is longer than a line of `longest` characters; `ui.text` would cut it. */
-export const overflows = (text: string, longest: number) => longWords(longest).test(text);
-
-/** Lets long words wrap, with zero-width spaces. Not for selectable text: a copy keeps them. */
-export function breakable(text: string, longest: number): string {
-  return text.replace(longWords(longest), word => word.replace(/.{8}(?=.)/gu, '$&\u200b'));
+interface TextStyle {
+  readonly size: number;
+  readonly lineHeight: number;
+  readonly wrap: true;
+  readonly color: Color;
 }
 
-/** Selectable text. `ui.code` wraps inside a long word, but has a font and a frame of its own. */
-export function copyable(text: string, longest: number, style: UiTextProps, layout: UiLayoutProps = {}): UiNode {
-  return overflows(text, longest)
-    ? ui.code({ ...layout, content: text, wrap: true })
-    : ui.text(text, { ...style, ...layout, selectable: true });
+/**
+ * Text to select and copy. `ui.text` cuts a word longer than its line, of about `longest`
+ * characters; `ui.markdown` wraps inside it, and copies as drawn. It links a web address whatever
+ * the escaping.
+ */
+export function copyable(text: string, longest: number, style: TextStyle, layout: UiLayoutProps = {}): UiNode {
+  if (!new RegExp(`[^\\s-]{${longest + 1}}`, 'u').test(text)) {
+    return ui.text(text, { ...style, ...layout, selectable: true });
+  }
+  const { size, lineHeight, color } = style;
+  // The app reads `color` (ui/nodes/markdown.rs), but its types leave it out.
+  const props: UiMarkdownProps & { color: Color } = { ...layout, source: plainMarkdown(text), size, lineHeight, color };
+  return ui.markdown(props);
 }

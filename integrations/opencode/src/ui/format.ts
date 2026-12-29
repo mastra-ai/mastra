@@ -158,6 +158,14 @@ export function activityText(entry: RpcActivity): string {
   return text === '' ? texts.ACTIVITY_FALLBACK[entry.kind] : text;
 }
 
+/**
+ * Markdown that draws `text` as it is. Entities, unlike backslashes, hide a character from every
+ * rule, also `\(` math; as one, a newline or an outer space starts no block and is not trimmed.
+ */
+export function plainMarkdown(text: string): string {
+  return text.replace(/[!-/:-@[-`{-~]|[^\S ]|^ | $/g, character => `&#${character.charCodeAt(0)};`);
+}
+
 /** Newest first. */
 export function recentActivity(activity: readonly RpcActivity[], count: number): RpcActivity[] {
   return activity.slice(-count).reverse();

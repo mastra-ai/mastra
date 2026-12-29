@@ -10,6 +10,7 @@ import {
   parseThreshold,
   phaseExplanation,
   pillText,
+  plainMarkdown,
   recordLine,
   relativeTime,
   statusLine,
@@ -121,6 +122,29 @@ describe('counter and status text', () => {
   it.each(['constructor ran twice', '__proto__ is set', '✓ done already'])('keeps a bullet starting %s whole', text => {
     expect(observationLines(`* ${text}`)).toEqual([{ kind: 'item', depth: 0, text }]);
   });
+});
+
+it.each([
+  '# Title',
+  '- item\n1. first\n2) second\n+ [x] done',
+  '> quote',
+  'Title\n=====\n\n---',
+  '    four spaces first, two last  ',
+  '\ttab first\r\n\r\nafter a blank line',
+  '| a | b |\n|---|---|\n| 1 | 2 |',
+  '```js\ncode\n```\n~~~',
+  '<br><b>bold</b><!-- gone --><details>',
+  '$x^2$ $$y$$ \\(z\\) \\[w\\]',
+  '~~old~~ **bold** _it_ `code` a\\*b',
+  '&amp; &#35; &copy;',
+  '[text](https://example.com) ![image][ref] [^1]\n[ref]: /url',
+  '<https://example.com> <me@example.com> https://example.com/a_b_c?d=*e*',
+  ':smile: été 你好 🔴',
+])('escapes markdown so that %j draws as it is', text => {
+  const source = plainMarkdown(text);
+  // Nothing but letters, digits, inner spaces and entities is left for a parser to act on.
+  expect(source).toMatch(/^(?! )(?:[a-z0-9 ]|[^\0-\x7f]|&#\d+;)*(?<! )$/i);
+  expect(source.replace(/&#(\d+);/g, (_, code) => String.fromCharCode(Number(code)))).toBe(text);
 });
 
 describe('threshold input', () => {
