@@ -177,4 +177,6 @@ const memoryStore = await storage.getStore('memory')
 
 ## Limits
 
-One message or workflow run can have up to 8 MB, the [limit for a row](https://developers.cloudflare.com/durable-objects/platform/limits/#sql-storage-limits).
+- One message or workflow run can have up to 8 MB, the [limit for a row](https://developers.cloudflare.com/durable-objects/platform/limits/#sql-storage-limits).
+- Evented workflows throw in `createRun()`, and evented agents fall back to the in-process engine. For these, use storage that supports them, such as [PostgreSQL](/integrations/databases/postgresql).
+- Canceling a suspended workflow run doesn't store the canceled status.
