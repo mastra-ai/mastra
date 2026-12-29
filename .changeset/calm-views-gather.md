@@ -12,11 +12,20 @@ Improved the toolbar of Factory boards. It now reads in one line: how the cards 
 If you build your own board from `@mastra/playground-ui/domains/factory`:
 
 - `BoardPropertiesMenu` is replaced by `BoardLayoutMenu`, `BoardViewMenu`, `BoardFilterMenu`, `BoardFilterChip` and `BoardViewSave`. `BoardViewControls` puts them together.
-- In `BoardViewState`, `saveAsView` takes the view's name and returns whether it was stored, `resetFilters` replaces `resetProperties`, `contentOf` is new, and `newViewSettings` is gone.
+- `boardViewControlsProps` replaces `boardPropertiesMenuProps`, with the same arguments and result.
+- In `BoardViewState`, `saveAsView` takes the view's name and returns whether it was stored, `resetFilters` replaces `resetProperties`, `contentOf` and `allCardsLayout` are new, and `newViewSettings` is gone.
 - `BoardViewControlsLayout` takes `view`, `changes` and `save` instead of `views` and `editor`.
 - `SearchableBoardFilterContent` takes the popup to render in as `Content`.
 - `PropertiesMenu` no longer takes `changes`, `variant` and `icon`.
 - Removed `boardFilterValuesActive`.
+
+```tsx
+// Before
+<BoardPropertiesMenu {...boardPropertiesMenuProps(view, fields, currentUserId)} />
+
+// After
+<BoardViewControls {...boardViewControlsProps(view, fields, currentUserId)} />
+```
 
 Also added:
 

@@ -311,6 +311,26 @@ describe('BoardPage filters', () => {
     expect(screen.getByText('Card both')).toBeInTheDocument();
   });
 
+  it('searches afresh each time a chip is opened', async () => {
+    const user = userEvent.setup();
+    const { client } = renderBoard(
+      '?author=github:alice',
+      Array.from({ length: 9 }, (_, index) => workItem(`extra-${index}`, 'issue', { author: `person-${index}` })),
+    );
+    expect(await screen.findByText('Card bug')).toBeInTheDocument();
+    await waitForMutationsIdle(client);
+
+    await user.click(screen.getByRole('button', { name: /^Change Author: / }));
+    await user.type(await screen.findByRole('textbox', { name: 'Search author' }), 'nobody');
+    expect(await screen.findByText('No matches')).toBeInTheDocument();
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByText('No matches')).not.toBeInTheDocument());
+
+    await user.click(screen.getByRole('button', { name: /^Change Author: / }));
+    expect(await screen.findByRole('textbox', { name: 'Search author' })).toHaveValue('');
+    expect(screen.getByRole('menuitemcheckbox', { name: /person-3/ })).toBeInTheDocument();
+  });
+
   it('keeps a chip while its menu is open, to swap one value for another', async () => {
     const user = userEvent.setup();
     const { client } = renderBoard('?label=bug');

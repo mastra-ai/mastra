@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import type { ComponentProps } from 'react';
 
 import { boardFilterOptions, isSearchableBoardFilter } from './board-filter-fields';
@@ -13,12 +14,14 @@ export function BoardFilterChip({
   field,
   values,
   onChange,
+  onMenuOpen,
   ...chip
 }: Pick<ComponentProps<typeof BoardToolbarChip>, 'onRemove' | 'onMenuOpen' | 'onMenuClosed'> & {
   field: BoardFilterField;
   values: ReadonlySet<string>;
   onChange: (values: string[]) => void;
 }) {
+  const [searchKey, setSearchKey] = useState(0);
   const selected = [...values];
   const options = boardFilterOptions(field, selected);
   return (
@@ -26,10 +29,16 @@ export function BoardFilterChip({
       label={field.label}
       description={boardFilterText(field, values)}
       {...boardFilterChipContent(field, values)}
+      onMenuOpen={() => {
+        // Search state sits above the popup portal, so each open needs a fresh instance.
+        setSearchKey(key => key + 1);
+        onMenuOpen();
+      }}
       {...chip}
     >
       {isSearchableBoardFilter(options) ? (
         <SearchableBoardFilterContent
+          key={searchKey}
           Content={DropdownMenu.Content}
           label={field.label}
           options={options}

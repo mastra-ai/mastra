@@ -26,6 +26,8 @@ export interface BoardSortOption<Sort extends string = string> {
 export interface BoardViewState<Sort extends string = string> extends BoardViewContent<Sort> {
   savedViews: SavedViewsController<BoardViewSettings<Sort>>;
   search: string;
+  /** The layout All cards has, or goes back to once the open view is left. */
+  allCardsLayout: BoardLayout;
   /** What a saved view holds, read the way the board reads it (e.g. one entry for a person with several accounts). */
   contentOf: (savedView: SavedView<BoardViewSettings<Sort>>) => BoardViewContent<Sort>;
   setSearch: (next: string) => void;

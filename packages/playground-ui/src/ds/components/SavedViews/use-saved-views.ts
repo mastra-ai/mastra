@@ -124,7 +124,9 @@ export function useSavedViews<TSettings>({
     add: ({ name, ...content }) => {
       const id = createSavedViewId();
       const added = { ...content, id, name: validViewName(name) ?? NEW_SAVED_VIEW_NAME };
-      return write([...views, added]) ? id : undefined;
+      // Read again rather than taken from the last render, so views added in a row are all kept.
+      const stored = parseSavedViews(readSavedViewsRaw(storageKey), settingsSchema);
+      return write([...stored, added]) ? id : undefined;
     },
     edit: viewId => {
       if (draft?.viewId === viewId) return;

@@ -10,7 +10,15 @@ import { renderWithProviders, TEST_BASE_URL } from '../../../e2e/ui/render';
 import { createAppRoutes } from '../router';
 import { FACTORY_ID, stubWorkBoard } from './workBoardStubs';
 import { openPropertiesMenu, pickPropertyOption, togglePropertyOption } from '../../../e2e/ui/properties-menu';
-import { nameView, openView, pickLayout, pickViewAction, stageToggle, viewTrigger } from './boardLayoutQueries';
+import {
+  nameView,
+  openView,
+  pickLayout,
+  pickViewAction,
+  saveKanbanView,
+  stageToggle,
+  viewTrigger,
+} from './boardLayoutQueries';
 
 describe('Factory board saved views', () => {
   it('switches All cards between list and board and saves a new view with that layout', async () => {
@@ -68,6 +76,26 @@ describe('Factory board saved views', () => {
     await openView(user, 'All cards');
     await within(await screen.findByTestId('board-column-triage')).findByText('Moved recently');
     expect(screen.queryByRole('group', { name: 'Board columns' })).not.toBeInTheDocument();
+  });
+
+  it('shows All cards with the layout it goes back to while a saved view is open', async () => {
+    stubWorkBoard();
+    const router = createMemoryRouter(createAppRoutes(), {
+      initialEntries: [`/factories/${FACTORY_ID}/work?layout=board`],
+    });
+    renderWithProviders(<RouterProvider router={router} />);
+    const user = userEvent.setup();
+    await screen.findByRole('group', { name: 'Board columns' });
+    await saveKanbanView(user);
+
+    await user.click(viewTrigger('Kanban'));
+    const icon = async (view: RegExp) =>
+      (await screen.findByRole('menuitemradio', { name: view }))
+        .querySelector('svg')
+        ?.innerHTML.replaceAll(/_r_\w+_/g, '');
+    expect(await icon(/^All cards/)).toBe(await icon(/^Kanban/));
+    await user.click(screen.getByRole('menuitemradio', { name: 'All cards' }));
+    expect(await screen.findByRole('button', { name: 'Layout: Board' })).toBeInTheDocument();
   });
 
   it('hints at what each view shows, and only counts the filters of a view with many', async () => {

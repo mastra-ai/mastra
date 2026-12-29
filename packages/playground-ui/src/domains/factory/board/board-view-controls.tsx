@@ -5,7 +5,6 @@ import { BoardFilterChip } from './board-filter-chip';
 import type { BoardFilterField } from './board-filter-fields';
 import { BoardFilterMenu } from './board-filter-menu';
 import { boardFilterChipContent, boardFilterHint, boardFilterText } from './board-filter-text';
-import { DEFAULT_BOARD_LAYOUT } from './board-layout';
 import { BoardLayoutMenu } from './board-layout-menu';
 import { BoardToolbarChip } from './board-toolbar-chip';
 import { boardViewChanges } from './board-view-changes';
@@ -103,7 +102,9 @@ export function BoardViewControls<Sort extends string, FieldId extends string = 
     remove();
     filterRef.current?.focus();
   };
-  const closeChip = (staying: boolean) => {
+  const closeChip = (chip: string, staying: boolean) => {
+    // This comes after the menu has faded out: another chip may be open by then.
+    if (chip !== openChip) return;
     setOpenChip(undefined);
     // The menu gives the focus back only after this, to a chip already gone: unless a click took it elsewhere, move it.
     const focused = document.activeElement;
@@ -138,7 +139,7 @@ export function BoardViewControls<Sort extends string, FieldId extends string = 
                 };
               })}
               activeId={activeView?.id}
-              allCardsLayout={activeView ? DEFAULT_BOARD_LAYOUT : view.layout}
+              allCardsLayout={view.allCardsLayout}
               onSelect={savedViews.select}
               onNew={() => nameView(viewRef)}
               onRename={viewId => nameView(viewRef, viewId)}
@@ -166,7 +167,7 @@ export function BoardViewControls<Sort extends string, FieldId extends string = 
                   onChange={values => onFilterChange(field.id, values)}
                   onRemove={() => removeChip(() => onFilterChange(field.id, []))}
                   onMenuOpen={() => setOpenChip(field.id)}
-                  onMenuClosed={() => closeChip(added.includes(field))}
+                  onMenuClosed={() => closeChip(field.id, added.includes(field))}
                 />
               ))}
               {sortChip && (
@@ -177,7 +178,7 @@ export function BoardViewControls<Sort extends string, FieldId extends string = 
                   content={sortLabels[view.sort]}
                   onRemove={() => removeChip(() => view.setSort(saved.sort))}
                   onMenuOpen={() => setOpenChip(SORT_CHIP)}
-                  onMenuClosed={() => closeChip(sorted)}
+                  onMenuClosed={() => closeChip(SORT_CHIP, sorted)}
                 >
                   <DropdownMenu.Content>
                     <DropdownMenu.RadioOptions

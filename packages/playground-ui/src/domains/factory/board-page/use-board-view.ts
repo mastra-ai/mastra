@@ -33,6 +33,8 @@ export interface BoardView {
   search: string;
   sort: BoardSort;
   layout: BoardLayout;
+  /** The layout All cards has, or goes back to once the open view is left. */
+  allCardsLayout: BoardLayout;
   contentOf: (savedView: SavedView<FactoryBoardViewSettings>) => FactoryBoardViewContent;
   setFilters: (next: BoardFilterState) => void;
   clearFilters: () => void;
@@ -112,6 +114,7 @@ export function useBoardView({
     search: searchParams.get(BOARD_SEARCH_QUERY) ?? '',
     sort,
     layout,
+    allCardsLayout: pageSettings.layout,
     contentOf,
     setSearch: next => {
       const params = new URLSearchParams(searchParams);
