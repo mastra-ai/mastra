@@ -31,7 +31,8 @@ The Durable Object needs SQLite storage, so list its class under `new_sqlite_cla
 
 ## Documentation
 
-- [Cloudflare integration guide](https://mastra.ai/integrations/databases/cloudflare-kv)
+- [Cloudflare Durable Objects integration guide](https://mastra.ai/integrations/databases/cloudflare-durable-objects)
+- [Cloudflare KV integration guide](https://mastra.ai/integrations/databases/cloudflare-kv)
 - [Storage reference](https://mastra.ai/reference/storage/overview)
 
 ## Changelog
