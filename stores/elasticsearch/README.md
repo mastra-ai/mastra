@@ -1,6 +1,8 @@
 # @mastra/elasticsearch
 
-ElasticSearch vector store implementation for Mastra, providing vector similarity search and index management using ElasticSearch 8.x+.
+Elasticsearch vector search and score storage for Mastra. Requires Elasticsearch 8 or later.
+
+> **Deprecated:** Storing memory and workflows in Elasticsearch. Use `@mastra/pg` or `@mastra/libsql` for them. The [integration guide](https://mastra.ai/integrations/databases/elasticsearch) lists the limits.
 
 ## Installation
 
@@ -50,7 +52,7 @@ const results = await vectorDB.query({
 // Update vectors
 await vectorDB.updateVector({
   indexName: 'my_vectors',
-  id: 'vector-id',
+  id: ids[0],
   update: {
     vector: [0.5, 0.6, 0.7],
     metadata: { text: 'updated' },
@@ -60,7 +62,7 @@ await vectorDB.updateVector({
 // Delete vectors
 await vectorDB.deleteVector({
   indexName: 'my_vectors',
-  id: 'vector-id',
+  id: ids[0],
 });
 
 // Bulk delete by filter

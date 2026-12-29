@@ -4,7 +4,7 @@ import type { BoardFilterSources } from './board-filter-fields';
 
 import { boardFilterFields } from './board-filter-fields';
 import type { BoardParticipant } from './board-people';
-import { boardPropertiesMenuProps } from './board-properties-menu-props';
+import { boardViewControlsProps } from './board-view-controls-props';
 import type { BoardView } from './use-board-view';
 
 export function FactoryBoardViewControls({
@@ -35,5 +35,5 @@ export function FactoryBoardViewControls({
     currentUserId,
   });
 
-  return <SharedBoardViewControls {...boardPropertiesMenuProps(view, fields, currentUserId)} aside={aside} />;
+  return <SharedBoardViewControls {...boardViewControlsProps(view, fields, currentUserId)} aside={aside} />;
 }

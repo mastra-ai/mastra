@@ -67,6 +67,21 @@ async function open(user: ReturnType<typeof userEvent.setup>) {
 }
 
 describe('RenamePopover', () => {
+  it('names something new with the suggested text, as it is or typed over', async () => {
+    const user = userEvent.setup();
+    const onRename = vi.fn();
+    render(<RenamePopover name="" suggestion="Open bugs" label="View name" open onRename={onRename} />);
+
+    const input = await screen.findByRole<HTMLInputElement>('textbox', { name: 'View name' });
+    expect(input.value).toBe('Open bugs');
+    await user.click(screen.getByRole('button', { name: /^Done/ }));
+    expect(onRename).toHaveBeenLastCalledWith('Open bugs');
+
+    await user.clear(input);
+    await user.type(input, 'My bugs{Enter}');
+    expect(onRename).toHaveBeenLastCalledWith('My bugs');
+  });
+
   it('replaces the name typed over it, on Enter or Done', async () => {
     const user = userEvent.setup();
     const save = vi.fn(async (_name: string) => {});

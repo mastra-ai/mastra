@@ -1,22 +1,22 @@
 ---
-title: "Cloudflare | Database"
-description: "Configure Mastra storage with Cloudflare KV or Durable Objects, choosing eventual or strong consistency, Worker bindings, REST access, and key namespaces."
+title: "Cloudflare KV | Database"
+description: "Reference for the deprecated CloudflareKVStorage: Worker bindings, REST access, key namespaces, consistency limits, and the storage to use instead."
 packages:
   - "@mastra/cloudflare"
+setup_prompt: false
 ---
 
-# Cloudflare
+# Cloudflare KV
 
-Mastra provides two Cloudflare storage implementations:
+:::warning[Deprecated]
 
-- **Cloudflare KV** (`CloudflareKVStorage`): A globally distributed, eventually consistent key-value store
-- **Cloudflare Durable Objects** (`CloudflareDOStorage`): A strongly consistent, SQLite-based storage using Durable Objects
+`CloudflareKVStorage` is deprecated. Use [Cloudflare Durable Objects](/integrations/databases/cloudflare-durable-objects), [Cloudflare D1](/integrations/databases/cloudflare-d1), [PostgreSQL](/integrations/databases/postgresql), or [libSQL](/integrations/databases/libsql). For evented workflows and agents, use storage that supports them, such as PostgreSQL.
 
-:::warning[Observability Not Supported]
-
-Cloudflare storage **doesn't support the observability domain**. Traces from the `MastraStorageExporter` can't be persisted, and [Studio's](/docs/studio/overview) observability features won't work with Cloudflare as your only storage provider. To enable observability, use [composite storage](/reference/storage/composite#specialized-storage-for-observability) to route observability data to a supported provider like ClickHouse.
+KV can't update a run atomically or hold it for one server. Evented workflows throw in `createRun()`, evented agents fall back to the in-process engine, and canceling a suspended workflow run doesn't store the canceled status. When [durable agents](/docs/harness/durable-agents#run-ownership) run on several servers, writes from a server that lost a run aren't rejected.
 
 :::
+
+`CloudflareKVStorage` keeps Mastra threads, messages, workflow runs, and scores in [Workers KV](https://developers.cloudflare.com/kv/). It can't store traces. Use [composite storage](/reference/storage/composite#specialized-storage-for-observability) to keep them in another database, such as ClickHouse.
 
 ## Installation
 
@@ -24,96 +24,11 @@ Cloudflare storage **doesn't support the observability domain**. Traces from the
 npm install @mastra/cloudflare@latest
 ```
 
-## Cloudflare KV storage
+`CloudflareKVStorage` is exported from `@mastra/cloudflare/kv`.
 
-The KV storage implementation provides a globally distributed, serverless key-value store solution using Cloudflare Workers KV.
+## Constructor parameters
 
-### Usage
-
-Outside the Workers runtime, `CloudflareKVStorage` uses the Cloudflare REST API and creates the KV namespaces it needs. Create an API token with Workers KV Storage edit permission and add it to `.env` with your account ID:
-
-```bash title=".env"
-CLOUDFLARE_ACCOUNT_ID=your-account-id
-CLOUDFLARE_API_TOKEN=your-api-token
-```
-
-The store reads only the options you pass. Register it as `storage` on the Mastra instance:
-
-```typescript title="src/mastra/index.ts"
-import { Mastra } from '@mastra/core'
-import { CloudflareKVStorage } from '@mastra/cloudflare/kv'
-
-export const mastra = new Mastra({
-  storage: new CloudflareKVStorage({
-    id: 'cloudflare-kv-storage',
-    accountId: process.env.CLOUDFLARE_ACCOUNT_ID!,
-    apiToken: process.env.CLOUDFLARE_API_TOKEN!,
-    namespacePrefix: 'dev_', // Optional: isolate namespaces per environment
-  }),
-})
-```
-
-Inside a Worker, pass KV namespace bindings instead. The constructor throws `Missing KV binding for table: <table>` unless you bind `mastra_threads`, `mastra_messages`, `mastra_workflow_snapshot`, and `mastra_scorers`. Memory also uses `mastra_resources` for working memory, so bind that namespace too. Without it, working-memory writes throw `No binding found for namespace mastra_resources` and reads return no resource. The `bindings` type lists every Mastra table name. The example asserts the type of the bindings it passes:
-
-```typescript
-import type { KVNamespace } from '@cloudflare/workers-types'
-import type { TABLE_NAMES } from '@mastra/core/storage'
-import { CloudflareKVStorage } from '@mastra/cloudflare/kv'
-
-const storage = new CloudflareKVStorage({
-  id: 'cloudflare-workers-storage',
-  bindings: {
-    mastra_threads: env.THREADS_KV,
-    mastra_messages: env.MESSAGES_KV,
-    mastra_resources: env.RESOURCES_KV,
-    mastra_workflow_snapshot: env.WORKFLOWS_KV,
-    mastra_scorers: env.SCORERS_KV,
-  } as Record<TABLE_NAMES, KVNamespace>,
-  keyPrefix: 'dev_', // Optional: isolate keys per environment
-})
-```
-
-### Verify the REST API setup
-
-With the REST API configuration registered in `src/mastra/index.ts`, run a short script that saves a thread through the registered store, reads it back, and deletes it. KV is eventually consistent. The script retries the read for up to a minute:
-
-```typescript title="src/verify-storage.ts"
-import { mastra } from './mastra'
-
-const storage = mastra.getStorage()
-if (!storage) throw new Error('No storage is registered on the Mastra instance')
-
-await storage.init()
-const memoryStore = await storage.getStore('memory')
-if (!memoryStore) throw new Error('This store has no memory domain')
-
-const now = new Date()
-await memoryStore.saveThread({
-  thread: {
-    id: 'verify-storage',
-    resourceId: 'verify-storage',
-    title: 'Storage check',
-    createdAt: now,
-    updatedAt: now,
-  },
-})
-
-let thread = null
-for (let attempt = 0; attempt < 60 && !thread; attempt++) {
-  if (attempt > 0) await new Promise(resolve => setTimeout(resolve, 1000))
-  thread = await memoryStore.getThreadById({ threadId: 'verify-storage' })
-}
-console.log(thread?.title === 'Storage check' ? 'Storage works' : 'Thread not found')
-await memoryStore.deleteThread({ threadId: 'verify-storage' })
-```
-
-```bash
-npx tsx --env-file=.env src/verify-storage.ts
-```
-
-The script prints `Storage works`. If it throws, check `CLOUDFLARE_ACCOUNT_ID` and that the token can edit Workers KV.
-
-### Constructor parameters
+Pass `bindings` in a Worker. Outside Workers, pass `accountId` and `apiToken`, and the store creates the namespaces it needs.
 
 <PropertiesTable
   content={[
@@ -127,145 +42,42 @@ The script prints `Storage works`. If it throws, check `CLOUDFLARE_ACCOUNT_ID` a
       name: 'bindings',
       type: '{ [key in TABLE_NAMES]: KVNamespace }',
       description:
-        'Cloudflare Workers KV bindings, keyed by Mastra table name. Required for the Workers runtime instead of `accountId` and `apiToken`. See the Workers example above for the bindings to pass.',
+        'KV namespaces of the Worker, keyed by Mastra table name. `mastra_threads`, `mastra_messages`, `mastra_workflow_snapshot`, and `mastra_scorers` are required. Working memory also needs `mastra_resources`.',
       isOptional: true,
     },
     {
       name: 'accountId',
       type: 'string',
-      description: 'Cloudflare Account ID (for REST API)',
+      description: 'Cloudflare account ID, for the REST API.',
       isOptional: true,
     },
     {
       name: 'apiToken',
       type: 'string',
-      description: 'Cloudflare API Token (for REST API)',
+      description: 'Cloudflare API token with Workers KV Storage edit permission, for the REST API.',
       isOptional: true,
     },
     {
       name: 'namespacePrefix',
       type: 'string',
-      description: 'Optional prefix for all namespace names (useful for environment isolation)',
+      description: 'Prefix for the namespace names. Used with `accountId`.',
       isOptional: true,
     },
     {
       name: 'keyPrefix',
       type: 'string',
-      description: 'Optional prefix for all keys (useful for environment isolation)',
+      description: 'Prefix for all keys. Used with `bindings`.',
       isOptional: true,
     },
   ]}
 />
 
-### Schema management
+`CloudflareStore` is a deprecated alias of `CloudflareKVStorage`.
 
-Cloudflare KV is schemaless, so the storage implementation doesn't create tables. Records are stored as keys, as described in [Key structure & namespacing](#key-structure--namespacing).
+## Consistency
 
-### Consistency & propagation
+A write can take about 60 seconds to reach other locations. When one Worker suspends a run and another resumes it soon after, the resume can read an older snapshot. It then fails with `AGENT_RESUME_NO_SNAPSHOT_FOUND` or `WORKFLOW_RUN_NOT_SUSPENDED`, or continues from an earlier step.
 
-Cloudflare KV is an eventually consistent store, meaning that data may not be immediately available across all regions after a write.
+## Key structure & namespacing
 
-:::warning[Resuming runs across Workers]
-
-A write to KV can take up to about 60 seconds to reach other locations. If one Worker suspends a workflow or [durable agent](/docs/harness/durable-agents) run and a different Worker resumes it soon after, for example when a user approves a tool call right away, the resume can read an older snapshot. It then fails with `AGENT_RESUME_NO_SNAPSHOT_FOUND` or `WORKFLOW_RUN_NOT_SUSPENDED`, or resumes from an earlier step.
-
-If runs can be resumed by a different Worker or process than the one that suspended them, use [Cloudflare Durable Objects storage](#cloudflare-durable-objects-storage) instead.
-
-:::
-
-### Key structure & namespacing
-
-Keys in Cloudflare KV are structured as a combination of a configurable prefix and a table-specific format (e.g., `threads:threadId`).
-For Workers deployments, `keyPrefix` is used to isolate data within a namespace; for REST API deployments, `namespacePrefix` is used to isolate entire namespaces between environments or applications.
-
-## Cloudflare Durable Objects Storage
-
-The Durable Objects storage implementation provides strongly consistent, SQLite-based storage using Cloudflare Durable Objects. This is ideal for applications that require transactional consistency and SQL query capabilities.
-
-### Usage
-
-```typescript
-import { DurableObject } from 'cloudflare:workers'
-import { CloudflareDOStorage } from '@mastra/cloudflare/do'
-
-class AgentDurableObject extends DurableObject<Env> {
-  private storage: CloudflareDOStorage
-
-  constructor(ctx: DurableObjectState, env: Env) {
-    super(ctx, env)
-    this.storage = new CloudflareDOStorage({
-      sql: ctx.storage.sql,
-      tablePrefix: 'mastra_', // Optional: prefix for table names
-    })
-  }
-
-  async run() {
-    const memory = await this.storage.getStore('memory')
-    await memory?.saveThread({
-      thread: {
-        id: 'thread-1',
-        resourceId: 'user-1',
-        title: 'Chat',
-        metadata: {},
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      },
-    })
-  }
-}
-```
-
-### Constructor parameters
-
-<PropertiesTable
-  content={[
-    {
-      name: 'sql',
-      type: 'SqlStorage',
-      description: 'SqlStorage instance from Durable Objects ctx.storage.sql',
-      isOptional: false,
-    },
-    {
-      name: 'tablePrefix',
-      type: 'string',
-      description:
-        'Optional prefix for table names. Must start with a letter or underscore and contain only letters, numbers, and underscores.',
-      isOptional: true,
-    },
-    {
-      name: 'disableInit',
-      type: 'boolean',
-      description:
-        'When true, automatic table creation/migrations are disabled. Useful for CI/CD pipelines where migrations run separately.',
-      isOptional: true,
-    },
-  ]}
-/>
-
-### Strong consistency
-
-Unlike KV, Durable Objects provide strong consistency guarantees. All reads and writes within a Durable Object are serialized, making it well suited to fast, long-running agents.
-
-### SQL capabilities
-
-Durable Objects storage uses SQLite under the hood, enabling efficient queries, filtering, and pagination that aren't possible with key-value storage.
-
-## Schema management
-
-The Durable Objects storage implementation handles schema creation and updates automatically. It creates tables for each domain it implements, including:
-
-- `mastra_threads`, `mastra_messages`, and `mastra_resources`: Memory threads, messages, and resources
-- `mastra_workflow_snapshot`: Workflow run state
-- `mastra_scorers`: Scores
-
-It also creates tables for run fencing and background tasks. When you set `tablePrefix`, it prefixes every table name.
-
-## Deprecated aliases
-
-For backwards compatibility, the following aliases are available:
-
-```typescript
-// These are deprecated - use CloudflareKVStorage and CloudflareDOStorage instead
-import { CloudflareStore } from '@mastra/cloudflare/kv' // alias for CloudflareKVStorage
-import { DOStore } from '@mastra/cloudflare/do' // alias for CloudflareDOStorage
-```
+A key combines a prefix with a format for each table, such as `threads:threadId`. In a Worker, `keyPrefix` separates environments within a namespace. Through the REST API, `namespacePrefix` gives each environment its own namespaces.

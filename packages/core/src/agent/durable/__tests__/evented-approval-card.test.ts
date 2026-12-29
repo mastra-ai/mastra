@@ -11,7 +11,7 @@ import type { LanguageModelV2, LanguageModelV2StreamPart } from '@ai-sdk/provide
 import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-sdk-v5/test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { InMemoryServerCache } from '../../../cache';
+import { InMemoryServerCache, MastraServerCache } from '../../../cache';
 import { CHAT_CHANNEL_RENDER_CONTEXT_KEY, setChannelRenderContext } from '../../../channels/output-processor';
 import { renderBuiltInToolEvent } from '../../../channels/stream-helpers';
 import type { ToolDisplayFn } from '../../../channels/types';
@@ -28,6 +28,22 @@ const PLATFORM = 'demo';
 const THREAD_ID = 'channel-thread';
 const RESOURCE_ID = 'channel-user';
 const EXTERNAL_THREAD_ID = `${PLATFORM}:C0001:1700000000.000100`;
+
+/** Stands in for a cache every process reaches, like Redis: channels share state only through one. */
+class SharedServerCache extends MastraServerCache {
+  private readonly store = new InMemoryServerCache();
+  constructor() {
+    super({ name: 'shared' });
+  }
+  get = (key: string) => this.store.get(key);
+  listLength = (key: string) => this.store.listLength(key);
+  set = (key: string, value: unknown, ttlMs?: number) => this.store.set(key, value, ttlMs);
+  listPush = (key: string, value: unknown) => this.store.listPush(key, value);
+  listFromTo = (key: string, from: number, to?: number) => this.store.listFromTo(key, from, to);
+  delete = (key: string) => this.store.delete(key);
+  clear = () => this.store.clear();
+  increment = (key: string) => this.store.increment(key);
+}
 
 class JsonEventEmitterPubSub extends EventEmitterPubSub {
   override publish(topic: string, event: any) {
@@ -150,7 +166,7 @@ async function runUntilParked({
 }) {
   const storage = new InMemoryStore();
   const pubsub = new JsonEventEmitterPubSub();
-  const cache = new InMemoryServerCache();
+  const cache = new SharedServerCache();
   const platform = chatPlatform();
   const g = gate();
   let modelCalls = 0;
@@ -258,9 +274,9 @@ async function runUntilParked({
   await vi.waitFor(() => expect(chunks.some(chunk => chunk.type === 'tool-call-approval')).toBe(true), {
     timeout: 15_000,
   });
-  /** Clicks a card button on A, the process the platform's webhooks reach. */
-  const click = (action: 'tool_approve' | 'tool_deny') => {
-    const channels = a.agent.getChannels() as any;
+  /** Clicks a card button on the process the platform's webhooks reach, A unless given. */
+  const click = (action: 'tool_approve' | 'tool_deny', on: 'A' | 'B' = 'A') => {
+    const channels = (on === 'A' ? a : b).agent.getChannels() as any;
     return channels.sdk.processAction({
       actionId: `${action}:call-1`,
       adapter: channels.adapters[PLATFORM],
@@ -369,6 +385,29 @@ describe('the approval card someone answered ends on what the tool did', () => {
         expect(platform.shown().filter(message => message.includes('⋯'))).toEqual([]);
         expect(platform.deleted.has(card)).toBe(false);
         expect(lastEditOf(platform, card)).not.toContain('tool_approve:');
+      }, 30_000);
+    }
+  }
+
+  for (const streaming of [false, true]) {
+    for (const outcome of ['completed', 'failed', 'denied'] as const) {
+      it(`retires the other process's running card when the card's own process handles the click and ${outcome}, ${streaming ? 'streaming' : 'static'} display`, async () => {
+        const { platform, click } = await runUntilParked({
+          handOff: true,
+          liveRender: true,
+          streaming,
+          toolFails: outcome === 'failed',
+        });
+        await vi.waitFor(() => expect(platform.cards()).toHaveLength(1));
+        const card = platform.cards()[0]!;
+        // A posted the running card; B, which posted the approval card, gets the click.
+        expect(card.host).toBe('B');
+        await click(outcome === 'denied' ? 'tool_deny' : 'tool_approve', 'B');
+        await untilReplied(platform);
+        const expected = { completed: 'deployed', failed: 'deploy failed', denied: 'alice' }[outcome];
+        await vi.waitFor(() => expect(lastEditOf(platform, card.id)).toContain(expected));
+        await vi.waitFor(() => expect(platform.shown().filter(message => message.includes('⋯'))).toEqual([]));
+        expect(platform.deleted.has(card.id)).toBe(false);
       }, 30_000);
     }
   }

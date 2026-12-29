@@ -358,6 +358,121 @@ describe('runDurableFinishSideEffects', () => {
     expect(existing.get.all.db().length).toBeGreaterThan(0);
   });
 
+  // A background task whose tool-call step ran in another process can only write its result to the
+  // stored thread. The run's final save must carry that result, not its own stale placeholder.
+  describe('background task finished in another process', () => {
+    function stateWithRunningCall() {
+      const list = new MessageList({ threadId: 'thread-1', resourceId: 'resource-1' });
+      list.add({ role: 'user', content: 'research this' }, 'input');
+      list.add(
+        {
+          id: 'assistant-1',
+          role: 'assistant',
+          createdAt: new Date(),
+          content: {
+            format: 2,
+            parts: [
+              {
+                type: 'tool-invocation',
+                toolInvocation: {
+                  state: 'result',
+                  toolCallId: 'call-1',
+                  toolName: 'research',
+                  args: { ms: 3000 },
+                  result: 'Background task started',
+                },
+                providerMetadata: { mastra: { backgroundTask: { taskId: 'task-1', status: 'running' } } },
+              },
+            ],
+          },
+        },
+        'response',
+      );
+      return list.serialize();
+    }
+
+    function savedResult(list: MessageList) {
+      const part = list.get.all
+        .db()
+        .flatMap(message => message.content.parts ?? [])
+        .find(p => p.type === 'tool-invocation' && p.toolInvocation.toolCallId === 'call-1') as any;
+      return part.toolInvocation.result;
+    }
+
+    function setup(statusAtCall: (call: number) => string) {
+      let saves = 0;
+      const saved: unknown[] = [];
+      const flushMessages = vi.fn(async (list: MessageList) => {
+        saved.push(structuredClone(savedResult(list)));
+        saves++;
+      });
+      const getTask = vi.fn(async () => {
+        const status = statusAtCall(saves);
+        return {
+          id: 'task-1',
+          runId: 'run-1',
+          toolName: 'research',
+          status,
+          ...(status === 'completed' ? { result: { waitedMs: 3000 } } : {}),
+        };
+      });
+      globalRunRegistry.set('run-1', {
+        isPlaceholder: false,
+        outputProcessors: [],
+        backgroundTaskManager: { getTask },
+        tools: { research: { id: 'research', execute: async () => ({}) } },
+      } as unknown as RunRegistryEntry);
+      resolveRuntimeDependencies.mockResolvedValue({ saveQueueManager: { flushMessages }, memory: {} });
+      return { flushMessages, saved };
+    }
+
+    function finish() {
+      return runDurableFinishSideEffects({
+        runId: 'run-1',
+        initData: makeInitData({ threadId: 'thread-1', resourceId: 'resource-1', threadExists: true }),
+        messageListState: stateWithRunningCall(),
+        mastra: { getLogger: () => undefined, getServer: () => undefined } as any,
+      });
+    }
+
+    it('saves the result of a task that finished before the run ended', async () => {
+      const { flushMessages, saved } = setup(() => 'completed');
+
+      await finish();
+
+      expect(flushMessages).toHaveBeenCalledTimes(1);
+      expect(saved).toEqual([{ waitedMs: 3000 }]);
+    });
+
+    it('saves again with the result of a task that finished during the final save', async () => {
+      const { flushMessages, saved } = setup(saves => (saves === 0 ? 'running' : 'completed'));
+
+      const result = await finish();
+
+      expect(flushMessages).toHaveBeenCalledTimes(2);
+      expect(saved).toEqual(['Background task started', { waitedMs: 3000 }]);
+      // The finish event reports what was saved, not the placeholder from before the late result.
+      const finishedToolOutputs = (messages: any[] | undefined) =>
+        (messages ?? [])
+          .flatMap(message => (Array.isArray(message.content) ? message.content : []))
+          .filter((part: any) => part.type === 'tool-result')
+          .map((part: any) => part.output);
+      expect(finishedToolOutputs(result.finishMessages?.nonUser)).toEqual([
+        { type: 'json', value: { waitedMs: 3000 } },
+      ]);
+      expect(JSON.stringify(result.finishMessages?.all)).not.toContain('Background task started');
+    });
+
+    it('saves once when the task is still running', async () => {
+      const { flushMessages, saved } = setup(() => 'running');
+
+      await finish();
+
+      expect(flushMessages).toHaveBeenCalledTimes(1);
+      expect(saved).toEqual(['Background task started']);
+    });
+  });
+
   // A recovered run or remote worker has no live registry config, only the JSON Schema
   // and options persisted in the workflow input.
   describe('structured output on a recovered run (persisted config only)', () => {

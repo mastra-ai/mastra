@@ -1,14 +1,18 @@
 import { z } from 'zod';
+import type { BackgroundTaskManager } from '../../../../background-tasks';
 import type { PubSub } from '../../../../events/pubsub';
 import { checkBackgroundTasks } from '../../../../loop/shared/steps/background-task-check-core';
+import type { Mastra } from '../../../../mastra';
 import { PUBSUB_SYMBOL } from '../../../../workflows/constants';
 import { createStep } from '../../../../workflows/workflow';
+import type { MessageList } from '../../../message-list';
 import { DurableStepIds } from '../../constants';
 import { getRunRegistryEntry, globalRunRegistry } from '../../run-registry';
 import { emitChunkEvent } from '../../stream-adapter';
-import type { SerializableDurableOptions } from '../../types';
+import type { RunRegistryEntry, SerializableDurableOptions } from '../../types';
 import { leavesOutputProcessorsToCaller } from '../../utils/call-output-processors';
 import { createRunMessageList } from '../../utils/run-message-list';
+import { foldStoredBackgroundResults } from '../shared/background-result-applier';
 import {
   awaitCompletionPublishes,
   foldBackgroundResults,
@@ -58,7 +62,7 @@ export function createDurableBackgroundTaskCheckStep() {
       const initData = getInitData<{
         runId: string;
         agentId: string;
-        options?: Pick<SerializableDurableOptions, 'skipBgTaskWait' | 'callOutputProcessors'>;
+        options?: Pick<SerializableDurableOptions, 'skipBgTaskWait' | 'callOutputProcessors' | 'transform'>;
         state?: { threadId?: string; resourceId?: string };
       }>();
       const { runId, agentId } = initData;
@@ -110,11 +114,25 @@ export function createDurableBackgroundTaskCheckStep() {
       }
       // onResult wrote finished results into the tool-call step's message list, not into the
       // transcript in workflow state that the next model call reads.
+      // A task whose tool-call step ran in another process has its hook there, so nothing above
+      // applied it; fold its stored result in here.
       let output = typedInput;
-      if (hasAppliedBackgroundResults(registryEntry)) {
+      if (bgManager || hasAppliedBackgroundResults(registryEntry)) {
         const transcript = await readMessageListState(params, typedInput);
         const list = createRunMessageList({ mastra: params.mastra }).deserialize(transcript);
-        if (await foldBackgroundResults(registryEntry, list)) {
+        const foldedLocal = await foldBackgroundResults(registryEntry, list);
+        const foldedStored =
+          !!bgManager &&
+          (await foldStoredBackgroundResults({
+            list,
+            runId,
+            agentId,
+            registryEntry,
+            bgManager,
+            mastra: params.mastra,
+            callTranscriptTransform: initData.options?.transform?.callTranscript,
+          }));
+        if (foldedLocal || foldedStored) {
           output = { ...typedInput, ...(await storeMessageListState(params, list.serialize())) };
         }
       }
