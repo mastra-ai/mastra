@@ -99,11 +99,7 @@ Scope and access changes must come from a signed-in person or an organization AP
 
 ## Plan limits
 
-:::note
-Plan limits are coming soon. They don't apply yet.
-:::
-
-Each plan will set how much Knowledge an organization can use:
+Each plan sets how much Knowledge an organization can use:
 
 | | Free | Starter and Team | Enterprise |
 | - | - | - | - |
@@ -112,9 +108,13 @@ Each plan will set how much Knowledge an organization can use:
 | Importers | 2 | No limit | No limit |
 | Shortest importer schedule | Hourly | Every 5 minutes | Every 5 minutes |
 
+Organizations that created their first Knowledge instance before December 23, 2026 (UTC) are exempt from these limits, even if they later deleted that instance. They can also use [hybrid search](#hybrid-search) on the Free plan.
+
 Curators don't count as importers. Deleted pages and removed notes and items don't count toward the content limit.
 
-When limits apply and an instance reaches its content limit, new pages, notes, and items are refused, and importers and curators pause. Edits and deletes still work. Delete content or [upgrade your plan](https://mastra.ai/pricing) to resume. Curators also pause when your organization runs out of [Gateway](/docs/mastra-platform/gateway/overview) credits, because they run on Gateway models.
+When an instance reaches its content limit, new pages, notes, and items are refused, and importers and curators pause. Edits and deletes still work. Delete content or [upgrade your plan](https://mastra.ai/pricing) to resume.
+
+On any plan, importers and curators also pause when your organization runs out of [Gateway](/docs/mastra-platform/gateway/overview) credits. A curator keeps running if your project's own [provider key](/docs/mastra-platform/gateway/keys-and-byok#bring-your-own-key) covers both its model and its memory model.
 
 ## Hosted or self-hosted
 
