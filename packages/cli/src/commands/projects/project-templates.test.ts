@@ -22,6 +22,7 @@ type Template = {
       description?: string;
       sharedFiles?: 'read' | 'write';
       unattendedEdits?: boolean;
+      recordLearnings?: boolean;
       vault?: { github?: { app?: string; preset?: string } };
       skills?: string[];
     }
@@ -124,6 +125,13 @@ describe('project templates', () => {
           ? 'read'
           : undefined;
       if (needed) expect(sharedFiles).toBe(needed);
+    }
+  });
+
+  it.each(templates)('%s lets exactly the agents with the Record learnings skill record them', file => {
+    const config = parseProjectConfig(file, readFileSync(join(dir, file), 'utf8')) as Template;
+    for (const { skills = [], recordLearnings = false } of Object.values(config.agents ?? {})) {
+      expect(recordLearnings).toBe(skills.includes('record-learnings'));
     }
   });
 
