@@ -239,6 +239,13 @@ const PR_HEAD =
 
 const triggers = on => (typeof on === 'string' ? [on] : Array.isArray(on) ? on.map(String) : Object.keys(on ?? {}));
 
+// This run's own ID, which selects this run's artifacts, not the PR's. Only actions/download-artifact
+// can use it: its inputs are plain YAML, while a `gh run download` command line can be written to
+// reach another repository in too many ways to check, so every `gh run download` is flagged.
+const CURRENT_RUN_ID = /^\$\{\{\s*github\.run_id\s*\}\}$/i;
+const isCurrentRepository = value =>
+  isBlank(value) || /^\$\{\{\s*github\.repository\s*\}\}$/i.test(String(value).trim());
+
 // A job started by workflow_run or pull_request_target has the repository's
 // secrets and a write token, so the PR's code must not reach it: not checked
 // out, and not as another run's artifacts.
@@ -251,7 +258,11 @@ function checkPrCode(file, jobId, job, excepted) {
     let what;
     if (/^actions\/checkout@/i.test(uses) && [inputs.ref, inputs.repository].some(v => PR_HEAD.test(String(v ?? '')))) {
       what = "checks out the PR's code";
-    } else if (/^actions\/download-artifact@/i.test(uses) && !isBlank(inputs['run-id'])) {
+    } else if (
+      /^actions\/download-artifact@/i.test(uses) &&
+      !isBlank(inputs['run-id']) &&
+      !(CURRENT_RUN_ID.test(String(inputs['run-id']).trim()) && isCurrentRepository(inputs.repository))
+    ) {
       what = "downloads another run's artifacts, which the PR's code can write";
     } else if (/\bgh\s+run\s+download\b/.test(String(step?.run ?? ''))) {
       what = "downloads another run's artifacts, which the PR's code can write";
@@ -330,7 +341,8 @@ function checkRefGuard(file, jobId, job) {
   const runs = first && first.if === undefined && !first['continue-on-error'];
   const variables = refVariables(first).map(escape).join('|');
   // The exit has to be what runs on a mismatch: a command in `if [ ... != ref ]; then ... fi`
-  // (before any else/elif), or chained as `[ ... != ref ] && exit 1` / `&& { ...; exit 1; }`.
+  // (before any else/elif), or chained as `[ ... != ref ] && exit 1` / `&& { ...; exit 1; }`
+  // followed by another command.
   // Words inside quotes and comments don't count, so `echo "else"` or `# exit 1` can't fool it.
   const guarded = ref => {
     if (!runs) return false;
@@ -349,8 +361,12 @@ function checkRefGuard(file, jobId, job) {
         if (!then) continue;
         const body = after.slice(then[0].length).split(/\b(?:fi|else|elif)\b/)[0];
         if (EXIT_COMMAND.test(body)) return true;
-      } else if (/^\s*&&\s*(?:exit\s+1\b|\{[^}]*(?:^|[\s;{])exit\s+1\b[^}]*\})/.test(after)) {
-        return true;
+      } else {
+        // `[ ... != ref ] && exit 1` returns the comparison's status, 1, when the ref is right.
+        // As the script's last command that fails every run, so a new command has to follow it,
+        // after `;` or a line break. A bare `;` or a further `&& ...` still ends on that status.
+        const chain = after.match(/^\s*&&\s*(?:exit\s+1\b|\{[^}]*(?:^|[\s;{])exit\s+1\b[^}]*\})/);
+        if (chain && /^[ \t]*(?:;|\n)\s*[^\s;&|]/.test(after.slice(chain[0].length))) return true;
       }
     }
     return false;
