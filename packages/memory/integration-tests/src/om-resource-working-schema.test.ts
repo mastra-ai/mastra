@@ -36,9 +36,10 @@ it.each(['InMemory', 'LibSQL'])('observes each chat with the resource working-me
       doStream: async o => {
         const prompt = JSON.stringify(o.prompt);
         const field = prompt.includes('BUDGET500') ? 'budget' : 'tone';
-        if (prompt.includes('Extract structured data from the observations'))
+        if (prompt.includes('Extract structured data from the observations')) {
+          prompts.push(prompt);
           return streamText(JSON.stringify({ 'working-memory': { seed: 'seed-value', [field]: 'saved' } }));
-        prompts.push(prompt);
+        }
         return streamText(`<observations>\n* ${field === 'budget' ? 'BUDGET500' : 'TONEFORMAL'}\n</observations>`);
       },
     });
