@@ -318,7 +318,7 @@ export function serializeDurableOptions(options: {
   includeRawChunks?: boolean;
   returnScorerData?: boolean;
   hasErrorProcessors?: boolean;
-  emptyErrorProcessorOverride?: boolean;
+  optionSources?: SerializableDurableOptions['optionSources'];
   callOutputProcessors?: boolean;
   providerOptions?: SerializableDurableOptions['providerOptions'];
   structuredOutput?: SerializableDurableOptions['structuredOutput'];
@@ -361,7 +361,7 @@ export function serializeDurableOptions(options: {
     includeRawChunks: options.includeRawChunks,
     returnScorerData: options.returnScorerData,
     hasErrorProcessors: options.hasErrorProcessors,
-    emptyErrorProcessorOverride: options.emptyErrorProcessorOverride,
+    optionSources: options.optionSources,
     callOutputProcessors: options.callOutputProcessors,
     providerOptions: options.providerOptions,
     structuredOutput: options.structuredOutput,

@@ -205,7 +205,7 @@ describe('native Agent stored-registration policy', () => {
   );
 
   it.each(['default', 'evented'] as const)(
-    'warns only for explicitly incompatible static defaults inherited from %s',
+    'warns only for explicitly incompatible static defaults inherited from %s; their stopWhen applies on every process',
     executionEngine => {
       const warn = vi.spyOn(ConsoleLogger.prototype, 'warn');
       const agent = new Agent({ ...config, defaultOptions: { eagerToolExecution: true, stopWhen: () => true } });
@@ -214,9 +214,9 @@ describe('native Agent stored-registration policy', () => {
       host.addAgent(agent);
       const messages = warn.mock.calls.map(([message]) => String(message));
       expect(messages.filter(message => message.includes('does not support eagerToolExecution'))).toHaveLength(1);
-      expect(messages.filter(message => message.includes('does not carry stopWhen to another process'))).toHaveLength(
-        executionEngine === 'evented' ? 1 : 0,
-      );
+      expect(
+        messages.filter(message => message.includes('stopWhen') && message.includes('another process')),
+      ).toHaveLength(0);
       expect(messages.every(message => !message.includes('activation is deferred'))).toBe(true);
     },
   );
@@ -270,9 +270,9 @@ describe('native Agent stored-registration policy', () => {
       await expect(agent.stream('hello', { requestContext })).rejects.toThrow('Request context validation failed');
       const messages = warn.mock.calls.map(([message]) => String(message));
       expect(messages.filter(message => message.includes('does not support eagerToolExecution'))).toHaveLength(0);
-      expect(messages.filter(message => message.includes('does not carry stopWhen to another process'))).toHaveLength(
-        0,
-      );
+      expect(
+        messages.filter(message => message.includes('stopWhen') && message.includes('another process')),
+      ).toHaveLength(0);
     },
   );
 });

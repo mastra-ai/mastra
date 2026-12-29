@@ -36,6 +36,7 @@ import {
   readRunDeadline,
   recordCompletedStepsUsage,
   restoreRequestContext,
+  restoreRunDefaults,
 } from '@mastra/core/agent/durable';
 import type {
   DurableAgenticExecutionOutput,
@@ -670,7 +671,8 @@ function createAgenticLoopWorkflow(options: InngestDurableAgenticWorkflowOptions
         }
 
         // stopWhen is a closure parked on the in-process run registry; on a
-        // cross-worker resume the entry is absent and we fall back to maxSteps.
+        // cross-worker resume the entry is absent, so a stopWhen from the Agent's
+        // defaultOptions is resolved again and a call's own falls back to maxSteps.
         // The lookup happens inside a memoized step so Inngest replays reuse the
         // recorded decision (even on a worker without the registry entry) instead
         // of re-invoking (possibly stateful) user predicates. The `stop-when-`
@@ -678,7 +680,22 @@ function createAgenticLoopWorkflow(options: InngestDurableAgenticWorkflowOptions
         // StepError serialization drops the MastraError id/details; keep it in sync
         // with durableAgentWorkflowError in workflow.ts.
         const decision = step.run(`stop-when-${state.runId}-${state.iterationCount}`, async () => {
-          const stopWhen = getRunRegistryEntry(state.runId, mastra)?.stopWhen;
+          const { stopWhen } = await restoreRunDefaults({
+            mastra,
+            runId: state.runId,
+            agentId: state.agentId,
+            agentVersionId: (params.getInitData() as DurableAgenticWorkflowInput).agentVersionId,
+            options: state.options,
+            requestContext: () =>
+              restoreRequestContext(
+                state.requestContextEntries,
+                params.requestContext,
+                undefined,
+                state.state?.scopeGrant,
+              ),
+            stepContext: params.requestContext,
+            logger: mastra?.getLogger?.(),
+          });
           if (!stopWhen || state.accumulatedSteps.length === 0) {
             return false;
           }
@@ -832,8 +849,16 @@ function createAgenticLoopWorkflow(options: InngestDurableAgenticWorkflowOptions
           // silently skipping output processors, memory persistence, and title generation.
           const finishResult = await runDurableFinishSideEffects({
             runId: state.runId,
-            // The processors' durableState as the last model step left it, which the run's start doesn't have.
-            initData: { ...initData, state: { ...initData.state, processorState: state.state?.processorState } },
+            // The scopes the run holds now, which a tool may have narrowed, and the processors' durableState as the
+            // last model step left it. The run's start has neither.
+            initData: {
+              ...initData,
+              state: {
+                ...initData.state,
+                scopeGrant: state.state?.scopeGrant,
+                processorState: state.state?.processorState,
+              },
+            },
             messageListState: state.messageListState,
             mastra,
             requestContext,

@@ -123,6 +123,7 @@ export function createDurableGoalStep() {
                 mastra,
                 runId: state.runId,
                 input: getInitData() as DurableAgenticWorkflowInput,
+                scopeGrant: state.state?.scopeGrant,
                 requestContext: params.requestContext,
                 logger: mastra?.getLogger?.(),
               });

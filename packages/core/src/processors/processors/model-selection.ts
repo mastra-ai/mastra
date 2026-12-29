@@ -165,9 +165,23 @@ type SelectionState = {
   model?: SelectableModel;
   /** The configured model the runner passed on the first routed step. */
   primary?: unknown;
-  /** Set once the runner moves to a fallback model; selection then stays off for the run. */
-  fellBack?: boolean;
 };
+
+/**
+ * Set in `durableState` once the runner moves to a fallback model; selection then stays off for the
+ * run, including in a process that runs its later steps, so it doesn't select the failed model again.
+ */
+const FELL_BACK_KEY = '__modelSelectionFellBack';
+
+/**
+ * Set in `durableState` by `processInput()`, so a process that runs later steps of the run without
+ * having run it, such as a durable run continuing on another worker, applies the same decision. It
+ * holds a choice name or a model id, never a model instance or config, because `durableState` is
+ * saved with the run.
+ */
+const DECISION_KEY = '__modelSelectionDecision';
+
+type CarriedDecision = { choice: string } | { model: string };
 
 /**
  * Selects the model for a request by classifying the latest user message before the first
@@ -329,6 +343,7 @@ export class ModelSelectionProcessor<const Q extends ClassifierQuestions = Class
 
       const decision = await this.decide(result);
       routerState.model = decision.model;
+      this.carry(args.durableState, decision);
       await this.report(decision);
     } catch (error) {
       // Fail open: routing is an optimisation, so a router failure must not fail the request.
@@ -351,8 +366,12 @@ export class ModelSelectionProcessor<const Q extends ClassifierQuestions = Class
       return {};
     }
 
-    const routerState = args.state[STATE_KEY] as SelectionState | undefined;
-    if (!routerState?.model || routerState.fellBack) {
+    // A process that did not run processInput() for this run takes the decision it carried.
+    const routerState = (args.state[STATE_KEY] ??= {
+      decided: true,
+      model: this.carried(args.durableState),
+    }) as SelectionState;
+    if (!routerState.model || args.durableState[FELL_BACK_KEY]) {
       return {};
     }
 
@@ -361,11 +380,34 @@ export class ModelSelectionProcessor<const Q extends ClassifierQuestions = Class
     // moved off the primary model the selected model is dropped for the rest of the run.
     routerState.primary ??= args.model;
     if (args.model !== routerState.primary) {
-      routerState.fellBack = true;
+      args.durableState[FELL_BACK_KEY] = true;
       return {};
     }
 
     return { model: routerState.model };
+  }
+
+  /** Records the decision for later steps on other processes. */
+  private carry(durableState: Record<string, unknown>, decision: ModelSelectionDecision): void {
+    const carried: CarriedDecision | undefined =
+      decision.model === undefined
+        ? undefined
+        : this.models && decision.choice !== undefined
+          ? { choice: decision.choice }
+          : typeof decision.model === 'string'
+            ? { model: decision.model }
+            : undefined;
+    if (carried) durableState[DECISION_KEY] = carried;
+  }
+
+  private carried(durableState: Record<string, unknown>): SelectableModel | undefined {
+    const decision = durableState[DECISION_KEY] as CarriedDecision | undefined;
+    if (!decision) return undefined;
+    // Take only a decision this router could have made: one of its own choices, or a model id from its select.
+    if ('choice' in decision) {
+      return this.models && Object.hasOwn(this.models, decision.choice) ? this.models[decision.choice] : undefined;
+    }
+    return this.select && typeof decision.model === 'string' ? decision.model : undefined;
   }
 
   private async decide(result: ClassifierResult<Q>): Promise<ModelSelectionDecision> {
