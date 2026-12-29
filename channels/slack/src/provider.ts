@@ -1342,7 +1342,9 @@ export class SlackProvider implements ChannelProvider {
 
     for (const record of agentRecords) {
       if (record.status === 'active') {
-        const installation = this.#decryptInstallation(this.#parseInstallation(record));
+        // Only the app ID is needed, and it isn't encrypted. Decrypting here would block
+        // disconnecting an installation whose secrets the current key can't open.
+        const installation = this.#parseInstallation(record);
 
         // Delete the app from Slack
         try {
@@ -1358,7 +1360,7 @@ export class SlackProvider implements ChannelProvider {
         // manifest API (OAuth was just never completed). Delete that app too,
         // otherwise it is orphaned in the Slack workspace.
         try {
-          const pending = this.#decryptPendingInstallation(this.#parsePendingInstallation(record));
+          const pending = this.#parsePendingInstallation(record);
           await client.deleteApp(pending.appId);
         } catch (err) {
           console.warn(`[Slack] Failed to delete pending Slack app for "${agentId}":`, err);
@@ -1443,9 +1445,8 @@ export class SlackProvider implements ChannelProvider {
    * storage, without attaching to a Mastra or initializing this provider.
    *
    * A listing is a storage read plus a projection onto the public fields, so
-   * it needs no adapters, agents or config-drift checks. Active rows are
-   * decrypted to resolve their display name; tokens and decrypted
-   * configuration never leave this method.
+   * it needs no adapters, agents or config-drift checks. Secrets are
+   * never decrypted, so rows the current key can't open are still listed.
    */
   async listInstallationsFromStorage(storage: MastraCompositeStore): Promise<ChannelInstallationInfo[]> {
     const channelsStorage = await resolveChannelsStorage(storage);
@@ -1465,14 +1466,14 @@ export class SlackProvider implements ChannelProvider {
 
     for (const record of records) {
       if (record.status === 'active') {
-        const decrypted = this.#decryptInstallation(this.#parseInstallation(record));
+        const installation = this.#parseInstallation(record);
         results.push({
-          id: decrypted.id,
+          id: installation.id,
           platform: PLATFORM,
-          agentId: decrypted.agentId,
+          agentId: installation.agentId,
           status: 'active',
-          displayName: decrypted.teamName ?? decrypted.teamId,
-          installedAt: decrypted.installedAt,
+          displayName: installation.teamName ?? installation.teamId,
+          installedAt: installation.installedAt,
         });
       } else if (record.status === 'pending') {
         results.push({

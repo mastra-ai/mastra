@@ -326,6 +326,49 @@ describe('disconnect', () => {
     expect(deleteApp).toHaveBeenCalledWith('A-PENDING');
     expect(await provider.listInstallations()).toHaveLength(0);
   });
+
+  it.each(['active', 'pending'] as const)(
+    'lists and disconnects an %s installation encrypted with another key, even if its app is gone',
+    async status => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const deleteApp = vi
+        .spyOn(SlackManifestClient.prototype, 'deleteApp')
+        .mockRejectedValue(new Error('app_not_found'));
+      const oldKey = 'o'.repeat(32);
+      const store = new InMemoryStore();
+      const channels = (await store.getStore('channels'))!;
+      await channels.saveInstallation({
+        id: 'inst-1',
+        platform: 'slack',
+        agentId: 'agent-1',
+        status,
+        webhookId: 'hook-1',
+        data: {
+          appId: 'A-OLD',
+          clientId: 'client-id',
+          clientSecret: encrypt('client-secret', oldKey),
+          signingSecret: encrypt('signing-secret', oldKey),
+          ...(status === 'active'
+            ? { botToken: encrypt('bot-token', oldKey), botUserId: 'U1', teamId: 'T1', teamName: 'Team' }
+            : { authorizationUrl: 'https://slack.com/oauth/v2/authorize' }),
+        },
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+      const provider = new SlackProvider({
+        baseUrl: 'https://example.com',
+        tokenResolver: async () => 'token',
+        encryptionKey: 'k'.repeat(32),
+      });
+      provider.__attach({ getStorage: () => store } as unknown as Mastra);
+
+      expect(await provider.listInstallations()).toMatchObject([{ id: 'inst-1', status }]);
+      await provider.disconnect('agent-1');
+
+      expect(deleteApp).toHaveBeenCalledWith('A-OLD');
+      expect(await provider.listInstallations()).toHaveLength(0);
+    },
+  );
 });
 
 describe('slash commands across workers', () => {
