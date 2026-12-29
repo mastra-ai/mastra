@@ -7,9 +7,9 @@ const meta: Meta<typeof MarkdownRenderer> = {
   title: 'Design System/Composite/MarkdownRenderer',
   component: MarkdownRenderer,
   decorators: [
-    Story => (
+    (Story, { parameters }) => (
       <TooltipProvider>
-        <div className="w-150 max-w-[calc(100vw-2rem)] p-4">
+        <div className={parameters.layout === 'fullscreen' ? 'p-4' : 'w-150 max-w-[calc(100vw-2rem)] p-4'}>
           <Story />
         </div>
       </TooltipProvider>
@@ -204,6 +204,69 @@ export const ChatReply: Story = {
 | **Collections** | Yes | Rename, move |
 | Questions | Yes | Everything |`,
   },
+};
+
+const EVERY_ELEMENT = `# Heading 1
+
+A paragraph with **bold**, *emphasis*, ~~struck text~~, \`inline code\` and a [link](https://mastra.ai/docs), long enough to wrap onto a second line.
+
+A second paragraph.
+
+## Heading 2
+
+- First item
+- Second item
+  - Nested item
+    - Third level
+- Last item
+
+### Heading 3
+
+1. First step
+2. Second step
+
+   A paragraph inside the step.
+
+3. Third step
+
+#### Heading 4
+
+- [x] Done
+- [ ] Open
+
+##### Heading 5
+
+> A quote that stands apart.
+>
+> Its second paragraph.
+
+###### Heading 6
+
+| Board | Stage | Cards |
+| --- | --- | --- |
+| **Work** | Intake | 4 |
+| Review | Done | 1 |
+
+---
+
+\`\`\`ts
+const agent = new Agent({ name: 'Reviewer' });
+await agent.generate('Review this change');
+\`\`\`
+
+![Mastra logo](https://github.com/mastra-ai.png?size=96)
+
+A last paragraph.`;
+
+/** Both sizes with every element markdown can draw. Their text sizes and gaps are the `--markdown-*` variables at the top of `markdown-renderer.css`. */
+export const Sizes: Story = {
+  parameters: { layout: 'fullscreen' },
+  render: () => (
+    <div className="grid gap-8 md:grid-cols-2">
+      <MarkdownRenderer>{EVERY_ELEMENT}</MarkdownRenderer>
+      <MarkdownRenderer size="caption">{EVERY_ELEMENT}</MarkdownRenderer>
+    </div>
+  ),
 };
 
 /** `size="caption"` for markdown inside a detail or a fold; `tone="muted"` for text that steps back. Bold text and links keep their ink. */
