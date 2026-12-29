@@ -97,11 +97,15 @@ function skipWorkingMemoryState(message: MastraDBMessage, promptThreadId?: strin
 /** Older chats can contain a full copy of the same snapshot on every turn. */
 function dropRepeatedWorkingMemorySnapshots(messages: MastraDBMessage[]): MastraDBMessage[] {
   let previousKey: string | undefined;
+  let hasSnapshot = false;
   return messages.filter(message => {
     const state = workingMemoryState(message);
     if (!state) return true;
     const key = typeof state.cacheKey === 'string' ? state.cacheKey : undefined;
-    if (state.mode === 'snapshot' && key && key === previousKey) return false;
+    if (state.mode === 'snapshot') {
+      if (hasSnapshot && key && key === previousKey) return false;
+      hasSnapshot = true;
+    }
     previousKey = key;
     return true;
   });
