@@ -77,4 +77,26 @@ describe('background-task finish report with a schema-transformed request contex
       subscription.unsubscribe();
     }
   });
+
+  it('says the placeholder was replaced only when the result was saved to the thread', async () => {
+    const agent = new Agent({
+      id: 'notice-wording-agent',
+      name: 'Notice Wording Agent',
+      instructions: 'Test',
+      model: createTextStreamModel('ok'),
+    });
+    const sent: string[] = [];
+    agent.sendSignal = ((signal: { contents: string }) => {
+      sent.push(signal.contents);
+      return { accepted: Promise.resolve({ action: 'wake' }) };
+    }) as any;
+    const notice = { resourceId: 'r', threadId: 't', taskId: 'task-1', toolCallId: 'call-1', toolName: 'research' };
+
+    await agent.__notifyBackgroundTaskFinished({ ...notice, status: 'completed' });
+    await agent.__notifyBackgroundTaskFinished({ ...notice, status: 'completed', resultSaved: false });
+
+    expect(sent[0]).toContain('that placeholder has now been replaced with the task');
+    expect(sent[1]).not.toContain('has now been replaced');
+    expect(sent[1]).toContain('may not be in this conversation');
+  });
 });

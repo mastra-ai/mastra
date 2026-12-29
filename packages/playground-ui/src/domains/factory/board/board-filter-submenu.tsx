@@ -1,12 +1,10 @@
 import { useState } from 'react';
-import { boardFilterOptions, boardFilterSummary } from './board-filter-fields';
+import { boardFilterOptions, boardFilterSummary, isSearchableBoardFilter } from './board-filter-fields';
 
 import type { BoardFilterField } from './board-filter-fields';
 import { BoardFilterOptions } from './board-filter-options';
 import { SearchableBoardFilterContent } from './searchable-board-filter-content';
 import { DropdownMenu } from '@/ds/components/DropdownMenu';
-
-const SEARCHABLE_OPTION_COUNT = 8;
 
 export function BoardFilterSubmenu({
   field,
@@ -21,7 +19,7 @@ export function BoardFilterSubmenu({
   const options = boardFilterOptions(field, selected);
   if (options.length === 0) return null;
   const Icon = field.icon;
-  const searchable = options.length > SEARCHABLE_OPTION_COUNT;
+  const searchable = isSearchableBoardFilter(options);
 
   return (
     <DropdownMenu.Sub
@@ -37,6 +35,7 @@ export function BoardFilterSubmenu({
       {searchable ? (
         <SearchableBoardFilterContent
           key={searchKey}
+          Content={DropdownMenu.SubContent}
           label={field.label}
           options={options}
           selected={selected}

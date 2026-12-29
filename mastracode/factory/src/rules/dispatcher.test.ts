@@ -11956,7 +11956,7 @@ describe('review status comment lifecycle', () => {
             ...(event.startedAt ? { startedAt: event.startedAt.toISOString() } : {}),
           },
           reviewerName: 'Shipyard',
-          gifUrl: 'https://assets.test/reviewing.gif',
+          animation: { url: 'https://assets.test/reviewing.gif', width: 204 },
           ...(event.reason ? { reason: event.reason } : {}),
           ...(event.replayed ? { continuesRun: true } : {}),
           stats: async state =>
