@@ -9,12 +9,13 @@ import { diffMarkdown, remarkDiffMarks } from '../MarkdownDiff/diff-markdown';
 import { MarkdownRenderer } from './markdown-renderer';
 import { remarkKeepLineBreaks, remarkKnowledgeChatLinks } from '@/domains/knowledge/lib/remarkKnowledgeLinks';
 
-// The built-in code and link elements carry their own chrome, so both sides draw
+// The built-in code, link and table elements carry their own chrome, so both sides draw
 // them the same plain way and only the markdown itself can differ.
 const PLAIN: Components = {
   pre: ({ node: _node, ...props }) => <pre {...props} />,
   code: ({ node: _node, ...props }) => <code {...props} />,
   a: ({ node: _node, ...props }) => <a {...props} />,
+  table: ({ children }) => <table>{children}</table>,
 };
 
 type RemarkPlugins = NonNullable<Options['remarkPlugins']>;

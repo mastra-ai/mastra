@@ -280,12 +280,7 @@ export const Txtmessage = ({
   if (role === 'assistant' || role === 'system') {
     return (
       <Message from="assistant" flush className="max-w-[80%]">
-        <MessageText
-          text={txt}
-          metadata={metadata}
-          externalLinkTarget={role === 'assistant' ? 'window' : undefined}
-          streaming={streaming}
-        />
+        <MessageText text={txt} metadata={metadata} streaming={streaming} />
       </Message>
     );
   }

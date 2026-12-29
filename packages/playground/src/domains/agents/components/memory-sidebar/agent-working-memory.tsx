@@ -110,7 +110,8 @@ export const AgentWorkingMemory = ({ agentId }: AgentWorkingMemoryProps) => {
                               aria-label="Copy working memory"
                               className={cn('absolute inset-0 z-10 rounded-lg', focusRingInset)}
                             />
-                            <div className="pointer-events-none">
+                            {/* The whole card is one copy button, so a table inside it offers no button of its own. */}
+                            <div className="pointer-events-none [&_[data-slot=markdown-table-actions]]:hidden">
                               <MarkdownRenderer>{workingMemoryData}</MarkdownRenderer>
                             </div>
                             {isCopied ? (

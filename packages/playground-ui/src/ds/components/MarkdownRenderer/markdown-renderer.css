@@ -206,6 +206,24 @@
     font-weight: var(--text-column--font-weight);
   }
 
+  /* The box around a table and its actions spaces it, since the table's own margin stops at its scroller. `:where`
+     lets the first and last blocks of a text drop it. */
+  .mastra-markdown :where([data-slot='markdown-table']) {
+    margin: 0.9em 0;
+  }
+
+  /* Table actions stay on screen on touch: two 44px targets, so the last heading ends before them. */
+  @media (pointer: coarse) {
+    .mastra-markdown th {
+      height: calc(var(--spacing) * 11);
+      vertical-align: middle;
+    }
+
+    .mastra-markdown th:last-child {
+      padding-right: calc(var(--spacing) * 24);
+    }
+  }
+
   /* Keep the first row's rounded hover fill clear of the highlighted header. */
   .mastra-markdown thead::after {
     content: '';

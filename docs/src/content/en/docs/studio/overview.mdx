@@ -46,7 +46,7 @@ To limit the model picker to models from your own [custom gateways](/models/gate
 
 When you interact with your agent, you can follow its reasoning and view tool call outputs. You can also [observe](#observability) traces and logs to see how responses are generated.
 
-For a markdown table in a response, select **Copy table as markdown** above the table to copy it without the surrounding message. The copied table preserves markdown formatting and includes any link and footnote definitions it uses. To download the table as CSV, open the arrow beside the copy button and select **Download CSV**. Both actions become available once the text segment containing the table finishes streaming and displaying. The agent may still be running tools or writing later segments.
+For a markdown table in a message, point at the table, or reach it from the keyboard, and select **Copy table as markdown** to copy it without the surrounding message. The copied table preserves markdown formatting and includes any link and footnote definitions it uses. Select **Download CSV** beside it to download the table instead. On touch screens, both buttons stay visible. Both appear once the table is complete, even if the agent is still writing the rest of its reply.
 
 CSV exports contain plain cell text, including link labels rather than URLs. Footnote markers are preserved, but their definitions aren't included in the CSV. Values that could be interpreted as spreadsheet formulas receive a leading apostrophe so spreadsheet apps treat them as text. Ordinary signed numbers are preserved.
 

@@ -15,7 +15,6 @@ import {
 import { Badge } from '@/ds/components/Badge';
 import { DisclosureChevron } from '@/ds/components/DisclosureChevron';
 import { MarkdownRenderer } from '@/ds/components/MarkdownRenderer';
-import type { MarkdownExternalLinkTarget } from '@/ds/components/MarkdownRenderer';
 import { Notice } from '@/ds/components/Notice';
 import { IconCircleCheck } from '@/ds/icons/central/IconCircleCheck';
 import { Icon } from '@/ds/icons/Icon';
@@ -57,9 +56,7 @@ const CHAT_COMPONENTS: Components = { span: ChatKnowledgeRef };
 export interface MessageTextProps {
   text: string;
   metadata: MessageMetadata | undefined;
-  externalLinkTarget?: MarkdownExternalLinkTarget;
   streaming?: boolean;
-  tableActions?: boolean;
 }
 
 /**
@@ -67,7 +64,7 @@ export interface MessageTextProps {
  * error/completion handling previously in `ErrorAwareText` (which read part
  * metadata).
  */
-export const MessageText = ({ text, metadata, externalLinkTarget, streaming, tableActions }: MessageTextProps) => {
+export const MessageText = ({ text, metadata, streaming }: MessageTextProps) => {
   const [collapsedCompletionCheck, setCollapsedCompletionCheck] = useState(false);
   const knowledgeLinks = useHasKnowledgeLinks();
 
@@ -106,7 +103,7 @@ export const MessageText = ({ text, metadata, externalLinkTarget, streaming, tab
           </button>
           {!collapsedCompletionCheck && (
             <Notice variant="info" title={metadata?.completionResult?.passed ? 'Complete' : 'Not Complete'}>
-              <MarkdownRenderer externalLinkTarget={externalLinkTarget}>{text}</MarkdownRenderer>
+              <MarkdownRenderer>{text}</MarkdownRenderer>
             </Notice>
           )}
         </div>
@@ -115,9 +112,7 @@ export const MessageText = ({ text, metadata, externalLinkTarget, streaming, tab
     default:
       return (
         <MarkdownRenderer
-          externalLinkTarget={externalLinkTarget}
           streaming={Boolean(streaming)}
-          tableActions={tableActions}
           remarkPlugins={knowledgeLinks ? CHAT_REMARK_PLUGINS : undefined}
           components={knowledgeLinks ? CHAT_COMPONENTS : undefined}
         >

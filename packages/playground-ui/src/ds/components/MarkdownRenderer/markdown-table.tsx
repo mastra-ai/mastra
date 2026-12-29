@@ -3,60 +3,62 @@ import type { ExtraProps } from 'react-markdown';
 import { downloadTableCsv } from './table-csv';
 import { Button } from '@/ds/components/Button';
 import { ButtonsGroup } from '@/ds/components/ButtonsGroup';
-import { DropdownMenu } from '@/ds/components/DropdownMenu';
+import { CopyButton } from '@/ds/components/CopyButton';
 import { IconArrowInbox } from '@/ds/icons/central/IconArrowInbox';
-import { IconCheckmark2Medium } from '@/ds/icons/central/IconCheckmark2Medium';
-import { IconChevronDownMedium } from '@/ds/icons/central/IconChevronDownMedium';
-import { IconSquareBehindSquare1 } from '@/ds/icons/central/IconSquareBehindSquare1';
-import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard';
+import { transitions } from '@/ds/primitives/transitions';
+import { cn } from '@/lib/utils';
 
+const actionClassName = 'pointer-coarse:min-h-11 pointer-coarse:min-w-11';
+
+/**
+ * The actions float over the table's top edge: they take no room, and sit between the line of text above and the
+ * headings without covering either. A table that opens the text shows them over its last heading instead, only while
+ * in use. On touch, where they never hide, the last heading makes room for them (markdown-renderer.css).
+ */
 export function MarkdownTable({ node, children }: ComponentProps<'table'> & ExtraProps) {
   const markdown = node?.properties.tableMarkdown;
   const csv = node?.properties.tableCsv;
-  const { isCopied, copyToClipboard } = useCopyToClipboard({ copyMessage: 'Copied table markdown' });
 
   return (
-    <div className="my-3 w-fit max-w-full min-w-0">
-      <div className="flex justify-end">
-        <ButtonsGroup size="sm" aria-label="Table actions">
-          <Button
-            icon={isCopied ? <IconCheckmark2Medium /> : <IconSquareBehindSquare1 />}
-            type="button"
-            variant="ghost"
-            disabled={typeof markdown !== 'string'}
-            onClick={() => {
-              if (typeof markdown === 'string') copyToClipboard(markdown);
-            }}
-            aria-label="Copy table as markdown"
-          >
-            {isCopied ? 'Copied!' : 'Copy table as markdown'}
-          </Button>
-          <DropdownMenu>
-            <DropdownMenu.Trigger
-              disabled={typeof csv !== 'string'}
-              render={
-                <Button type="button" size="icon-sm" variant="ghost" aria-label="More table options">
-                  <IconChevronDownMedium />
-                </Button>
-              }
-            />
-            <DropdownMenu.Content align="end" size="sm" className="w-max min-w-0">
-              <DropdownMenu.Item
-                size="sm"
-                onClick={() => {
-                  if (typeof csv === 'string') downloadTableCsv(csv);
-                }}
-              >
-                <IconArrowInbox />
-                Download CSV
-              </DropdownMenu.Item>
-            </DropdownMenu.Content>
-          </DropdownMenu>
-        </ButtonsGroup>
-      </div>
+    // The minimum is the width of the actions, so a table of one short column does not push them out of its box.
+    <div data-slot="markdown-table" className="group/table relative w-fit max-w-full min-w-17">
       <div className="max-w-full overflow-x-auto">
-        <table className="table min-w-full">{children}</table>
+        <table className="my-0 table min-w-full">{children}</table>
       </div>
+      {typeof markdown === 'string' && typeof csv === 'string' && (
+        <ButtonsGroup
+          size="sm"
+          aria-label="Table actions"
+          data-slot="markdown-table-actions"
+          className={cn(
+            'absolute -top-4 right-1.5 rounded-full bg-card shadow-raised pointer-coarse:top-0 pointer-coarse:right-0',
+            // Nothing above to float into: a scroller that starts here would cut them off.
+            'pointer-fine:group-first/table:top-1.5',
+            // The mouse leaves focus on the button it pressed: only a keyboard's focus keeps them on screen.
+            'group-hover/table:opacity-100 group-has-focus-visible/table:opacity-100 pointer-fine:opacity-0',
+            transitions.opacity,
+          )}
+        >
+          <CopyButton
+            content={markdown}
+            tooltip="Copy table as markdown"
+            copyMessage="Copied table markdown"
+            variant="ghost"
+            className={actionClassName}
+          />
+          <Button
+            type="button"
+            size="icon-sm"
+            variant="ghost"
+            tooltip="Download CSV"
+            aria-label="Download CSV"
+            onClick={() => downloadTableCsv(csv)}
+            className={actionClassName}
+          >
+            <IconArrowInbox />
+          </Button>
+        </ButtonsGroup>
+      )}
     </div>
   );
 }
