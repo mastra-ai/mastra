@@ -10,8 +10,7 @@ Added `hardWrapped` for text cut at a column width, such as a README or a `SKILL
 <MarkdownRenderer hardWrapped>{readme}</MarkdownRenderer>
 ```
 
-- **Files:** `WorkspaceMarkdownPreview`, and a skill read in a chat or on its page, no longer show lines chopped at 80 columns.
-- **Skill previews:** the add-skill dialogs show the frontmatter of a `SKILL.md` as a code block instead of a large heading.
+- **Files:** `WorkspaceMarkdownPreview`, the add-skill previews, and a skill read in a chat or on its page, no longer show lines chopped at 80 columns.
 - **Spaces:** several spaces in a row in a paragraph now read as one, as they did in a list item. Inline code in a paragraph keeps them.
 
 **Migration:** `KnowledgeLinkedMarkdown` no longer takes `keepLineBreaks`, and `remarkKeepLineBreaks` is gone. Remove them: `MarkdownRenderer` keeps line breaks on its own.

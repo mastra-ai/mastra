@@ -1,11 +1,11 @@
 import { TooltipProvider } from '@mastra/playground-ui/components/Tooltip';
 import { MastraReactProvider } from '@mastra/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BuilderAddSkillDialog } from '../builder-add-skill-dialog';
-import { popularSkills, skillFileWithFrontmatter } from './fixtures/builder-registry';
+import { popularSkills, wrappedInstructions } from './fixtures/builder-registry';
 import { server } from '@/test/msw-server';
 
 const BASE_URL = 'http://localhost:4111';
@@ -25,22 +25,22 @@ const renderDialog = () =>
 afterEach(() => cleanup());
 
 describe('BuilderAddSkillDialog', () => {
-  describe('when the picked skill keeps its frontmatter', () => {
+  describe('when the picked skill is wrapped at a column width', () => {
     beforeEach(() => {
       server.use(
         http.get(`${REGISTRY_URL}/popular`, () => HttpResponse.json(popularSkills)),
-        http.get(`${REGISTRY_URL}/preview`, () => HttpResponse.json(skillFileWithFrontmatter)),
+        http.get(`${REGISTRY_URL}/preview`, () => HttpResponse.json(wrappedInstructions)),
       );
     });
 
-    it('sets the fields apart from the instructions, never as a heading', async () => {
+    it('reads a wrapped paragraph as one line', async () => {
       renderDialog();
 
       fireEvent.click(await screen.findByRole('button', { name: /code-review/ }));
-      const frontmatter = await screen.findByTestId('workspace-frontmatter');
+      const paragraph = await screen.findByText(/Read the whole diff before/);
 
-      expect(frontmatter.textContent).toContain('description: Review a pull request before it merges.');
-      expect(within(screen.getByRole('dialog')).queryByRole('heading', { name: /description:/ })).toBeNull();
+      expect(paragraph.textContent).toMatch(/before\s+writing a comment\./);
+      expect(paragraph.querySelector('br')).toBeNull();
     });
   });
 });

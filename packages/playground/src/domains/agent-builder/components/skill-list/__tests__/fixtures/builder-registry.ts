@@ -7,15 +7,7 @@ export const popularSkills: BuilderRegistryPopularResponse = {
   offset: 0,
 };
 
-export const skillFileWithFrontmatter: BuilderRegistryPreviewResponse = {
-  content: `---
-name: code-review
-description: Review a pull request before it merges.
----
-
-# Code review
-
-Read the whole diff before
-writing a comment.
-`,
+/** The server drops the frontmatter of the SKILL.md before it answers. */
+export const wrappedInstructions: BuilderRegistryPreviewResponse = {
+  content: '# Code review\n\nRead the whole diff before\nwriting a comment.',
 };

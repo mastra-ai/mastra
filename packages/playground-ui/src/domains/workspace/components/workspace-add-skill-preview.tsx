@@ -1,4 +1,4 @@
-import { WorkspaceMarkdownPreview } from './workspace-markdown-preview';
+import { MarkdownRenderer } from '@/ds/components/MarkdownRenderer';
 import { ScrollArea } from '@/ds/components/ScrollArea';
 
 export interface WorkspaceAddSkillPreviewProps {
@@ -9,7 +9,9 @@ export interface WorkspaceAddSkillPreviewProps {
 export function WorkspaceAddSkillPreview({ content }: WorkspaceAddSkillPreviewProps) {
   return (
     <ScrollArea className="flex-1">
-      <WorkspaceMarkdownPreview content={content} />
+      <div className="p-4">
+        <MarkdownRenderer hardWrapped>{content}</MarkdownRenderer>
+      </div>
     </ScrollArea>
   );
 }

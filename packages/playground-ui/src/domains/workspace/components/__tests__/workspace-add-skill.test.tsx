@@ -133,36 +133,25 @@ describe('WorkspaceAddSkillList', () => {
 });
 
 describe('WorkspaceAddSkillPreview', () => {
-  const SKILL_MD = `---
-name: code-review
-description: Review a pull request before it merges.
----
-
-# Code review
-
-Read the whole diff before
-writing a comment.
-`;
-
-  it('sets the fields of a SKILL.md apart from its body, never as a heading', () => {
-    render(
-      <TooltipProvider>
-        <WorkspaceAddSkillPreview content={SKILL_MD} />
-      </TooltipProvider>,
-    );
-
-    expect(screen.getAllByRole('heading').map(heading => heading.textContent)).toEqual(['Code review']);
-    expect(screen.getByTestId('workspace-frontmatter').textContent).toContain('name: code-review');
-  });
-
   it('reads a paragraph wrapped in the file as one line', () => {
     render(
       <TooltipProvider>
-        <WorkspaceAddSkillPreview content={SKILL_MD} />
+        <WorkspaceAddSkillPreview content={'# Code review\n\nRead the whole diff before\nwriting a comment.\n'} />
       </TooltipProvider>,
     );
 
     expect(screen.getByText(/Read the whole diff/).querySelector('br')).toBeNull();
+  });
+
+  it('keeps instructions between two rules as prose, never as the fields of the file', () => {
+    render(
+      <TooltipProvider>
+        <WorkspaceAddSkillPreview content={'---\n\nRead the diff first.\n\n---\n\nThen comment.'} />
+      </TooltipProvider>,
+    );
+
+    expect(screen.getByText('Read the diff first.').tagName).toBe('P');
+    expect(screen.getAllByRole('separator')).toHaveLength(2);
   });
 });
 
