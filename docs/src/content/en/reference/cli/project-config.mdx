@@ -88,6 +88,20 @@ Paths use dots for fields and brackets for list positions, counted from 0.
       defaultValue: '{}',
     },
     {
+      name: 'githubApps',
+      type: "Record<key, { preset?: 'code' | 'read_only' }>",
+      description:
+        'GitHub Apps that agents share, up to 10. Setup creates and installs each one once, then attaches it to every agent that names it in vault.github.app. Each must be used by at least one agent. See Vault.',
+      isOptional: true,
+    },
+    {
+      name: 'skills',
+      type: 'Record<key, { name: string; description: string; instructions: string }>',
+      description:
+        'Skills to store in the project, up to 50. name holds up to 64 characters and description up to 200. An agent that lists a skill sees its name and description, and loads the instructions when a task calls for them. Each must be listed by at least one agent.',
+      isOptional: true,
+    },
+    {
       name: 'mcpServers',
       type: 'Record<key, { name: string; url: string }>',
       description:
@@ -196,6 +210,13 @@ Each key under `agents` creates one managed agent. Other parts of the config ref
       defaultValue: '[]',
     },
     {
+      name: 'skills',
+      type: 'key[]',
+      description: 'Up to 20 keys from the top-level skills that this agent can load.',
+      isOptional: true,
+      defaultValue: '[]',
+    },
+    {
       name: 'builtinToolApproval',
       type: 'string[]',
       description: 'Built-in tools that need approval before each call. Each must also be in builtinTools.',
@@ -216,7 +237,7 @@ Each key under `agents` creates one managed agent. Other parts of the config ref
     {
       name: 'vault',
       type: 'AgentVault',
-      description: "The agent's own GitHub App and credentials. See Vault.",
+      description: "The agent's GitHub App and credentials. See Vault.",
       isOptional: true,
     },
     {
@@ -292,9 +313,9 @@ Each agent has its own Vault. The config names each credential and where it can 
   content={[
     {
       name: 'github',
-      type: "{ preset?: 'code' | 'read_only' }",
+      type: "{ preset?: 'code' | 'read_only' } | { app: key }",
       description:
-        'Creates a GitHub App for this agent alone, so its commits, pull requests and reviews show under its own name. code can push branches, open pull requests and post reviews; read_only can only read. Setup asks once for the GitHub organization, then sends you to GitHub to create and install each app. Creating GitHub Apps needs organization admin access.',
+        'preset creates a GitHub App for this agent alone, so its commits, pull requests and reviews show under its own name. app uses a shared one from githubApps instead: its agents act under one name and reach the same repositories. Set one or the other. GitHub does not let an app approve its own pull request, so give an agent that reviews code a different app from the one that writes it. code can push branches, open pull requests and post reviews; read_only can only read. preset defaults to code. Setup asks once for the GitHub organization, then sends you to GitHub to create and install each app. Creating GitHub Apps needs organization admin access.',
       isOptional: true,
     },
     {
@@ -315,6 +336,7 @@ Each grant has a `label` and a `credential` with `type: source` and one of these
 | `gcp-logging` | None | A Google Cloud service-account key. |
 | `gcp-monitoring` | None | A Google Cloud service-account key. |
 | `gcp-asset-inventory` | None | A Google Cloud service-account key. Give the account only the Cloud Asset Viewer role (`roles/cloudasset.viewer`). Google has no read-only scope for this API, so the account's roles are the only limit on what the agent can do with it. |
+| `platform-agent` | `permissions`: 1 or more Platform permissions, such as `agents:read`. | None. Setup doesn't ask for one. |
 
 ## Knowledge pages and files
 

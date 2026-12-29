@@ -1,5 +1,6 @@
 # mastra projects create --config blue-team.project.yaml
-# Pick one repository and install the Security Fixer's and Security Reviewer's GitHub Apps on it only.
+# Setup creates two read-only GitHub Apps. The Security Fixer and Security Reviewer share one: pick
+# one repository and install it there only.
 # Copy the sanitized fields listed in Approved reports into an Intake card. Verify the approval for
 # that revision before moving it to Fix. A board move alone doesn't prove approval.
 # A person applies, tests and merges the reviewed patch. Add the merged commit and sanitized
@@ -19,7 +20,8 @@
 # Authorize Sazabi and Sentry with read-only identities. Supply Blue Leader and the investigator with service
 # accounts that have only Logs Viewer (roles/logging.viewer) and Monitoring Viewer
 # (roles/monitoring.viewer). IAM, not Vault, limits which projects they can read.
-# Install Intel's GitHub App on every repository the team should know about. Supply its own
+# Intel has the other, so it can read more: install it on every repository the team should know
+# about. Supply Intel's own
 # service account with only Cloud Asset Viewer (roles/cloudasset.viewer) on the projects to map.
 # Google has no read-only scope for that API, so a broader role would let Intel change more.
 # To save the first topology, open a chat with Intel and ask it to map the system. Intel keeps
@@ -51,6 +53,9 @@ connections:
     provider: posthog
   tracker:
     provider: linear
+githubApps:
+  remediation:
+    preset: read_only
 mcpServers:
   sazabi:
     name: Sazabi
@@ -430,7 +435,7 @@ agents:
     deployMcp: false
     vault:
       github:
-        preset: read_only
+        app: remediation
   security-reviewer:
     name: Security Reviewer
     description: Reviews the proposed patch and checks the recorded regression results after merge
@@ -457,7 +462,7 @@ agents:
     deployMcp: false
     vault:
       github:
-        preset: read_only
+        app: remediation
 knowledge:
   - key: guidance
     name: Team guidance

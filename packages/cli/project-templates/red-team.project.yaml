@@ -1,8 +1,8 @@
 # mastra projects create --config red-team.project.yaml
 # Finds vulnerabilities in your own code and reproduces them. The Security Tester runs the repository's
 # code in its own sandbox with made-up data. Nothing here contacts a deployed system.
-# Setup creates a read-only GitHub App for every agent except the Security Scout.
-# Install each one only on the repositories you want reviewed.
+# Setup creates one read-only GitHub App, shared by every agent except the Security Scout.
+# Install it only on the repositories you want reviewed.
 # To start, add a card to Code Audits with the repository, the commit and what worries you, then move
 # it to Threat model, or ask Red Leader in Slack and it files the card for you. Red Leader is the
 # team's point of contact: add it to Slack from its agent page and invite it to #red-team, then
@@ -26,6 +26,9 @@ project:
 connections:
   slack:
     provider: slack
+githubApps:
+  source:
+    preset: read_only
 agents:
   threat-modeler:
     name: Red Leader
@@ -83,7 +86,7 @@ agents:
     sharedFiles: read
     vault:
       github:
-        preset: read_only
+        app: source
   code-auditor:
     name: Code Auditor
     description: Reads code for the vulnerabilities an approved plan names and files each finding for review
@@ -172,7 +175,7 @@ agents:
     sharedFiles: write
     vault:
       github:
-        preset: read_only
+        app: source
   security-scout:
     name: Security Scout
     description: Checks submitted reports for scope, completeness and duplicates
@@ -232,7 +235,7 @@ agents:
     sharedFiles: write
     vault:
       github:
-        preset: read_only
+        app: source
   security-tester:
     name: Security Tester
     description: Reproduces a verified finding in its own sandbox with made-up data and saves the proof
@@ -276,7 +279,7 @@ agents:
     sharedFiles: write
     vault:
       github:
-        preset: read_only
+        app: source
 knowledge:
   # Every agent sees this page on every run.
   - key: guidance

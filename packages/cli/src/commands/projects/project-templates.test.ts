@@ -21,10 +21,12 @@ type Template = {
       instructions: string;
       sharedFiles?: 'read' | 'write';
       unattendedEdits?: boolean;
+      vault?: { github?: { app?: string; preset?: string } };
     }
   >;
   connections?: Record<string, { provider: string }>;
   importers?: Record<string, { connection: string }>;
+  githubApps?: Record<string, unknown>;
   mcpServers?: Record<string, unknown>;
   schedules?: Record<string, { agent: string }>;
   factory?: {
@@ -110,6 +112,8 @@ describe('project templates', () => {
       expect(connections).toEqual(expect.arrayContaining(Object.keys(agent.connections ?? {})));
       expect(Object.keys(config.mcpServers ?? {})).toEqual(expect.arrayContaining(Object.keys(agent.mcp ?? {})));
     }
+    const sharedApps = Object.values(config.agents ?? {}).flatMap(({ vault }) => vault?.github?.app ?? []);
+    expect([...new Set(sharedApps)].sort()).toEqual(Object.keys(config.githubApps ?? {}).sort());
     for (const { agent } of Object.values(config.schedules ?? {})) expect(agents).toContain(agent);
     for (const { connection } of Object.values(config.importers ?? {})) expect(connections).toContain(connection);
     if (config.factory?.incidentio) {
