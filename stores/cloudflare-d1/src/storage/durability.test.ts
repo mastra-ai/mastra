@@ -4,6 +4,7 @@ import {
   createSignalAdmissionTest,
   createWorkflowStepGuardTests,
 } from '@internal/storage-test-utils';
+import { Mastra } from '@mastra/core/mastra';
 import type { StorageThreadType } from '@mastra/core/memory';
 import {
   pendingQueueThreadId,
@@ -11,9 +12,12 @@ import {
   RUN_FENCE_CONFLICT_ERROR_ID,
   takenQueueThreadId,
 } from '@mastra/core/storage';
+import * as workflowsApi from '@mastra/core/workflows';
 import type { WorkflowRunState } from '@mastra/core/workflows';
+import * as evented from '@mastra/core/workflows/evented';
 import { Miniflare } from 'miniflare';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { z } from 'zod';
 
 import type { D1Client } from './index';
 import { D1Store } from './index';
@@ -237,6 +241,40 @@ describe('writes from two Workers', () => {
   });
 });
 
+describe('canceling a suspended run', () => {
+  it.each([
+    ['default', 1],
+    ['default', 2],
+    ['evented', 1],
+    ['evented', 2],
+  ] as const)('stores the canceled status on the %s engine, storage v%i', async (engine, storageVersion) => {
+    const id = `cancel-${engine}-${storageVersion}`;
+    const { createStep, createWorkflow } = engine === 'evented' ? evented : workflowsApi;
+    const wait = createStep({
+      id: 'wait',
+      inputSchema: z.any(),
+      outputSchema: z.any(),
+      execute: async ({ suspend }: any) => suspend({}),
+    });
+    const workflow = createWorkflow({ id, inputSchema: z.any(), outputSchema: z.any(), options: { storageVersion } })
+      .then(wait as any)
+      .commit();
+    const mastra = new Mastra({ logger: false, storage: store, workflows: { [id]: workflow as any } });
+    await mastra.startWorkers();
+    onTestFinished(() => mastra.stopWorkers());
+
+    const run = await workflow.createRun();
+    expect((await run.start({ inputData: {} })).status).toBe('suspended');
+    await (await workflow.createRun({ runId: run.runId })).cancel();
+
+    const workflows = (await peer.getStore('workflows'))!;
+    expect(await workflows.loadWorkflowRunStatus({ workflowName: id, runId: run.runId })).toBe('canceled');
+    expect((await workflows.loadWorkflowRunHeader({ workflowName: id, runId: run.runId })) !== null).toBe(
+      storageVersion === 2,
+    );
+  });
+});
+
 describe('storage v2 state that builds on another run', () => {
   const header = (runId: string) => {
     const { context: _context, value: _value, ...rest } = snapshotOf(runId);
@@ -285,6 +323,73 @@ describe('storage v2 state that builds on another run', () => {
     await workflows.deleteWorkflowRunById({ workflowName, runId: parent });
     await workflows.deleteWorkflowRunById({ workflowName, runId: root });
     expect(await workflows.loadWorkflowRunState(run)).toEqual(state);
+  });
+});
+
+/** A binding that runs `before` once, right before the first batch that writes with SQL matching `pattern`. */
+function interruptedBefore(pattern: RegExp, before: () => Promise<unknown>) {
+  const interrupt = vi.fn(before);
+  return {
+    interrupt,
+    binding: {
+      prepare: (sql: string) => ({ bind: (...params: unknown[]) => ({ sql, params }) }),
+      batch: async (statements: { sql: string; params: unknown[] }[]) => {
+        if (!interrupt.mock.calls.length && statements.some(({ sql }) => pattern.test(sql))) await interrupt();
+        return binding.batch(statements.map(({ sql, params }) => binding.prepare(sql).bind(...params)));
+      },
+    } as never,
+  };
+}
+
+describe('a write that lands between the read and the batch of another', () => {
+  it('makes a run refuse to build on state that a cleanup dropped', async () => {
+    const workflows = (await store.getStore('workflows'))!;
+    const parent = { workflowName: 'cleanup', runId: randomUUID() };
+    const child = { workflowName: 'cleanup', runId: randomUUID() };
+    const headerOf = ({ runId }: { runId: string }) => {
+      const { context: _context, value: _value, ...header } = snapshotOf(runId);
+      return header;
+    };
+    const old = await workflows.writeWorkflowRunCheckpoint({
+      ...parent,
+      header: headerOf(parent),
+      steps: {},
+      state: { version: 1 },
+    });
+    const latest = await workflows.appendWorkflowRunEntries({
+      ...parent,
+      header: headerOf(parent),
+      steps: {},
+      state: { version: 2 },
+      startStateSeq: old!.lastSeq + 1,
+    });
+
+    const cleanup = () => workflows.dropUnusedStateEntries({ ...parent, expectedLastSeq: latest!.lastSeq });
+    const { binding: interrupted, interrupt } = interruptedBefore(/^\s*UPDATE .*stateShared = 1/, cleanup);
+    const writer = new D1Store({ id: 'cleanup', binding: interrupted, tablePrefix, disableInit: true });
+    const build = (await writer.getStore('workflows'))!.writeWorkflowRunCheckpoint({
+      ...child,
+      header: headerOf(child),
+      steps: {},
+      stateBase: { ...parent, seq: old!.lastSeq },
+    });
+
+    await expect(build).rejects.toThrow();
+    expect(interrupt).toHaveBeenCalledOnce();
+    expect(await workflows.loadWorkflowRunHeader(child)).toBeNull();
+  });
+
+  it('returns the title that is stored when only the metadata is updated', async () => {
+    const memory = (await store.getStore('memory'))!;
+    const thread = await memory.saveThread({ thread: createSampleThread() as StorageThreadType });
+    const rename = () => memory.updateThread({ id: thread.id, title: 'renamed' });
+    const { binding: interrupted, interrupt } = interruptedBefore(/^\s*UPDATE .*_threads/, rename);
+    const writer = new D1Store({ id: 'title', binding: interrupted, tablePrefix, disableInit: true });
+
+    const updated = await (await writer.getStore('memory'))!.updateThread({ id: thread.id, metadata: { seen: true } });
+    expect(interrupt).toHaveBeenCalledOnce();
+    expect(updated).toMatchObject({ title: 'renamed', metadata: { seen: true } });
+    expect(await memory.getThreadById({ threadId: thread.id })).toMatchObject({ title: 'renamed' });
   });
 });
 

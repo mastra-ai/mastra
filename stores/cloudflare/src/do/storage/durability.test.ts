@@ -4,8 +4,12 @@ import { DatabaseSync } from 'node:sqlite';
 import type { SQLInputValue } from 'node:sqlite';
 import type { DurableObjectStorage } from '@cloudflare/workers-types';
 import { createSampleThread } from '@internal/storage-test-utils';
+import { Mastra } from '@mastra/core/mastra';
 import type { MastraDBMessage, StorageThreadType } from '@mastra/core/memory';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import * as workflowsApi from '@mastra/core/workflows';
+import * as evented from '@mastra/core/workflows/evented';
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { z } from 'zod';
 
 import { CloudflareDOStorage } from '../index';
 import { startDurableObject } from './__tests__/workerd';
@@ -68,6 +72,39 @@ describe('in a Durable Object', async () => {
       workingMemory: 'notes',
       metadata: { plan: 'pro' },
     });
+  });
+
+  it.each([
+    ['default', 1],
+    ['default', 2],
+    ['evented', 1],
+    ['evented', 2],
+  ] as const)('stores the canceled status of a suspended run, %s engine, storage v%i', async (engine, version) => {
+    const id = `cancel-${engine}-${version}`;
+    const { createStep, createWorkflow } = engine === 'evented' ? evented : workflowsApi;
+    const wait = createStep({
+      id: 'wait',
+      inputSchema: z.any(),
+      outputSchema: z.any(),
+      execute: async ({ suspend }: any) => suspend({}),
+    });
+    const options = { storageVersion: version };
+    const workflow = createWorkflow({ id, inputSchema: z.any(), outputSchema: z.any(), options })
+      .then(wait as any)
+      .commit();
+    const mastra = new Mastra({ logger: false, storage: store, workflows: { [id]: workflow as any } });
+    await mastra.startWorkers();
+    onTestFinished(() => mastra.stopWorkers());
+
+    const run = await workflow.createRun();
+    expect((await run.start({ inputData: {} })).status).toBe('suspended');
+    await (await workflow.createRun({ runId: run.runId })).cancel();
+
+    const workflows = (await other.getStore('workflows'))!;
+    expect(await workflows.loadWorkflowRunStatus({ workflowName: id, runId: run.runId })).toBe('canceled');
+    expect((await workflows.loadWorkflowRunHeader({ workflowName: id, runId: run.runId })) !== null).toBe(
+      version === 2,
+    );
   });
 
   it('saves none of a batch of messages when one of them fails', async () => {

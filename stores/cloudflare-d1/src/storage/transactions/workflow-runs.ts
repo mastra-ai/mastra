@@ -1131,6 +1131,11 @@ export class WorkflowRunTransactions {
           sql: `DELETE FROM ${this.tables.entries} WHERE ${THIS_RUN} AND seq IN (SELECT value FROM json_each(?))`,
           params: [...key, JSON.stringify(unused)],
         },
+        // Tells a run about to build on one of these versions to look again.
+        {
+          sql: `UPDATE ${this.tables.runs} SET rev = ? WHERE ${THIS_RUN}`,
+          params: [crypto.randomUUID(), ...key],
+        },
       ],
       result: () => undefined,
     };

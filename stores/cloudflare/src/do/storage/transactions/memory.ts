@@ -166,11 +166,12 @@ export class MemoryTransactions {
         {
           sql: `UPDATE ${this.tables.threads} SET ${Object.keys(set)
             .map(column => `${column} = ?`)
-            .join(', ')} WHERE id = ?`,
+            .join(', ')} WHERE id = ? RETURNING title`,
           params: [...Object.values(set), stored.id],
         },
       ],
-      result: () => ({ ...stored, title: title ?? stored.title, metadata: merged, updatedAt }),
+      // The title can be newer than the one read above, which only guards the metadata.
+      result: ([updated]) => ({ ...stored, title: updated![0]!.title as string, metadata: merged, updatedAt }),
     };
   }
 
