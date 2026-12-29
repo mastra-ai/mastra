@@ -2833,7 +2833,7 @@ export class MastraFactory {
                         sourceControl: sourceControlStorage.forIntegration(githubIntegration.id),
                         workItems: workItemsStorage,
                         reviewerName: process.env.FACTORY_REVIEW_STATUS_NAME?.trim() || 'Factory',
-                        ...reviewStatusAnimationFromEnv(process.env),
+                        animation: reviewStatusAnimationFromEnv(process.env),
                       }),
                     }
                   : {}),

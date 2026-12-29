@@ -386,7 +386,7 @@ describe('Work pull request review', () => {
           },
         },
         reviewerName: 'Shipyard',
-        gifUrl: 'https://assets.test/reviewing.gif',
+        animation: { url: 'https://assets.test/reviewing.gif', width: 204 },
       });
       const run = {
         orgId: 'org-1',
