@@ -1,6 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useRef } from 'react';
 import type { ComponentProps, ReactNode } from 'react';
-import type { Components, ExtraProps } from 'react-markdown';
 
 import { bodyHeadings } from '../lib/bodyHeadings';
 import { scopeTitle } from '../lib/pageAddress';
@@ -42,6 +41,7 @@ import { Breadcrumb, Crumb } from '@/ds/components/Breadcrumb';
 import { Button } from '@/ds/components/Button';
 import { DataKeysAndValues } from '@/ds/components/DataKeysAndValues';
 import { MarkdownRenderer } from '@/ds/components/MarkdownRenderer';
+import type { MarkdownComponents, MarkdownElementProps } from '@/ds/components/MarkdownRenderer';
 import { Metadata } from '@/ds/components/Metadata';
 import { RelativeTimestamp } from '@/ds/components/RelativeTimestamp';
 import { ScrollArea } from '@/ds/components/ScrollArea';
@@ -115,7 +115,7 @@ const BodyLinks = createContext<{
  * A `[[ref]]` from a page body: the page's name as a link when a loaded page answers to the ref, the ref
  * itself in a quiet style when none does. Every other `<span>` the markdown makes passes through.
  */
-function BodySpan({ node, ...props }: ComponentProps<'span'> & ExtraProps) {
+function BodySpan({ node, ...props }: ComponentProps<'span'> & MarkdownElementProps) {
   const links = useContext(BodyLinks);
   const rawRef = node?.properties[KNOWLEDGE_REF_PROPERTY];
   if (typeof rawRef !== 'string' || !links) return <span {...props} />;
@@ -184,7 +184,7 @@ export function PeekCount({ label, value }: { label: string; value: ReactNode })
     </div>
   );
 }
-const BODY_COMPONENTS: Components = { span: BodySpan };
+const BODY_COMPONENTS: MarkdownComponents = { span: BodySpan };
 
 /** Markdown with `[[ref]]` page links, as a page body draws it, for text outside a page body (sequence items). */
 export function KnowledgeLinkedMarkdown({
