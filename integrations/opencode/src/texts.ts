@@ -202,6 +202,7 @@ export const SETTINGS_UNREACHABLE =
   'These settings cannot be changed while a session on another server is in front. Switch to a session on this computer, then open them again.';
 export const SETTINGS_PAGE_DESCRIPTION = `These thresholds apply to sessions on this computer's server. ${FROM_NEXT_MESSAGE}`;
 export const CHANGED_HERE_LABEL = 'Changed here';
+export const DEFAULT_PLACEHOLDER = 'Default';
 export const projectDefault = (percent: number) =>
   `Default: ${percent}% of the model's context window, or the project's plugin option.`;
 export const SETTINGS_KEYWORDS = 'observational memory observer reflector threshold tokens';

@@ -44,8 +44,10 @@ function draw({ Popover, Layout }: WindowServices, store: Store, actions: Action
   const status = session?.status;
   const explanation = phaseExplanation(session);
   const activity = recentActivity(session?.activity ?? [], ACTIVITY_SHOWN);
-  // A failed step records its error in both places at once; the activity says more.
-  const lastError = status?.lastError?.at === activity[0]?.at ? undefined : status?.lastError;
+  // A failed step records its error in both places; the activity says more.
+  const newest = activity[0];
+  const error = status?.lastError?.message;
+  const repeated = error !== undefined && newest?.kind === 'failure' && newest.text.endsWith(error);
   const canAttach =
     (status?.reason === 'backlog' || status?.reason === 'detached') &&
     status.attach === undefined &&
@@ -82,8 +84,7 @@ function draw({ Popover, Layout }: WindowServices, store: Store, actions: Action
           ui.text(texts.MEMORY, look.TITLE),
           ui.text(statusSummary(session, texts.DESKTOP_HINTS), { ...MUTED, tabular: true }),
           explanation !== undefined && ui.text(explanation, HINT),
-          lastError !== undefined &&
-            ui.text(look.breakable(lastError.message, LONGEST_WORD), { ...ERROR, selectable: true }),
+          error !== undefined && !repeated && look.copyable(error, LONGEST_WORD, ERROR),
         ]),
         status?.models !== undefined &&
           ui.col({ key: 'models', w: 'full', gap: 4 }, [
@@ -135,10 +136,11 @@ function modelRow(role: string, model: string): UiNode {
 
 function activityRow(entry: RpcActivity, index: number): UiNode {
   const failed = entry.kind === 'failure';
+  const text = activityText(entry);
   return ui.row({ key: `activity-${index}`, w: 'full', gap: 8, align: 'start' }, [
     ui.text(relativeTime(entry.at, Date.now()), { ...SMALL, color: 'text-faint', tabular: true, noWrap: true, w: 28 }),
     ui.col({ grow: 1, shrink: true, minW: 0 }, [
-      ui.text(look.breakable(activityText(entry), LONGEST_WORD), failed ? ERROR : BODY),
+      failed ? look.copyable(text, LONGEST_WORD, ERROR) : ui.text(look.breakable(text, LONGEST_WORD), BODY),
       failed && ui.text(texts.failureHint(entry.role), HINT),
     ]),
   ]);

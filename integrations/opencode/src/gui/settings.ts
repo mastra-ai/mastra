@@ -29,7 +29,7 @@ export function addSettings(ctx: WindowContext, store: Store): void {
   const local = { server: LOCAL_SERVER };
   // Counts openings: an answer for an earlier one is dropped.
   let visit = 0;
-  let loading = false;
+  let requested = false;
   let settings: SettingsView | undefined;
   let failure: string | undefined;
 
@@ -47,7 +47,7 @@ export function addSettings(ctx: WindowContext, store: Store): void {
   // The next opening then loads again, and the page never reloads under what the user types.
   const forget = () => {
     visit++;
-    loading = false;
+    requested = false;
     settings = undefined;
     failure = undefined;
     for (const field of fields) field.error = undefined;
@@ -56,10 +56,10 @@ export function addSettings(ctx: WindowContext, store: Store): void {
 
   // `App.RouteChanged` fires up to a minute late when the user moves within Settings
   // (shell/panels/fast_keys.rs in OpenCode 2.7.0), so the page looks for itself while it is open.
-  const watchClosing = () => {
-    let open = false;
+  const isOpen = () => App.Route().settingsPage === `${ctx.id}.${SETTINGS_PAGE}`;
+  const watchClosing = (open: boolean) => {
     const timer = setInterval(() => {
-      if (App.Route().settingsPage === `${ctx.id}.${SETTINGS_PAGE}`) open = true;
+      if (isOpen()) open = true;
       else if (open) {
         clearInterval(timer);
         forget();
@@ -67,8 +67,8 @@ export function addSettings(ctx: WindowContext, store: Store): void {
     }, CLOSED_CHECK);
   };
 
-  const load = async () => {
-    watchClosing();
+  const load = async (open: boolean) => {
+    watchClosing(open);
     const current = visit;
     try {
       const answer = await store.call('settings.get', {}, local);
@@ -128,6 +128,7 @@ export function addSettings(ctx: WindowContext, store: Store): void {
               key: `${id}-field`,
               editor,
               label: threshold.title,
+              placeholder: texts.DEFAULT_PLACEHOLDER,
               w: 96,
               invalid: error !== undefined,
               onSubmit: () => void save(field),
@@ -141,8 +142,16 @@ export function addSettings(ctx: WindowContext, store: Store): void {
               onPress: () => void save(field),
             }),
           ]),
-          isOverridden(current, threshold.key) &&
-            ui.text(texts.CHANGED_HERE_LABEL, { key: `${id}-changed`, size: 12, lineHeight: 16, color: 'text-muted' }),
+          // Its line is always there, so the field stays in place after a save.
+          ui.row({ h: 16 }, [
+            isOverridden(current, threshold.key) &&
+              ui.text(texts.CHANGED_HERE_LABEL, {
+                key: `${id}-changed`,
+                size: 12,
+                lineHeight: 16,
+                color: 'text-muted',
+              }),
+          ]),
         ]),
       ),
       // Pulled into the row's 20-point bottom padding, to sit under the description.
@@ -155,9 +164,11 @@ export function addSettings(ctx: WindowContext, store: Store): void {
     const current = settings;
     if (current !== undefined) return fields.map(field => row(field, current));
     if (failure !== undefined) return [note(ui.text(failure, ERROR))];
-    if (!loading) {
-      loading = true;
-      task.defer(load);
+    if (!requested) {
+      requested = true;
+      // Read now: the page can close before the first look at it.
+      const open = isOpen();
+      task.defer(() => void load(open));
     }
     return [note(ui.loader())];
   };

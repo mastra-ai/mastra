@@ -45,25 +45,20 @@ const element = type => (props, children) => ({
 const withText = type => (content, props) => ({ type, props: props ?? {}, children: [String(content)] });
 const ui = {
   ...Object.fromEntries(
-    'box row col divider button field loader settingsRow settingsList dialogHeader'
+    'box row col divider button field loader code settingsRow settingsList dialogHeader'
       .split(' ')
       .map(type => [type, element(type)]),
   ),
   text: withText('text'),
   icon: name => ({ type: 'icon', props: { name }, children: [] }),
-  rich: (items, props) => ({
-    type: 'rich',
-    props,
-    children: [items.map(item => (typeof item === 'object' ? item.text : item || '')).join('')],
-  }),
 };
 
 /** What a person reads, one entry per text. */
 export function textsOf(node) {
   if (typeof node === 'string') return [node];
   if (!node) return [];
-  const { title, description, text } = node.props;
-  return [title, description, text, ...node.children.flatMap(textsOf)].filter(Boolean);
+  const { title, description, text, content } = node.props;
+  return [title, description, text, content, ...node.children.flatMap(textsOf)].filter(Boolean);
 }
 
 export function find(node, match) {

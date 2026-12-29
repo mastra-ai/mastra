@@ -4,7 +4,7 @@ import { observationLines, recordLine } from '../ui/format.js';
 import type { ObservationLine, ObservationPriority } from '../ui/format.js';
 import { serverMissing } from '../ui/rpc-client.js';
 import { ui } from './host.js';
-import { BODY, breakable, ERROR, minute, MUTED } from './look.js';
+import { BODY, copyable, ERROR, minute, MUTED } from './look.js';
 import type { Store, Target } from './store.js';
 
 const DIALOG = 'observations';
@@ -12,6 +12,8 @@ const DIALOG = 'observations';
 // A line's marker column and the gap after it, so a step's marker sits under its parent's text.
 const MARKER = 14;
 const GAP = 6;
+/** Centers the arrow in the marker column: a small button has its 16-point icon 9 points in. */
+const TOGGLE_SHIFT = MARKER / 2 - (9 + 16 / 2);
 /** About what a line of the dialog fits, in characters. */
 const LONGEST_WORD = 80;
 
@@ -31,39 +33,30 @@ export function addObservations(ctx: WindowContext, store: Store): (target: Targ
   let error: string | undefined;
   let more = false;
 
-  const lines = ({ observations, currentTask, suggestedResponse }: Observations): UiNode[] => {
+  const lines = ({ observations, currentTask, suggestedResponse }: Observations): (UiNode | undefined | false)[] => {
     const nodes = observationLines(observations ?? '').map(line);
     if (!currentTask && !suggestedResponse) return nodes;
     // Not `ui.collapsible`: its arrow shows only on hover, so a closed one reads as plain text.
-    const toggle = ui.row(
-      {
+    const toggle = ui.row({ key: 'more-row', mt: 12, ml: TOGGLE_SHIFT }, [
+      ui.button({
         key: 'observations-more',
-        role: 'button',
+        variant: 'ghost-muted',
+        size: 'small',
+        icon: more ? 'outline-chevron-down' : 'outline-chevron-right',
+        text: texts.MORE_SUMMARY,
         label: more ? texts.MORE_EXPANDED : texts.MORE_COLLAPSED,
-        focusable: true,
-        mt: 12,
-        gap: GAP,
-        align: 'center',
-        radius: 4,
-        hover: 'surface-hover',
         onPress: () => {
           more = !more;
           changed.Fire();
         },
-      },
-      [
-        ui.icon(more ? 'outline-chevron-down' : 'outline-chevron-right', { size: MARKER, color: 'text-muted' }),
-        ui.text(texts.MORE_SUMMARY, { ...MUTED, weight: 'medium' }),
-      ],
-    );
-    return more
-      ? [
-          ...nodes,
-          toggle,
-          ...section(texts.CURRENT_TASK, currentTask),
-          ...section(texts.SUGGESTED_RESPONSE, suggestedResponse),
-        ]
-      : [...nodes, toggle];
+      }),
+    ]);
+    return [
+      ...nodes,
+      toggle,
+      more && section(texts.CURRENT_TASK, currentTask),
+      more && section(texts.SUGGESTED_RESPONSE, suggestedResponse),
+    ];
   };
 
   const body = (shown: Observations | undefined): UiNode => {
@@ -133,34 +126,26 @@ export function addObservations(ctx: WindowContext, store: Store): (target: Targ
   };
 }
 
-function section(title: string, text: string | undefined): UiNode[] {
-  if (!text) return [];
-  return [
-    ui.col({ key: title, w: 'full', gap: 4, pl: MARKER + GAP, pt: 8 }, [
-      ui.text(title, { ...MUTED, weight: 'medium' }),
-      ui.text(breakable(text.trim(), LONGEST_WORD), { ...MUTED, selectable: true }),
-    ]),
-  ];
+function section(title: string, text: string | undefined): UiNode | undefined {
+  if (!text) return undefined;
+  return ui.col({ key: title, w: 'full', gap: 4, pl: MARKER + GAP, pt: 8 }, [
+    ui.text(title, { ...MUTED, weight: 'medium' }),
+    copyable(text.trim(), LONGEST_WORD, MUTED),
+  ]);
 }
 
-// The marker has a column of its own, so a wrapped line continues under the text.
+// The marker and the time have columns of their own, so a wrapped line continues under the text.
 function line(item: ObservationLine, index: number): UiNode {
   const key = `line-${index}`;
   if (item.kind === 'date') return ui.text(item.text, { key, ...MUTED, ...(index === 0 ? {} : { pt: 8 }) });
   const pl = item.depth * (MARKER + GAP);
-  const words = breakable(item.text, LONGEST_WORD);
-  if (item.kind === 'text') return ui.text(words, { key, ...BODY, pl, selectable: true });
-  const text = item.kind === 'step' ? MUTED : BODY;
+  if (item.kind === 'text') return copyable(item.text, LONGEST_WORD, BODY, { key, pl });
+  const style = item.kind === 'step' ? MUTED : BODY;
   return ui.row({ key, w: 'full', pl, gap: GAP, align: 'start' }, [
-    ui.row({ w: MARKER, h: text.lineHeight, center: true }, [marker(item)]),
-    ui.rich([item.time !== undefined && { text: `${item.time} `, color: 'text-muted' }, words], {
-      ...text,
-      tabular: true,
-      grow: 1,
-      shrink: true,
-      minW: 0,
-      selectable: true,
-    }),
+    ui.row({ w: MARKER, h: style.lineHeight, center: true }, [marker(item)]),
+    // Not on the whole line: tabular figures widen its hyphens too.
+    item.time !== undefined && ui.text(item.time, { ...MUTED, wrap: false, tabular: true, selectable: true }),
+    copyable(item.text, LONGEST_WORD, style, { grow: 1, shrink: true, minW: 0 }),
   ]);
 }
 

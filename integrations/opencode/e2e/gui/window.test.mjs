@@ -158,7 +158,7 @@ describe('memory menu', () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     const now = Date.now();
     await start(
-      answers({ phase: 'observing', lastError: { message: 'The Observer failed.', at: now - 1 } }, [
+      answers({ phase: 'observing', lastError: { message: 'The Observer failed.', at: now } }, [
         { at: now - 120_000, kind: 'observation', text: 'Observed 14 messages' },
         { at: now, kind: 'failure', text: 'Reflector timed out', role: 'reflector' },
       ]),
@@ -186,11 +186,24 @@ describe('memory menu', () => {
     vi.setSystemTime(now + 60_000);
     expect(textsOf(app.menu())).toContain('3m');
 
-    // The same failure as the newest activity, in the same words.
+    // The newest activity already says it, until something else happens.
     app.emit('local', 'status.changed', {
-      status: status('ses_a', { lastError: { message: 'Reflector timed out', at: now } }),
+      status: status('ses_a', { lastError: { message: 'timed out', at: now - 1 } }),
     });
-    expect(textsOf(app.menu()).filter(text => text === 'Reflector timed out')).toHaveLength(1);
+    expect(textsOf(app.menu())).not.toContain('timed out');
+    app.emit('local', 'activity', {
+      sessionID: 'ses_a',
+      at: now + 1,
+      kind: 'observation',
+      text: 'Observed 2 messages',
+    });
+    expect(textsOf(app.menu())).toContain('timed out');
+  });
+
+  it('shows a long word of an error as it is, for a clean copy', async () => {
+    const message = `No answer from https://example.com/${'x'.repeat(40)}`;
+    await start(answers({ lastError: { message, at: 1 } }));
+    expect(textsOf(app.menu())).toContain(message);
   });
 
   it('clears memory only after the user confirms', async () => {
@@ -244,7 +257,8 @@ describe('observations dialog', () => {
       'Memory observations',
       '4.2k tokens, reflected 1x',
       'Dec 11, 2026',
-      '14:33 User wants the GUI pill',
+      '14:33',
+      'User wants the GUI pill',
       '-',
       'asked for one row',
       'Current task and suggested response',
@@ -370,6 +384,17 @@ describe('settings page', () => {
     expect(field(MESSAGES).editor.Text()).toBe('25000');
     expect(field('Observations before reflection').invalid).toBe(false);
     expect(reads()).toBe(3);
+
+    // Closed again before the page first looks whether it still is open.
+    await close();
+    app.openSettings();
+    app.settings();
+    await vi.advanceTimersByTimeAsync(100);
+    await close();
+    answer = () => ({ values: { ...defaults, messageTokens: 26_000 }, defaults });
+    await open();
+    expect(field(MESSAGES).editor.Text()).toBe('26000');
+    expect(reads()).toBe(5);
   });
 
   it("says memory is not installed on this computer's server after waiting for a cold one", async () => {
