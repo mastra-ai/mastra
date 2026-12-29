@@ -684,6 +684,7 @@ export class ObserverRunner {
           {
             requestContext,
             observabilityContext,
+            resourceId: messagesByThread.get(threadId)?.[0]?.resourceId,
             priorCurrentTask: priorMetadataByThread?.get(threadId)?.currentTask,
             priorSuggestedResponse: priorMetadataByThread?.get(threadId)?.suggestedResponse,
             priorThreadTitle: priorMetadataByThread?.get(threadId)?.threadTitle,
