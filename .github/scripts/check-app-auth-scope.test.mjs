@@ -728,6 +728,49 @@ test('rejects a ref guard that can be skipped, ignored, or compares something el
   }
 });
 
+test('rejects a guard whose exit 1 does not run on a mismatch', () => {
+  const env = `      - env:
+          REF: \${{ github.ref }}
+        run: |
+`;
+  const guards = {
+    'prints only': `${env}          if [ "$REF" != "refs/heads/main" ]; then echo "wrong ref"; fi
+          some-command || exit 1`,
+    'exit in else': `${env}          if [ "$REF" != "refs/heads/main" ]; then
+            echo "wrong ref"
+          else
+            exit 1
+          fi`,
+    'exit on success': `${env}          [ "$REF" != "refs/heads/main" ] || exit 1`,
+  };
+  for (const [name, guard] of Object.entries(guards)) {
+    const { problems } = checkWorkflow('publish.yml', refJob("github.ref == 'refs/heads/main'", guard));
+    assert.equal(problems.length, 1, name);
+  }
+});
+
+test('accepts guards that exit on a mismatch in other common shapes', () => {
+  const env = `      - env:
+          REF: \${{ github.ref }}
+        run: |
+`;
+  for (const guard of [
+    `${env}          [ "$REF" != "refs/heads/main" ] && exit 1`,
+    `${env}          [[ "$REF" != "refs/heads/main" ]] && { echo "::error::wrong ref"; exit 1; }`,
+    `${env}          if [[ $REF != 'refs/heads/main' ]]
+          then
+            echo "::error::wrong ref"
+            exit 1
+          fi`,
+  ]) {
+    assert.deepEqual(
+      checkWorkflow('publish.yml', refJob("github.ref == 'refs/heads/main'", guard)).problems,
+      [],
+      guard,
+    );
+  }
+});
+
 test('accepts a guard on $GITHUB_REF itself', () => {
   const guard = `      - run: |
           if [ "$GITHUB_REF" != "refs/heads/main" ]; then exit 1; fi`;

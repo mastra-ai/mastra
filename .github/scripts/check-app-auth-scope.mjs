@@ -291,10 +291,18 @@ function checkRefGuard(file, jobId, job) {
   const first = job?.steps?.[0];
   const run = String(first?.run ?? '');
   // A guard that can be skipped or whose failure is ignored doesn't stop the job.
-  const runs = first && first.if === undefined && !first['continue-on-error'] && /\bexit\s+1\b/.test(run);
+  const runs = first && first.if === undefined && !first['continue-on-error'];
   const variables = refVariables(first).map(escape).join('|');
-  const guarded = ref =>
-    runs && new RegExp(`["']?\\$\\{?(${variables})\\}?["']?\\s*!=\\s*["']${escape(ref)}["']`).test(run);
+  // The exit has to be what runs on a mismatch: inside `if [ ... != ref ]; then ... fi`
+  // (before any else/elif), or chained as `[ ... != ref ] && exit 1` / `&& { ...; exit 1; }`.
+  const guarded = ref => {
+    if (!runs) return false;
+    const test = `\\[\\[?\\s*["']?\\$\\{?(?:${variables})\\}?["']?\\s*!=\\s*["']${escape(ref)}["']\\s*\\]\\]?`;
+    const branch = new RegExp(`\\bif\\s+${test}\\s*(?:;|\\n)\\s*then\\b((?:(?!\\b(?:fi|else|elif)\\b)[\\s\\S])*)`);
+    const chained = new RegExp(`${test}\\s*&&\\s*(?:exit\\s+1\\b|\\{[^}]*\\bexit\\s+1\\b[^}]*\\})`);
+    const body = run.match(branch)?.[1];
+    return (body !== undefined && /(?:^|[\s;])exit\s+1\b/.test(body)) || chained.test(run);
+  };
   return refs
     .filter(ref => !guarded(ref))
     .map(
