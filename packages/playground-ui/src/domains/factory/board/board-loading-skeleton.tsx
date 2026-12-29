@@ -45,20 +45,15 @@ export function BoardLoadingSkeleton({ layout }: { layout: BoardLayout }) {
   );
 }
 
-/** The board's toolbar while the board loads: its views, search and actions as placeholders. */
+/** The board's toolbar while the board loads: its layout, view, filter, search and actions as placeholders. */
 export function BoardToolbarSkeleton() {
   return (
     <BoardViewControlsLayout
-      views={
+      view={
         <>
-          <div className="flex items-center gap-1.5">
-            <Skeleton shape="pill" className="h-control-sm w-20" />
-            <Skeleton shape="circle" className="size-control-sm" />
-          </div>
-          <div className="flex shrink-0 items-center gap-2">
-            <Skeleton shape="pill" className="h-control-sm w-13.5" />
-            <Skeleton shape="circle" className="size-control-sm" />
-          </div>
+          <Skeleton shape="circle" className="size-control-sm" />
+          <Skeleton shape="pill" className="h-control-sm w-24" />
+          <Skeleton shape="circle" className="size-control-sm" />
         </>
       }
       search={<Skeleton shape="circle" className="size-control-sm" />}
