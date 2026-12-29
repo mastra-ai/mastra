@@ -236,6 +236,29 @@ describe('MySQL pending signals across two processes', async () => {
     expect(await memory.listPendingSignals({ threadId: thread.id })).toMatchObject([{ resourceId: thread.resourceId }]);
   });
 
+  it('keeps messages of threads named like a queue in upper case out of its signals', async () => {
+    const thread = await newThread();
+    const lookalikes = await Promise.all(
+      ['PENDING', 'TAKEN', 'QUEUED'].map(state => newThread(`MASTRA-QUEUE:${state}:${thread.id}`)),
+    );
+    const messages = lookalikes.map(({ id, resourceId }) => createSampleMessageV2({ threadId: id, resourceId }));
+    await memory.saveMessages({ messages });
+    const [signal] = await sendMany(thread, 1);
+    const runId = newRun();
+
+    expect(await pendingIds(thread)).toEqual([signal!.id]);
+    expect(await memory.cancelPendingSignals({ threadId: thread.id, ids: ids(messages) })).toEqual([]);
+    await memory.setSignalRun({ threadId: thread.id, runId });
+    expect(ids(await claim(thread, runId))).toEqual([signal!.id]);
+    await memory.closeSignalRun({ threadId: thread.id, runId, consumedIds: [signal!.id, ...ids(messages)] });
+    await memory.deleteThread({ threadId: thread.id });
+
+    for (const [index, lookalike] of lookalikes.entries()) {
+      const listed = await memory.listMessages({ threadId: lookalike.id });
+      expect(ids(listed.messages)).toEqual([messages[index]!.id]);
+    }
+  });
+
   it('orders signals sent at the same time by id in code unit order', async () => {
     const thread = await newThread();
     const createdAt = new Date(++clock);

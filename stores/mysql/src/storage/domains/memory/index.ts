@@ -130,9 +130,10 @@ function emitValidationError(message: string): MastraError {
 
 /**
  * The columns' collation ignores case, so a thread named like another thread's queue but in upper
- * case would match its queued signals. Reads and writes by thread add this byte-wise test.
+ * case would match its queued signals. Reads and writes by thread or by queue add this byte-wise test.
  */
-const NOT_QUEUED = `thread_id COLLATE utf8mb4_0900_bin NOT LIKE '${QUEUE_THREAD_PREFIX}%'`;
+const QUEUED = `thread_id COLLATE utf8mb4_0900_bin LIKE '${QUEUE_THREAD_PREFIX}%'`;
+const NOT_QUEUED = `NOT (${QUEUED})`;
 
 /** Ids per `IN (...)` list, keeping each prepared statement small. */
 const ID_BATCH_SIZE = 500;
@@ -1277,7 +1278,7 @@ export class MemoryMySQL extends MemoryStorage {
       await inTransaction(this.pool, async q => {
         await this.#lockThreads(q, [threadId]);
         await q.execute(`DELETE FROM ${MESSAGES} WHERE thread_id = ? AND ${NOT_QUEUED}`, [threadId]);
-        await q.execute(`DELETE FROM ${MESSAGES} WHERE thread_id IN (?, ?, ?)`, [
+        await q.execute(`DELETE FROM ${MESSAGES} WHERE thread_id IN (?, ?, ?) AND ${QUEUED}`, [
           pendingQueueThreadId(threadId),
           takenQueueThreadId(threadId),
           queuedQueueThreadId(threadId),
@@ -1386,7 +1387,7 @@ export class MemoryMySQL extends MemoryStorage {
             `INSERT INTO ${MESSAGES} (id, thread_id, content, role, type, createdAt, resourceId)
              VALUES (?, ?, ?, ?, ?, ?, ?)
              ON DUPLICATE KEY UPDATE
-               createdAt = IF(thread_id IN (
+               createdAt = IF(${QUEUED} AND thread_id IN (
                  CONCAT('${pendingQueueThreadId('')}', VALUES(thread_id)),
                  CONCAT('${takenQueueThreadId('')}', VALUES(thread_id)),
                  CONCAT('${queuedQueueThreadId('')}', VALUES(thread_id))
@@ -2195,15 +2196,15 @@ export class MemoryMySQL extends MemoryStorage {
 
   /** Moves every row under one of a thread's queue ids to another. The caller holds the thread exclusively. */
   async #moveSignals(q: Queryable, from: string, to: string): Promise<void> {
-    await q.execute(`UPDATE ${MESSAGES} SET thread_id = ? WHERE thread_id = ?`, [to, from]);
+    await q.execute(`UPDATE ${MESSAGES} SET thread_id = ? WHERE thread_id = ? AND ${QUEUED}`, [to, from]);
   }
 
   /** The given ids that name a pending or queued row of the thread. The caller holds the thread exclusively. */
   async #waitingSignalIds(q: Queryable, threadId: string, ids: string[]): Promise<Set<string>> {
-    const [rows] = await q.execute<RowDataPacket[]>(`SELECT id FROM ${MESSAGES} WHERE thread_id IN (?, ?) FOR UPDATE`, [
-      pendingQueueThreadId(threadId),
-      queuedQueueThreadId(threadId),
-    ]);
+    const [rows] = await q.execute<RowDataPacket[]>(
+      `SELECT id FROM ${MESSAGES} WHERE thread_id IN (?, ?) AND ${QUEUED} FOR UPDATE`,
+      [pendingQueueThreadId(threadId), queuedQueueThreadId(threadId)],
+    );
     const waiting = new Set(rows.map(row => String(row.id)));
     return new Set(ids.filter(id => waiting.has(id)));
   }
@@ -2405,7 +2406,7 @@ export class MemoryMySQL extends MemoryStorage {
         await this.#moveSignals(q, pendingQueueThreadId(threadId), takenQueueThreadId(threadId));
         // Includes rows of a run that ended without its close: taken rows belong to the thread.
         const [rows] = await q.execute<RowDataPacket[]>(
-          `SELECT id, thread_id, content, role, type, createdAt, resourceId FROM ${MESSAGES} WHERE thread_id = ?`,
+          `SELECT id, thread_id, content, role, type, createdAt, resourceId FROM ${MESSAGES} WHERE thread_id = ? AND ${QUEUED}`,
           [takenQueueThreadId(threadId)],
         );
         const consumed = new Set(consumedIds);
@@ -2455,9 +2456,10 @@ export class MemoryMySQL extends MemoryStorage {
   /** Deletes the taken rows a run consumed and, with `release`, gives the others back as pending. */
   async #settleTakenSignals(q: Queryable, threadId: string, consumedIds: string[], release: boolean): Promise<void> {
     const takenThreadId = takenQueueThreadId(threadId);
-    const [rows] = await q.execute<RowDataPacket[]>(`SELECT id FROM ${MESSAGES} WHERE thread_id = ? FOR UPDATE`, [
-      takenThreadId,
-    ]);
+    const [rows] = await q.execute<RowDataPacket[]>(
+      `SELECT id FROM ${MESSAGES} WHERE thread_id = ? AND ${QUEUED} FOR UPDATE`,
+      [takenThreadId],
+    );
     const consumed = new Set(consumedIds);
     const settled = rows.map(row => String(row.id)).filter(id => consumed.has(id));
     await forIdBatches(settled, (placeholders, batch) =>
@@ -2498,7 +2500,7 @@ export class MemoryMySQL extends MemoryStorage {
       // One statement, so the rows and the thread's resource come from one snapshot.
       const [rows] = await this.pool.execute<RowDataPacket[]>(
         `SELECT m.id, m.thread_id, m.content, m.role, m.type, m.createdAt, t.resourceId AS threadResourceId
-         FROM ${MESSAGES} m LEFT JOIN ${THREADS} t ON t.id = ? WHERE m.thread_id IN (?, ?)`,
+         FROM ${MESSAGES} m LEFT JOIN ${THREADS} t ON t.id = ? WHERE m.thread_id IN (?, ?) AND ${QUEUED}`,
         [threadId, pendingQueueThreadId(threadId), queuedQueueThreadId(threadId)],
       );
       return this.#toSignalMessages(threadId, rows[0]?.threadResourceId, rows);
