@@ -31,9 +31,13 @@ for (let i = 0; i + 1 < fields.length; i += 2) {
   if (status !== 'D' && newMode !== '100644') fail(`${path} has mode ${newMode}; only regular files may change.`);
   if (status === 'M' && (path === 'package.json' || path.endsWith('/package.json'))) manifests.push(path);
   else if ((status === 'A' || status === 'M') && (path === 'CHANGELOG.md' || path.endsWith('/CHANGELOG.md'))) continue;
-  // Versioning consumes pending changesets (top-level .md files) and leaves prerelease
-  // mode; config.json, README.md and the archived changesets in .changeset/pre/ stay.
-  else if (status === 'D' && (path === '.changeset/pre.json' || /^\.changeset\/(?!README\.md$)[^/]+\.md$/.test(path)))
+  // Versioning consumes pending changesets (top-level .md files); leaving prerelease mode
+  // also deletes pre.json and the changesets archived in .changeset/pre/. config.json,
+  // README.md and anything nested deeper stay.
+  else if (
+    status === 'D' &&
+    (path === '.changeset/pre.json' || /^\.changeset\/(?:pre\/)?(?!README\.md$)[^/]+\.md$/.test(path))
+  )
     continue;
   else fail(`${path} (${status}) changed; only package.json versions, CHANGELOG.md and consumed .changeset files may.`);
 }

@@ -100,6 +100,13 @@ test('alpha versions docs once, archives changesets and preserves them for stabl
   }
   assert.equal(manifest('mcp-docs-server').version, '1.0.1');
   assert.ok(!existsSync(path.join(cwd, '.changeset/pre.json')));
+  assert.ok(!existsSync(path.join(cwd, '.changeset/pre/core.md')));
+  // The stable release jobs run this check on exactly this staged change.
+  run('git', 'add', '-A');
+  const checkVersion = () => run(process.execPath, path.join(scripts, 'check-version-changes.mjs'), 'HEAD', ':index');
+  checkVersion();
+  run('git', 'rm', '-q', '.changeset/config.json');
+  assert.throws(checkVersion, error => /\.changeset\/config\.json \(D\)/.test(error.stdout));
 });
 
 test('full snapshot pins the docs server to the core snapshot', t => {
