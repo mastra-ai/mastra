@@ -11,8 +11,7 @@ const NOTHING_FOUND: FoundFiles = { matches: [], total: 0 };
 
 interface UseFileFinderOptions {
   query: string;
-  /** Undefined closes the finder. */
-  onQueryChange: (query: string | undefined) => void;
+  onClose: () => void;
   index: WorkspaceRead<WorkspaceFileIndex>;
   /** Files to rank above otherwise equal matches. */
   boost: Pick<ReadonlySet<string>, 'has'>;
@@ -33,7 +32,7 @@ export interface FileFinder {
   onKeyDown: (event: KeyboardEvent<HTMLInputElement>) => void;
 }
 
-export function useFileFinder({ query, onQueryChange, index, boost, onOpen }: UseFileFinderOptions): FileFinder {
+export function useFileFinder({ query, onClose, index, boost, onOpen }: UseFileFinderOptions): FileFinder {
   const listboxId = useId();
   const searched = useDeferredValue(query);
   const finding = searched.trim() !== '';
@@ -59,7 +58,7 @@ export function useFileFinder({ query, onQueryChange, index, boost, onOpen }: Us
     } else if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
-      onQueryChange(undefined);
+      onClose();
     }
   };
 

@@ -1,6 +1,6 @@
 import type { WorkspaceFile } from '@mastra/client-js';
 import type { WorkspaceRead } from '@mastra/react/hooks/factory';
-import { useMemo } from 'react';
+import { useMemo, useRef } from 'react';
 
 import { CenteredNote, CenteredSpinner } from '../centered';
 import { addedLines } from './added-lines';
@@ -32,6 +32,7 @@ function NoContent({ file }: { file: WorkspaceRead<WorkspaceFile> }) {
 }
 
 export function FileView({ path, file, patch }: FileViewProps) {
+  const viewportRef = useRef<HTMLDivElement>(null);
   const content = shownContent(file);
   const added = useMemo(
     () => (patch && content !== undefined ? addedLines(patch, contentLines(content)) : NONE_ADDED),
@@ -52,13 +53,13 @@ export function FileView({ path, file, patch }: FileViewProps) {
         <NoContent file={file} />
       ) : (
         <ScrollArea key={path} className="min-h-0 flex-1" orientation="both" mask={{ x: false }}>
-          <ScrollAreaViewport>
+          <ScrollAreaViewport ref={viewportRef}>
             {language === 'markdown' ? (
               <div className="p-3 pb-16">
                 <MarkdownRenderer>{content}</MarkdownRenderer>
               </div>
             ) : (
-              <FileCode path={path} content={content} language={language} added={added} />
+              <FileCode path={path} content={content} language={language} added={added} viewportRef={viewportRef} />
             )}
           </ScrollAreaViewport>
         </ScrollArea>
