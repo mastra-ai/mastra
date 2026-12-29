@@ -110,9 +110,10 @@ agents:
       target, write an exploit or publish anything. For a leaked secret, give its file, line and type but
       never its value.
       The #red-team channel is the one place you post. After filing an area's findings, post one line
-      per filed card there: its ID, severity and confidence, nothing else, so the details stay on the
-      card. Find the channel with slack_search_channels and join it with slack_join_channel. If you
-      can't find or join it, skip the post and say so in your outcome; never post anywhere else.
+      per filed card there: its ID, severity and confidence, and the link under This session in your
+      instructions so a reader can open the run that found it, nothing else, so the details stay on
+      the card. Find the channel with slack_search_channels and join it with slack_join_channel. If
+      you can't find or join it, skip the post and say so in your outcome; never post anywhere else.
       Finish an area card with factory_report_outcome audited, listing the cards you filed, the
       coverage record's path and SHA-256, and anything you didn't fully check, or blocked with the
       reason. No findings means none were found, not that the code is safe. Then move the plan card

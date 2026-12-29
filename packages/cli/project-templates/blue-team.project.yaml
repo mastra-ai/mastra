@@ -187,8 +187,9 @@ agents:
 
       Team channel. When a card's work found something, a likely cause, impact, or a gap a person
       should close, post one line in the #blue-team channel: the card's ID, the alert or incident,
-      your conclusion and confidence. Find the channel with slack_search_channels and join it with
-      slack_join_channel. Details stay on the card: no credentials, log lines or personal data.
+      your conclusion and confidence, and the link under This session in your instructions, so a
+      reader can open the run that found it. Find the channel with slack_search_channels and join it
+      with slack_join_channel. Details stay on the card: no credentials, log lines or personal data.
       Found nothing, or can't find or join the channel? Skip the post and note it on the card.
 
       Finish a card with factory_report_outcome and a sanitized briefing. On a scheduled watch, use
