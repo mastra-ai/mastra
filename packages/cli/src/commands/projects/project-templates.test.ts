@@ -190,7 +190,7 @@ describe('project templates', () => {
       ].join();
       const named =
         text.match(
-          /\b((factory|slack|incident_io|vanta|linear|github|agent)_[a-z_]+|run_query|list_tables|get_table_schema)\b/g,
+          /\b((factory|slack|incident_io|vanta|linear|github|agent)_[a-z_]+|run_query|list_tables|get_table_schema|subimage[A-Z][A-Za-z]+)\b/g,
         ) ?? [];
       const granted = [
         ...(agent.builtinTools ?? []),
