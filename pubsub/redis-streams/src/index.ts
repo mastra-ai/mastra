@@ -1829,9 +1829,12 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
     try {
       await this.#ensureWriterConnected();
       const streamKey = this.#streamKey(topic);
+      // Stop at the newest entry there is now: the run may still be publishing.
+      const [tail] = (await this.#writeClient.xRevRange(streamKey, '+', '-', { COUNT: 1 })) ?? [];
+      if (!tail) return;
       let start = '-';
       for (;;) {
-        const page = (await this.#writeClient.xRange(streamKey, start, '+', { COUNT: TRIM_PAGE_SIZE })) ?? [];
+        const page = (await this.#writeClient.xRange(streamKey, start, tail.id, { COUNT: TRIM_PAGE_SIZE })) ?? [];
         const ids: string[] = [];
         for (const entry of page) {
           if (!entry) continue;

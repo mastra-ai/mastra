@@ -364,7 +364,7 @@ export function defineRetentionTests(fixture: StreamsFixture) {
       expect(await types()).toEqual(['later', 'pinned']);
     });
 
-    ctx.itUnless('trim-deletes-later-entries')('keeps entries published after it started', async () => {
+    it('keeps entries published after it started', async () => {
       const proxy = await ctx.proxy();
       const pubsub = ctx.create({ url: proxy.url, requestTimeoutMs: 10_000 });
       await pubsub.publish('topic', makeEvent({ data: { type: 'saved' } }));
