@@ -90,6 +90,7 @@ import {
   listThreads,
   saveThread,
   updateThread,
+  updateThreadMetadata,
   updateThreadResourceId,
 } from './threads';
 import { storageError, table } from './utils';
@@ -285,6 +286,10 @@ export class MemoryOracle extends MemoryStorage {
     fence?: RunFence;
   }): Promise<StorageThreadType> {
     return updateThread(this.ctx, { ...args, fence: resolveRunFence(this, fence) });
+  }
+
+  override async updateThreadMetadata(args: Parameters<MemoryStorage['updateThreadMetadata']>[0]) {
+    return updateThreadMetadata(this.ctx, { ...args, fence: resolveRunFence(this, args.fence) });
   }
 
   async deleteThread(args: { threadId: string }): Promise<void> {

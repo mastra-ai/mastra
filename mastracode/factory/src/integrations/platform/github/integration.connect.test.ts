@@ -592,7 +592,7 @@ describe('PlatformGithubIntegration in connect mode', () => {
     expect(created.assignees).toEqual(['octocat']);
   });
 
-  it('opens a pull request as the app, naming the acting user, when they have not connected GitHub', async () => {
+  it('opens a pull request as the app, naming no one, when the acting user has not connected GitHub', async () => {
     const { github, integration } = await setup();
     await integration.versionControl.createPullRequest({
       connection: switchedConnection,
@@ -606,7 +606,7 @@ describe('PlatformGithubIntegration in connect mode', () => {
 
     const [request] = github.calls('/repos/acme/app/pulls', 'POST');
     expect(request?.token).toBe('tok-github');
-    expect((request?.body as { body: string }).body).toMatch(/^> Opened by @user-1\n/);
+    expect((request?.body as { body: string }).body).toBe('Body');
     expect(github.calls('/repos/acme/app/issues/7/assignees', 'POST')).toEqual([]);
   });
 
@@ -666,10 +666,8 @@ describe('PlatformGithubIntegration in connect mode', () => {
       });
     }
     expect(
-      github
-        .calls('/repos/acme/app/pulls', 'POST')
-        .map(request => (request.body as { body: string }).body.split('\n')[0]),
-    ).toEqual(['> Opened by @user-1', '> Opened by @hubot']);
+      github.calls('/repos/acme/app/pulls', 'POST').map(request => (request.body as { body: string }).body),
+    ).toEqual(['Body', '> Opened by @hubot\n\nBody']);
 
     // A call that doesn't name its org still reaches the installation through the apps.
     await integration.versionControl.listPullRequests({
@@ -763,10 +761,10 @@ describe('PlatformGithubIntegration in connect mode', () => {
 
       const opened = github.calls('/repos/acme/app/pulls', 'POST');
       expect(opened.map(request => request.token)).toEqual(['tok-github', 'tok-github', 'tok-github']);
-      expect(opened.map(request => (request.body as { body: string }).body.split('\n')[0])).toEqual([
-        '> Opened by @user-1',
-        '> Opened by @hubot',
-        '> Opened by @user-1',
+      expect(opened.map(request => (request.body as { body: string }).body)).toEqual([
+        'Body',
+        '> Opened by @hubot\n\nBody',
+        'Body',
       ]);
       expect(github.calls('/repos/acme/app/issues/7/assignees', 'POST')).toEqual([
         expect.objectContaining({ token: 'tok-github', body: { assignees: ['hubot'] } }),

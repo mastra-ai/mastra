@@ -159,7 +159,7 @@ export async function createFactoryOutcomeTools(options: {
     factory_report_outcome: createTool({
       id: 'factory_report_outcome',
       description:
-        "Report how the current phase of the Factory card bound to this thread ended, as one of the outcome keys the factory-phase signal lists. Factory moves the card to that outcome's phase once this run ends; you never move the card yourself. Report again to change it before the run ends.",
+        "Report how the current phase of the Factory card bound to this thread ended, as one of the outcome keys the factory-phase signal lists. Factory moves the card to that outcome's phase once this run ends; you never move the card yourself. Report once; report again before the run ends only to change the outcome or its details.",
       inputSchema: reportOutcomeInputSchema,
       requireApproval: false,
       execute: async ({ outcome, reason, details, headSha }, execution) => {
@@ -211,6 +211,7 @@ export async function createFactoryOutcomeTools(options: {
               reason,
               ...(details !== undefined ? { details } : {}),
               ...(headSha !== undefined ? { headSha } : {}),
+              ...(execution.agent?.runId ? { runId: execution.agent.runId } : {}),
             });
           } catch (error) {
             if (error instanceof WorkItemUpdateConflictError && attempt < 3) continue;

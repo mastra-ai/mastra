@@ -44,7 +44,7 @@
     "@bufbuild/cel": "0.6.2",
     "@mastra/deployer": "latest",
     "@types/node": "^22.0.0",
-    "@types/react": "19.3.0",
+    "@types/react": "19.3.4",
     "linkedom": "0.18.15",
     "mastra": "latest",
     "oxfmt": "latest",

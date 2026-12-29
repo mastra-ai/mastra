@@ -1,5 +1,6 @@
 import { s } from './scene-style';
 import type { SceneProps } from './scene-style';
+import './vault-scene.css';
 
 export function VaultScene({ id }: SceneProps) {
   return (

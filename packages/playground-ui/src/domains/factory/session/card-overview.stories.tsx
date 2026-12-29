@@ -72,7 +72,6 @@ const meta = {
     source: { control: false },
     description: { control: false },
     automation: { control: false },
-    workspace: { control: false },
     activity: { control: false },
   },
   parameters: {
