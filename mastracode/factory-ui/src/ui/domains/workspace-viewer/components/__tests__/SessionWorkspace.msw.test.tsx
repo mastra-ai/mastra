@@ -4,7 +4,7 @@ import {
   initialTranscript,
   transcriptReducer,
 } from '@mastra/playground-ui/domains/factory/session/thread/chat/services/transcript';
-import { act, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { UserEvent } from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
@@ -430,6 +430,46 @@ describe('SessionWorkspace', () => {
 
       expect(await screen.findByRole('button', { name: 'Unfollow' })).toBeInTheDocument();
       expect(screen.queryByTestId('workspace-changes-panel')).not.toBeInTheDocument();
+    });
+  });
+
+  describe('given a reader in the files while the agent works', () => {
+    const workspaceWith = (chat: ChatTranscriptApi) => (
+      <ChatTranscriptContext.Provider value={chat}>
+        <OpenSessionWorkspace workspacePath={WORKSPACE} />
+      </ChatTranscriptContext.Provider>
+    );
+
+    const openFileViewer = () => screen.getByRole('region', { name: 'Workspace file viewer' });
+
+    it('keeps the search open when the agent starts an edit, and goes to the edit once it closes', async () => {
+      installHandlers();
+      const user = userEvent.setup();
+      const { rerender } = renderWithProviders(workspaceWith(AGENT_AT_WORK));
+      await openFiles(user);
+      await user.click(await screen.findByRole('button', { name: 'Go to file' }));
+      const search = await screen.findByRole('combobox', { name: 'Go to file' });
+
+      rerender(workspaceWith(AGENT_EDITING));
+
+      expect(search).toBeInTheDocument();
+      expect(search).toHaveFocus();
+      await user.keyboard('{Escape}');
+      await waitFor(() => expect(openFileViewer()).toHaveTextContent('# Edited'));
+    });
+
+    it('leaves the reader where they scrolled to between two runs', async () => {
+      installHandlers();
+      const user = userEvent.setup();
+      const { rerender } = renderWithProviders(workspaceWith(AGENT_EDITING));
+      await openFiles(user);
+      await waitFor(() => expect(openFileViewer()).toHaveTextContent('# Edited'));
+      rerender(workspaceWith({ ...AGENT_EDITING, busy: false }));
+
+      fireEvent.wheel(within(openFileViewer()).getByText(/Edited/), { deltaY: 40 });
+      rerender(workspaceWith(AGENT_EDITING));
+
+      expect(await screen.findByRole('button', { name: 'Follow' })).toBeInTheDocument();
     });
   });
 
@@ -1011,6 +1051,39 @@ describe('SessionWorkspace', () => {
 
       expect(await screen.findByRole('button', { name: 'Changes, 0 files' })).toBeEnabled();
       expect(screen.queryByText(failure)).not.toBeInTheDocument();
+    });
+
+    it('reads the changes again on Try again even where the overview may not read them by itself', async () => {
+      installHandlers();
+      server.use(http.get(CHANGES_URL, () => HttpResponse.json({ error: 'No sandbox' }, { status: 500 })));
+      const user = userEvent.setup();
+      const { rerender } = renderWithProviders(<OpenSessionWorkspace workspacePath={WORKSPACE} />);
+      await screen.findByText('No sandbox');
+      rerender(<OpenSessionWorkspace workspacePath={WORKSPACE} readsChanges={false} />);
+      server.use(pendingChangesHandler());
+
+      await user.click(screen.getByRole('button', { name: 'Try again' }));
+
+      expect(await screen.findByRole('button', { name: 'Changes, 1 file' })).toBeInTheDocument();
+    });
+
+    it('takes focus back to the card when it can no longer be opened', async () => {
+      installHandlers();
+      server.use(http.get(CHANGES_URL, () => HttpResponse.json({ error: 'No sandbox' }, { status: 500 })));
+      const user = userEvent.setup();
+      const workspaceWith = (chat: ChatTranscriptApi) => (
+        <ChatTranscriptContext.Provider value={chat}>
+          <OpenSessionWorkspace workspacePath={WORKSPACE} />
+        </ChatTranscriptContext.Provider>
+      );
+      const { rerender } = renderWithProviders(workspaceWith(AGENT_AT_WORK));
+      await user.click(await screen.findByRole('button', { name: 'Show files' }));
+      rerender(workspaceWith({ ...AGENT_AT_WORK, busy: false }));
+
+      await user.click(await screen.findByRole('button', { name: 'Back to overview' }));
+
+      expect(await screen.findByText('No sandbox')).toBeInTheDocument();
+      expect(screen.getByRole('region', { name: 'Workspace' })).toHaveFocus();
     });
 
     it('still opens while the agent works, to show the file it is typing', async () => {

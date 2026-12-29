@@ -1,4 +1,4 @@
-import { useId } from 'react';
+import { useEffect, useId, useRef } from 'react';
 import type { ReactNode } from 'react';
 import { panelCardClass } from '../../thread/workspace-viewer/layout';
 import { changesName } from './changes-overview';
@@ -187,9 +187,15 @@ function UnreachableWorkspace({
   branchPlaceholder,
   notice,
   action,
-}: Pick<WorkspaceSectionProps, 'workspace' | 'branchPlaceholder' | 'action'> & { notice: ReactNode }) {
+  autoFocus,
+}: Omit<WorkspaceSectionProps, 'changes' | 'onOpen'> & { notice: ReactNode }) {
+  const cardRef = useRef<HTMLElement>(null);
+  // The button that opened the workspace is gone, so the card itself takes the focus back.
+  useEffect(() => {
+    if (autoFocus) cardRef.current?.focus();
+  }, [autoFocus]);
   return (
-    <section aria-label="Workspace" className={cardClass}>
+    <section ref={cardRef} tabIndex={-1} aria-label="Workspace" className={cn(cardClass, 'outline-none')}>
       <div className={rowClass}>
         {workspace ? <BranchCopyButton branch={workspace.branch} /> : leadIcon}
         <span className={cn(rowClass, 'grow')} title={branchTitle(workspace)}>

@@ -50,7 +50,9 @@ export function Explorer({ state, data, subject, agentName, repositoryProviders,
 
   const agent = useAgentEdit(root.status === 'ready' ? root.value.rootPath : undefined);
   const editedPath = agent.busy ? agent.path : undefined;
-  const followedPath = following && !inChanges ? editedPath : undefined;
+  // Another file coming up would take the search away from under the reader.
+  const searching = state.query !== undefined;
+  const followedPath = following && !inChanges && !searching ? editedPath : undefined;
   useEffect(() => {
     if (followedPath !== undefined) actions.followTo(followedPath);
   }, [followedPath, actions]);

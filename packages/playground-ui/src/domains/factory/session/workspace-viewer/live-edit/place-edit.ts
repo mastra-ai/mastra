@@ -52,16 +52,16 @@ export function placeEdit(content: string, text: EditText, typing: boolean): Pla
   const start = lineAt(content, from);
   const lineStart = content.lastIndexOf('\n', from - 1) + 1;
   const before = from === 0 ? '' : content.slice(lineStart, from);
-  // Old text ending on a line break doesn't reach into the line after it.
-  const endsLine = text.oldText.endsWith('\n');
-  const end = lineAt(content, to) + (endsLine ? 0 : 1);
+  const lead = `${before}${text.newText}`;
+  // Old text ending on a line break leaves the line after it alone, unless the new text drops that break.
+  const leavesNextLine = text.oldText.endsWith('\n') && (typing || lead === '' || lead.endsWith('\n'));
+  const end = Math.min(lineAt(content, to) + (leavesNextLine ? 0 : 1), lines.length);
   const lineEnd = content.indexOf('\n', to);
-  const after = endsLine ? '' : content.slice(to, lineEnd === -1 ? undefined : lineEnd);
+  const after = leavesNextLine ? '' : content.slice(to, lineEnd === -1 ? undefined : lineEnd);
 
-  const written = `${before}${text.newText}${typing ? '' : after}`;
-  const typed = written.split('\n');
-  if (!typing && endsLine && typed.at(-1) === '') typed.pop();
-  if (!typing && !endsLine && written === '') typed.pop();
+  const typed = `${lead}${typing ? '' : after}`.split('\n');
+  const endsOnBreak = leavesNextLine || lineEnd === -1;
+  if (!typing && endsOnBreak && typed.at(-1) === '') typed.pop();
 
   const removed = lines.slice(start, end);
   // The line being typed isn't whole yet, so it can't be told from the one it replaces.

@@ -38,7 +38,7 @@ export function FilePane({
           liveEdit={liveEdit}
           following={follows}
           onScrollByHand={() => {
-            if (follows) actions.setFollowing(false);
+            if (following) actions.setFollowing(false);
           }}
         />
       )}

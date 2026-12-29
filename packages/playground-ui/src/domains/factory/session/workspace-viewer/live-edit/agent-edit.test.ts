@@ -23,11 +23,30 @@ const reply = (id: string): Event => ({
   },
 });
 
+const asked = (delivery: 'while-idle' | 'while-active'): Event => ({
+  type: 'message_start',
+  message: {
+    id: 'asked',
+    role: 'signal',
+    createdAt: new Date(0),
+    content: {
+      format: 2,
+      parts: [{ type: 'text', text: 'And now this.' }],
+      metadata: { signal: { type: 'user', attributes: { delivery } } },
+    },
+  },
+});
+
 const writing = (argsText: string): Event[] => [
   { type: 'agent_start' },
   reply('a'),
   { type: 'tool_input_start', toolCallId: 'edit', toolName: 'string_replace_lsp' },
   { type: 'tool_input_delta', toolCallId: 'edit', argsTextDelta: argsText },
+];
+
+const finished: Event[] = [
+  { type: 'tool_start', toolCallId: 'edit', toolName: 'write_file', args: { path: '/w/a.ts', content: 'a' } },
+  { type: 'tool_end', toolCallId: 'edit', result: 'ok', isError: false },
 ];
 
 describe('latestAgentEdit', () => {
@@ -67,6 +86,14 @@ describe('latestAgentEdit', () => {
 
   it('forgets the run before this one', () => {
     expect(edited([...writing('{"path":"/w/a.ts"'), { type: 'agent_end' }, { type: 'agent_start' }])).toBeUndefined();
+  });
+
+  it('forgets what was edited before the last request when the start of the run was missed', () => {
+    expect(edited([reply('a'), ...finished, asked('while-idle'), reply('b')])).toBeUndefined();
+  });
+
+  it('keeps the edit when the user steers the agent meanwhile', () => {
+    expect(edited([reply('a'), ...finished, asked('while-active')])).toMatchObject({ path: '/w/a.ts' });
   });
 
   it('reads arguments a host streams on the message part itself', () => {

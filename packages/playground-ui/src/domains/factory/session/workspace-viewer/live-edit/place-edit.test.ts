@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { contentLines } from '../file/content-lines';
 import { placeEdit } from './place-edit';
 
 const file = `function run() {
@@ -41,6 +42,22 @@ describe('placeEdit', () => {
 
   it('draws nothing typed for an edit that only removes lines', () => {
     expect(placeEdit(file, replace('  const b = 2;\n', ''), false)).toMatchObject({ start: 2, end: 3, typed: [] });
+  });
+
+  it.each([
+    ['joins the next line on when the new text drops the line break', 'a\nb\nc\n', 'b\n', 'B'],
+    ['keeps the line an edit empties', 'a\nb\nc\n', 'b', ''],
+    ['keeps the first line an edit empties', 'a\nb', 'a', ''],
+    ['removes a line with its line break', 'a\nb\nc\n', 'b\n', ''],
+    ['adds a line after the last one', 'a\nb\n', 'b\n', 'b\nc\n'],
+    ['opens no line after a last line break it adds', 'a', 'a', 'b\n'],
+    ['drops the last line break', 'a\nb\n', 'b\n', 'B'],
+  ])('shows the file as the edit leaves it: %s', (_case, content, oldText, newText) => {
+    const placed = placeEdit(content, replace(oldText, newText), false);
+
+    const lines = contentLines(content);
+    const shown = placed && lines.toSpliced(placed.start, placed.end - placed.start, ...placed.typed);
+    expect(shown).toEqual(contentLines(content.replace(oldText, newText)));
   });
 
   it('stops drawing an edit the file already holds, one that repeats its old text included', () => {

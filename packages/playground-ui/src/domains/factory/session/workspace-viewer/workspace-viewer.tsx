@@ -112,7 +112,11 @@ export function WorkspaceViewer({
   const editing = useAgentEditing();
   const inOverview = view === 'overview';
   const subject = page?.subject ?? (lead => <PanelSubject lead={lead} />);
-  const summary = changesSummary(data.changes, { busy, unavailable, onRetry: data.refresh });
+  const retry = () => {
+    actions.readChanges();
+    data.refresh();
+  };
+  const summary = changesSummary(data.changes, { busy, unavailable, onRetry: retry });
 
   const open = () => {
     if (summary.state === 'unread') return actions.readChanges();

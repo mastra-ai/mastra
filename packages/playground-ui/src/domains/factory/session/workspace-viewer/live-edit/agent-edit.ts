@@ -60,7 +60,8 @@ function lastFileEdit(entry: MessageEntry) {
 
 /**
  * The file the agent edited last in the run on screen, as far as its call has arrived. `lastEntryBeforeRun` is the
- * transcript's own: what an earlier run edited is not what the agent works on now.
+ * transcript's own: what an earlier run edited is not what the agent works on now. A client that joined mid-run
+ * missed that start, so the message that asked for the run ends the search too.
  */
 export function latestAgentEdit(
   entries: readonly TimelineEntry[],
@@ -68,7 +69,9 @@ export function latestAgentEdit(
 ): AgentEdit | undefined {
   for (const entry of entries.toReversed()) {
     if (entry.id === lastEntryBeforeRun) return undefined;
-    if (entry.kind !== 'message' || entry.message.role !== 'assistant') continue;
+    if (entry.kind !== 'message') continue;
+    if (entry.message.role === 'user' && !entry.steer) return undefined;
+    if (entry.message.role !== 'assistant') continue;
     const edit = lastFileEdit(entry);
     if (edit) return edit;
   }
