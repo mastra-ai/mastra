@@ -254,6 +254,32 @@ export function defineSubscribeTests(fixture: StreamsFixture) {
         await waitFor(() => proxy.connections[1]!.closed);
       });
 
+      it('stops the shared reader when its last subscriber leaves and the one joining it fails', async () => {
+        const { proxy, pubsub } = await behindProxy();
+        const opener = collector();
+        await pubsub.subscribe('topic', opener.cb);
+        let release!: () => void;
+        const gate = new Promise<void>(resolve => (release = resolve));
+        const reached = new Promise<void>(resolve => {
+          proxy.intercept = async ([name]) => {
+            if (name !== 'XINFO') return;
+            proxy.intercept = undefined;
+            resolve();
+            await gate;
+            return { reply: `redis.error_reply('ERR join failed')` };
+          };
+        });
+        const joining = pubsub.subscribe('topic', () => {});
+        await reached;
+        await pubsub.unsubscribe('topic', opener.cb);
+        release();
+        await expect(joining).rejects.toThrow('join failed');
+
+        await pubsub.close();
+        expect(await ctx.groups('topic')).toEqual([]);
+        await waitFor(() => proxy.connections[1]!.closed);
+      });
+
       it('stops handing buffered entries to a joining subscriber that leaves on the first', async () => {
         const { proxy, pubsub } = await behindProxy();
         const opener = collector();
@@ -430,6 +456,37 @@ export function defineSubscribeTests(fixture: StreamsFixture) {
       await expect(subscribing).resolves.toBeUndefined();
       await closing;
       expect(await ctx.groups('topic')).toEqual([]);
+    });
+
+    it.each([
+      { step: 'creating its group', matches: createsGroup },
+      { step: 'connecting its reader', matches: readerConnects },
+    ])('returns within seconds while a subscribe hangs $step, which then starts nothing', async ({ matches }) => {
+      const proxy = await ctx.proxy();
+      const pubsub = ctx.create({ url: proxy.url, connectTimeoutMs: 20_000, requestTimeoutMs: 20_000 });
+      const hanging = hold(proxy, matches);
+      const subscribing = pubsub.subscribe('topic', () => {});
+      await hanging.reached;
+
+      const startedAt = Date.now();
+      await pubsub.close();
+      expect(Date.now() - startedAt).toBeLessThan(6_000);
+      hanging.release();
+      await subscribing;
+      await waitFor(() => proxy.connections.every(connection => connection.closed));
+      expect(proxy.connections.some(reads)).toBe(false);
+    });
+
+    it('returns within seconds when the server goes silent, also with a long request timeout', async () => {
+      const proxy = await ctx.proxy();
+      const pubsub = ctx.create({ url: proxy.url, requestTimeoutMs: 20_000 });
+      await pubsub.subscribe('grouped', () => {}, { group: 'workers' });
+      await pubsub.subscribe('fan-out', () => {});
+      proxy.intercept = () => new Promise(() => {});
+      await sleep(200);
+      const startedAt = Date.now();
+      await pubsub.close();
+      expect(Date.now() - startedAt).toBeLessThan(6_000);
     });
 
     it('returns while the writer is disconnected and nothing is pending', async () => {

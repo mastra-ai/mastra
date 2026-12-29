@@ -1357,6 +1357,12 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
       }
     } catch (err) {
       if (sub.members.get(cb) === member) sub.members.delete(cb);
+      // The others may have left meanwhile. Not awaited, so the caller gets the error at
+      // once; close() waits for it.
+      if (sub.members.size === 0 && !sub.teardown) {
+        const retiring = this.#retireReader(sub).finally(() => this.#cancelledSetups.delete(retiring));
+        this.#cancelledSetups.add(retiring);
+      }
       throw err;
     }
 
@@ -2047,8 +2053,13 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
     // so a subscription that lands mid-close is torn down rather than leaked.
     // Abandoned setups also finish their cleanup (closing readers, destroying private
     // groups) before the writer is released.
-    if (this.#pendingSubscribes.size > 0 || this.#cancelledSetups.size > 0) {
-      await Promise.allSettled([...this.#pendingSubscribes.values(), ...this.#cancelledSetups]);
+    // A loop, because a setup that fails can add the teardown of its reader.
+    while (this.#pendingSubscribes.size > 0 || this.#cancelledSetups.size > 0) {
+      const setups = Promise.allSettled([...this.#pendingSubscribes.values(), ...this.#cancelledSetups]);
+      if (await this.#withinCloseLimit(setups)) continue;
+      // Too late to wait: whatever still finishes discards what it built.
+      for (const attempt of this.#pendingAttempts.values()) attempt.cancelled = true;
+      break;
     }
 
     // Walk the actual subscriptions and pass the original topic through so
@@ -2078,6 +2089,8 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
         });
       } finally {
         clearTimeout(quitTimer);
+        // A setup given up on above must not wait for the server when it discards its reader.
+        this.#closeLimitPassed = true;
       }
     }
   }

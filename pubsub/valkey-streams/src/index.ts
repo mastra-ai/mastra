@@ -1431,7 +1431,9 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
     // previous order) returns before the server releases the blocked read, which
     // can then observe the group vanish below and log NOGROUP
     // (mastra-ai/mastra#31465). Never issue commands on the blocked reader itself.
-    const unblocked = await this.#unblockReader(sub);
+    // From here on, close() stops waiting for a server that does not answer.
+    let unblocked = false;
+    await this.#withinCloseLimit(this.#unblockReader(sub).then(result => (unblocked = result)));
 
     // No-hang fallback: an unbounded read (blockMs: 0) never returns on its own,
     // and a missing/denied CLIENT ID or an UNBLOCK that reported "not blocked"
@@ -1444,7 +1446,6 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
       readerClosed = true;
     }
 
-    // From here on, close() stops waiting for a server that does not answer.
     if (sub.loop) {
       try {
         await this.#withinCloseLimit(sub.loop);
@@ -1809,10 +1810,14 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
     // Abandoned setups are in #teardowns and settle here too: a failed one adds
     // the teardown of its private group, which the wait below must see.
     if (this.#pendingSubscribes.size > 0 || this.#teardowns.size > 0) {
-      await Promise.allSettled([
+      const setups = Promise.allSettled([
         ...this.#pendingSubscribes.values(),
         ...[...this.#teardowns.values()].flatMap(teardowns => [...teardowns]),
       ]);
+      if (!(await this.#withinCloseLimit(setups))) {
+        // Too late to wait: whatever still finishes discards what it built.
+        for (const attempt of this.#pendingAttempts.values()) attempt.cancelled = true;
+      }
     }
 
     // Walk the actual subscriptions and pass the original topic through so
@@ -1823,7 +1828,8 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
     // An unsubscribe the caller did not await has already left #subscriptions,
     // but its teardown still needs the writer to unblock its reader and drop
     // its fan-out group.
-    await Promise.allSettled([...this.#teardowns.values()].flatMap(teardowns => [...teardowns]));
+    const teardowns = [...this.#teardowns.values()].flatMap(started => [...started]);
+    await this.#withinCloseLimit(Promise.allSettled(teardowns));
     if (this.#pendingRedeliveries.size > 0) {
       await this.#withinCloseLimit(Promise.allSettled([...this.#pendingRedeliveries]));
     }
