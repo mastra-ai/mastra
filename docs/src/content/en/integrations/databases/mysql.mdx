@@ -43,7 +43,7 @@ export const mastra = new Mastra({
 
 ### Connect without SSL
 
-Set `ssl` when your database supports it. Without SSL, connecting can fail with `PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED`, because MySQL's default authentication encrypts the password with the server's RSA public key and the driver doesn't fetch that key over an open connection. Pass the key as `serverPublicKey`, or set `allowPublicKeyRetrieval: true` on a trusted network.
+Set `ssl` when your database supports it. Without SSL, connecting can fail with `PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED`. Pass the server's RSA public key as `serverPublicKey`, or set `allowPublicKeyRetrieval: true` on a trusted network.
 
 ## Verify the setup
 
@@ -87,7 +87,6 @@ The script prints `Storage works`. If it throws, check `MYSQL_URL` and that the 
 
 - A thread has one active run at a time. After a crash, another server can take the thread over.
 - A [signal](/docs/signals/overview) sent to a running evented agent is stored in the database and reaches the run on any server.
-- An evented step that's delivered twice doesn't save its result twice.
 - Working memory and thread metadata updates from several servers are merged.
 
 The servers also need to share a PubSub backend and a server cache. See [running across processes](/docs/signals/running-across-processes#configuration) for the configuration.
@@ -270,8 +269,5 @@ await memoryStore.updateThreadResourceId({ threadId: 'thread-1', resourceId: 'us
 
 ## Limits
 
-- One message, step result, or workflow state must fit in the server's [`max_allowed_packet`](https://dev.mysql.com/doc/refman/8.4/en/packet-too-large.html), 64 MB by default. With storage version 1, the whole workflow run must fit.
-- Run, workflow, thread, and message IDs can have up to 191 characters.
-- Thread and message IDs ignore case, accents, and trailing spaces, so `Thread-1` and `thread-1` are the same thread.
-- Thread IDs that start with `mastra-queue:` are reserved.
-- The server's `binlog_format` can't be `STATEMENT`. The default, `ROW`, works.
+- A message or workflow run must fit in the server's [`max_allowed_packet`](https://dev.mysql.com/doc/refman/8.4/en/packet-too-large.html), 64 MB by default. With storage version 2, only each step result and the workflow state must fit.
+- IDs can have up to 191 characters.

@@ -1505,8 +1505,7 @@ export class WorkflowsMySQL extends WorkflowsStorage {
 
   /**
    * Lists runs of both storage versions newest first, with optional filters and pagination. With
-   * `summary`, each run's snapshot holds only `status`, `timestamp` and `parentWorkflow`. `threadId`
-   * filters storage v2 runs only.
+   * `summary`, each run's snapshot holds only `status`, `timestamp` and `parentWorkflow`.
    */
   async listWorkflowRuns(args: StorageListWorkflowRunsInput = {}): Promise<WorkflowRuns> {
     const { workflowName, fromDate, toDate, perPage, page, resourceId, threadId, status, summary } = args;
