@@ -10,6 +10,8 @@ export interface MarkdownDiffProps {
 const PLUGINS = [remarkDiffMarks];
 
 const COMPONENTS: MarkdownComponents = {
+  // Without the renderer's copy and download: they would export the removed rows and the diff's private markers.
+  table: ({ children }) => <table>{children}</table>,
   ins: ({ node: _node, children, ...props }) => (
     <ins className="text-success-indicator underline decoration-1 underline-offset-2" {...props}>
       <span className="sr-only">Added: </span>
