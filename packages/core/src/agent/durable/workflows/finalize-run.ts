@@ -46,6 +46,7 @@ import { applyCarriedProcessorState } from '../utils/carried-processor-state';
 import { fireDurableRunHooks } from '../utils/fire-run-hooks';
 import { installOutputProcessors } from '../utils/output-pipeline';
 import { resolveRuntimeDependencies } from '../utils/resolve-runtime';
+import { foldStoredBackgroundResults } from './shared/background-result-applier';
 import { foldBackgroundResults } from './shared/background-results';
 import { hydrateMessageListState } from './shared/message-list-state';
 
@@ -277,6 +278,21 @@ export async function runDurableFinishSideEffects({
   }
   // A background result that landed after the last background check is still a placeholder here.
   await foldBackgroundResults(registryEntry, messageList);
+  // So is one whose task ran in another process: its onResult could only write to the stored thread,
+  // which this run's final save would overwrite with the placeholder.
+  const foldStored = (list: MessageList = messageList) =>
+    registryEntry?.backgroundTaskManager
+      ? foldStoredBackgroundResults({
+          list,
+          runId,
+          agentId: initData.agentId,
+          registryEntry,
+          bgManager: registryEntry.backgroundTaskManager,
+          mastra: mastra as Mastra | undefined,
+          callTranscriptTransform: initData.options?.transform?.callTranscript,
+        })
+      : Promise.resolve(false);
+  await foldStored();
 
   // The caller-side MastraModelOutput only sees the finish event after this step has
   // persisted messages, and remote/recovered runs have no caller at all. Attach the
@@ -507,11 +523,12 @@ export async function runDurableFinishSideEffects({
   // memory, so resolve the final response text before persistence runs.
   const outputText = resolveOutputText(messageList);
   const outputTextChanged = outputText !== outputTextBeforeProcessing;
-  const finishMessages = {
-    all: messageList.get.all.aiV5.model(),
-    user: messageList.get.input.aiV5.model(),
-    nonUser: messageList.get.response.aiV5.model(),
-  };
+  const buildFinishMessages = (list: MessageList) => ({
+    all: list.get.all.aiV5.model(),
+    user: list.get.input.aiV5.model(),
+    nonUser: list.get.response.aiV5.model(),
+  });
+  let finishMessages = buildFinishMessages(messageList);
 
   const saveQueueManager = registryEntry?.saveQueueManager ?? rebuiltSaveQueueManager;
   const memory = registryEntry?.memory ?? rebuiltMemory;
@@ -540,6 +557,9 @@ export async function runDurableFinishSideEffects({
   ) {
     await authorizeMemory!(MastraFGAPermissions.MEMORY_WRITE);
     if (!durableState.threadExists) await authorizeMemory!(MastraFGAPermissions.MEMORY_READ);
+    // The save marks response messages as stored, so keep a copy to rebuild the finish event from
+    // if a background result is folded in after it.
+    const preSaveState = registryEntry?.backgroundTaskManager ? messageList.serialize() : undefined;
     try {
       if (!durableState.threadExists) {
         await memory.createThread?.({
@@ -553,6 +573,22 @@ export async function runDurableFinishSideEffects({
         beforePersist: assertOwned,
         throwOnError: true,
       });
+      // A task that finished while that save ran found no stored call to update, so it left the
+      // result to this run.
+      if (await foldStored()) {
+        await saveQueueManager.flushMessages(messageList, durableState.threadId, durableState.memoryConfig, {
+          beforePersist: assertOwned,
+          throwOnError: true,
+        });
+        if (preSaveState) {
+          const finishList = new MessageList({
+            threadId: durableState.threadId,
+            resourceId: durableState.resourceId,
+          }).deserialize(preSaveState);
+          await foldStored(finishList);
+          finishMessages = buildFinishMessages(finishList);
+        }
+      }
     } catch (error) {
       if (isExecutionFenceError(error)) throw error;
       effectiveLogger.error('[DurableAgent] Error persisting messages', {

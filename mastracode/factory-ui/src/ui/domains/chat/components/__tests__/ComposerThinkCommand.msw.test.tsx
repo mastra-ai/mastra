@@ -1,3 +1,4 @@
+import type { ModelSelectionRequest } from '@internal/factory-contract';
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
@@ -7,12 +8,15 @@ import { server } from '../../../../../../e2e/ui/msw-server';
 import { TEST_BASE_URL, renderWithProviders, waitForMutationsIdle } from '../../../../../../e2e/ui/render';
 import { queryKeys } from '../../../../../api/keys';
 import type { AvailableModelOption } from '../../../../../hooks/useAvailableModels';
+import type { SessionModelResponse, SessionModelTarget } from '../../../../../hooks/useSessionModel';
 import { Composer } from '@mastra/playground-ui/domains/factory/session/thread/chat/components/Composer';
 import { Transcript } from '@mastra/playground-ui/domains/factory/session/thread/chat/components/Transcript';
 import { OVERLAY_FACTORY_ID, OverlayTestProviders, useOverlayControllerHandlers } from './overlay-test-utils';
 
 const SESSION_API = `${TEST_BASE_URL}/api/agent-controller/code/sessions/:sessionId`;
 const FACTORY_API = `${TEST_BASE_URL}/web/factory/projects/${OVERLAY_FACTORY_ID}`;
+
+type SessionModelRequest = SessionModelTarget & { selection: ModelSelectionRequest };
 
 function useThinkingHandlers({
   initialThinkingLevel = 'medium',
@@ -25,6 +29,7 @@ function useThinkingHandlers({
 } = {}) {
   let thinkingLevel: string | undefined = initialThinkingLevel;
   const stateUpdates: unknown[] = [];
+  const modelSwitches: ModelSelectionRequest[] = [];
   server.use(
     http.get(SESSION_API, ({ params }) =>
       HttpResponse.json({
@@ -61,15 +66,22 @@ function useThinkingHandlers({
       }
       return HttpResponse.json({ ok: true });
     }),
+    http.put<never, SessionModelRequest>(`${TEST_BASE_URL}/web/config/session-model`, async ({ request }) => {
+      const { selection } = await request.json();
+      modelSwitches.push(selection);
+      if (selection.kind === 'model') thinkingLevel = selection.thinkingLevel;
+      const saved: SessionModelResponse = { modelSelection: { kind: 'model' } };
+      return HttpResponse.json(saved);
+    }),
   );
-  return stateUpdates;
+  return { stateUpdates, modelSwitches };
 }
 
 beforeEach(useOverlayControllerHandlers);
 
 describe('the /think command', () => {
   it('given a session override, when /think reports and clears it, then the fallback is the Factory default', async () => {
-    const stateUpdates = useThinkingHandlers();
+    const { stateUpdates, modelSwitches } = useThinkingHandlers();
     const user = userEvent.setup();
     const { client } = renderWithProviders(
       <OverlayTestProviders>
@@ -89,7 +101,7 @@ describe('the /think command', () => {
     await user.click(screen.getByRole('option', { name: 'High' }));
 
     await waitForMutationsIdle(client);
-    expect(stateUpdates).toContainEqual({ state: { thinkingLevel: 'high' } });
+    expect(modelSwitches).toEqual([{ kind: 'model', modelId: 'openai/gpt-4o-mini', thinkingLevel: 'high' }]);
     expect(await screen.findByText('Thinking level set to high.')).toBeInTheDocument();
     expect(input).toHaveValue('');
 
@@ -112,7 +124,7 @@ describe('the /think command', () => {
   });
 
   it('clears the session override when the defaults request fails', async () => {
-    const stateUpdates = useThinkingHandlers({ initialThinkingLevel: 'high', failThinkingConfig: true });
+    const { stateUpdates } = useThinkingHandlers({ initialThinkingLevel: 'high', failThinkingConfig: true });
     const user = userEvent.setup();
     const { client } = renderWithProviders(
       <OverlayTestProviders>
