@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod/v4';
+import { BackgroundTaskManager } from '../../../../background-tasks/manager';
 import { TOOL_ABORT_NOTICE } from '../../../../loop/shared/tool-abort-grace';
 import { MastraTimeoutError } from '../../../../loop/timeout';
 import { BACKGROUND_WORK_CONTEXT } from '../../../../processors/background-work-signals';
@@ -1867,7 +1868,12 @@ describe('background results applied on a worker that did not start the run', ()
       }),
     };
     const tasks: Record<string, any> = {};
-    const bgManager = { config: {}, listTasks: vi.fn(), getTask: vi.fn(async (id: string) => tasks[id] ?? null) };
+    // A real manager supplies the per-thread save queue; task reads come from the fake store.
+    const bgManager = Object.assign(new BackgroundTaskManager(), {
+      config: {},
+      listTasks: vi.fn(),
+      getTask: vi.fn(async (id: string) => tasks[id] ?? null),
+    });
     vi.mocked(resolveBackgroundConfig).mockReturnValue({
       runInBackground: true,
       disposition: 'deferred',

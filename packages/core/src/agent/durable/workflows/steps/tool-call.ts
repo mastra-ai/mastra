@@ -586,27 +586,11 @@ function runAutoResumeSuspendPayload(
   return value === undefined ? {} : { __autoResumeSuspendedTools: value };
 }
 
-const recalledThreadSaves = new Map<string, Promise<void>>();
-
 /** Tries before a recalled save leaves the result to the run's own fold. */
 const MAX_RECALLED_SAVE_ATTEMPTS = 3;
 
 /** A recalled message changed in storage after the recall, so saving the copy would undo that change. */
 class RecalledThreadChangedError extends Error {}
-
-/** Waits for earlier recalled saves on `threadId` in this process; call the returned function when done. */
-async function acquireRecalledThreadSave(threadId: string): Promise<() => void> {
-  const previous = recalledThreadSaves.get(threadId) ?? Promise.resolve();
-  let release!: () => void;
-  const done = new Promise<void>(resolve => (release = resolve));
-  const current = previous.then(() => done);
-  recalledThreadSaves.set(threadId, current);
-  await previous;
-  return () => {
-    release();
-    if (recalledThreadSaves.get(threadId) === current) recalledThreadSaves.delete(threadId);
-  };
-}
 
 /**
  * Create a durable tool call step.
@@ -3044,7 +3028,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
             // would each put back the other's placeholder. Saves for one thread take turns.
             const releaseThread =
               !list && info.disposition !== 'awaited' && memory && state?.threadId
-                ? await acquireRecalledThreadSave(state.threadId)
+                ? await bgManager?.acquireThreadResultSave(state.threadId)
                 : undefined;
             try {
               // This reads and rewrites the stored thread, so it needs the same memory permissions as
