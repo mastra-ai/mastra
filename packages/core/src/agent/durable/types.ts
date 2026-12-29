@@ -339,6 +339,11 @@ export interface SerializableDurableOptions {
    */
   transform?: {
     targets?: ToolPayloadTransformTarget[];
+    /**
+     * The call passed its own transform that rewrites the transcript. A worker without the
+     * run registry cannot apply it, so it must not save tool results to the stored thread.
+     */
+    callTranscript?: boolean;
   };
   /**
    * Serializable shadow of the per-call `isTaskComplete` policy. The
@@ -931,7 +936,7 @@ export interface RunRegistryEntry {
   /** Memory instance for thread creation and message persistence */
   memory?: MastraMemory;
   /** Successful in-flight memory authorization checks shared across this run. */
-  memoryAuthorizationChecks?: Map<MastraFGAPermissionInput, Promise<void>>;
+  memoryAuthorizationChecks?: Map<string, Promise<void>>;
   /** The language model instance (non-serializable, has doStream method) */
   model: MastraLanguageModel;
   /** Model list for fallback support (stores actual model instances) */

@@ -238,8 +238,10 @@ describe('MessageRow dynamic-tool rendering', () => {
 
       const { getByRole } = renderMessage(buildMessage([part]));
       const link = getByRole('link', { name: 'Authorize Gmail' });
-      fireEvent.click(link);
+      const followed = fireEvent.click(link);
 
+      expect(followed).toBe(true);
+      expect(link.getAttribute('href')).toBe('https://connect.composio.dev/link');
       expect(openSpy).not.toHaveBeenCalled();
       expect(link.getAttribute('target')).toBe('_blank');
       expect(link.getAttribute('rel')).toBe('noopener noreferrer');
