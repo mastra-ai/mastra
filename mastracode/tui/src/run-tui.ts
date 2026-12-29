@@ -208,6 +208,8 @@ async function bootLocal(
       askWorkspaceTrust(root, sources, { configDir: launcherConfig.configDir, homeDir: launcherConfig.homeDir }),
     createInitialThread: false,
     coAuthor: TUI_CO_AUTHOR,
+    // The input box shows the guessed next prompt. Read per run so a /settings change applies to the next message.
+    promptSuggestions: () => loadSettings().preferences.promptSuggestions,
     unixSocketPubSub: !isTruthyEnv('MASTRACODE_DISABLE_UNIX_SOCKET_PUBSUB'),
     disableMcp: isTruthyEnv('MASTRACODE_DISABLE_MCP'),
     disableHooks: isTruthyEnv('MASTRACODE_DISABLE_HOOKS'),

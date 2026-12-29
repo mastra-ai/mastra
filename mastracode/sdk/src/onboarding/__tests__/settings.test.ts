@@ -550,6 +550,19 @@ describe('customProviders parsing/persistence', () => {
     });
   });
 
+  describe('prompt suggestions, which cost a model call per reply', () => {
+    it.each([
+      ['stay off when never set', {}, false],
+      ['stay off when set to something other than a boolean', { promptSuggestions: 'true' }, false],
+      ['are on once turned on', { promptSuggestions: true }, true],
+    ])('%s', (_case, preferences, expected) => {
+      withTempSettingsFile(filePath => {
+        writeFileSync(filePath, JSON.stringify({ onboarding: {}, models: {}, preferences, storage: {} }), 'utf-8');
+        expect(loadSettings(filePath).preferences.promptSuggestions).toBe(expected);
+      });
+    });
+  });
+
   it('trims shell passthrough settings while preserving invalid values for runtime warnings', () => {
     withTempSettingsFile(filePath => {
       writeFileSync(

@@ -1,4 +1,4 @@
-import type { ModelWithRetries } from '@mastra/core/agent';
+import type { ModelWithRetries, PromptSuggestionsConfig } from '@mastra/core/agent';
 import type { AgentControllerRequestContext } from '@mastra/core/agent-controller';
 import { ModelRouterLanguageModel } from '@mastra/core/llm';
 import type { GatewayLanguageModel, IdentifiedModelConfig, MastraModelGatewayInterface } from '@mastra/core/llm';
@@ -12,7 +12,7 @@ import type { CredentialStore, OAuthAccountRecord } from '../auth/types.js';
 import { MODEL_ROUTE_MAX_ENTRIES } from '../constants.js';
 import { MODEL_FALLBACK_STATE_KEY, parsePendingModelFallback } from '../model-fallback.js';
 import type { ModelFallback, PendingModelFallback } from '../model-fallback.js';
-import { toMemoryModelId } from '../onboarding/packs.js';
+import { resolveAutoOMModelId, toMemoryModelId } from '../onboarding/packs.js';
 import {
   getCustomProviderId,
   loadSettings,
@@ -32,6 +32,7 @@ import {
   resolveCredentialScope,
   resolveCredentialStore,
   resolveTenantFromRequestContext,
+  withCredentialTenantPreparation,
 } from './credential-resolver.js';
 import { resolveCustomProviders } from './custom-provider-source.js';
 import {
@@ -941,4 +942,34 @@ export async function getGoalJudgeModel(
   const judgeModelId = goal?.judgeModelId || loadSettings(settingsPath).models.goalJudgeModel;
   if (!judgeModelId) return undefined;
   return resolveModel(judgeModelId, { remapForCodexOAuth: true, requestContext });
+}
+
+/**
+ * Model for a run's `suggestNextPrompt`: the low-cost model observational memory's `'auto'`
+ * picks for the session's model (such as `anthropic/claude-haiku-5-5` for a Claude session), or the
+ * session's own model when its provider has none or can't be signed in to. Thinking is off: the
+ * suggestion is one short line. Resolved through mastracode's gateway so stored credentials and
+ * OAuth logins apply, which a bare model ID handed to core's router would miss.
+ */
+function getPromptSuggestionModel({ requestContext }: { requestContext: RequestContext }): ResolvedModel {
+  const controller = requestContext.get('controller') as
+    | Pick<AgentControllerRequestContext, 'getState' | 'threadId' | 'session'>
+    | undefined;
+  // After a fallback, the model that served the reply: the first one's provider may still be out of reach.
+  const modelId = activeHostRouteModelIds(requestContext)?.[0] ?? requestModelRoute(requestContext, controller).modelId;
+  if (!modelId) throw new Error('No model selected. Use /models to select a model first.');
+  const suggestionModelId = resolveAutoOMModelId(modelId, providerId => canUseProvider(providerId, { requestContext }));
+  return resolveModel(suggestionModelId, { thinkingLevel: 'off', remapForCodexOAuth: true, requestContext });
+}
+
+/** Whether runs suggest the user's next message: for all of them, or decided for each from its request context. */
+export type PromptSuggestionsOption = boolean | ((args: { requestContext: RequestContext }) => boolean);
+
+/** A run's `suggestNextPrompt`. Off, the run makes no suggestion model call at all. */
+export function getSuggestNextPrompt(
+  promptSuggestions: PromptSuggestionsOption | undefined,
+  requestContext: RequestContext,
+): PromptSuggestionsConfig | false {
+  const enabled = typeof promptSuggestions === 'function' ? promptSuggestions({ requestContext }) : promptSuggestions;
+  return enabled ? { model: withCredentialTenantPreparation(getPromptSuggestionModel) } : false;
 }

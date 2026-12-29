@@ -613,6 +613,12 @@ describe('MastraFactory.prepare', () => {
     expect(config.modes).toBe(false);
   });
 
+  it('given a Factory deployment, when the controller mounts, then its agent suggests next prompts', async () => {
+    const config = await prepareFactory({ storage: fakeStorage(), auth: null });
+
+    expect(config.promptSuggestions).toBe(true);
+  });
+
   it('given a Factory deployment, when the controller mounts, then subagents are disabled', async () => {
     const config = await prepareFactory({ storage: fakeStorage(), auth: null });
 

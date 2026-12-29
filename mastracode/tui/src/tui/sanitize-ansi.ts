@@ -18,6 +18,7 @@
  * control operations that should never appear in message or tool-result
  * text.
  */
+import { stripVTControlCharacters } from 'node:util';
 
 // CSI (Control Sequence Introducer) format:
 //   ESC [ <params> <final-byte>
@@ -55,6 +56,14 @@ export function sanitizeAnsiForRendering(text: string): string {
     // Strip everything else
     return '';
   });
+}
+
+/**
+ * Plain one-line text from text a model wrote, for the input box. Whole escape sequences go, so none leaves
+ * printable leftovers such as `[2J`, then any other control character.
+ */
+export function toPlainLine(text: string): string {
+  return stripControlChars(stripVTControlCharacters(text)).replace(/\s+/g, ' ');
 }
 
 /**

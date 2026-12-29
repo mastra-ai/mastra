@@ -56,6 +56,7 @@ function createMinimalState(overrides: Partial<TUIState> = {}): TUIState {
     taskToolInsertIndex: -1,
     activeGithubPrSubscriptions: [],
     ui: { requestRender: vi.fn() },
+    editor: { setPromptSuggestion: vi.fn() },
     ...overrides,
   } as unknown as TUIState;
 }

@@ -1,4 +1,5 @@
 import { disposeAssistantRenderState } from '../assistant-render-registry.js';
+import { clearPromptSuggestion } from '../prompt-suggestion.js';
 import { clearPendingTools } from '../state.js';
 import { setCurrentThreadTitle } from '../thread-title.js';
 import type { SlashCommandContext } from './types.js';
@@ -14,6 +15,7 @@ export async function handleNewCommand(ctx: SlashCommandContext): Promise<void> 
   state.session.thread.detachFromCurrent();
 
   state.pendingNewThread = true;
+  clearPromptSuggestion(state);
   state.globalBackgroundNotice.setActivities([]);
   setCurrentThreadTitle(state, undefined);
   disposeAssistantRenderState(state);

@@ -61,7 +61,7 @@ function createMockTUIState(controller: ReturnType<typeof createMockAgentControl
     options: { appName: 'Mastra Code' },
     projectInfo: { rootPath: '/tmp/test', gitBranch: 'main' },
     currentThreadTitle: 'Old thread',
-    editor: { escapeEnabled: false },
+    editor: { escapeEnabled: false, setPromptSuggestion: vi.fn() },
     goalManager: {
       getGoal: vi.fn(),
       saveToThread: vi.fn().mockResolvedValue(undefined),
