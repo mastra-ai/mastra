@@ -3113,6 +3113,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
                 mastra: mastra as Mastra | undefined,
                 logger: logger as any,
               });
+              let saved = false;
               const applyAndSave = (target: MessageList) =>
                 applyTo(target, async () => {
                   const threadId = state?.threadId;
@@ -3133,16 +3134,29 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
                   }
                   if (saveQueueManager && threadId && !state?.memoryConfig?.readOnly) {
                     // Like a late suspend, the result can land after the run settled: the write carries its claim.
-                    await runFencedToClaim(claimFenceArgs, () =>
-                      saveQueueManager.flushMessages(target, threadId, state.memoryConfig, {
-                        beforePersist: async () => {
-                          await assertNotSuperseded();
-                          await assertRecalledUnchanged();
-                        },
-                        // A recalled list is discarded after this, so a failed write must not count as saved.
-                        ...(recalled ? { throwOnError: true } : {}),
-                      }),
-                    );
+                    // Failed writes reject so the notice below never claims an unsaved result was saved.
+                    try {
+                      await runFencedToClaim(claimFenceArgs, () =>
+                        saveQueueManager.flushMessages(target, threadId, state.memoryConfig, {
+                          beforePersist: async () => {
+                            await assertNotSuperseded();
+                            await assertRecalledUnchanged();
+                          },
+                          throwOnError: true,
+                        }),
+                      );
+                    } catch (error) {
+                      // A recalled list is discarded after this, so its caller handles the failure.
+                      if (recalled || isExecutionFenceError(error)) throw error;
+                      // The live list keeps a failed save's messages unsaved, so the run's next save retries them.
+                      logger?.error?.('Could not save a background result to the thread', {
+                        runId,
+                        taskId: params.taskId,
+                        error,
+                      });
+                      return;
+                    }
+                    saved = true;
                   }
                 });
 
@@ -3239,7 +3253,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
                 validationError:
                   params.status === 'completed' ? getModelFacingValidationError(params.result) : undefined,
               });
-              notifyFinished(true);
+              notifyFinished(saved);
             } finally {
               releaseThread?.();
             }

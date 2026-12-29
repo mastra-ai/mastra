@@ -1,6 +1,7 @@
 import type { MastraFGAPermissionInput } from '../../auth/ee';
 import type { CheckThreadFGAOptions } from '../../memory/thread-fga';
 import { checkThreadFGA } from '../../memory/thread-fga';
+import { MASTRA_SCOPES_KEY } from '../../request-context';
 import type { RunRegistryEntry } from './types';
 
 export function getDurableMemoryAuthorizationChecks(entry?: RunRegistryEntry): Map<string, Promise<void>> {
@@ -9,8 +10,9 @@ export function getDurableMemoryAuthorizationChecks(entry?: RunRegistryEntry): M
 }
 
 /**
- * A run's segments can run as different callers in the same process, so a check is reused only for
- * the same permission, thread, actor, user and tenant. A caller that cannot be keyed is checked every time.
+ * A run's segments can run as different callers in the same process, and a tool can narrow the run's
+ * scopes before a later check, so a check is reused only for the same permission, thread, actor,
+ * user, tenant and scopes. A caller that cannot be keyed is checked every time.
  */
 function checkKey(options: CheckThreadFGAOptions & { permission: MastraFGAPermissionInput }): string | undefined {
   try {
@@ -20,6 +22,7 @@ function checkKey(options: CheckThreadFGAOptions & { permission: MastraFGAPermis
       options.actor ?? null,
       options.user ?? null,
       options.requestContext?.get('organizationId') ?? null,
+      options.requestContext?.get(MASTRA_SCOPES_KEY) ?? null,
     ]);
   } catch {
     return undefined;

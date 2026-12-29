@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { MastraFGAPermissions } from '../../auth/ee';
 import { RequestContext } from '../../request-context';
+import { getRunAgentScopes, setRunAgentScopes } from '../scopes';
 import { authorizeDurableMemory } from './memory-fga';
 
 const permission = MastraFGAPermissions.MEMORY_WRITE;
@@ -43,5 +44,22 @@ describe('authorizeDurableMemory', () => {
       requestContext: new RequestContext([['organizationId', 'org-2']]),
     });
     expect(require).toHaveBeenCalledTimes(3);
+  });
+
+  it('checks again after a tool narrows the run scopes', async () => {
+    const require = vi.fn(async (_user: unknown, input: { context?: { requestContext?: RequestContext } }) => {
+      if (!getRunAgentScopes(input.context?.requestContext).includes('notes:write')) throw new Error('denied scope');
+    });
+    const checks = new Map<string, Promise<void>>();
+    const options = { threadId: 'thread-1', permission, fgaProvider: { require } as any, user: { id: 'u1' } };
+    const broad = new RequestContext();
+    setRunAgentScopes(broad, ['notes:read', 'notes:write']);
+    await authorizeDurableMemory(checks, { ...options, requestContext: broad });
+
+    const narrowed = new RequestContext();
+    setRunAgentScopes(narrowed, ['notes:read']);
+    await expect(authorizeDurableMemory(checks, { ...options, requestContext: narrowed })).rejects.toThrow(
+      'denied scope',
+    );
   });
 });

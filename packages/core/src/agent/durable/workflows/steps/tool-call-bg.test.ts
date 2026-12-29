@@ -1481,9 +1481,74 @@ describe('durable tool-call background task dispatch', () => {
       }
       expect(saveQueueManager.flushMessages).toHaveBeenCalledWith(messageList, 'thread-1', undefined, {
         beforePersist: expect.any(Function),
+        throwOnError: true,
       });
     },
   );
+
+  describe('result applied to the run that is still live in this process', () => {
+    async function completeLive(registryOverrides: Record<string, any> = {}, initOverrides: Record<string, any> = {}) {
+      const pubsub = mockPubsub();
+      const { messageList, saveQueueManager } = setupRegistry(registryOverrides);
+      messageList.updateToolInvocation.mockReturnValue(true);
+      const baseInit = makeInitData();
+      const initData = { ...baseInit, state: { ...baseInit.state, ...initOverrides } };
+      const notify = vi.fn().mockResolvedValue(undefined);
+      const mastra = {
+        getLogger: () => undefined,
+        listAgents: () => ({ agent: { id: AGENT_ID, __notifyBackgroundTaskFinished: notify } }),
+      };
+      let onResult: any;
+      vi.mocked(resolveBackgroundConfig).mockReturnValue({
+        runInBackground: true,
+        disposition: 'deferred',
+        timeoutMs: 30_000,
+        maxRetries: 0,
+      } as any);
+      vi.mocked(createBackgroundTask).mockImplementation((_mgr: any, opts: any) => {
+        onResult = opts.context.onResult;
+        return {
+          dispatch: vi.fn().mockResolvedValue({ task: { id: 't-live' }, fallbackToSync: false }),
+          checkIfRunning: vi.fn().mockResolvedValue(false),
+          restart: vi.fn(),
+          task: { id: 't-live' },
+          cancel: vi.fn(),
+          waitForCompletion: vi.fn(),
+        } as any;
+      });
+      await executeStep(pubsub, initData, baseInput(), undefined, undefined, mastra);
+      await onResult({
+        runId: RUN_ID,
+        taskId: 't-live',
+        toolCallId: TOOL_CALL_ID,
+        toolName: TOOL_NAME,
+        agentId: AGENT_ID,
+        result: { summary: 'real result' },
+        status: 'completed',
+        startedAt: new Date(),
+        completedAt: new Date(),
+      });
+      return { messageList, saveQueueManager, notify };
+    }
+
+    it('tells the thread the result was saved once the save succeeds', async () => {
+      const { notify } = await completeLive();
+      expect(notify).toHaveBeenCalledWith(expect.objectContaining({ taskId: 't-live', resultSaved: true }));
+    });
+
+    it('does not say the result was saved when the save fails, and keeps it in the run', async () => {
+      const saveQueueManager = { flushMessages: vi.fn().mockRejectedValue(new Error('storage down')) };
+      const { messageList, notify } = await completeLive({ saveQueueManager });
+      expect(messageList.updateToolInvocation).toHaveBeenCalled();
+      expect(notify).toHaveBeenCalledWith(expect.objectContaining({ taskId: 't-live', resultSaved: false }));
+    });
+
+    it('does not say the result was saved when memory is read-only', async () => {
+      const { saveQueueManager, notify } = await completeLive({}, { memoryConfig: { readOnly: true } });
+      expect(saveQueueManager.flushMessages).not.toHaveBeenCalled();
+      expect(notify).toHaveBeenCalledWith(expect.objectContaining({ taskId: 't-live', resultSaved: false }));
+    });
+  });
 
   it('onExecution hook updates message metadata with startedAt/taskId', async () => {
     const pubsub = mockPubsub();
