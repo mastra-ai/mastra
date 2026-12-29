@@ -7,7 +7,7 @@ import { treePathOf } from './tree-path';
 import { agentWorkingDirectory } from '@/domains/chat/transcript/components/signals';
 
 export interface WorkspaceAgentEdit {
-  /** The agent is at work, so there is something to follow. */
+  /** The agent is at work. */
   busy: boolean;
   /** The file it edited last in the run on screen, by its tree path. */
   path?: string;
@@ -29,4 +29,11 @@ export function useAgentEdit(rootPath: string | undefined): WorkspaceAgentEdit {
 /** Whether the thread's agent is at work. */
 export function useAgentBusy(): boolean {
   return useContext(ChatTranscriptContext)?.busy ?? false;
+}
+
+/** Whether the thread's agent, at work, has edited a file in this run: until then there is nothing to follow. */
+export function useAgentEditing(): boolean {
+  const chat = useContext(ChatTranscriptContext);
+  if (!chat?.busy) return false;
+  return latestAgentEdit(chat.transcript.entries, chat.transcript.lastEntryBeforeRun) !== undefined;
 }

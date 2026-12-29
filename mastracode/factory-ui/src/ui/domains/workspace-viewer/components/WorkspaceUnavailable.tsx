@@ -40,7 +40,7 @@ export function WorkspaceUnavailable({
 }) {
   const { message, action } = reason ? UNAVAILABLE[reason] : NO_REASON;
   return (
-    <div className="flex flex-col items-center gap-2">
+    <div className="flex min-w-0 flex-wrap items-center justify-center gap-2">
       <Txt as="span" variant="caption" tone="muted">
         {message}
       </Txt>
@@ -58,7 +58,7 @@ function StartSandboxButton({ workspacePath, label }: { workspacePath: string; l
         {label}
       </Button>
       {start.error ? (
-        <Txt as="span" variant="caption" className="text-destructive-foreground">
+        <Txt as="span" variant="caption" tone="destructive" wrap="anywhere" className="basis-full">
           {start.error.message}
         </Txt>
       ) : null}

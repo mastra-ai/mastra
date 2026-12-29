@@ -85,7 +85,7 @@ describe('workspace overview of the branch’s changes', () => {
     expect(await screen.findByRole('button', { name: 'Changes, 0 files' })).toHaveTextContent('No changes');
   });
 
-  it('calls a checkout git could not read unavailable, without blaming the sandbox', async () => {
+  it('offers only the files of a checkout git could not read, without blaming the sandbox', async () => {
     server.use(
       http.get(`${TEST_BASE_URL}/web/workspace/changes`, () =>
         HttpResponse.json({ workspacePath: WORKSPACE, available: false, reason: 'unreadable', changes: [] }),
@@ -94,9 +94,8 @@ describe('workspace overview of the branch’s changes', () => {
 
     renderWithProviders(<OpenSessionWorkspace workspacePath={WORKSPACE} />);
 
-    expect(await screen.findByRole('button', { name: 'Changes, unavailable' })).toHaveTextContent(
-      'Changes unavailable',
-    );
+    expect(await screen.findByRole('button', { name: 'Show files' })).toBeEnabled();
+    expect(screen.queryByText('Changes unavailable')).not.toBeInTheDocument();
     expect(screen.queryByText(/sandbox/i)).not.toBeInTheDocument();
   });
 });

@@ -2,7 +2,7 @@ import { useId } from 'react';
 import type { ReactNode } from 'react';
 import { panelCardClass } from '../../thread/workspace-viewer/layout';
 import { changesName } from './changes-overview';
-import type { WorkspaceChangesSummary } from './changes-overview';
+import type { OpenableChanges, WorkspaceChangesSummary } from './changes-overview';
 import { ChangesGlance, ChangesNotes } from './workspace-changes';
 
 import { Button } from '@/ds/components/Button';
@@ -136,7 +136,7 @@ function BranchNames({ workspace }: { workspace: WorkspaceBranch }) {
 }
 
 /** What the row shows without words: the branch, where it lands and how many lines it changes. */
-function WorkspaceDetails({ workspace, changes }: { workspace?: WorkspaceBranch; changes: WorkspaceChangesSummary }) {
+function WorkspaceDetails({ workspace, changes }: { workspace?: WorkspaceBranch; changes: OpenableChanges }) {
   const stats = changes.state === 'read' && changes.stats.files.length > 0 ? changes.stats : undefined;
   return (
     <>
@@ -149,18 +149,21 @@ function WorkspaceDetails({ workspace, changes }: { workspace?: WorkspaceBranch;
   );
 }
 
-/**
- * The session's branch and what it changed, as one card of the session panel. The whole card opens the
- * changes; the branch icon copies the branch's name.
- */
-export function WorkspaceSection({
-  workspace,
-  branchPlaceholder,
-  changes,
-  action,
-  onOpen,
-  autoFocus,
-}: {
+const branchTitle = (workspace?: WorkspaceBranch) =>
+  workspace && [workspace.repository, workspace.branch].filter(Boolean).join(': ');
+
+function BranchLabel({ workspace, placeholder }: { workspace?: WorkspaceBranch; placeholder?: ReactNode }) {
+  if (workspace) return <BranchNames workspace={workspace} />;
+  return (
+    placeholder ?? (
+      <Txt as="span" variant="caption" tone="muted" truncate className="min-w-0">
+        Branch details unavailable
+      </Txt>
+    )
+  );
+}
+
+interface WorkspaceSectionProps {
   workspace?: WorkspaceBranch;
   /** Shown in place of the branch without a `workspace`; defaults to saying the branch is unavailable. */
   branchPlaceholder?: ReactNode;
@@ -168,7 +171,49 @@ export function WorkspaceSection({
   action?: ReactNode;
   onOpen: () => void;
   autoFocus?: boolean;
-}) {
+}
+
+/**
+ * The session's branch and what it changed, as one card of the session panel. The whole card opens the
+ * changes, unless nothing can be read: then it says why. The branch icon copies the branch's name.
+ */
+export function WorkspaceSection({ changes, ...props }: WorkspaceSectionProps) {
+  if (changes.state === 'unreachable') return <UnreachableWorkspace {...props} notice={changes.notice} />;
+  return <OpenableWorkspace {...props} changes={changes} />;
+}
+
+function UnreachableWorkspace({
+  workspace,
+  branchPlaceholder,
+  notice,
+  action,
+}: Pick<WorkspaceSectionProps, 'workspace' | 'branchPlaceholder' | 'action'> & { notice: ReactNode }) {
+  return (
+    <section aria-label="Workspace" className={cardClass}>
+      <div className={rowClass}>
+        {workspace ? <BranchCopyButton branch={workspace.branch} /> : leadIcon}
+        <span className={cn(rowClass, 'grow')} title={branchTitle(workspace)}>
+          <BranchLabel workspace={workspace} placeholder={branchPlaceholder} />
+        </span>
+        {action}
+        {/* Where the chevron of a card that opens would be. */}
+        <Txt as="span" variant="caption" tone="muted" className="mx-2 shrink-0">
+          Changes unavailable
+        </Txt>
+      </div>
+      <div className="flex min-w-0 px-2 py-1">{notice}</div>
+    </section>
+  );
+}
+
+function OpenableWorkspace({
+  workspace,
+  branchPlaceholder,
+  changes,
+  action,
+  onOpen,
+  autoFocus,
+}: Omit<WorkspaceSectionProps, 'changes'> & { changes: OpenableChanges }) {
   const detailsId = useId();
   return (
     <section aria-label="Workspace" className={cn(cardClass, surfaceStateLayerStyle)}>
@@ -179,7 +224,7 @@ export function WorkspaceSection({
           autoFocus={autoFocus}
           aria-label={changesName(changes)}
           aria-describedby={detailsId}
-          title={workspace && [workspace.repository, workspace.branch].filter(Boolean).join(': ')}
+          title={branchTitle(workspace)}
           onClick={onOpen}
           // Stretched over the card, so the card is the target; what sits beside the button stays above it.
           className={cn(
@@ -188,15 +233,7 @@ export function WorkspaceSection({
             'focus-visible:after:outline-1 focus-visible:after:outline-border-focus focus-visible:after:outline-solid',
           )}
         >
-          {workspace ? (
-            <BranchNames workspace={workspace} />
-          ) : (
-            (branchPlaceholder ?? (
-              <Txt as="span" variant="caption" tone="muted" truncate className="min-w-0">
-                Branch details unavailable
-              </Txt>
-            ))
-          )}
+          <BranchLabel workspace={workspace} placeholder={branchPlaceholder} />
           <span className="ml-auto flex shrink-0 pl-1">
             <ChangesGlance changes={changes} />
           </span>

@@ -1,3 +1,9 @@
+import { ChatTranscriptContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatTranscriptContext';
+import type { ChatTranscriptApi } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatTranscriptContext';
+import {
+  initialTranscript,
+  transcriptReducer,
+} from '@mastra/playground-ui/domains/factory/session/thread/chat/services/transcript';
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { UserEvent } from '@testing-library/user-event';
@@ -23,6 +29,7 @@ const FILE_URL = `${TEST_BASE_URL}/web/workspace/file`;
 const CHANGES_URL = `${TEST_BASE_URL}/web/workspace/changes`;
 const PATCHES_URL = `${TEST_BASE_URL}/web/workspace/changes/patches`;
 const WORKSPACE = 'session-1';
+const ROOT_PATH = '/workspace';
 
 const TREE: Record<string, Array<{ name: string; path: string; type: 'file' | 'directory'; size?: number }>> = {
   '': [
@@ -41,7 +48,13 @@ function installHandlers() {
     http.get(TREE_URL, ({ request }) => {
       const path = new URL(request.url).searchParams.get('path') ?? '';
       treeRequests.push(path);
-      return HttpResponse.json({ workspacePath: WORKSPACE, path, available: true, entries: TREE[path] ?? [] });
+      return HttpResponse.json({
+        workspacePath: WORKSPACE,
+        rootPath: ROOT_PATH,
+        path,
+        available: true,
+        entries: TREE[path] ?? [],
+      });
     }),
     http.get(FILE_URL, ({ request }) => {
       const url = new URL(request.url);
@@ -153,6 +166,49 @@ function diffLayoutOf(panel: HTMLElement) {
     ?.shadowRoot?.querySelector('pre[data-diff-type]')
     ?.getAttribute('data-diff-type');
 }
+
+const AGENT_AT_WORK: ChatTranscriptApi = {
+  transcript: initialTranscript,
+  busy: true,
+  phase: 'working',
+  initializing: false,
+  loadingHistory: false,
+  initialHistoryReady: true,
+  localUser: () => '',
+  failLocalUser: () => {},
+  reset: () => {},
+  resolvePrompt: () => {},
+  clearPending: () => {},
+  pushNotice: () => {},
+  loadMore: { hasMore: false, isLoading: false },
+};
+
+const EDITING_EVENTS: Extract<Parameters<typeof transcriptReducer>[1], { type: 'event' }>['event'][] = [
+  { type: 'agent_start' },
+  {
+    type: 'message_start',
+    message: {
+      id: 'reply',
+      role: 'assistant',
+      createdAt: new Date(0),
+      content: { format: 2, parts: [{ type: 'text', text: 'On it.' }] },
+    },
+  },
+  {
+    type: 'tool_start',
+    toolCallId: 'write',
+    toolName: 'write_file',
+    args: { path: `${ROOT_PATH}/README.md`, content: '# Edited' },
+  },
+];
+
+const AGENT_EDITING: ChatTranscriptApi = {
+  ...AGENT_AT_WORK,
+  transcript: EDITING_EVENTS.reduce(
+    (state, event) => transcriptReducer(state, { type: 'event', event }),
+    initialTranscript,
+  ),
+};
 
 describe('SessionWorkspace', () => {
   describe('when a file preview needs syntax highlighting', () => {
@@ -314,6 +370,39 @@ describe('SessionWorkspace', () => {
       expect(await screen.findByText('README.md')).toBeInTheDocument();
       await user.click(screen.getByRole('button', { name: 'Show changes' }));
       expect(within(await screen.findByTestId('workspace-changes-panel')).getByText('No changes')).toBeInTheDocument();
+    });
+  });
+
+  describe('given an agent at work on a branch with changes', () => {
+    const openWorkspaceWhile = async (chat: ChatTranscriptApi) => {
+      installHandlers();
+      server.use(
+        pendingChangesHandler(),
+        patchesHandler({
+          branch: { changes: [AGENT_CHANGE], patches: { [AGENT_CHANGE.path]: AGENT_PATCH } },
+          uncommitted: { changes: [], patches: {} },
+        }),
+      );
+      renderWithProviders(
+        <ChatTranscriptContext.Provider value={chat}>
+          <OpenSessionWorkspace workspacePath={WORKSPACE} />
+        </ChatTranscriptContext.Provider>,
+      );
+      await userEvent.setup().click(await screen.findByRole('button', { name: 'Changes, 1 file' }));
+    };
+
+    it('opens the changes while the agent has edited nothing yet', async () => {
+      await openWorkspaceWhile(AGENT_AT_WORK);
+
+      const changesPanel = await screen.findByTestId('workspace-changes-panel');
+      await waitFor(() => expect(diffText(changesPanel)).toContain('export const agent = {};'));
+    });
+
+    it('opens the files once the agent edits, to follow it', async () => {
+      await openWorkspaceWhile(AGENT_EDITING);
+
+      expect(await screen.findByRole('button', { name: 'Unfollow' })).toBeInTheDocument();
+      expect(screen.queryByTestId('workspace-changes-panel')).not.toBeInTheDocument();
     });
   });
 
@@ -769,6 +858,12 @@ describe('SessionWorkspace', () => {
 
       expect(await screen.findByText('Changes unavailable')).toBeInTheDocument();
       expect(screen.queryByText('+4')).not.toBeInTheDocument();
+
+      server.use(http.get(CHANGES_URL, () => new Promise<never>(() => {})));
+      await user.click(screen.getByRole('button', { name: 'Try again' }));
+      await waitFor(() =>
+        expect(screen.getByRole('button', { name: 'Try again' })).toHaveAttribute('aria-busy', 'true'),
+      );
     });
 
     it('remembers the diff layout picked from the options menu', async () => {
@@ -813,9 +908,7 @@ describe('SessionWorkspace', () => {
       ['attach-failed', "Couldn't reach the sandbox.", 'Try again'],
       // Starting a session whose VM is gone provisions a new one.
       ['gone', 'The sandbox no longer exists.', 'Start a new sandbox'],
-      // The sandbox is up and git failed, so no action can help.
-      ['unreadable', "Git couldn't read this workspace.", undefined],
-    ] as const)('says why changes are unavailable and what to do (%s)', async (reason, message, action) => {
+    ] as const)('says why on the card, which opens nothing (%s)', async (reason, message, action) => {
       installHandlers();
       // Changes are the live-VM-backed surface: the server reports
       // `available: false` when it can't read the session's checkout without
@@ -832,15 +925,154 @@ describe('SessionWorkspace', () => {
           } satisfies WorkspaceChangePatches),
         ),
       );
-      const user = userEvent.setup();
 
       renderWithProviders(<OpenSessionWorkspace workspacePath={WORKSPACE} />);
 
-      await user.click(await screen.findByRole('button', { name: 'Changes, unavailable' }));
-
       expect(await screen.findByText(message)).toBeInTheDocument();
-      const actions = screen.queryAllByRole('button', { name: /Wake sandbox|Try again|Start a new sandbox/ });
-      expect(actions.map(button => button.textContent)).toEqual(action ? [action] : []);
+      const card = within(screen.getByRole('region', { name: 'Workspace' }));
+      expect(card.getByText('Changes unavailable')).toBeInTheDocument();
+      expect(card.getAllByRole('button').map(button => button.textContent)).toEqual([action]);
+    });
+
+    it('shows the error of a failed read on the card, which opens nothing until reading again works', async () => {
+      installHandlers();
+      const failure = 'onStart hook failed: Organization API keys cannot mint GitHub installation tokens';
+      server.use(http.get(CHANGES_URL, () => HttpResponse.json({ error: failure }, { status: 500 })));
+      const user = userEvent.setup();
+
+      renderWithProviders(<OpenSessionWorkspace workspacePath={WORKSPACE} />);
+      expect(await screen.findByText(failure)).toBeInTheDocument();
+      const card = within(screen.getByRole('region', { name: 'Workspace' }));
+      expect(card.getByText('Changes unavailable')).toBeInTheDocument();
+      expect(card.getAllByRole('button').map(button => button.textContent)).toEqual(['Try again']);
+
+      let answer = () => {};
+      const answered = new Promise<void>(resolve => {
+        answer = resolve;
+      });
+      server.use(
+        http.get(CHANGES_URL, async () => {
+          await answered;
+          return HttpResponse.json({
+            workspacePath: WORKSPACE,
+            available: true,
+            additions: 0,
+            deletions: 0,
+            changes: [],
+          } satisfies WorkspaceChanges);
+        }),
+      );
+      await user.click(card.getByRole('button', { name: 'Try again' }));
+      expect(await screen.findByRole('button', { name: 'Changes, loading' })).toBeInTheDocument();
+      answer();
+
+      expect(await screen.findByRole('button', { name: 'Changes, 0 files' })).toBeEnabled();
+      expect(screen.queryByText(failure)).not.toBeInTheDocument();
+    });
+
+    it('still opens while the agent works, to show the file it is typing', async () => {
+      installHandlers();
+      server.use(
+        http.get(CHANGES_URL, () =>
+          HttpResponse.json({
+            workspacePath: WORKSPACE,
+            available: false,
+            reason: 'attach-failed',
+            changes: [],
+          } satisfies WorkspaceChanges),
+        ),
+      );
+
+      renderWithProviders(
+        <ChatTranscriptContext.Provider value={AGENT_AT_WORK}>
+          <OpenSessionWorkspace workspacePath={WORKSPACE} />
+        </ChatTranscriptContext.Provider>,
+      );
+
+      expect(await screen.findByRole('button', { name: 'Show files' })).toBeEnabled();
+    });
+
+    it('opens again once the sandbox started from the card can be read', async () => {
+      installHandlers();
+      let started = false;
+      server.use(
+        http.get(CHANGES_URL, () =>
+          HttpResponse.json(
+            (started
+              ? { workspacePath: WORKSPACE, available: true, additions: 0, deletions: 0, changes: [] }
+              : {
+                  workspacePath: WORKSPACE,
+                  available: false,
+                  reason: 'not-started',
+                  changes: [],
+                }) satisfies WorkspaceChanges,
+          ),
+        ),
+        http.post(`${TEST_BASE_URL}/web/user-sessions/:sessionId/sandbox/start`, () => {
+          started = true;
+          return HttpResponse.json({ started: true });
+        }),
+      );
+      const user = userEvent.setup();
+
+      renderWithProviders(<OpenSessionWorkspace workspacePath={WORKSPACE} />);
+      await user.click(await screen.findByRole('button', { name: 'Wake sandbox' }));
+
+      expect(await screen.findByRole('button', { name: 'Changes, 0 files' })).toBeEnabled();
+      expect(screen.queryByText("The sandbox isn't running.")).not.toBeInTheDocument();
+    });
+
+    it('says on the card why the sandbox did not start', async () => {
+      installHandlers();
+      server.use(
+        http.get(CHANGES_URL, () =>
+          HttpResponse.json({
+            workspacePath: WORKSPACE,
+            available: false,
+            reason: 'not-started',
+            changes: [],
+          } satisfies WorkspaceChanges),
+        ),
+        http.post(`${TEST_BASE_URL}/web/user-sessions/:sessionId/sandbox/start`, () =>
+          HttpResponse.json({ error: 'Invalid API key' }, { status: 502 }),
+        ),
+      );
+      const user = userEvent.setup();
+
+      renderWithProviders(<OpenSessionWorkspace workspacePath={WORKSPACE} />);
+      await user.click(await screen.findByRole('button', { name: 'Wake sandbox' }));
+
+      const card = within(screen.getByRole('region', { name: 'Workspace' }));
+      expect(await card.findByText(/Invalid API key/)).toBeInTheDocument();
+      expect(card.getByRole('button', { name: 'Wake sandbox' })).toBeEnabled();
+    });
+
+    it('opens the files when only git failed', async () => {
+      installHandlers();
+      const unreadable = {
+        workspacePath: WORKSPACE,
+        available: false,
+        reason: 'unreadable',
+        changes: [],
+      } satisfies WorkspaceChanges;
+      server.use(
+        http.get(CHANGES_URL, () => HttpResponse.json(unreadable)),
+        http.get(PATCHES_URL, () =>
+          HttpResponse.json({
+            ...unreadable,
+            scope: 'branch',
+            patches: {},
+            omittedPatches: {},
+          } satisfies WorkspaceChangePatches),
+        ),
+      );
+      const user = userEvent.setup();
+
+      renderWithProviders(<OpenSessionWorkspace workspacePath={WORKSPACE} />);
+      await user.click(await screen.findByRole('button', { name: 'Show files' }));
+      await user.click(await screen.findByRole('button', { name: 'Show changes' }));
+
+      expect(await screen.findByText("Git couldn't read this workspace.")).toBeInTheDocument();
     });
   });
 });
