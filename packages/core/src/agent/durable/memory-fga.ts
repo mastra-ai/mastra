@@ -29,6 +29,11 @@ function checkKey(options: CheckThreadFGAOptions & { permission: MastraFGAPermis
   }
 }
 
+/**
+ * Checks a memory permission, reusing an earlier result from this run when the cache key matches.
+ * A custom FGA provider that reads request-context values outside the key can therefore get a
+ * decision made under earlier values; `docs/auth/fga` documents this for provider authors.
+ */
 export function authorizeDurableMemory(
   checks: Map<string, Promise<void>>,
   options: CheckThreadFGAOptions & { permission: MastraFGAPermissionInput },
