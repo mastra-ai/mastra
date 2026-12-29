@@ -849,9 +849,9 @@ export abstract class ObservationStrategy {
     existingObservations: string;
     contextRecord?: ObservationalMemoryRecord | null;
   }>;
-  /** `observerContext` is the previous observations after the `previousObserverTokens` budget. */
   protected readonly retriesPerThread: boolean = false;
 
+  /** `observerContext` is the previous observations after the `previousObserverTokens` budget. */
   abstract observe(
     observerContext: string,
     messages: MastraDBMessage[],
