@@ -108,8 +108,6 @@ export const reportWorkflow = createWorkflow({
 })
 ```
 
-Set it on evented workflows that use `foreach` with a `concurrency` above 1. In version 1, parallel items can overwrite each other's results.
-
 ## Initialization
 
 `Mastra` calls `init()` before it first uses the store, which creates the tables and indexes. Without `Mastra`, call it yourself:

@@ -707,24 +707,26 @@ export class WorkflowsMySQL extends WorkflowsStorage {
           return {};
         }
 
-        const currentSnapshot = parseSnapshot(rows[0].snapshot) as WorkflowRunState;
-        const context = { ...(currentSnapshot.context ?? {}) };
-        assertWorkflowStepGuard({ snapshot: { ...currentSnapshot, context }, stepId, startGuard, completionGuard });
+        const updatedSnapshot = parseSnapshot(rows[0].snapshot) as WorkflowRunState;
+        const context = (updatedSnapshot.context ??= {});
+        assertWorkflowStepGuard({ snapshot: updatedSnapshot, stepId, startGuard, completionGuard });
 
-        // A prune only marks the step; state and request context stay as stored.
-        const pruneOnly = completionGuard?.pruneOnly;
-        context[stepId] = pruneOnly ? continuedResult(context[stepId], result) : result;
-        if (state !== undefined && !pruneOnly) {
-          (context as Record<string, unknown>).__state = state;
+        if (completionGuard?.pruneOnly) {
+          // A prune only marks the step; state and request context stay as stored.
+          context[stepId] = continuedResult(context[stepId], result);
+        } else {
+          // Concurrent foreach items each write the whole output array with only their own item set,
+          // so merge into the stored result instead of replacing it. The row lock serializes them.
+          mergeWorkflowStepResult({
+            snapshot: updatedSnapshot,
+            stepId,
+            result,
+            requestContext: requestContext ?? {},
+            state,
+          });
         }
         const retired = retiredPreviousStep(context, stepId, startGuard);
         if (retired) context[retired[0]] = retired[1];
-
-        const updatedSnapshot: WorkflowRunState = {
-          ...currentSnapshot,
-          context,
-          requestContext: { ...currentSnapshot.requestContext, ...(pruneOnly ? {} : requestContext) },
-        };
 
         await connection.execute(
           `UPDATE ${formatTableName(TABLE_WORKFLOW_SNAPSHOT)} SET ${quoteIdentifier('snapshot', 'column name')} = ?, ${quoteIdentifier('updatedAt', 'column name')} = ? WHERE ${quoteIdentifier('workflow_name', 'column name')} = ? AND ${quoteIdentifier('run_id', 'column name')} = ?`,

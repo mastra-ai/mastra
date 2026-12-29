@@ -18,15 +18,7 @@ describe('MySQL evented workflows', async () => {
     await storage.init();
     expect((await storage.getStore('workflows'))!.supportsWorkflowStepGuards()).toBe(true);
   });
-  // Storage v1 stores a foreach iteration's result over the others' instead of merging them by
-  // index, so a foreach with several items never finishes in these cases. Storage v2 merges them.
-  const failsOnV1Foreach = [
-    'foreach: a finished step redelivered while the run goes on, or after it ended, does not run again',
-    'concurrent foreach: a step end or step dispatch delivered after the run ended does not advance the run',
-    'concurrent foreach before a step: a step end or step dispatch delivered after the run ended does not advance the run',
-  ];
-  beforeEach(ctx => {
-    if (failsOnV1Foreach.includes(ctx.task.name)) ctx.skip();
+  beforeEach(() => {
     // Some cases name their runs after the test, and MySQL run ids hold at most 191 characters.
     expect.setState({ currentTestName: randomUUID() });
   });
