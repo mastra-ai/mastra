@@ -23,12 +23,6 @@ type RehypePlugins = NonNullable<Options['rehypePlugins']>;
 type ListItem = 'tight' | 'loose';
 type MarkdownChild = NonNullable<ExtraProps['node']>['children'][number];
 
-const markdownSizes = {
-  body: '',
-  // A utility, so it also takes the caption's line height over the prose leading.
-  caption: 'text-caption',
-};
-
 const markdownTones = {
   ink: '',
   muted: 'text-muted-foreground',
@@ -40,7 +34,7 @@ export interface MarkdownRendererProps {
   children: string;
   /** Text size of the prose. `body` is the `body-sm` role, the size of regular UI text; `caption` for markdown set
    * inside a detail or a fold. Defaults to `body`. */
-  size?: keyof typeof markdownSizes;
+  size?: 'body' | 'caption';
   /** Ink of the prose. `muted` for text that steps back (a thought, a suggestion); `inherit` takes the ink of the
    * surface it sits on. Defaults to `ink`. Headings, bold text and links keep their own ink. */
   tone?: keyof typeof markdownTones;
@@ -128,7 +122,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
   let next = 0;
 
   return (
-    <div className={cn('mastra-markdown', markdownSizes[size], markdownTones[tone])}>
+    <div data-size={size} className={cn('mastra-markdown', markdownTones[tone])}>
       {blocks.map((block, index) => {
         const first = next;
 
@@ -288,7 +282,7 @@ function MarkdownCodeBlock({
       code={fenced.code}
       lang={fenced.language}
       overflow="scroll"
-      className={cn('my-3 bg-nested', className)}
+      className={className}
       copyMessage="Copied code to clipboard"
     />
   );

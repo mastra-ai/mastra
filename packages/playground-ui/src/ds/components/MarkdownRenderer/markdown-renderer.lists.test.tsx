@@ -22,7 +22,7 @@ type RemarkPlugins = NonNullable<Options['remarkPlugins']>;
 
 const whole = (markdown: string, plugins: RemarkPlugins = []) =>
   renderToStaticMarkup(
-    <div className="mastra-markdown">
+    <div data-size="body" className="mastra-markdown">
       <Markdown remarkPlugins={[remarkGfm, ...plugins]} components={PLAIN}>
         {markdown}
       </Markdown>
@@ -120,7 +120,7 @@ describe('MarkdownRenderer lists', () => {
 
     expect(renderToStaticMarkup(<MarkdownRenderer components={components}>{markdown}</MarkdownRenderer>)).toBe(
       renderToStaticMarkup(
-        <div className="mastra-markdown">
+        <div data-size="body" className="mastra-markdown">
           <Markdown remarkPlugins={[remarkGfm]} components={components}>
             {markdown}
           </Markdown>
