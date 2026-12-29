@@ -66,8 +66,8 @@ const mergeRiskMeter = (baseUrl: string, level: MergeRisk['level']) =>
  * The body a review verdict is published with. The model writes plain lines (`## Verdict: approve`, then
  * `Reviewed head: <sha>`), which Factory reads and checks first.
  *
- * GitHub shows them centered: a heading, a picture, then the merge risk as five lines with its words below. The head is a
- * small note at the end. The verdict, the head and the merge risk also stay on top as hidden lines in the same words, for
+ * GitHub shows them centered: a heading, a picture, then the merge risk as five lines with its level below. Sentences stay
+ * on the left, the reason for the merge risk first. The head is a small note at the end. The verdict, the head and the merge risk also stay on top as hidden lines in the same words, for
  * Factory, agents and anything else that reads the comment without seeing the pictures. The heading says what the picture
  * shows, so the picture has no alt text of its own and a screen reader says the verdict once. The picture shows the
  * verdict only: an approved change can be risky to merge, and a blocked one safe.
@@ -120,8 +120,8 @@ export function layOutReview({
     `### ${heading}`,
     themedImage(assetsBaseUrl, picture, `alt="" width="${REVIEW_PICTURE_WIDTH}"`),
     mergeRisk && `${mergeRiskMeter(assetsBaseUrl, mergeRisk.level)}<br>Merge risk **${mergeRisk.level}**`,
-    reason,
     '</div>',
+    mergeRisk && `**Why ${mergeRisk.level}:** ${reason}`,
     notice,
     header
       .filter(written => !isShownByLayout(written))
