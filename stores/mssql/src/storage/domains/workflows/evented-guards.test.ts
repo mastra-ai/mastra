@@ -1,5 +1,5 @@
 import type { MastraStorage } from '@mastra/core/storage';
-import { afterAll, beforeEach, describe, vi } from 'vitest';
+import { afterAll, describe, vi } from 'vitest';
 import { describeFinishedOccurrenceCases } from '../../../../../../packages/core/src/workflows/evented/test-utils/finished-occurrence-cases';
 import { describeLoopCallbackFailures } from '../../../../../../packages/core/src/workflows/evented/test-utils/loop-callback-failure-cases';
 import { describeNestedStateRedeliveryCases } from '../../../../../../packages/core/src/workflows/evented/test-utils/nested-state-redelivery-cases';
@@ -16,17 +16,6 @@ describe('MSSQL evented step deliveries', async () => {
   const getStorage = () => storage;
 
   afterAll(() => db.drop());
-
-  // Storage v1 stores a foreach iteration's result over the others' instead of merging them by
-  // index, so a foreach with several items never finishes in these cases. Storage v2 merges them.
-  const failsOnV1Foreach = [
-    'foreach: a finished step redelivered while the run goes on, or after it ended, does not run again',
-    'concurrent foreach: a step end or step dispatch delivered after the run ended does not advance the run',
-    'concurrent foreach before a step: a step end or step dispatch delivered after the run ended does not advance the run',
-  ];
-  beforeEach(ctx => {
-    if (failsOnV1Foreach.includes(ctx.task.name)) ctx.skip();
-  });
 
   describeFinishedOccurrenceCases({ getStorage, stepGuards: true, connect: () => db.openEventedStore() });
   describeNestedStateRedeliveryCases({ getStorage });

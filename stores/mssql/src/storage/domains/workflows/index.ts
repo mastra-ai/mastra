@@ -7,6 +7,7 @@ import {
   latestStepResults,
   matchesExpectedWorkflowStatus,
   materializeState,
+  mergeWorkflowStepResult,
   pickStateKeys,
   resolveRunFence,
   RUN_FENCING_TABLE_SCHEMAS,
@@ -883,11 +884,9 @@ export class WorkflowsMSSQL extends WorkflowsStorage {
         if (completionGuard?.pruneOnly) {
           snapshot.context[stepId] = continuedResult(snapshot.context[stepId], result);
         } else {
-          snapshot.context[stepId] = result;
-          if (state !== undefined) {
-            (snapshot.context as Record<string, unknown>).__state = state;
-          }
-          snapshot.requestContext = { ...snapshot.requestContext, ...requestContext };
+          // Concurrent foreach items each write the whole output array with only their own item set,
+          // so merge into the stored result instead of replacing it. The row lock serializes them.
+          mergeWorkflowStepResult({ snapshot, stepId, result, requestContext, state });
         }
         const retired = retiredPreviousStep(snapshot.context, stepId, startGuard);
         if (retired) snapshot.context[retired[0]] = retired[1];
