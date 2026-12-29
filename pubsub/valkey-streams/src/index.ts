@@ -1027,6 +1027,9 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
       }
     } catch (err) {
       if (sub.members.get(cb) === member) sub.members.delete(cb);
+      // The others may have left meanwhile. Not awaited, so the caller gets the error at
+      // once; the teardown is tracked, so close() waits for it.
+      if (sub.members.size === 0 && !sub.teardown) void this.#retireReader(sub);
       throw err;
     }
 

@@ -403,6 +403,25 @@ describe('ValkeyStreamsPubSub unsubscribe', () => {
     expect(await settledConnections(name, 1)).toBe(1);
   });
 
+  it('stops the fan-out reader when its last member leaves and the one joining it fails', async () => {
+    const hold = holdCall('writer', 'xInfoGroups');
+    const { ps, name, keyPrefix } = createPubSub();
+    const topic = `t-${randomUUID()}`;
+    const opener = vi.fn();
+    await ps.subscribe(topic, opener);
+
+    const joining = ps.subscribe(topic, vi.fn());
+    await hold.reached;
+    await ps.unsubscribe(topic, opener);
+    hold.fail(new Error('connection lost'));
+    await expect(joining).rejects.toThrow('connection lost');
+
+    await ps.close();
+    expect(hold.readers[0]!.quits).toBe(1);
+    expect(await groupNames(`${keyPrefix}:${topic}`)).toEqual([]);
+    expect(await settledConnections(name, 0)).toBe(0);
+  });
+
   it('stops handing buffered entries to a joiner that unsubscribes from one (#33468)', async () => {
     // The reply is read before anything is published, so the joiner replays
     // nothing and gets every entry from its buffer.
