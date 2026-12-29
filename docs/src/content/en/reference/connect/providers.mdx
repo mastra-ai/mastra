@@ -11,7 +11,7 @@ import { ProviderLogo } from '@site/src/components/connect/provider-logo';
 
 # Provider toolsets
 
-This page documents generated toolsets for 37 providers (1355 tools in this version of `@mastra/connect`). It isn't an exhaustive list of providers registered in the SDK or available in the platform catalog. [`tools()`](/reference/connect/tools) exposes a provider's toolset when the project has an active connection for its provider ID.
+This page documents generated toolsets for 37 providers (1357 tools in this version of `@mastra/connect`). It isn't an exhaustive list of providers registered in the SDK or available in the platform catalog. [`tools()`](/reference/connect/tools) exposes a provider's toolset when the project has an active connection for its provider ID.
 
 Tool keys are stable identifiers of the form `<provider>_<action>` and are the values accepted by `allowTools` and `disallowTools`. Toolsets are versioned with the package: the exact list depends on the installed `@mastra/connect` version, and this page reflects the version it was generated from.
 
@@ -36,7 +36,7 @@ MCP providers ([Attio](/integrations/crm/attio), [Canva](/integrations/other/can
 | <ProviderLogo slug="gmail" /> [Gmail](#gmail) | `google-mail` | 52 |
 | <ProviderLogo slug="googlesheets" /> [Google Sheets](#google-sheets) | `google-sheet` | 18 |
 | <ProviderLogo slug="hubspot" /> [HubSpot](#hubspot) | `hubspot` | 50 |
-| <ProviderLogo src="https://app.nango.dev/images/template-logos/incident-io.svg" /> [incident.io](#incidentio) | `incident-io` | 86 |
+| <ProviderLogo src="https://app.nango.dev/images/template-logos/incident-io.svg" /> [incident.io](#incidentio) | `incident-io` | 88 |
 | <ProviderLogo slug="jira" /> [Jira](#jira) | `jira` | 38 |
 | <ProviderLogo slug="linear" /> [Linear](#linear) | `linear` | 46 |
 | <ProviderLogo src="https://app.nango.dev/images/template-logos/microsoft-excel.svg" /> [Microsoft Excel](#microsoft-excel) | `microsoft-excel` | 27 |
@@ -744,7 +744,7 @@ Provider ID: `hubspot` · 50 tools
 
 ## incident.io
 
-Provider ID: `incident-io` · 86 tools
+Provider ID: `incident-io` · 88 tools
 
 | Tool | Description |
 | - | - |
@@ -821,6 +821,8 @@ Provider ID: `incident-io` · 86 tools
 | `incident_io_list_schedule_sync_rules` | List schedule sync rules in incident.io. Returns one page; pass next_cursor as after to continue. |
 | `incident_io_list_schedules` | List schedules in incident.io. Returns one page; pass next_cursor as after to continue. |
 | `incident_io_list_severities` | List severities in incident.io. |
+| `incident_io_list_status_page_incidents` | List the incidents published on an incident.io status page, with the updates customers were shown. Returns one page; pass next_cursor as after to continue. |
+| `incident_io_list_status_pages` | List the organization's status pages in incident.io, with their public URLs. Returns one page; pass next_cursor as after to continue. |
 | `incident_io_list_teams` | List teams in incident.io. Returns one page; pass next_cursor as after to continue. |
 | `incident_io_list_user_notification_methods` | List user notification methods in incident.io. |
 | `incident_io_list_user_notification_rules` | List user notification rules in incident.io. |

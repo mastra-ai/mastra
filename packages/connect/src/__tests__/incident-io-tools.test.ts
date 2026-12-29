@@ -243,6 +243,38 @@ const cases: Case[] = [
     target: '/v3/escalation_paths/path-1',
     response: { escalation_path: escalationPath },
   },
+  {
+    tool: 'list_status_pages',
+    input: { page_size: 1, after: 'cursor-1' },
+    method: 'GET',
+    target: '/v2/status_pages?page_size=1&after=cursor-1',
+    response: {
+      status_pages: [{ id: 'status-page-1', name: 'Acme', public_url: 'https://status.example.com' }],
+      ...page,
+    },
+  },
+  {
+    tool: 'list_status_page_incidents',
+    input: { status_page_id: 'status-page-1', start_at: at, end_at: at, page_size: 1, after: 'cursor-1' },
+    method: 'GET',
+    target: `/v2/status_page_incidents?status_page_id=status-page-1&start_at=${at}&end_at=${at}&page_size=1&after=cursor-1`,
+    response: {
+      status_page_incidents: [
+        {
+          id: 'status-incident-1',
+          status_page_id: 'status-page-1',
+          name: 'Slow checkout',
+          incident_status: 'investigating',
+          published_at: at,
+          component_impacts: [{ component_id: 'component-1', component_status: 'partial_outage', start_at: at }],
+          updates: [
+            { id: 'update-1', incident_status: 'investigating', message: 'Checkout is slow', published_at: at },
+          ],
+        },
+      ],
+      ...page,
+    },
+  },
 ];
 
 describe('hand-written incident.io tools', () => {
@@ -306,6 +338,8 @@ describe('hand-written incident.io tools', () => {
     ['list_alert_attachments', {}],
     ['create_alert_attachment', { body: { alert_id: 'a', alert_group_id: 'g', url: 'https://example.com' } }],
     ['list_incident_attachments', {}],
+    ['list_status_page_incidents', {}],
+    ['list_status_page_incidents', { status_page_id: 'status-page-1', start_at: 'yesterday' }],
     ['list_incident_attachments', { external_id: '42' }],
     ['create_incident_attachment', { body: { incident_id: 'i', resource: { resource_type: 'jira_issue' } } }],
     [
