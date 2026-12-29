@@ -208,7 +208,7 @@ To reclaim streams created without an expiry, follow the [Redis Streams runbook]
 - `clearTopic(topic)` deletes a topic's stream and consumer groups. Mastra calls it when a run ends.
 - `unsubscribe(topic, callback)` stops a subscription. It also cancels a `subscribe()` that's still connecting, without waiting for Valkey.
 - `flush()` waits for publishes in progress.
-- `close()` stops all subscriptions and closes the connections.
+- `close()` stops all subscriptions and closes the connections. If Valkey is unreachable, it waits about 2.5 seconds for the subscriptions to stop. A publish that's still retrying can keep it open until `publishRetryBudgetMs` runs out.
 
 ```typescript
 await pubsub.flush()

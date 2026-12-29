@@ -22,5 +22,4 @@ createStreamsTestSuite({
       },
     }),
   command: args => admin.command(args),
-  knownDifferences: ['close-leaves-group-after-outage'],
 });

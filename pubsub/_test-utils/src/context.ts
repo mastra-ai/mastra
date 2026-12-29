@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Event, EventCallback, LeaseProvider, PubSub } from '@mastra/core/events';
-import { afterEach, beforeEach, it } from 'vitest';
+import { afterEach, beforeEach } from 'vitest';
 import { StreamsProxy } from './proxy';
 
 /** The options both packages take, under the same names, plus the two each client spells its own way. */
@@ -26,15 +26,6 @@ export interface StreamsConfig {
 
 export type StreamsPubSub = PubSub & LeaseProvider & { close(): Promise<void> };
 
-/** Cases one package fails today because it behaves differently, not because its client does. */
-export type KnownDifference =
-  /** `trimTopic` also deletes entries published while it runs. */
-  | 'trim-deletes-later-entries'
-  /** `close()` waits for the server to come back while a fan-out subscription is open. */
-  | 'close-waits-out-outage'
-  /** `close()` does not wait for an unreachable server, so a fan-out group stays on the stream. */
-  | 'close-leaves-group-after-outage';
-
 export interface StreamsFixture {
   name: string;
   url: string;
@@ -43,8 +34,6 @@ export interface StreamsFixture {
   create(config: StreamsConfig): StreamsPubSub;
   /** Run a command on the server at `url`, outside any pubsub. */
   command(args: string[]): Promise<unknown>;
-  /** These run as expected failures, so fixing one fails the suite until its entry is removed. */
-  knownDifferences?: readonly KnownDifference[];
 }
 
 export const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
@@ -124,8 +113,6 @@ export function createContext(fixture: StreamsFixture) {
       return proxy;
     },
     defer: (cleanup: () => Promise<unknown>) => void cleanups.push(cleanup),
-    /** `it`, or an expected failure when this package is known to differ. */
-    itUnless: (difference: KnownDifference) => (fixture.knownDifferences?.includes(difference) ? it.fails : it),
     length: async (topic: string): Promise<number> => command('XLEN', key(topic)),
     entries: async (topic: string): Promise<Array<{ id: string; event: Event }>> =>
       list(await command('XRANGE', key(topic), '-', '+')).map(([id, fields]) => ({

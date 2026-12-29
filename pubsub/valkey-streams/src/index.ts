@@ -1,5 +1,6 @@
 import { PubSub, streamTopicIdleTtlMs } from '@mastra/core/events';
 import type { Event, EventCallback, LeaseProvider, PubSubDeliveryMode, SubscribeOptions } from '@mastra/core/events';
+import { TimeoutError } from '@valkey/valkey-glide';
 import { createClient, isLoadingError, isTransientError } from './client.js';
 import type { ValkeyClientOptions, ValkeyClientType } from './client.js';
 
@@ -19,6 +20,12 @@ const PUBLISH_RETRY_BUDGET_MS = 120_000;
 const PUBLISH_RETRY_DELAY_MS = 250;
 /** The longest delay a Node timer accepts. */
 const MAX_TIMER_MS = 2_147_483_647;
+/**
+ * How long close() waits for an unreachable server while it stops its readers
+ * and removes their private groups. Long enough for a client to reconnect
+ * after a short outage.
+ */
+const CLOSE_TIMEOUT_MS = 2_500;
 
 /**
  * Heartbeat: reset a pending entry's idle time only if this consumer still
@@ -512,6 +519,9 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
   #localCallbacks: Map<string, Map<EventCallback, Set<ReturnType<typeof setTimeout>>>> = new Map();
   #localRetryPolicies = new WeakMap<Set<ReturnType<typeof setTimeout>>, readonly string[]>();
   #closed = false;
+  #closeLimitPassed = false;
+  /** Called when the time limit of close() passes; see #withinCloseLimit. */
+  #closeLimitWaiters: Set<() => void> = new Set();
   /** Set once close() has drained publishes and is about to release the writer. */
   #writerReleased = false;
   #evictionPolicyChecked = false;
@@ -740,6 +750,27 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
       return this.#writeClient.xGroupDestroy(streamKey, group);
     }
     return this.#writeClient.eval(DESTROY_GROUP_AND_TRIM_SCRIPT, { keys: [streamKey], arguments: [group] });
+  }
+
+  /**
+   * Destroy a stopped reader's private group. GLIDE gives up on a command after
+   * `requestTimeout`, so while close() still waits it is sent again: destroying
+   * a group twice changes nothing. If the server is not back before the limit,
+   * the group stays until the stream expires.
+   */
+  async #removeFanoutGroup(sub: Subscription): Promise<void> {
+    const destroy = async () => {
+      for (;;) {
+        try {
+          return await this.#destroyFanoutGroup(sub.topic, sub.streamKey, sub.group);
+        } catch (err) {
+          const unanswered = isTransientError(err) || err instanceof TimeoutError;
+          if (!unanswered || !this.#closed || this.#closeLimitPassed) throw err;
+          await new Promise(resolve => setTimeout(resolve, 100));
+        }
+      }
+    };
+    await this.#withinCloseLimit(destroy());
   }
 
   async publish(
@@ -1410,9 +1441,10 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
       readerClosed = true;
     }
 
+    // From here on, close() stops waiting for a server that does not answer.
     if (sub.loop) {
       try {
-        await sub.loop;
+        await this.#withinCloseLimit(sub.loop);
       } catch (err) {
         // loop exits naturally when the read is interrupted; surface only at debug.
         this.#logger?.debug?.('valkey-streams: read loop exited with error', {
@@ -1423,7 +1455,7 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
     }
 
     // Clearing the timer prevents future claims, but an issued claim still owns work.
-    await sub.reclaimLoop;
+    if (sub.reclaimLoop) await this.#withinCloseLimit(sub.reclaimLoop);
 
     // Close the reader (the fallback above may already have) before destroying
     // its private group, so no read is pending against a group we are deleting.
@@ -1432,7 +1464,7 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
     // For fan-out, drop the private group entirely so the stream can be reclaimed.
     if (!sub.isGrouped) {
       try {
-        await this.#destroyFanoutGroup(sub.topic, sub.streamKey, sub.group);
+        await this.#removeFanoutGroup(sub);
       } catch (err) {
         this.#logger?.debug?.('valkey-streams: xGroupDestroy failed', {
           topic: sub.topic,
@@ -1733,6 +1765,27 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
     return isLoadingError(error);
   }
 
+  /** Let #withinCloseLimit give up CLOSE_TIMEOUT_MS from now. */
+  #startCloseLimit(): ReturnType<typeof setTimeout> {
+    return setTimeout(() => {
+      this.#closeLimitPassed = true;
+      for (const giveUp of this.#closeLimitWaiters) giveUp();
+    }, CLOSE_TIMEOUT_MS);
+  }
+
+  /** Wait for `work`, but not past the time limit of a close(). Returns whether it settled. */
+  async #withinCloseLimit(work: Promise<unknown>): Promise<boolean> {
+    let giveUp!: () => void;
+    const limit = new Promise<boolean>(resolve => (giveUp = () => resolve(false)));
+    if (this.#closeLimitPassed) giveUp();
+    this.#closeLimitWaiters.add(giveUp);
+    try {
+      return await Promise.race([work.then(() => true), limit]);
+    } finally {
+      this.#closeLimitWaiters.delete(giveUp);
+    }
+  }
+
   /**
    * Disconnect all clients and stop all subscription loops.
    */
@@ -1746,6 +1799,7 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
       }
     }
     this.#localCallbacks.clear();
+    const cleanupTimer = this.#startCloseLimit();
 
     // Let in-flight subscribes finish registering before the snapshot below,
     // so a subscription that lands mid-close is torn down rather than leaked.
@@ -1768,8 +1822,9 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
     // its fan-out group.
     await Promise.allSettled([...this.#teardowns.values()].flatMap(teardowns => [...teardowns]));
     if (this.#pendingRedeliveries.size > 0) {
-      await Promise.allSettled([...this.#pendingRedeliveries]);
+      await this.#withinCloseLimit(Promise.allSettled([...this.#pendingRedeliveries]));
     }
+    clearTimeout(cleanupTimer);
 
     // Let publishes that were accepted before close() reach the stream. A
     // workflow's terminal event is often the last thing written before

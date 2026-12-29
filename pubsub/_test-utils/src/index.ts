@@ -8,7 +8,7 @@ import { defineRedeliveryTests } from './redelivery';
 import { defineRetentionTests } from './retention';
 import { defineSubscribeTests } from './subscribe';
 
-export type { KnownDifference, StreamsConfig, StreamsFixture, StreamsPubSub } from './context';
+export type { StreamsConfig, StreamsFixture, StreamsPubSub } from './context';
 export { StreamsProxy, dropFirstWrite, hold } from './proxy';
 
 /**

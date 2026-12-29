@@ -459,21 +459,18 @@ export function defineSubscribeTests(fixture: StreamsFixture) {
       }
     });
 
-    ctx.itUnless('close-leaves-group-after-outage')(
-      'removes its group when the server is back a second later',
-      async () => {
-        const proxy = await ctx.proxy();
-        const pubsub = ctx.create({ url: proxy.url });
-        await pubsub.subscribe('topic', () => {});
-        expect(await ctx.groups('topic')).toHaveLength(1);
-        await proxy.stop();
-        await sleep(100);
-        const closing = pubsub.close();
-        await sleep(1_000);
-        await proxy.start();
-        await closing;
-        expect(await ctx.groups('topic')).toEqual([]);
-      },
-    );
+    it('removes its group when the server is back a second later', async () => {
+      const proxy = await ctx.proxy();
+      const pubsub = ctx.create({ url: proxy.url });
+      await pubsub.subscribe('topic', () => {});
+      expect(await ctx.groups('topic')).toHaveLength(1);
+      await proxy.stop();
+      await sleep(100);
+      const closing = pubsub.close();
+      await sleep(1_000);
+      await proxy.start();
+      await closing;
+      expect(await ctx.groups('topic')).toEqual([]);
+    });
   });
 }

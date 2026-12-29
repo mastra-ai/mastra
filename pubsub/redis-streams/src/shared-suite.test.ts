@@ -23,5 +23,4 @@ createStreamsTestSuite({
       },
     }),
   command: args => admin.sendCommand(args),
-  knownDifferences: ['trim-deletes-later-entries', 'close-waits-out-outage'],
 });
