@@ -155,6 +155,8 @@ export const useDeleteThread = ({
       // until it closes, marked so that nothing is kept of them.
       const messages = { queryKey: ['memory', 'messages', threadId] };
       queryClient.removeQueries({ ...messages, type: 'inactive' });
+      // An answer on its way would clear the mark.
+      await queryClient.cancelQueries(messages);
       await queryClient.invalidateQueries({ ...messages, refetchType: 'none' });
       return deleted;
     },

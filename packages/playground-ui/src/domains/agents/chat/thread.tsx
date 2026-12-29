@@ -102,7 +102,7 @@ export interface ThreadProps {
    * only replaces the welcome screen; live messages that arrive earlier take precedence.
    */
   isHistoryLoading?: boolean;
-  /** Shows the messages without letting anyone act on them: an approval among them may be settled by now. */
+  /** Shows the messages without letting anyone act on them: they may be out of date. */
   isPreview?: boolean;
   onLoadPrevious?: () => void | Promise<void>;
   isLoadingPrevious?: boolean;
@@ -244,6 +244,8 @@ const ThreadContent = ({
                                   <MessageScrollerItem
                                     messageId={message.id}
                                     scrollAnchor={threadRailAnchorIds.has(message.id)}
+                                    // Drawn once at their real height, so that a jump to a message lands on it.
+                                    renderOffscreen={isPreview}
                                   >
                                     <MessageRow
                                       message={message}

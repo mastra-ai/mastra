@@ -151,6 +151,9 @@ function serveAgent(steps: Step[], connected?: Promise<unknown>) {
   return { send, stored: async () => (await memory.recall({ threadId: 't1' })).messages };
 }
 
+/** One per message: a row holds its message, and both carry its id. */
+const rows = () => [...document.querySelectorAll('[data-message-id] [data-message-id]')];
+
 const row = (text: string) => screen.getByText(text).closest('[data-message-id]');
 
 const isOutOfReach = () => screen.getByTestId('thread-message-column').hasAttribute('inert');
@@ -254,6 +257,7 @@ describe('a thread opened again', () => {
     connected.resolve();
     await screen.findByRole('button', { name: /cancel/i });
     expect(screen.getAllByText('Looking.')).toHaveLength(1);
+    expect(rows()).toHaveLength(2);
   });
 
   it('ends on what the server has now, also for a message whose memory was still being processed', async () => {
@@ -295,8 +299,12 @@ describe('a thread opened again', () => {
     show({ supportsMemory: true });
     await userEvent.type(await screen.findByRole('textbox'), 'Refund me{Enter}');
     await screen.findByText('Refund sent.', undefined, FIRST_REPLY);
-    const texts = [...document.querySelectorAll('[data-message-id] [data-message-id]')].map(row => row.textContent);
-    expect(texts).toEqual(['Where is my order?', 'It ships tomorrow.', 'Refund me', 'Refund sent.']);
+    expect(rows().map(({ textContent }) => textContent)).toEqual([
+      'Where is my order?',
+      'It ships tomorrow.',
+      'Refund me',
+      'Refund sent.',
+    ]);
   });
 
   it('shows them again under the same request context', async () => {

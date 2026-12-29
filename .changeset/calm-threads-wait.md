@@ -14,7 +14,7 @@ const { messages, isRunning, isAwaitingToolApproval } = useChat({
   threadId,
   initialMessages: isPlaceholderData ? undefined : data?.messages,
 });
-const shownMessages = isPlaceholderData ? data?.messages : messages;
+const shownMessages = isPlaceholderData || messages.length === 0 ? data?.messages : messages;
 
 useKeepAgentMessages({ agentId, threadId, isRunning: isRunning || isAwaitingToolApproval });
 ```

@@ -3,6 +3,7 @@ import type { MastraDBMessage } from '@mastra/core/agent/message-list';
 import { hashKey, skipToken, useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
 import type { InfiniteData, QueryKey } from '@tanstack/react-query';
 import { useEffect, useRef } from 'react';
+import { resolveInitialMessages } from '../../agent/resolve-initial-messages';
 import { useMastraClient } from '../../mastra-client-context';
 import type { MastraInfiniteQueryOptions } from '../shared/query-options';
 
@@ -72,8 +73,8 @@ export const useAgentMessages = <TData = AgentMessagesData>({
   return useInfiniteQuery({
     queryKey,
     placeholderData: (): AgentMessagesPages | undefined => {
-      // The server has refused the thread since, so what was kept of it is not shown while it is asked again.
-      if (queryClient.getQueryState(queryKey)?.errorUpdateCount) return undefined;
+      // Without memory no history would replace it. Once the server has refused the thread, it is not shown again.
+      if (!memory || queryClient.getQueryState(queryKey)?.errorUpdateCount) return undefined;
       const page = queryClient.getQueryData<AgentMessagesPage>(keptPageQueryKey(queryKey));
       return page?.messages.length ? { pages: [page], pageParams: [NEWEST_PAGE] } : undefined;
     },
@@ -121,7 +122,7 @@ export interface UseKeepAgentMessagesProps extends AgentThread {
 export const useKeepAgentMessages = ({ threadId, agentId, requestContext, isRunning }: UseKeepAgentMessagesProps) => {
   const client = useMastraClient();
   const queryClient = useQueryClient();
-  const queryHash = hashKey(agentMessagesQueryKey({ threadId, agentId, requestContext }));
+  const historyKey = agentMessagesQueryKey({ threadId, agentId, requestContext });
   const run = useRef<'going' | 'over'>(undefined);
 
   useEffect(() => {
@@ -132,24 +133,39 @@ export const useKeepAgentMessages = ({ threadId, agentId, requestContext, isRunn
   useEffect(
     () => () => {
       const lastRun = run.current;
-      run.current = undefined;
-      const history = queryClient.getQueryCache().get<AgentMessagesPages>(queryHash);
-      // Gone when the cache was cleared on sign-out; pending when the reader left before it loaded.
-      if (!history || history.state.status === 'pending') return;
-      const queryKey = keptPageQueryKey(history.queryKey);
-      queryClient.removeQueries({ queryKey, exact: true });
-      const page = history.state.data?.pages[0];
+      const history = queryClient.getQueryState<AgentMessagesPages>(historyKey);
+      // Gone when the cache was cleared on sign-out.
+      if (!history) return;
+      // A visit too short for the history to load says nothing new about the thread.
+      if (history.status === 'pending' && !history.errorUpdateCount && !lastRun) return;
+      const queryKey = keptPageQueryKey(historyKey);
+      queryClient.removeQueries({ queryKey });
+      const page = history.data?.pages[0];
       // Invalidated when the thread was deleted, or refused by the server since it loaded.
-      if (!threadId || !page || history.state.isInvalidated || lastRun === 'going') return;
+      if (!threadId || !page || history.isInvalidated || lastRun === 'going') return;
       void queryClient.prefetchQuery({
         queryKey,
-        // The history on screen was loaded before the run, so it lacks what the run wrote.
-        queryFn: () =>
-          lastRun === 'over' ? listMessagesPage(client, { threadId, agentId, requestContext }, NEWEST_PAGE) : page,
+        queryFn: async () => {
+          // The history on screen was loaded before the run, so it lacks what the run wrote.
+          const newest =
+            lastRun === 'over'
+              ? await listMessagesPage(client, { threadId, agentId, requestContext }, NEWEST_PAGE)
+              : page;
+          return { ...newest, messages: resolveInitialMessages(newest.messages) };
+        },
         gcTime: KEPT_FOR_MS,
       });
     },
     // The hash stands for the thread: a request context is often a new object with the same content.
-    [queryHash, queryClient, client],
+    [hashKey(historyKey), queryClient, client],
+  );
+
+  // After the effect above, which reads it. That one also runs when only the client or the request context changes,
+  // and the run is still the thread's then.
+  useEffect(
+    () => () => {
+      run.current = undefined;
+    },
+    [threadId, agentId],
   );
 };

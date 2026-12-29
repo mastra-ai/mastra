@@ -616,6 +616,25 @@ describe('MessageScroller older history', () => {
     expect(onReachStart).toHaveBeenCalledTimes(1);
   });
 
+  it('requests older history for a reader who was at the start before there was any to request', () => {
+    const { rerender } = render(<HistoryHarness messageIds={['message-1']} />);
+
+    const viewport = screen.getByTestId('history-viewport');
+    installScrollTo(viewport);
+
+    setScrollMetrics(viewport, { scrollHeight: 1000, clientHeight: 400, scrollTop: 600 });
+    fireEvent.scroll(viewport);
+    setScrollMetrics(viewport, { scrollHeight: 1000, clientHeight: 400, scrollTop: 0 });
+    fireEvent.scroll(viewport);
+
+    const onReachStart = vi.fn();
+    rerender(<HistoryHarness messageIds={['message-1']} onReachStart={onReachStart} />);
+    expect(onReachStart).toHaveBeenCalledTimes(1);
+
+    rerender(<HistoryHarness messageIds={['message-1']} onReachStart={() => onReachStart()} />);
+    expect(onReachStart).toHaveBeenCalledTimes(1);
+  });
+
   it('does not request older history again when messages append while the reader remains at the start', () => {
     const onReachStart = vi.fn();
     const { rerender } = render(<HistoryHarness messageIds={['message-1']} onReachStart={onReachStart} />);

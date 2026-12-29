@@ -27,15 +27,23 @@ interface ThreadProps {
   agentId?: string;
   requestContext?: Record<string, unknown>;
   isRunning?: boolean;
+  memory?: boolean;
   onDeleted?: () => void;
 }
 
 /** A thread as an app shows it. */
-function Thread({ threadId = 'a', agentId = 'agent-1', requestContext, isRunning = false, onDeleted }: ThreadProps) {
+function Thread({
+  threadId = 'a',
+  agentId = 'agent-1',
+  requestContext,
+  isRunning = false,
+  memory = true,
+  onDeleted,
+}: ThreadProps) {
   const thread = { threadId, agentId, requestContext };
   const { data, isPlaceholderData, error, isFetching, refetch, fetchNextPage } = useAgentMessages({
     ...thread,
-    memory: true,
+    memory,
   });
   useKeepAgentMessages({ ...thread, isRunning });
   shown = { isKept: isPlaceholderData, ids: data?.messages.map(({ id }) => id) };
@@ -60,12 +68,16 @@ const NOTHING = { isKept: false, ids: undefined };
 let historyRequests: string[] = [];
 
 /** Answers the thread's history once `gate` settles, or right away without one. */
-const serveHistory = (ids: string[], { gate, hasMore = false }: { gate?: Promise<unknown>; hasMore?: boolean } = {}) =>
+const serveHistory = (
+  history: (string | MastraDBMessage)[],
+  { gate, hasMore = false }: { gate?: Promise<unknown>; hasMore?: boolean } = {},
+) =>
   server.use(
     http.get(`${THREAD_URL}/messages`, async ({ request }) => {
       historyRequests.push(request.url);
       await gate;
-      return HttpResponse.json({ messages: ids.map(message), hasMore });
+      const messages = history.map(entry => (typeof entry === 'string' ? message(entry) : entry));
+      return HttpResponse.json({ messages, hasMore });
     }),
   );
 const holdHistory = () => server.use(http.get(`${THREAD_URL}/messages`, () => delay('infinite')));
@@ -74,9 +86,12 @@ const refuseHistory = (status: number) =>
 
 function renderApp(defaultOptions?: DefaultOptions) {
   const queryClient = new QueryClient({ defaultOptions });
+  let headers: Record<string, string> = {};
   const app = (page: ReactNode) => (
     <QueryClientProvider client={queryClient}>
-      <MastraReactProvider baseUrl={TEST_BASE_URL}>{page}</MastraReactProvider>
+      <MastraReactProvider baseUrl={TEST_BASE_URL} headers={headers}>
+        {page}
+      </MastraReactProvider>
     </QueryClientProvider>
   );
   const { rerender } = render(app(null));
@@ -92,6 +107,10 @@ function renderApp(defaultOptions?: DefaultOptions) {
     queryClient,
     show,
     leave,
+    /** The app's session was renewed, so it talks to the server through a new client from the next render on. */
+    renewSession: () => {
+      headers = { authorization: 'renewed' };
+    },
     /** Opens a thread, waits for its history and leaves it. */
     visit: async (thread: ThreadProps = {}) => {
       await show(thread, 'Loaded');
@@ -159,6 +178,24 @@ describe('useKeepAgentMessages', () => {
       expect(shown).toEqual({ isKept: true, ids: ['m1'] });
     });
 
+    it('leaves out what the chat hides', async () => {
+      const { visit, reopen } = renderApp();
+      const feedback = message('feedback');
+      feedback.content.metadata = { completionResult: { passed: false, suppressFeedback: true } };
+      serveHistory(['m1', feedback]);
+      await visit();
+      await reopen();
+      expect(shown).toEqual({ isKept: true, ids: ['m1'] });
+    });
+
+    it('shows nothing when the agent has no memory anymore', async () => {
+      const { visit, show } = renderApp();
+      serveHistory(['m1']);
+      await visit();
+      await show({ memory: false }, 'Loaded');
+      expect(shown).toEqual(NOTHING);
+    });
+
     it('loads as usual when the thread was empty', async () => {
       const { visit, reopen } = renderApp();
       serveHistory([]);
@@ -219,6 +256,47 @@ describe('useKeepAgentMessages', () => {
       await reopen();
       expect(shown).toEqual(NOTHING);
     });
+
+    it('keeps nothing of a run started before the history was in', async () => {
+      const { show, visit, leave, reopen } = renderApp();
+      serveHistory(['m1']);
+      await visit();
+      const history = Promise.withResolvers<void>();
+      serveHistory(['m1'], { gate: history.promise });
+      await show({}, 'Loading');
+      await show({ isRunning: true }, 'Loading');
+      history.resolve();
+      await leave();
+      await reopen();
+      expect(shown).toEqual(NOTHING);
+    });
+
+    it('still knows of the run after the session was renewed', async () => {
+      const { show, leave, reopen, renewSession } = renderApp();
+      serveHistory(['m1']);
+      await show({}, 'Loaded');
+      await show({ isRunning: true }, 'Loaded');
+      await show({}, 'Loaded');
+      serveHistory(['m1', 'question', 'reply']);
+      renewSession();
+      await show({}, 'Loaded');
+      await leave();
+      await reopen();
+      expect(shown).toEqual({ isKept: true, ids: ['m1', 'question', 'reply'] });
+    });
+
+    it('still knows of the run after the request context changed', async () => {
+      const { show, leave, reopen } = renderApp();
+      const requestContext = { tenant: 'b' };
+      serveHistory(['m1']);
+      await show({}, 'Loaded');
+      await show({ isRunning: true }, 'Loaded');
+      await show({ requestContext, isRunning: true }, 'Loading');
+      await screen.findByText('Loaded');
+      await leave();
+      await reopen({ requestContext });
+      expect(shown).toEqual(NOTHING);
+    });
   });
 
   describe('when the server refuses the thread', () => {
@@ -241,6 +319,22 @@ describe('useKeepAgentMessages', () => {
       await visit();
       refuseHistory(status);
       await show({}, 'Failed');
+      await leave();
+      await reopen();
+      expect(shown).toEqual(NOTHING);
+    });
+
+    it('keeps nothing of it when the reader leaves while it is asked again', async () => {
+      const { show, visit, leave, reopen } = renderApp();
+      serveHistory(['m1']);
+      await visit();
+      refuseHistory(404);
+      await show({}, 'Failed');
+      const history = Promise.withResolvers<void>();
+      serveHistory(['m1'], { gate: history.promise });
+      screen.getByRole('button', { name: 'Refetch' }).click();
+      await screen.findByText('Loading');
+      history.resolve();
       await leave();
       await reopen();
       expect(shown).toEqual(NOTHING);
@@ -277,6 +371,20 @@ describe('useKeepAgentMessages', () => {
       await show({}, 'Loaded');
       expect(shown).toEqual({ isKept: false, ids: ['m1'] });
       expect(historyRequests).toHaveLength(2);
+      await leave();
+      await reopen();
+      expect(shown).toEqual(NOTHING);
+    });
+
+    it('never shows its messages again when its history was still on its way', async () => {
+      const { show, leave, reopen } = renderApp();
+      const history = Promise.withResolvers<void>();
+      serveHistory(['m1'], { gate: history.promise });
+      const onDeleted = vi.fn();
+      await show({ onDeleted }, 'Loading');
+      await deleteShownThread(onDeleted);
+      history.resolve();
+      await screen.findByText('Loaded');
       await leave();
       await reopen();
       expect(shown).toEqual(NOTHING);
