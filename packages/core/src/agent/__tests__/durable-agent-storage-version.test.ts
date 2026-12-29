@@ -230,7 +230,39 @@ describe.each(['durable', 'evented', 'native-default', 'native-evented', 'inheri
   },
 );
 
-// MongoDB, for example, learns from its connection whether the deployment has the transactions version 2 needs.
+it.each([
+  { kind: 'durable', storageVersion: 2, expected: 1 },
+  { kind: 'evented', storageVersion: 2, expected: 1 },
+  { kind: 'native-default', storageVersion: 2, expected: 1 },
+  { kind: 'native-evented', storageVersion: 2, expected: 1 },
+  { kind: 'evented', storageVersion: undefined, expected: 0 },
+  { kind: 'native-evented', storageVersion: undefined, expected: 0 },
+] as const)(
+  '$kind agent with storageVersion $storageVersion warns $expected times over three runs without version 2 support',
+  async ({ kind, storageVersion, expected }) => {
+    const storage = new InMemoryStore();
+    vi.spyOn(storage.stores!.workflows!, 'supportsRunJournal').mockReturnValue(false);
+    const { agent, logger } = registerAgent(kind, { storage, storageVersion });
+
+    for (let i = 0; i < 3; i++) {
+      const onSuspended = vi.fn();
+      const stream: any = await agent.stream('Go', { onSuspended });
+      if (typeof stream.cleanup === 'function') cleanups.push(() => stream.cleanup());
+      await vi.waitFor(() => expect(onSuspended).toHaveBeenCalled());
+    }
+
+    const { runs } = await (await storage.getStore('workflows'))!.listWorkflowRuns({
+      workflowName: DurableStepIds.AGENTIC_LOOP,
+    });
+    expect(runs).toHaveLength(3);
+    const warnings = logger.warn.mock.calls.filter(([message]: [unknown]) =>
+      String(message).includes('storageVersion'),
+    );
+    expect(warnings).toHaveLength(expected);
+  },
+);
+
+// A store can need its connection to know whether it supports version 2.
 it.each(['durable', 'evented', 'native-default', 'native-evented'] as const)(
   '%s agent stores a version 2 run without a warning when the store learns on init that it supports it',
   async kind => {

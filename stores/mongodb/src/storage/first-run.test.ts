@@ -50,7 +50,8 @@ describe.each([
     const mongo = connect(disableInit);
     const storage = composite ? new MastraCompositeStore({ id: randomUUID(), default: mongo, disableInit }) : mongo;
     const logger = new ConsoleLogger({ level: 'warn' });
-    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    // On the prototype: each component logs through a child logger.
+    const warn = vi.spyOn(ConsoleLogger.prototype, 'warn').mockImplementation(() => {});
     const thread = randomUUID();
     let holder: unknown;
     const model = {
@@ -85,6 +86,7 @@ describe.each([
       const warnings = warn.mock.calls.map(([message]) => String(message)).filter(m => m.includes('storageVersion'));
       expect(warnings).toEqual(version === 2 ? [] : [expect.stringContaining('storing new runs as version 1')]);
     } finally {
+      warn.mockRestore();
       await mastra.shutdown();
       await mongo.close();
     }

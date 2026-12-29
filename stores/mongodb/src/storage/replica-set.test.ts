@@ -64,7 +64,8 @@ describe.skipIf(!process.env.MONGODB_REPLICA_SET_URL)('MongoDB on a replica set'
     it('stores a durable agent run as version 2 without a warning that it is not supported', async () => {
       const storage = new MongoDBStore({ id: 'mongodb-durable-agent', ...named });
       const logger = new ConsoleLogger({ level: 'warn' });
-      const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+      // On the prototype: each component logs through a child logger.
+      const warn = vi.spyOn(ConsoleLogger.prototype, 'warn').mockImplementation(() => {});
       const parts = [
         { type: 'stream-start', warnings: [] },
         { type: 'text-start', id: '1' },
@@ -91,6 +92,7 @@ describe.skipIf(!process.env.MONGODB_REPLICA_SET_URL)('MongoDB on a replica set'
         expect(runs.find(run => run.runId === runId)?.storageVersion).toBe(2);
         expect(warn.mock.calls.filter(([message]) => String(message).includes('storageVersion'))).toEqual([]);
       } finally {
+        warn.mockRestore();
         await storage.close();
       }
     });

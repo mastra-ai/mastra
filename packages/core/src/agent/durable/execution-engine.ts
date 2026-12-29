@@ -152,9 +152,6 @@ const WORKFLOW_INPUT_ERROR_IDS = {
 export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
   #workflow: DurableWorkflow | null = null;
   #warnedPersistencePolicy = false;
-  /** Set while the agent asks for version 2 and no claim has checked that the store supports it. */
-  #version2Logger?: IMastraLogger;
-  #claimedStore?: WorkflowsStorage;
 
   /**
    * Warnings for default options this engine cannot honor when the agent inherits it from
@@ -779,34 +776,16 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
     logger: IMastraLogger,
     untrackedRun?: UntrackedRunLiveness,
   ): Promise<ExecutionFence> {
-    const workflowsStore = await this.mastra?.getStorage()?.getStore('workflows');
     const fence = await ExecutionFence.claim({
       leaseProvider: resolveLeaseProvider(pubsub),
-      workflowsStore,
+      workflowsStore: await this.mastra?.getStorage()?.getStore('workflows'),
       agentId: this.id,
       runId,
       mode,
       untrackedRun,
       logger: logger,
     });
-    this.#claimedStore = workflowsStore;
-    this.#warnIfVersion2Unsupported();
     return fence;
-  }
-
-  /**
-   * Only an explicit version 2 warns: the default falls back to version 1 silently. Waits for the
-   * first claim, because a store can need its connection to know whether it supports version 2.
-   */
-  #warnIfVersion2Unsupported(): void {
-    if (!this.#version2Logger || !this.#claimedStore) return;
-    if (!this.#claimedStore.supportsRunJournal()) {
-      this.#version2Logger.warn(
-        `DurableAgent '${this.id}' sets storageVersion: 2, which ${this.mastra?.getStorage()?.name ?? 'the configured'} storage ` +
-          `doesn't support yet; storing new runs as version 1.`,
-      );
-    }
-    this.#version2Logger = undefined;
   }
 
   async warnIfUnfenced(
@@ -887,6 +866,7 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
       engine: this.resolveWorkflowEngine(options.logger),
       shouldPersistSnapshot: this.resolveShouldPersistSnapshot(options.shouldPersistSnapshot),
       autoStorageVersion: (options.storageVersion ?? this.defaultStorageVersion) === 2,
+      storageV2RequestedBy: options.storageVersion === 2 ? this.id : undefined,
     });
   }
 
@@ -902,8 +882,6 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
 
   getWorkflow(options: DurableWorkflowOptions) {
     if (!this.#workflow) {
-      if (options.storageVersion === 2) this.#version2Logger = options.guardrailLogger;
-      this.#warnIfVersion2Unsupported();
       this.#workflow = this.createWorkflow(options);
       this.warnOnRiskyPersistencePolicy(options.shouldPersistSnapshot, options.guardrailLogger);
       // Register mastra on the workflow so execution steps can access agents/tools.
