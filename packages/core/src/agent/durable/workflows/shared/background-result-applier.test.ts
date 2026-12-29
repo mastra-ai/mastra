@@ -127,6 +127,16 @@ describe('foldStoredBackgroundResults', () => {
     expect(invocation(list).toolInvocation.result).toBe('Background task started');
   });
 
+  it("leaves another run's placeholder so this run's same-named tool can't skip its redaction", async () => {
+    const list = listWithRunningCall();
+    const manager = managerWith({ status: 'completed', result: secretResult, runId: 'run-0' });
+
+    expect(await fold(list, manager)).toBe(false);
+
+    expect(invocation(list).toolInvocation.result).toBe('Background task started');
+    expect(await modelPrompt(list)).not.toContain('top-secret-token');
+  });
+
   it('skips a task this process applies itself', async () => {
     const list = listWithRunningCall();
     const registryEntry = entryWithTools({ research: researchTool });
