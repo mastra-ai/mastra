@@ -66,8 +66,8 @@
     "@mastra/core": "workspace:*",
     "@mastra/libsql": "workspace:*",
     "@mastra/memory": "workspace:*",
-    "@opencode/client": "2.6.7",
-    "@opencode/plugin": "2.6.7",
+    "@opencode/client": "2.7.0",
+    "@opencode/plugin": "2.7.0",
     "zod": "catalog:"
   },
   "peerDependencies": {
@@ -90,8 +90,8 @@
     "@internal/ai-sdk-v5": "workspace:*",
     "@internal/lint": "workspace:*",
     "@internal/types-builder": "workspace:*",
-    "@opencode/sdk": "2.6.7",
-    "@opencode/theme": "2.6.7",
+    "@opencode/sdk": "2.7.0",
+    "@opencode/theme": "2.7.0",
     "@opentui/core": "0.9.18",
     "@opentui/solid": "0.9.18",
     "@types/node": "22.20.8",

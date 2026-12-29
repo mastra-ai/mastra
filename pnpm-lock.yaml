@@ -2358,11 +2358,11 @@ importers:
         specifier: workspace:*
         version: link:../../packages/memory
       '@opencode/client':
-        specifier: 2.6.7
-        version: 2.6.7(effect@4.1.0)(solid-js@1.9.17)
+        specifier: 2.7.0
+        version: 2.7.0(effect@4.1.0)(solid-js@1.9.17)
       '@opencode/plugin':
-        specifier: 2.6.7
-        version: 2.6.7(@opencode/theme@2.6.7(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentui/core@0.9.18(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentui/solid@0.9.18(solid-js@1.9.17)(supports-color@10.2.2)(typescript@7.0.2)(web-tree-sitter@0.25.10))(bufferutil@4.1.0)(redis@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))(solid-js@1.9.17)(supports-color@10.2.2)
+        specifier: 2.7.0
+        version: 2.7.0(@opencode/theme@2.7.0(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentui/core@0.9.18(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentui/solid@0.9.18(solid-js@1.9.17)(supports-color@10.2.2)(typescript@7.0.2)(web-tree-sitter@0.25.10))(bufferutil@4.1.0)(redis@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))(solid-js@1.9.17)(supports-color@10.2.2)
       zod:
         specifier: 'catalog:'
         version: 4.6.7
@@ -2377,11 +2377,11 @@ importers:
         specifier: workspace:*
         version: link:../../packages/_types-builder
       '@opencode/sdk':
-        specifier: 2.6.7
-        version: 2.6.7(@ai-sdk/provider-utils@4.0.67(zod@4.6.7))(@aws-sdk/credential-provider-node@3.973.2)(@cloudflare/workers-types@5.20261203.1)(@libsql/client@0.18.0(bufferutil@4.1.0))(@opencode/theme@2.6.7(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentelemetry/api@1.10.0)(@opentui/core@0.9.18(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentui/solid@0.9.18(solid-js@1.9.17)(supports-color@10.2.2)(typescript@7.0.2)(web-tree-sitter@0.25.10))(@sinclair/typebox@0.34.52)(@smithy/signature-v4@5.7.6)(@tursodatabase/database-common@0.7.2)(@types/mssql@9.1.11(supports-color@10.2.2))(@types/pg@8.23.1)(@upstash/redis@1.41.1)(arktype@2.2.9)(bufferutil@4.1.0)(graphql@16.14.2)(mysql2@3.27.0(@types/node@22.20.8))(pg@8.23.1)(redis@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))(solid-js@1.9.17)(sql.js@1.15.2)(supports-color@10.2.2)(typescript@7.0.2)(valibot@1.5.0(typescript@7.0.2))(web-tree-sitter@0.25.10)(ws@8.23.0(bufferutil@4.1.0))
+        specifier: 2.7.0
+        version: 2.7.0(@ai-sdk/provider-utils@4.0.67(zod@4.6.7))(@aws-sdk/credential-provider-node@3.973.2)(@cloudflare/workers-types@5.20261203.1)(@libsql/client@0.18.0(bufferutil@4.1.0))(@opencode/theme@2.7.0(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentelemetry/api@1.10.0)(@opentui/core@0.9.18(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentui/solid@0.9.18(solid-js@1.9.17)(supports-color@10.2.2)(typescript@7.0.2)(web-tree-sitter@0.25.10))(@sinclair/typebox@0.34.52)(@smithy/signature-v4@5.7.6)(@tursodatabase/database-common@0.7.2)(@types/mssql@9.1.11(supports-color@10.2.2))(@types/pg@8.23.1)(@upstash/redis@1.41.1)(arktype@2.2.9)(bufferutil@4.1.0)(graphql@16.14.2)(mysql2@3.27.0(@types/node@22.20.8))(pg@8.23.1)(redis@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))(solid-js@1.9.17)(sql.js@1.15.2)(supports-color@10.2.2)(typescript@7.0.2)(valibot@1.5.0(typescript@7.0.2))(web-tree-sitter@0.25.10)(ws@8.23.0(bufferutil@4.1.0))
       '@opencode/theme':
-        specifier: 2.6.7
-        version: 2.6.7(typescript@7.0.2)(web-tree-sitter@0.25.10)
+        specifier: 2.7.0
+        version: 2.7.0(typescript@7.0.2)(web-tree-sitter@0.25.10)
       '@opentui/core':
         specifier: 0.9.18
         version: 0.9.18(typescript@7.0.2)(web-tree-sitter@0.25.10)
@@ -17155,11 +17155,11 @@ packages:
     peerDependencies:
       zod: 4.6.7
 
-  '@opencode/ai@2.6.7':
-    resolution: {integrity: sha512-/WOwfBh9Hh6q7Vdi6J/GCGkVYwwKcCLbMBV/EMimfXs31bZADdjV/L1HR3e/SMO/no+bdswH/AP/M4XOT/M2dQ==}
+  '@opencode/ai@2.7.0':
+    resolution: {integrity: sha512-gc1qmeMRzZacV/mjqMY0PVpSpoLOFSgWKXPhOasGEWHe8yA3gCV0QWx2Iu16cnYVMMM10/cRWKhtMtJ+2QiOmA==}
 
-  '@opencode/client@2.6.7':
-    resolution: {integrity: sha512-fNna0WhAGtfW6PTRwFM469bhlXDzK5JbXWQTCTVa5lJBYIEWr/fbSdeS9a2AVfXbUdD0KeD5e+0TQY5iVNhjmA==}
+  '@opencode/client@2.7.0':
+    resolution: {integrity: sha512-o2KF++i1Td+06a1rtfZa02IVeuHXmXoAWB53iVLmrQDsPep/ChjZ0axxVEmHzJNLntnDO2t/w2nzSIOf1ykDjA==}
     peerDependencies:
       effect: 4.1.0
       solid-js: '>=1.9.0'
@@ -17169,24 +17169,24 @@ packages:
       solid-js:
         optional: true
 
-  '@opencode/codemode@2.6.7':
-    resolution: {integrity: sha512-QviqsXeO7X1Xf3BVYgI98/DEwg8lJWHWFl4qUUQCe/ofhOLmthxBDRIpl0rUEHrEZeAV0g/yoc7OwX7Vp2EO0Q==}
+  '@opencode/codemode@2.7.0':
+    resolution: {integrity: sha512-L3aCsSZfYvcE7eXHk/gCuhZgaCjZ32t2Y6bnrozdpVVe+QniFXRu/6iLIWejgODoWTaFmdpag8DQ5P+9UkoF/Q==}
 
-  '@opencode/core@2.6.7':
-    resolution: {integrity: sha512-u9Cq1hGeArVHCOTU2+lQ+c+wIYDeHTcbWqe8tSjtOuFKlHOkVhKTwDK9Wskp00TmyeJikdMXFQau3uj8t2QJPg==}
+  '@opencode/core@2.7.0':
+    resolution: {integrity: sha512-A3zC1g/K7JM+t2mkIkCaaJbDau1Sf0tSMT+IoOX+oU5xIW4ZS3u/9bOFbFG+ciNrJBQn+JimC3G3i+okKssCkQ==}
     peerDependencies:
       '@anthropic-ai/claude-agent-sdk': 0.3.301
     peerDependenciesMeta:
       '@anthropic-ai/claude-agent-sdk':
         optional: true
 
-  '@opencode/plugin-browser@2.6.7':
-    resolution: {integrity: sha512-VKtSUWKoJy9nJWu+O92JCmaCMyrkhYGxgNJAQ4rH+sMxEqkvdqqEyKR8m0PvfLvwv8SMO83/vSjlxXxWw/HIVg==}
+  '@opencode/plugin-browser@2.7.0':
+    resolution: {integrity: sha512-8lWVtArCYkj60zZRIUeVafhCin5DIr872NYL5t84DSSwmaMztnq07LE+MncgLKOmHU6g8SfCOfRPf6XPtKqGTg==}
 
-  '@opencode/plugin@2.6.7':
-    resolution: {integrity: sha512-oaUwbLi08Z20C5h7dMiwRS+VTRkE6iWk4ib2aPaUklMLzQ/BGIM3XF1di/RWt1JZXWQM9rzw1hQQkZv9LS9ILw==}
+  '@opencode/plugin@2.7.0':
+    resolution: {integrity: sha512-zgE0jCb7Rh9qEGR8qitduji+vBrqSHzhl0JOHwuA0I4gVx2O19eQshxBUuEnVN8fCHvHj4cycDRw6xNWUmFOAg==}
     peerDependencies:
-      '@opencode/theme': 2.6.7
+      '@opencode/theme': 2.7.0
       '@opentui/core': '>=0.8.0'
       '@opentui/solid': '>=0.8.0'
       solid-js: '>=1.9.0'
@@ -17200,8 +17200,8 @@ packages:
       solid-js:
         optional: true
 
-  '@opencode/protocol@2.6.7':
-    resolution: {integrity: sha512-RG/QTyeAax5sHiHyJpkhboiSHOxcrFGbMgHUGAWpLwkfcFZkBLIm2d0/sefzDb1BMyEnkltj7AOXeE4oOUBc8Q==}
+  '@opencode/protocol@2.7.0':
+    resolution: {integrity: sha512-CX7BXs/YyvHhIRjtkrxaxT+R0dTGF3ZhjrZPrtV9EnPV5gWTTgw/0+d6nWI7RRgkL38KUfU8ySVWwZK7triwtw==}
 
   '@opencode/pty-darwin-arm64@0.6.1':
     resolution: {integrity: sha512-QgkpZ6vWt7fEbcNKJggfwIuYUoyTFPUm++rRJFhkOTvY8FehGyP5SDRcCUmfjfmUaX8Ap1nSl/tLYyvi8F1vHA==}
@@ -17251,23 +17251,23 @@ packages:
     resolution: {integrity: sha512-o8b2ZWH3G4mTRWOJv2R8BUGsb2W8Z0jiTKzLjmCY9Dp4fn091fGXXmbGlaJ76btmi5e4V3bTy8NT9qmDnM+4NQ==}
     hasBin: true
 
-  '@opencode/schema@2.6.7':
-    resolution: {integrity: sha512-kxcds3f+0CW9Xq1muuxgroPVezREYdsEpi8mixQTXaoebEwO/1/6zDIkRq3O7DPokyYGkVkFyTz1FMbtbrDXUQ==}
+  '@opencode/schema@2.7.0':
+    resolution: {integrity: sha512-GOUYZgMkuWpzKYnL0gBIysU15+BESSFr17ATZWtgJKX+LVavOpPK/f9fBoViccJlobP91tb9BQbfShv1dZROZQ==}
 
-  '@opencode/sdk@2.6.7':
-    resolution: {integrity: sha512-/9NLfZCX8/wvqLQJr4dhMZF+vfI/rOMWVvrBMC5gs02c+8I2ojOMqPpiSOC28F/1S3QYglRNrJHtpRhuS4RkuQ==}
+  '@opencode/sdk@2.7.0':
+    resolution: {integrity: sha512-ok/1/oDsTIoKqBfN621vqK2eq/Ww9XOO9qi21QSCJNAevshL13CND3Tz8h39jm/ZNqhkM36ATRhadNeUlHDoLQ==}
 
-  '@opencode/server@2.6.7':
-    resolution: {integrity: sha512-wAk0CLt+fH+AZuoUcl/gDObHkTAPNGFDAf4XQpPsWoWvUYkkV5/wWazDOjpa2Y1Js3X9y1ZVfmwKjPodjFkt+A==}
+  '@opencode/server@2.7.0':
+    resolution: {integrity: sha512-2pJXYen6udw6fckePJdIFIFQO7nSxrztyZ6Gvy9P7ae0DNYbVFs3By78BipLNBsAwqrh8VeDegBIb5bz2xwS/Q==}
 
-  '@opencode/simulation@2.6.7':
-    resolution: {integrity: sha512-Mg7q+j9ybQiDPLvromr66Ed34+mpik2TTe6UGmW16OV8qGqeRm6D3eo3p3pLaKfjj+qddse+/xCL9/AoYrHyeQ==}
+  '@opencode/simulation@2.7.0':
+    resolution: {integrity: sha512-yIFjO8V9UqhdGQ8OfYRQfetzSbD1si7opuKC5koI/NAXCwR06HodPdVbOJqAzFLJ1XI5IyRoMH5zjqJOou9vLg==}
 
-  '@opencode/theme@2.6.7':
-    resolution: {integrity: sha512-tuuoIkEk0UkzHvk7HO5+Mq5lYRaWCrxoM61YJCtyVsKKMV0k9ahVM9eicWcKaCd5TVJmDwX2E+v9ba+AgKXw8A==}
+  '@opencode/theme@2.7.0':
+    resolution: {integrity: sha512-fW6xtDn8an4h/T5BuK3FyQUEl1VNNOSiuyvUyYtV7TOwuDcxLXH6BPyC1NMGoiddmuVLwNtsWjceFK9qdvcV1A==}
 
-  '@opencode/util@2.6.7':
-    resolution: {integrity: sha512-BXmE6y2A5d53dJlyUhOP4AqMfLhOdThbfiV+yr8vmFLlRlxW8iiLqhPRBzWRo/TfFp48LTXPKWRFRt+nD6CtRw==}
+  '@opencode/util@2.7.0':
+    resolution: {integrity: sha512-6Bx2oKxdaVAD+WAP0te+ygcl8jYSSHUxWZLbAdxGU1WBQnvY1mMnlMoNobADKOl2ZKJNNgQvzEClid54mevW3A==}
 
   '@openfeature/core@1.12.0':
     resolution: {integrity: sha512-7PCPzyd1OC19begz30+CRknFB0ChtyaZUhk7YWrk+Bov1fpVw0HYkTXtoxxsvPfDZB9P9WsT7uixN+Z8f9+bcA==}
@@ -29908,8 +29908,8 @@ packages:
       effect:
         optional: true
 
-  psychoscript@0.20.0:
-    resolution: {integrity: sha512-XuQOSsg2hPnbqc6CMougR5RiZTLa+pkvxBtOsqglEUiZ1Ip4cqCEhw9n2REARShZjUlF4NBeI3ArEJ2mEGqYaQ==}
+  psychoscript@0.22.0:
+    resolution: {integrity: sha512-/xAt3TPdkwrKZ7LtDYewJLDrqdz2GsGLICc0z/wFL16uFQ1LpsEVJqCDVk0/UVGDzJXzWucsCCfyfzpGXbY0fw==}
     engines: {bun: '>=1.4', node: '>=24'}
     peerDependencies:
       effect: ^4.1.0
@@ -41394,10 +41394,10 @@ snapshots:
       - utf-8-validate
       - ws
 
-  '@opencode/ai@2.6.7(supports-color@10.2.2)':
+  '@opencode/ai@2.7.0(supports-color@10.2.2)':
     dependencies:
       '@aws-sdk/credential-providers': 3.1057.0
-      '@opencode/schema': 2.6.7
+      '@opencode/schema': 2.7.0
       '@smithy/eventstream-codec': 4.2.14
       '@smithy/util-utf8': 4.2.2
       '@standard-schema/spec': 1.1.0
@@ -41407,21 +41407,21 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  '@opencode/client@2.6.7(effect@4.1.0)(solid-js@1.9.17)':
+  '@opencode/client@2.7.0(effect@4.1.0)(solid-js@1.9.17)':
     dependencies:
-      '@opencode/protocol': 2.6.7
-      '@opencode/schema': 2.6.7
+      '@opencode/protocol': 2.7.0
+      '@opencode/schema': 2.7.0
     optionalDependencies:
       effect: 4.1.0
       solid-js: 1.9.17
 
-  '@opencode/codemode@2.6.7':
+  '@opencode/codemode@2.7.0':
     dependencies:
       acorn: 8.15.0
       effect: 4.1.0
-      psychoscript: 0.20.0(effect@4.1.0)
+      psychoscript: 0.22.0(effect@4.1.0)
 
-  '@opencode/core@2.6.7(@ai-sdk/provider-utils@4.0.67(zod@4.6.7))(@aws-sdk/credential-provider-node@3.973.2)(@cloudflare/workers-types@5.20261203.1)(@libsql/client@0.18.0(bufferutil@4.1.0))(@opencode/theme@2.6.7(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentelemetry/api@1.10.0)(@opentui/core@0.9.18(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentui/solid@0.9.18(solid-js@1.9.17)(supports-color@10.2.2)(typescript@7.0.2)(web-tree-sitter@0.25.10))(@sinclair/typebox@0.34.52)(@smithy/signature-v4@5.7.6)(@tursodatabase/database-common@0.7.2)(@types/mssql@9.1.11(supports-color@10.2.2))(@types/pg@8.23.1)(@upstash/redis@1.41.1)(arktype@2.2.9)(bufferutil@4.1.0)(graphql@16.14.2)(mysql2@3.27.0(@types/node@22.20.8))(pg@8.23.1)(redis@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))(solid-js@1.9.17)(sql.js@1.15.2)(supports-color@10.2.2)(valibot@1.5.0(typescript@7.0.2))(ws@8.23.0(bufferutil@4.1.0))':
+  '@opencode/core@2.7.0(@ai-sdk/provider-utils@4.0.67(zod@4.6.7))(@aws-sdk/credential-provider-node@3.973.2)(@cloudflare/workers-types@5.20261203.1)(@libsql/client@0.18.0(bufferutil@4.1.0))(@opencode/theme@2.7.0(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentelemetry/api@1.10.0)(@opentui/core@0.9.18(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentui/solid@0.9.18(solid-js@1.9.17)(supports-color@10.2.2)(typescript@7.0.2)(web-tree-sitter@0.25.10))(@sinclair/typebox@0.34.52)(@smithy/signature-v4@5.7.6)(@tursodatabase/database-common@0.7.2)(@types/mssql@9.1.11(supports-color@10.2.2))(@types/pg@8.23.1)(@upstash/redis@1.41.1)(arktype@2.2.9)(bufferutil@4.1.0)(graphql@16.14.2)(mysql2@3.27.0(@types/node@22.20.8))(pg@8.23.1)(redis@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))(solid-js@1.9.17)(sql.js@1.15.2)(supports-color@10.2.2)(valibot@1.5.0(typescript@7.0.2))(ws@8.23.0(bufferutil@4.1.0))':
     dependencies:
       '@ai-sdk/provider': 3.0.19
       '@effect/platform-node': 4.1.0(bufferutil@4.1.0)(effect@4.1.0)(redis@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))
@@ -41434,13 +41434,13 @@ snapshots:
       '@modelcontextprotocol/client': 2.4.0
       '@modelcontextprotocol/core': 2.4.0
       '@modelcontextprotocol/server': 2.4.0
-      '@opencode/ai': 2.6.7(supports-color@10.2.2)
-      '@opencode/codemode': 2.6.7
-      '@opencode/plugin': 2.6.7(@opencode/theme@2.6.7(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentui/core@0.9.18(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentui/solid@0.9.18(solid-js@1.9.17)(supports-color@10.2.2)(typescript@7.0.2)(web-tree-sitter@0.25.10))(bufferutil@4.1.0)(redis@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))(solid-js@1.9.17)(supports-color@10.2.2)
-      '@opencode/plugin-browser': 2.6.7(@opencode/theme@2.6.7(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentui/core@0.9.18(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentui/solid@0.9.18(solid-js@1.9.17)(supports-color@10.2.2)(typescript@7.0.2)(web-tree-sitter@0.25.10))(bufferutil@4.1.0)(redis@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))(solid-js@1.9.17)(supports-color@10.2.2)
+      '@opencode/ai': 2.7.0(supports-color@10.2.2)
+      '@opencode/codemode': 2.7.0
+      '@opencode/plugin': 2.7.0(@opencode/theme@2.7.0(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentui/core@0.9.18(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentui/solid@0.9.18(solid-js@1.9.17)(supports-color@10.2.2)(typescript@7.0.2)(web-tree-sitter@0.25.10))(bufferutil@4.1.0)(redis@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))(solid-js@1.9.17)(supports-color@10.2.2)
+      '@opencode/plugin-browser': 2.7.0(@opencode/theme@2.7.0(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentui/core@0.9.18(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentui/solid@0.9.18(solid-js@1.9.17)(supports-color@10.2.2)(typescript@7.0.2)(web-tree-sitter@0.25.10))(bufferutil@4.1.0)(redis@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))(solid-js@1.9.17)(supports-color@10.2.2)
       '@opencode/pty': 0.6.1
-      '@opencode/schema': 2.6.7
-      '@opencode/util': 2.6.7(bufferutil@4.1.0)(redis@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))(supports-color@10.2.2)
+      '@opencode/schema': 2.7.0
+      '@opencode/util': 2.7.0(bufferutil@4.1.0)(redis@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))(supports-color@10.2.2)
       '@parcel/watcher': 2.5.1
       '@silvia-odwyer/photon-node': 0.3.4
       '@standard-schema/spec': 1.1.0
@@ -41451,7 +41451,6 @@ snapshots:
       fuzzysort: 3.1.0
       gitlab-ai-provider: 6.25.1(@ai-sdk/provider-utils@4.0.67(zod@4.6.7))(@ai-sdk/provider@3.0.19)(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(bufferutil@4.1.0)(graphql@16.14.2)(supports-color@10.2.2)(ws@8.23.0(bufferutil@4.1.0))
       gray-matter: 4.0.3
-      htmlparser2: 8.0.2
       http-proxy-agent: 7.0.2(supports-color@10.2.2)
       https-proxy-agent: 7.0.6(supports-color@10.2.2)
       immer: 11.1.4
@@ -41525,11 +41524,11 @@ snapshots:
       - valibot
       - ws
 
-  '@opencode/plugin-browser@2.6.7(@opencode/theme@2.6.7(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentui/core@0.9.18(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentui/solid@0.9.18(solid-js@1.9.17)(supports-color@10.2.2)(typescript@7.0.2)(web-tree-sitter@0.25.10))(bufferutil@4.1.0)(redis@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))(solid-js@1.9.17)(supports-color@10.2.2)':
+  '@opencode/plugin-browser@2.7.0(@opencode/theme@2.7.0(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentui/core@0.9.18(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentui/solid@0.9.18(solid-js@1.9.17)(supports-color@10.2.2)(typescript@7.0.2)(web-tree-sitter@0.25.10))(bufferutil@4.1.0)(redis@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))(solid-js@1.9.17)(supports-color@10.2.2)':
     dependencies:
-      '@opencode/plugin': 2.6.7(@opencode/theme@2.6.7(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentui/core@0.9.18(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentui/solid@0.9.18(solid-js@1.9.17)(supports-color@10.2.2)(typescript@7.0.2)(web-tree-sitter@0.25.10))(bufferutil@4.1.0)(redis@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))(solid-js@1.9.17)(supports-color@10.2.2)
-      '@opencode/schema': 2.6.7
-      '@opencode/util': 2.6.7(bufferutil@4.1.0)(redis@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))(supports-color@10.2.2)
+      '@opencode/plugin': 2.7.0(@opencode/theme@2.7.0(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentui/core@0.9.18(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentui/solid@0.9.18(solid-js@1.9.17)(supports-color@10.2.2)(typescript@7.0.2)(web-tree-sitter@0.25.10))(bufferutil@4.1.0)(redis@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))(solid-js@1.9.17)(supports-color@10.2.2)
+      '@opencode/schema': 2.7.0
+      '@opencode/util': 2.7.0(bufferutil@4.1.0)(redis@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))(supports-color@10.2.2)
       effect: 4.1.0
     transitivePeerDependencies:
       - '@opencode/theme'
@@ -41542,17 +41541,17 @@ snapshots:
       - supports-color
       - utf-8-validate
 
-  '@opencode/plugin@2.6.7(@opencode/theme@2.6.7(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentui/core@0.9.18(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentui/solid@0.9.18(solid-js@1.9.17)(supports-color@10.2.2)(typescript@7.0.2)(web-tree-sitter@0.25.10))(bufferutil@4.1.0)(redis@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))(solid-js@1.9.17)(supports-color@10.2.2)':
+  '@opencode/plugin@2.7.0(@opencode/theme@2.7.0(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentui/core@0.9.18(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentui/solid@0.9.18(solid-js@1.9.17)(supports-color@10.2.2)(typescript@7.0.2)(web-tree-sitter@0.25.10))(bufferutil@4.1.0)(redis@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))(solid-js@1.9.17)(supports-color@10.2.2)':
     dependencies:
       '@ai-sdk/provider': 3.0.19
-      '@opencode/ai': 2.6.7(supports-color@10.2.2)
-      '@opencode/client': 2.6.7(effect@4.1.0)(solid-js@1.9.17)
-      '@opencode/protocol': 2.6.7
-      '@opencode/schema': 2.6.7
-      '@opencode/util': 2.6.7(bufferutil@4.1.0)(redis@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))(supports-color@10.2.2)
+      '@opencode/ai': 2.7.0(supports-color@10.2.2)
+      '@opencode/client': 2.7.0(effect@4.1.0)(solid-js@1.9.17)
+      '@opencode/protocol': 2.7.0
+      '@opencode/schema': 2.7.0
+      '@opencode/util': 2.7.0(bufferutil@4.1.0)(redis@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))(supports-color@10.2.2)
       effect: 4.1.0
     optionalDependencies:
-      '@opencode/theme': 2.6.7(typescript@7.0.2)(web-tree-sitter@0.25.10)
+      '@opencode/theme': 2.7.0(typescript@7.0.2)(web-tree-sitter@0.25.10)
       '@opentui/core': 0.9.18(typescript@7.0.2)(web-tree-sitter@0.25.10)
       '@opentui/solid': 0.9.18(solid-js@1.9.17)(supports-color@10.2.2)(typescript@7.0.2)(web-tree-sitter@0.25.10)
       solid-js: 1.9.17
@@ -41563,9 +41562,9 @@ snapshots:
       - supports-color
       - utf-8-validate
 
-  '@opencode/protocol@2.6.7':
+  '@opencode/protocol@2.7.0':
     dependencies:
-      '@opencode/schema': 2.6.7
+      '@opencode/schema': 2.7.0
       effect: 4.1.0
 
   '@opencode/pty-darwin-arm64@0.6.1':
@@ -41603,19 +41602,19 @@ snapshots:
       '@opencode/pty-win32-arm64': 0.6.1
       '@opencode/pty-win32-x64': 0.6.1
 
-  '@opencode/schema@2.6.7':
+  '@opencode/schema@2.7.0':
     dependencies:
       '@standard-schema/spec': 1.1.0
       effect: 4.1.0
 
-  '@opencode/sdk@2.6.7(@ai-sdk/provider-utils@4.0.67(zod@4.6.7))(@aws-sdk/credential-provider-node@3.973.2)(@cloudflare/workers-types@5.20261203.1)(@libsql/client@0.18.0(bufferutil@4.1.0))(@opencode/theme@2.6.7(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentelemetry/api@1.10.0)(@opentui/core@0.9.18(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentui/solid@0.9.18(solid-js@1.9.17)(supports-color@10.2.2)(typescript@7.0.2)(web-tree-sitter@0.25.10))(@sinclair/typebox@0.34.52)(@smithy/signature-v4@5.7.6)(@tursodatabase/database-common@0.7.2)(@types/mssql@9.1.11(supports-color@10.2.2))(@types/pg@8.23.1)(@upstash/redis@1.41.1)(arktype@2.2.9)(bufferutil@4.1.0)(graphql@16.14.2)(mysql2@3.27.0(@types/node@22.20.8))(pg@8.23.1)(redis@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))(solid-js@1.9.17)(sql.js@1.15.2)(supports-color@10.2.2)(typescript@7.0.2)(valibot@1.5.0(typescript@7.0.2))(web-tree-sitter@0.25.10)(ws@8.23.0(bufferutil@4.1.0))':
+  '@opencode/sdk@2.7.0(@ai-sdk/provider-utils@4.0.67(zod@4.6.7))(@aws-sdk/credential-provider-node@3.973.2)(@cloudflare/workers-types@5.20261203.1)(@libsql/client@0.18.0(bufferutil@4.1.0))(@opencode/theme@2.7.0(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentelemetry/api@1.10.0)(@opentui/core@0.9.18(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentui/solid@0.9.18(solid-js@1.9.17)(supports-color@10.2.2)(typescript@7.0.2)(web-tree-sitter@0.25.10))(@sinclair/typebox@0.34.52)(@smithy/signature-v4@5.7.6)(@tursodatabase/database-common@0.7.2)(@types/mssql@9.1.11(supports-color@10.2.2))(@types/pg@8.23.1)(@upstash/redis@1.41.1)(arktype@2.2.9)(bufferutil@4.1.0)(graphql@16.14.2)(mysql2@3.27.0(@types/node@22.20.8))(pg@8.23.1)(redis@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))(solid-js@1.9.17)(sql.js@1.15.2)(supports-color@10.2.2)(typescript@7.0.2)(valibot@1.5.0(typescript@7.0.2))(web-tree-sitter@0.25.10)(ws@8.23.0(bufferutil@4.1.0))':
     dependencies:
-      '@opencode/client': 2.6.7(effect@4.1.0)(solid-js@1.9.17)
-      '@opencode/core': 2.6.7(@ai-sdk/provider-utils@4.0.67(zod@4.6.7))(@aws-sdk/credential-provider-node@3.973.2)(@cloudflare/workers-types@5.20261203.1)(@libsql/client@0.18.0(bufferutil@4.1.0))(@opencode/theme@2.6.7(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentelemetry/api@1.10.0)(@opentui/core@0.9.18(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentui/solid@0.9.18(solid-js@1.9.17)(supports-color@10.2.2)(typescript@7.0.2)(web-tree-sitter@0.25.10))(@sinclair/typebox@0.34.52)(@smithy/signature-v4@5.7.6)(@tursodatabase/database-common@0.7.2)(@types/mssql@9.1.11(supports-color@10.2.2))(@types/pg@8.23.1)(@upstash/redis@1.41.1)(arktype@2.2.9)(bufferutil@4.1.0)(graphql@16.14.2)(mysql2@3.27.0(@types/node@22.20.8))(pg@8.23.1)(redis@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))(solid-js@1.9.17)(sql.js@1.15.2)(supports-color@10.2.2)(valibot@1.5.0(typescript@7.0.2))(ws@8.23.0(bufferutil@4.1.0))
-      '@opencode/plugin': 2.6.7(@opencode/theme@2.6.7(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentui/core@0.9.18(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentui/solid@0.9.18(solid-js@1.9.17)(supports-color@10.2.2)(typescript@7.0.2)(web-tree-sitter@0.25.10))(bufferutil@4.1.0)(redis@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))(solid-js@1.9.17)(supports-color@10.2.2)
-      '@opencode/schema': 2.6.7
-      '@opencode/server': 2.6.7(@ai-sdk/provider-utils@4.0.67(zod@4.6.7))(@aws-sdk/credential-provider-node@3.973.2)(@cloudflare/workers-types@5.20261203.1)(@libsql/client@0.18.0(bufferutil@4.1.0))(@opencode/theme@2.6.7(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentelemetry/api@1.10.0)(@opentui/core@0.9.18(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentui/solid@0.9.18(solid-js@1.9.17)(supports-color@10.2.2)(typescript@7.0.2)(web-tree-sitter@0.25.10))(@sinclair/typebox@0.34.52)(@smithy/signature-v4@5.7.6)(@tursodatabase/database-common@0.7.2)(@types/mssql@9.1.11(supports-color@10.2.2))(@types/pg@8.23.1)(@upstash/redis@1.41.1)(arktype@2.2.9)(bufferutil@4.1.0)(graphql@16.14.2)(mysql2@3.27.0(@types/node@22.20.8))(pg@8.23.1)(redis@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))(solid-js@1.9.17)(sql.js@1.15.2)(supports-color@10.2.2)(typescript@7.0.2)(valibot@1.5.0(typescript@7.0.2))(web-tree-sitter@0.25.10)(ws@8.23.0(bufferutil@4.1.0))
-      '@opencode/util': 2.6.7(bufferutil@4.1.0)(redis@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))(supports-color@10.2.2)
+      '@opencode/client': 2.7.0(effect@4.1.0)(solid-js@1.9.17)
+      '@opencode/core': 2.7.0(@ai-sdk/provider-utils@4.0.67(zod@4.6.7))(@aws-sdk/credential-provider-node@3.973.2)(@cloudflare/workers-types@5.20261203.1)(@libsql/client@0.18.0(bufferutil@4.1.0))(@opencode/theme@2.7.0(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentelemetry/api@1.10.0)(@opentui/core@0.9.18(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentui/solid@0.9.18(solid-js@1.9.17)(supports-color@10.2.2)(typescript@7.0.2)(web-tree-sitter@0.25.10))(@sinclair/typebox@0.34.52)(@smithy/signature-v4@5.7.6)(@tursodatabase/database-common@0.7.2)(@types/mssql@9.1.11(supports-color@10.2.2))(@types/pg@8.23.1)(@upstash/redis@1.41.1)(arktype@2.2.9)(bufferutil@4.1.0)(graphql@16.14.2)(mysql2@3.27.0(@types/node@22.20.8))(pg@8.23.1)(redis@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))(solid-js@1.9.17)(sql.js@1.15.2)(supports-color@10.2.2)(valibot@1.5.0(typescript@7.0.2))(ws@8.23.0(bufferutil@4.1.0))
+      '@opencode/plugin': 2.7.0(@opencode/theme@2.7.0(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentui/core@0.9.18(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentui/solid@0.9.18(solid-js@1.9.17)(supports-color@10.2.2)(typescript@7.0.2)(web-tree-sitter@0.25.10))(bufferutil@4.1.0)(redis@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))(solid-js@1.9.17)(supports-color@10.2.2)
+      '@opencode/schema': 2.7.0
+      '@opencode/server': 2.7.0(@ai-sdk/provider-utils@4.0.67(zod@4.6.7))(@aws-sdk/credential-provider-node@3.973.2)(@cloudflare/workers-types@5.20261203.1)(@libsql/client@0.18.0(bufferutil@4.1.0))(@opencode/theme@2.7.0(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentelemetry/api@1.10.0)(@opentui/core@0.9.18(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentui/solid@0.9.18(solid-js@1.9.17)(supports-color@10.2.2)(typescript@7.0.2)(web-tree-sitter@0.25.10))(@sinclair/typebox@0.34.52)(@smithy/signature-v4@5.7.6)(@tursodatabase/database-common@0.7.2)(@types/mssql@9.1.11(supports-color@10.2.2))(@types/pg@8.23.1)(@upstash/redis@1.41.1)(arktype@2.2.9)(bufferutil@4.1.0)(graphql@16.14.2)(mysql2@3.27.0(@types/node@22.20.8))(pg@8.23.1)(redis@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))(solid-js@1.9.17)(sql.js@1.15.2)(supports-color@10.2.2)(typescript@7.0.2)(valibot@1.5.0(typescript@7.0.2))(web-tree-sitter@0.25.10)(ws@8.23.0(bufferutil@4.1.0))
+      '@opencode/util': 2.7.0(bufferutil@4.1.0)(redis@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))(supports-color@10.2.2)
       effect: 4.1.0
     transitivePeerDependencies:
       - '@ai-sdk/provider-utils'
@@ -41682,15 +41681,15 @@ snapshots:
       - web-tree-sitter
       - ws
 
-  '@opencode/server@2.6.7(@ai-sdk/provider-utils@4.0.67(zod@4.6.7))(@aws-sdk/credential-provider-node@3.973.2)(@cloudflare/workers-types@5.20261203.1)(@libsql/client@0.18.0(bufferutil@4.1.0))(@opencode/theme@2.6.7(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentelemetry/api@1.10.0)(@opentui/core@0.9.18(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentui/solid@0.9.18(solid-js@1.9.17)(supports-color@10.2.2)(typescript@7.0.2)(web-tree-sitter@0.25.10))(@sinclair/typebox@0.34.52)(@smithy/signature-v4@5.7.6)(@tursodatabase/database-common@0.7.2)(@types/mssql@9.1.11(supports-color@10.2.2))(@types/pg@8.23.1)(@upstash/redis@1.41.1)(arktype@2.2.9)(bufferutil@4.1.0)(graphql@16.14.2)(mysql2@3.27.0(@types/node@22.20.8))(pg@8.23.1)(redis@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))(solid-js@1.9.17)(sql.js@1.15.2)(supports-color@10.2.2)(typescript@7.0.2)(valibot@1.5.0(typescript@7.0.2))(web-tree-sitter@0.25.10)(ws@8.23.0(bufferutil@4.1.0))':
+  '@opencode/server@2.7.0(@ai-sdk/provider-utils@4.0.67(zod@4.6.7))(@aws-sdk/credential-provider-node@3.973.2)(@cloudflare/workers-types@5.20261203.1)(@libsql/client@0.18.0(bufferutil@4.1.0))(@opencode/theme@2.7.0(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentelemetry/api@1.10.0)(@opentui/core@0.9.18(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentui/solid@0.9.18(solid-js@1.9.17)(supports-color@10.2.2)(typescript@7.0.2)(web-tree-sitter@0.25.10))(@sinclair/typebox@0.34.52)(@smithy/signature-v4@5.7.6)(@tursodatabase/database-common@0.7.2)(@types/mssql@9.1.11(supports-color@10.2.2))(@types/pg@8.23.1)(@upstash/redis@1.41.1)(arktype@2.2.9)(bufferutil@4.1.0)(graphql@16.14.2)(mysql2@3.27.0(@types/node@22.20.8))(pg@8.23.1)(redis@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))(solid-js@1.9.17)(sql.js@1.15.2)(supports-color@10.2.2)(typescript@7.0.2)(valibot@1.5.0(typescript@7.0.2))(web-tree-sitter@0.25.10)(ws@8.23.0(bufferutil@4.1.0))':
     dependencies:
       '@effect/platform-node': 4.1.0(bufferutil@4.1.0)(effect@4.1.0)(redis@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))
       '@effect/platform-node-shared': 4.1.0(bufferutil@4.1.0)(effect@4.1.0)
-      '@opencode/core': 2.6.7(@ai-sdk/provider-utils@4.0.67(zod@4.6.7))(@aws-sdk/credential-provider-node@3.973.2)(@cloudflare/workers-types@5.20261203.1)(@libsql/client@0.18.0(bufferutil@4.1.0))(@opencode/theme@2.6.7(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentelemetry/api@1.10.0)(@opentui/core@0.9.18(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentui/solid@0.9.18(solid-js@1.9.17)(supports-color@10.2.2)(typescript@7.0.2)(web-tree-sitter@0.25.10))(@sinclair/typebox@0.34.52)(@smithy/signature-v4@5.7.6)(@tursodatabase/database-common@0.7.2)(@types/mssql@9.1.11(supports-color@10.2.2))(@types/pg@8.23.1)(@upstash/redis@1.41.1)(arktype@2.2.9)(bufferutil@4.1.0)(graphql@16.14.2)(mysql2@3.27.0(@types/node@22.20.8))(pg@8.23.1)(redis@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))(solid-js@1.9.17)(sql.js@1.15.2)(supports-color@10.2.2)(valibot@1.5.0(typescript@7.0.2))(ws@8.23.0(bufferutil@4.1.0))
-      '@opencode/protocol': 2.6.7
-      '@opencode/schema': 2.6.7
-      '@opencode/simulation': 2.6.7(@ai-sdk/provider-utils@4.0.67(zod@4.6.7))(@aws-sdk/credential-provider-node@3.973.2)(@cloudflare/workers-types@5.20261203.1)(@libsql/client@0.18.0(bufferutil@4.1.0))(@opencode/theme@2.6.7(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentelemetry/api@1.10.0)(@opentui/solid@0.9.18(solid-js@1.9.17)(supports-color@10.2.2)(typescript@7.0.2)(web-tree-sitter@0.25.10))(@sinclair/typebox@0.34.52)(@smithy/signature-v4@5.7.6)(@tursodatabase/database-common@0.7.2)(@types/mssql@9.1.11(supports-color@10.2.2))(@types/pg@8.23.1)(@upstash/redis@1.41.1)(arktype@2.2.9)(bufferutil@4.1.0)(graphql@16.14.2)(mysql2@3.27.0(@types/node@22.20.8))(pg@8.23.1)(redis@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))(solid-js@1.9.17)(sql.js@1.15.2)(supports-color@10.2.2)(typescript@7.0.2)(valibot@1.5.0(typescript@7.0.2))(web-tree-sitter@0.25.10)
-      '@opencode/util': 2.6.7(bufferutil@4.1.0)(redis@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))(supports-color@10.2.2)
+      '@opencode/core': 2.7.0(@ai-sdk/provider-utils@4.0.67(zod@4.6.7))(@aws-sdk/credential-provider-node@3.973.2)(@cloudflare/workers-types@5.20261203.1)(@libsql/client@0.18.0(bufferutil@4.1.0))(@opencode/theme@2.7.0(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentelemetry/api@1.10.0)(@opentui/core@0.9.18(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentui/solid@0.9.18(solid-js@1.9.17)(supports-color@10.2.2)(typescript@7.0.2)(web-tree-sitter@0.25.10))(@sinclair/typebox@0.34.52)(@smithy/signature-v4@5.7.6)(@tursodatabase/database-common@0.7.2)(@types/mssql@9.1.11(supports-color@10.2.2))(@types/pg@8.23.1)(@upstash/redis@1.41.1)(arktype@2.2.9)(bufferutil@4.1.0)(graphql@16.14.2)(mysql2@3.27.0(@types/node@22.20.8))(pg@8.23.1)(redis@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))(solid-js@1.9.17)(sql.js@1.15.2)(supports-color@10.2.2)(valibot@1.5.0(typescript@7.0.2))(ws@8.23.0(bufferutil@4.1.0))
+      '@opencode/protocol': 2.7.0
+      '@opencode/schema': 2.7.0
+      '@opencode/simulation': 2.7.0(@ai-sdk/provider-utils@4.0.67(zod@4.6.7))(@aws-sdk/credential-provider-node@3.973.2)(@cloudflare/workers-types@5.20261203.1)(@libsql/client@0.18.0(bufferutil@4.1.0))(@opencode/theme@2.7.0(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentelemetry/api@1.10.0)(@opentui/solid@0.9.18(solid-js@1.9.17)(supports-color@10.2.2)(typescript@7.0.2)(web-tree-sitter@0.25.10))(@sinclair/typebox@0.34.52)(@smithy/signature-v4@5.7.6)(@tursodatabase/database-common@0.7.2)(@types/mssql@9.1.11(supports-color@10.2.2))(@types/pg@8.23.1)(@upstash/redis@1.41.1)(arktype@2.2.9)(bufferutil@4.1.0)(graphql@16.14.2)(mysql2@3.27.0(@types/node@22.20.8))(pg@8.23.1)(redis@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))(solid-js@1.9.17)(sql.js@1.15.2)(supports-color@10.2.2)(typescript@7.0.2)(valibot@1.5.0(typescript@7.0.2))(web-tree-sitter@0.25.10)
+      '@opencode/util': 2.7.0(bufferutil@4.1.0)(redis@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))(supports-color@10.2.2)
       effect: 4.1.0
     transitivePeerDependencies:
       - '@ai-sdk/provider-utils'
@@ -41757,13 +41756,13 @@ snapshots:
       - web-tree-sitter
       - ws
 
-  '@opencode/simulation@2.6.7(@ai-sdk/provider-utils@4.0.67(zod@4.6.7))(@aws-sdk/credential-provider-node@3.973.2)(@cloudflare/workers-types@5.20261203.1)(@libsql/client@0.18.0(bufferutil@4.1.0))(@opencode/theme@2.6.7(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentelemetry/api@1.10.0)(@opentui/solid@0.9.18(solid-js@1.9.17)(supports-color@10.2.2)(typescript@7.0.2)(web-tree-sitter@0.25.10))(@sinclair/typebox@0.34.52)(@smithy/signature-v4@5.7.6)(@tursodatabase/database-common@0.7.2)(@types/mssql@9.1.11(supports-color@10.2.2))(@types/pg@8.23.1)(@upstash/redis@1.41.1)(arktype@2.2.9)(bufferutil@4.1.0)(graphql@16.14.2)(mysql2@3.27.0(@types/node@22.20.8))(pg@8.23.1)(redis@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))(solid-js@1.9.17)(sql.js@1.15.2)(supports-color@10.2.2)(typescript@7.0.2)(valibot@1.5.0(typescript@7.0.2))(web-tree-sitter@0.25.10)':
+  '@opencode/simulation@2.7.0(@ai-sdk/provider-utils@4.0.67(zod@4.6.7))(@aws-sdk/credential-provider-node@3.973.2)(@cloudflare/workers-types@5.20261203.1)(@libsql/client@0.18.0(bufferutil@4.1.0))(@opencode/theme@2.7.0(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentelemetry/api@1.10.0)(@opentui/solid@0.9.18(solid-js@1.9.17)(supports-color@10.2.2)(typescript@7.0.2)(web-tree-sitter@0.25.10))(@sinclair/typebox@0.34.52)(@smithy/signature-v4@5.7.6)(@tursodatabase/database-common@0.7.2)(@types/mssql@9.1.11(supports-color@10.2.2))(@types/pg@8.23.1)(@upstash/redis@1.41.1)(arktype@2.2.9)(bufferutil@4.1.0)(graphql@16.14.2)(mysql2@3.27.0(@types/node@22.20.8))(pg@8.23.1)(redis@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))(solid-js@1.9.17)(sql.js@1.15.2)(supports-color@10.2.2)(typescript@7.0.2)(valibot@1.5.0(typescript@7.0.2))(web-tree-sitter@0.25.10)':
     dependencies:
-      '@opencode/ai': 2.6.7(supports-color@10.2.2)
-      '@opencode/core': 2.6.7(@ai-sdk/provider-utils@4.0.67(zod@4.6.7))(@aws-sdk/credential-provider-node@3.973.2)(@cloudflare/workers-types@5.20261203.1)(@libsql/client@0.18.0(bufferutil@4.1.0))(@opencode/theme@2.6.7(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentelemetry/api@1.10.0)(@opentui/core@0.9.18(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentui/solid@0.9.18(solid-js@1.9.17)(supports-color@10.2.2)(typescript@7.0.2)(web-tree-sitter@0.25.10))(@sinclair/typebox@0.34.52)(@smithy/signature-v4@5.7.6)(@tursodatabase/database-common@0.7.2)(@types/mssql@9.1.11(supports-color@10.2.2))(@types/pg@8.23.1)(@upstash/redis@1.41.1)(arktype@2.2.9)(bufferutil@4.1.0)(graphql@16.14.2)(mysql2@3.27.0(@types/node@22.20.8))(pg@8.23.1)(redis@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))(solid-js@1.9.17)(sql.js@1.15.2)(supports-color@10.2.2)(valibot@1.5.0(typescript@7.0.2))(ws@8.23.0(bufferutil@4.1.0))
-      '@opencode/plugin': 2.6.7(@opencode/theme@2.6.7(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentui/core@0.9.18(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentui/solid@0.9.18(solid-js@1.9.17)(supports-color@10.2.2)(typescript@7.0.2)(web-tree-sitter@0.25.10))(bufferutil@4.1.0)(redis@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))(solid-js@1.9.17)(supports-color@10.2.2)
-      '@opencode/protocol': 2.6.7
-      '@opencode/util': 2.6.7(bufferutil@4.1.0)(redis@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))(supports-color@10.2.2)
+      '@opencode/ai': 2.7.0(supports-color@10.2.2)
+      '@opencode/core': 2.7.0(@ai-sdk/provider-utils@4.0.67(zod@4.6.7))(@aws-sdk/credential-provider-node@3.973.2)(@cloudflare/workers-types@5.20261203.1)(@libsql/client@0.18.0(bufferutil@4.1.0))(@opencode/theme@2.7.0(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentelemetry/api@1.10.0)(@opentui/core@0.9.18(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentui/solid@0.9.18(solid-js@1.9.17)(supports-color@10.2.2)(typescript@7.0.2)(web-tree-sitter@0.25.10))(@sinclair/typebox@0.34.52)(@smithy/signature-v4@5.7.6)(@tursodatabase/database-common@0.7.2)(@types/mssql@9.1.11(supports-color@10.2.2))(@types/pg@8.23.1)(@upstash/redis@1.41.1)(arktype@2.2.9)(bufferutil@4.1.0)(graphql@16.14.2)(mysql2@3.27.0(@types/node@22.20.8))(pg@8.23.1)(redis@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))(solid-js@1.9.17)(sql.js@1.15.2)(supports-color@10.2.2)(valibot@1.5.0(typescript@7.0.2))(ws@8.23.0(bufferutil@4.1.0))
+      '@opencode/plugin': 2.7.0(@opencode/theme@2.7.0(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentui/core@0.9.18(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentui/solid@0.9.18(solid-js@1.9.17)(supports-color@10.2.2)(typescript@7.0.2)(web-tree-sitter@0.25.10))(bufferutil@4.1.0)(redis@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))(solid-js@1.9.17)(supports-color@10.2.2)
+      '@opencode/protocol': 2.7.0
+      '@opencode/util': 2.7.0(bufferutil@4.1.0)(redis@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))(supports-color@10.2.2)
       '@opentui/core': 0.9.18(typescript@7.0.2)(web-tree-sitter@0.25.10)
       effect: 4.1.0
       ws: 8.23.0(bufferutil@4.1.0)
@@ -41830,7 +41829,7 @@ snapshots:
       - valibot
       - web-tree-sitter
 
-  '@opencode/theme@2.6.7(typescript@7.0.2)(web-tree-sitter@0.25.10)':
+  '@opencode/theme@2.7.0(typescript@7.0.2)(web-tree-sitter@0.25.10)':
     dependencies:
       '@opentui/core': 0.9.18(typescript@7.0.2)(web-tree-sitter@0.25.10)
       effect: 4.1.0
@@ -41838,7 +41837,7 @@ snapshots:
       - typescript
       - web-tree-sitter
 
-  '@opencode/util@2.6.7(bufferutil@4.1.0)(redis@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))(supports-color@10.2.2)':
+  '@opencode/util@2.7.0(bufferutil@4.1.0)(redis@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))(supports-color@10.2.2)':
     dependencies:
       '@effect/platform-node': 4.1.0(bufferutil@4.1.0)(effect@4.1.0)(redis@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))
       '@effect/platform-node-shared': 4.1.0(bufferutil@4.1.0)(effect@4.1.0)
@@ -55798,7 +55797,7 @@ snapshots:
     optionalDependencies:
       effect: 4.1.0
 
-  psychoscript@0.20.0(effect@4.1.0):
+  psychoscript@0.22.0(effect@4.1.0):
     dependencies:
       acorn: 8.16.0
     optionalDependencies:

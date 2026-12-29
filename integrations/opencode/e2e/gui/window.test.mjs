@@ -408,7 +408,7 @@ describe('settings page', () => {
     expect(textsOf(app.settings()).join(' ')).toContain("Memory is not installed on this computer's server.");
   });
 
-  // Since OpenCode 2.6.6 the app runs a copy fetched from a remote server while its session is in front.
+  // The app runs a copy fetched from a remote server while its session is in front.
   it('works in a copy confined to a remote server, and says that settings are out of reach there', async () => {
     app = startApp({
       servers: { local: answers(), [REMOTE]: answers() },

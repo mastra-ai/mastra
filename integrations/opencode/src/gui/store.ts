@@ -6,7 +6,7 @@ import { createStatusSource } from '../ui/status-source.js';
 import type { RawHandlers, SessionView, StatusSource } from '../ui/status-source.js';
 
 // The servers as the window sees them: RPC calls, events, and the memory status of the session in
-// front. OpenCode paths are under packages/desktop/apps/desktop/src/plugin_host at v2.6.7.
+// front. OpenCode paths are under packages/desktop/apps/desktop/src/plugin_host at v2.7.0.
 
 /** The key of this computer's server (`ServerInfo.key`). */
 export const LOCAL_SERVER = 'local';

@@ -40,7 +40,7 @@ function activityToasts({
 }
 
 /**
- * The desktop part (`./gui-experimental`) for OpenCode Desktop 2.6 and later: a composer pill with
+ * The desktop part (`./gui-experimental`) for OpenCode Desktop 2.7 and later: a composer pill with
  * a memory menu, the observations dialog, a settings page and toasts. The app runs the setup once
  * per window; a failure in it is logged and never reaches the app.
  */
