@@ -67,7 +67,7 @@ export const Factory: Story = {
           </MessageActions>
         }
       >
-        <MarkdownRenderer className="my-3">{answer}</MarkdownRenderer>
+        <MarkdownRenderer>{answer}</MarkdownRenderer>
       </Message>
     </>
   ),

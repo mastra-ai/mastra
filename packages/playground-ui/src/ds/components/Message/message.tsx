@@ -11,7 +11,7 @@ export interface MessageProps extends ComponentProps<'div'> {
   attachments?: ReactNode;
   pending?: boolean;
   /** No outer margin, for a message placed by its list's gap. By default a message spaces itself in a flowing
-   * transcript: 12px above and below a user message, 12px below a message with a footer. */
+   * transcript: 12px above and below a user message and an assistant's prose, 12px below a message with a footer. */
   flush?: boolean;
 }
 
@@ -59,6 +59,12 @@ export function Message({
               // report its longest line; contained, it reports no width and collapses to the prose.
               isUser && '[&_[data-slot=code-block]]:[contain:none]',
               isUser && pending && 'border border-dashed border-border',
+              // The one place that sets text apart from what surrounds it: a tool row, a card, another text.
+              // A part that draws nothing leaves an empty box, which is not a neighbour.
+              !isUser &&
+                (flush
+                  ? '[&>.mastra-markdown:has(~:not(:empty))]:mb-3 [&>:not(:empty)~.mastra-markdown]:mt-3'
+                  : '[&>:where(.mastra-markdown)]:my-3'),
               !isUser && footer && '[&>:last-child]:mb-0',
             )}
           >

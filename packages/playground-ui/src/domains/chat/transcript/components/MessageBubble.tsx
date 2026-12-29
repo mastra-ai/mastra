@@ -8,6 +8,7 @@ import type {
   TextPart,
   ToolInvocationPart,
 } from '@mastra/react/ui';
+import type { ReactNode } from 'react';
 import { channelOrigin, messageAuthor } from '../services/message-author';
 import { replyCredentialLabel } from '../services/reply-credential';
 import type { ThreadOwner } from '../services/reply-credential';
@@ -194,8 +195,8 @@ export function MessageBubble({
         {children}
       </Message>
     ),
-    System: ({ children }) => <div className={textStyle({ variant: 'caption', tone: 'muted' })}>{children}</div>,
-    Signal: ({ children }) => <div className={textStyle({ variant: 'caption', tone: 'muted' })}>{children}</div>,
+    System: MutedMessage,
+    Signal: MutedMessage,
   };
 
   const renderers = {
@@ -207,11 +208,7 @@ export function MessageBubble({
         return activation ? <SkillMessage activation={activation} /> : <MarkdownRenderer>{part.text}</MarkdownRenderer>;
       }
 
-      return (
-        <MarkdownRenderer className="my-3" streaming={entry.streaming}>
-          {part.text}
-        </MarkdownRenderer>
-      );
+      return <MarkdownRenderer streaming={entry.streaming}>{part.text}</MarkdownRenderer>;
     },
     Reasoning: (part: ReasoningPart) => {
       const key = keyOfPart.get(part);
@@ -318,6 +315,15 @@ export function MessageBubble({
   if (!drawsAnything) return null;
 
   return <MessageFactory message={message} roles={roles} {...renderers} fallback={() => null} />;
+}
+
+/** What neither side said: spaced like a reply, with its non-prose parts in quieter ink. */
+function MutedMessage({ children }: { children: ReactNode }) {
+  return (
+    <div className={textStyle({ variant: 'caption', tone: 'muted' })}>
+      <Message from="assistant">{children}</Message>
+    </div>
+  );
 }
 
 function StatusMetadataCard({ status }: { status: StatusMetadata }) {
