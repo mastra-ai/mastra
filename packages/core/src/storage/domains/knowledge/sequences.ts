@@ -1,5 +1,5 @@
 import { createKnowledgeUlid } from './base';
-import { isJsonValue, parseKnowledgeSequenceTime } from './json';
+import { isJsonValue, parseKnowledgeSequenceTime, withoutUndefinedProperties } from './json';
 import { knowledgePositionBetween } from './pages';
 import type { KnowledgePageBodyLink, KnowledgeProvenance, KnowledgeReadScope } from './pages';
 import {
@@ -34,6 +34,13 @@ export const MAX_KNOWLEDGE_SEQUENCE_ITEM_LINKS = 10;
 export const MAX_KNOWLEDGE_SEQUENCE_ITEM_STAMPS = 8;
 /** At most this many characters in an item's one-line title (and a link's title). */
 export const MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE = 300;
+/**
+ * Whether a title (an item's or a link's) is within {@link MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE}, counted in UTF-16 code
+ * units: an astral character such as an emoji counts as two.
+ */
+export function knowledgeSequenceTitleFits(title: string): boolean {
+  return title.length <= MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE;
+}
 /** At most this many bytes of an item's properties, serialized as JSON. */
 export const MAX_KNOWLEDGE_SEQUENCE_ITEM_PROPERTIES_BYTES = 16 * 1024;
 const MAX_KNOWLEDGE_SEQUENCE_PROPERTIES_DEPTH = 2500;
@@ -659,7 +666,12 @@ export abstract class KnowledgeSequencesStorage {
    */
   abstract saveImporterSchemas(input: {
     importer: string;
-    plan: (stored: Record<string, unknown>) => Record<string, KnowledgePropertySchema>;
+    /** Full names whose definition histories must be read under the same lock as the write. */
+    historyFor?: string[];
+    plan: (
+      stored: Record<string, unknown>,
+      history?: ReadonlyMap<string, KnowledgePropertySchema[]>,
+    ) => Record<string, KnowledgePropertySchema>;
   }): Promise<void>;
 }
 
@@ -772,12 +784,13 @@ function canonicalJson(root: unknown): string {
 export function knowledgeSequenceItemContent(
   input: UpsertKnowledgeSequenceItemInput,
 ): Pick<KnowledgeSequenceItemRecord, 'type' | 'title' | 'body' | 'links' | 'properties'> {
+  const properties = withoutUndefinedProperties(input.properties);
   return {
     type: input.type ?? null,
     title: input.title || null,
     body: input.body || null,
     links: (input.links ?? []).map(link => (link.title ? { url: link.url, title: link.title } : { url: link.url })),
-    properties: input.properties && Object.keys(input.properties).length > 0 ? { ...input.properties } : null,
+    properties: properties && Object.keys(properties).length > 0 ? { ...properties } : null,
   };
 }
 
@@ -835,7 +848,8 @@ export function checkKnowledgeSequenceItemInput(
       throw new TypeError(`A sequence item's ${name} must be a valid Date.`);
     }
   }
-  const { title, links, properties, type, stampScopeIds } = input;
+  const { title, links, type, stampScopeIds } = input;
+  const properties = withoutUndefinedProperties(input.properties);
   if (stampScopeIds != null) {
     if (!Array.isArray(stampScopeIds) || stampScopeIds.length === 0) {
       invalid('stampScopeIds', 'must be a non-empty list, or null for none.');
@@ -845,7 +859,7 @@ export function checkKnowledgeSequenceItemInput(
       invalid('stampScopeIds', `are at most ${MAX_KNOWLEDGE_SEQUENCE_ITEM_STAMPS}.`);
     }
   }
-  if (title && (title.length > MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE || /[\r\n]/.test(title))) {
+  if (title && (!knowledgeSequenceTitleFits(title) || /[\r\n]/.test(title))) {
     invalid('title', `must be one line of at most ${MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE} characters.`);
   }
   if (links) {
@@ -860,7 +874,7 @@ export function checkKnowledgeSequenceItemInput(
         protocol = undefined;
       }
       if (protocol !== 'http:' && protocol !== 'https:') invalid('links', 'must be http(s) URLs.');
-      if (link.title && link.title.length > MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE) {
+      if (link.title && !knowledgeSequenceTitleFits(link.title)) {
         invalid('links', `titles are at most ${MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE} characters.`);
       }
     }

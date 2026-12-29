@@ -1,4 +1,5 @@
 import type { SceneProps } from './scene-style';
+import './filesystems-scene.css';
 
 export function FilesystemsScene({ id }: SceneProps) {
   return (

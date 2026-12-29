@@ -21,6 +21,7 @@ import type { ReviewedChangeRequest } from '../boards/semantics.js';
 import { legacyGateRecord, legacyOutcomeCounts } from '../boards/work-migrations.js';
 import { factorySessionUrl } from '../links.js';
 import { getFactorySessionCoordinates } from '../rules/binding-context.js';
+import { reportedOutcomeThisRun } from '../rules/run-outcome.js';
 import type { Card, FactoryRunBindingRecord, WorkItemsStorage } from '../storage/domains/work-items/base.js';
 
 const STATE_ID = 'factory-work-item';
@@ -166,7 +167,7 @@ export class FactoryWorkItemStateProcessor implements Processor<'factory-work-it
     if (!workItemPhaseSemantics(boards, item)) return;
     // Part of the key so a later run is sent the card again: the copy the session last saw says
     // its pass is complete, and a re-requested review changes nothing on the card.
-    const outcomeReportedThisRun = reportedOutcomeThisRun(args.steps);
+    const outcomeReportedThisRun = reportedOutcomeThisRun(args.steps, item);
     const cacheKey = cacheKeyOf([
       item.id,
       item.revision,
@@ -192,39 +193,6 @@ export class FactoryWorkItemStateProcessor implements Processor<'factory-work-it
       metadata: { value: { workItem: { id: item.id, revision: item.revision, stage } } },
     };
   }
-}
-
-const OUTCOME_TOOL = 'factory_report_outcome';
-
-type RunStep = ComputeStateSignalArgs['steps'][number];
-type RunStepPart = RunStep['content'][number];
-
-function isOutcomeToolPart(part: RunStepPart): part is Extract<RunStepPart, { toolName: string }> {
-  return 'toolName' in part && part.toolName === OUTCOME_TOOL;
-}
-
-/**
- * A failed call reaches a step as a result whose output is an error, or as a `tool-error` part.
- * The step types a result's output as the tool's own value; here it is the stored model output.
- */
-function isFailedToolCallPart(part: RunStepPart): boolean {
-  if (part.type === 'tool-error') return true;
-  if (part.type !== 'tool-result') return false;
-  const output = (part.output as { type?: unknown } | null | undefined)?.type;
-  return output === 'error-text' || output === 'error-json';
-}
-
-/**
- * Whether the run in progress has already reported an outcome. Only the steps of this run
- * count: a later turn (a re-requested review, or a person disputing a finding) starts with none.
- * A step can reach here without its tool results, so the call counts too, unless it failed.
- */
-function reportedOutcomeThisRun(steps: RunStep[]): boolean {
-  return steps.some(step => {
-    const parts = step.content.filter(isOutcomeToolPart);
-    const failed = new Set(parts.filter(isFailedToolCallPart).map(part => part.toolCallId));
-    return parts.some(part => !failed.has(part.toolCallId));
-  });
 }
 
 function renderWorkItem(input: {

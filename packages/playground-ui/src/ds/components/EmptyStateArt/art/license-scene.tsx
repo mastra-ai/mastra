@@ -1,4 +1,5 @@
 import type { SceneProps } from './scene-style';
+import './license-scene.css';
 
 export function LicenseScene({ id }: SceneProps) {
   return (

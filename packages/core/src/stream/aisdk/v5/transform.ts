@@ -98,6 +98,33 @@ export function tryRepairJson(input: string): Record<string, any> | null {
   }
 }
 
+/**
+ * Says why tool-call arguments could not be parsed. Built from the error's position only: the
+ * engine's own message can quote the arguments, which may hold credentials or personal data.
+ */
+function describeParseFailure(input: string, error: unknown): string {
+  const message = error instanceof Error ? error.message : '';
+  const position = message.match(/at position (\d+)(?: \(line \d+ column \d+\))?$/)?.[1];
+  const length = `${input.length} characters received`;
+
+  if (/^(Unterminated|Unexpected end)/.test(message) || Number(position) >= input.length) {
+    return `the JSON ended before it was complete, ${length}`;
+  }
+  return position ? `invalid JSON at position ${position}, ${length}` : `invalid JSON, ${length}`;
+}
+
+/** Parses the arguments text of a tool call, repairing common model mistakes. */
+export function parseToolCallArgs(input: string): { args?: Record<string, any>; argsParseError?: string } {
+  const sanitized = sanitizeToolCallInput(input);
+  if (!sanitized) return {};
+  try {
+    return { args: JSON.parse(sanitized) };
+  } catch (error) {
+    const repaired = tryRepairJson(sanitized);
+    return repaired ? { args: repaired } : { argsParseError: describeParseFailure(sanitized, error) };
+  }
+}
+
 export type StreamPart =
   | Exclude<LanguageModelV2StreamPart, { type: 'finish' | 'tool-result' }>
   // V3+ provider specs (AI SDK v6+) stream partial provider-executed results flagged `preliminary`.
@@ -242,29 +269,14 @@ export function convertFullStreamChunkToMastra(value: StreamPart, ctx: { runId: 
     }
 
     case 'tool-call': {
-      let toolCallInput: Record<string, any> | undefined = undefined;
-
-      if (value.input) {
-        const sanitized = sanitizeToolCallInput(value.input);
-        if (sanitized) {
-          try {
-            toolCallInput = JSON.parse(sanitized);
-          } catch {
-            // JSON.parse failed — attempt to repair common LLM JSON errors
-            const repaired = tryRepairJson(sanitized);
-            if (repaired) {
-              toolCallInput = repaired;
-            } else {
-              // Log only metadata: raw tool inputs can carry credentials or PII.
-              console.error('Error converting tool call input to JSON', {
-                toolCallId: value.toolCallId,
-                toolName: value.toolName,
-                inputLength: value.input.length,
-              });
-              toolCallInput = undefined;
-            }
-          }
-        }
+      const { args, argsParseError } = parseToolCallArgs(value.input ?? '');
+      if (argsParseError) {
+        // Log only metadata: raw tool inputs can carry credentials or PII.
+        console.error('Error converting tool call input to JSON', {
+          toolCallId: value.toolCallId,
+          toolName: value.toolName,
+          inputLength: value.input.length,
+        });
       }
 
       return {
@@ -274,7 +286,8 @@ export function convertFullStreamChunkToMastra(value: StreamPart, ctx: { runId: 
         payload: {
           toolCallId: value.toolCallId,
           toolName: value.toolName,
-          args: toolCallInput,
+          args,
+          ...(argsParseError ? { argsParseError } : {}),
           providerExecuted: value.providerExecuted,
           providerMetadata: value.providerMetadata,
           ...((value as { observability?: unknown }).observability

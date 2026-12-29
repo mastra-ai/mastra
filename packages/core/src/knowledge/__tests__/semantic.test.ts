@@ -6,6 +6,7 @@ import type { MastraEmbeddingModel } from '../../vector';
 import { knowledgeMemoryScopes } from '../declarations';
 import { Knowledge } from '../index';
 import { KnowledgeSemanticIndex } from '../semantic';
+import { SemanticManifest } from '../semantic-manifest';
 import { agentRunContext } from './agent-run-context';
 import type { EmbedderState } from './semantic-fixtures';
 import { conceptEmbedder, MemoryVector } from './semantic-fixtures';
@@ -51,6 +52,315 @@ describe('Knowledge semantic search', () => {
   });
   afterEach(() => {
     KnowledgeSemanticIndex.retryDelaysMs = RETRY_DELAYS;
+  });
+
+  it('retries the first chunk after briefly losing ownership of a targeted page', async () => {
+    const scopes = knowledgeMemoryScopes();
+    const model = conceptEmbedder(embedder);
+    const index = new Knowledge({ storage: composite, scopes, vector, embedder: model });
+    const host = new Knowledge({ storage: composite, scopes });
+    await index.upsertPage({ scope: 'org:acme', path: 'seed', name: 'Seed', body: 'seed' });
+    const send = vi.spyOn(model, 'doEmbed');
+    const { page } = await host.upsertPage({
+      scope: 'org:acme',
+      path: 'long',
+      name: 'Long',
+      body: 'STARTMARKER ' + 'refund '.repeat(12000),
+    });
+    let checks = 0;
+    const refresh = () =>
+      index.reconcileSearchPages({ pageIds: [page.id], isCurrent: async ids => (++checks === 2 ? [] : ids) });
+    expect((await refresh()).indexed).toEqual([]);
+    expect(send).not.toHaveBeenCalled();
+    expect((await refresh()).indexed).toEqual([page.id]);
+    expect(send.mock.calls[0]![0].values[0]).toContain('STARTMARKER');
+    expect(send.mock.calls.length).toBeGreaterThan(1);
+  });
+
+  it('excludes scope pages from targeted refresh', async () => {
+    const { page } = await knowledge.upsertPage({ scope: 'org:acme', path: 'seed', name: 'Seed', body: 'seed' });
+    const before = embedder.calls;
+    expect(await knowledge.reconcileSearchPages({ pageIds: [page.scopeId], isCurrent: async ids => ids })).toEqual({
+      indexed: [],
+      unchanged: [],
+    });
+    expect(embedder.calls).toBe(before);
+  });
+  it.each(['changed', 'generation', 'ownership', 'long'])(
+    'rechecks a partial targeted batch after vector I/O: %s',
+    async mode => {
+      const scopes = knowledgeMemoryScopes();
+      const model = Object.assign(conceptEmbedder(embedder), { maxEmbeddingsPerCall: 2 });
+      const index = new Knowledge({ storage: composite, scopes, vector, embedder: model });
+      const host = new Knowledge({ storage: composite, scopes });
+      const input = { scope: 'org:acme', path: 'first', name: 'First', body: 'refund' };
+      await index.upsertPage({ ...input, path: 'seed', name: 'Seed' });
+      const ids: string[] = [];
+      for (let n = 0; n < 3; n++)
+        ids.push(
+          (
+            await host.upsertPage({
+              ...input,
+              path: `p${n}`,
+              name: `P${n}`,
+              body: n === 2 && mode === 'long' ? 'refund '.repeat(12000) : 'refund',
+            })
+          ).page.id,
+        );
+      const before = embedder.calls;
+      const original = vector.upsert.bind(vector);
+      vi.spyOn(vector, 'upsert').mockImplementationOnce(async opts => {
+        const written = await original(opts);
+        if (mode === 'changed') await host.upsertPage({ ...input, path: 'p0', name: 'P0', body: 'different' });
+        if (mode === 'generation') {
+          const manifest = await new KnowledgeSemanticIndex(vector, model, async () => store).manifest();
+          const state = (await manifest.state())!;
+          await manifest.commit([
+            {
+              key: state.row.key,
+              expected: state.row.version,
+              value: JSON.stringify({ ...state.state, generation: 'new', indexName: 'replacement' }),
+            },
+          ]);
+        }
+        return written;
+      });
+      const refresh = () =>
+        index.reconcileSearchPages({
+          pageIds: ids,
+          isCurrent: async ids => (mode === 'ownership' && embedder.calls > before ? [] : ids),
+        });
+      const result = await refresh();
+      if (mode === 'generation' || mode === 'ownership') {
+        expect(embedder.calls - before).toBe(1);
+        expect(result.indexed).toEqual([]);
+        return;
+      }
+      expect(result.indexed).toEqual(mode === 'changed' ? ids.slice(1) : ids);
+      if (mode === 'long') {
+        expect(vector.ids().length).toBeGreaterThan(4);
+        const calls = embedder.calls;
+        expect((await refresh()).unchanged).toEqual(ids);
+        expect(embedder.calls).toBe(calls);
+      }
+    },
+  );
+  it('stops targeted refresh on a disabled generation or a pause before sending the next batch', async () => {
+    const scopes = knowledgeMemoryScopes();
+    const index = new Knowledge({ storage: composite, scopes, vector, embedder: conceptEmbedder(embedder) });
+    const host = new Knowledge({ storage: composite, scopes });
+    const page = { scope: 'org:acme', name: 'seed', path: 'seed', body: 'seed' };
+    await index.upsertPage(page);
+    const pageIds = [];
+    for (const path of ['p0', 'p1']) pageIds.push((await host.upsertPage({ ...page, path, name: path })).page.id);
+    const before = embedder.calls;
+    expect((await index.reconcileSearchPages({ pageIds, isCurrent: async () => [] })).indexed).toEqual([]);
+    expect(embedder.calls).toBe(before);
+    embedder.fail = true;
+    const result = await index.reconcileSearchPages({ pageIds, isCurrent: async ids => ids, pauseOnError: () => true });
+    expect(result.paused).toBe(true);
+    expect(embedder.calls - before).toBe(1);
+    embedder.fail = false;
+    expect((await index.reconcileSearchPages({ pageIds, isCurrent: async ids => ids })).indexed).toEqual(pageIds);
+  });
+
+  it.each(['same', 'lease', 'edit', 'rejected'])('refreshes pending pages together: %s', async mode => {
+    const model = Object.assign(conceptEmbedder(embedder), { maxEmbeddingsPerCall: 20 });
+    const scopes = knowledgeMemoryScopes();
+    const index = new Knowledge({ storage: composite, scopes, vector, embedder: model });
+    const host = new Knowledge({ storage: composite, scopes });
+    await index.upsertPage({ scope: 'org:acme', path: 'seed', name: 'seed', body: 'seed' });
+    const pageIds: string[] = [];
+    for (let i = 0; i < 5; i++) {
+      const { page } = await host.upsertPage({
+        scope: 'org:acme',
+        path: `p${i}`,
+        name: `p${i}`,
+        body: i === 0 ? 'refund '.repeat(100) : 'holiday',
+      });
+      pageIds.push(page.id);
+    }
+    if (mode === 'rejected') embedder.maxTokens = 30;
+    const calls = embedder.calls,
+      writes = vector.upserts;
+    const isCurrent = async (ids: string[]) =>
+      ids.filter(id => embedder.calls === calls || (mode !== 'lease' && (mode !== 'edit' || id !== pageIds[0])));
+    const refresh = () => index.reconcileSearchPages({ pageIds, isCurrent });
+    const result = await refresh();
+    expect(result.indexed).toEqual(mode === 'lease' ? [] : mode === 'same' ? pageIds : pageIds.slice(1));
+    expect(vector.ids()).toHaveLength(1 + result.indexed.length);
+    if (mode === 'same') {
+      expect(embedder.calls - calls).toBe(1);
+      expect(vector.upserts - writes).toBe(1);
+      expect((await refresh()).unchanged).toEqual(pageIds);
+      expect(embedder.calls - calls).toBe(1);
+    }
+  });
+
+  it('reconciles only the changed source and retires deleted pages without billing retries', async () => {
+    const host = new Knowledge({ storage: composite, scopes: knowledgeMemoryScopes() });
+    const input = { scope: 'org:acme', path: 'policy', name: 'Policy', body: 'refund' };
+    const { page } = await host.upsertPage(input);
+    const ref = { kind: 'page' as const, id: page.id };
+    const reconcile = () => knowledge.reconcileSearchSource({ source: ref, isCurrent: async () => true });
+    await expect(reconcile()).resolves.toMatchObject({ status: 'indexed', eligible: true, storedChunks: 1 });
+    const calls = embedder.calls;
+    await expect(reconcile()).resolves.toMatchObject({ status: 'unchanged' });
+    expect(embedder.calls).toBe(calls);
+    const edit = await host.upsertPage({ ...input, body: 'holiday' });
+    await expect(reconcile()).resolves.toMatchObject({ status: 'indexed' });
+    await store.deletePage({ id: page.id, expectedVersion: edit.page.version, deletedBy: 'host' });
+    await expect(reconcile()).resolves.toMatchObject({ status: 'removed', eligible: false });
+    expect(vector.ids()).toEqual([]);
+    expect(embedder.calls).toBe(calls + 1);
+  });
+
+  it.each(['inactive', 'unguarded', 'activate first', 'activate during CAS', 'rollover', 'wrong index'])(
+    'binds retirement to the inspected index: %s',
+    async mode => {
+      const host = new Knowledge({ storage: composite, scopes: knowledgeMemoryScopes() });
+      const { page } = await host.upsertPage({ scope: 'org:acme', path: 'policy', name: 'Policy', body: 'refund' });
+      const source = { kind: 'page' as const, id: page.id };
+      const reconcile = () => knowledge.reconcileSearchSource({ source, isCurrent: async () => true });
+      expect((await reconcile()).status).toBe('indexed');
+      const probe = new SemanticManifest(store, vector, 'test', () => true);
+      const [model] = await probe.list('state:', 1);
+      const identity = model!.key.slice('state:'.length);
+      const manifest = new SemanticManifest(store, vector, identity, () => true);
+      const { state } = (await manifest.state())!;
+      expect(state.ready).toBe(false);
+      await store.deletePage({ id: page.id, expectedVersion: page.version, deletedBy: 'host' });
+      expect(await knowledge.cleanupEmbeddings()).toMatchObject({ generationWork: true });
+      expect(vector.ids()).toHaveLength(1);
+      if (mode === 'unguarded') Object.defineProperty(store, 'lockEmbeddingSource', { value: undefined });
+      if (mode === 'activate first') await manifest.activate(state.indexName);
+      if (mode === 'wrong index') {
+        const { row, batch } = await manifest.active(source, state.indexName);
+        expect(
+          await manifest.commit([
+            { key: row!.key, expected: row!.version, value: JSON.stringify({ ...batch, indexName: 'other' }) },
+          ]),
+        ).toBe(true);
+      }
+      if (mode === 'activate during CAS' || mode === 'rollover') {
+        const commit = store.commitIndexRecords.bind(store);
+        vi.spyOn(store, 'commitIndexRecords').mockImplementationOnce(async input => {
+          // Change the model version after detach read its guards, before the conditional write.
+          const next =
+            mode === 'rollover'
+              ? { ...state, indexName: 'replacement', generation: 'replacement' }
+              : { ...state, ready: true };
+          expect(
+            await commit({
+              namespace: manifest.namespace,
+              changes: [
+                { key: model!.key, expected: model!.version, value: JSON.stringify(next) },
+                ...(mode === 'rollover' ? [] : [{ key: 'active', expected: null, value: JSON.stringify(identity) }]),
+              ],
+            }),
+          ).toBe(true);
+          return commit(input);
+        });
+      }
+      const stale = ['activate during CAS', 'rollover', 'wrong index'].includes(mode);
+      expect((await reconcile()).status).toBe(stale ? 'retry' : 'removed');
+      expect(vector.ids()).toHaveLength(stale ? 1 : 0);
+      if (mode === 'unguarded') expect(await manifest.list('unverified:' + state.indexName + ':', 1)).toHaveLength(1);
+      if (mode === 'inactive') {
+        expect(await manifest.read(['active'])).toEqual([]);
+        await manifest.activate(state.indexName);
+        expect((await manifest.state())?.state.ready).toBe(true);
+      }
+    },
+  );
+
+  it('keeps a source row republished between inspection and retirement', async () => {
+    const { page } = await knowledge.upsertPage({
+      scope: 'org:acme',
+      path: 'returns',
+      name: 'Returns',
+      body: 'refund',
+    });
+    await store.deletePage({ id: page.id, expectedVersion: page.version, deletedBy: 'host' });
+    const manifest = new SemanticManifest(store, vector, 'test', () => true);
+    const [row] = await manifest.list('source:', 1);
+    const ids = vector.ids();
+    expect(ids).toHaveLength(1);
+    // Refresh the same batch, so only the version distinguishes the newer publication.
+    const isCurrent = vi
+      .fn(async () => true)
+      .mockImplementationOnce(async () => {
+        expect(await manifest.commit([{ key: row!.key, expected: row!.version, value: row!.value }])).toBe(true);
+        return true;
+      });
+    const result = await knowledge.reconcileSearchSource({ source: { kind: 'page', id: page.id }, isCurrent });
+    expect(result.status).toBe('retry');
+    const [current] = await manifest.read([row!.key]);
+    expect(current?.value).toBe(row!.value);
+    expect(current?.version).not.toBe(row!.version);
+    expect(vector.ids()).toEqual(ids);
+  });
+
+  it('keeps the active batch when a deletion is superseded before retirement', async () => {
+    const { page } = await knowledge.upsertPage({
+      scope: 'org:acme',
+      path: 'returns',
+      name: 'Returns',
+      body: 'refund',
+    });
+    await store.deletePage({ id: page.id, expectedVersion: page.version, deletedBy: 'host' });
+    const ids = vector.ids();
+    expect(ids).toHaveLength(1);
+    let checks = 0;
+    const result = await knowledge.reconcileSearchSource({
+      source: { kind: 'page', id: page.id },
+      isCurrent: async () => ++checks === 1,
+    });
+    expect(result.status).toBe('retry');
+    expect(vector.ids()).toEqual(ids);
+  });
+
+  it('preserves source ownership when the lease expires while acquiring the embedding lock', async () => {
+    const { page } = await knowledge.upsertPage({
+      scope: 'org:acme',
+      path: 'returns',
+      name: 'Returns',
+      body: 'refund',
+    });
+    await store.deletePage({ id: page.id, expectedVersion: page.version, deletedBy: 'host' });
+    const manifest = new SemanticManifest(store, vector, 'test', () => true);
+    const rows = await manifest.list('source:', 1);
+    const ids = vector.ids();
+    expect(rows).toHaveLength(1);
+    expect(ids).toHaveLength(1);
+    let current = true;
+    vi.spyOn(store, 'lockEmbeddingSource').mockImplementationOnce(async () => {
+      current = false;
+    });
+    const result = await knowledge.reconcileSearchSource({
+      source: { kind: 'page', id: page.id },
+      isCurrent: async () => current,
+    });
+    expect(current).toBe(false);
+    expect(result.status).toBe('retry');
+    expect(await manifest.list('source:', 1)).toEqual(rows);
+    expect(await manifest.list('debt:', 1)).toEqual([]);
+    expect(vector.ids()).toEqual(ids);
+  });
+
+  it('does not publish a superseded source after vector I/O', async () => {
+    const host = new Knowledge({ storage: composite, scopes: knowledgeMemoryScopes() });
+    const { page } = await host.upsertPage({ scope: 'org:acme', path: 'policy', name: 'Policy', body: 'refund' });
+    let current = true;
+    const upsert = vector.upsert.bind(vector);
+    vi.spyOn(vector, 'upsert').mockImplementationOnce(async input => {
+      current = false;
+      return upsert(input);
+    });
+    await expect(
+      knowledge.reconcileSearchSource({ source: { kind: 'page', id: page.id }, isCurrent: async () => current }),
+    ).resolves.toMatchObject({ status: 'retry' });
+    expect(vector.ids()).toEqual([]);
   });
 
   describe('automatic model retirement', () => {
@@ -300,6 +610,27 @@ describe('Knowledge semantic search', () => {
     });
   });
 
+  it('filters keyword and semantic page hits without changing item filters', async () => {
+    await knowledge.upsertPage({ scope: 'org:acme', path: 'policy', name: 'Policy', body: 'refund' });
+    const properties = { status: 'open' };
+    const read = 'all' as const;
+    expect(await knowledge.searchPages({ read, query: 'reimbursement', properties })).toEqual([]);
+    const [page] = (await store.listPages({ read })).pages;
+    await store.updatePage({
+      id: page!.id,
+      expectedVersion: page!.version,
+      record: { properties },
+      provenance: { author: 'host' },
+    });
+    expect((await store.listPages({ read, properties })).pages).toHaveLength(1);
+    expect(titles(await acme()('knowledge_search', { query: '', pageProperties: properties }))).toEqual(['Policy']);
+    expect(titles(await acme()('knowledge_search', { query: 'refund', pageProperties: { status: 'closed' } }))).toEqual(
+      [],
+    );
+    expect(
+      titles(await acme()('knowledge_search', { query: 'reimbursement', pageProperties: { status: 'closed' } })),
+    ).toEqual([]);
+  });
   it('keeps a moved page searchable only in its new scope', async () => {
     await knowledge.upsertPage({ scope: 'org:acme', path: 'policy', name: 'Policy', body: 'refund' });
     await knowledge.movePage({ scope: 'org:acme', path: 'policy', toScope: 'org:globex' });

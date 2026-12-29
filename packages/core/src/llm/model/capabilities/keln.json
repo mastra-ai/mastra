@@ -21,10 +21,10 @@
     "zai-org/glm-5.4"
   ],
   "reasoning": {
-    "deepseek-ai/deepseek-v4.1-flash-1214": [
+    "minimaxai/minimax-m3.1-flash": [
       {
         "type": "effort",
-        "values": ["none", "low", "high", "max"]
+        "values": ["low", "medium", "high", "max"]
       }
     ],
     "deepseek-ai/deepseek-v4-pro-0813": [
@@ -39,15 +39,10 @@
         "values": ["none", "low", "high", "max"]
       }
     ],
-    "moonshotai/kimi-k3.1-pro": [
+    "deepseek-ai/deepseek-v4.1-flash-1214": [
       {
         "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "google/gemma-4-31b-it": [
-      {
-        "type": "toggle"
+        "values": ["none", "low", "high", "max"]
       }
     ],
     "qwen/qwen4-35b-a3b": [
@@ -62,10 +57,15 @@
         "values": ["none", "medium", "high"]
       }
     ],
-    "minimaxai/minimax-m3.1-flash": [
+    "google/gemma-4-31b-it": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "openai/gpt-oss-120b": [
       {
         "type": "effort",
-        "values": ["low", "medium", "high", "max"]
+        "values": ["low", "medium", "high"]
       }
     ],
     "zai-org/glm-5.4": [
@@ -80,10 +80,10 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "openai/gpt-oss-120b": [
+    "moonshotai/kimi-k3.1-pro": [
       {
         "type": "effort",
-        "values": ["low", "medium", "high"]
+        "values": ["low", "high", "max"]
       }
     ]
   }

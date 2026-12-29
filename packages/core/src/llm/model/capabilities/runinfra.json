@@ -15,11 +15,6 @@
     "zai-org/GLM-5.3-Flash"
   ],
   "reasoning": {
-    "ornith-ai/Ornith-1.5-35B-A3B": [
-      {
-        "type": "toggle"
-      }
-    ],
     "Qwen/Qwen3.8-27B": [
       {
         "type": "effort",
@@ -27,6 +22,11 @@
       }
     ],
     "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "ornith-ai/Ornith-1.5-35B-A3B": [
       {
         "type": "toggle"
       }

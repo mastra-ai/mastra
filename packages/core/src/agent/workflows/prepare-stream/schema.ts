@@ -20,6 +20,8 @@ export type AgentCapabilities = {
   getModel: Agent['getModel'];
   generateMessageId: Mastra['generateId'];
   mastra?: Mastra;
+  /** For an agent not registered on a Mastra: the in-memory Mastra that holds its suspended-run snapshots. */
+  getSnapshotMastra?: () => Promise<Mastra>;
   _agentNetworkAppend?: boolean;
   convertTools: Agent['convertTools'];
   runInputProcessors: Agent['__runInputProcessors'];

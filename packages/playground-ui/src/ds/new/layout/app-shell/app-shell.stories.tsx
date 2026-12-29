@@ -261,7 +261,7 @@ export const WithFrameWrapper: Story = {
 };
 
 export const LightTheme: Story = {
-  globals: { backgrounds: { value: 'light' } },
+  globals: { theme: 'light' },
   render: () => (
     <TooltipProvider>
       <SidebarProvider>
@@ -278,7 +278,7 @@ export const LightTheme: Story = {
 };
 
 export const DarkTheme: Story = {
-  globals: { backgrounds: { value: 'dark' } },
+  globals: { theme: 'dark' },
   render: () => (
     <TooltipProvider>
       <SidebarProvider>

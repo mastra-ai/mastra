@@ -412,6 +412,24 @@ export class LangSmithExporter extends TrackingExporter<
     return langSmithSpan;
   }
 
+  protected override async _buildRemoteSpan(args: {
+    span: AnyExportedSpan;
+    traceData: LangSmithTraceData;
+  }): Promise<LangSmithSpan | undefined> {
+    const { span, traceData } = args;
+    // A child run needs the dotted_order of every ancestor, which a snapshot does not carry.
+    if (!span.isRootSpan) {
+      return undefined;
+    }
+    // The other process posted this run. Here it is never posted: it only gives the runs created
+    // under it their trace_id, parent_run_id and dotted_order, which derive from its id and start time.
+    const runId = langsmithRunIdFor(span.id);
+    const payload = { name: span.name, id: runId, ...this.buildRunTreePayload(span, traceData, true) };
+    this.#rememberRootRun(span.traceId, { runId, projectName: payload.project_name ?? this.#defaultProjectName });
+    this.#spanTree(traceData).set(span.id, { parentSpanId: span.parentSpanId, type: span.type });
+    return new RunTree(payload);
+  }
+
   protected override async _buildEvent(args: {
     span: AnyExportedSpan;
     traceData: LangSmithTraceData;

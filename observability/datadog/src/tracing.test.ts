@@ -92,7 +92,6 @@ vi.mock('dd-trace', () => {
         submitEvaluation: mockSubmitEvaluation,
         exportSpan: (span: any) => ({ traceId: 'dd-trace-id', spanId: span?.id || 'dd-span-id' }),
       },
-      _tracer: { started: false },
       extract: (_format: string, carrier: { traceparent: string }) => ({ fromTraceparent: carrier.traceparent }),
       scope: () => ({
         activate: mockScopeActivate,
@@ -654,6 +653,28 @@ describe('DatadogExporter', () => {
       expect(mockTrace).toHaveBeenCalledTimes(2);
       expect(traceParents[0]).toBeUndefined();
       expect(traceParents[1]).toEqual(expect.objectContaining({ id: 'mock-dd-span-1' }));
+    });
+
+    it('keeps a span rebuilt in the process that started it in the tree of its root', async () => {
+      const exporter = new DatadogExporter({ mlApp: 'test', apiKey: 'test-key' });
+      const agentRun = createMockSpan({ id: 'aaaaaaaaaaaaaaaa', traceId: 'trace-durable', type: SpanType.AGENT_RUN });
+      const model = createMockSpan({
+        id: 'bbbbbbbbbbbbbbbb',
+        traceId: 'trace-durable',
+        isRootSpan: false,
+        parentSpanId: agentRun.id,
+        type: SpanType.MODEL_GENERATION,
+      });
+      await exporter.exportTracingEvent(createTracingEvent(TracingEventType.SPAN_STARTED, agentRun));
+      // A durable agent rebuilds its own open span between steps.
+      exporter.onSpanRebuilt(agentRun);
+
+      await exporter.exportTracingEvent(createTracingEvent(TracingEventType.SPAN_ENDED, model));
+      expect(mockTrace).not.toHaveBeenCalled();
+
+      await exporter.exportTracingEvent(createTracingEvent(TracingEventType.SPAN_ENDED, agentRun));
+      expect(mockTrace).toHaveBeenCalledTimes(2);
+      expect(traceParents[1]).toBe(capturedSpans[0]);
     });
 
     it('emits a late-arriving span chain as a nested sub-tree (#19203)', async () => {

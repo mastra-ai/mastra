@@ -174,6 +174,19 @@ describe('Factory resource', () => {
       'http://localhost:4111/web/factory/projects/fp-1/session-activity',
     ]);
   });
+
+  it('reads session activity from a server that predates session statuses', async () => {
+    const legacy = {
+      runningSessionIds: ['s1'],
+      parkedSessionIds: [],
+      cardStatuses: {},
+      sessionHeldCardIds: [],
+      cards: { working: 0, waiting: 0 },
+    };
+    mockFetch({ body: legacy });
+    const activity = await client.getFactory('fp-1').sessionActivity();
+    expect(activity).toEqual(legacy);
+  });
   it('writes boards, intake rules and intake order, and reads what intake did', async () => {
     const fetchMock = mockFetch({ body: {} });
     const factory = client.getFactory('fp-1');

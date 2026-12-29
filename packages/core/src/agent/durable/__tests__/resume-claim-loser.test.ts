@@ -383,6 +383,37 @@ describe('DurableAgent resume claim loser (#27365)', () => {
     expect(model.calls()).toBe(1);
   });
 
+  it.each([1, 2] as const)(
+    'rejects a cold resume when the run finishes while it waits for the claim, without writing a new row (storage v%s, #33037)',
+    async storageVersion => {
+      const execute = vi.fn(async () => ({ ok: true }));
+      const { storage, model, durableAgent } = setup(execute, undefined, storageVersion);
+      const runId = await suspend(durableAgent);
+      globalRunRegistry.delete(runId);
+      const coldAgent = createDurableAgent({ agent: durableAgent.agent, pubsub, storageVersion });
+      new Mastra({ agents: { 'loser-agent': coldAgent }, logger: false, storage, pubsub });
+
+      // Another process finishes the run and deletes its rows after this one read them.
+      const workflows = (await storage.getStore('workflows'))!;
+      const claim = ExecutionFence.claim.bind(ExecutionFence);
+      vi.spyOn(ExecutionFence, 'claim').mockImplementationOnce(async options => {
+        await workflows.deleteWorkflowRunById({ runId, workflowName: DurableStepIds.AGENTIC_LOOP });
+        return claim(options);
+      });
+      const topicErrors = await watchTopicErrors(runId);
+
+      await expect(coldAgent.resume(runId, { approved: true })).rejects.toMatchObject({
+        id: 'AGENT_RESUME_NO_SNAPSHOT_FOUND',
+      });
+
+      expect(await workflowRow(storage, runId)).toBeNull();
+      expect(globalRunRegistry.has(runId)).toBe(false);
+      expect(topicErrors).toEqual([]);
+      expect(execute).not.toHaveBeenCalled();
+      expect(model.calls()).toBe(1);
+    },
+  );
+
   it('fails a second approval of a tool call fast while the first resume is running', async () => {
     let release!: () => void;
     const gate = new Promise<void>(resolve => {

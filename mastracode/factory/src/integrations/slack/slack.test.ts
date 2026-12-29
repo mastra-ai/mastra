@@ -23,10 +23,12 @@ const primeTenant = vi.fn(async (_tenant: unknown) => undefined);
 const providerDefault = vi.fn(
   async (_tenant: unknown, _current: string | undefined): Promise<string | undefined> => undefined,
 );
+const canUseModel = vi.fn(async () => true);
 vi.mock('../../routes/tenant-credentials.js', () => ({
   primeTenantCredentialsForRequestContext: (context: RequestContext) => prime(context),
   primeTenantCredentialsForTenant: (tenant: unknown) => primeTenant(tenant),
   resolveTenantProviderDefaultModel: (tenant: unknown, current: string | undefined) => providerDefault(tenant, current),
+  tenantCanUseModel: () => canUseModel(),
 }));
 
 import {
@@ -2108,6 +2110,7 @@ describe('session start (onSessionStart)', () => {
       },
       state: { get: vi.fn(() => ({})), set: vi.fn(async () => {}) },
       subagents: { model: { set: vi.fn(async (_: { modelId: string; agentType?: string }) => {}) } },
+      subscribe: vi.fn(() => () => {}),
       /** The model a restarted process would restore from the thread. */
       restoredModel: () => settings.get('currentModelId') ?? settings.get(`modeModelId_${mode}`) ?? null,
     };
@@ -2548,6 +2551,26 @@ describe('session start (onSessionStart)', () => {
     await createChannelSessionStartHook(deps as any)(startArgs(session) as any);
 
     expect(session.model.switch).toHaveBeenCalledExactlyOnceWith('openai/gpt-5.5');
+    expect(session.restoredModel()).toBe('openai/gpt-5.5');
+  });
+
+  // The channel catches this and still answers on the session's defaults. Nothing is saved to the
+  // thread, so it picks up a provider connected later.
+  it('saves no model to the thread when the SDK mode default has no credential and no provider is connected', async () => {
+    canUseModel.mockResolvedValueOnce(false);
+    const deps = makeStartDeps({ defaultModelId: null });
+    const session = makeSession({ currentModel: 'openai/gpt-5.5' });
+
+    await expect(createChannelSessionStartHook(deps as any)(startArgs(session) as any)).rejects.toMatchObject({
+      code: 'run_model_missing',
+    });
+
+    expect(session.model.switch).not.toHaveBeenCalled();
+    for (const agentType of ['explore', 'plan', 'execute']) {
+      await expect(session.thread.getSetting({ key: `slackSubagentModelId_${agentType}` })).resolves.toBeNull();
+    }
+
+    await createChannelSessionStartHook(deps as any)(startArgs(session) as any);
     expect(session.restoredModel()).toBe('openai/gpt-5.5');
   });
 
@@ -3033,5 +3056,76 @@ describe('Slack voice clips', () => {
     expect(message.attachments).toEqual([]);
     expect(f.thread.postEphemeral).toHaveBeenCalledTimes(1);
     expect(events).toEqual(['typing']);
+  });
+});
+
+describe('answering an approval card', () => {
+  const PRIVATE_SESSION = { orgId: 'org-1', userId: 'owner-1', visibility: 'private' };
+
+  /** `storedAs` is the external id the session's thread was saved under. */
+  async function click({ storedAs, threadId, messageId }: { storedAs: string; threadId: string; messageId: string }) {
+    const thread = { ...makeThread(), id: threadId };
+    const defaultHandler = vi.fn();
+    const mastra = {
+      getStorage: () => ({
+        getStore: vi.fn().mockResolvedValue({
+          listThreads: vi.fn(async ({ filter }: any) => ({
+            threads:
+              filter.metadata.channel_externalThreadId === storedAs
+                ? [{ id: 'thread-1', resourceId: 'session-1' }]
+                : [],
+          })),
+        }),
+      }),
+    };
+    const handlers = createHandlers({
+      accountLinks: { ...makeStore({ orgId: 'org-1', userId: 'colleague' }), setDefaultFactory: vi.fn() } as any,
+      projects: { list: vi.fn().mockResolvedValue([{ id: 'fp-1' }]), get: vi.fn() } as any,
+      sourceControl: { sessions: { getBySessionId: vi.fn().mockResolvedValue(PRIVATE_SESSION) } } as any,
+    });
+    const event = {
+      actionId: 'tool_approve:call-1',
+      thread,
+      messageId,
+      user: { userId: 'U-colleague', userName: 'sam' },
+      raw: { type: 'block_actions', team: { id: 'T-1' } },
+    };
+    await (handlers.onAction as any)(event, defaultHandler, handlerCtx(mastra));
+    return { thread, defaultHandler };
+  }
+
+  it.each([
+    ['in a thread', { storedAs: 'slack:C-1:1700.1', threadId: 'slack:C-1:1700.1', messageId: '1700.2' }],
+    ['at the top level', { storedAs: 'slack:C-1:', threadId: 'slack:C-1:1700.2', messageId: '1700.2' }],
+  ])("refuses a colleague's answer in someone else's private session (card %s)", async (_where, ids) => {
+    const { thread, defaultHandler } = await click(ids);
+    expect(defaultHandler).not.toHaveBeenCalled();
+    expect(thread.post).toHaveBeenCalledWith('This private Factory session belongs to another user.');
+  });
+
+  it.each([
+    ['no factory', []],
+    ['several factories', [{ id: 'fp-1' }, { id: 'fp-2' }]],
+  ])('tells a clicker with %s to answer the card again, not to send a message', async (_name, factories) => {
+    process.env.MASTRACODE_PUBLIC_URL = 'https://factory.example';
+    const thread = { ...makeThread(), id: 'slack:C-1:1700.1' };
+    const defaultHandler = vi.fn();
+    const handlers = createHandlers({
+      accountLinks: { ...makeStore({ orgId: 'org-1', userId: 'user-1' }), setDefaultFactory: vi.fn() } as any,
+      projects: { list: vi.fn().mockResolvedValue(factories), get: vi.fn() } as any,
+    });
+    const event = {
+      actionId: 'tool_approve:call-1',
+      thread,
+      messageId: '1700.2',
+      user: { userId: 'U-1', userName: 'sam' },
+      raw: { type: 'block_actions', team: { id: 'T-1' } },
+    };
+    await (handlers.onAction as any)(event, defaultHandler, handlerCtx(chatOnlyMastra()));
+
+    expect(defaultHandler).not.toHaveBeenCalled();
+    const card = JSON.stringify(thread.post.mock.calls);
+    expect(card).toContain('then answer the request again.');
+    expect(card).not.toContain('mention me again');
   });
 });

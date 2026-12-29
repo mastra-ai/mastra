@@ -20,19 +20,13 @@ describe('CardOverview', () => {
     expect(screen.getByRole('region', { name: 'Card' }).textContent).toBe('Issue #117');
     expect(screen.queryByRole('region', { name: 'Card activity' })).toBeNull();
   });
-
-  it('puts the host workspace between the card and its activity', () => {
-    render(<CardOverview source="Issue #117" workspace={<p>Workspace</p>} activity="Moves" />);
-    const order = Array.from(document.body.querySelectorAll('section, p')).map(node => node.textContent);
-    expect(order).toEqual(['Issue #117', 'Workspace', 'Moves']);
-  });
 });
 
 describe('CardDescription', () => {
   it('reads the upstream body first and labels the card’s own under it', () => {
-    render(<CardDescription source="Upstream body" own="Own note" ownLabel="Added on the card" />);
+    render(<CardDescription source="Upstream body" own="Own note" />);
     expect(screen.getByText('Upstream body')).toBeTruthy();
-    expect(screen.getByRole('heading', { name: 'Added on the card' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Added in Factory' })).toBeTruthy();
     expect(screen.getByText('Own note')).toBeTruthy();
   });
 

@@ -45,9 +45,13 @@ describe('Knowledge storage base', () => {
       supportsPinKinds: true,
       supportsTransactions: true,
       supportsActivityDateRange: true,
+      supportsItemSearchOptions: true,
       supportsActivityAscending: true,
+      supportsActivityFolder: true,
+      pageRecordsV1: true,
       supportsPageRekey: true,
       supportsExpectedParent: true,
+      supportsBatchedPageRecords: true,
       serializedWriteTransactions: true,
     });
     expect(KNOWLEDGE_STORAGE_SCHEMA_VERSION).toBe(4);

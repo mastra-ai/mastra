@@ -312,7 +312,7 @@ function isDeepEqual(a: unknown, b: unknown): boolean {
  * accepts values the original would have rejected. This mirrors the tool-path behaviour in
  * SchemaCompatLayer ("Cannot flatten intersections with overlapping keys").
  */
-function mergeAllOfSubschemas(target: JSONSchema7 & Record<string, unknown>, subschemas: JSONSchema7[]): void {
+export function mergeAllOfSubschemas(target: JSONSchema7 & Record<string, unknown>, subschemas: JSONSchema7[]): void {
   const mergedProps = new Map<string, JSONSchema7>(
     Object.entries((target.properties as Record<string, JSONSchema7>) ?? {}),
   );

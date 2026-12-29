@@ -9,6 +9,7 @@ import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { MessageRow } from '../message-row';
+import { MessageRowView } from '../message-row-view';
 import { DatasetSaveProvider } from '@/domains/chat';
 import { ToolCallProvider } from '@/domains/chat/context/tool-call-context';
 import { server } from '@/test/msw-server';
@@ -123,12 +124,13 @@ describe('MessageRow chrome', () => {
     it('keeps the footer action operable', () => {
       const onHighlight = vi.fn();
       render(
-        <MessageRow
+        <MessageRowView
           message={baseMessage({
             role: 'user',
             content: { format: 2, parts: [{ type: 'text', text: 'Trace input' }] },
           })}
           readOnly
+          renderToolCard={() => null}
           footer={<button onClick={onHighlight}>Highlight spans</button>}
         />,
         { wrapper: Providers },
@@ -163,7 +165,7 @@ describe('MessageRow chrome', () => {
     it('keeps model details beside the trace action', () => {
       const onHighlight = vi.fn();
       render(
-        <MessageRow
+        <MessageRowView
           message={baseMessage({
             content: {
               format: 2,
@@ -173,6 +175,7 @@ describe('MessageRow chrome', () => {
           })}
           hasModelList
           readOnly
+          renderToolCard={() => null}
           footer={<button onClick={onHighlight}>Highlight spans</button>}
         />,
         { wrapper: Providers },

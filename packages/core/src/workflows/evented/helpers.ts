@@ -3,7 +3,11 @@
  */
 
 import { TripWire } from '../../agent/trip-wire';
+import type { Mastra } from '../../mastra';
+import { EntityType, SpanType, getOrCreateSpan } from '../../observability';
+import type { AnySpan, TracingContext, TracingPolicy } from '../../observability';
 import { MASTRA_AUTH_TOKEN_KEY } from '../../request-context';
+import type { RequestContext } from '../../request-context';
 import type { ProcessorArgs } from './workflow-event-processor';
 
 /**
@@ -162,4 +166,51 @@ export interface ResolveStateParams {
 export function resolveCurrentState(params: ResolveStateParams): Record<string, unknown> {
   const { stepResult, stepResults, state } = params;
   return (stepResult as any)?.__state ?? stepResults?.__state ?? state ?? {};
+}
+
+/**
+ * Opens the WORKFLOW_RUN span of an evented run. `EventedRun.start()` opens it for its caller. The event
+ * processor opens it for a run that reaches a worker without one (`startAsync()`, a scheduled fire).
+ */
+export function startWorkflowRunSpan({
+  workflowId,
+  runId,
+  resourceId,
+  ...options
+}: {
+  workflowId: string;
+  runId: string;
+  resourceId?: string;
+  input: unknown;
+  tracingPolicy?: TracingPolicy;
+  tracingContext?: TracingContext;
+  requestContext: RequestContext;
+  mastra?: Mastra;
+}) {
+  return getOrCreateSpan({
+    type: SpanType.WORKFLOW_RUN,
+    outcome: null,
+    name: `workflow run: '${workflowId}'`,
+    entityType: EntityType.WORKFLOW_RUN,
+    entityId: workflowId,
+    entityName: workflowId,
+    metadata: { resourceId, runId },
+    ...options,
+  });
+}
+
+/**
+ * Ends the whole span tree of a canceled run. A step that ignores `abortSignal` keeps running, so the
+ * engine may never unwind and no span in the tree would otherwise end.
+ */
+export function endCanceledRunSpan(span: AnySpan | undefined) {
+  // Older observability implementations may only support end({ endTree: true }).
+  const endTree = span?.endTree ?? span?.end;
+  endTree?.call(span, {
+    endTree: true,
+    outcome: 'abort',
+    stopReason: 'caller_cancelled',
+    stopReasonContext: null,
+    attributes: { status: 'canceled' },
+  });
 }

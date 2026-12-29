@@ -236,6 +236,14 @@ export class VaultPG extends VaultStorage {
     return rows.map(rowToGrant).sort((a, b) => priority(a) - priority(b));
   }
 
+  async listActiveLinkedGrants({ orgId, parentGrantId }: { orgId: string; parentGrantId: string }) {
+    const rows = await this.#client.manyOrNone(
+      `SELECT * FROM ${this.#grants} WHERE "orgId" = $1 AND "revokedAt" IS NULL AND "credential"->>'type' = 'parent' AND "credential"->>'grantId' = $2 ORDER BY "createdAtZ"`,
+      [orgId, parentGrantId],
+    );
+    return rows.map(rowToGrant);
+  }
+
   async revokeGrant({
     id,
     orgId,

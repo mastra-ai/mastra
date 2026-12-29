@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { supportsAnthropicXhighEffort } from './anthropic-thinking';
 import {
   getAvailableThinkingLevelsForModel,
   parseThinkCommand,
@@ -68,6 +69,12 @@ describe('thinking model capabilities', () => {
       ['off', 'low', 'medium', 'high', 'max'],
     ],
     [
+      'Claude Mythos 5 without data keeps xhigh like Fable 5',
+      'anthropic/claude-mythos-5-2',
+      undefined,
+      ['off', 'low', 'medium', 'high', 'xhigh', 'max'],
+    ],
+    [
       'OpenAI offers the efforts the model publishes',
       'openai/gpt-5',
       effort('minimal', 'low', 'medium', 'high'),
@@ -130,6 +137,24 @@ describe('thinking model capabilities', () => {
       ['off', 'low', 'medium', 'high', 'xhigh'],
     ],
     [
+      'Cortex GPT offers the efforts the model publishes',
+      'snowflake-cortex/openai-gpt-5',
+      effort('none', 'minimal', 'low', 'medium', 'high'),
+      ['off', 'low', 'medium', 'high'],
+    ],
+    [
+      'Cortex Claude offers the efforts Cortex turns into a token budget',
+      'snowflake-cortex/claude-sonnet-4-5',
+      [{ type: 'budget_tokens' }],
+      ['off', 'low', 'medium', 'high'],
+    ],
+    [
+      'Cortex models that ignore reasoning offer only off',
+      'snowflake-cortex/deepseek-r1',
+      [{ type: 'toggle' }],
+      ['off'],
+    ],
+    [
       'other providers without data keep every level',
       'xai/grok-3-mini',
       undefined,
@@ -152,6 +177,20 @@ describe('thinking model capabilities', () => {
     ['off anywhere', 'openai/gpt-5-pro', 'off', effort('high'), 'off'],
   ] as const)('runs %s as the closest level the request sends', (_, modelId, level, reasoningOptions, runLevel) => {
     expect(runThinkingLevel(modelId, level, reasoningOptions)).toBe(runLevel);
+  });
+
+  it.each([
+    'anthropic/claude-fable-5-2',
+    'anthropic/claude-mythos-5',
+    'anthropic/claude-mythos-5-1',
+    'anthropic/claude-mythos-5-2',
+  ])('runs xhigh as xhigh on %s without published efforts', modelId => {
+    expect(runThinkingLevel(modelId, 'xhigh', undefined)).toBe('xhigh');
+  });
+
+  it('supports xhigh effort on Mythos 5 but not Mythos Preview', () => {
+    expect(supportsAnthropicXhighEffort('claude-mythos-5-2')).toBe(true);
+    expect(supportsAnthropicXhighEffort('claude-mythos-preview')).toBe(false);
   });
 });
 

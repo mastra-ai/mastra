@@ -1,3 +1,4 @@
+import { markReadsGated } from '../../shared/single-connection-client';
 import type { SqliteClient } from './client';
 
 /**
@@ -25,6 +26,40 @@ import type { SqliteClient } from './client';
  * (reads included) behind open transactions for those clients.
  */
 const clientWriteChains = new WeakMap<SqliteClient, Promise<unknown>>();
+const isolatedClients = new WeakMap<SqliteClient, SqliteClient>();
+const isolatedClientFacades = new WeakSet<SqliteClient>();
+
+/**
+ * Gives a logically independent writer its own write queue without opening
+ * another connection. Remote clients can service independent writes
+ * concurrently, so an unrelated writer should not wait behind a slow server
+ * response. The facade changes only the object identity used by
+ * `clientWriteChains`; every method still runs on the underlying client.
+ */
+export function isolateClientWriteLock(client: SqliteClient): SqliteClient {
+  if (isolatedClientFacades.has(client)) {
+    return client;
+  }
+
+  const existing = isolatedClients.get(client);
+  if (existing) {
+    return existing;
+  }
+
+  const isolated = new Proxy(client, {
+    get(target, property) {
+      const value = Reflect.get(target, property, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  isolatedClients.set(client, isolated);
+  isolatedClientFacades.add(isolated);
+
+  // This facade is not a raw single-connection client, so preserve caller read
+  // behavior rather than making workflow snapshot reads wait for transactions
+  // through this separate identity.
+  return markReadsGated(isolated);
+}
 
 /**
  * Runs `fn` after every previously-enqueued write on `client` has settled, and

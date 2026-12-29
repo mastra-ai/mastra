@@ -5,6 +5,7 @@ import { SpanType } from '../../../../observability';
 import { captureOutcomeEvents } from '../outcome-test-utils';
 import { MockMemory } from '../../../../memory/mock';
 import type { Processor } from '../../../../processors';
+import { BatchPartsProcessor } from '../../../../processors/processors/batch-parts';
 import { FLUSH_HELD_PARTS_KEY, REPROCESS_PART_KEY } from '../../../../processors/stream-reprocess';
 import type { ChunkType } from '../../../../stream/types';
 import { createTool } from '../../../../tools';
@@ -1061,6 +1062,7 @@ describeForAllEngines('Support agent output stream processors', engine => {
   // after a tool step, durable and evented keep the order lookup plus the error; the plain Agent
   // saves no assistant message at all, losing the completed lookup. (With only the stream hook
   // throwing, every engine already keeps both.) Pinned on plain until it matches.
+  // Durable engines still save the earlier steps when processOutputResult fails the turn (#33470).
   const plain = engine === 'normal' || engine === 'fs';
   (plain ? it.fails : it)('a crash after an order lookup keeps the lookup and the error (COR-1414)', async () => {
     const memory = new MockMemory();
@@ -1092,39 +1094,35 @@ describeForAllEngines('Support agent output stream processors', engine => {
     expect(saved.flatMap(m => m.content.parts.map(p => p.type))).toEqual(['tool-invocation', 'step-start', 'error']);
   });
 
-  // Technical: COR-1414. A redactor that only implements processOutputResult and throws must fail
-  // closed. Durable and evented log the error, finish with 'stop', and save and return the raw
-  // card. Pinned there until the engines agree on processOutputResult failures.
-  (isDurableEngineVariant(engine) ? it.fails : it)(
-    'a redactor crashing on the final answer never saves or returns the card number (COR-1414)',
-    async () => {
-      const memory = new MockMemory();
-      const crashOnResult: Processor = {
-        id: 'card-redactor',
-        processOutputResult: () => {
-          throw new Error('redactor crashed');
-        },
-      };
+  // Technical: COR-1414, #33470. A redactor that only implements processOutputResult and throws
+  // must fail closed on every engine.
+  it('a redactor crashing on the final answer never saves or returns the card number (COR-1414)', async () => {
+    const memory = new MockMemory();
+    const crashOnResult: Processor = {
+      id: 'card-redactor',
+      processOutputResult: () => {
+        throw new Error('redactor crashed');
+      },
+    };
 
-      const { output, streamError } = await runLoopScenario({
-        engine,
-        llm: getMock(),
-        prompt: CUSTOMER_QUESTION,
-        memory,
-        ...THREAD,
-        expectStreamError: true,
-        outputProcessors: [crashOnResult],
-        fixtures: llm => {
-          llm.on({ endpoint: 'chat' }, { content: CARD_REPLY });
-        },
-      });
+    const { output, streamError } = await runLoopScenario({
+      engine,
+      llm: getMock(),
+      prompt: CUSTOMER_QUESTION,
+      memory,
+      ...THREAD,
+      expectStreamError: true,
+      outputProcessors: [crashOnResult],
+      fixtures: llm => {
+        llm.on({ endpoint: 'chat' }, { content: CARD_REPLY });
+      },
+    });
 
-      const failure = streamError ?? output.error;
-      expect(JSON.stringify(failure) + String(failure)).toContain('redactor crashed');
-      expect(await output.text.catch(() => '')).not.toContain('4111');
-      expect(JSON.stringify((await memory.recall(THREAD)).messages)).not.toContain('4111 1111');
-    },
-  );
+    const failure = streamError ?? output.error;
+    expect(JSON.stringify(failure) + String(failure)).toContain('redactor crashed');
+    expect(await output.text.catch(() => '')).not.toContain('4111');
+    expect(JSON.stringify((await memory.recall(THREAD)).messages)).not.toContain('4111 1111');
+  });
 
   // Technical: processOutputStep abort({ retry: true, metadata }) must surface the reason,
   // metadata and processor id on the retried step-finish, emit one data-signal before the next
@@ -1166,5 +1164,166 @@ describeForAllEngines('Support agent output stream processors', engine => {
     expect(types).not.toContain('tripwire');
     expect(types.filter(t => t === 'finish')).toHaveLength(1);
     expect(await output.finishReason).toBe('stop');
+  });
+
+  // Technical: processOutputStream abort({ retry: true }) must use the same bounded retry as
+  // processOutputStep: no tripwire chunk while a retry is left, and the reason on the retried
+  // step-finish. (#31506)
+  it('a draft stopped mid-stream is sent back for a rewrite, then finishes normally (#31506)', async () => {
+    const toneCheck: Processor = {
+      id: 'tone-check',
+      processOutputStream: async ({ part, abort }) => {
+        if (part.type === 'text-delta' && part.payload.text.includes('Whatever')) {
+          abort('Be polite', { retry: true, metadata: { rule: 'tone' } });
+        }
+        return part;
+      },
+    };
+
+    const { output, chunks, requests } = await runLoopScenario({
+      engine,
+      llm: getMock(),
+      prompt: CUSTOMER_QUESTION,
+      collectChunks: true,
+      maxProcessorRetries: 1,
+      outputProcessors: [toneCheck],
+      fixtures: llm => {
+        llm.on({ endpoint: 'chat', sequenceIndex: 0 }, { content: 'Whatever, it was the Visa.' });
+        llm.on({ endpoint: 'chat', sequenceIndex: 1 }, { content: 'It was the Visa on file.' });
+      },
+    });
+
+    expect(requests).toHaveLength(2);
+    expect(JSON.stringify(requests[1])).not.toContain('Whatever');
+    expect(await output.text).toBe('It was the Visa on file.');
+    const retryFinish = chunks!.find(
+      c => c.type === 'step-finish' && (c.payload as any)?.stepResult?.reason === 'retry',
+    );
+    expect(retryFinish?.payload).toMatchObject({
+      stepResult: { retryReason: 'Be polite', retryMetadata: { rule: 'tone' }, retryProcessorId: 'tone-check' },
+    });
+    const types = chunks!.map(c => c.type);
+    expect(types).not.toContain('tripwire');
+    expect(types.filter(type => type === 'finish')).toHaveLength(1);
+    expect(await output.finishReason).toBe('stop');
+  });
+
+  it('a draft stopped mid-stream ends the run once the retries are used up (#31506)', async () => {
+    const toneCheck: Processor = {
+      id: 'tone-check',
+      processOutputStream: async ({ part, abort }) => {
+        if (part.type === 'text-delta') abort('Be polite', { retry: true });
+        return part;
+      },
+    };
+
+    const { output, chunks, requests } = await runLoopScenario({
+      engine,
+      llm: getMock(),
+      prompt: CUSTOMER_QUESTION,
+      collectChunks: true,
+      maxProcessorRetries: 1,
+      outputProcessors: [toneCheck],
+      fixtures: llm => {
+        llm.on({ endpoint: 'chat' }, { content: 'Whatever, it was the Visa.' });
+      },
+    });
+
+    expect(requests).toHaveLength(2);
+    expect(chunks!.filter(c => c.type === 'tripwire')).toHaveLength(1);
+    expect(output.tripwire).toMatchObject({ reason: 'Be polite', processorId: 'tone-check' });
+  });
+
+  it('a stream processor sees how many rewrites were already asked for and can stop at its own limit (#31506)', async () => {
+    const counts: number[] = [];
+    const toneCheck: Processor = {
+      id: 'tone-check',
+      processOutputStream: async ({ part, abort, retryCount }) => {
+        if (part.type === 'text-delta') {
+          counts.push(retryCount);
+          abort('Be polite', { retry: retryCount < 1 });
+        }
+        return part;
+      },
+    };
+
+    const { output, requests } = await runLoopScenario({
+      engine,
+      llm: getMock(),
+      prompt: CUSTOMER_QUESTION,
+      collectChunks: true,
+      maxProcessorRetries: 3,
+      outputProcessors: [toneCheck],
+      fixtures: llm => {
+        llm.on({ endpoint: 'chat' }, { content: 'Whatever, it was the Visa.' });
+      },
+    });
+
+    expect(requests).toHaveLength(2);
+    expect([...new Set(counts)]).toEqual([0, 1]);
+    expect(output.tripwire).toMatchObject({ reason: 'Be polite', processorId: 'tone-check' });
+  });
+
+  it('a processor that judges the whole reply so far does not see the rejected draft again (#31506)', async () => {
+    const toneCheck: Processor = {
+      id: 'tone-check',
+      processOutputStream: async ({ part, streamParts, abort }) => {
+        const reply = streamParts.map(p => (p.type === 'text-delta' ? p.payload.text : '')).join('');
+        if (reply.includes('Whatever')) abort('Be polite', { retry: true });
+        return part;
+      },
+    };
+
+    const { output, chunks, requests } = await runLoopScenario({
+      engine,
+      llm: getMock(),
+      prompt: CUSTOMER_QUESTION,
+      collectChunks: true,
+      maxProcessorRetries: 1,
+      outputProcessors: [toneCheck],
+      fixtures: llm => {
+        llm.on({ endpoint: 'chat', sequenceIndex: 0 }, { content: 'Whatever, it was the Visa.' });
+        llm.on({ endpoint: 'chat', sequenceIndex: 1 }, { content: 'It was the Visa on file.' });
+      },
+    });
+
+    expect(requests).toHaveLength(2);
+    expect(chunks!.map(c => c.type)).not.toContain('tripwire');
+    expect(await output.text).toBe('It was the Visa on file.');
+  });
+
+  it('a rejected draft leaves nothing held for the rewrite and closes its spans (#31506)', async () => {
+    const { observability, ended } = captureOutcomeEvents();
+    const toneCheck: Processor = {
+      id: 'tone-check',
+      processOutputStream: async ({ part, abort }) => {
+        if (part.type === 'text-delta' && part.payload.text.includes('STOP')) abort('Be polite', { retry: true });
+        return part;
+      },
+    };
+
+    const { output, chunks, requests } = await runLoopScenario({
+      engine,
+      llm: getMock(),
+      prompt: CUSTOMER_QUESTION,
+      collectChunks: true,
+      maxProcessorRetries: 1,
+      observability,
+      // The batch still holds the draft's first words when the check rejects the rest.
+      outputProcessors: [toneCheck, new BatchPartsProcessor({ batchSize: 100 })],
+      fixtures: llm => {
+        llm.on({ endpoint: 'chat', sequenceIndex: 0 }, { content: 'Whatever STOP' }, { chunkSize: 9 });
+        llm.on({ endpoint: 'chat', sequenceIndex: 1 }, { content: 'It was the Visa on file.' });
+      },
+    });
+
+    expect(requests).toHaveLength(2);
+    expect(await output.text).toBe('It was the Visa on file.');
+    const streamed = chunks!.flatMap(c => (c.type === 'text-delta' ? [c.payload.text] : [])).join('');
+    expect(streamed).toBe('It was the Visa on file.');
+    await vi.waitFor(() => expect(ended(SpanType.AGENT_RUN)).toHaveLength(1));
+    expect(ended(SpanType.MODEL_STEP)).toHaveLength(2);
+    expect(ended(SpanType.MODEL_INFERENCE)).toHaveLength(2);
+    expect(ended(SpanType.AGENT_RUN)[0]!.outcome).toBe('success');
   });
 });

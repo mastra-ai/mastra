@@ -7,7 +7,7 @@ description: "Browse Unrestricted model IDs, capabilities, context windows, and 
 
 # <img src="https://models.dev/logos/unrestricted.svg" alt="Unrestricted logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Unrestricted
 
-Access 3 Unrestricted models through Mastra's model router. Authentication is handled automatically using the `UNRESTRICTED_API_KEY` environment variable.
+Access 6 Unrestricted models through Mastra's model router. Authentication is handled automatically using the `UNRESTRICTED_API_KEY` environment variable.
 
 Learn more in the [Unrestricted documentation](https://unrestricted.sh/reference).
 
@@ -22,7 +22,7 @@ const agent = new Agent({
   id: "my-agent",
   name: "My Agent",
   instructions: "You are a helpful assistant",
-  model: "unrestricted/deepseek-v4.1-flash-uncensored"
+  model: "unrestricted/deepseek-v4.1-flash-1017"
 });
 
 // Generate a response
@@ -46,7 +46,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
 <ProviderModelsTable
   models={[
   {
-    "model": "unrestricted/deepseek-v4.1-flash-uncensored",
+    "model": "unrestricted/deepseek-v4.1-flash-1017",
     "imageInput": false,
     "audioInput": false,
     "videoInput": false,
@@ -54,32 +54,44 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 65536,
-    "inputCost": 0.15,
-    "outputCost": 0.6
+    "inputCost": 0.3,
+    "outputCost": 1.2
+  },
+  {
+    "model": "unrestricted/deepseek-v4.1-flash-1214-uncensored",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 65536,
+    "inputCost": 0.43,
+    "outputCost": 1.485
   },
   {
     "model": "unrestricted/glm-5.3-flash-uncensored",
-    "imageInput": false,
+    "imageInput": true,
     "audioInput": false,
     "videoInput": false,
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 32768,
-    "inputCost": 0.2,
-    "outputCost": 0.6
+    "inputCost": 0.25,
+    "outputCost": 0.65
   },
   {
-    "model": "unrestricted/qwen3.8-27b-uncensored",
-    "imageInput": false,
+    "model": "unrestricted/qwen4-35b-a3b-uncensored",
+    "imageInput": true,
     "audioInput": false,
     "videoInput": false,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 262144,
-    "maxOutput": 32768,
-    "inputCost": 0.5,
-    "outputCost": 1
+    "contextWindow": 1048576,
+    "maxOutput": 65536,
+    "inputCost": 0.05,
+    "outputCost": 0.16
   }
 ]}
 />
@@ -99,7 +111,7 @@ const agent = new Agent({
   instructions: "You are a helpful assistant",
   model: {
     url: "https://api.unrestricted.sh/v1",
-    id: "unrestricted/deepseek-v4.1-flash-uncensored",
+    id: "unrestricted/deepseek-v4.1-flash-1017",
     apiKey: process.env.UNRESTRICTED_API_KEY,
     headers: {
       "X-Custom-Header": "value"
@@ -120,8 +132,8 @@ const agent = new Agent({
   model: ({ requestContext }) => {
     const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
-      ? "unrestricted/qwen3.8-27b-uncensored"
-      : "unrestricted/deepseek-v4.1-flash-uncensored";
+      ? "unrestricted/qwen4-35b-a3b-uncensored"
+      : "unrestricted/deepseek-v4.1-flash-1017";
   }
 });
 ```

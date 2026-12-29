@@ -1,6 +1,5 @@
 import { SLACK_SESSION_BRANCH_PREFIX } from '@internal/factory-contract';
 import { toast } from '@mastra/playground-ui/components/Toaster';
-import { useState } from 'react';
 import type { ReactNode } from 'react';
 import { useLocation } from 'react-router';
 
@@ -9,11 +8,11 @@ import type { PullRequestSubscription } from '../../factory/services/githubSubsc
 import { useAnswerParkedApproval } from '../hooks/useAnswerParkedApproval';
 import { updatePinnedSessions } from '../hooks/usePinnedSessions';
 import { useRegenerateSessionTitle } from '../hooks/useRegenerateSessionTitle';
+import { useRenameSession } from '../hooks/useRenameSession';
 import { useSessionVisibility } from '../hooks/useSessionVisibility';
 import { STATUS_MARKER_BY_ACTIVITY, pinnedSessionsAfter } from '../services/sessionRows';
 import type { SessionListRow } from '../services/sessionRows';
 import type { UserSessionVisibility } from '../services/user-sessions';
-import { RenameSessionDialog } from './RenameSessionDialog';
 import { SessionNavRow } from './SessionNavRow';
 
 export function SessionListItem({
@@ -40,7 +39,7 @@ export function SessionListItem({
   subItems?: ReactNode;
 }) {
   const location = useLocation();
-  const [renaming, setRenaming] = useState(false);
+  const rename = useRenameSession(factoryId, row.session.sessionId);
   const { regenerate, regenerating } = useRegenerateSessionTitle(factoryId, row.session.sessionId);
   const { changeVisibility, changing } = useSessionVisibility(factoryId, row.session.sessionId);
   const { answer, answering } = useAnswerParkedApproval(factoryId, row.waitingSessionId);
@@ -56,63 +55,53 @@ export function SessionListItem({
   }
 
   return (
-    <>
-      {renaming ? (
-        <RenameSessionDialog
-          factoryId={factoryId}
-          sessionId={row.session.sessionId}
-          name={row.name}
-          onClose={() => setRenaming(false)}
-        />
-      ) : null}
-      <SessionNavRow
-        name={row.name}
-        label={row.phaseLabel}
-        runByFactory={row.runByFactory}
-        level={level}
-        url={row.openPath}
-        externalLinks={row.externalLinks}
-        from={row.origin === 'factory' ? location : undefined}
-        source={row.source}
-        owner={row.owner}
-        active={row.active}
-        disabled={disabled}
-        status={STATUS_MARKER_BY_ACTIVITY[row.status]}
-        pinned={row.pinned}
-        preview={{
-          factoryId,
-          session: row.session,
-          owner: row.owner,
-          cardId: row.cardId,
-          board: row.board,
-          threadId: row.threadId,
-          repository: row.repository,
-          subscriptions,
-        }}
-        onPinChange={pin => updatePinnedSessions(pinned => pinnedSessionsAfter(pinned, row, pin))}
-        onDelete={row.ownedByViewer ? () => onDelete(row) : undefined}
-        onRename={row.canRegenerateTitle ? () => setRenaming(true) : undefined}
-        onRegenerateTitle={row.canRegenerateTitle ? regenerate : undefined}
-        regeneratingTitle={regenerating}
-        onAnswerApproval={answer}
-        answeringApproval={answering}
-        visibility={row.origin === 'user' ? row.session.visibility : undefined}
-        // Slack threads keep the visibility they were created with; the server refuses a change.
-        onVisibilityChange={
-          ownUserSession && !row.session.branch.startsWith(SLACK_SESSION_BRANCH_PREFIX)
-            ? handleVisibilityChange
-            : undefined
-        }
-        changingVisibility={changing}
-        pullRequest={row.pullRequest}
-        pullRequestStatus={
-          row.pullRequest && subscriptions ? changeRequestStatus(row.pullRequest, subscriptions) : row.pullRequestStatus
-        }
-        repository={row.repository}
-        updatedAt={row.updatedAt}
-        compact={compact}
-        subItems={subItems}
-      />
-    </>
+    <SessionNavRow
+      name={row.name}
+      label={row.phaseLabel}
+      runByFactory={row.runByFactory}
+      level={level}
+      url={row.openPath}
+      externalLinks={row.externalLinks}
+      from={row.origin === 'factory' ? location : undefined}
+      source={row.source}
+      owner={row.owner}
+      active={row.active}
+      disabled={disabled}
+      status={STATUS_MARKER_BY_ACTIVITY[row.status]}
+      pinned={row.pinned}
+      preview={{
+        factoryId,
+        session: row.session,
+        owner: row.owner,
+        cardId: row.cardId,
+        board: row.board,
+        threadId: row.threadId,
+        repository: row.repository,
+        subscriptions,
+      }}
+      onPinChange={pin => updatePinnedSessions(pinned => pinnedSessionsAfter(pinned, row, pin))}
+      onDelete={row.ownedByViewer ? () => onDelete(row) : undefined}
+      onRename={row.canRegenerateTitle ? rename.mutateAsync : undefined}
+      onRegenerateTitle={row.canRegenerateTitle ? regenerate : undefined}
+      regeneratingTitle={regenerating}
+      onAnswerApproval={answer}
+      answeringApproval={answering}
+      visibility={row.origin === 'user' ? row.session.visibility : undefined}
+      // Slack threads keep the visibility they were created with; the server refuses a change.
+      onVisibilityChange={
+        ownUserSession && !row.session.branch.startsWith(SLACK_SESSION_BRANCH_PREFIX)
+          ? handleVisibilityChange
+          : undefined
+      }
+      changingVisibility={changing}
+      pullRequest={row.pullRequest}
+      pullRequestStatus={
+        row.pullRequest && subscriptions ? changeRequestStatus(row.pullRequest, subscriptions) : row.pullRequestStatus
+      }
+      repository={row.repository}
+      updatedAt={row.updatedAt}
+      compact={compact}
+      subItems={subItems}
+    />
   );
 }

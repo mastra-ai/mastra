@@ -4,12 +4,20 @@ import { KnowledgeStorage } from '@mastra/core/storage';
 import type { KnowledgePage, KnowledgePageStore, KnowledgeTransactionOptions } from '@mastra/core/storage';
 import { defaults as pgDefaults } from 'pg';
 
+import type { PostgresBaseConfig } from '../../../shared/config';
 import { TransactionClient, TransactionDeadlineError, trustedTransactionClient } from '../../client';
 import type { TxClient } from '../../client';
 import type { DbClient, PgDomainConfig } from '../../db';
 import { resolvePgConfig } from '../../db';
 import { PgKnowledgeImporters, pgKnowledgeImportersDDL } from './importers';
-import { migrateLinkIndexes, verifiedLinkIndexes } from './link-indexes';
+import {
+  admitLegacyLayout,
+  knowledgeClient,
+  KnowledgeCompatibilityError,
+  migrateLinkIndexes,
+  verifiedLinkIndexes,
+  upgradeInBackground,
+} from './link-indexes';
 import { PgKnowledgePages, pgKnowledgePagesDDL } from './pages';
 import {
   inspectPgKnowledgePagesSchema,
@@ -17,9 +25,17 @@ import {
   pgKnowledgeStateInsert,
   resetPgKnowledgePagesSchema,
 } from './pages-schema';
+import { PgKnowledgeSchemaDefinitions, pgKnowledgeSchemaDefinitionsDDL } from './schema-definitions';
 import { PG_KNOWLEDGE_SEQUENCE_TABLES, PgKnowledgeSequences, pgKnowledgeSequencesDDL } from './sequences';
+import { runKnowledgeSetup } from './setup';
 
 const loadKnowledgePagesCore = createKnowledgePagesCoreLoader(coreFeatures, () => import('@mastra/core/storage'));
+
+type KnowledgeConfig = PgDomainConfig &
+  Pick<
+    PostgresBaseConfig,
+    'knowledgeSetupLockTimeoutMs' | 'autoMigrateKnowledgeLinkIndexes' | 'knowledgeLinkIndexBuild'
+  >;
 
 type PgKnowledgeIsolationConfig = {
   schemaName?: string;
@@ -177,14 +193,23 @@ export class KnowledgePG extends KnowledgeStorage {
   static getExportDDL(schemaName?: string): string[] {
     return [
       ...pgKnowledgePagesDDL(schemaName),
+      pgKnowledgeSchemaDefinitionsDDL(schemaName),
       ...pgKnowledgeSequencesDDL(schemaName),
       pgKnowledgeStateInsert(schemaName),
     ].map(statement => `${statement};`);
   }
 
+  /** Only the definitions table, for a database administrator provisioning an existing database. */
+  static getSchemaDefinitionsExportDDL(schemaName?: string): string[] {
+    return [`${pgKnowledgeSchemaDefinitionsDDL(schemaName)};`];
+  }
+
+  readonly #raw: DbClient;
+  readonly #setupLockTimeoutMs?: number;
   readonly #client: DbClient;
   readonly #schemaName?: string;
   readonly #pages: PgKnowledgePages;
+  readonly #definitions: PgKnowledgeSchemaDefinitions;
   readonly #importers?: PgKnowledgeImporters;
   readonly #sequences?: PgKnowledgeSequences;
 
@@ -193,12 +218,27 @@ export class KnowledgePG extends KnowledgeStorage {
     return pgKnowledgeImportersDDL(schemaName).map(statement => `${statement};`);
   }
 
-  constructor(config: PgDomainConfig) {
+  readonly #autoMigrate?: boolean;
+  readonly #build: KnowledgeConfig['knowledgeLinkIndexBuild'];
+  constructor(config: KnowledgeConfig) {
     super({ storageIsolationKey: config.storageIsolationKey ?? getPgKnowledgeIsolationKey(config) });
-    const { client, schemaName } = resolvePgConfig(config);
+    const { client: raw, schemaName } = resolvePgConfig(config);
+    this.#raw = raw;
+    this.#setupLockTimeoutMs = config.knowledgeSetupLockTimeoutMs;
+    const client = raw instanceof TransactionDbClient ? raw : knowledgeClient(raw, schemaName);
     this.#client = client;
     this.#schemaName = schemaName;
-    if (coreFeatures.has('knowledge-importers')) this.#importers = new PgKnowledgeImporters({ client, schemaName });
+    this.#definitions = new PgKnowledgeSchemaDefinitions(client, schemaName);
+    this.#build = config.knowledgeLinkIndexBuild;
+    this.#autoMigrate = config.autoMigrateKnowledgeLinkIndexes;
+    if (coreFeatures.has('knowledge-importers'))
+      this.#importers = new PgKnowledgeImporters({
+        client,
+        schemaName,
+        setupLockTimeoutMs: this.#setupLockTimeoutMs,
+        // Outside a transaction view the page would be written on another connection.
+        updatePage: client instanceof TransactionDbClient ? input => this.#pages.updatePage(input) : undefined,
+      });
     this.#pages = new PgKnowledgePages({
       client,
       schemaName,
@@ -213,6 +253,7 @@ export class KnowledgePG extends KnowledgeStorage {
       },
       placed: (tx, pageId, from, options) =>
         this.#sequences?.pagePlaced(tx, pageId, from, options) ?? Promise.resolve(),
+      fills: this.#importers,
       pagesPlaced: {
         table: tx => this.#sequences?.sequencesTable(tx) ?? Promise.resolve(null),
       },
@@ -228,6 +269,7 @@ export class KnowledgePG extends KnowledgeStorage {
     });
     if (coreFeatures.has('knowledge-sequences')) {
       this.#sequences = new PgKnowledgeSequences({
+        setupLockTimeoutMs: this.#setupLockTimeoutMs,
         client,
         schemaName,
       });
@@ -255,13 +297,17 @@ export class KnowledgePG extends KnowledgeStorage {
       supportsSchemaInspection: true,
       supportsExplicitReset: true,
       supportsPinKinds: true,
+      pageRecordsV1: coreFeatures.has('knowledge-page-records-v1'),
+      supportsBatchedPageRecords: true,
       supportsExpectedParent: true,
       supportsTransactions: true,
       enforcesTransactionDeadline: true,
       supportsActivityDateRange: true,
       supportsItemSearchOptions: true,
       supportsActivityAscending: true,
+      supportsActivityFolder: true,
       supportsPageRekey: true,
+      cannotSaveNulText: true,
     } as const;
   }
 
@@ -279,30 +325,90 @@ export class KnowledgePG extends KnowledgeStorage {
     return this.#pages.pageDepth === 100 ? { pageDepth: 100, linkRefLength: 8192 } : undefined;
   }
   /** Run outside request handling, after draining legacy clients. Reopen stores after activation. */
-  static async migrateKnowledgeLinkIndexes(config: PgDomainConfig, options: { activate: boolean }) {
+  static async migrateKnowledgeLinkIndexes(
+    config: PgDomainConfig & Pick<PostgresBaseConfig, 'knowledgeLinkIndexBuild'>,
+    options: {
+      activate: boolean;
+      /** Maximum wait per PostgreSQL lock, in milliseconds. Defaults to 5000. */ lockTimeoutMs?: number;
+    },
+  ) {
     const { client, schemaName } = resolvePgConfig(config);
-    await migrateLinkIndexes(client, schemaName, options.activate);
+    if (!coreFeatures.has('knowledge-page-limits')) throw new KnowledgeCompatibilityError();
+    await migrateLinkIndexes(
+      client,
+      schemaName,
+      options.activate,
+      options.lockTimeoutMs,
+      false,
+      config.knowledgeLinkIndexBuild,
+    );
   }
   #verification?: Promise<void>;
   override verifyKnowledgeLimits() {
-    return (this.#verification ??= this.#verify().catch(error => {
+    return this.#checkLimits(this.#autoMigrate === true);
+  }
+  #checkLimits(migrate: boolean) {
+    if (!coreFeatures.has('knowledge-page-limits'))
+      return admitLegacyLayout(this.#raw, this.#schemaName, this.#setupLockTimeoutMs, true);
+    return (this.#verification ??= this.#verify(migrate).catch(error => {
       this.#verification = undefined;
       throw error;
     }));
   }
-  async #verify() {
+  async #verify(migrate: boolean) {
     this.#pages.pageDepth = 10;
-    if (await verifiedLinkIndexes(this.#client, this.#schemaName)) {
+    // A caller's transaction keeps its own lock settings; otherwise bound the read-only check like setup DDL.
+    const active =
+      this.#client instanceof TransactionDbClient
+        ? await verifiedLinkIndexes(this.#client, this.#schemaName)
+        : await runKnowledgeSetup(this.#client, this.#setupLockTimeoutMs, async tx => {
+            await tx.query('SET TRANSACTION READ ONLY');
+            return verifiedLinkIndexes(tx, this.#schemaName);
+          });
+    if (active) {
       if (!coreFeatures.has('knowledge-page-limits'))
         throw new Error('Upgrade Core before using extended Knowledge limits');
       this.#pages.pageDepth = 100;
+    } else if (
+      active === false &&
+      migrate &&
+      coreFeatures.has('knowledge-page-limits') &&
+      !(this.#client instanceof TransactionDbClient)
+    ) {
+      // Limits are a snapshot for this handle and its transactions. Only a new open can promote them.
+      upgradeInBackground(this.#client, this.#schemaName, this.#build, () =>
+        this.logger.warn(
+          'Knowledge link upgrade stopped. Reopen to retry or run migrateKnowledgeLinkIndexes for details.',
+        ),
+      );
     }
   }
   async init(): Promise<void> {
-    await initPgKnowledgePagesSchema(this.#client, this.#schemaName);
-    await this.#sequences?.init();
+    await admitLegacyLayout(this.#raw, this.#schemaName, this.#setupLockTimeoutMs);
+    if (this.#sequences && this.#raw !== this.#client) {
+      // Legacy admission requires both layouts. Never commit page tables alone on a failed first attempt.
+      const sequences = await runKnowledgeSetup(this.#raw, this.#setupLockTimeoutMs, async tx => {
+        const client = new TransactionDbClient(tx);
+        await initPgKnowledgePagesSchema(client, this.#schemaName, this.#setupLockTimeoutMs);
+        const view = new PgKnowledgeSequences({
+          client,
+          schemaName: this.#schemaName,
+          setupLockTimeoutMs: this.#setupLockTimeoutMs,
+        });
+        await view.init();
+        return view;
+      });
+      this.#sequences.sharesTablesWith(sequences);
+    } else {
+      await initPgKnowledgePagesSchema(this.#raw, this.#schemaName, this.#setupLockTimeoutMs);
+      await this.#sequences?.init();
+    }
     this.#verification = undefined;
-    await this.verifyKnowledgeLimits();
+    await this.#checkLimits(this.#autoMigrate !== false);
+  }
+
+  getTransactionStatementCount(): number | undefined {
+    return transactionClients.get(this)?.statementCount;
   }
 
   override async transaction<T>(
@@ -317,6 +423,7 @@ export class KnowledgePG extends KnowledgeStorage {
           const view = new KnowledgePG({
             client: new TransactionDbClient(tx),
             schemaName: this.#schemaName,
+            knowledgeSetupLockTimeoutMs: this.#setupLockTimeoutMs,
             storageIsolationKey: this.getStorageIsolationKey(),
           });
           if (this.#sequences) view.#sequences?.sharesTablesWith(this.#sequences);
@@ -344,14 +451,18 @@ export class KnowledgePG extends KnowledgeStorage {
 
   /** Pages and importer rows go together, in one transaction: no node map outlives its pages. */
   override async dangerouslyReset(): Promise<void> {
-    await this.#client.tx(async tx => {
+    await runKnowledgeSetup(this.#client, this.#setupLockTimeoutMs, async tx => {
       const client = new TransactionDbClient(tx);
       if (this.#importers) await new PgKnowledgeImporters({ client, schemaName: this.#schemaName }).clearOnReset();
       const sequences = this.#sequences
-        ? new PgKnowledgeSequences({ client, schemaName: this.#schemaName }).sharesTablesWith(this.#sequences)
+        ? new PgKnowledgeSequences({
+            client,
+            schemaName: this.#schemaName,
+            setupLockTimeoutMs: this.#setupLockTimeoutMs,
+          }).sharesTablesWith(this.#sequences)
         : undefined;
       await sequences?.dropOnReset();
-      await resetPgKnowledgePagesSchema(client, this.#schemaName);
+      await resetPgKnowledgePagesSchema(client, this.#schemaName, this.#setupLockTimeoutMs);
       await sequences?.init();
     });
     this.#verification = undefined;
@@ -359,7 +470,19 @@ export class KnowledgePG extends KnowledgeStorage {
   }
 
   async dangerouslyClearAll(): Promise<void> {
-    await this.#pages.clearAll(this.#sequences?.clearTables);
+    await this.#pages.clearAll([...(this.#sequences?.clearTables ?? []), this.#definitions.clearTable]);
+  }
+
+  override saveSchemaDefinition(input: Parameters<NonNullable<KnowledgeStorage['saveSchemaDefinition']>>[0]) {
+    return this.#definitions.save(input);
+  }
+
+  override getSchemaDefinition(input: { name: string; fingerprint: string }) {
+    return this.#definitions.get(input);
+  }
+
+  override listSchemaDefinitions(input: { name: string }) {
+    return this.#definitions.list(input);
   }
 
   /**
@@ -472,6 +595,12 @@ export class KnowledgePG extends KnowledgeStorage {
     return this.#pages.getPageSubtrees(input);
   }
 
+  override getPagesWrittenOnlyBy(
+    input: Parameters<NonNullable<KnowledgeStorage['getPagesWrittenOnlyBy']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['getPagesWrittenOnlyBy']>> {
+    return this.#pages.getPagesWrittenOnlyBy(input);
+  }
+
   override listNotesByPages(
     input: Parameters<NonNullable<KnowledgeStorage['listNotesByPages']>>[0],
   ): ReturnType<NonNullable<KnowledgeStorage['listNotesByPages']>> {
@@ -540,6 +669,12 @@ export class KnowledgePG extends KnowledgeStorage {
 
   override retireScope(input: Parameters<KnowledgePageStore['deletePage']>[0]): Promise<KnowledgePage> {
     return this.#pages.retireScope(input);
+  }
+
+  override restoreDeletedPage(
+    input: Parameters<NonNullable<KnowledgeStorage['restoreDeletedPage']>>[0],
+  ): Promise<KnowledgePage> {
+    return this.#pages.restoreDeletedPage(input);
   }
 
   override deletePage(

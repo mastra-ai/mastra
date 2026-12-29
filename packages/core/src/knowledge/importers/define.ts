@@ -83,10 +83,11 @@ export interface KnowledgeImporterReader {
 export interface KnowledgeImporterStateStore {
   get(key: string): Promise<string | undefined>;
   /**
-   * Flushes the buffered items together with this value, so a saved cursor never covers items that
-   * didn't land. Refused once the run is canceled.
+   * By default a flush can save state even when individual items are refused. With `strict: true`,
+   * flush items first and fail the run instead of saving if any item was refused in this run.
+   * Use strict mode for every checkpoint. Accepted writes remain committed and may replay.
    */
-  set(key: string, value: string): Promise<void>;
+  set(key: string, value: string, options?: { strict?: boolean }): Promise<void>;
 }
 
 /** @experimental */
@@ -137,6 +138,8 @@ export interface KnowledgeImporterDefinitionInput<TSchema, TSlot extends string>
   settings?: TSchema;
   credentials?: Record<TSlot, KnowledgeImporterCredentialSlot>;
   /**
+   * Use local keys only. A reviewed `revision` pins the definition on registration;
+   * `strict` limits records to the declared fields of a typed properties schema.
    * Property schemas the importer's sequences name in `itemSchema`, so a binding needs no config
    * entry for them. Knowledge keeps each as `<importer id>/<name>`, apart from config schemas and
    * other importers'; a sequence that names one stores that full name. An `itemSchema` the importer
@@ -216,12 +219,61 @@ export abstract class KnowledgeImporterBase<TSettings = any, TSlot extends strin
    * A full import and an incremental one are the same method: read the cursor, carry on from it.
    */
   abstract import(ctx: KnowledgeImporterContext<TSettings, TSlot>): Promise<void>;
+  /**
+   * Optional: re-reads `records` (refused records a caller selected from the refusal list) and
+   * sends each again through `ctx.items`. Runs as one pass in place of `import`; `ctx.state.set`
+   * throws, so the saved cursor never moves, and `ctx.reportBacklog` does nothing. A record that
+   * lands leaves the refusal list. An importer without it can't be replayed.
+   * For a hosted importer with an instance field (`replay = async ...`) rather than a prototype
+   * method, declare `static readonly supportsReplay = true` so deployment can detect it without a binding.
+   */
+  replay?(ctx: KnowledgeImporterContext<TSettings, TSlot>, records: KnowledgeImporterReplayRecord[]): Promise<void>;
+}
+
+/**
+ * A refused record to re-read: a page item by `sourceId`, or a sequence item by its sequence's
+ * `sourceId` and its `externalId`. @experimental
+ */
+export interface KnowledgeImporterReplayRecord {
+  sourceId: string;
+  /** Listed page refusals use null; the parser normalizes it to an omitted ID. */
+  externalId?: string | null;
+}
+
+/** Most records one replay re-reads. @experimental */
+export const MAX_KNOWLEDGE_IMPORTER_REPLAY_RECORDS = 500;
+
+/**
+ * Checks a replay selection and drops repeats; throws a `TypeError` naming the replay when it is
+ * empty, too long or malformed. @experimental
+ */
+export function parseKnowledgeImporterReplay(records: unknown): KnowledgeImporterReplayRecord[] {
+  if (!Array.isArray(records) || records.length === 0) throw new TypeError('A replay needs at least one record.');
+  if (records.length > MAX_KNOWLEDGE_IMPORTER_REPLAY_RECORDS) {
+    throw new TypeError(`A replay takes at most ${MAX_KNOWLEDGE_IMPORTER_REPLAY_RECORDS} records.`);
+  }
+  const seen = new Set<string>();
+  const out: KnowledgeImporterReplayRecord[] = [];
+  for (const record of records) {
+    const { sourceId, externalId } = (record ?? {}) as { sourceId?: unknown; externalId?: unknown };
+    if (typeof sourceId !== 'string' || !sourceId) throw new TypeError('Each replay record needs a sourceId.');
+    if (externalId !== undefined && externalId !== null && (typeof externalId !== 'string' || !externalId)) {
+      throw new TypeError('A replay record externalId must be a non-empty string.');
+    }
+    const key = JSON.stringify([sourceId, externalId ?? null]);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(typeof externalId === 'string' ? { sourceId, externalId } : { sourceId });
+  }
+  return out;
 }
 
 /** An importer class: what a host registers and constructs from a stored binding. @experimental */
 export interface KnowledgeImporterClass<TSettings = any, TSlot extends string = any, TInput = any> {
   new (binding: KnowledgeImporterBindingInput<TInput, TSlot>): KnowledgeImporterBase<TSettings, TSlot, TInput>;
   readonly id: string;
+  /** Advertise an instance-field replay callback without constructing the importer. */
+  readonly supportsReplay?: boolean;
   readonly definition: KnowledgeImporterDefinition<TSettings, TSlot>;
   toManifest(): KnowledgeImporterManifest;
 }

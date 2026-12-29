@@ -60,6 +60,49 @@ describe.for([['pnpm'] as const])(`%s monorepo`, { concurrent: false }, ([pkgMan
       timeout,
     );
 
+    // https://github.com/mastra-ai/mastra/issues/33452
+    it(
+      'should write a dependency declared as a tarball URL to the output manifest as-is',
+      async () => {
+        const isolatedFixturePath = await mkdtemp(join(tmpdir(), `mastra-monorepo-url-spec-${pkgManager}-`));
+        try {
+          await setupMonorepo(isolatedFixturePath, pkgManager);
+
+          // The registry has no such version, so skip the output install and check what was written.
+          const binDir = join(isolatedFixturePath, 'stub-bin');
+          await mkdir(binDir);
+          const realPackageManager = (await execa('which', [pkgManager])).stdout;
+          await writeFile(
+            join(binDir, pkgManager),
+            `#!/bin/sh\nif [ "$1" = install ]; then exit 0; fi\nexec "${realPackageManager}" "$@"\n`,
+          );
+          await chmod(join(binDir, pkgManager), 0o755);
+
+          const appDir = join(isolatedFixturePath, 'apps', 'custom');
+          const tarballUrl = 'https://example.com/pino-pretty-13.2.0.tgz';
+          const appPackageJsonPath = join(appDir, 'package.json');
+          const appPackageJson = JSON.parse(await readFile(appPackageJsonPath, 'utf-8'));
+          appPackageJson.dependencies['pino-pretty'] = tarballUrl;
+          await writeFile(appPackageJsonPath, JSON.stringify(appPackageJson, null, 2));
+
+          const buildResult = await execa(join(appDir, 'node_modules', '.bin', 'mastra'), ['build'], {
+            cwd: appDir,
+            reject: false,
+            env: { ...process.env, PATH: `${binDir}:${process.env.PATH}` },
+          });
+          expect(buildResult.exitCode, `${buildResult.stdout}\n${buildResult.stderr}`).toBe(0);
+
+          const outputPackageJson = JSON.parse(
+            await readFile(join(appDir, '.mastra', 'output', 'package.json'), 'utf-8'),
+          );
+          expect(outputPackageJson.dependencies['pino-pretty']).toBe(tarballUrl);
+        } finally {
+          await rm(isolatedFixturePath, { recursive: true, force: true });
+        }
+      },
+      timeout,
+    );
+
     it(
       'should package an external workspace dependency without an optimized workspace parent',
       async () => {

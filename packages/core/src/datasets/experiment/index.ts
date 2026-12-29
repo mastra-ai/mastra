@@ -635,9 +635,12 @@ export async function runExperiment(mastra: Mastra, config: ExperimentConfig): P
                   }
                 : undefined;
 
-            await flushForTrajectoryScorers(mastra, itemScorers, execResult.traceId);
+            // A failed target has no output to score, so item scorers are skipped.
+            // Step scorers still run: they score each step that did succeed.
+            const scorersToRun = execResult.error ? [] : itemScorers;
+            await flushForTrajectoryScorers(mastra, scorersToRun, execResult.traceId);
             const flatScores = await runScorersForItem(
-              itemScorers,
+              scorersToRun,
               itemWithMetadataSnapshot(),
               execResult.output,
               storage ?? null,

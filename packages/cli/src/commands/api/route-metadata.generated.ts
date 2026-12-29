@@ -2313,7 +2313,7 @@ export const API_ROUTE_METADATA = {
       "timeRange",
       "where"
     ],
-    "hasQuery": false,
+    "hasQuery": true,
     "hasBody": true,
     "responseShape": {
       "kind": "single"
@@ -2334,7 +2334,7 @@ export const API_ROUTE_METADATA = {
       "timeRange",
       "where"
     ],
-    "hasQuery": false,
+    "hasQuery": true,
     "hasBody": true,
     "responseShape": {
       "kind": "object-property",
@@ -2356,7 +2356,7 @@ export const API_ROUTE_METADATA = {
       "timeRange",
       "where"
     ],
-    "hasQuery": false,
+    "hasQuery": true,
     "hasBody": true,
     "responseShape": {
       "kind": "object-property",
@@ -2375,7 +2375,7 @@ export const API_ROUTE_METADATA = {
       "traces",
       "where"
     ],
-    "hasQuery": false,
+    "hasQuery": true,
     "hasBody": true,
     "responseShape": {
       "kind": "object-property",
@@ -2394,7 +2394,7 @@ export const API_ROUTE_METADATA = {
       "timeRange",
       "where"
     ],
-    "hasQuery": false,
+    "hasQuery": true,
     "hasBody": true,
     "responseShape": {
       "kind": "object-property",
@@ -2413,7 +2413,7 @@ export const API_ROUTE_METADATA = {
       "search",
       "timeRange"
     ],
-    "hasQuery": false,
+    "hasQuery": true,
     "hasBody": true,
     "responseShape": {
       "kind": "single"
@@ -2431,7 +2431,7 @@ export const API_ROUTE_METADATA = {
       "search",
       "timeRange"
     ],
-    "hasQuery": false,
+    "hasQuery": true,
     "hasBody": true,
     "responseShape": {
       "kind": "object-property",
@@ -2647,7 +2647,7 @@ export const API_ROUTE_METADATA = {
       "scoreSource",
       "scorerId"
     ],
-    "hasQuery": false,
+    "hasQuery": true,
     "hasBody": true,
     "responseShape": {
       "kind": "single"
@@ -2665,7 +2665,7 @@ export const API_ROUTE_METADATA = {
       "scoreSource",
       "scorerId"
     ],
-    "hasQuery": false,
+    "hasQuery": true,
     "hasBody": true,
     "responseShape": {
       "kind": "object-property",
@@ -2685,7 +2685,7 @@ export const API_ROUTE_METADATA = {
       "scoreSource",
       "scorerId"
     ],
-    "hasQuery": false,
+    "hasQuery": true,
     "hasBody": true,
     "responseShape": {
       "kind": "object-property",
@@ -2704,7 +2704,7 @@ export const API_ROUTE_METADATA = {
       "scoreSource",
       "scorerId"
     ],
-    "hasQuery": false,
+    "hasQuery": true,
     "hasBody": true,
     "responseShape": {
       "kind": "object-property",
@@ -2852,7 +2852,7 @@ export const API_ROUTE_METADATA = {
       "feedbackType",
       "filters"
     ],
-    "hasQuery": false,
+    "hasQuery": true,
     "hasBody": true,
     "responseShape": {
       "kind": "single"
@@ -2870,7 +2870,7 @@ export const API_ROUTE_METADATA = {
       "filters",
       "groupBy"
     ],
-    "hasQuery": false,
+    "hasQuery": true,
     "hasBody": true,
     "responseShape": {
       "kind": "object-property",
@@ -2890,7 +2890,7 @@ export const API_ROUTE_METADATA = {
       "groupBy",
       "interval"
     ],
-    "hasQuery": false,
+    "hasQuery": true,
     "hasBody": true,
     "responseShape": {
       "kind": "object-property",
@@ -2909,7 +2909,7 @@ export const API_ROUTE_METADATA = {
       "interval",
       "percentiles"
     ],
-    "hasQuery": false,
+    "hasQuery": true,
     "hasBody": true,
     "responseShape": {
       "kind": "object-property",
@@ -2928,7 +2928,7 @@ export const API_ROUTE_METADATA = {
       "filters",
       "name"
     ],
-    "hasQuery": false,
+    "hasQuery": true,
     "hasBody": true,
     "responseShape": {
       "kind": "single"
@@ -2948,7 +2948,7 @@ export const API_ROUTE_METADATA = {
       "name",
       "orderDirection"
     ],
-    "hasQuery": false,
+    "hasQuery": true,
     "hasBody": true,
     "responseShape": {
       "kind": "object-property",
@@ -2968,7 +2968,7 @@ export const API_ROUTE_METADATA = {
       "interval",
       "name"
     ],
-    "hasQuery": false,
+    "hasQuery": true,
     "hasBody": true,
     "responseShape": {
       "kind": "object-property",
@@ -2986,7 +2986,7 @@ export const API_ROUTE_METADATA = {
       "name",
       "percentiles"
     ],
-    "hasQuery": false,
+    "hasQuery": true,
     "hasBody": true,
     "responseShape": {
       "kind": "object-property",
@@ -3356,7 +3356,7 @@ export const API_ROUTE_METADATA = {
     "hasQuery": true,
     "hasBody": false,
     "responseShape": {
-      "kind": "record"
+      "kind": "single"
     }
   },
   "GET /knowledge/:knowledgeKey/graph": {
@@ -7738,6 +7738,23 @@ export const API_ROUTE_METADATA = {
     "hasBody": true,
     "responseShape": {
       "kind": "single"
+    }
+  },
+  "POST /vault/requests/submit": {
+    "method": "POST",
+    "path": "/vault/requests/submit",
+    "pathParams": [],
+    "queryParams": [],
+    "bodyParams": [
+      "hosts",
+      "ticket",
+      "values"
+    ],
+    "hasQuery": false,
+    "hasBody": true,
+    "responseShape": {
+      "kind": "object-property",
+      "listProperty": "hosts"
     }
   }
 } as const;

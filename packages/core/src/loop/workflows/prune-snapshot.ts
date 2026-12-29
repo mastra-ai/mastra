@@ -1,5 +1,6 @@
 import type { WorkflowRunState } from '../../workflows/types';
 import { isEntryFinished } from '../../workflows/utils';
+import { packStepResponseMessages } from './step-response-messages';
 
 /**
  * Snapshot pruning for the internal agent-loop workflows (issue #18647).
@@ -555,6 +556,16 @@ export function pruneAgentLoopSnapshot({
         preserveTerminalPayloadState: activeStepIds.has(key) || restartReads.payloads.has(key),
       }) as any;
     }
+  }
+
+  // Only `llmExecutionMappingStep` reads this result back, and it restores the lists.
+  const llmExecution = context['llm-execution'] as Record<string, any> | undefined;
+  if (Array.isArray(llmExecution?.output?.output?.steps)) {
+    const { output } = llmExecution.output;
+    context['llm-execution'] = {
+      ...llmExecution,
+      output: { ...llmExecution.output, output: { ...output, steps: packStepResponseMessages(output.steps) } },
+    } as any;
   }
 
   // `context` is freshly built above, so this is still copy-on-write with

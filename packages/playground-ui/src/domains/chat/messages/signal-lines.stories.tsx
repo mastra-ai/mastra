@@ -57,9 +57,13 @@ function Transcript({ children }: { children: ReactNode }) {
  * Knowledge, state and reactive signals, skills and reminders. They lead the reply, so they read at answer size.
  */
 const meta: Meta<typeof Transcript> = {
-  title: 'AI/Signal lines',
+  title: 'AI/Messages/Signal Lines',
   component: Transcript,
-  parameters: { layout: 'padded' },
+  parameters: {
+    layout: 'padded',
+    // The stories lay out their own examples, so there are no props to change here.
+    controls: { disable: true },
+  },
 };
 
 export default meta;

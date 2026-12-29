@@ -1,6 +1,6 @@
 {
   "name": "@mastra/upstash",
-  "version": "1.6.5",
+  "version": "1.6.6-alpha.0",
   "description": "Upstash provider for Mastra - includes both vector and db storage capabilities",
   "type": "module",
   "main": "dist/index.js",
@@ -35,6 +35,7 @@
     "@upstash/vector": "^1.2.3"
   },
   "devDependencies": {
+    "@internal/core": "workspace:*",
     "@internal/lint": "workspace:*",
     "@internal/storage-test-utils": "workspace:*",
     "@internal/types-builder": "workspace:*",

@@ -239,6 +239,27 @@ describe('runKnowledgeImport', () => {
     });
   });
 
+  it.each([1, 200])('holds a strict checkpoint after an item refusal with buffer size %i', async bufferSize => {
+    const host = new RecordingHost();
+    const receipt = await runKnowledgeImport({
+      importers: [
+        importer(async ctx => {
+          await ctx.items.upsert(item(1));
+          await ctx.state.set('cursor', 'good', { strict: true });
+          await ctx.items.upsert({ ...item(2), sourceId: 'x2' });
+          await ctx.state.set('cursor', 'bad', { strict: true }).catch(() => {});
+          await ctx.state.set('cursor', 'later').catch(() => {});
+        }),
+      ],
+      bindingId: 'b1',
+      host,
+      bufferSize,
+    });
+    expect(host.state.cursor).toBe('good');
+    expect(receipt).toMatchObject({ outcome: 'failed', refused: [{ sourceId: 'x2', reason: 'occupied' }] });
+    expect(host.flushes.flatMap(f => f.ops)).toHaveLength(2);
+  });
+
   it('keeps the first 100 refusals on the run receipt', async () => {
     const host = new RecordingHost();
     const receipt = await runKnowledgeImport({

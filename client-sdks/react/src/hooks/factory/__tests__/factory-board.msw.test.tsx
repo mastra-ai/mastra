@@ -212,6 +212,7 @@ describe('when the board reads who is working on its cards', () => {
           parkedSessionIds: ['s2'],
           cardStatuses: { w1: 'working', w2: 'waiting', w3: 'done' },
           sessionHeldCardIds: ['w1', 'w2'],
+          sessionStatuses: {},
           cards: { working: 1, waiting: 1 },
         }),
       ),

@@ -62,6 +62,7 @@ class TestTrackingExporter extends TrackingExporter<
   public builtSpans: Map<string, TestSpanData> = new Map();
   public builtEvents: Map<string, TestEventData> = new Map();
   public abortedSpans: Map<string, SpanErrorInfo> = new Map();
+  public builtRemoteSpans: string[] = [];
 
   // Track root span ID for parent checking
   private rootSpanId?: string;
@@ -150,6 +151,14 @@ class TestTrackingExporter extends TrackingExporter<
     }
 
     return spanData;
+  }
+
+  protected override async _buildRemoteSpan(args: {
+    span: AnyExportedSpan;
+    traceData: TestTraceData;
+  }): Promise<TestSpanData | undefined> {
+    this.builtRemoteSpans.push(args.span.id);
+    return { type: 'span', spanId: args.span.id };
   }
 
   protected override async _buildEvent(args: {
@@ -1145,6 +1154,75 @@ describe('TrackingExporter', () => {
       // Nothing should be built
       expect(exporter.builtRoots.size).toBe(0);
       expect(exporter.builtSpans.size).toBe(0);
+    });
+  });
+
+  describe('Spans rebuilt from another process', () => {
+    it('builds the spans created under a rebuilt span and never aborts the rebuilt span', async () => {
+      exporter = new TestTrackingExporter({ traceCleanupDelayMs: 60 * 60 * 1000 });
+      // The process that started the root exported it; only its snapshot reaches this process.
+      const otherProcess = new DefaultObservabilityInstance({ name: 'other', serviceName: 'test', exporters: [] });
+      const snapshot = otherProcess.startSpan({ name: 'workflow run', type: SpanType.WORKFLOW_RUN }).snapshot()!;
+      const instance = new DefaultObservabilityInstance({ name: 'this', serviceName: 'test', exporters: [exporter] });
+      try {
+        const parent = instance.rebuildSpan(snapshot);
+        const child = parent.createChildSpan({ name: 'workflow step', type: SpanType.WORKFLOW_STEP });
+        await instance.flush();
+        await vi.waitFor(() => expect(exporter.builtSpans.has(child.id)).toBe(true));
+        expect(exporter.builtRemoteSpans).toEqual([snapshot.id]);
+        expect(exporter.builtRoots.has(snapshot.id)).toBe(true);
+        child.end();
+        await instance.flush();
+        expect(exporter.calls.filter(call => call.method === '_finishSpan').map(call => call.spanId)).toEqual([
+          child.id,
+        ]);
+      } finally {
+        await instance.shutdown();
+      }
+      // The other process ends the rebuilt span; shutting down here must not abort it.
+      expect(exporter.abortedSpans.size).toBe(0);
+    });
+
+    it('builds a child that starts after the idle cleanup forgot the rebuilt span', async () => {
+      exporter = new TestTrackingExporter({ traceCleanupDelayMs: 50 });
+      const otherProcess = new DefaultObservabilityInstance({ name: 'other', serviceName: 'test', exporters: [] });
+      const snapshot = otherProcess.startSpan({ name: 'workflow run', type: SpanType.WORKFLOW_RUN }).snapshot()!;
+      const instance = new DefaultObservabilityInstance({ name: 'this', serviceName: 'test', exporters: [exporter] });
+      try {
+        const parent = instance.rebuildSpan(snapshot);
+        parent.createChildSpan({ name: 'first step', type: SpanType.WORKFLOW_STEP }).end();
+        await instance.flush();
+        await vi.waitFor(() => expect(exporter.getTraceMapSize()).toBe(0));
+
+        const later = parent.createChildSpan({ name: 'later step', type: SpanType.WORKFLOW_STEP });
+        await instance.flush();
+        await vi.waitFor(() => expect(exporter.builtSpans.has(later.id)).toBe(true));
+        later.end();
+      } finally {
+        await instance.shutdown();
+      }
+    });
+
+    it('sends the spans created under a rebuilt span by the end of flush() when its formatter is slow', async () => {
+      const otherProcess = new DefaultObservabilityInstance({ name: 'other', serviceName: 'test', exporters: [] });
+      const snapshot = otherProcess.startSpan({ name: 'workflow run', type: SpanType.WORKFLOW_RUN }).snapshot()!;
+      const formatted = Promise.withResolvers<void>();
+      exporter = new TestTrackingExporter({
+        traceCleanupDelayMs: 60 * 60 * 1000,
+        customSpanFormatter: async span => (span.id === snapshot.id && (await formatted.promise), span),
+      });
+      const instance = new DefaultObservabilityInstance({ name: 'this', serviceName: 'test', exporters: [exporter] });
+      try {
+        const child = instance.rebuildSpan(snapshot).createChildSpan({ name: 'step', type: SpanType.WORKFLOW_STEP });
+        child.end();
+        const flushed = instance.flush();
+        setTimeout(formatted.resolve, 50);
+        await flushed;
+        expect(exporter.builtSpans.has(child.id)).toBe(true);
+      } finally {
+        formatted.resolve();
+        await instance.shutdown();
+      }
     });
   });
 

@@ -1,5 +1,81 @@
 # create-mastra
 
+## 1.45.0-alpha.19
+
+No changes in this release.
+
+## 1.45.0-alpha.18
+
+No changes in this release.
+
+## 1.45.0-alpha.17
+
+No changes in this release.
+
+## 1.45.0-alpha.16
+
+No changes in this release.
+
+## 1.45.0-alpha.15
+
+No changes in this release.
+
+## 1.45.0-alpha.14
+
+No changes in this release.
+
+## 1.45.0-alpha.13
+
+No changes in this release.
+
+## 1.45.0-alpha.12
+
+No changes in this release.
+
+## 1.45.0-alpha.11
+
+No changes in this release.
+
+## 1.45.0-alpha.10
+
+No changes in this release.
+
+## 1.44.2-alpha.9
+
+No changes in this release.
+
+## 1.44.2-alpha.8
+
+No changes in this release.
+
+## 1.44.2-alpha.7
+
+No changes in this release.
+
+## 1.44.2-alpha.6
+
+No changes in this release.
+
+## 1.44.2-alpha.5
+
+No changes in this release.
+
+## 1.44.2-alpha.4
+
+No changes in this release.
+
+## 1.44.2-alpha.3
+
+No changes in this release.
+
+## 1.44.2-alpha.2
+
+No changes in this release.
+
+## 1.44.2-alpha.1
+
+No changes in this release.
+
 ## 1.44.2-alpha.0
 
 No changes in this release.

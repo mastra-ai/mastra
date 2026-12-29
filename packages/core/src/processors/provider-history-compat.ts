@@ -60,6 +60,8 @@ export interface CompatRule {
     /** Provider id of the API the prompt is sent to (see `ProcessLLMRequestArgs.apiProviderId`). */
     apiProviderId?: string;
     messageList?: MessageList;
+    /** The tools of this call (see `ProcessLLMRequestArgs.tools`). */
+    tools?: Record<string, unknown>;
   }) => LanguageModelV2Prompt | undefined;
 }
 
@@ -429,7 +431,19 @@ export const stripForeignProviderExecutedTools: CompatRule = {
           part =>
             (part.type !== 'tool-call' && part.type !== 'tool-result') || !foreignToolCallIds.has(part.toolCallId),
         );
-        if (content.length > 0) rewritten.push({ ...message, content });
+        // A step that only reasoned and ran the foreign tool would be left with foreign reasoning the
+        // destination can't replay, which providers like Google send as a content with no parts and
+        // reject. Reasoning the destination owns (e.g. a signed Google thought) keeps the turn, except
+        // empty Google reasoning, which the Google converter sends as no part at all.
+        const strippedToReasoning =
+          content.length < message.content.length &&
+          content.every(
+            part =>
+              part.type === 'reasoning' &&
+              (getPartProviderFamily(part) !== destinationProvider ||
+                (destinationProvider === 'google' && part.text.length === 0)),
+          );
+        if (content.length > 0 && !strippedToReasoning) rewritten.push({ ...message, content });
         continue;
       }
 
@@ -1329,12 +1343,18 @@ export class ProviderHistoryCompat implements Processor<'provider-history-compat
     this.rules = [...DEFAULT_COMPAT_RULES, ...(opts?.additionalRules ?? [])];
   }
 
-  processLLMRequest({ prompt, model, apiProviderId, messageList }: ProcessLLMRequestArgs): ProcessLLMRequestResult {
+  processLLMRequest({
+    prompt,
+    model,
+    apiProviderId,
+    messageList,
+    tools,
+  }: ProcessLLMRequestArgs): ProcessLLMRequestResult {
     let current = prompt;
     let mutated = false;
     for (const rule of this.rules) {
       if (!rule.applyToPrompt) continue;
-      const next = rule.applyToPrompt({ prompt: current, model, apiProviderId, messageList });
+      const next = rule.applyToPrompt({ prompt: current, model, apiProviderId, messageList, tools });
       if (next) {
         current = next;
         mutated = true;

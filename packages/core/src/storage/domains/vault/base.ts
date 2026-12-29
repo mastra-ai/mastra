@@ -54,6 +54,9 @@ export abstract class VaultStorage extends MastraBase {
     },
   ): Promise<StorageVaultGrant[]>;
 
+  /** Active binding grants in the org whose credential is `{ type: 'parent', grantId: parentGrantId }`, oldest first. */
+  abstract listActiveLinkedGrants(input: { orgId: string; parentGrantId: string }): Promise<StorageVaultGrant[]>;
+
   /**
    * Atomically set `revokedAt`, `keyId`, and `mac` only if the active grant matches
    * the owner, scope, ID, and `expectedMac`. Otherwise return false without writing.

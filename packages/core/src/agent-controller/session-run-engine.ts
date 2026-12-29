@@ -240,6 +240,7 @@ type StreamState = {
    */
   terminalError?: string;
   terminalFinishReason?: string;
+  terminalProcessorId?: string;
 };
 
 /**
@@ -592,6 +593,7 @@ export class SessionRunEngine {
         type: 'error',
         error: new Error(state.terminalError),
         finishReason: state.terminalFinishReason,
+        processorId: state.terminalProcessorId,
       });
     }
 
@@ -1243,6 +1245,7 @@ export class SessionRunEngine {
         this.setErrorMessage(state.currentMessage, errorMessage);
         state.terminalError = errorMessage;
         state.terminalFinishReason = 'tripwire';
+        state.terminalProcessorId = processorId;
         this.retractFailedRunSuspensions({
           resourceId: state.resourceId,
           threadId: state.threadId,
@@ -1841,6 +1844,7 @@ export class SessionRunEngine {
                 type: 'error',
                 error: new Error(currentRun.terminalError),
                 finishReason: currentRun.terminalFinishReason,
+                processorId: currentRun.terminalProcessorId,
               });
             }
             await this.finishSubscribedStreamRun({

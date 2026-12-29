@@ -1010,6 +1010,8 @@ To fix this you have three different options:
    *
    * This method gracefully closes all server connections and clears internal caches.
    * Safe to call multiple times - subsequent calls will wait for the first disconnect to complete.
+   * Tools obtained before disconnect reject when called and do not reopen a connection.
+   * To use server tools again, call `listTools()` and use the newly returned tools.
    *
    * @example
    * ```typescript

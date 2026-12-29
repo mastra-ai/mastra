@@ -456,14 +456,15 @@ describe('hydrated MCP tool on a 2025-11-25 server event stream (issue #29531)',
     server = await startServer(legacyHandler({ logOnResponse: true }));
     const catalog = await cachedCatalog(server.url);
     let nested: Promise<unknown> | undefined;
-    // The log on alice's own response stream runs this callback inside alice's call. It drops the
-    // connection, so bob's call that follows opens a new one.
+    // The log on alice's own response stream runs this callback inside alice's call. Hydrating
+    // new tools after disconnect lets bob's call open the connection without preconnecting.
     const logger: LogHandler = entry => {
       if (!nested && JSON.stringify(entry.details ?? {}).includes('echo trigger')) {
         nested = (async () => {
           await client.disconnect();
+          const freshTools = await client.toolsFromDefinitions({ definitions: catalog });
           server!.received.length = 0;
-          return tools.demo_echo!.execute!({ text: 'nested' }, callAs('bob'));
+          return freshTools.demo_echo!.execute!({ text: 'nested' }, callAs('bob'));
         })();
       }
     };

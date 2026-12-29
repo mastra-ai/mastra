@@ -1,5 +1,4 @@
 import { Octokit } from 'octokit';
-import { MCPClient } from '@mastra/mcp';
 import { MastraClient } from '@mastra/client-js';
 
 const GITHUB_PERSONAL_ACCESS_TOKEN = process.env.GITHUB_PERSONAL_ACCESS_TOKEN;
@@ -8,7 +7,6 @@ const REPO = process.env.REPO;
 const ISSUE_NUMBER = process.env.ISSUE_NUMBER;
 const MASTRA_BASE_URL = process.env.MASTRA_BASE_URL;
 const SLACK_BOT_TOKEN = process.env.SLACK_BOT_TOKEN;
-const SLACK_TEAM_ID = process.env.SLACK_TEAM_ID;
 const CHANNEL_ID = process.env.CHANNEL_ID;
 const MASTRA_TRIAGE_JWT_KEY = process.env.MASTRA_TRIAGE_JWT_KEY;
 
@@ -30,32 +28,22 @@ const mappings = {
   roaminro: 'U09BFPD7NKF',
 };
 
+// Anyone can open an issue, so its title must not be able to add mentions
+// like <!channel> or disguised links like <https://x|text> to the message.
+function escapeSlackText(text: string) {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
 async function main() {
   if (!GITHUB_PERSONAL_ACCESS_TOKEN || !OWNER || !REPO || !ISSUE_NUMBER) {
     console.error('Missing environment variables');
     process.exit(1);
   }
 
-  if (!SLACK_BOT_TOKEN || !SLACK_TEAM_ID || !CHANNEL_ID) {
+  if (!SLACK_BOT_TOKEN || !CHANNEL_ID) {
     console.error('Missing slack environment variables');
     process.exit(1);
   }
-
-  const mcpClient = new MCPClient({
-    servers: {
-      slack: {
-        command: 'npx',
-        args: ['@modelcontextprotocol/server-slack'],
-        env: {
-          SLACK_BOT_TOKEN: SLACK_BOT_TOKEN,
-          SLACK_TEAM_ID: SLACK_TEAM_ID,
-          SLACK_CHANNEL_IDS: CHANNEL_ID,
-        },
-      },
-    },
-  });
-
-  const tools = await mcpClient.listTools();
 
   const octokit = new Octokit({
     auth: GITHUB_PERSONAL_ACCESS_TOKEN,
@@ -93,16 +81,25 @@ async function main() {
       .filter(Boolean)
       .map(assignee => `<@${assignee}>`);
 
-    await tools['slack_slack_post_message'].execute({
-      context: {
-        channel_id: CHANNEL_ID,
-        text: `
-                New issue assigned to ${assignees.join(', ')}
-                * Title: ${issue.data.title}
-                * Link: https://github.com/${OWNER}/${REPO}/issues/${ISSUE_NUMBER}
-            `,
+    const response = await fetch('https://slack.com/api/chat.postMessage', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${SLACK_BOT_TOKEN}`,
+        'Content-Type': 'application/json; charset=utf-8',
       },
+      body: JSON.stringify({
+        channel: CHANNEL_ID,
+        text: [
+          `New issue assigned to ${assignees.join(', ')}`,
+          `* Title: ${escapeSlackText(issue.data.title)}`,
+          `* Link: https://github.com/${OWNER}/${REPO}/issues/${ISSUE_NUMBER}`,
+        ].join('\n'),
+      }),
     });
+    const body = await response.json();
+    if (!body.ok) {
+      throw new Error(`Slack chat.postMessage failed: ${body.error}`);
+    }
   }
 }
 

@@ -6,7 +6,7 @@ import type { Client } from '@libsql/client';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { LibSQLStore } from '../index';
-import { withClientWriteLock } from './write-lock';
+import { isolateClientWriteLock, withClientWriteLock } from './write-lock';
 
 describe('withClientWriteLock', () => {
   // The WeakMap key is the client identity; a bare object is enough for unit tests.
@@ -71,6 +71,103 @@ describe('withClientWriteLock', () => {
     await failing;
     await expect(following).resolves.toBe('ok');
     expect(settled).toEqual(['failed', 'ran-after-failure']);
+  });
+});
+
+describe('isolateClientWriteLock', () => {
+  const fakeClient = (): Client => ({}) as Client;
+
+  it('returns one stable facade per client and does not nest facades', () => {
+    const client = fakeClient();
+    const isolated = isolateClientWriteLock(client);
+
+    expect(isolated).not.toBe(client);
+    expect(isolateClientWriteLock(client)).toBe(isolated);
+    expect(isolateClientWriteLock(isolated)).toBe(isolated);
+  });
+
+  it('serializes concurrent calls on the same facade in FIFO order', async () => {
+    const isolated = isolateClientWriteLock(fakeClient());
+    let active = 0;
+    let maxActive = 0;
+    const order: number[] = [];
+
+    const task = (id: number) =>
+      withClientWriteLock(isolated, async () => {
+        active++;
+        maxActive = Math.max(maxActive, active);
+        await new Promise(resolve => setTimeout(resolve, 5));
+        order.push(id);
+        active--;
+        return id;
+      });
+
+    await expect(Promise.all([task(1), task(2), task(3)])).resolves.toEqual([1, 2, 3]);
+    expect(maxActive).toBe(1);
+    expect(order).toEqual([1, 2, 3]);
+  });
+
+  it('lets a facade write finish while the raw client queue is held', async () => {
+    const client = fakeClient();
+    let releaseRawWrite!: () => void;
+    const rawWriteReleased = new Promise<void>(resolve => {
+      releaseRawWrite = resolve;
+    });
+    const rawWrite = withClientWriteLock(client, () => rawWriteReleased);
+    const isolatedWrite = withClientWriteLock(isolateClientWriteLock(client), async () => 'finished');
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+
+    try {
+      const result = await Promise.race([
+        isolatedWrite,
+        new Promise<never>((_, reject) => {
+          timeout = setTimeout(() => reject(new Error('isolated write stayed behind the raw queue')), 250);
+        }),
+      ]);
+      expect(result).toBe('finished');
+    } finally {
+      if (timeout) clearTimeout(timeout);
+      releaseRawWrite();
+      await rawWrite;
+    }
+  });
+
+  it('passes properties through and binds every method to the underlying client', async () => {
+    const receivers: unknown[] = [];
+    const client = {
+      protocol: 'https',
+      closed: false,
+      execute() {
+        receivers.push(this);
+        return Promise.resolve({});
+      },
+      batch() {
+        receivers.push(this);
+        return Promise.resolve([]);
+      },
+      transaction() {
+        receivers.push(this);
+        return Promise.resolve({});
+      },
+      sync() {
+        receivers.push(this);
+        return Promise.resolve();
+      },
+      close() {
+        receivers.push(this);
+      },
+    } as unknown as Client;
+    const isolated = isolateClientWriteLock(client);
+
+    expect(isolated.protocol).toBe('https');
+    expect(isolated.closed).toBe(false);
+    await isolated.execute('SELECT 1');
+    await isolated.batch([], 'write');
+    await isolated.transaction('write');
+    await isolated.sync?.();
+    isolated.close();
+
+    expect(receivers).toEqual([client, client, client, client, client]);
   });
 });
 

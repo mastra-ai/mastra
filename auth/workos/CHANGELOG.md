@@ -1,5 +1,35 @@
 # @mastra/auth-workos
 
+## 1.9.0-alpha.1
+
+### Patch Changes
+
+- Fixed `getUser()` returning a user without their organization memberships. FGA checks need them, for example when a queued message runs after its sender's request ended. ([#34449](https://github.com/mastra-ai/mastra/pull/34449))
+
+## 1.9.0-alpha.0
+
+### Minor Changes
+
+- Added WorkOS client options so applications can configure request timeouts, retries, and other SDK transport settings. ([#33873](https://github.com/mastra-ai/mastra/pull/33873))
+
+  ```ts
+  // Before: WorkOS used its default timeout and retry policy.
+  const fga = new MastraFGAWorkos({
+    apiKey: process.env.WORKOS_API_KEY,
+    clientId: process.env.WORKOS_CLIENT_ID,
+  });
+
+  // After: configure the WorkOS client created by Mastra.
+  const fga = new MastraFGAWorkos({
+    apiKey: process.env.WORKOS_API_KEY,
+    clientId: process.env.WORKOS_CLIENT_ID,
+    clientOptions: {
+      timeout: 5_000,
+      maxRetries: 0,
+    },
+  });
+  ```
+
 ## 1.8.0
 
 ### Minor Changes

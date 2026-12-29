@@ -19,4 +19,22 @@ describe('ModelCombobox', () => {
       ]);
     });
   });
+
+  describe('when a model is deprecated', () => {
+    const models = datedModels.map(model =>
+      model.id === 'openai/gpt-4o' ? { ...model, deprecated: true as const } : model,
+    );
+
+    it.each([
+      { value: 'openai/gpt-5', offered: false },
+      { value: 'openai/gpt-4o', offered: true },
+    ])('given $value is picked, offers the deprecated model: $offered', async ({ value, offered }) => {
+      renderWithProviders(<ModelCombobox models={models} value={value} onValueChange={() => {}} />);
+      fireEvent.click(screen.getByRole('combobox'));
+
+      const options = (await screen.findAllByRole('option')).map(option => option.textContent);
+      expect(options).toContain('GPT-5openai/gpt-5');
+      expect(options.filter(option => option?.includes('openai/gpt-4o'))).toHaveLength(offered ? 1 : 0);
+    });
+  });
 });

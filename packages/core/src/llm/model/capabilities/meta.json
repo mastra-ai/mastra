@@ -24,10 +24,10 @@
     "muse-wonder-1.0"
   ],
   "reasoning": {
-    "muse-spark-1.1": [
+    "muse-ember-1.0": [
       {
         "type": "effort",
-        "values": ["minimal", "low", "medium", "high", "xhigh"]
+        "values": ["minimal", "low", "medium", "high", "xhigh", "max"]
       }
     ],
     "muse-wonder-1.0": [
@@ -36,10 +36,10 @@
         "values": ["minimal", "low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "muse-ember-1.1": [
+    "muse-spark-1.1": [
       {
         "type": "effort",
-        "values": ["minimal", "low", "medium", "high", "xhigh", "max"]
+        "values": ["minimal", "low", "medium", "high", "xhigh"]
       }
     ],
     "muse-spark-1.2": [
@@ -54,7 +54,7 @@
         "values": ["minimal", "low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "muse-ember-1.0": [
+    "muse-ember-1.1": [
       {
         "type": "effort",
         "values": ["minimal", "low", "medium", "high", "xhigh", "max"]

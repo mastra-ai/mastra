@@ -26,7 +26,12 @@ import type {
   KnowledgeProvenance,
   KnowledgeReadScope,
 } from './pages';
-import { checkKnowledgeSchemas, KnowledgeSequenceSchemaInvalidError, planKnowledgeImporterSchemas } from './schemas';
+import {
+  checkKnowledgeSchemas,
+  KnowledgeSequenceSchemaInvalidError,
+  knowledgeSchemaFingerprint,
+  planKnowledgeImporterSchemas,
+} from './schemas';
 import type { KnowledgePropertySchema } from './schemas';
 import type {
   KnowledgeSequenceItemRemoveInput,
@@ -44,6 +49,13 @@ export const KNOWLEDGE_STORAGE_SCHEMA_VERSION = 4 as const;
 
 /** @experimental Knowledge APIs are experimental and may change without notice. */
 export interface KnowledgeStorageCapabilities {
+  /** Persists validated page records and enforces collection requirements at placement. */
+  pageRecordsV1?: boolean;
+  /**
+   * `applyPageWrites` saves the page record a write carries. Adapters from before it don't report it,
+   * and would drop the record, so core saves typed pages one at a time on them.
+   */
+  supportsBatchedPageRecords?: boolean;
   contractVersion: typeof KNOWLEDGE_STORAGE_CONTRACT_VERSION;
   schemaVersion: 1 | typeof KNOWLEDGE_STORAGE_SCHEMA_VERSION;
   /** @experimental Atomic revision manifests for semantic indexing. Check `supportsIndexRecords === true` before use. */
@@ -55,6 +67,11 @@ export interface KnowledgeStorageCapabilities {
    * pin kinds don't report it, and core refuses listing pins on them rather than store a page pin.
    */
   supportsPinKinds?: boolean;
+  /**
+   * Text columns refuse a NUL character (PostgreSQL) or lose what follows it (SQLite), so importers
+   * refuse an item with one. JSON saved as text holds it.
+   */
+  cannotSaveNulText?: boolean;
   /** The adapter implements {@link KnowledgeStorage.transaction}. */
   supportsTransactions?: boolean;
   /** Atomically checks materializeScope.expectedParentId before expanding children or templates. */
@@ -76,6 +93,8 @@ export interface KnowledgeStorageCapabilities {
    * report it, and core refuses oldest-first activity reads on them.
    */
   supportsActivityAscending?: boolean;
+  /** Oldest-first activity can filter by folderId and report the last position scanned. */
+  supportsActivityFolder?: boolean;
   /**
    * `movePage` and batched `move` writes accept a new `key`. Importer items placed by `path` need
    * it, since a path change renames the page's key; adapters without it refuse those items.
@@ -261,6 +280,24 @@ export class KnowledgeSchemaResetRequiredError extends Error {
   }
 }
 
+/** @experimental Why the deleted page cannot safely return to its original location. */
+export class KnowledgePageRestoreError extends Error {
+  constructor(
+    readonly reason:
+      | 'changed'
+      | 'merged'
+      | 'parent_missing'
+      | 'parent_changed'
+      | 'key_reused'
+      | 'replaced'
+      | 'schema_invalid'
+      | 'access_denied',
+  ) {
+    super(`Cannot restore Knowledge page: ${reason}.`);
+    this.name = 'KnowledgePageRestoreError';
+  }
+}
+
 export class KnowledgeUnsupportedCapabilityError extends Error {
   constructor(capability: string, message?: string) {
     super(message ?? `This Knowledge storage adapter does not expose ${capability}.`);
@@ -383,6 +420,9 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
       supportsExplicitReset: false,
     };
   }
+
+  /** @internal Local counter only. No query, even after this transaction rolled back. */
+  getTransactionStatementCount?(): number | undefined;
 
   /**
    * Runs `operation` against a view of this store whose reads and writes all belong to one
@@ -562,6 +602,9 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
     throw new Error('This Knowledge storage adapter does not support an explicit Knowledge-only reset.');
   }
 
+  /** Cached token budget from the last scope read, if the store supplies one. @internal */
+  declare readonly pinnedMaxTokens?: number;
+
   /**
    * Scope declarations the store supplies itself, such as the scopes a hosted store's importers write
    * to, with their access rules. Knowledge merges them under its config's, reusing the answer for a
@@ -591,10 +634,13 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
   /**
    * Saves the property schemas an importer declares, under `<importer id>/<name>`, so a Knowledge
    * without that importer still resolves them. A new name or a safe change (new types, labels,
-   * descriptions) is saved; a change items stored under the old schema may no longer meet refuses the
-   * whole save with `KnowledgeSequenceSchemaInvalidError`, writing nothing. Saved schemas the importer
-   * no longer declares stay. Refuses with {@link KnowledgeUnsupportedCapabilityError} on a store
-   * without sequences. Returns the names written.
+   * descriptions, new optional properties) is saved without reading saved records. A new `revision`
+   * can change anything: the definition it replaces is kept with {@link saveSchemaDefinition} first,
+   * and the save is refused on a store without storage for it. Going back to a revision used before
+   * keeps that revision's definitions, and refuses a shape they can't take. Any other change refuses the whole
+   * save with `KnowledgeSequenceSchemaInvalidError`, leaving the saved schemas as they are. Saved
+   * schemas, types and optional properties the importer no longer declares stay. Refuses with
+   * {@link KnowledgeUnsupportedCapabilityError} on a store without sequences. Returns the names written.
    *
    * @experimental
    */
@@ -611,16 +657,82 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
     }
     const declared = checkKnowledgeSchemas(input.propertySchemas);
     let saved: string[] = [];
-    await sequences.saveImporterSchemas({
-      importer: input.importer,
-      plan: stored => {
-        const write = planKnowledgeImporterSchemas({ importer: input.importer, stored, declared });
-        saved = Object.keys(write).map(name => `${input.importer}/${name}`);
-        return write;
-      },
-    });
-    return { saved };
+    const kept = new Map<string, string>();
+    for (;;) {
+      const replaced = new Map<string, Parameters<NonNullable<KnowledgeStorage['saveSchemaDefinition']>>[0]>();
+      await sequences.saveImporterSchemas({
+        importer: input.importer,
+        // A different writer can switch away and back to the same fingerprint between passes.
+        // Remember what we saved, but read its history under the lock on every retry.
+        historyFor: [...kept.keys()],
+        plan: (stored, history) => {
+          const write = planKnowledgeImporterSchemas({
+            importer: input.importer,
+            stored,
+            declared,
+            replaces: (local, definition) => {
+              const name = `${input.importer}/${local}`;
+              const fingerprint = knowledgeSchemaFingerprint(definition);
+              if (kept.get(name) !== fingerprint) {
+                replaced.set(name, { name, fingerprint, definition });
+                return [];
+              }
+              const definitions = history?.get(name);
+              if (!definitions) throw new KnowledgeUnsupportedCapabilityError('listSchemaDefinitions');
+              return definitions;
+            },
+          });
+          // Nothing is written until the definitions this replaces are kept.
+          if (replaced.size) return {};
+          saved = Object.keys(write).map(name => `${input.importer}/${name}`);
+          return write;
+        },
+      });
+      if (!replaced.size) return { saved };
+      // Kept before the schemas change, then planned again: another run may have saved in between.
+      for (const [key, definition] of replaced) {
+        // A store that can't list definitions couldn't find the ones earlier pages follow.
+        if (!this.listSchemaDefinitions || !this.saveSchemaDefinition) {
+          throw new KnowledgeSequenceSchemaInvalidError(
+            `propertySchemas.${definition.name}`,
+            'can only change its revision in a database that stores schema definitions.',
+          );
+        }
+        await this.saveSchemaDefinition(definition);
+        kept.set(key, definition.fingerprint);
+      }
+    }
   }
+
+  /**
+   * Keeps a property schema's definition under its name and fingerprint, so a page's `schemaBinding`
+   * still leads to the definition it was first saved with after the schema changes. Later edits under
+   * the same revision are checked against the current definition. A definition already saved under the
+   * same name and fingerprint stays as it is.
+   *
+   * @experimental
+   */
+  saveSchemaDefinition?(input: {
+    name: string;
+    fingerprint: string;
+    definition: KnowledgePropertySchema;
+  }): Promise<void>;
+
+  /**
+   * The definition saved under a name and fingerprint, or null when there is none.
+   *
+   * @experimental
+   */
+  getSchemaDefinition?(input: { name: string; fingerprint: string }): Promise<KnowledgePropertySchema | null>;
+
+  /**
+   * Every definition saved under a name, in no particular order: one revision can have several.
+   *
+   * @experimental
+   */
+  listSchemaDefinitions?(input: {
+    name: string;
+  }): Promise<{ fingerprint: string; definition: KnowledgePropertySchema }[]>;
 
   // Schema-4 page store (see ./pages.ts). Adapters override every method; the defaults refuse, so an
   // adapter that hasn't moved to schema 4 fails loudly instead of returning empty results.
@@ -751,6 +863,17 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
    * @experimental
    */
   listNotesByPages?(input: { pageIds: string[]; read: KnowledgeReadScope }): Promise<Record<string, KnowledgeNote[]>>;
+  /**
+   * Of these pages, the ones nobody but `author` has written since `author` created them, or since
+   * one of `noteIds` was added to them. Moves, merges and notes don't count as writing, with one
+   * exception: someone else removing a note whose id starts with `knowledge-import-original:`. That
+   * note said whose text the page holds. A page whose history doesn't show where that started is left
+   * out. Order edits as they were saved, not by their timestamps: one that waited for the page's lock
+   * can carry the earlier time.
+   *
+   * @experimental
+   */
+  getPagesWrittenOnlyBy?(input: { pageIds: string[]; noteIds: string[]; author: string }): Promise<string[]>;
   /**
    * For each root, the live ordinary pages under it, the ones {@link lockSubtree} would lock (not the
    * root, no scope pages, no deleted rows), unordered and not locked; `null` when it has more than
@@ -930,6 +1053,14 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
       return { deleted: chunk.map(page => page.id), kept: [...kept], found, notes, itemRefs };
     });
   }
+
+  /** @internal Restore a tombstone only after the host validates the locked rows. */
+  restoreDeletedPage?(input: {
+    id: string;
+    expectedVersion: number;
+    provenance: KnowledgeProvenance;
+    validate(page: KnowledgePage, parent: KnowledgePage): Promise<void>;
+  }): Promise<KnowledgePage>;
 
   deletePage(_input: Parameters<KnowledgePageStore['deletePage']>[0]): ReturnType<KnowledgePageStore['deletePage']> {
     return Promise.reject(new KnowledgeUnsupportedCapabilityError('deletePage'));

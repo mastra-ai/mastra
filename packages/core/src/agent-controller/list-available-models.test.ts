@@ -228,6 +228,19 @@ describe('AgentController.listAvailableModels', () => {
     expect(models.map(model => model.id)).toEqual(['test-gateway/acme/sonic-fast']);
     for (const fetchProviders of defaultFetches) expect(fetchProviders).not.toHaveBeenCalled();
   });
+
+  it('getModelAuthStatus resolves auth for a model that is not selected or listed', async () => {
+    const gateway = createFakeGateway({
+      resolveAuth: () => ({ apiKey: 'oauth-key', source: 'gateway' }),
+    });
+    gateway.fetchProviders.mockRejectedValue(new Error('catalog unavailable'));
+    const controller = createController(gateway, 'test-gateway/acme/sonic-fast');
+    await controller.init();
+
+    const models = await controller.listAvailableModels();
+    expect(models.filter(model => model.id.startsWith('test-gateway/'))).toEqual([]);
+    expect(await controller.getModelAuthStatus('test-gateway/acme/sonic-next')).toEqual({ hasAuth: true });
+  });
 });
 
 describe('AgentController.listAvailableModels catalog refresh', () => {

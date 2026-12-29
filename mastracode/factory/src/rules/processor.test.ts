@@ -126,7 +126,7 @@ function inputArgs(context: RequestContext, messages: unknown[]) {
     requestContext: context,
     messages,
     messageList: {},
-    steps: [{ toolResults: [{ toolCallId: 'tool-call-1' }] }],
+    steps: [{ content: [], toolResults: [{ toolCallId: 'tool-call-1' }] }],
     stepNumber: 1,
     state: {},
     retryCount: 0,

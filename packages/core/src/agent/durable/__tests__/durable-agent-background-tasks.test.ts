@@ -663,8 +663,10 @@ describe('DurableAgent background tasks via stream()', () => {
     { name: 'durable agent', create: createDurableAgent },
     { name: 'evented agent', create: createEventedAgent },
   ])(
-    '$name: a background tool that suspends shows its prompt once the task is stored as suspended',
+    '$name: a background tool that suspends shows its prompt and reports it once the task is stored as suspended',
     async ({ create }) => {
+      const suspensions: string[] = [];
+      const suspensionEventIds: string[] = [];
       const researchTool = createTool({
         id: 'research',
         description: 'Research a topic. Suspends until an analyst approves.',
@@ -684,6 +686,12 @@ describe('DurableAgent background tasks via stream()', () => {
         model: createToolCallThenTextModel('research', { topic: 'solana' }, 'Done') as LanguageModelV2,
         tools: { research: researchTool },
         backgroundTasks: { tools: { research: true } },
+        runHooks: {
+          onSuspend: async ({ toolName, kind, eventId }) => {
+            suspensions.push(`${toolName}:${kind}`);
+            suspensionEventIds.push(eventId);
+          },
+        },
       });
       // Its own bus and store: the run is left suspended, which must not reach later tests.
       const localPubsub = new EventEmitterPubSub();
@@ -739,6 +747,7 @@ describe('DurableAgent background tasks via stream()', () => {
         clockAhead.mockRestore();
         await new Promise(resolve => setTimeout(resolve, 200));
         expect(prompts).toEqual([]);
+        expect(suspensions).toEqual([]);
 
         releaseSave();
         await vi.waitFor(() => expect(chunks.some(c => c.type === 'tool-call-suspended')).toBe(true), {
@@ -746,6 +755,7 @@ describe('DurableAgent background tasks via stream()', () => {
           interval: 10,
         });
         expect(prompts).toEqual(['analyst-approval']);
+        await vi.waitFor(() => expect(suspensions).toEqual(['research:suspend']));
         const taskId = chunks.find(c => c.type === 'background-task-started')?.payload.taskId;
         expect((await manager.getTask(taskId))?.status).toBe('suspended');
 
@@ -762,6 +772,9 @@ describe('DurableAgent background tasks via stream()', () => {
           interval: 10,
         });
         expect((await manager.getTask(taskId))?.status).toBe('suspended');
+        // Each suspension is its own event, so a hook that dedupes by eventId sees both.
+        await vi.waitFor(() => expect(suspensions).toEqual(['research:suspend', 'research:suspend']));
+        expect(new Set(suspensionEventIds).size).toBe(2);
       } finally {
         releaseSave();
         cleanup();

@@ -1,5 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import { InMemoryStore } from '../../storage/mock';
+import { LocalEncryption } from './encryption';
+import { CredentialSource } from './source';
 import { Vault, HmacGrantSigner } from './index';
 
 it.each([
@@ -13,7 +15,7 @@ it.each([
   const broker = () =>
     new Vault({
       storage,
-      encryptionKey: 'e'.repeat(32),
+      encryption: new LocalEncryption({ keys: [{ id: 'test', secret: 'e'.repeat(32) }] }),
       signer: new HmacGrantSigner([{ id: 'key', secret: 'k'.repeat(32) }]),
       onAudit: () => {},
     });
@@ -67,38 +69,21 @@ it('honors a longer finite sandbox lease across pause but checks policy and reti
   await db.init();
   const storage = await db.getStore('vault');
   if (!storage) throw new Error('missing vault');
-  let allowed = true;
   const broker = () =>
     new Vault({
       storage,
-      encryptionKey: 'e'.repeat(32),
+      encryption: new LocalEncryption({ keys: [{ id: 'test', secret: 'e'.repeat(32) }] }),
       signer: new HmacGrantSigner([{ id: 'key', secret: 'k'.repeat(32) }]),
-      authorization: {
-        async authorize({ bindingId, target, scope }) {
-          if (!allowed || !bindingId) return { ok: false, reason: 'disconnected' };
-          return {
-            ok: true,
-            grant: {
-              ...scope,
-              owner: { kind: target.type, id: bindingId },
-              hosts: ['api.example.com'],
-              id: 'grant',
-              label: 'example',
-              createdAt: new Date(),
-              credential: { type: 'source', source: 'example', params: {} },
-            },
-          };
-        },
-      },
       sources: [
-        {
+        new CredentialSource({
+          runtimes: { server: {}, sandbox: { placeholder: 'vault' } },
           id: 'example',
           hosts: ['example.com', '*.example.com'],
           authorize: async () => true,
           async resolve() {
             return { headers: { authorization: 'private' } };
           },
-        },
+        }),
       ],
       onAudit: () => {},
     });
@@ -111,7 +96,19 @@ it('honors a longer finite sandbox lease across pause but checks policy and reti
   } as const;
   const durable = { ...options, session: { ttlMs: 172800000 } } as const;
   const vault = broker();
+  const parent = await vault.grants.create({
+    orgId: 'org',
+    userId: 'alice',
+    label: 'example',
+    hosts: ['api.example.com'],
+    credential: { type: 'source', source: 'example' },
+  });
   const binding = await vault.bind(durable);
+  await binding.grants.add({
+    label: 'example',
+    hosts: ['api.example.com'],
+    credential: { type: 'parent', grantId: parent.id },
+  });
   const defaults = [
     await vault.bind(options),
     await vault.bind({ ...options, target: { type: 'server', serverId: 'server' } }),
@@ -126,14 +123,13 @@ it('honors a longer finite sandbox lease across pause but checks policy and reti
     expect(await check(token)).toMatchObject({ ok: true });
     for (const other of defaults)
       expect(await check(other.config.env.MASTRA_VAULT_TOKEN)).toMatchObject({ status: 401 });
-    allowed = false;
-    expect(await check(token)).toMatchObject({ status: 403 });
-    allowed = true;
     await expect(resumed.getBinding({ ...options, bindingId: binding.id })).rejects.toThrow('unavailable');
     const restored = await resumed.getBinding({ ...durable, bindingId: binding.id });
     const next = (await restored.renew()).env.MASTRA_VAULT_TOKEN;
     expect(await check(token)).toMatchObject({ status: 401 });
     expect(await check(next)).toMatchObject({ ok: true });
+    await vault.grants.revoke({ orgId: 'org', userId: 'alice', grantId: parent.id });
+    expect(await check(next)).toMatchObject({ status: 403 });
     await restored.revoke();
     expect(await check(next)).toMatchObject({ status: 401 });
   } finally {
@@ -148,18 +144,20 @@ it('refreshes cached source grants, serializes rotation and clears grants on rev
   if (!storage) throw new Error('missing vault');
   let calls = 0;
   const vault = new Vault({
+    encryption: new LocalEncryption({ keys: [{ id: 'test', secret: 'e'.repeat(32) }] }),
     storage,
     signer: new HmacGrantSigner([{ id: 'key', secret: 'k'.repeat(32) }]),
     onAudit: () => {},
     sources: [
-      {
+      new CredentialSource({
+        runtimes: { server: {}, sandbox: { placeholder: 'vault' } },
         id: 'example',
         hosts: ['example.com', '*.example.com'],
         authorize: async () => true,
         async resolve() {
           return { headers: { authorization: String(++calls) }, expiresAt: new Date(Date.now() + 3600000) };
         },
-      },
+      }),
     ],
   });
   const options = {
@@ -214,7 +212,7 @@ async function sandboxVault() {
     storage,
     signer: new HmacGrantSigner([{ id: 'key', secret: 'k'.repeat(32) }]),
     onAudit: () => {},
-    encryptionKey: 'e'.repeat(32),
+    encryption: new LocalEncryption({ keys: [{ id: 'test', secret: 'e'.repeat(32) }] }),
   });
   const options = {
     orgId: 'org',
@@ -299,7 +297,7 @@ it('recovers the current lease without renewing it and fails closed on bad autho
   const broker = () =>
     new Vault({
       storage,
-      encryptionKey: 'e'.repeat(32),
+      encryption: new LocalEncryption({ keys: [{ id: 'test', secret: 'e'.repeat(32) }] }),
       signer: new HmacGrantSigner([{ id: 'key', secret: 'k'.repeat(32) }]),
       onAudit: () => {},
     });

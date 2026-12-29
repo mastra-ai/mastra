@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { standardSchemaToJSONSchema } from '../../schema';
 import type { KnowledgeStorage } from '../../storage/domains/knowledge';
 import { MAX_KNOWLEDGE_SEQUENCE_TYPE_FILTER } from '../../storage/domains/knowledge';
 import { InMemoryStore } from '../../storage/mock';
@@ -92,6 +93,18 @@ describe('Knowledge semantic search over sequence items', () => {
     expect(new Set([...itemTexts(first), ...itemTexts(second)])).toEqual(
       new Set(Array.from({ length: 51 }, (_, i) => `release ${i}`)),
     );
+  });
+
+  it('reads sequence items only for sequence pages in a mixed listing', async () => {
+    const support = await log('Support');
+    await append(acme(), support.ref, 'First call');
+    await knowledge.upsertPage({ scope: 'org:acme', path: 'other', name: 'Other', body: 'Plain page' });
+    const summaries = vi.spyOn(store.sequences!, 'listSequenceSummaries');
+    const lookups = vi.spyOn(store.sequences!, 'getSequence');
+    const result = await knowledge.reembed({ limit: 2 });
+    expect(result.embedded).toEqual({ pages: 2, notes: 0, items: 1 });
+    expect(summaries).toHaveBeenCalledTimes(1);
+    expect(lookups.mock.calls.every(([input]) => input.pageId === support.id)).toBe(true);
   });
 
   it('finds a sequence item semantically with revision IDs after migration', async () => {
@@ -433,9 +446,19 @@ describe('Knowledge semantic search over sequence items', () => {
     ]);
   });
 
-  it('says items are found by meaning when semantic search is on', async () => {
-    const description = knowledge.createTools().knowledge_search!.description!;
-    expect(description).not.toMatch(/keyword only/);
+  it('describes search the same way whether or not this Knowledge has semantic search', async () => {
+    // A host can list tools from one Knowledge and search through another that has the index,
+    // so the description must not say how matching works.
+    const plain = new Knowledge({ storage, scopes: knowledgeMemoryScopes(), tools: true });
+    const tool = knowledge.createTools().knowledge_search!;
+    expect(plain.createTools().knowledge_search!.description).toBe(tool.description);
+    const text = JSON.stringify([
+      tool.description,
+      standardSchemaToJSONSchema(tool.inputSchema as never, { io: 'input' }),
+    ]);
+    expect(text).toContain('A search term or short phrase.');
+    expect(text).toContain('Paged search can return fewer items than an unpaged search for the same query.');
+    expect(text).not.toMatch(/keyword|meaning|semantic|hybrid/i);
   });
 
   describe('importer flushes', () => {

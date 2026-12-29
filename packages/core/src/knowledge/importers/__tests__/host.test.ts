@@ -63,6 +63,15 @@ describe('knowledgeImporterFlushDigest', () => {
     await expect(knowledgeImporterFlushDigest({ ops, state: { cursor: '42' } })).resolves.toBe(expected);
   });
 
+  it('takes item text with a lone surrogate, written as the escape JSON.stringify uses, so the host can refuse that item', async () => {
+    const odd: KnowledgeImporterOp[] = [{ op: 'upsert', item: { sourceId: 'a', title: 'A', body: '\ud800' } }];
+    const expected = createHash('sha256')
+      .update('{"ops":[{"item":{"body":"\\ud800","sourceId":"a","title":"A"},"op":"upsert"}],"state":null}')
+      .digest('hex');
+    await expect(knowledgeImporterFlushDigest({ ops: odd })).resolves.toBe(expected);
+    await expect(knowledgeImporterFlushDigest({ ops: [], state: { cursor: '\ud800' } })).rejects.toThrow(TypeError);
+  });
+
   it('pins the digest other hosts must reproduce', async () => {
     // Golden value shared with hosted Knowledge's applier: change it only with every host.
     await expect(knowledgeImporterFlushDigest({ ops, state: { cursor: '42' } })).resolves.toBe(
@@ -126,7 +135,6 @@ describe('parseKnowledgeImporterFlushBody', () => {
     ],
     ['a null alias', { ops: [{ op: 'upsert', item: { sourceId: 'a', title: 'A', body: 'x', aliases: [null] } }] }],
     ['a sparse ops array', { ops: Array(1) }],
-    ['a lone surrogate in a body', { ops: [{ op: 'upsert', item: { sourceId: 'a', title: 'A', body: '\ud800' } }] }],
     ['a lone surrogate in a state key', { ops: [], state: { '\udc00': '1' } }],
     ['an unknown item field', { ops: [{ op: 'upsert', item: { sourceId: 'a', title: 'A', body: 'x', pageId: 'p' } }] }],
     ['an unknown op field', { ops: [{ ...upsert, pageId: 'p' }] }],
@@ -248,7 +256,6 @@ describe('parseKnowledgeImporterFlushBody', () => {
       ['array properties', withItem({ properties: ['a'] })],
       ['a sparse array in properties', withItem({ properties: { list: Array(1) } })],
       ['a non-finite number in properties', withItem({ properties: { n: Number.NaN } })],
-      ['a lone surrogate in a property key', withItem({ properties: { '\ud800': 1 } })],
       [
         'a cycle in properties',
         withItem({

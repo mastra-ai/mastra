@@ -30,7 +30,7 @@ interface PanelSubjectFrameProps {
 function PanelSubjectFrame({ lead, icon, children }: PanelSubjectFrameProps & { children: ReactNode }) {
   const slotted = Boolean(icon || lead);
   return (
-    <div className={cn('flex h-control-sm min-w-0 flex-1 items-center gap-1', !slotted && 'ps-2')}>
+    <div className={cn('flex min-h-control-sm min-w-0 flex-1 items-start gap-1', !slotted && 'ps-2')}>
       {slotted ? (
         <span className="grid h-control-sm min-w-control-sm shrink-0 place-items-center *:col-start-1 *:row-start-1">
           {icon ? <span className={cn('flex items-center', lead && 'invisible')}>{icon}</span> : null}
@@ -42,12 +42,24 @@ function PanelSubjectFrame({ lead, icon, children }: PanelSubjectFrameProps & { 
   );
 }
 
-/** The side panel's heading: `lead` (e.g. a back button) over `icon`, then the title. */
+/**
+ * The side panel's heading: `lead` (e.g. a back button) over `icon`, then the title. The title takes up to two
+ * lines; beside a `lead` the panel shows something else than the card, so it keeps to one.
+ */
 export function PanelSubject({ lead, icon, title }: PanelSubjectFrameProps & { title?: string }) {
   return (
     <PanelSubjectFrame lead={lead} icon={icon}>
       {title ? (
-        <Txt as="h2" variant="body-sm" tone="ink" truncate className="min-w-0 flex-1" title={title}>
+        <Txt
+          as="h2"
+          variant="body-sm"
+          tone="ink"
+          truncate={Boolean(lead)}
+          lines={lead ? undefined : 2}
+          // Centers one line in the row; a second one grows it down, so the first never moves.
+          className="my-[calc((var(--spacing-control-sm)-1lh)/2)] min-w-0 flex-1"
+          title={title}
+        >
           {title}
         </Txt>
       ) : null}

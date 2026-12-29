@@ -39,6 +39,7 @@ import {
   toFeedbackOptions,
   toDatadogSpanId,
   LLMOBS_TRACE_ID_TAG,
+  LLMOBS_PARENT_ID_TAG,
 } from './utils';
 import type { DatadogSpanKind } from './utils';
 
@@ -75,6 +76,10 @@ type TraceState = {
   contexts: Map<string, { ddSpan: any; exported?: { traceId: string; spanId: string } }>;
   rootEnded: boolean;
   treeEmitted: boolean; // Whether the initial span tree has been emitted
+  /** Spans that started in this process and have not ended. */
+  open: Set<string>;
+  /** Spans rebuilt from a snapshot that another process started, and emits. */
+  remoteParents: Set<string>;
   createdAt: number;
   cleanupTimer?: ReturnType<typeof setTimeout>;
   maxLifetimeTimer?: ReturnType<typeof setTimeout>;
@@ -106,8 +111,15 @@ const REGULAR_CLEANUP_INTERVAL_MS = 1 * 60 * 1000;
  * of the APM trace a span joins. Under a parent span the tag is set on the
  * parent's trace for the synchronous emit only, and an upstream value is kept.
  * Without a parent, `emit` gets a context that starts a trace with the tag.
+ * `remoteParentId` is a Mastra span that another process emits: the context then
+ * names it as the parent, in APM and in LLM Observability.
  */
-function emitWithLlmObsTraceId(traceId: string, parent: any, emit: (childOf?: unknown) => void): void {
+function emitWithLlmObsTraceId(
+  traceId: string,
+  parent: any,
+  emit: (childOf?: unknown) => void,
+  remoteParentId?: string,
+): void {
   const llmObsTraceId = toLlmObsTraceId(traceId);
   if (!llmObsTraceId) return emit();
 
@@ -115,12 +127,14 @@ function emitWithLlmObsTraceId(traceId: string, parent: any, emit: (childOf?: un
     // The `log` format does not depend on the propagation styles that the app
     // extracts. The Datadog agent drops a span whose 64-bit trace ID is 0.
     const apmTraceId = llmObsTraceId.replace(/0{16}$/, '0000000000000001');
-    const childOf: any = tracer.extract('log', { dd: { trace_id: apmTraceId, span_id: '0' } });
+    const parentSpanId = remoteParentId ? toDatadogSpanId(remoteParentId) : '0';
+    const childOf: any = tracer.extract('log', { dd: { trace_id: apmTraceId, span_id: parentSpanId } });
     if (childOf) {
       // dd-trace discards a remote parent when DD_TRACE_PROPAGATION_BEHAVIOR_EXTRACT
       // is `restart` or `ignore`. This context is not from a remote service.
       childOf._isRemote = false;
       childOf._trace.tags[LLMOBS_TRACE_ID_TAG] = toLlmObsTraceIdTag(llmObsTraceId);
+      if (remoteParentId) childOf._trace.tags[LLMOBS_PARENT_ID_TAG] = parentSpanId;
     }
     return emit(childOf ?? undefined);
   }
@@ -320,6 +334,7 @@ export class DatadogExporter extends BaseExporter {
       switch (event.type) {
         case 'span_started':
           this.captureTraceContext(span);
+          this.getOrCreateTraceState(span.traceId).open.add(span.id);
           break;
 
         case 'span_updated':
@@ -338,6 +353,20 @@ export class DatadogExporter extends BaseExporter {
         spanName: event.exportedSpan?.name,
       });
     }
+  }
+
+  /**
+   * A span rebuilt from a snapshot. When another process started it, that process emits it and
+   * the root never ends here, so the spans that end under it are emitted with it as their parent.
+   */
+  onSpanRebuilt(span: AnyExportedSpan): void {
+    if (this.isDisabled || !(tracer as any).llmobs || !MASTRA_SPAN_ID.test(span.id)) return;
+    const state = this.getOrCreateTraceState(span.traceId);
+    if (!state.open.has(span.id) && !state.buffer.has(span.id) && !state.contexts.has(span.id)) {
+      state.remoteParents.add(span.id);
+    }
+    // Schedules the cleanup again, which getOrCreateTraceState cancelled.
+    this.tryEmitReadySpans(span.traceId);
   }
 
   /**
@@ -361,6 +390,7 @@ export class DatadogExporter extends BaseExporter {
       state.rootEnded = true;
     }
 
+    state.open.delete(span.id);
     state.buffer.set(span.id, span);
     this.tryEmitReadySpans(span.traceId);
   }
@@ -706,6 +736,8 @@ export class DatadogExporter extends BaseExporter {
       contexts: new Map<string, { ddSpan: any; exported?: { traceId: string; spanId: string } }>(),
       rootEnded: false,
       treeEmitted: false,
+      open: new Set<string>(),
+      remoteParents: new Set<string>(),
       createdAt: Date.now(),
       cleanupTimer: undefined,
       maxLifetimeTimer: undefined,
@@ -754,10 +786,7 @@ export class DatadogExporter extends BaseExporter {
     if (!state) return;
 
     // If tree hasn't been emitted yet, wait for root and emit as tree
-    if (!state.treeEmitted) {
-      // Wait until the root span has ended before emitting any spans
-      if (!state.rootEnded) return;
-
+    if (!state.treeEmitted && state.rootEnded) {
       // Build tree and emit recursively
       const tree = this.buildSpanTree(state.buffer);
       if (tree) {
@@ -769,9 +798,11 @@ export class DatadogExporter extends BaseExporter {
       // Clear the buffer and mark tree as emitted
       state.buffer.clear();
       state.treeEmitted = true;
-    } else {
+    } else if (state.treeEmitted || state.remoteParents.size > 0) {
       // Tree already emitted - handle late-arriving spans (e.g. fire-and-forget
-      // work like memory title generation that outlives the root span).
+      // work like memory title generation that outlives the root span). Spans
+      // under a parent that another process emits take the same path: their
+      // root does not end here, so each chain is emitted when its local root ends.
       // dd-trace derives LLMObs parent linkage only from an enclosing
       // llmobs.trace() callback - scope().activate() does not link LLMObs
       // parents - so emitting these spans one at a time flattens every chain
@@ -787,7 +818,9 @@ export class DatadogExporter extends BaseExporter {
           }
 
           const parentCtx = span.parentSpanId ? state.contexts.get(span.parentSpanId) : undefined;
-          if (span.parentSpanId && !parentCtx) {
+          const remoteParentId =
+            span.parentSpanId && state.remoteParents.has(span.parentSpanId) ? span.parentSpanId : undefined;
+          if (span.parentSpanId && !parentCtx && !remoteParentId) {
             continue;
           }
 
@@ -801,8 +834,11 @@ export class DatadogExporter extends BaseExporter {
                 emitWithLlmObsTraceId(traceId, parentCtx.ddSpan, () => this.emitSpanTree(subTree, state)),
               );
           } else {
-            emitWithLlmObsTraceId(traceId, tracer.scope().active(), childOf =>
-              this.emitSpanTree(subTree, state, undefined, childOf),
+            emitWithLlmObsTraceId(
+              traceId,
+              remoteParentId ? undefined : tracer.scope().active(),
+              childOf => this.emitSpanTree(subTree, state, undefined, childOf),
+              remoteParentId,
             );
           }
           emitted = true;
@@ -811,8 +847,10 @@ export class DatadogExporter extends BaseExporter {
       }
     }
 
-    // Schedule cleanup if root has ended and buffer is empty
-    if (state.rootEnded && state.buffer.size === 0 && !state.cleanupTimer) {
+    // Schedule cleanup if root has ended and buffer is empty. A root that another
+    // process holds does not end here: clean up when no span of the trace is open.
+    const done = state.rootEnded || (state.remoteParents.size > 0 && state.open.size === 0);
+    if (done && state.buffer.size === 0 && !state.cleanupTimer) {
       const timer = setTimeout(() => {
         const currentState = this.traceState.get(traceId);
         if (currentState) {
