@@ -148,23 +148,28 @@ test.describe('Session panel with a heavy session', () => {
     await panel.screenshot({ path: testInfo.outputPath('overview-expanded.png') });
   });
 
-  test('covers the chat when expanded, out of reach behind it, and gives it back', async ({ page }, testInfo) => {
+  test('fills the window when expanded, the chat out of reach behind it, and gives it back', async ({
+    page,
+  }, testInfo) => {
     const panel = await openPanel(page);
     await openChanges(panel);
     await transitionsEnd(page);
     const composer = page.getByRole('region', { name: 'Thread composer' });
+    const sidebar = page.locator('[data-slot="sidebar-panel"]');
     const before = { panel: await boxOf(panel), composer: await boxOf(composer) };
 
     await panel.getByRole('button', { name: 'Expand' }).click();
     await transitionsEnd(page);
-    expect((await boxOf(panel)).x).toBeLessThan(before.composer.x);
+    expect(await boxOf(panel)).toEqual({ x: 0, y: 0, ...page.viewportSize() });
     const prompt = composer.getByRole('textbox');
     await prompt.focus();
     await expect(prompt).not.toBeFocused();
+    await expect(sidebar).toBeHidden();
     await page.screenshot({ path: testInfo.outputPath('expanded.png') });
 
     await panel.getByRole('button', { name: 'Collapse' }).click();
     await transitionsEnd(page);
+    await expect(sidebar).toBeVisible();
     expect(await boxOf(panel)).toEqual(before.panel);
     expect(await boxOf(composer)).toEqual(before.composer);
   });

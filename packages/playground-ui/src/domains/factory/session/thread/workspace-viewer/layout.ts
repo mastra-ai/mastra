@@ -60,7 +60,7 @@ export const cardHeightClass = {
   compact: 'h-auto',
   /** The workspace beside the chat. */
   full: 'h-full',
-  /** The workspace over the chat. */
+  /** The workspace over the whole window. */
   expanded: 'h-full',
 };
 
@@ -73,7 +73,7 @@ const panelStackClass = 'flex flex-col gap-3';
 
 /** `cqh` of the page header's layer, which spans the page. The host sets `--chat-header-top` on
  * that layer; without a header there is no inset to leave. */
-export const cardTrackClass = `${panelStackClass} [--panel-room:calc(100cqh-2*var(--chat-header-top,0px))] h-(--panel-room)`;
+export const cardTrackClass = `${panelStackClass} [--panel-room:calc(100cqh-2*var(--chat-header-top,0px))] [[data-panel-expanded]_&]:[--panel-room:calc(100dvh-env(safe-area-inset-top))] h-(--panel-room)`;
 
 /** The cards under the first one: they keep their height while the first gives way and scrolls, until it is
  * down to 10rem. Only then do they give way too, never below their header rows. */
@@ -133,16 +133,16 @@ export const panelRevealClass = [
   motionClock,
 ].join(' ');
 
-/** The card from its folded pill to its width beside the chat, then over the whole page but its edges. */
+/** The card from its folded pill to its width beside the chat, then over the whole window. */
 export const cardRevealClass =
-  'w-[calc(100%+var(--panel-reveal)*(var(--panel-width)+var(--panel-expand)*(100cqw-2*var(--thread-edge)-var(--panel-width))-100%))]';
+  'w-[calc(100%+var(--panel-reveal)*(var(--panel-width)+var(--panel-expand)*(100vw-var(--panel-width))-100%))]';
 
 /** Laid out at the size the card is heading to, so the content doesn't reflow with every frame on the way there. */
 export const cardContentWidthClass = cn(
   // Floored at the dock threshold's width: folded, the content keeps one layout however the chat resizes.
   'w-[max(var(--workspace-files-card),var(--workspace-card-min))]',
   '[[data-panel-explorer]:not([data-panel-expanded])_&]:w-(--workspace-explorer-card)',
-  '[[data-panel-expanded]_&]:w-[calc(100cqw-2*var(--thread-edge))]',
+  '[[data-panel-expanded]_&]:w-screen',
 );
 
 export const reservedSpaceClass = {
@@ -151,5 +151,12 @@ export const reservedSpaceClass = {
   dock: `${panelRevealClass} left-[calc(var(--panel-reveal)*(var(--panel-width)+var(--thread-gutter)))]`,
   page: `${panelRevealClass} pe-[calc(var(--panel-reveal)*(var(--panel-width)+2*var(--thread-gutter)))]`,
 };
+
+/** Expanded, the dock leaves the page for the window's corner, so its card and its buttons fill the window together. */
+export const dockPositionClass = cn(
+  'relative',
+  '[[data-panel-expanded]_&]:fixed [[data-panel-expanded]_&]:right-(--dock-overhang) [[data-panel-expanded]_&]:left-auto',
+  '[[data-panel-expanded]_&]:top-[calc(env(safe-area-inset-top)+var(--dock-overhang))]',
+);
 
 export const cardMotionClass = `${motionClock} data-resized:duration-(--resize-dur)`;
