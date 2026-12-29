@@ -320,6 +320,7 @@ import { fireDurableAbortHooks, fireDurableErrorHooks } from './durable/utils/fi
 import { DurableProcessorRebuildError, rebuildProcessorPipeline } from './durable/utils/resolve-runtime';
 import { restoreCompletionPolicy } from './durable/utils/restore-completion';
 import { normalizeResumeGenerateArgs } from './durable/utils/resume-generate-args';
+import { adoptResumeReportCallbacks, callerReportCallbacks, runOptionSources } from './durable/utils/run-defaults';
 import { readRunThread, restoreRunMemoryContext } from './durable/utils/run-thread';
 import { hydrateMessageListState, latestMessageListState } from './durable/workflows/shared/message-list-state';
 import type { AgentRunLog, AgentRunOwner } from './execution-engine';
@@ -11813,7 +11814,12 @@ export class Agent<
         resourceId: memoryInfo?.resourceId ?? durableInput?.state?.resourceId ?? target?.resourceId,
         requestContext: restoreRequestContext(entries, undefined, liveContext, scopeGrant),
       },
-      { agent: this, agentVersionId: durableInput?.agentVersionId, logger: this.logger },
+      {
+        agent: this,
+        agentVersionId: durableInput?.agentVersionId,
+        logger: this.logger,
+        options: durableInput?.options,
+      },
     );
   }
 
@@ -13999,7 +14005,11 @@ export class Agent<
       // caller's. Both run (rather than the caller replacing the default) because
       // recoverActiveRuns() and automatic recovery always pass their own bookkeeping callbacks,
       // which must still run when a default callback throws.
-      const defaultOptions = await this.getDefaultOptions({ requestContext });
+      // The process running the step fires a default the run took from `defaultOptions`.
+      const agentDefaults: AgentExecutionOptionsBase<TOutput> | undefined = await this.getDefaultOptions({
+        requestContext,
+      });
+      const defaultOptions = callerReportCallbacks(agentDefaults, workflowInput.options?.optionSources);
       const onFinish = async (result: any) => {
         try {
           await defaultOptions?.onFinish?.(result);
@@ -14469,6 +14479,9 @@ export class Agent<
       // warm resume after recovery keeps returning scoringData without the
       // caller re-passing the option.
       returnScorerData: workflowInput.options?.returnScorerData,
+      // So a failure reported without the workflow input, such as one before a step runs, still reaches the
+      // run's defaultOptions.onError, which the recovered stream leaves to the process reporting it.
+      optionSources: workflowInput.options?.optionSources,
       mastra: this.#mastra,
       // The live model below makes resolveRuntimeDependencies skip its rebuild,
       // so processor hooks only get the agent if it is stored here.
@@ -15810,6 +15823,9 @@ export class Agent<
       const closeOnPersistedSuspend =
         methodType === 'stream' && closeOnSuspend && this.executionEngine.suspendPersistedOnReturn;
 
+      // The process running the step fires the report callbacks the run took from `defaultOptions`.
+      const reportCallbacks = callerReportCallbacks(options, workflowInput.options?.optionSources);
+
       // 3. Create the durable agent stream (subscribes to pubsub)
       const {
         output,
@@ -15833,17 +15849,17 @@ export class Agent<
         resourceId,
         onChunk: options?.onChunk,
         experimentalTransform: options?.experimentalTransform,
-        onStepFinish: options?.onStepFinish,
-        onFinish: options?.onFinish,
+        onStepFinish: reportCallbacks.onStepFinish,
+        onFinish: reportCallbacks.onFinish,
         onStreamFinished: scheduleAutoCleanup,
         onError: async error => {
-          await options?.onError?.(error);
+          await reportCallbacks.onError?.(error);
           scheduleAutoCleanup();
         },
         onSuspended: options?.onSuspended,
         onAbort: async data => {
           try {
-            await (options?.onAbort as ((event: any) => void | Promise<void>) | undefined)?.(data);
+            await (reportCallbacks.onAbort as ((event: any) => void | Promise<void>) | undefined)?.(data);
           } finally {
             scheduleAutoCleanup();
           }
@@ -16663,6 +16679,7 @@ export class Agent<
       throw error;
     }
     setExecutionClaim(resumeRequestContext, runId, executionFence.claim);
+    const resumeSources = runOptionSources(resolvedOptions, (resolvedOptions as any)[RESOLVED_DEFAULT_OPTIONS]);
     for (const reg of [entry, getRunRegistryEntry(runId, this.#mastra)]) {
       if (!reg) continue;
       reg.executionFence = executionFence;
@@ -16673,6 +16690,13 @@ export class Agent<
         reg.toolsSegment = undefined;
         reg.toolsRequestContext = undefined;
       }
+      // A failure reported for this resume fires the defaults callback the resume's reader leaves to the run.
+      adoptResumeReportCallbacks(
+        reg,
+        persistedInput?.options?.optionSources,
+        resumeSources,
+        (resolvedOptions as any)[RESOLVED_DEFAULT_OPTIONS],
+      );
     }
 
     // Install a fresh abort controller for the resumed segment. The original
@@ -16801,6 +16825,13 @@ export class Agent<
 
     // Same default-false semantics as the initial stream() path.
     const closeOnSuspend = (resolvedOptions as DurableAgentStreamOptions<TOutput>).closeOnSuspend ?? false;
+    // The run's step fires a default report callback the run took from `defaultOptions`. This resume's
+    // reader still fires a callback the resume passed.
+    const reportCallbacks = callerReportCallbacks(
+      resolvedOptions,
+      persistedInput?.options?.optionSources,
+      resumeSources,
+    );
 
     const {
       output,
@@ -16828,16 +16859,16 @@ export class Agent<
       onChunk: resolvedOptions.onChunk,
       experimentalTransform: resolvedOptions.experimentalTransform,
       hideSignals: resolvedOptions.hideSignals,
-      onStepFinish: resolvedOptions.onStepFinish,
-      onFinish: resolvedOptions.onFinish,
+      onStepFinish: reportCallbacks.onStepFinish,
+      onFinish: reportCallbacks.onFinish,
       onStreamFinished: scheduleAutoCleanup,
       onError: async error => {
-        await resolvedOptions.onError?.(error);
+        await reportCallbacks.onError?.(error);
         scheduleAutoCleanup();
       },
       onAbort: async data => {
         try {
-          await resolvedOptions.onAbort?.(data);
+          await reportCallbacks.onAbort?.(data);
         } finally {
           scheduleAutoCleanup();
         }

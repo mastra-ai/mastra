@@ -1065,15 +1065,20 @@ describe('InngestAgent parity surface', () => {
       });
     }
 
-    it('fires defaultOptions callbacks from stream() when none are passed at call time', async () => {
+    it('leaves defaultOptions callbacks to the step when none are passed at call time', async () => {
       const fired: string[] = [];
       const durableAgent = makeAgentWithDefaultCallbacks('default-callbacks-stream', fired);
       const sendSpy = stubInngestSend();
 
       const result = await durableAgent.stream([{ role: 'user', content: 'hi' }]);
       try {
+        // The step fires them wherever it runs, so the stream that started the run does not.
+        await vi.waitFor(() => expect(sendSpy).toHaveBeenCalled());
+        const { optionSources } = (sendSpy.mock.calls[0]![0] as any).data.inputData.options;
+        expect(optionSources).toMatchObject({ onStepFinish: 'defaults', onFinish: 'defaults' });
         await publishStepAndFinish(durableAgent, result.runId);
-        await vi.waitFor(() => expect(fired).toEqual(['default:onStepFinish', 'default:onFinish']));
+        expect(await result.output.finishReason).toBe('stop');
+        expect(fired).toEqual([]);
       } finally {
         result.cleanup();
         sendSpy.mockRestore();
@@ -1144,10 +1149,11 @@ describe('InngestAgent parity surface', () => {
 
       const result = await durableAgent.stream([{ role: 'user', content: 'hi' }]);
       try {
-        await publishStepAndFinish(durableAgent, result.runId);
-        await vi.waitFor(() => expect(fired).toHaveLength(1));
-        const dispatchedMaxSteps = (sendSpy.mock.calls[0]![0] as any).data.inputData.options.maxSteps;
-        expect(dispatchedMaxSteps).toBe(fired[0]);
+        await vi.waitFor(() => expect(sendSpy).toHaveBeenCalled());
+        const { maxSteps, optionSources } = (sendSpy.mock.calls[0]![0] as any).data.inputData.options;
+        expect(optionSources).toMatchObject({ onFinish: 'defaults' });
+        await globalRunRegistry.get(result.runId)?.defaultOnFinish?.({} as any);
+        expect(fired).toEqual([maxSteps]);
       } finally {
         result.cleanup();
         sendSpy.mockRestore();
@@ -1279,6 +1285,49 @@ describe('InngestAgent parity surface', () => {
           ([args]) => args.workflowName === InngestDurableStepIds.AGENTIC_LOOP,
         );
         expect(loopReads).toHaveLength(2);
+      } finally {
+        result.cleanup();
+        sendSpy.mockRestore();
+      }
+    });
+
+    it('calls the onError the Agent defaultOptions give a cold resume when its deadline passes before a worker runs it', async () => {
+      const reported: unknown[] = [];
+      const durableAgent = makeAgentWithDynamicDefaults('default-callbacks-resume-deadline', ({ requestContext }) => ({
+        onError: () => void reported.push(requestContext.get('caller')),
+      }));
+      (durableAgent as any).__setMastra({
+        getStorage: () => ({
+          getStore: async () => ({
+            loadWorkflowSnapshot: vi.fn().mockResolvedValue({
+              value: {},
+              // The run took onError from defaultOptions, so the resume's reader leaves it to the run.
+              context: {
+                input: {
+                  options: { optionSources: { onError: 'defaults' }, modelSettings: { timeout: { totalMs: 50 } } },
+                },
+              },
+              status: 'suspended',
+              suspendedPaths: { 'agentic-loop': ['agentic-loop'] },
+              requestContext: { caller: 'starter' },
+            }),
+            deleteWorkflowRunById: vi.fn(),
+          }),
+        }),
+      });
+      const sendSpy = stubInngestSend();
+      const runId = 'default-callbacks-resume-deadline-run';
+      expect(globalRunRegistry.get(runId)).toBeUndefined();
+
+      const result = await durableAgent.resume(
+        runId,
+        { approved: true },
+        { requestContext: new RequestContext([['caller', 'resumer']]) },
+      );
+      try {
+        await vi.waitFor(() => expect(reported).toHaveLength(1));
+        await new Promise(resolve => setTimeout(resolve, 50));
+        expect(reported).toEqual(['resumer']);
       } finally {
         result.cleanup();
         sendSpy.mockRestore();
@@ -2851,6 +2900,34 @@ describe('InngestAgent parity surface', () => {
       expect(hookCalled.mock.calls[0][0].error).toMatchObject({ message: 'inngest unavailable' });
     } finally {
       releaseOnError();
+      result.cleanup();
+      sendSpy.mockRestore();
+    }
+  });
+
+  it("calls the Agent's defaultOptions onError once for a run whose start event can't be sent", async () => {
+    const onError = vi.fn((_event: { error: unknown; eventId: string }) => {});
+    const agent = new Agent({
+      id: 'dispatch-failure-default-on-error',
+      name: 'dispatch-failure-default-on-error',
+      instructions: 'Test',
+      model: createMockModel() as any,
+      defaultOptions: { onError },
+    });
+    const durableAgent = createInngestAgent({ agent, inngest });
+    (durableAgent.pubsub as any).inner = new EventEmitterPubSub();
+    const sendSpy = vi.spyOn(inngest as any, 'send').mockRejectedValue(new Error('inngest unavailable'));
+
+    const result = await durableAgent.stream([{ role: 'user', content: 'hi' }]);
+    try {
+      await vi.waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
+      expect(onError.mock.calls[0][0]).toMatchObject({
+        error: { message: 'inngest unavailable' },
+        eventId: `${result.runId}:error`,
+      });
+      await new Promise(resolve => setTimeout(resolve, 50));
+      expect(onError).toHaveBeenCalledTimes(1);
+    } finally {
       result.cleanup();
       sendSpy.mockRestore();
     }

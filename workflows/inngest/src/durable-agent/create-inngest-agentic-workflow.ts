@@ -1,4 +1,9 @@
-import { buildDeferredStepFinishChunk, durableStopConditionSteps, withoutRunHookParts } from '@internal/core/durable';
+import {
+  buildDeferredStepFinishChunk,
+  durableStopConditionSteps,
+  withoutReportParts,
+  withoutRunHookParts,
+} from '@internal/core/durable';
 import {
   createDurableBackgroundTaskCheckStep,
   createDurableGoalStep,
@@ -24,6 +29,10 @@ import {
   baseIterationStateSchema,
   createBaseIterationStateUpdate,
   diffResponseMessages,
+  durableFinishEvent,
+  durableReportModel,
+  durableReportSteps,
+  durableStepFinishEvent,
   AGENT_STREAM_TOPIC,
   resolveDurableToolCallConcurrency,
   executeDurableAgentScorers,
@@ -279,7 +288,11 @@ function createResumeClaimReleaseFunction(inngest: Inngest, workflow: InngestWor
             scopeGrant,
           ),
         };
-        const agentLookup = { agentVersionId: input.agentVersionId, logger: mastra?.getLogger?.() };
+        const agentLookup = {
+          agentVersionId: input.agentVersionId,
+          logger: mastra?.getLogger?.(),
+          options: input.options,
+        };
         report = () =>
           cancelled
             ? fireDurableAbortHooks(hookEvent, agentLookup)
@@ -558,6 +571,7 @@ function createAgenticLoopWorkflow(options: InngestDurableAgenticWorkflowOptions
         if (state.lastStepResult?.reason !== 'error') {
           recordCompletedStepsUsage(state.runId, mastra, state.accumulatedUsage);
         }
+        const initData = params.getInitData() as DurableAgenticWorkflowInput;
 
         const emitStepFinish = async (isContinued: boolean) => {
           if (state.lastStepResult) {
@@ -576,8 +590,30 @@ function createAgenticLoopWorkflow(options: InngestDurableAgenticWorkflowOptions
             const nextCursor: ResponseMessagesCursor | null = await step.run(
               `emit-step-finish-${state.runId}-${state.iterationCount}`,
               async () => {
+                let list: MessageList | undefined;
+                let cursor: ResponseMessagesCursor | null = null;
+                try {
+                  list = new MessageList({}).deserialize(state.messageListState);
+                  if (pubsub) {
+                    const producer = `inngest:${state.runId}:${inngestRunId ?? ''}`;
+                    let sent: ResponseMessagesCursor | { producer: string } =
+                      previousCursor?.producer === producer ? previousCursor : { producer };
+                    // A reader that attaches mid-run on a bus that keeps no history can only place whole lists.
+                    if ('fingerprints' in sent && !pubsub.__replaysTopic(AGENT_STREAM_TOPIC(state.runId))) {
+                      sent = { ...sent, fingerprints: [] };
+                    }
+                    const result = diffResponseMessages(sent, list.get.response.aiV5.model());
+                    deferredChunk.payload._durableResponseMessagesDiff = result.diff;
+                    cursor = result.cursor;
+                  }
+                } catch (error) {
+                  mastra
+                    ?.getLogger?.()
+                    ?.warn?.(`[InngestDurableAgent] Could not rebuild step-finish messages: ${error}`);
+                }
                 // In the memoized step, so a replay does not report the step again, and before the chunk,
-                // so run hooks finish before the caller's onStepFinish, as on the regular loop.
+                // so run hooks and the defaults' onStepFinish finish before the caller's onStepFinish, as on
+                // the regular loop.
                 await fireDurableStepFinishHooks(
                   {
                     mastra,
@@ -597,35 +633,27 @@ function createAgenticLoopWorkflow(options: InngestDurableAgenticWorkflowOptions
                     ),
                   },
                   {
-                    agentVersionId: (params.getInitData() as DurableAgenticWorkflowInput).agentVersionId,
+                    agentVersionId: initData.agentVersionId,
                     logger: mastra?.getLogger?.(),
+                    options: state.options ?? initData.options,
+                    stepContext: params.requestContext,
                   },
                   {
                     finishReason: deferredChunk.payload?.stepResult?.reason ?? 'unknown',
                     steps: state.accumulatedSteps,
                     accumulatedUsage: state.accumulatedUsage,
                     servedBy: state.lastResponse?.servedBy,
+                    report: () =>
+                      durableStepFinishEvent({
+                        runId: state.runId,
+                        runSteps: state.accumulatedSteps,
+                        chunk: deferredChunk,
+                        messageList: list,
+                        model: durableReportModel(initData.modelConfig),
+                      }),
                   },
                 );
                 if (!pubsub) return null;
-                let cursor: ResponseMessagesCursor | null = null;
-                try {
-                  const list = new MessageList({}).deserialize(state.messageListState);
-                  const producer = `inngest:${state.runId}:${inngestRunId ?? ''}`;
-                  let sent: ResponseMessagesCursor | { producer: string } =
-                    previousCursor?.producer === producer ? previousCursor : { producer };
-                  // A reader that attaches mid-run on a bus that keeps no history can only place whole lists.
-                  if ('fingerprints' in sent && !pubsub.__replaysTopic(AGENT_STREAM_TOPIC(state.runId))) {
-                    sent = { ...sent, fingerprints: [] };
-                  }
-                  const result = diffResponseMessages(sent, list.get.response.aiV5.model());
-                  deferredChunk.payload._durableResponseMessagesDiff = result.diff;
-                  cursor = result.cursor;
-                } catch (error) {
-                  mastra
-                    ?.getLogger?.()
-                    ?.warn?.(`[InngestDurableAgent] Could not rebuild step-finish messages: ${error}`);
-                }
                 await emitChunkEvent(pubsub, state.runId, deferredChunk);
                 return cursor;
               },
@@ -684,7 +712,7 @@ function createAgenticLoopWorkflow(options: InngestDurableAgenticWorkflowOptions
             mastra,
             runId: state.runId,
             agentId: state.agentId,
-            agentVersionId: (params.getInitData() as DurableAgenticWorkflowInput).agentVersionId,
+            agentVersionId: initData.agentVersionId,
             options: state.options,
             requestContext: () =>
               restoreRequestContext(
@@ -873,7 +901,7 @@ function createAgenticLoopWorkflow(options: InngestDurableAgenticWorkflowOptions
                 : state.runAborted
                   ? 'abort'
                   : (state.lastStepResult?.reason ?? 'unknown'),
-              steps: state.accumulatedSteps.map(withoutRunHookParts),
+              steps: state.accumulatedSteps.map(step => withoutRunHookParts(withoutReportParts(step))),
             },
           });
           const textRewritten = !!lastStep && finishResult.outputTextChanged;
@@ -1063,6 +1091,13 @@ function createAgenticLoopWorkflow(options: InngestDurableAgenticWorkflowOptions
             });
           }
 
+          const finishData = {
+            output: finalOutput.output,
+            stepResult: finalOutput.stepResult,
+            ...(textRewritten && { textRewritten }),
+            ...(stopCause && { stopCause }),
+          };
+
           // Read before FINISH: once the run ends, the caller can drop its registry entry.
           const finishEntry = getRunRegistryEntry(state.runId, mastra);
           const hookEvent = {
@@ -1082,6 +1117,9 @@ function createAgenticLoopWorkflow(options: InngestDurableAgenticWorkflowOptions
             agent: finishEntry?.agent,
             agentVersionId: initData.agentVersionId,
             logger: mastra?.getLogger?.(),
+            options: state.options ?? initData.options,
+            stepContext: requestContext,
+            entry: finishEntry,
           };
 
           // Memory is saved above, so the deadline error goes out after the turn is stored. The caller's
@@ -1089,21 +1127,38 @@ function createAgenticLoopWorkflow(options: InngestDurableAgenticWorkflowOptions
           if (pubsub && deadlineError) {
             await emitErrorEvent(pubsub, state.runId, deadlineError);
           } else if (pubsub) {
-            await emitFinishEvent(pubsub, state.runId, {
-              output: finalOutput.output,
-              stepResult: finalOutput.stepResult,
-              ...(textRewritten && { textRewritten }),
-              ...(stopCause && { stopCause }),
-            });
+            await emitFinishEvent(pubsub, state.runId, finishData);
           }
 
-          // After FINISH, so a slow hook can't keep the caller waiting past the run's deadline and fail a run
-          // that finished. This step is memoized, so a replay does not report the run again.
+          // After FINISH, so a slow hook or defaults callback can't keep the caller waiting past the run's
+          // deadline and fail a run that finished. This step is memoized, so a replay does not report the run
+          // again.
           if (!deadlineError) {
             await fireDurableFinishHooks(hookEvent, agentLookup, {
               finishReason: finalOutput.stepResult.reason,
               text: finalText ?? '',
               accumulatedUsage: state.accumulatedUsage,
+              report: async () =>
+                durableFinishEvent<any>({
+                  runId: state.runId,
+                  model: durableReportModel(initData.modelConfig),
+                  data: finishData,
+                  steps: await durableReportSteps(finalOutput.output.steps, state.runId),
+                  messages: finishResult.finishMessages?.nonUser ?? [],
+                  object: finishResult.object,
+                  usedFallbackValue: undefined,
+                  error: undefined,
+                  request: undefined,
+                  response: {
+                    id: state.lastResponse?.id,
+                    modelId: state.lastResponse?.modelId,
+                    messages: finishResult.finishMessages?.nonUser ?? [],
+                  },
+                }),
+              reportAbort: async () => ({
+                steps: await durableReportSteps(finalOutput.output.steps),
+                text: finalText ?? '',
+              }),
             });
           } else if (state.lastStepResult?.reason !== 'error') {
             // A model step that failed has already reported the failure.

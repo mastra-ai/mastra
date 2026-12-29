@@ -53,6 +53,23 @@ export function expandDurableStepContent(content: unknown[], toolResults: Durabl
   });
 }
 
+/**
+ * A step record without the reasoning, sources and emitted tool arguments it keeps for report callbacks fired by
+ * another process. Other readers get the step as they did before the record held them.
+ */
+export function withoutReportParts<T>(step: T): T {
+  if (!step || typeof step !== 'object' || !('reasoning' in step || 'sources' in step || 'emittedToolArgs' in step)) {
+    return step;
+  }
+  const {
+    reasoning: _reasoning,
+    sources: _sources,
+    emittedToolArgs: _emittedToolArgs,
+    ...rest
+  } = step as T & { reasoning?: unknown; sources?: unknown; emittedToolArgs?: unknown };
+  return rest as T;
+}
+
 // Fields a step's tool-result records keep only for the run hooks.
 const RUN_HOOK_FIELDS = ['emittedResult', 'hiddenFromRunHooks'];
 
@@ -81,7 +98,7 @@ export function withoutRunHookParts<T>(step: T): T {
 /** Step records with their full content, for callers that hand them to user code. */
 export function expandDurableSteps<T>(steps: T[]): T[] {
   return steps.map(record => {
-    const step = withoutRunHookParts(record);
+    const step = withoutRunHookParts(withoutReportParts(record));
     const s = step as { content?: unknown; toolResults?: DurableToolResultRecord[] };
     return Array.isArray(s?.content) ? { ...step, content: expandDurableStepContent(s.content, s.toolResults) } : step;
   });

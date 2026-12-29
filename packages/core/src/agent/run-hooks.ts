@@ -165,7 +165,8 @@ export function runHookLevels(
 
 class RunHookTimeoutError extends Error {}
 
-async function attempt(hook: () => unknown) {
+/** Runs `hook`, rejecting when it hasn't settled within 30 seconds. */
+export async function attempt(hook: () => unknown) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(
