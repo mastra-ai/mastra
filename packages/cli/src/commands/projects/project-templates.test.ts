@@ -168,6 +168,25 @@ describe('project templates', () => {
     expect(phases.find(phase => phase.key === 'model')?.nextPhases).not.toContain('audit');
   });
 
+  it('hands findings from Red Team to Blue Team through one Linear project, with a person at each end', () => {
+    const [red, blue] = ['red-team.project.yaml', 'blue-team.project.yaml'].map(
+      file => parseProjectConfig(file, readFileSync(join(dir, file), 'utf8')) as Template,
+    );
+    const project = 'Red Team Findings';
+    expect(red!.skills!['hand-off-a-finding']!.instructions).toContain(`"${project}"`);
+    expect(blue!.skills!['bring-in-red-team-findings']!.instructions).toContain(`"${project}"`);
+    // Unfixed findings must not be copied into Knowledge, which every agent reads.
+    expect(blue!.importers!.tickets).toMatchObject({ settings: { excludeProjects: [project] } });
+
+    const assessments = red!.factory!.boards!['security-assessments']!.phases;
+    const agentMoves = assessments.flatMap(phase => (phase.outcomes ?? []).map(({ to }) => to));
+    expect(agentMoves).not.toContain('hand-off');
+    const maintenance = blue!.factory!.boards!['security-maintenance']!.phases;
+    expect(maintenance[0]).toMatchObject({ key: 'intake', kind: 'resting' });
+    expect(maintenance.find(phase => phase.key === 'fix')?.autoStart).toBeUndefined();
+    expect(blue!.agents!.compliance!.builtinTools).not.toContain('factory_transition_work_item');
+  });
+
   it.each(templates)('%s gives agents the tools their instructions and skills name', file => {
     const config = parseProjectConfig(file, readFileSync(join(dir, file), 'utf8')) as Template;
     for (const [key, agent] of Object.entries(config.agents ?? {})) {
@@ -177,7 +196,7 @@ describe('project templates', () => {
       ].join();
       const named =
         text.match(
-          /\b((factory|slack|incident_io|vanta|github|agent)_[a-z_]+|run_query|list_tables|get_table_schema)\b/g,
+          /\b((factory|slack|incident_io|vanta|linear|github|agent)_[a-z_]+|run_query|list_tables|get_table_schema)\b/g,
         ) ?? [];
       const granted = [
         ...(agent.builtinTools ?? []),
