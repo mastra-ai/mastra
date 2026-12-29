@@ -27,7 +27,7 @@ type Template = {
       skills?: string[];
     }
   >;
-  skills?: Record<string, { name: string }>;
+  skills?: Record<string, { name: string; instructions: string }>;
   connections?: Record<string, { provider: string }>;
   importers?: Record<string, { connection: string }>;
   githubApps?: Record<string, unknown>;
@@ -132,6 +132,28 @@ describe('project templates', () => {
     const config = parseProjectConfig(file, readFileSync(join(dir, file), 'utf8')) as Template;
     for (const { skills = [], recordLearnings = false } of Object.values(config.agents ?? {})) {
       expect(recordLearnings).toBe(skills.includes('record-learnings'));
+    }
+  });
+
+  it.each(templates)('%s gives agents the tools their instructions and skills name', file => {
+    const config = parseProjectConfig(file, readFileSync(join(dir, file), 'utf8')) as Template;
+    for (const [key, agent] of Object.entries(config.agents ?? {})) {
+      const text = [
+        agent.instructions,
+        ...(agent.skills ?? []).map(skill => config.skills?.[skill]?.instructions),
+      ].join();
+      const named = text.match(/\b(factory|slack|incident_io|vanta|github|agent)_[a-z_]+\b/g) ?? [];
+      const granted = [
+        ...(agent.builtinTools ?? []),
+        ...Object.values(agent.connections ?? {}).flatMap(
+          connection => (connection as { allowTools?: string[] }).allowTools ?? [],
+        ),
+        // Every Factory phase run gets this one.
+        'factory_report_outcome',
+        // A field of an incident, not a tool.
+        'slack_channel_id',
+      ];
+      expect({ key, missing: named.filter(tool => !granted.includes(tool)) }).toEqual({ key, missing: [] });
     }
   });
 
