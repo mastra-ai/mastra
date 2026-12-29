@@ -759,7 +759,16 @@ export class WorkflowsStorageMongoDB extends WorkflowsStorage {
     };
     if (!summary) return entries.find(filter, { session }).toArray();
     // A patched step is summarized from its patched result, so it is read in full.
-    const patched = await entries.distinct('step_id', { ...entryKey(run), kind: 'step-patch' }, { session });
+    // Grouped, because a transaction can't run `distinct` on a sharded collection.
+    const patchedSteps = await entries
+      .aggregate<{ _id: string }>(
+        [{ $match: { ...entryKey(run), kind: 'step-patch' } }, { $group: { _id: '$step_id' } }],
+        {
+          session,
+        },
+      )
+      .toArray();
+    const patched = patchedSteps.map(step => step._id);
     const summarized = {
       $and: [{ $eq: ['$status', 'success'] }, { $not: { $in: ['$step_id', { $literal: ['input', ...patched] }] } }],
     };

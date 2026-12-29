@@ -135,9 +135,9 @@ describe.skipIf(!process.env.MONGODB_REPLICA_SET_URL)('MongoDB storage v2 runs',
     const idle = await startRun({ state: { from: 'idle' } });
     const child = await startRun({ stateBase: versionOf(idle) });
     const runs = client.db(dbName).collection('mastra_workflow_runs');
-    await runs.updateOne({ run_id: idle.runId }, { $set: { updatedAt: new Date(Date.now() - 60_000) } });
+    await runs.updateOne({ run_id: idle.runId }, { $set: { updatedAt: new Date(Date.now() - 2 * 86_400_000) } });
 
-    const results = await workflows.prune({ workflowSnapshot: { maxAge: '30s' } });
+    const results = await workflows.prune({ workflowSnapshot: { maxAge: '1d' } });
 
     expect(results.map(({ table, deleted }) => [table, deleted])).toEqual([
       ['mastra_workflow_snapshot', 0],
