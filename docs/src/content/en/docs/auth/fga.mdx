@@ -267,6 +267,8 @@ class MyFGAProvider implements IFGAProvider {
 }
 ```
 
+During a [durable agent](/docs/signals/running-across-processes#durable-agents-on-shared-storage) run, Mastra reuses a thread memory check's result within one process instead of calling your provider again. A check is reused only for the same permission, thread, user, actor, `organizationId`, and scopes in `requestContext`. If your provider reads other `requestContext` values, a later check in the same run can get a result decided under earlier values. Base memory decisions on those inputs, or check the other values in application code.
+
 :::note
 See the [`IFGAProvider` reference](/reference/auth/fga) for every method, parameter, and the `ActorSignal` type.
 :::
