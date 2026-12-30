@@ -1,3 +1,4 @@
+import { alignStoredAgentModelList } from '@internal/core/stored-agents';
 import { Memory } from '@mastra/memory';
 import { Agent } from '@mastra/core/agent';
 import type { AgentInstructions, ToolsInput } from '@mastra/core/agent';
@@ -25,6 +26,7 @@ import type {
   StorageConditionalField,
   StorageDefaultOptions,
   StorageModelConfig,
+  StorageModelListEntry,
   AgentInstructionBlock,
   StoredProcessorGraph,
   StorageWorkspaceRef,
@@ -48,6 +50,21 @@ import type { StorageAdapter } from './base';
 import { EditorMCPNamespace } from './mcp';
 import { createVersionFromSnapshotUpdate, getProvidedSnapshotFields } from './versioned-update';
 import { computeInlineWorkspaceIdentity } from './workspace-identity';
+
+/** What a stored agent runs: its saved `model` first, then the other models of its saved list, in order. */
+function modelThenSavedList(model: StorageModelConfig, modelList: StorageModelListEntry[]) {
+  const primary = `${model.provider}/${model.name}`;
+  const saved = modelList.map(({ id, provider, modelId, enabled, maxRetries }) => ({
+    id,
+    model: `${provider}/${modelId}`,
+    enabled,
+    maxRetries,
+  }));
+  return [
+    { ...saved.find(entry => entry.model === primary), model: primary, enabled: true },
+    ...saved.filter(entry => entry.model !== primary),
+  ];
+}
 
 type AgentEditorConfig =
   | false
@@ -292,6 +309,7 @@ export class EditorAgentNamespace extends CrudEditorNamespace<
         parentIdField: 'agentId',
         snapshotFields: AGENT_SNAPSHOT_CONFIG_FIELDS,
         providedConfig,
+        resolveConfig: this.getCodeDefinedAgent(input.id) ? undefined : alignStoredAgentModelList,
       });
     }
 
@@ -349,7 +367,7 @@ export class EditorAgentNamespace extends CrudEditorNamespace<
       return existingCodeAgent;
     }
 
-    return super.create(finalInput);
+    return super.create({ ...finalInput, ...alignStoredAgentModelList(finalInput, {}) });
   }
 
   /**
@@ -1142,6 +1160,11 @@ export class EditorAgentNamespace extends CrudEditorNamespace<
       }
       model = `${staticModelConfig.provider}/${staticModelConfig.name}`;
     }
+    // A function, so Studio shows the list as read-only: an edit there would change the live agent without being saved.
+    const runList =
+      staticModelConfig && storedAgent.modelList?.length
+        ? modelThenSavedList(staticModelConfig, storedAgent.modelList)
+        : undefined;
 
     // Default options (object): accumulate by merging from all matching variants.
     // When the model is conditional, defaultOptions must also be dynamic so that
@@ -1246,7 +1269,7 @@ export class EditorAgentNamespace extends CrudEditorNamespace<
       description: storedAgent.description,
       metadata: storedAgent.metadata,
       instructions: instructions ?? '',
-      model,
+      model: runList ? () => runList : model,
       memory,
       tools,
       workflows,

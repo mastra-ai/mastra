@@ -4,7 +4,7 @@
 Mastra Engineering
 December 2026
 
-This catalog is an index for React performance and quality guidance used by agents and LLMs. It contains 29 rules across 9 categories, prioritized by impact. The canonical guidance — detailed explanations, incorrect vs. correct examples, review smells, and impact metrics — lives in `references/rules/*.md`.
+This catalog is an index for React performance and quality guidance used by agents and LLMs. It contains 30 rules across 9 categories, prioritized by impact. The canonical guidance — detailed explanations, incorrect vs. correct examples, review smells, and impact metrics — lives in `references/rules/*.md`.
 
 ## How to Use This Catalog
 
@@ -19,7 +19,7 @@ This catalog is an index for React performance and quality guidance used by agen
 | 1        | Eliminating Waterfalls    | CRITICAL                      | 1          |
 | 2        | Bundle Size Optimization  | CRITICAL                      | 2          |
 | 3        | Client-Side Data Fetching | MEDIUM-HIGH                   | 1          |
-| 4        | Re-render Optimization    | MEDIUM                        | 7          |
+| 4        | Re-render Optimization    | MEDIUM                        | 8          |
 | 5        | Rendering Performance     | MEDIUM                        | 2          |
 | 6        | JavaScript Performance    | LOW-MEDIUM                    | 3          |
 | 7        | Component Structure       | MEDIUM-HIGH (maintainability) | 9          |
@@ -72,6 +72,7 @@ This catalog is an index for React performance and quality guidance used by agen
 | `rerender-no-usememo-usecallback`          | Do Not Add useMemo or useCallback                                  | MEDIUM      | Never introduce `useMemo` or `useCallback`; leave memoization decisions to developers with profiler evidence.     | `references/rules/rerender-no-usememo-usecallback.md`          |
 | `rerender-no-setstate-in-render-or-effect` | Do Not setState During Render or Effects                           | MEDIUM-HIGH | Derive values during render or move state ownership to an intermediate component instead of syncing with setters. | `references/rules/rerender-no-setstate-in-render-or-effect.md` |
 | `rerender-no-actions-in-effects`           | Fire User Actions from Handlers, Never from Effects                | HIGH        | Fire user-caused writes from the handler or a route `action`, never from `useEffect`; no `useRef` run-once guard. | `references/rules/rerender-no-actions-in-effects.md`           |
+| `rerender-one-writer-per-state`            | Fix Timing Bugs by Removing a Writer                               | HIGH        | Find who else writes the state and remove a writer before adding a flag, ref, effect, or prop to order them.      | `references/rules/rerender-one-writer-per-state.md`            |
 
 ### 5. Rendering Performance
 

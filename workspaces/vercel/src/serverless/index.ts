@@ -478,7 +478,7 @@ export class VercelServerlessSandbox extends MastraSandbox {
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${this._token}`,
-        ...((options.headers as Record<string, string>) ?? {}),
+        ...(options.headers ?? {}),
       },
     });
   }

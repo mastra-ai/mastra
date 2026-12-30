@@ -182,6 +182,31 @@ describe('AgentController ↔ Mastra registration', () => {
     expect(mastra.listAgentControllers()).toEqual({});
   });
 
+  it('does not resolve inherited Object.prototype names as controllers', () => {
+    const controller = createTestController({ id: 'code-controller', storage: new InMemoryStore() });
+    const mastra = new Mastra({ agentControllers: { code: controller } });
+
+    for (const key of ['toString', 'constructor', 'hasOwnProperty', '__proto__']) {
+      expect(mastra.getAgentController(key)).toBeUndefined();
+      expect(mastra.getAgentControllerById(key)).toBeUndefined();
+      expect(mastra.getHarness(key)).toBeUndefined();
+    }
+
+    // Registered keys and ids keep resolving.
+    expect(mastra.getAgentController('code')).toBe(controller);
+    expect(mastra.getAgentControllerById('code-controller')).toBe(controller);
+    expect(mastra.getAgentControllerById('code')).toBe(controller);
+  });
+
+  it.each(['toString', '__proto__'])('resolves a controller registered under the inherited name %s', key => {
+    const controller = createTestController({ id: 'code-controller', storage: new InMemoryStore() });
+    const mastra = new Mastra({ agentControllers: { [key]: controller } });
+
+    expect(mastra.getAgentController(key)).toBe(controller);
+    expect(mastra.getAgentControllerById(key)).toBe(controller);
+    expect(Object.keys(mastra.listAgentControllers())).toEqual([key]);
+  });
+
   it('inherits the parent Mastra storage when registered', async () => {
     const parentStore = new InMemoryStore();
     // The controller is given a *different* store in its own config; once

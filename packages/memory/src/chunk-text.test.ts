@@ -2,17 +2,6 @@ import { InMemoryStore } from '@mastra/core/storage';
 import { describe, it, expect, vi } from 'vitest';
 import { Memory } from './index';
 
-// Mock embedMany across AI SDK versions so constructing Memory does no network I/O.
-vi.mock('@internal/ai-v6', () => ({
-  embedMany: vi.fn().mockResolvedValue({ embeddings: [[0.1, 0.2]], usage: { tokens: 1 } }),
-}));
-vi.mock('@internal/ai-sdk-v5', () => ({
-  embedMany: vi.fn().mockResolvedValue({ embeddings: [[0.1, 0.2]], usage: { tokens: 1 } }),
-}));
-vi.mock('@internal/ai-sdk-v4', () => ({
-  embedMany: vi.fn().mockResolvedValue({ embeddings: [[0.1, 0.2]], usage: { tokens: 1 } }),
-}));
-
 function createMemory() {
   return new Memory({
     storage: new InMemoryStore(),

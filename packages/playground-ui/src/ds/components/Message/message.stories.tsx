@@ -25,6 +25,8 @@ const meta: Meta<typeof Message> = {
   component: Message,
   parameters: {
     layout: 'padded',
+    // The stories lay out their own examples, so there are no props to change here.
+    controls: { disable: true },
     docs: {
       description: {
         component:
@@ -65,7 +67,7 @@ export const Factory: Story = {
           </MessageActions>
         }
       >
-        <MarkdownRenderer className="my-3">{answer}</MarkdownRenderer>
+        <MarkdownRenderer>{answer}</MarkdownRenderer>
       </Message>
     </>
   ),
@@ -127,6 +129,7 @@ export const Studio: Story = {
   },
 };
 
+/** Someone else wrote it, so it carries their avatar and where it came from. */
 export const OtherSender: Story = {
   render: () => (
     <Message
@@ -146,6 +149,7 @@ export const OtherSender: Story = {
   ),
 };
 
+/** Sent while the agent is working, and not taken up yet: its border is dashed. */
 export const Pending: Story = {
   render: () => (
     <Message from="user" pending footer={<MessageMetadata>Steering…</MessageMetadata>}>
@@ -160,6 +164,9 @@ export const Group: Story = {
     <Card>
       <CardContent>
         <MessageGroup>
+          <Message from="assistant">
+            <MarkdownRenderer>What can I help with?</MarkdownRenderer>
+          </Message>
           <Message from="user">
             <MarkdownRenderer>{question}</MarkdownRenderer>
           </Message>
@@ -169,17 +176,27 @@ export const Group: Story = {
           <Message from="user">
             <MarkdownRenderer>Ship it.</MarkdownRenderer>
           </Message>
+          <Message from="assistant">
+            <MarkdownRenderer>Shipped.</MarkdownRenderer>
+          </Message>
         </MessageGroup>
       </CardContent>
     </Card>
   ),
   play: async ({ canvasElement }) => {
-    const [first, second, third] = Array.from(canvasElement.querySelectorAll<HTMLElement>('[data-slot="message"]'));
-    if (!first || !second || !third) throw new Error('Expected three messages in the group');
-    await expect(getComputedStyle(first).marginTop).toBe('0px');
-    await expect(getComputedStyle(second).marginBottom).toBe('12px');
-    await expect(getComputedStyle(third).marginTop).toBe('12px');
-    await expect(getComputedStyle(third).marginBottom).toBe('0px');
+    const group = canvasElement.querySelector('[data-slot="message-group"]')?.getBoundingClientRect();
+    // What a message draws, without its margins: a bubble with its padding, or prose down to its footer.
+    const drawn = Array.from(canvasElement.querySelectorAll('[data-slot="message"]'), message => {
+      const isUser = message.getAttribute('data-from') === 'user';
+      const start = isUser ? message : message.querySelector('.mastra-markdown');
+      const end = isUser || message.querySelector('[data-slot="message-content"] + div') ? message : start;
+      return { top: start?.getBoundingClientRect().top ?? 0, bottom: end?.getBoundingClientRect().bottom ?? 0 };
+    });
+    await expect(drawn[0]?.top).toBe(group?.top);
+    await expect(drawn.at(-1)?.bottom).toBe(group?.bottom);
+    await expect(drawn.slice(1).map((message, index) => message.top - (drawn[index]?.bottom ?? 0))).toEqual([
+      24, 24, 24, 24,
+    ]);
   },
 };
 
@@ -203,6 +220,7 @@ export const Flush: Story = {
   },
 };
 
+/** Long links wrap, and code scrolls inside its block. */
 export const LongContent: Story = {
   render: () => (
     <Message from="user">

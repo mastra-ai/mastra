@@ -12,15 +12,15 @@ overrides:
   jsondiffpatch: 0.7.6
   proxy-addr: 2.0.8
   '@fastify/proxy-addr@<=5.1.0': 5.1.1
-  qs: 6.16.1
-  'qs@>=6.7.0 <6.16.0': 6.16.1
+  qs: 6.16.2
+  'qs@>=6.7.0 <6.16.2': 6.16.2
   fast-uri: 3.1.9
   'fast-uri@<3.1.8': 3.1.9
   'fast-uri@>=4.0.0 <4.2.3': 4.2.3
-  'brace-expansion@>=1.0.0 <1.1.21': 1.1.21
-  'brace-expansion@>=2.0.0 <2.1.7': 2.1.7
-  'brace-expansion@>=4.0.0 <5.0.12': 5.0.12
-  'hono@<4.13.8': 4.13.16
+  'brace-expansion@>=1.0.0 <1.1.22': 1.1.22
+  'brace-expansion@>=2.0.0 <2.1.8': 2.1.8
+  'brace-expansion@>=4.0.0 <5.0.13': 5.0.13
+  'hono@<4.13.23': 4.13.23
   'ip-address@<10.7.1': 10.7.4
   'js-yaml@>=3.0.0 <3.15.2': 3.15.2
   'js-yaml@>=4.0.0 <4.3.2': 4.3.2

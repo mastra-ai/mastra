@@ -1,4 +1,5 @@
 import type { SceneProps } from './scene-style';
+import './no-charges-scene.css';
 
 export function NoChargesScene({ id }: SceneProps) {
   return (

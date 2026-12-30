@@ -1,6 +1,12 @@
 import type { ExperimentTargetType, ListDatasetsParams, MastraClient } from '@mastra/client-js';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
-import type { InfiniteData, QueryKey, UseInfiniteQueryResult, UseQueryResult } from '@tanstack/react-query';
+import type {
+  InfiniteData,
+  QueryKey,
+  UseInfiniteQueryOptions,
+  UseInfiniteQueryResult,
+  UseQueryResult,
+} from '@tanstack/react-query';
 import { useEffect } from 'react';
 import { useMastraClient } from '../../mastra-client-context';
 import type { MastraInfiniteQueryOptions, MastraQueryOptions } from '../shared/query-options';
@@ -74,6 +80,33 @@ export type UseInfiniteDatasetsResult<TData = DatasetRecord[]> = UseInfiniteQuer
   setEndOfListElement: (element: HTMLDivElement | null) => void;
 };
 
+/** The read behind `useInfiniteDatasets`, also used to load its first page ahead of a page. */
+export const infiniteDatasetsQueryOptions = (
+  client: MastraClient,
+  { filter, orderBy }: { filter?: DatasetTargetFilter; orderBy?: DatasetsOrderBy } = {},
+): UseInfiniteQueryOptions<
+  ListDatasetsResponse,
+  Error,
+  InfiniteData<ListDatasetsResponse, number>,
+  QueryKey,
+  number
+> => {
+  const targetType = filter?.targetType || undefined;
+  const targetIds = filter?.targetId ? [filter.targetId] : undefined;
+  return {
+    queryKey: ['datasets', 'infinite', { targetType, targetIds, orderBy }],
+    queryFn: ({ pageParam }) =>
+      client.listDatasets({ page: pageParam, perPage: DATASETS_PER_PAGE, targetType, targetIds, orderBy }),
+    initialPageParam: 0,
+    getNextPageParam: (lastPage, _, lastPageParam) => {
+      if (!lastPage?.datasets?.length || !lastPage.pagination?.hasMore) {
+        return undefined;
+      }
+      return lastPageParam + 1;
+    },
+  };
+};
+
 /**
  * Hook to list datasets with infinite scroll pagination, optionally scoped server-side to a target.
  * `data` defaults to the flattened dataset list; a user `select` replaces that flattening.
@@ -89,20 +122,9 @@ export const useInfiniteDatasets = <TData = DatasetRecord[]>({
 } = {}): UseInfiniteDatasetsResult<TData> => {
   const client = useMastraClient();
   const { inView: isEndOfListInView, setRef: setEndOfListElement } = useInView();
-  const targetType = filter?.targetType || undefined;
-  const targetIds = filter?.targetId ? [filter.targetId] : undefined;
 
   const query = useInfiniteQuery({
-    queryKey: ['datasets', 'infinite', { targetType, targetIds, orderBy }],
-    queryFn: ({ pageParam }) =>
-      client.listDatasets({ page: pageParam, perPage: DATASETS_PER_PAGE, targetType, targetIds, orderBy }),
-    initialPageParam: 0,
-    getNextPageParam: (lastPage, _, lastPageParam) => {
-      if (!lastPage?.datasets?.length || !lastPage.pagination?.hasMore) {
-        return undefined;
-      }
-      return lastPageParam + 1;
-    },
+    ...infiniteDatasetsQueryOptions(client, { filter, orderBy }),
     select: (data: InfiniteData<ListDatasetsResponse, number>) =>
       data.pages.flatMap(page => page?.datasets ?? []) as TData,
     ...queryOptions,

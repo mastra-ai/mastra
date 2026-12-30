@@ -7,7 +7,7 @@ description: "Browse Munito AI (EU) model IDs, capabilities, context windows, an
 
 # <img src="https://models.dev/logos/munito-eu.svg" alt="Munito AI (EU) logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Munito AI (EU)
 
-Access 11 Munito AI (EU) models through Mastra's model router. Authentication is handled automatically using the `MUNITO_API_KEY` environment variable.
+Access 12 Munito AI (EU) models through Mastra's model router. Authentication is handled automatically using the `MUNITO_API_KEY` environment variable.
 
 Learn more in the [Munito AI (EU) documentation](https://docs.munito.ai/regions).
 
@@ -58,18 +58,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 0.83
   },
   {
-    "model": "munito-eu/deepseek-ai/deepseek-v4.1-flash-1017",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1048576,
-    "maxOutput": 943718,
-    "inputCost": 0.3,
-    "outputCost": 1.2
-  },
-  {
     "model": "munito-eu/deepseek-ai/deepseek-v4.1-flash-1214",
     "imageInput": true,
     "audioInput": false,
@@ -82,16 +70,16 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 1
   },
   {
-    "model": "munito-eu/google/gemma-4-12b",
-    "imageInput": false,
-    "audioInput": true,
+    "model": "munito-eu/munito/deepseek-v4.1-flash-1017-abliterated",
+    "imageInput": true,
+    "audioInput": false,
     "videoInput": false,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 32768,
-    "maxOutput": 29491,
-    "inputCost": 0.11,
-    "outputCost": 0.33
+    "contextWindow": 1048576,
+    "maxOutput": 943718,
+    "inputCost": 0.3,
+    "outputCost": 1
   },
   {
     "model": "munito-eu/qwen/qwen4-35b-a3b",
@@ -104,18 +92,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 943718,
     "inputCost": 0.066,
     "outputCost": 0.4
-  },
-  {
-    "model": "munito-eu/thinkingmachines/inkling-2-mini",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1048576,
-    "maxOutput": 943718,
-    "inputCost": 0.11,
-    "outputCost": 0.44
   },
   {
     "model": "munito-eu/xiaofengalg/mechvl-4b-rl",

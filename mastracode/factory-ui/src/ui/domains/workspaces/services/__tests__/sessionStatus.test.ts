@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { chatSessionPhase } from '../sessionStatus';
+import { chatSessionPhase } from '@mastra/playground-ui/domains/factory/session/thread/chat/services/sessionStatus';
 
 const idle = {
   sessionError: false,

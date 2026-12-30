@@ -17,9 +17,11 @@ import { IconArrowUp } from '@/ds/icons/central/IconArrowUp';
 import { IconPaperclip1 } from '@/ds/icons/central/IconPaperclip1';
 
 const meta = {
-  title: 'AI/Composer Attachments',
+  title: 'AI/Attachments/In the Composer',
   component: ComposerAttachmentList,
   parameters: {
+    // The stories lay out their own examples, so there are no props to change here.
+    controls: { disable: true },
     docs: {
       description: {
         component:
@@ -110,11 +112,13 @@ export const Images: Story = {
   play: verifyAttachmentSpacing,
 };
 
+/** A file that can't be previewed still shows its name. */
 export const File: Story = {
   render: () => <AttachmentComposer files={['archive.zip']} />,
   play: verifyAttachmentSpacing,
 };
 
+/** A draft with a file, ready to send. */
 export const WithAttachmentsAndActions: Story = {
   render: () => <AttachmentComposer files={['project-notes.txt']} withActions />,
 };
@@ -146,16 +150,19 @@ export const LongFilename: Story = {
   play: verifyAttachmentSpacing,
 };
 
+/** Opens a preview, then removes the file. */
 export const PreviewAndRemove: Story = {
   render: () => <AttachmentComposer />,
   play: context => verifyPreviewAndRemoval(context, imageSrc),
 };
 
+/** Removes files without the mouse. */
 export const KeyboardRemove: Story = {
   render: () => <AttachmentComposer />,
   play: verifyKeyboardRemoval,
 };
 
+/** The same actions from the context menu, for touch screens. */
 export const AttachmentContextMenu: Story = {
   render: () => <AttachmentComposer files={['project-notes.txt', 'archive.zip']} withActions />,
   play: verifyContextMenu,

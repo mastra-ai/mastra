@@ -2956,8 +2956,10 @@ describe('agent-controller routes', () => {
       const times = res.threads.map(t => Date.parse(t.updatedAt!));
       expect(times[0]).toBeGreaterThanOrEqual(times[1]!);
       // In-memory storage scans once instead of materializing the whole map for each page.
-      expect(listThreads).toHaveBeenCalledTimes(1);
-      expect(listThreads.mock.calls[0]?.[0]).toMatchObject({
+      // Returning the cached session also reads its own thread to sync the model; that read is a single-row lookup.
+      const listingCalls = listThreads.mock.calls.filter(([args]) => args.perPage !== 1);
+      expect(listingCalls).toHaveLength(1);
+      expect(listingCalls[0]?.[0]).toMatchObject({
         perPage: false,
         orderBy: { field: 'updatedAt', direction: 'DESC' },
       });

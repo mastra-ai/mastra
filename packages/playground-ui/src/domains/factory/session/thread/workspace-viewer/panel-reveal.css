@@ -1,7 +1,32 @@
-/* The session panel's one animated value: registered to interpolate, not inherited so animating it never restyles the transcript.
-   Unregistered, it has no initial value: every geometry that multiplies it is invalid while the panel is closed. */
+/* The session panel's animated values, 0 to 1: out of its folded pill, to the workspace's width, over the whole window.
+   Registered to interpolate, not inherited so animating them never restyles the transcript. Unregistered, they have
+   no initial value: every geometry that multiplies one is invalid until it is set. */
 @property --panel-reveal {
   syntax: '<number>';
   inherits: false;
   initial-value: 0;
+}
+
+@property --panel-explore {
+  syntax: '<number>';
+  inherits: false;
+  initial-value: 0;
+}
+
+@property --panel-expand {
+  syntax: '<number>';
+  inherits: false;
+  initial-value: 0;
+}
+
+/* Expanded, the panel covers the rest of the shell, which must not take focus behind it. An animation, so it stays
+   visible until covered without replacing the transitions these parts have of their own. */
+[data-slot='app-shell']:has([data-panel-expanded]) :is([data-slot='sidebar-panel'], [data-slot='app-shell-banner']) {
+  animation: covered-by-panel var(--resize-dur) both;
+}
+
+@keyframes covered-by-panel {
+  to {
+    visibility: hidden;
+  }
 }

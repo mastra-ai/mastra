@@ -331,6 +331,10 @@ describe('SaveQueueManager', () => {
     list.add(makeTestMessage('assistant', 'thread-generated', 'assistant', 'Hi'), 'response');
     await manager.flushMessages(list, 'thread-generated');
 
+    expect(mockMemory.__mastraPersistGeneratedMessages).toHaveBeenCalledWith(
+      expect.objectContaining({ generatedTimestampSource: 'message-list' }),
+      ['assistant'],
+    );
     expect(generatedCalls).toEqual([['assistant']]);
     expect(saved.map(message => message.id)).toEqual(['user', 'assistant']);
   });

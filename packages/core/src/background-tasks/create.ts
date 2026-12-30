@@ -40,6 +40,8 @@ export function createBackgroundTask(
 ): BackgroundTaskHandle {
   const { context, ...payload } = options;
   let taskId: string | undefined;
+  // The suspension this handle resumed; its row stays `suspended` until a worker takes the resume.
+  let answeredSuspension: number | undefined;
 
   return {
     get task() {
@@ -124,9 +126,11 @@ export function createBackgroundTask(
       manager.registerTaskContext(taskId, context);
       try {
         // Only forward options when given, so existing callers see the same call.
-        return resumeOptions
+        const task = resumeOptions
           ? await manager.resume(taskId, resumeData, resumeOptions)
           : await manager.resume(taskId, resumeData);
+        answeredSuspension = task.suspendedAt?.getTime();
+        return task;
       } catch (error) {
         manager.deregisterTaskContext(taskId);
         throw error;
@@ -145,7 +149,13 @@ export function createBackgroundTask(
 
     async waitForCompletion(waitOptions) {
       if (!taskId) throw new Error('Task has not been dispatched yet');
-      return manager.waitForNextTask([taskId], waitOptions);
+      const { settleOnSuspend, ...options } = waitOptions ?? {};
+      if (!settleOnSuspend) return manager.waitForNextTask([taskId], options);
+      const answered = answeredSuspension;
+      return manager.waitForNextTask([taskId], {
+        ...options,
+        settlesOn: task => task.status === 'suspended' && task.suspendedAt?.getTime() !== answered,
+      });
     },
   };
 }

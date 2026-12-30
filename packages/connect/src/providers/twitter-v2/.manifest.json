@@ -3,11 +3,11 @@
   "localId": "twitter-v2",
   "templateSha": "c3091db1e8a623113d581197a8ee0d5b1aa87136",
   "templateRepo": "NangoHQ/integration-templates",
-  "generatedAt": "2026-09-22T15:58:57.164Z",
+  "generatedAt": "2026-12-23T15:24:21.063Z",
   "toolCount": 27,
   "skippedActions": [],
   "files": {
-    "index.ts": "c7281c0c92d64aa06fa01cea07a5fb10f0f83a5bb75490c3ea8ede9718fabdf6",
+    "index.ts": "ceb071865cfeadfd4b78b158194a7bd4bef21ad0e606bb3f0813975da86f3712",
     "tools.ts": "246c0757c283905ffe48a520e5c14907149a71ef39526f8fb4be10e0461d2cc7",
     "tools/bookmark-tweet.ts": "9e3e12eba8fb76da44246031fbb4be35b776f606f296af7a50db49635cd90e1f",
     "tools/create-liked-tweet.ts": "9a72711e1cdd07733d033bfb0f37fe279100997d56359828623eaa89acd966dd",

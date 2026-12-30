@@ -309,14 +309,14 @@ Interactive examples live under **AI / Ask User** in Storybook, including compos
 
 ### Tables
 
-`Table variant="inset"` renders a data table from the native `table`, `thead`, `tbody`, `tr`, `th`, and `td` elements with the same raised surface as `DataList`. Each part takes its element's props, so `colSpan` and `aria-*` work as they do in HTML, and any component can go in a cell.
+`Table` renders a data table from the native `table`, `thead`, `tbody`, `tr`, `th`, and `td` elements with the same raised surface as `DataList`. Each part takes its element's props, so `colSpan` and `aria-*` work as they do in HTML, and any component can go in a cell.
 
 ```tsx
 import { Table } from '@mastra/playground-ui/components/Table';
 
 export function CreditHistory({ credits }: { credits: Credit[] }) {
   return (
-    <Table variant="inset" aria-labelledby="credit-history">
+    <Table aria-labelledby="credit-history">
       <Table.Header>
         <Table.Row>
           <Table.Head>Type</Table.Head>
@@ -340,7 +340,7 @@ export function CreditHistory({ credits }: { credits: Credit[] }) {
 }
 ```
 
-- `Table` takes `variant="inset"` for the DataList surface. Omit `variant` to preserve the existing default appearance and sizing. `columnDividers` draws lines between columns in inset mode.
+- `Table` takes `columnDividers`, which draws lines between columns. `className` applies to the raised surface around it; native props, `ref` and `style` apply to the `table`.
 - `Table.Head` takes `align` (`start`, `center`, or `end`).
 - `Table.Cell` takes `align` and `tone` (`ink` or `muted`).
 - Every column is the same color. Use `Txt tone="muted"` only for secondary text inside a cell, such as a second line, or mute every column except the first.
@@ -353,8 +353,6 @@ export function CreditHistory({ credits }: { credits: Credit[] }) {
 Use `Table` for data people read and compare, such as billing history or usage. Use `DataList` for lists of entities people click into, such as agents or traces, which need row keyboard navigation, sticky or reorderable columns, or virtualization. Search and filters go in an `ActionRow` above either one. Choose based on the rows rendered at once, not the total dataset size; large server-paginated datasets can use Table.
 
 The full guide, with recipes for column dividers, editable cells, sorting, client-side and server-side pagination, loading, and empty states, is the **DataDisplay / Table** docs page in Storybook.
-
-Legacy named parts remain supported. `Thead` creates its own row; `Table.Header` takes an explicit `Table.Row`. In inset mode, `className` applies to the outer surface and native props (including `ref` and `style`) apply to the `table`.
 
 ### Pagination
 

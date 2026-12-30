@@ -12,12 +12,12 @@ import {
   DialogTitle,
 } from '@mastra/playground-ui/components/Dialog';
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
-import { MarkdownRenderer } from '@mastra/playground-ui/components/MarkdownRenderer';
 import { Notice } from '@mastra/playground-ui/components/Notice';
 import { ScrollArea } from '@mastra/playground-ui/components/ScrollArea';
 import { SearchInput } from '@mastra/playground-ui/components/SearchInput';
 import { Spinner } from '@mastra/playground-ui/components/Spinner';
 import { Txt } from '@mastra/playground-ui/components/Txt';
+import { WorkspaceAddSkillPreview } from '@mastra/playground-ui/domains/workspace';
 import { IconArrowInbox } from '@mastra/playground-ui/icons/central/IconArrowInbox';
 import { IconCheckmark2Medium } from '@mastra/playground-ui/icons/central/IconCheckmark2Medium';
 import { IconPackage } from '@mastra/playground-ui/icons/central/IconPackage';
@@ -305,11 +305,7 @@ export function BuilderAddSkillDialog({
                       <Spinner tone="muted" />
                     </div>
                   ) : previewContent ? (
-                    <ScrollArea className="flex-1">
-                      <div className="p-4">
-                        <MarkdownRenderer>{previewContent}</MarkdownRenderer>
-                      </div>
-                    </ScrollArea>
+                    <WorkspaceAddSkillPreview content={previewContent} />
                   ) : (
                     <EmptyState className="flex-1" iconSlot={<IconPackage />} titleSlot="Preview unavailable" />
                   )}

@@ -1,0 +1,182 @@
+---
+title: "Cloudflare Durable Objects | Database"
+description: "Persist Mastra data in the SQLite database of a Cloudflare Durable Object, with one object per conversation and automatic schema initialization."
+packages:
+  - "@mastra/cloudflare"
+---
+
+# Cloudflare Durable Objects
+
+`CloudflareDOStorage` keeps Mastra threads, messages, workflow runs, scores, and background tasks in the SQLite database of a [Durable Object](https://developers.cloudflare.com/durable-objects/). Use it to give each conversation its own object, which runs the agent next to its data.
+
+An object can't read the data of another one. For one database that all your Workers share, use [Cloudflare D1](/integrations/databases/cloudflare-d1).
+
+:::warning[Observability isn't supported]
+
+Durable Objects storage can't store traces, so [Studio](/docs/studio/overview) shows none with it as the only storage. Use [composite storage](/reference/storage/composite#specialized-storage-for-observability) to keep them in another database, such as ClickHouse.
+
+:::
+
+## Installation
+
+```bash npm2yarn
+npm install @mastra/cloudflare@latest @mastra/core@latest @mastra/memory@latest
+npm install --save-dev wrangler@latest
+```
+
+## Usage
+
+Bind a Durable Object class to your Worker, and list the class under `new_sqlite_classes` to give it a SQLite database. Mastra needs the `nodejs_compat` flag:
+
+```jsonc title="wrangler.jsonc"
+{
+  "name": "my-worker",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-27",
+  "compatibility_flags": ["nodejs_compat"],
+  "durable_objects": {
+    "bindings": [{ "name": "THREADS", "class_name": "ThreadObject" }],
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ThreadObject"] }],
+}
+```
+
+Add the API key of your model provider to `.env`:
+
+```bash title=".env"
+OPENAI_API_KEY=your-api-key
+```
+
+Run `npx wrangler types` to generate the `Env` type.
+
+Export a function that creates the agent. Objects can share a process, and an agent shared by two objects uses the storage of only one of them. The agent needs [memory](/docs/memory/overview) to remember the thread:
+
+```typescript title="src/agents/assistant.ts"
+import { Agent } from '@mastra/core/agent'
+import { Memory } from '@mastra/memory'
+
+export const createAssistant = () =>
+  new Agent({
+    id: 'assistant',
+    name: 'Assistant',
+    instructions: 'You are a helpful assistant.',
+    model: '__ROUTER_OPENAI_MODEL__',
+    memory: new Memory(),
+  })
+```
+
+Create Mastra in the object and pass `ctx.storage.sql` to the store. The Worker names the object after the thread, so every request for a thread reaches the same object:
+
+```typescript title="src/index.ts"
+import { DurableObject } from 'cloudflare:workers'
+import { CloudflareDOStorage } from '@mastra/cloudflare/do'
+import { Mastra } from '@mastra/core'
+import { createAssistant } from './agents/assistant'
+
+function createMastra(ctx: DurableObjectState) {
+  return new Mastra({
+    agents: { assistant: createAssistant() },
+    storage: new CloudflareDOStorage({ sql: ctx.storage.sql }),
+  })
+}
+
+export class ThreadObject extends DurableObject<Env> {
+  private mastra = createMastra(this.ctx)
+
+  async reply(threadId: string, message: string) {
+    const result = await this.mastra.getAgent('assistant').generate(message, {
+      memory: { thread: threadId, resource: 'user-1' },
+    })
+    return result.text
+  }
+}
+
+export default {
+  async fetch(request, env) {
+    const { threadId, message } = await request.json<{ threadId: string; message: string }>()
+    const text = await env.THREADS.getByName(threadId).reply(threadId, message)
+    return Response.json({ text })
+  },
+} satisfies ExportedHandler<Env>
+```
+
+To share [working memory](/docs/memory/working-memory) between the threads of a user, name the object after the user instead.
+
+## Verify the setup
+
+Start the Worker with `npx wrangler dev`, then send two messages on one thread:
+
+```bash
+curl http://localhost:8787 -d '{"threadId":"thread-1","message":"My name is Ada."}'
+curl http://localhost:8787 -d '{"threadId":"thread-1","message":"What is my name?"}'
+```
+
+The second reply contains `Ada`, which the agent read from the object's database.
+
+## Deploy
+
+Deploy the Worker, then add the API key as a secret:
+
+```bash
+npx wrangler deploy
+npx wrangler secret put OPENAI_API_KEY
+```
+
+The Worker accepts requests from anyone. Check who is calling before you pass a thread ID to an object.
+
+## Initialization
+
+`Mastra` calls `init()` before it first uses the store, which creates the tables. Without `Mastra`, call it yourself:
+
+```typescript
+const storage = new CloudflareDOStorage({ sql: ctx.storage.sql })
+
+await storage.init()
+const memoryStore = await storage.getStore('memory')
+```
+
+## Constructor parameters
+
+<PropertiesTable
+  content={[
+    {
+      name: 'sql',
+      type: 'SqlStorage',
+      description: 'The `ctx.storage.sql` of a Durable Object with SQLite storage.',
+      isOptional: false,
+    },
+    {
+      name: 'tablePrefix',
+      type: 'string',
+      description:
+        'Prefix for all table names. Starts with a letter or underscore, followed by letters, numbers, and underscores.',
+      isOptional: true,
+    },
+    {
+      name: 'disableInit',
+      type: 'boolean',
+      description:
+        'Turns off automatic [initialization](#initialization). Call `init()` in each object before it serves requests, and again after you upgrade `@mastra/cloudflare`.',
+      isOptional: true,
+      defaultValue: 'false',
+    },
+  ]}
+/>
+
+`DOStore` is a deprecated alias of `CloudflareDOStorage`.
+
+## Managed tables
+
+`init()` creates these tables, with `tablePrefix` before each name:
+
+- `mastra_threads`, `mastra_messages`, and `mastra_resources`: Threads, messages, and working memory
+- `mastra_workflow_snapshot`: Workflow runs
+- `mastra_workflow_run_owners` and `mastra_memory_run_fences`: The execution that owns each run
+- `mastra_scorers`: Scores
+- `mastra_background_tasks`: Background tasks
+
+## Limits
+
+- One message or workflow run can have up to 8 MB, the [limit for a row](https://developers.cloudflare.com/durable-objects/platform/limits/#sql-storage-limits).
+- Evented workflows throw in `createRun()`, and evented agents fall back to the in-process engine. For these, use storage that supports them, such as [PostgreSQL](/integrations/databases/postgresql).
+- Canceling a suspended workflow run doesn't store the canceled status.

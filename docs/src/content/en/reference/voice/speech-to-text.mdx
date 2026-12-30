@@ -1,10 +1,10 @@
 ---
-title: "Speech-to-Text (STT) | Voice"
-description: "Speech-to-Text (STT) in Mastra provides a standardized interface for converting audio input into text across multiple service providers."
+title: 'Speech-to-Text (STT) | Voice'
+description: 'Speech-to-Text (STT) in Mastra provides a standardized interface for converting audio input into text across multiple service providers.'
 packages:
-  - "@mastra/core"
-  - "@mastra/node-audio"
-  - "@mastra/voice-openai"
+  - '@mastra/core'
+  - '@mastra/node-audio'
+  - '@mastra/voice-openai'
 ---
 
 # Speech-to-Text (STT)
@@ -25,7 +25,7 @@ To use STT in Mastra, you need to provide a `listeningModel` when initializing t
 ```typescript
 const voice = new OpenAIVoice({
   listeningModel: {
-    name: 'whisper-1',
+    name: 'gpt-transcribe',
     apiKey: process.env.OPENAI_API_KEY,
   },
 })
@@ -38,7 +38,7 @@ const voice = new OpenAIVoice()
 
 Mastra supports several Speech-to-Text providers, each with their own capabilities and strengths:
 
-- [**OpenAI**](/integrations/voice/openai#voice): High-accuracy transcription with Whisper models
+- [**OpenAI**](/integrations/voice/openai#voice): High-accuracy transcription with `gpt-transcribe`
 - [**Azure**](/integrations/voice/azure): Microsoft's speech recognition with enterprise-grade reliability
 - [**ElevenLabs**](/integrations/voice/elevenlabs): Advanced speech recognition with support for multiple languages
 - [**Google**](/integrations/voice/google#speech): Google's speech recognition with extensive language support

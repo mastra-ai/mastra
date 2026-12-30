@@ -70,6 +70,11 @@ export interface WorkspaceTreeEntry {
   symlinkTarget?: string;
   /** Set when the entry is a symlink: the tree path of what it resolves to. */
   linkedPath?: string;
+  /**
+   * The slug of the repository checked out here, in a session with several. A server that predates this field sends
+   * none.
+   */
+  repository?: string;
 }
 
 /**
@@ -92,6 +97,11 @@ export interface WorkspaceTreeListing {
   workspacePath: string;
   /** The listed directory; empty for the top level. */
   path: string;
+  /**
+   * The top level's absolute path in the sandbox: what turns a path the agent names into a tree path. Set only with
+   * `available: true`. A server that predates this field sends none.
+   */
+  rootPath?: string;
   /** False when the session's sandbox could not be reached, so nothing was read. */
   available: boolean;
   /** Why the sandbox could not be reached. Set only with `available: false`. */

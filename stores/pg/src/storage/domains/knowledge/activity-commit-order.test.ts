@@ -338,4 +338,44 @@ describe('PgKnowledgePages oldest-first activity under concurrent writes (real P
     const reader = interleaved(() => pool.query('SELECT pg_current_xact_id()'));
     await expect(reader.listPageActivity({ read, order: 'asc', after: ahead })).rejects.toThrow(/ahead of this feed/);
   });
+  it('never says it checked past a write in the folder that has not committed yet', async () => {
+    const { left, right } = await setup();
+    const slow = held();
+    const slowWrite = slow.store.createPage({ parentId: left.id, name: 'slow', provenance });
+    await sleep(50);
+    await store.createPage({ parentId: right.id, name: 'fast', provenance });
+    const early = await store.listPageActivity({ read, order: 'asc', folderId: left.id });
+    expect(early.events.map(event => event.pageId)).toEqual([left.id]);
+    slow.release();
+    const slowPage = await slowWrite;
+    const later = await store.listPageActivity({ read, order: 'asc', folderId: left.id, after: early.scannedTo });
+    expect(later.events.map(event => event.pageId)).toEqual([slowPage.id]);
+  });
+
+  it('skips 21,000 events outside a folder in a couple of calls, not one per 25 events', async () => {
+    const { left, right } = await setup();
+    await pool.query(
+      `INSERT INTO ${activity} ("id","action","scopeId","pageId","provenance","createdAt")
+       SELECT 'noise-' || i, 'page-updated', p."scopeId", p."id", '{"author":"importer:other"}'::jsonb, now()
+       FROM generate_series(1, 21000) i, "${schemaName}"."${PG_KNOWLEDGE_PAGES_TABLES.pages}" p WHERE p."id" = $1`,
+      [right.id],
+    );
+    const inside = await store.createPage({ parentId: left.id, name: 'inside', provenance });
+    let calls = 0;
+    let after: string | undefined;
+    const seen: string[] = [];
+    for (; calls < 50;) {
+      calls++;
+      const page = await store.listPageActivity({ read, order: 'asc', limit: 25, folderId: left.id, after });
+      seen.push(...page.events.map(event => event.pageId));
+      after = page.nextCursor ?? page.scannedTo ?? page.events.at(-1)?.position ?? after;
+      if (!page.nextCursor) break;
+    }
+    expect(seen).toEqual([left.id, inside.id]);
+    expect(calls).toBeLessThanOrEqual(2);
+    // The saved position is past every skipped event: the next call finds nothing to do.
+    const next = await store.listPageActivity({ read, order: 'asc', limit: 25, folderId: left.id, after });
+    expect(next.events).toEqual([]);
+    expect(next.nextCursor).toBeUndefined();
+  });
 });

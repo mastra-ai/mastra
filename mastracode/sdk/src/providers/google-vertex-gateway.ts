@@ -1,4 +1,5 @@
 import { createVertex } from '@ai-sdk/google-vertex';
+import { createVertexAnthropic } from '@ai-sdk/google-vertex/anthropic';
 import { MastraModelGateway } from '@mastra/core/llm';
 import type { GatewayAuthRequest, GatewayAuthResult, GatewayLanguageModel, ProviderConfig } from '@mastra/core/llm';
 import { getGoogleVertexModelCatalog } from './google-vertex.js';
@@ -10,12 +11,13 @@ export function hasGoogleVertexConfiguration(): boolean {
 }
 
 function googleVertexProvider(modelId: string, headers?: Record<string, string>) {
-  const vertex = createVertex({
+  const settings = {
     project: process.env.GOOGLE_VERTEX_PROJECT?.trim(),
     location: process.env.GOOGLE_VERTEX_LOCATION?.trim(),
     headers,
-  });
-  return vertex(modelId);
+  };
+  // Vertex serves Claude from Anthropic's publisher path, which has its own client.
+  return modelId.startsWith('claude-') ? createVertexAnthropic(settings)(modelId) : createVertex(settings)(modelId);
 }
 
 export class GoogleVertexGateway extends MastraModelGateway {

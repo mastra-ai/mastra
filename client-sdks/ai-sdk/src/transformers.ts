@@ -11,8 +11,17 @@ import type {
   UIMessage as UIMessageV6,
   UIMessageStreamOptions as UIMessageStreamOptionsV6,
 } from '@internal/ai-v6';
-import type { LLMStepResult } from '@mastra/core/agent';
-import type { AgentChunkType, ChunkType, DataChunkType, NetworkChunkType } from '@mastra/core/stream';
+import type {
+  AgentChunkType,
+  ChunkType,
+  DataChunkType,
+  FilePayload,
+  LLMStepResult,
+  NetworkChunkType,
+  SourcePayload,
+  ToolCallPayload,
+  ToolResultPayload,
+} from '@mastra/core/stream';
 import type { WorkflowRunStatus, WorkflowStepStatus, WorkflowStreamEvent } from '@mastra/core/workflows';
 import {
   convertMastraChunkToAISDKv5,
@@ -119,13 +128,51 @@ export type AgentToolError = {
   providerExecuted?: boolean;
 };
 
+type AgentSnapshotFields = {
+  id: string;
+  /** Structured output, or `null` when there is none. */
+  object: unknown;
+  text: string;
+  reasoning: string[];
+  sources: SourcePayload[];
+  files: FilePayload[];
+  toolCalls: ToolCallPayload[];
+  pendingToolCalls: PendingAgentToolCall[];
+  toolResults: ToolResultPayload[];
+  toolErrors: AgentToolError[];
+  warnings?: LLMStepResult['warnings'];
+  request: LLMStepResult['request'];
+  /** `timestamp` is a string once the part has been sent to a client as JSON. */
+  response: {
+    [K in keyof LLMStepResult['response']]: K extends 'timestamp' ? Date | string : LLMStepResult['response'][K];
+  };
+  providerMetadata?: LLMStepResult['providerMetadata'];
+  status: 'running' | 'finished';
+};
+
 /**
- * `data-tool-agent` payload. Widens `LLMStepResult` with the Mastra-only fields this
- * transform emits; `status` is likewise emitted at runtime but is not part of the
- * AI SDK step shape.
+ * A finished step of a nested agent. Tool calls, tool results, sources and files are the
+ * payloads themselves, not `{ type, payload }` chunks.
  */
-export type AgentRunSnapshot = LLMStepResult & {
-  toolErrors?: AgentToolError[];
+export type AgentStepSnapshot = AgentSnapshotFields & {
+  stepType: 'initial' | 'tool-result';
+  reasoningText: string;
+  staticToolCalls: ToolCallPayload[];
+  dynamicToolCalls: ToolCallPayload[];
+  staticToolResults: ToolResultPayload[];
+  dynamicToolResults: ToolResultPayload[];
+  finishReason?: LLMStepResult['finishReason'];
+  usage?: LLMStepResult['usage'];
+};
+
+/**
+ * State of a nested agent run. `steps` only carry their details once `status` is `finished`;
+ * until then, read them from the `data-tool-agent-step` parts.
+ */
+export type AgentRunSnapshot = AgentSnapshotFields & {
+  finishReason?: LLMStepResult['finishReason'] | null;
+  usage?: LLMStepResult['usage'] | null;
+  steps: AgentStepSnapshot[];
 };
 
 export type AgentStreamAncestryEntry = {
@@ -152,7 +199,7 @@ export type AgentStepDataPart = {
   data: {
     runId: string;
     stepIndex: number;
-    step: AgentRunSnapshot;
+    step: AgentStepSnapshot;
   };
 };
 
@@ -853,7 +900,7 @@ function createAgentStepDataPart(args: {
     data: {
       runId,
       stepIndex,
-      step: cloneAgentStep(step, { includeDetails: true }) as unknown as AgentRunSnapshot,
+      step: cloneAgentStep(step, { includeDetails: true }) as unknown as AgentStepSnapshot,
     },
     ...createAgentStreamAncestryMetadata(ancestry),
   };
@@ -1060,6 +1107,14 @@ export function transformAgent<OUTPUT>(
       const stepText = stepRun.text.slice(textOffset);
       const stepReasoning: string[] = stepRun.reasoning.slice(reasoningOffset);
 
+      // Results usually carry no `dynamic` flag of their own, so fall back to the call's.
+      const dynamicCallIds = new Set(
+        stepRun.toolCalls
+          .filter((call: ToolCallPayload) => call.dynamic)
+          .map((call: ToolCallPayload) => call.toolCallId),
+      );
+      const isDynamicResult = (result: ToolResultPayload) => result.dynamic ?? dynamicCallIds.has(result.toolCallId);
+
       const stepResult = {
         ...stepRunWithoutSteps,
         text: stepText,
@@ -1067,18 +1122,10 @@ export function transformAgent<OUTPUT>(
         pendingToolCalls: [],
         stepType: stepRun.steps.length === 0 ? 'initial' : 'tool-result',
         reasoningText: stepReasoning.join(''),
-        staticToolCalls: stepRun.toolCalls.filter(
-          (part: any) => part.type === 'tool-call' && part.payload?.dynamic === false,
-        ),
-        dynamicToolCalls: stepRun.toolCalls.filter(
-          (part: any) => part.type === 'tool-call' && part.payload?.dynamic === true,
-        ),
-        staticToolResults: stepRun.toolResults.filter(
-          (part: any) => part.type === 'tool-result' && part.payload?.dynamic === false,
-        ),
-        dynamicToolResults: stepRun.toolResults.filter(
-          (part: any) => part.type === 'tool-result' && part.payload?.dynamic === true,
-        ),
+        staticToolCalls: stepRun.toolCalls.filter((call: ToolCallPayload) => !call.dynamic),
+        dynamicToolCalls: stepRun.toolCalls.filter((call: ToolCallPayload) => call.dynamic),
+        staticToolResults: stepRun.toolResults.filter((result: ToolResultPayload) => !isDynamicResult(result)),
+        dynamicToolResults: stepRun.toolResults.filter(isDynamicResult),
         finishReason: payload.payload.stepResult.reason,
         usage: payload.payload.output.usage,
         warnings: payload.payload.stepResult.warnings || [],

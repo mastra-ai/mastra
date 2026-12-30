@@ -492,6 +492,30 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
       expect(await sequences.searchItems({ ...next, read: { addresses: [], prefixes: [], children: [] } })).toEqual([]);
     });
 
+    it.each([
+      ['a NUL character', '\u0000'],
+      ['half of a surrogate pair', '\ud800'],
+    ])('searches items for a property holding %s', async (_, odd) => {
+      const { sequences, item } = await setup();
+      const code = JSON.stringify(odd).slice(3, -1);
+      // The last two are how a store might write the character it can't hold.
+      for (const text of ['', '\ufffd', `\uf8ff${code}`, `\u0001${code}`]) {
+        await item(`plain-${text}`, 1, { body: 'release', properties: { note: `a${text}b` } });
+      }
+      const input = { query: 'release', read: acme, properties: { note: `a${odd}b` }, limit: 2 };
+      expect(await sequences.searchItems(input)).toEqual([]);
+    });
+
+    it.each(['a\\u0000b', 'a\\ud800b', 'C:\\udata', 'C:\\udb12x'])(
+      'finds an item by the property text %s, where the backslash is ordinary text',
+      async note => {
+        const { sequences, item } = await setup();
+        await item('escaped', 1, { body: 'release', properties: { note } });
+        const found = await sequences.searchItems({ query: 'release', read: acme, properties: { note }, limit: 2 });
+        expect(found.map(row => row.externalId)).toEqual(['escaped']);
+      },
+    );
+
     it('searches item bodies by word, ranked by words matched then newest, within readable sequences', async () => {
       const { store, scope, other, page, sequences, item } = await setup();
       await item('old-both', 1, { body: 'Deploy failed: the Postgres migration timed out' });

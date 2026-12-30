@@ -382,7 +382,7 @@ export function getAttributes(span: AnyExportedSpan, options?: GenAISemanticsOpt
       if (modelAttrs.parameters.stopSequences) {
         attributes[ATTR_GEN_AI_REQUEST_STOP_SEQUENCES] = modelAttrs.parameters.stopSequences;
       }
-      if (modelAttrs.parameters.seed) {
+      if (modelAttrs.parameters.seed !== undefined) {
         attributes[ATTR_GEN_AI_REQUEST_SEED] = modelAttrs.parameters.seed;
       }
 

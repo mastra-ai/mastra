@@ -68,7 +68,7 @@ import type { MastraToolInvocation, MastraToolInvocationPart } from './state/typ
 import type { AIV5Type, AIV5ResponseMessage, AIV6Type, MessageInput, MessageListInput } from './types';
 import { dropCrossProviderExecutedParts, pruneOpenAICompactionHistory } from './utils/provider-compat';
 import { repairStoredToolModelOutput } from './utils/repair-stored-tool-model-output';
-import { preserveResponseItemIdsOnMerge } from './utils/response-item-metadata';
+import { mergeToolResultProviderMetadata } from './utils/response-item-metadata';
 import { stampPart, stampToolPartUpdate } from './utils/stamp-part';
 import {
   advancesToolInvocationState,
@@ -210,7 +210,8 @@ function withoutStaleToolStates(stored: MastraDBMessage, live: MastraDBMessage):
  * what was saved (an output processor may rewrite text before it is persisted), so none of it is
  * layered onto the stored copy. Only the new state and its outcome fields are taken; the call's
  * arguments and metadata stay as stored. A provider-executed call can only take an approval
- * answer, since the provider, not the client, produces its outcome.
+ * answer, since the provider, not the client, produces its outcome. A mapped tool output comes
+ * from `modelOutputs`, which only the server writes, never from the client's part metadata.
  */
 function userTurnText(message: MastraDBMessage): string {
   const parts = message.content.parts
@@ -220,7 +221,11 @@ function userTurnText(message: MastraDBMessage): string {
   return typeof message.content.content === 'string' ? `${message.content.content}\n${parts}` : parts;
 }
 
-function clientToolOutcomes(stored: MastraDBMessage, live: MastraDBMessage): MastraDBMessage {
+function clientToolOutcomes(
+  stored: MastraDBMessage,
+  live: MastraDBMessage,
+  modelOutputs: ReadonlyMap<string, ClientToolModelOutput>,
+): MastraDBMessage {
   const storedCalls = new Map<string, MastraToolInvocationPart>();
   for (const part of stored.content.parts) {
     if (part.type === 'tool-invocation') storedCalls.set(part.toolInvocation.toolCallId, part);
@@ -244,10 +249,23 @@ function clientToolOutcomes(stored: MastraDBMessage, live: MastraDBMessage): Mas
       errorText,
       approval: approval ?? storedCall.toolInvocation.approval,
     };
-    return [{ type: 'tool-invocation' as const, toolInvocation }];
+    const mapped = state === 'result' ? modelOutputs.get(toolCallId) : undefined;
+    if (!mapped || mapped.toolName !== storedCall.toolInvocation.toolName) {
+      return [{ type: 'tool-invocation' as const, toolInvocation }];
+    }
+    const mastra = {
+      ...storedCall.providerMetadata?.mastra,
+      modelOutputComputed: true,
+      ...(mapped.modelOutput != null ? { modelOutput: mapped.modelOutput } : {}),
+    };
+    const providerMetadata = { mastra } as unknown as MastraToolInvocationPart['providerMetadata'];
+    return [{ type: 'tool-invocation' as const, toolInvocation, providerMetadata }];
   });
   return { ...live, content: { format: 2, parts } };
 }
+
+/** `modelOutput` is absent when `toModelOutput` returned nothing and the raw result is used. */
+type ClientToolModelOutput = { toolName: string; modelOutput?: unknown };
 
 type MessageListAddOptions = {
   merge?: boolean;
@@ -359,6 +377,10 @@ export class MessageList {
   // writers (the SemanticRecall output processor and Memory.saveMessages through the save queue)
   // read and update it, so whichever runs second skips what the first one embedded.
   #embeddedMessages = new Map<string, string>();
+
+  // Tool call id -> what the server mapped a client-run tool's result to. Kept off the message
+  // parts because clients can write part metadata.
+  #clientToolModelOutputs = new Map<string, ClientToolModelOutput>();
 
   // Ids of stored messages that changed after loading (e.g. a token count added to a part) and must be
   // saved again. Kept apart from newUserMessages and newResponseMessages so they never show up as new
@@ -598,6 +620,7 @@ export class MessageList {
       providerOptions: signal.providerOptions,
       createdAt,
       acceptedAt,
+      queuedRunId: signal.queuedRunId,
     };
     const signalForTranscript =
       signal.type === 'state'
@@ -739,6 +762,11 @@ export class MessageList {
    */
   public getEmbeddedMessages(): Map<string, string> {
     return this.#embeddedMessages;
+  }
+
+  /** @internal */
+  public setClientToolModelOutput(toolCallId: string, output: ClientToolModelOutput): void {
+    this.#clientToolModelOutputs.set(toolCallId, output);
   }
 
   /**
@@ -949,7 +977,7 @@ export class MessageList {
       },
       input: {
         db: (): MastraDBMessage[] => {
-          const userMessages = Array.from(this.stateManager.getUserMessages());
+          const userMessages = this.messages.filter(m => this.stateManager.isUserMessage(m));
           this.messages = this.messages.filter(m => !this.stateManager.isUserMessage(m));
           this.stateManager.clearUserMessages();
           if (userMessages.length > 0) {
@@ -964,7 +992,7 @@ export class MessageList {
       },
       response: {
         db: () => {
-          const responseMessages = Array.from(this.stateManager.getResponseMessages());
+          const responseMessages = this.messages.filter(m => this.stateManager.isResponseMessage(m));
           this.messages = this.messages.filter(m => !this.stateManager.isResponseMessage(m));
           this.stateManager.clearResponseMessages();
           if (responseMessages.length > 0) {
@@ -2171,6 +2199,48 @@ export class MessageList {
       return false;
     }
     const toolCallId = inputPart.toolInvocation.toolCallId;
+    // A background task's result belongs on that task's placeholder. Providers reuse tool-call ids
+    // across turns, so a newer call with the same id must not receive an older task's result.
+    const backgroundTaskIdOf = (part: MastraMessagePart | undefined) =>
+      (part?.providerMetadata as any)?.mastra?.backgroundTask?.taskId as string | undefined;
+    const taskId = backgroundTaskIdOf(inputPart);
+    if (taskId) {
+      for (let m = this.messages.length - 1; m >= 0; m--) {
+        const msg = this.messages[m]!;
+        if (msg.role !== 'assistant' || !msg.content?.parts) continue;
+        for (let i = 0; i < msg.content.parts.length; i++) {
+          const part = msg.content.parts[i];
+          if (
+            part?.type === 'tool-invocation' &&
+            part.toolInvocation?.toolCallId === toolCallId &&
+            backgroundTaskIdOf(part) === taskId
+          ) {
+            this.mergeToolResultIntoPart(msg, i, inputPart, metadata);
+            return true;
+          }
+        }
+      }
+      // Without its own placeholder, a task result may only settle a call that has not settled yet
+      // (it can finish before its placeholder is recorded). A settled call with the same id belongs
+      // to another call, and provider-executed calls are never background tasks.
+      for (let m = this.messages.length - 1; m >= 0; m--) {
+        const msg = this.messages[m]!;
+        if (msg.role !== 'assistant' || !msg.content?.parts) continue;
+        for (let i = 0; i < msg.content.parts.length; i++) {
+          const part = msg.content.parts[i];
+          if (
+            part?.type === 'tool-invocation' &&
+            part.toolInvocation?.toolCallId === toolCallId &&
+            !backgroundTaskIdOf(part) &&
+            (part.toolInvocation.state === 'call' || part.toolInvocation.state === 'partial-call')
+          ) {
+            this.mergeToolResultIntoPart(msg, i, inputPart, metadata);
+            return true;
+          }
+        }
+      }
+      return false;
+    }
 
     // Pass 1: exact toolCallId match. Covers client tools and well-behaved
     // providers where the call and result share an id.
@@ -2399,28 +2469,7 @@ export class MessageList {
               string,
               Record<string, AIV5Type.JSONValue>
             >;
-            const merged: Record<string, Record<string, AIV5Type.JSONValue>> = { ...original };
-            for (const [namespace, values] of Object.entries(incoming)) {
-              const existing = merged[namespace];
-              // Only merge when both sides are plain objects; a namespace set to a
-              // non-object (or absent) is replaced wholesale, as before.
-              merged[namespace] =
-                existing &&
-                typeof existing === 'object' &&
-                !Array.isArray(existing) &&
-                values &&
-                typeof values === 'object' &&
-                !Array.isArray(values)
-                  ? { ...existing, ...values }
-                  : values;
-            }
-            // Some hosted tools (e.g. OpenAI `tool_search`) give the call and its
-            // output DIFFERENT Responses item ids (tsc_… / tso_…). The namespace
-            // merge above keeps only one `itemId`, so replay would reference the
-            // same item twice ("Duplicate item found"). Retain the call's id and
-            // stash the result's beside it; prompt conversion splits them back
-            // onto their own tool parts.
-            return preserveResponseItemIdsOnMerge(original, incoming, merged) as AIV5Type.ProviderMetadata;
+            return mergeToolResultProviderMetadata(original, incoming) as AIV5Type.ProviderMetadata;
           })()
         : undefined;
 
@@ -2970,7 +3019,7 @@ export class MessageList {
     ) {
       const replacementIndex = this.messages.indexOf(replacementTarget);
       if (replacementTargetSource === 'input') {
-        MessageMerger.merge(messageV2, clientToolOutcomes(messageV2, replacementTarget));
+        MessageMerger.merge(messageV2, clientToolOutcomes(messageV2, replacementTarget, this.#clientToolModelOutputs));
       } else if (messageV2.role === 'user' && replacementTarget.role === 'user') {
         // The authored-turn mark belongs to the text it was set on, so the stored mark only
         // carries over when the live message keeps the same text.

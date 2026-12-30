@@ -73,34 +73,40 @@ function interruptedByRun(termination: SpanOutcomeFields): SpanOutcomeFields {
 
 type StepInputPreview = ModelStepInput | undefined;
 
-function parseGatewayCost(providerMetadata: EndGenerationOptions['providerMetadata']): number | undefined {
-  const rawCost = providerMetadata?.gateway?.cost;
-  const cost =
-    typeof rawCost === 'number'
-      ? rawCost
-      : typeof rawCost === 'string' && rawCost.trim().length > 0
-        ? Number(rawCost)
-        : undefined;
+/** The USD charge a provider reported for one model call, as a `cost` number in its own provider metadata. */
+function parseReportedCost(
+  providerMetadata: EndGenerationOptions['providerMetadata'],
+): { provider: string; cost: number } | undefined {
+  const reported = Object.entries(providerMetadata ?? {}).flatMap(([provider, metadata]) => {
+    const rawCost = metadata?.cost;
+    const cost =
+      typeof rawCost === 'number'
+        ? rawCost
+        : typeof rawCost === 'string' && rawCost.trim().length > 0
+          ? Number(rawCost)
+          : undefined;
 
-  return typeof cost === 'number' && Number.isFinite(cost) && cost >= 0 ? cost : undefined;
+    return typeof cost === 'number' && Number.isFinite(cost) && cost >= 0 ? [{ provider, cost }] : [];
+  });
+
+  // Two reported costs for one call would be counted twice, so only the Vercel AI Gateway charge is used then.
+  return reported.length === 1 ? reported[0] : reported.find(({ provider }) => provider === 'gateway');
 }
 
-function getGatewayCostContext({ stepProviderMetadata }: Pick<EndGenerationOptions, 'stepProviderMetadata'>) {
-  if (!stepProviderMetadata) {
-    return undefined;
-  }
-
-  if (!stepProviderMetadata.some(metadata => metadata?.gateway !== undefined)) {
+function getReportedCostContext({ stepProviderMetadata }: Pick<EndGenerationOptions, 'stepProviderMetadata'>) {
+  if (!stepProviderMetadata?.length) {
     return undefined;
   }
 
   const costs: number[] = [];
+  const providers = new Set<string>();
   for (const metadata of stepProviderMetadata) {
-    const cost = parseGatewayCost(metadata);
-    if (cost === undefined) {
+    const reported = parseReportedCost(metadata);
+    if (reported === undefined) {
       return undefined;
     }
-    costs.push(cost);
+    costs.push(reported.cost);
+    providers.add(reported.provider);
   }
 
   const estimatedCost = costs.reduce((total, cost) => total + cost, 0);
@@ -113,8 +119,8 @@ function getGatewayCostContext({ stepProviderMetadata }: Pick<EndGenerationOptio
     costUnit: 'USD',
     costMetadata: {
       source: 'provider_reported',
-      sdkProvider: 'vercel_ai_gateway',
-      sdkCostField: 'gateway.cost',
+      sdkProvider: [...providers].map(provider => (provider === 'gateway' ? 'vercel_ai_gateway' : provider)).join('+'),
+      sdkCostField: [...providers].map(provider => `${provider}.cost`).join('+'),
       scope: 'query_total',
       reportedStepCount: costs.length,
     },
@@ -156,7 +162,7 @@ function getOpenRouterCostContext({ providerMetadata, stepProviderMetadata }: En
 /** Cost the provider reported for one model call. */
 function getCallCostContext(providerMetadata: EndGenerationOptions['providerMetadata'], model?: string) {
   const stepProviderMetadata = [providerMetadata];
-  return getOpenRouterCostContext({ stepProviderMetadata }, model) ?? getGatewayCostContext({ stepProviderMetadata });
+  return getOpenRouterCostContext({ stepProviderMetadata }, model) ?? getReportedCostContext({ stepProviderMetadata });
 }
 
 function formatPreviewLabel(label: unknown, fallback: string): string {
@@ -427,6 +433,11 @@ export class ModelSpanTracker {
   #currentStepSpan?: Span<SpanType.MODEL_STEP>;
   #currentInferenceSpan?: Span<SpanType.MODEL_INFERENCE>;
   #stepHasInference = false;
+  /**
+   * Set when a resumed run replays a step whose model call was traced as it
+   * suspended. The next step opened then gets no inference of its own.
+   */
+  #replaysTracedStep = false;
   #tracksProviderStream = false;
   /**
    * Provider completion of the open MODEL_INFERENCE, held until the processed
@@ -612,7 +623,7 @@ export class ModelSpanTracker {
       }
       spanOptions.attributes.costContext = providerCostContext ?? spanOptions.attributes.costContext;
       if (!spanOptions.attributes.costContext) {
-        spanOptions.attributes.costContext = getGatewayCostContext({ stepProviderMetadata });
+        spanOptions.attributes.costContext = getReportedCostContext({ stepProviderMetadata });
       }
     }
 
@@ -714,7 +725,8 @@ export class ModelSpanTracker {
       return;
     }
 
-    this.#stepHasInference = false;
+    this.#stepHasInference = this.#replaysTracedStep;
+    this.#replaysTracedStep = false;
     const input = extractStepInput(payload);
     this.#currentStepSpan = this.#modelSpan?.createChildSpan({
       name: `step: ${this.#stepIndex}`,
@@ -1472,6 +1484,12 @@ export class ModelSpanTracker {
         case 'object':
         case 'object-result':
           this.#handleObjectChunk(chunk);
+          break;
+
+        case 'tool-call-resumed':
+          if (tracesSuspendedCallBeforeResume() && !this.#currentStepSpan) {
+            this.#replaysTracedStep = true;
+          }
           break;
 
         case 'step-start':

@@ -270,15 +270,28 @@ function withAfterWrite(storage: MastraStorage, afterWrite: AfterWrite): MastraS
         return new Proxy(workflows, {
           get(domain, key) {
             const method = Reflect.get(domain, key, domain);
-            if (key !== 'updateWorkflowResults') {
-              return typeof method === 'function' ? method.bind(domain) : method;
+            if (key === 'updateWorkflowResults') {
+              return async (write: Parameters<WorkflowsStorage['updateWorkflowResults']>[0]) => {
+                const results = await workflows.updateWorkflowResults(write);
+                await afterWrite(write);
+                return results;
+              };
             }
 
-            return async (write: Parameters<WorkflowsStorage['updateWorkflowResults']>[0]) => {
-              const results = await workflows.updateWorkflowResults(write);
-              await afterWrite(write);
-              return results;
-            };
+            // Storage v2 appends step results to the run's journal instead.
+            if (key === 'appendWorkflowRunEntries' || key === 'appendWorkflowRunEntriesContinuing') {
+              return async (append: { steps: Record<string, { status?: string }> }) => {
+                const written = await (method as (append: unknown) => Promise<unknown>).call(domain, append);
+                if (written) {
+                  for (const [stepId, result] of Object.entries(append.steps)) {
+                    await afterWrite({ stepId, result });
+                  }
+                }
+                return written;
+              };
+            }
+
+            return typeof method === 'function' ? method.bind(domain) : method;
           },
         });
       };
@@ -551,12 +564,18 @@ export function describeFinishedOccurrenceCases({
     // and aggregates the entry, which suspends the run. Dropping it would leave nothing to aggregate
     // the entry and the run `running` for good.
     //
-    // A conditional restart dispatches every branch whose condition holds, and a delivery for a
-    // branch saved as suspended runs it again while the run is `running`, so there b can run once
-    // more and suspend again before a's delivery suspends the run. Known issue, outside this case.
-    it.each(['parallel', 'conditional'] as const)(
-      '%s: suspends a run restarted after one branch finished and the other suspended, then finishes it on resume',
-      async kind => {
+    // A conditional restart used to dispatch every branch whose condition holds, so it ran the
+    // suspended b again. a's delivery suspended the run while that second b was still running, and
+    // the second b later suspended the run again over the resumed b: resume() returned `suspended`.
+    // B's b waits before suspending and its resumed body takes longer, so the two always overlap.
+    it.each([
+      ['parallel', 1],
+      ['parallel', 2],
+      ['conditional', 1],
+      ['conditional', 2],
+    ] as const)(
+      '%s: suspends a run restarted after one branch finished and the other suspended, then finishes it on resume (storage v%i)',
+      async (kind, storageVersion) => {
         const executions: string[] = [];
         const build = (replica: string) => {
           const report: Report = async id => void executions.push(`${replica}:${id}`);
@@ -568,13 +587,21 @@ export function describeFinishedOccurrenceCases({
             resumeSchema: z.object({ ok: z.boolean() }),
             execute: async ({ inputData, resumeData, suspend }) => {
               await report('b');
+              if (replica === 'B') {
+                await new Promise(resolve => setTimeout(resolve, resumeData ? 300 : 100));
+              }
               if (!resumeData) {
                 await suspend({});
               }
               return inputData;
             },
           });
-          const workflow = createWorkflow({ id: 'finished', inputSchema: Num, outputSchema: z.any() });
+          const workflow = createWorkflow({
+            id: 'finished',
+            inputSchema: Num,
+            outputSchema: z.any(),
+            options: { storageVersion },
+          });
           const entry =
             kind === 'parallel'
               ? workflow.parallel([a, b])
@@ -630,8 +657,7 @@ export function describeFinishedOccurrenceCases({
 
         await expect.poll(async () => (await storedRun(run.runId))?.status).toBe('suspended');
         expect((await storedRun(run.runId))?.suspendedPaths).toEqual({ b: [0, 1] });
-        const withoutKnownRerun = (label: string) => kind !== 'conditional' || label !== 'B:b';
-        expect(executions.filter(withoutKnownRerun)).toEqual(['A:b', 'A:a']);
+        expect(executions).toEqual(['A:b', 'A:a']);
 
         const before = executions.length;
         const resumed = await (
@@ -642,6 +668,107 @@ export function describeFinishedOccurrenceCases({
         });
         expect(resumed.status).toBe('success');
         expect(executions.slice(before)).toEqual(['B:b', 'B:c']);
+        const stored = await storedRun(run.runId);
+        expect(stored?.status).toBe('success');
+        expect(stored?.context.b?.status).toBe('success');
+      },
+      20_000,
+    );
+
+    // Technical: A saved both branches as suspended and stopped before aggregating the entry. Every
+    // branch the restart reads is settled, so it dispatches only the first suspended one (a): that
+    // runs a again until it suspends, which aggregates the entry and suspends the run. Dispatching
+    // none would leave the run `running` for good, and dispatching both ran b again too, which could
+    // suspend the run again after b was resumed.
+    it.each([1, 2] as const)(
+      'conditional: suspends a run restarted after every branch suspended, then finishes it on resume (storage v%i)',
+      async storageVersion => {
+        const executions: string[] = [];
+        const build = (replica: string) => {
+          const report: Report = async id => void executions.push(`${replica}:${id}`);
+          const gate = (id: string) =>
+            createStep({
+              id,
+              inputSchema: Num,
+              outputSchema: Num,
+              resumeSchema: z.object({ ok: z.boolean() }),
+              execute: async ({ inputData, resumeData, suspend }) => {
+                await report(id);
+                if (replica === 'B') {
+                  await new Promise(resolve => setTimeout(resolve, resumeData ? 300 : 100));
+                }
+                if (!resumeData) {
+                  await suspend({});
+                }
+                return inputData;
+              },
+            });
+          return createWorkflow({
+            id: 'finished',
+            inputSchema: Num,
+            outputSchema: z.any(),
+            options: { storageVersion },
+          })
+            .branch([
+              [async () => true, gate('a')],
+              [async () => true, gate('b')],
+            ])
+            .then(
+              createStep({
+                id: 'c',
+                inputSchema: z.any(),
+                outputSchema: Num,
+                execute: async () => {
+                  await report('c');
+                  return { n: 1 };
+                },
+              }),
+            )
+            .commit();
+        };
+
+        // A stops right after saving the second suspended branch, before it aggregates the entry.
+        const bothSaved = deferred<void>();
+        const suspended = new Set<string>();
+        const a = await startReplica(build('A'), undefined, ({ stepId, result }) => {
+          if (result.status !== 'suspended') {
+            return undefined;
+          }
+
+          suspended.add(stepId);
+          if (suspended.size < 2) {
+            return undefined;
+          }
+
+          bothSaved.resolve();
+          return new Promise<never>(() => {});
+        });
+        const run = await a.workflow.createRun({ runId: uniqueRunId() });
+        startInBackground(run, { n: 1 });
+        await bothSaved.promise;
+        await crash(a);
+        const crashed = await storedRun(run.runId);
+        expect(crashed?.status).toBe('running');
+        expect([crashed?.context.a?.status, crashed?.context.b?.status]).toEqual(['suspended', 'suspended']);
+        expect([...executions].sort()).toEqual(['A:a', 'A:b']);
+
+        const b = await startReplica(build('B'));
+        void (await b.workflow.createRun({ runId: run.runId }))
+          .restart()
+          .catch(error => console.error('A restart left running by the test rejected', error));
+
+        await expect.poll(async () => (await storedRun(run.runId))?.status).toBe('suspended');
+        expect((await storedRun(run.runId))?.suspendedPaths).toEqual({ a: [0, 0], b: [0, 1] });
+        expect(executions.slice(2)).toEqual(['B:a']);
+
+        const resume = async (step: string) =>
+          (await b.workflow.createRun({ runId: run.runId })).resume({ step, resumeData: { ok: true } });
+        expect((await resume('a')).status).toBe('suspended');
+        expect((await resume('b')).status).toBe('success');
+        expect(executions.slice(3)).toEqual(['B:a', 'B:b', 'B:c']);
+        const stored = await storedRun(run.runId);
+        expect(stored?.status).toBe('success');
+        expect([stored?.context.a?.status, stored?.context.b?.status]).toEqual(['success', 'success']);
       },
       20_000,
     );

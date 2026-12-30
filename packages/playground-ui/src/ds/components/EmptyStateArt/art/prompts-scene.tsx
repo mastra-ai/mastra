@@ -1,4 +1,5 @@
 import type { SceneProps } from './scene-style';
+import './prompts-scene.css';
 
 export function PromptsScene({ id }: SceneProps) {
   return (

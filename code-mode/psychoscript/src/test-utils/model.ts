@@ -98,12 +98,12 @@ export function scriptedModel(script: (prompt: PromptMessage[], callIndex: numbe
   return { model, calls };
 }
 
-/** How many tool results for `toolCallId` a prompt holds. */
-export function toolResultCount(prompt: PromptMessage[], toolCallId: string): number {
+/** How many tool results a prompt holds, or only those for `toolCallId` when given. */
+export function toolResultCount(prompt: PromptMessage[], toolCallId?: string): number {
   return prompt
     .filter(message => message.role === 'tool' && Array.isArray(message.content))
     .flatMap(message => message.content as any[])
-    .filter(part => part.type === 'tool-result' && part.toolCallId === toolCallId).length;
+    .filter(part => part.type === 'tool-result' && (toolCallId === undefined || part.toolCallId === toolCallId)).length;
 }
 
 export async function collect(stream: { fullStream: AsyncIterable<any> }) {
