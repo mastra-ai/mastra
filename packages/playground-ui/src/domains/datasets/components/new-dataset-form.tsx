@@ -41,7 +41,7 @@ export function NewDatasetForm({ itemCount, creation }: { itemCount: number; cre
           <Input
             value={description}
             onChange={e => setDescription(e.target.value)}
-            placeholder="Enter dataset description (optional)"
+            placeholder="Enter dataset description"
             disabled={creation.isRunning}
           />
         </Field>

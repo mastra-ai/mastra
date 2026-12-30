@@ -32,12 +32,12 @@ export function DatasetSaveForm({ draft, renderPicker, isListedDataset, saving, 
         </DatasetPickerSaving>
 
         <Field>
-          <FieldLabel>Input (JSON)</FieldLabel>
+          <FieldLabel required>Input (JSON)</FieldLabel>
           <CodeEditor value={input} onChange={setInput} showCopyButton={false} className="max-h-60 min-h-30" />
         </Field>
 
         <Field>
-          <FieldLabel>Ground Truth (JSON, optional)</FieldLabel>
+          <FieldLabel>Ground Truth (JSON)</FieldLabel>
           <CodeEditor
             value={groundTruth}
             onChange={setGroundTruth}

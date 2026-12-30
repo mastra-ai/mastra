@@ -17,7 +17,7 @@ export interface ScorerSelectorProps extends ScorerFieldFrameProps {
   container?: RefObject<HTMLElement | null>;
 }
 
-export const DEFAULT_LABEL = 'Scorers (Optional)';
+export const DEFAULT_LABEL = 'Scorers';
 
 /** Picks scorers among the ones the host loaded. */
 export function ScorerSelector({

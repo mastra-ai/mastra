@@ -47,7 +47,7 @@ export function DuplicateDatasetForm({
           <Input
             value={description}
             onChange={e => setDescription(e.target.value)}
-            placeholder="Enter dataset description (optional)"
+            placeholder="Enter dataset description"
             disabled={duplication.isRunning}
           />
         </Field>

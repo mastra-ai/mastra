@@ -13,4 +13,4 @@ export function SchemaConfigSectionTrigger({ disabled }: { disabled?: boolean })
   );
 }
 
-export const SECTION_TITLE = 'Schema Configuration (Optional)';
+export const SECTION_TITLE = 'Schema Configuration';

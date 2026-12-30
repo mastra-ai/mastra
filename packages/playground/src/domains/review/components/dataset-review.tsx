@@ -582,7 +582,7 @@ export function DatasetReview({
           </DialogHeader>
           <DialogBody>
             <Field>
-              <FieldLabel>Model</FieldLabel>
+              <FieldLabel required>Model</FieldLabel>
               <ModelField
                 value={{ provider: analyzeProvider, model: analyzeModel }}
                 onValueChange={({ provider, model }) => analyzeModelChoice.setModel({ provider, modelId: model })}
@@ -592,7 +592,7 @@ export function DatasetReview({
               {selectedItemIds.size} item{selectedItemIds.size !== 1 ? 's' : ''} will be analyzed
             </Txt>
             <Field>
-              <FieldLabel>Instructions (optional)</FieldLabel>
+              <FieldLabel>Instructions</FieldLabel>
               <Textarea
                 size="sm"
                 value={analyzePrompt}

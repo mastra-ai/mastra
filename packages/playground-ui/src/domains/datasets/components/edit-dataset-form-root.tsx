@@ -77,7 +77,7 @@ export function EditDatasetFormRoot({ dataset, onSave, onDone, children }: EditD
           <Input
             value={state.description}
             onChange={e => dispatch({ type: 'setStringField', field: 'description', value: e.target.value })}
-            placeholder="Enter dataset description (optional)"
+            placeholder="Enter dataset description"
           />
         </Field>
 

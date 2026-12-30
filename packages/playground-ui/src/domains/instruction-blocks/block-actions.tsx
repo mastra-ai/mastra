@@ -47,11 +47,11 @@ const SaveAsPromptBlockForm = ({
     >
       <DialogBody>
         <Field>
-          <FieldLabel>Name</FieldLabel>
+          <FieldLabel required>Name</FieldLabel>
           <Input value={name} onChange={e => setName(e.target.value)} placeholder="e.g. Tone guidelines" autoFocus />
         </Field>
         <Field>
-          <FieldLabel>Description (optional)</FieldLabel>
+          <FieldLabel>Description</FieldLabel>
           <Input value={description} onChange={e => setDescription(e.target.value)} placeholder="Brief description" />
         </Field>
         {error ? (
