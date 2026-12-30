@@ -350,6 +350,7 @@ export class SlackIntegration implements FactoryIntegration {
       modelCredentials: ctx.storage.modelCredentials,
       voiceSettings: ctx.storage.voiceSettings,
       workItems: ctx.runtime?.workItems,
+      controllerId: ctx.controller?.id,
       ...(ctx.runtime?.workItems
         ? {
             alertThreads: createAlertThreads(ctx.runtime.workItems, {
