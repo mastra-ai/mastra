@@ -33,14 +33,12 @@ function finishEntrancesAround(marker: HTMLElement) {
  * A ref, not state: this says when a child mounted, which is only ever read by a child
  * mounting. Holding it as state would re-render every scope and its subtree once each
  * after paint — a whole restored transcript rendered twice to tell it to sit still.
- *
- * `loading` holds the scope open while what the reader is being handed is still on its way.
  */
-export function ArrivalScope({ children, loading = false }: { children: ReactNode; loading?: boolean }) {
+export function ArrivalScope({ children }: { children: ReactNode }) {
   const settled = useRef(false);
   useEffect(() => {
-    settled.current = !loading;
-  }, [loading]);
+    settled.current = true;
+  }, []);
 
   return <SettledContext value={settled}>{children}</SettledContext>;
 }

@@ -2,7 +2,6 @@ import type { MastraDBMessage } from '@mastra/core/agent/message-list';
 import { RequestContext } from '@mastra/core/di';
 import { useMastraClient } from '@mastra/react';
 import { useChat } from '@mastra/react/chat';
-import { useKeepAgentMessages } from '@mastra/react/hooks/agents';
 import {
   memoryStatusQueryKey,
   memoryThreadMessagesQueryKey,
@@ -59,6 +58,7 @@ export function ChatProvider({
   children,
   agentId,
   initialMessages,
+  isHistoryFetching,
   threadId,
   refreshThreadList,
   settings,
@@ -66,13 +66,7 @@ export function ChatProvider({
   modelVersion,
   agentVersionId,
   supportsMemory,
-  previewMessages,
-}: Readonly<{
-  children: ReactNode;
-  /** Drawn before the conversation until its history is in. The chat itself never takes them for its own. */
-  previewMessages?: MastraDBMessage[];
-}> &
-  ChatProps) {
+}: Readonly<{ children: ReactNode }> & ChatProps) {
   const [tracingOptions] = useEntityTracingOptions('agent', agentId);
   const features = useAgentChatFeatures();
   const modelOverride = features.modelOverride;
@@ -111,7 +105,7 @@ export function ChatProvider({
   }, [agentVersionId, requestContext]);
 
   const {
-    messages: chatMessages,
+    messages,
     tasks,
     sendMessage,
     cancelRun,
@@ -141,15 +135,6 @@ export function ChatProvider({
       setThreadSignalsUnsupported(true);
     },
   });
-
-  const isRunning = isRunningStream || isAwaitingToolApproval;
-  useKeepAgentMessages({ agentId, threadId, requestContext, isRunning });
-
-  const messages = useMemo(() => {
-    if (!previewMessages) return chatMessages;
-    const previewIds = new Set(previewMessages.map(message => message.id));
-    return [...previewMessages, ...chatMessages.filter(message => !previewIds.has(message.id))];
-  }, [previewMessages, chatMessages]);
 
   const refreshWorkingMemory = features.refreshWorkingMemory;
   const queryClient = useQueryClient();
@@ -255,7 +240,8 @@ export function ChatProvider({
   }, [handleProgressUpdate, initialMessages, markCycleIdActivated]);
 
   useEffect(() => {
-    if (!threadId || !hasInProgressBufferingMarkers(initialMessages || [])) return;
+    // Messages changed here count as newer than the history being asked for.
+    if (!threadId || isHistoryFetching || !hasInProgressBufferingMarkers(initialMessages || [])) return;
 
     let cancelled = false;
     baseClient
@@ -272,7 +258,7 @@ export function ChatProvider({
     return () => {
       cancelled = true;
     };
-  }, [agentId, baseClient, initialMessages, setMessages, threadId]);
+  }, [agentId, baseClient, initialMessages, isHistoryFetching, setMessages, threadId]);
 
   const {
     frequencyPenalty,
@@ -355,6 +341,7 @@ export function ChatProvider({
     return contextWithTools ? withContextSignalsInReplies(drawn) : drawn;
   }, [messages, streamErrors, globalOmParts, hideMemoryActivity, contextWithTools, hiddenSignals]);
 
+  const isRunning = isRunningStream || isAwaitingToolApproval;
   const usesSignalStreamTransport = !chatWithGenerate && !chatWithNetwork && !chatWithLegacyStream;
   const canSendWhileStreaming = getCanSendWhileStreaming({
     isSupportedModel,

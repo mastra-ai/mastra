@@ -1,6 +1,6 @@
 import { MastraClientError } from '@mastra/client-js';
 import { useAgentMessages } from '@mastra/react/hooks/agents';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef } from 'react';
 import type { ComponentType, PropsWithChildren, ReactNode } from 'react';
 import { ChatProvider } from './chat-provider';
 import { Thread } from './thread';
@@ -9,7 +9,7 @@ import type { ChatProps } from './types';
 import { Button } from '@/ds/components/Button';
 import { Txt } from '@/ds/components/Txt';
 
-export type AgentChatProps = Omit<ChatProps, 'initialMessages'> & {
+export type AgentChatProps = Omit<ChatProps, 'initialMessages' | 'isHistoryFetching'> & {
   memory?: boolean;
   messageId?: string;
   suggestedPrompts?: string[];
@@ -41,8 +41,8 @@ export function AgentChat({
   const { agentId, agentName, threadId, requestContext, modelList, refreshThreadList } = chat;
   const {
     data,
-    isPlaceholderData: isPreview,
     isLoading: isMessagesLoading,
+    isFetching,
     error,
     refetch,
     fetchNextPage,
@@ -55,13 +55,8 @@ export function AgentChat({
     requestContext,
   });
 
-  // `useChat` takes loaded history in an effect, so its rows land one commit later.
-  const [wasPreview, setWasPreview] = useState(isPreview);
-  useEffect(() => setWasPreview(isPreview), [isPreview]);
-  const showsPreview = isPreview || wasPreview;
-
   useEffect(() => {
-    if (!messageId || !data || isPreview || isMessagesLoading) return;
+    if (!messageId || !data || isMessagesLoading) return;
     const scrollTimer = setTimeout(() => {
       const messageElement = Array.from(document.querySelectorAll<HTMLElement>('[data-message-id]')).find(
         element => element.dataset.messageId === messageId,
@@ -72,13 +67,13 @@ export function AgentChat({
       setTimeout(() => messageElement.classList.remove('bg-muted'), 2000);
     }, 100);
     return () => clearTimeout(scrollTimer);
-  }, [messageId, data, isPreview, isMessagesLoading]);
+  }, [messageId, data, isMessagesLoading]);
 
   const emptyMessagesRef = useRef<{ threadId: string; messages: never[] }>({ threadId, messages: [] });
   if (emptyMessagesRef.current.threadId !== threadId) {
     emptyMessagesRef.current = { threadId, messages: [] };
   }
-  const messages = (isPreview ? undefined : data?.messages) ?? emptyMessagesRef.current.messages;
+  const messages = data?.messages ?? emptyMessagesRef.current.messages;
   const loadOlderMessages = () => {
     if (!isFetchingNextPage) void fetchNextPage();
   };
@@ -93,7 +88,6 @@ export function AgentChat({
     refreshThreadList,
     runOptionsSlot,
     isHistoryLoading: isMessagesLoading,
-    isPreview: showsPreview,
     onLoadPrevious: hasNextPage ? loadOlderMessages : undefined,
     isLoadingPrevious: isFetchingNextPage,
   };
@@ -111,7 +105,7 @@ export function AgentChat({
 
   return (
     <RuntimeFeatures {...chat}>
-      <ChatProvider {...chat} initialMessages={messages} previewMessages={showsPreview ? data?.messages : undefined}>
+      <ChatProvider {...chat} initialMessages={messages} isHistoryFetching={isFetching}>
         <ComposerFeatures {...thread}>
           <Thread {...thread} />
         </ComposerFeatures>

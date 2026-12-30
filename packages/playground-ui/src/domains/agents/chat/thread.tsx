@@ -102,8 +102,6 @@ export interface ThreadProps {
    * only replaces the welcome screen; live messages that arrive earlier take precedence.
    */
   isHistoryLoading?: boolean;
-  /** Shows the messages without letting anyone act on them: they may be out of date. */
-  isPreview?: boolean;
   onLoadPrevious?: () => void | Promise<void>;
   isLoadingPrevious?: boolean;
 }
@@ -127,7 +125,6 @@ const ThreadContent = ({
   runOptionsSlot,
   refreshThreadList,
   isHistoryLoading,
-  isPreview = false,
   onLoadPrevious,
   isLoadingPrevious,
   mcpAppTools,
@@ -220,18 +217,13 @@ const ThreadContent = ({
                   <div className="py-4">{LoadingSkeleton ? <LoadingSkeleton /> : null}</div>
                 </ChatShell.Column>
               ) : landingShown ? null : (
-                <ChatShell.Transcript
-                  ref={messagesContainerRef}
-                  data-testid="thread-message-column"
-                  className="flex-1"
-                  inert={isPreview}
-                >
+                <ChatShell.Transcript ref={messagesContainerRef} data-testid="thread-message-column" className="flex-1">
                   <div className="flex flex-1 flex-col gap-4 py-4">
                     <BracketOverlay containerRef={messagesContainerRef} />
                     {features.slots?.transcriptAnnotations ?? <TranscriptAnnotations />}
                     {features.slots?.transcriptStart}
                     {/* Everything already here when the reader arrived is theirs; what lands after fades in. */}
-                    <ArrivalScope loading={isPreview}>
+                    <ArrivalScope>
                       {turnGroups.map((group, index) => {
                         const isLiveTurn = index === turnGroups.length - 1;
                         // The first turn opens at the top already; room under it would only add empty scroll.
@@ -244,8 +236,6 @@ const ThreadContent = ({
                                   <MessageScrollerItem
                                     messageId={message.id}
                                     scrollAnchor={threadRailAnchorIds.has(message.id)}
-                                    // Drawn once at their real height, so that a jump to a message lands on it.
-                                    renderOffscreen={isPreview}
                                   >
                                     <MessageRow
                                       message={message}

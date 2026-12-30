@@ -146,6 +146,9 @@ export function MessageScrollerProvider({
   // Off notifyScroll's deps on purpose: consumers pass it inline, and a fresh
   // identity per render would republish the actions context to every consumer.
   const onReachStartRef = React.useRef(onReachStart);
+  React.useEffect(() => {
+    onReachStartRef.current = onReachStart;
+  }, [onReachStart]);
 
   const publishScrollable = React.useCallback(
     (nextScrollable: MessageScrollerScrollable) => {
@@ -341,13 +344,6 @@ export function MessageScrollerProvider({
     }
     onReachStartRef.current();
   }, [preserveScrollOnPrepend, updateScrollable, updateVisibility, viewportElement]);
-
-  React.useEffect(() => {
-    const isNew = !onReachStartRef.current && onReachStart;
-    onReachStartRef.current = onReachStart;
-    // The reader may have reached the start before there was anything to ask, and won't scroll again.
-    if (isNew && reachStartArmedRef.current) notifyScroll();
-  }, [notifyScroll, onReachStart]);
 
   const scrollToElement = React.useCallback(
     (element: HTMLElement, { align = 'start', behavior = 'auto' }: MessageScrollerScrollOptions = {}) => {
