@@ -7,7 +7,7 @@ description: React performance optimization guidelines from Mastra Engineering. 
 
 ## Overview
 
-Routing and priority guide for React performance and quality, containing 29 rules across 9 categories. Rule files hold the detailed explanations, examples, review smells, and impact metrics.
+Routing and priority guide for React performance and quality, containing 30 rules across 9 categories. Rule files hold the detailed explanations, examples, review smells, and impact metrics.
 
 ## When to Apply
 
@@ -64,6 +64,7 @@ Rules are prioritized by impact:
 - Never add `useMemo` or `useCallback`; leave memoization decisions to developers with profiler evidence (`rerender-no-usememo-usecallback`)
 - Never call `setState` during render or inside `useEffect`; derive during render or move state ownership to an intermediate component (`rerender-no-setstate-in-render-or-effect`)
 - Fire user actions (a create mutation, a POST) from the event handler or a route `action`, never from `useEffect`; never guard an effect with a `useRef` run-once flag (`rerender-no-actions-in-effects`)
+- Fix timing bugs by finding who else writes the same state and removing a writer, before adding a flag, ref, effect, or prop that makes one wait (`rerender-one-writer-per-state`)
 
 **Component Structure:**
 
@@ -121,7 +122,7 @@ grep -l "Tanstack" references/rules/
 - `async-*` - Waterfall elimination (1 rule)
 - `bundle-*` - Bundle size optimization (2 rules)
 - `client-*` - Client-side data fetching (1 rule)
-- `rerender-*` - Re-render optimization and effect placement (7 rules)
+- `rerender-*` - Re-render optimization and effect placement (8 rules)
 - `rendering-*` - DOM rendering performance (2 rules)
 - `js-*` - JavaScript micro-optimizations (3 rules)
 - `types-*` - Type-safety / no-`as`-cast and no-`null` rules (2 rules)
