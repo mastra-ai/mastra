@@ -658,6 +658,13 @@ export class InngestExecutionEngine extends DefaultExecutionEngine {
         ? `${executionContext.runId}-foreach-${executionContext.foreachIndex}`
         : executionContext.runId;
 
+    // Inngest tells repeated step ids apart by arrival order, which can change between replays when
+    // foreach items run in parallel. The index keeps each item bound to its own memoized result.
+    const nestedOperationId =
+      executionContext.foreachIndex !== undefined
+        ? `workflow.${executionContext.workflowId}.step.${step.id}.foreach.${executionContext.foreachIndex}`
+        : `workflow.${executionContext.workflowId}.step.${step.id}`;
+
     try {
       if (isResume) {
         // A foreach's own suspend payload names only the first suspended item's child run, so each
@@ -697,7 +704,7 @@ export class InngestExecutionEngine extends DefaultExecutionEngine {
         }
         const nestedResumeStepId = nestedResumeSteps[0];
 
-        const invokeResp = (await this.inngestStep.invoke(`workflow.${executionContext.workflowId}.step.${step.id}`, {
+        const invokeResp = (await this.inngestStep.invoke(nestedOperationId, {
           function: step.getFunction(),
           data: {
             inputData,
@@ -745,7 +752,7 @@ export class InngestExecutionEngine extends DefaultExecutionEngine {
           snapshot,
           graph: step.buildExecutionGraph(),
         });
-        const invokeResp = (await this.inngestStep.invoke(`workflow.${executionContext.workflowId}.step.${step.id}`, {
+        const invokeResp = (await this.inngestStep.invoke(nestedOperationId, {
           function: step.getFunction(),
           data: {
             timeTravel: timeTravelParams,
@@ -772,7 +779,7 @@ export class InngestExecutionEngine extends DefaultExecutionEngine {
         // Derived (not random) so every replay pass addresses the same child
         // snapshot — see `derivedNestedRunId` above.
         const nestedRunId = derivedNestedRunId;
-        const invokeResp = (await this.inngestStep.invoke(`workflow.${executionContext.workflowId}.step.${step.id}`, {
+        const invokeResp = (await this.inngestStep.invoke(nestedOperationId, {
           function: step.getFunction(),
           data: {
             inputData,
@@ -829,183 +836,8 @@ export class InngestExecutionEngine extends DefaultExecutionEngine {
       }
     }
 
-    const res = await this.inngestStep.run(
-      `workflow.${executionContext.workflowId}.step.${step.id}.nestedwf-results`,
-      async () => {
-        if (result.status === 'failed') {
-          await pubsub.publish(`workflow.events.v2.${executionContext.runId}`, {
-            type: 'watch',
-            runId: executionContext.runId,
-            data: {
-              type: 'workflow-step-result',
-              payload: {
-                id: step.id,
-                status: 'failed',
-                error: result?.error,
-                payload: prevOutput,
-              },
-            },
-          });
-
-          return {
-            executionContext,
-            errorOrigin: nestedErrorOrigin,
-            result: { status: 'failed', error: result?.error, endedAt: Date.now() },
-          };
-        } else if (result.status === 'suspended') {
-          const suspendedSteps = Object.entries(result.steps).filter(([_stepName, stepResult]) => {
-            const stepRes: StepResult<any, any, any, any> = stepResult as StepResult<any, any, any, any>;
-            return stepRes?.status === 'suspended';
-          });
-
-          // A labelled resume whose tool call finished while another stays parked suspends the run
-          // without any tool publishing a suspension, so the resumed stream would never end (#27925).
-          // Published here, before the parent persists the suspension and the next resume can claim it.
-          const agentInput: { __workflowKind?: string; runId?: string } | undefined = stepResults.input as any;
-          const resumedCallFinished = isResume && !!resume?.label && !(result as any).resumeLabels?.[resume.label];
-          const parked = (suspendedSteps[0]?.[1] as any)?.suspendPayload;
-          // An approval requested during execution (e.g. by a sub-agent) nests the call here.
-          const approval = parked?.requireToolApproval;
-          const parkedToolCallId = parked?.toolCallId ?? approval?.toolCallId;
-          // A call that first parked in this segment (approval tools run one at a time) published its
-          // own suspension. The parent still holds the labels it parked on until it persists this one.
-          let parkedBefore = false;
-          if (resumedCallFinished && agentInput?.__workflowKind === 'durable-agent' && parkedToolCallId) {
-            const store = await this.mastra?.getStorage()?.getStore('workflows');
-            const parent = await store?.loadWorkflowSnapshot({
-              workflowName: executionContext.workflowId,
-              runId: executionContext.runId,
-            });
-            parkedBefore = !!parent?.resumeLabels?.[parkedToolCallId];
-          }
-          if (parkedBefore && agentInput?.runId) {
-            // A tool's own suspension keeps no args; its call input is in the foreach output.
-            const meta = parked?.__workflow_meta;
-            await emitSuspendedEvent(pubsub, agentInput.runId, {
-              toolCallId: parkedToolCallId,
-              toolName: approval?.toolName ?? parked?.toolName,
-              args: approval?.args ?? parked?.args ?? meta?.foreachOutput?.[meta.foreachIndex]?.payload?.args,
-              suspendPayload: parked?.toolCallSuspended,
-              type: parked?.type === 'approval' ? 'approval' : 'suspension',
-            });
-          }
-
-          for (const [stepName, stepResult] of suspendedSteps) {
-            const suspendPath: string[] = [stepName, ...(stepResult?.suspendPayload?.__workflow_meta?.path ?? [])];
-            executionContext.suspendedPaths[step.id] = executionContext.executionPath;
-
-            // Re-register the nested run's resume labels on the parent so the outer snapshot is
-            // self-describing about every parked leaf (e.g. `resumeLabels[toolCallId]`). Without
-            // this a caller can only target the outer step, and concurrent suspensions inside the
-            // nested workflow become impossible to disambiguate. Mirrors `Workflow.execute()` in
-            // packages/core/src/workflows/workflow.ts.
-            for (const label of Object.keys((result as any)?.resumeLabels ?? {})) {
-              executionContext.resumeLabels[label] = { stepId: step.id };
-            }
-
-            // Keep the nested workflow metadata (foreachIndex, foreachOutput, resumeLabels) when
-            // propagating a suspension to the parent — only runId and path change as we move up.
-            // Per-iteration `__streamState` blobs are stripped from the propagated copies: they can
-            // be large and resume reads them from the nested run's own snapshot, so the parent only
-            // needs the identifying fields.
-            const nestedMeta = (stepResult as any)?.suspendPayload?.__workflow_meta ?? {};
-            const propagatedForeachOutput = Array.isArray(nestedMeta.foreachOutput)
-              ? nestedMeta.foreachOutput.map((entry: any) => {
-                  if (entry?.status !== 'suspended' || !entry.suspendPayload) return entry;
-                  const { __streamState: _streamState, ...suspendPayload } = entry.suspendPayload;
-                  return { ...entry, suspendPayload };
-                })
-              : undefined;
-
-            await pubsub.publish(`workflow.events.v2.${executionContext.runId}`, {
-              type: 'watch',
-              runId: executionContext.runId,
-              data: {
-                type: 'workflow-step-suspended',
-                payload: {
-                  id: step.id,
-                  status: 'suspended',
-                },
-              },
-            });
-
-            return {
-              executionContext,
-              result: {
-                status: 'suspended',
-                suspendedAt: Date.now(),
-                payload: stepResult.payload,
-                suspendPayload: {
-                  ...(stepResult as any)?.suspendPayload,
-                  __workflow_meta: {
-                    ...nestedMeta,
-                    ...(propagatedForeachOutput ? { foreachOutput: propagatedForeachOutput } : {}),
-                    runId: runId,
-                    path: suspendPath,
-                  },
-                },
-              },
-            };
-          }
-
-          return {
-            executionContext,
-            result: {
-              status: 'suspended',
-              suspendedAt: Date.now(),
-              payload: {},
-            },
-          };
-        } else if (result.status === 'tripwire') {
-          await pubsub.publish(`workflow.events.v2.${executionContext.runId}`, {
-            type: 'watch',
-            runId: executionContext.runId,
-            data: {
-              type: 'workflow-step-result',
-              payload: {
-                id: step.id,
-                status: 'tripwire',
-                error: result?.tripwire?.reason,
-                payload: prevOutput,
-              },
-            },
-          });
-
-          return {
-            executionContext,
-            result: {
-              status: 'tripwire',
-              tripwire: result?.tripwire,
-              endedAt: Date.now(),
-            },
-          };
-        } else if (perStep || result.status === 'paused') {
-          await pubsub.publish(`workflow.events.v2.${executionContext.runId}`, {
-            type: 'watch',
-            runId: executionContext.runId,
-            data: {
-              type: 'workflow-step-result',
-              payload: {
-                id: step.id,
-                status: 'paused',
-              },
-            },
-          });
-
-          await pubsub.publish(`workflow.events.v2.${executionContext.runId}`, {
-            type: 'watch',
-            runId: executionContext.runId,
-            data: {
-              type: 'workflow-step-finish',
-              payload: {
-                id: step.id,
-                metadata: {},
-              },
-            },
-          });
-          return { executionContext, result: { status: 'paused' } };
-        }
-
+    const res = await this.inngestStep.run(`${nestedOperationId}.nestedwf-results`, async () => {
+      if (result.status === 'failed') {
         await pubsub.publish(`workflow.events.v2.${executionContext.runId}`, {
           type: 'watch',
           runId: executionContext.runId,
@@ -1013,8 +845,154 @@ export class InngestExecutionEngine extends DefaultExecutionEngine {
             type: 'workflow-step-result',
             payload: {
               id: step.id,
-              status: 'success',
-              output: result?.result,
+              status: 'failed',
+              error: result?.error,
+              payload: prevOutput,
+            },
+          },
+        });
+
+        return {
+          executionContext,
+          errorOrigin: nestedErrorOrigin,
+          result: { status: 'failed', error: result?.error, endedAt: Date.now() },
+        };
+      } else if (result.status === 'suspended') {
+        const suspendedSteps = Object.entries(result.steps).filter(([_stepName, stepResult]) => {
+          const stepRes: StepResult<any, any, any, any> = stepResult as StepResult<any, any, any, any>;
+          return stepRes?.status === 'suspended';
+        });
+
+        // A labelled resume whose tool call finished while another stays parked suspends the run
+        // without any tool publishing a suspension, so the resumed stream would never end (#27925).
+        // Published here, before the parent persists the suspension and the next resume can claim it.
+        const agentInput: { __workflowKind?: string; runId?: string } | undefined = stepResults.input as any;
+        const resumedCallFinished = isResume && !!resume?.label && !(result as any).resumeLabels?.[resume.label];
+        const parked = (suspendedSteps[0]?.[1] as any)?.suspendPayload;
+        // An approval requested during execution (e.g. by a sub-agent) nests the call here.
+        const approval = parked?.requireToolApproval;
+        const parkedToolCallId = parked?.toolCallId ?? approval?.toolCallId;
+        // A call that first parked in this segment (approval tools run one at a time) published its
+        // own suspension. The parent still holds the labels it parked on until it persists this one.
+        let parkedBefore = false;
+        if (resumedCallFinished && agentInput?.__workflowKind === 'durable-agent' && parkedToolCallId) {
+          const store = await this.mastra?.getStorage()?.getStore('workflows');
+          const parent = await store?.loadWorkflowSnapshot({
+            workflowName: executionContext.workflowId,
+            runId: executionContext.runId,
+          });
+          parkedBefore = !!parent?.resumeLabels?.[parkedToolCallId];
+        }
+        if (parkedBefore && agentInput?.runId) {
+          // A tool's own suspension keeps no args; its call input is in the foreach output.
+          const meta = parked?.__workflow_meta;
+          await emitSuspendedEvent(pubsub, agentInput.runId, {
+            toolCallId: parkedToolCallId,
+            toolName: approval?.toolName ?? parked?.toolName,
+            args: approval?.args ?? parked?.args ?? meta?.foreachOutput?.[meta.foreachIndex]?.payload?.args,
+            suspendPayload: parked?.toolCallSuspended,
+            type: parked?.type === 'approval' ? 'approval' : 'suspension',
+          });
+        }
+
+        for (const [stepName, stepResult] of suspendedSteps) {
+          const suspendPath: string[] = [stepName, ...(stepResult?.suspendPayload?.__workflow_meta?.path ?? [])];
+          executionContext.suspendedPaths[step.id] = executionContext.executionPath;
+
+          // Re-register the nested run's resume labels on the parent so the outer snapshot is
+          // self-describing about every parked leaf (e.g. `resumeLabels[toolCallId]`). Without
+          // this a caller can only target the outer step, and concurrent suspensions inside the
+          // nested workflow become impossible to disambiguate. Mirrors `Workflow.execute()` in
+          // packages/core/src/workflows/workflow.ts.
+          for (const label of Object.keys((result as any)?.resumeLabels ?? {})) {
+            executionContext.resumeLabels[label] = { stepId: step.id };
+          }
+
+          // Keep the nested workflow metadata (foreachIndex, foreachOutput, resumeLabels) when
+          // propagating a suspension to the parent — only runId and path change as we move up.
+          // Per-iteration `__streamState` blobs are stripped from the propagated copies: they can
+          // be large and resume reads them from the nested run's own snapshot, so the parent only
+          // needs the identifying fields.
+          const nestedMeta = (stepResult as any)?.suspendPayload?.__workflow_meta ?? {};
+          const propagatedForeachOutput = Array.isArray(nestedMeta.foreachOutput)
+            ? nestedMeta.foreachOutput.map((entry: any) => {
+                if (entry?.status !== 'suspended' || !entry.suspendPayload) return entry;
+                const { __streamState: _streamState, ...suspendPayload } = entry.suspendPayload;
+                return { ...entry, suspendPayload };
+              })
+            : undefined;
+
+          await pubsub.publish(`workflow.events.v2.${executionContext.runId}`, {
+            type: 'watch',
+            runId: executionContext.runId,
+            data: {
+              type: 'workflow-step-suspended',
+              payload: {
+                id: step.id,
+                status: 'suspended',
+              },
+            },
+          });
+
+          return {
+            executionContext,
+            result: {
+              status: 'suspended',
+              suspendedAt: Date.now(),
+              payload: stepResult.payload,
+              suspendPayload: {
+                ...(stepResult as any)?.suspendPayload,
+                __workflow_meta: {
+                  ...nestedMeta,
+                  ...(propagatedForeachOutput ? { foreachOutput: propagatedForeachOutput } : {}),
+                  runId: runId,
+                  path: suspendPath,
+                },
+              },
+            },
+          };
+        }
+
+        return {
+          executionContext,
+          result: {
+            status: 'suspended',
+            suspendedAt: Date.now(),
+            payload: {},
+          },
+        };
+      } else if (result.status === 'tripwire') {
+        await pubsub.publish(`workflow.events.v2.${executionContext.runId}`, {
+          type: 'watch',
+          runId: executionContext.runId,
+          data: {
+            type: 'workflow-step-result',
+            payload: {
+              id: step.id,
+              status: 'tripwire',
+              error: result?.tripwire?.reason,
+              payload: prevOutput,
+            },
+          },
+        });
+
+        return {
+          executionContext,
+          result: {
+            status: 'tripwire',
+            tripwire: result?.tripwire,
+            endedAt: Date.now(),
+          },
+        };
+      } else if (perStep || result.status === 'paused') {
+        await pubsub.publish(`workflow.events.v2.${executionContext.runId}`, {
+          type: 'watch',
+          runId: executionContext.runId,
+          data: {
+            type: 'workflow-step-result',
+            payload: {
+              id: step.id,
+              status: 'paused',
             },
           },
         });
@@ -1030,10 +1008,36 @@ export class InngestExecutionEngine extends DefaultExecutionEngine {
             },
           },
         });
+        return { executionContext, result: { status: 'paused' } };
+      }
 
-        return { executionContext, result: { status: 'success', output: result?.result, endedAt: Date.now() } };
-      },
-    );
+      await pubsub.publish(`workflow.events.v2.${executionContext.runId}`, {
+        type: 'watch',
+        runId: executionContext.runId,
+        data: {
+          type: 'workflow-step-result',
+          payload: {
+            id: step.id,
+            status: 'success',
+            output: result?.result,
+          },
+        },
+      });
+
+      await pubsub.publish(`workflow.events.v2.${executionContext.runId}`, {
+        type: 'watch',
+        runId: executionContext.runId,
+        data: {
+          type: 'workflow-step-finish',
+          payload: {
+            id: step.id,
+            metadata: {},
+          },
+        },
+      });
+
+      return { executionContext, result: { status: 'success', output: result?.result, endedAt: Date.now() } };
+    });
 
     Object.assign(executionContext, res.executionContext);
     if (res.result.status === 'failed' && 'error' in res.result) {

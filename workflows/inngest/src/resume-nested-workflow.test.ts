@@ -134,14 +134,16 @@ function buildWorkflows(inngest: Inngest) {
   // Scenario 4: a parallel foreach whose nested workflows are all suspended at once.
   const moveSchema = z.object({ id: z.string() });
   const movedSchema = z.object({ id: z.string(), outcome: z.string() });
+  const movedItems: { runId: string; id: string }[] = [];
   const moveStep = createStep({
     id: 'move-step',
     inputSchema: moveSchema,
     outputSchema: movedSchema,
     suspendSchema: moveSchema,
     resumeSchema: z.object({ outcomes: z.record(z.string(), z.string()) }),
-    execute: async ({ inputData, resumeData, suspend }) => {
+    execute: async ({ inputData, resumeData, suspend, runId }) => {
       if (!resumeData) return await suspend({ id: inputData.id });
+      movedItems.push({ runId, id: inputData.id });
       return { id: inputData.id, outcome: resumeData.outcomes[inputData.id]! };
     },
   });
@@ -165,6 +167,7 @@ function buildWorkflows(inngest: Inngest) {
     labelWorkflow,
     foreachWorkflow,
     parallelForeachWorkflow,
+    movedItems,
     innerStepAction,
     labelStepAction,
   };
@@ -193,6 +196,7 @@ async function waitForFunctionRegistration(expectedFnIds: string[], maxAttempts 
 }
 
 let workflows!: ReturnType<typeof buildWorkflows>;
+let mastra!: Mastra;
 
 beforeAll(async () => {
   const inngest = new Inngest({
@@ -202,7 +206,7 @@ beforeAll(async () => {
 
   workflows = buildWorkflows(inngest);
 
-  const mastra = new Mastra({
+  mastra = new Mastra({
     logger: false,
     storage: new DefaultStorage({
       id: 'nested-resume-test-storage',
@@ -362,4 +366,51 @@ describe('nested workflow suspend/resume (#23182)', () => {
       ],
     });
   }, 60_000);
+
+  // Each item reads its child's snapshot before invoking it, so a database with variable latency
+  // changes the order in which items reach Inngest between replays.
+  it('keeps each parallel foreach item paired with its own result when storage reads vary in speed (#24044)', async () => {
+    const { parallelForeachWorkflow, movedItems } = workflows;
+    const workflowsStore = (await mastra.getStorage()!.getStore('workflows'))!;
+    const loadWorkflowSnapshot = workflowsStore.loadWorkflowSnapshot.bind(workflowsStore);
+    const loadSpy = vi.spyOn(workflowsStore, 'loadWorkflowSnapshot').mockImplementation(async args => {
+      if (args.workflowName === 'parallel-inner-wf') {
+        await new Promise(resolve => setTimeout(resolve, Math.random() * 40));
+      }
+      return loadWorkflowSnapshot(args);
+    });
+
+    try {
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const run = await parallelForeachWorkflow.createRun();
+        const initialResult = await run.start({ inputData: [{ id: 'a' }, { id: 'b' }, { id: 'c' }] });
+        expect(initialResult.status).toBe('suspended');
+
+        await run.resume({
+          step: ['parallel-inner-wf'],
+          resumeData: { outcomes: { a: 'moved a', b: 'moved b', c: 'moved c' } },
+        });
+
+        // resume() can return before the run settles, so assert on the persisted run.
+        await vi.waitFor(
+          async () => {
+            expect(await parallelForeachWorkflow.getWorkflowRunById(run.runId)).toMatchObject({
+              status: 'success',
+              result: [
+                { id: 'a', outcome: 'moved a' },
+                { id: 'b', outcome: 'moved b' },
+                { id: 'c', outcome: 'moved c' },
+              ],
+            });
+          },
+          { timeout: 8_000, interval: 100 },
+        );
+        // Each item's child run id is derived from the parent's.
+        const movedInRun = movedItems.filter(item => item.runId.startsWith(run.runId)).map(item => item.id);
+        expect(movedInRun.sort()).toEqual(['a', 'b', 'c']);
+      }
+    } finally {
+      loadSpy.mockRestore();
+    }
+  }, 90_000);
 });
