@@ -20,7 +20,16 @@ function message(
 }
 
 function setup(storedMessages: MastraDBMessage[], retainFullInput = false) {
-  const listMessages = vi.fn(async () => ({ messages: storedMessages }));
+  const listMessages = vi.fn(
+    async ({ page, perPage, orderBy, filter }: Parameters<MemoryStorage['listMessages']>[0]) => {
+      const start = filter?.dateRange?.start;
+      const rows = storedMessages.filter(row => !start || row.createdAt >= new Date(start));
+      if (orderBy?.direction === 'DESC') rows.reverse();
+      const size = perPage || rows.length;
+      const offset = (page ?? 0) * size;
+      return { messages: rows.slice(offset, offset + size), hasMore: offset + size < rows.length };
+    },
+  );
   const listMessagesById = vi.fn(async ({ messageIds }: { messageIds: string[] }) => ({
     messages: storedMessages.filter(message => messageIds.includes(message.id)),
   }));
@@ -215,7 +224,10 @@ describe('MemoryInputFilter', () => {
 
       await process(processor, messageList);
 
-      expect(messageList.get.input.db()[0]?.content.parts).toMatchObject([{ toolInvocation: update }]);
+      expect(messageList.get.input.db()[0]?.content.parts).toMatchObject([
+        { type: 'text', text: 'calling' },
+        { toolInvocation: update },
+      ]);
     });
 
     it('is kept from the assistant message before a new user message when the stored call is pending', async () => {
@@ -232,7 +244,7 @@ describe('MemoryInputFilter', () => {
 
       const retained = messageList.get.input.db();
       expect(retained.map(item => item.id)).toEqual(['a1', 'u2']);
-      expect(retained[0]?.content.parts).toMatchObject([{ toolInvocation: update }]);
+      expect(retained[0]?.content.parts).toMatchObject([{ type: 'text', text: 'calling' }, { toolInvocation: update }]);
     });
 
     it('is dropped before a new user message when the stored call already finished', async () => {
@@ -260,6 +272,55 @@ describe('MemoryInputFilter', () => {
 
       expect(listMessagesById).toHaveBeenCalledWith({ messageIds: ['f1'] });
       expect(messageList.get.input.db().map(item => item.id)).toEqual(['u2']);
+    });
+  });
+
+  describe('routing client results', () => {
+    const reply = message('a1', 'assistant', [{ type: 'text', text: 'first' }]);
+    const pending = message('a2', 'assistant', [
+      { type: 'tool-invocation', toolInvocation: { state: 'call', toolCallId: 'client', toolName: 'card', args: {} } },
+    ]);
+    const answer = message('a1', 'assistant', [
+      {
+        type: 'tool-invocation',
+        toolInvocation: { state: 'result', toolCallId: 'client', toolName: 'card', args: {}, result: 'shown' },
+      },
+    ]);
+    const next = message('u2', 'user', [{ type: 'text', text: 'next' }]);
+    const fillers = Array.from({ length: 150 }, (_, index) => ({ ...reply, id: `row-${index}` }));
+
+    it('finds a split call on another page even when the user and reply share a timestamp', async () => {
+      const { processor, messageList, listMessages } = setup([next, reply, ...fillers.slice(0, 40), pending]);
+      messageList.add([answer, { ...next, id: 'new' }], 'input');
+      await process(processor, messageList);
+      expect(messageList.get.input.db().map(row => row.id)).toEqual(['a2', 'new']);
+      expect(listMessages).toHaveBeenCalledTimes(3);
+    });
+    it('stops at the next user even when all timestamps tie', async () => {
+      const { processor, messageList, listMessages } = setup([reply, next, ...fillers, pending]);
+      messageList.add(answer, 'input');
+      await process(processor, messageList);
+      expect(messageList.get.input.db()).toEqual([]);
+      expect(listMessages).toHaveBeenCalledTimes(2);
+    });
+    it.each([{ threadId: 'other' }, { resourceId: 'other' }])('refuses a foreign row %o', async changes => {
+      const { processor, messageList } = setup([{ ...pending, ...changes }, reply]);
+      messageList.add({ ...answer, id: pending.id }, 'input');
+      await process(processor, messageList);
+      expect(messageList.get.input.db()).toEqual([]);
+    });
+    it('drops an already settled outcome even under a fresh id', async () => {
+      const { processor, messageList } = setup([answer, next]);
+      messageList.add({ ...answer, id: 'fresh' }, 'input');
+      await process(processor, messageList);
+      expect(messageList.get.input.db()).toEqual([]);
+    });
+    it('keeps an unmatched standalone result when the backward scan reaches its limit', async () => {
+      const { processor, messageList, listMessages } = setup([pending, ...fillers]);
+      messageList.add({ ...answer, id: 'fresh' }, 'input');
+      await process(processor, messageList);
+      expect(messageList.get.input.db().map(row => row.id)).toEqual(['fresh']);
+      expect(listMessages.mock.calls.map(([query]) => query.perPage)).toEqual([1, 32, 32, 32, 32]);
     });
   });
 

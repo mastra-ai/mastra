@@ -316,12 +316,7 @@ describeParity('client-tools parity', target => {
     }
   });
 
-  // The user sends something else while the client tool is still pending, and the client answers
-  // afterwards. Only the latest stored message is matched against the client's answer, so the
-  // answer is saved as a new message: it must still reach the model and be kept, and the message
-  // stored in between is left as it was.
-  // Technical: answeringStoredCalls only compares against the newest stored row, so this locks in
-  // the fallback (outcomes keep their own id) rather than a re-key onto an unrelated message.
+  // A late outcome completes the original call without replacing the intervening user message.
   it('a client answering a call that is no longer the latest stored message keeps its result', async () => {
     const memories = new Map<ParityEngine, MockMemory>();
     const results = await expectParity(target, {
@@ -360,7 +355,6 @@ describeParity('client-tools parity', target => {
       const { messages } = await memories.get(engine)!.recall({ threadId: THREAD, resourceId: RESOURCE });
       const invocations = toolParts(messages).map(part => part.toolInvocation as Record<string, unknown>);
       expect(invocations.map(({ state, toolCallId }) => ({ state, toolCallId }))).toEqual([
-        { state: 'call', toolCallId: 'parity-call-1' },
         { state: 'result', toolCallId: 'parity-call-1' },
       ]);
       expect(invocations.at(-1)).toMatchObject({ result: { colour: 'teal' } });
