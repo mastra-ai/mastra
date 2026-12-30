@@ -42,10 +42,10 @@
     opacity 450ms cubic-bezier(0.32, 0.72, 0, 1);
 }
 
-/* A DataPanel resizes while open (the trace drawer widens as a span opens). Its
+/* A side drawer resizes while open (the trace drawer widens as a span opens). Its
  * content may animate with it: `TracePanel.Body` grows its span column with the
  * same 300ms ease-in-out, so the span tree keeps its width. */
-.drawer-popup[data-slot='data-panel-popup'] {
+.drawer-popup-side {
   transition:
     transform 450ms cubic-bezier(0.32, 0.72, 0, 1),
     width 300ms ease-in-out,
@@ -64,17 +64,6 @@
   transition-duration: calc(var(--drawer-swipe-strength, 1) * 400ms);
 }
 
-.drawer-popup-floating {
-  --bleed: 0rem;
-  --drawer-floating-offset: 0.75rem;
-}
-
-@media (min-width: 40rem) {
-  .drawer-popup-floating {
-    --drawer-floating-offset: 1rem;
-  }
-}
-
 /* ---- Bottom sheet (swipe down) ---------------------------------------------- */
 
 .drawer-popup[data-swipe-direction='down'] {
@@ -89,11 +78,6 @@
   transform: translateY(calc(100% - var(--bleed) + 2px));
 }
 
-.drawer-popup-floating[data-swipe-direction='down'][data-starting-style],
-.drawer-popup-floating[data-swipe-direction='down'][data-ending-style] {
-  transform: translateY(calc(100% + var(--drawer-floating-offset)));
-}
-
 /* ---- Top sheet (swipe up) --------------------------------------------------- */
 
 .drawer-popup[data-swipe-direction='up'] {
@@ -104,11 +88,6 @@
 .drawer-popup[data-swipe-direction='up'][data-starting-style],
 .drawer-popup[data-swipe-direction='up'][data-ending-style] {
   transform: translateY(calc(-100% + var(--bleed) - 2px));
-}
-
-.drawer-popup-floating[data-swipe-direction='up'][data-starting-style],
-.drawer-popup-floating[data-swipe-direction='up'][data-ending-style] {
-  transform: translateY(calc(-100% - var(--drawer-floating-offset)));
 }
 
 /* Collapse a stacked top/bottom parent to the frontmost drawer's height. */
@@ -135,16 +114,6 @@
   transform: translateX(-100%);
 }
 
-.drawer-popup-floating[data-swipe-direction='right'][data-starting-style],
-.drawer-popup-floating[data-swipe-direction='right'][data-ending-style] {
-  transform: translateX(calc(100% + var(--drawer-floating-offset)));
-}
-
-.drawer-popup-floating[data-swipe-direction='left'][data-starting-style],
-.drawer-popup-floating[data-swipe-direction='left'][data-ending-style] {
-  transform: translateX(calc(-100% - var(--drawer-floating-offset)));
-}
-
 /* ---- Backdrop --------------------------------------------------------------- */
 
 .drawer-backdrop {
@@ -167,9 +136,9 @@
 
 @media (prefers-reduced-motion: reduce) {
   .drawer-popup,
-  /* Its own rule above restates the duration, so it is named here too: a DataPanel resizes at once, as the
+  /* Its own rule above restates the duration, so it is named here too: a side drawer resizes at once, as the
    * content that resizes with it does (`TracePanel.Body`'s span column). */
-  .drawer-popup[data-slot='data-panel-popup'],
+  .drawer-popup-side,
   .drawer-backdrop {
     transition-duration: 0ms;
   }

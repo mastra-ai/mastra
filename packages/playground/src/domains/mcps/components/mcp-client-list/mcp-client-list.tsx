@@ -1,9 +1,10 @@
 import type { StoredMCPServerConfig } from '@mastra/client-js';
 import { Button } from '@mastra/playground-ui/components/Button';
+import { DataPanel } from '@mastra/playground-ui/components/DataPanel';
+import { Drawer, DrawerContent } from '@mastra/playground-ui/components/Drawer';
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
 import { Entity, EntityContent, EntityDescription, EntityName } from '@mastra/playground-ui/components/Entity';
 import { Section, SubSectionRoot } from '@mastra/playground-ui/components/Section';
-import { SideDialog } from '@mastra/playground-ui/components/SideDialog';
 import { IconCrossMedium } from '@mastra/playground-ui/icons/central/IconCrossMedium';
 import { IconMacbook } from '@mastra/playground-ui/icons/central/IconMacbook';
 import { IconPlusMedium } from '@mastra/playground-ui/icons/central/IconPlusMedium';
@@ -206,37 +207,43 @@ export function MCPClientList() {
         )}
       </SubSectionRoot>
 
-      <SideDialog
-        isOpen={isCreateOpen}
-        onClose={() => setIsCreateOpen(false)}
-        dialogTitle="Create a new MCP Client"
-        dialogDescription="Configure an MCP client with server connection details."
-      >
-        <SideDialog.Top>
-          <SideDialog.Heading>Create a new MCP Client</SideDialog.Heading>
-        </SideDialog.Top>
-        <MCPClientCreateContent onAdd={handleAdd} />
-      </SideDialog>
+      <Drawer side="right" open={isCreateOpen} onOpenChange={setIsCreateOpen}>
+        <DrawerContent aria-label="Create a new MCP client" size="wide" showCloseButton={false}>
+          <DataPanel.Header>
+            <DataPanel.Heading>Create a new MCP client</DataPanel.Heading>
+            <DataPanel.HeaderActions>
+              <DataPanel.CloseButton onClick={() => setIsCreateOpen(false)} />
+            </DataPanel.HeaderActions>
+          </DataPanel.Header>
+          <MCPClientCreateContent onAdd={handleAdd} />
+        </DrawerContent>
+      </Drawer>
 
-      <SideDialog
-        isOpen={viewIndex !== null}
-        onClose={() => setViewIndex(null)}
-        dialogTitle={viewingClient?.name ?? 'MCP Client'}
-        dialogDescription={isViewingPersisted ? 'View MCP client configuration.' : 'Edit MCP client configuration.'}
+      <Drawer
+        side="right"
+        open={viewIndex !== null}
+        onOpenChange={open => {
+          if (!open) setViewIndex(null);
+        }}
       >
-        <SideDialog.Top>
-          <SideDialog.Heading>{viewingClient?.name ?? 'MCP Client'}</SideDialog.Heading>
-        </SideDialog.Top>
-        {viewFormValues && (
-          <MCPClientCreateContent
-            readOnly={isViewingPersisted}
-            initialValues={viewFormValues}
-            initialSelectedTools={viewingClient?.selectedTools}
-            onAdd={readOnly ? undefined : handleUpdate}
-            submitLabel={isViewingPersisted ? 'Update tool selection' : 'Update MCP Client'}
-          />
-        )}
-      </SideDialog>
+        <DrawerContent aria-label={viewingClient?.name ?? 'MCP Client'} size="wide" showCloseButton={false}>
+          <DataPanel.Header>
+            <DataPanel.Heading>{viewingClient?.name ?? 'MCP Client'}</DataPanel.Heading>
+            <DataPanel.HeaderActions>
+              <DataPanel.CloseButton onClick={() => setViewIndex(null)} />
+            </DataPanel.HeaderActions>
+          </DataPanel.Header>
+          {viewFormValues && (
+            <MCPClientCreateContent
+              readOnly={isViewingPersisted}
+              initialValues={viewFormValues}
+              initialSelectedTools={viewingClient?.selectedTools}
+              onAdd={readOnly ? undefined : handleUpdate}
+              submitLabel={isViewingPersisted ? 'Update tool selection' : 'Update MCP Client'}
+            />
+          )}
+        </DrawerContent>
+      </Drawer>
     </>
   );
 }

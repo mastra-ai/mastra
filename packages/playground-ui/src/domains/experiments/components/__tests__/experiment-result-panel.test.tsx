@@ -550,7 +550,6 @@ describe('ExperimentResultPanel inline variant', () => {
 
       const panel = document.querySelector('[data-slot="data-panel"]');
       expect(panel?.tagName).toBe('SECTION');
-      expect(panel?.getAttribute('data-variant')).toBe('inline');
     });
 
     it('does not render a modal dialog', () => {

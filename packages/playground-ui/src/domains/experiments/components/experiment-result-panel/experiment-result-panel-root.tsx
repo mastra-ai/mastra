@@ -5,6 +5,7 @@ import { ExperimentResultPanelContext } from './experiment-result-panel-context'
 import type { ExperimentResultPanelResult } from './experiment-result-panel-context';
 import { ExperimentResultPanelPendingItem } from './experiment-result-panel-pending-item';
 import { DataPanel } from '@/ds/components/DataPanel';
+import { Drawer, DrawerContent } from '@/ds/components/Drawer';
 
 export interface ExperimentResultPanelProps {
   /** Keep the panel mounted and pass `undefined` to close it, so the drawer animates out. */
@@ -46,16 +47,20 @@ export function ExperimentResultPanelRoot({
 
   if (variant === 'inline') {
     if (!content) return null;
-    return (
-      <DataPanel variant="inline" title={dialogTitle}>
-        {content}
-      </DataPanel>
-    );
+    return <DataPanel title={dialogTitle}>{content}</DataPanel>;
   }
 
   return (
-    <DataPanel open={Boolean(result ?? itemId)} onClose={onClose} title={dialogTitle} depth={1}>
-      {content}
-    </DataPanel>
+    <Drawer
+      side="right"
+      open={Boolean(result ?? itemId)}
+      onOpenChange={open => {
+        if (!open) onClose();
+      }}
+    >
+      <DrawerContent aria-label={dialogTitle} showCloseButton={false} depth={1}>
+        {content}
+      </DrawerContent>
+    </Drawer>
   );
 }

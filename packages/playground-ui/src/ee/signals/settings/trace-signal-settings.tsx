@@ -6,7 +6,7 @@ import { SignalDefinitionFormDialog } from './signal-definition-form-dialog';
 import { useSignalManagementList, useSignalManagementMutations } from './use-signal-management';
 import { Badge } from '@/ds/components/Badge';
 import { Button } from '@/ds/components/Button';
-import { DataDetailsPanel } from '@/ds/components/DataDetailsPanel';
+import { DataPanel } from '@/ds/components/DataPanel';
 import { Notice } from '@/ds/components/Notice';
 import { Skeleton } from '@/ds/components/Skeleton';
 import { Switch } from '@/ds/components/Switch';
@@ -40,17 +40,19 @@ export function TraceSignalSettingsButton({ open, onClick }: { open: boolean; on
 export function TraceSignalSettingsPanel({ onClose }: { onClose: () => void }) {
   return (
     <aside id="trace-signal-settings" aria-label="Trace signal settings" className="min-h-0">
-      <DataDetailsPanel>
-        <DataDetailsPanel.Header>
-          <DataDetailsPanel.Heading variant="title">
+      <DataPanel title="Trace signal settings">
+        <DataPanel.Header>
+          <DataPanel.Heading>
             <IconSettingsGear5 aria-hidden="true" /> Trace signal settings
-          </DataDetailsPanel.Heading>
-          <DataDetailsPanel.CloseButton onClick={onClose} tooltip="Close settings" />
-        </DataDetailsPanel.Header>
-        <DataDetailsPanel.Content>
+          </DataPanel.Heading>
+          <DataPanel.HeaderActions>
+            <DataPanel.CloseButton onClick={onClose} label="Close settings" tooltip="Close settings" />
+          </DataPanel.HeaderActions>
+        </DataPanel.Header>
+        <DataPanel.Content blocks>
           <TraceSignalSettingsContent />
-        </DataDetailsPanel.Content>
-      </DataDetailsPanel>
+        </DataPanel.Content>
+      </DataPanel>
     </aside>
   );
 }

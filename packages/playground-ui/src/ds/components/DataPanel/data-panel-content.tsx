@@ -1,7 +1,5 @@
-import { Drawer as DrawerPrimitive } from '@base-ui/react/drawer';
 import type { ReactNode, Ref } from 'react';
 
-import { useDataPanelVariant } from './data-panel-context';
 import { cn } from '@/lib/utils';
 
 export interface DataPanelContentProps {
@@ -26,23 +24,10 @@ function contentClasses({ flush, blocks }: Pick<DataPanelContentProps, 'flush' |
   );
 }
 
-// In the drawer variant, `DrawerPrimitive.Content` marks the region as swipe-exempt
-// so scrolling or selecting text inside the panel body doesn't start a
-// swipe-to-dismiss. The inline variant has no drawer, so a plain div is enough.
 export function DataPanelContent({ children, ref, className, flush = false, blocks = false }: DataPanelContentProps) {
-  const variant = useDataPanelVariant();
-
-  if (variant === 'inline') {
-    return (
-      <div ref={ref} className={cn(contentClasses({ flush, blocks }), className)}>
-        {children}
-      </div>
-    );
-  }
-
   return (
-    <DrawerPrimitive.Content ref={ref} className={cn(contentClasses({ flush, blocks }), className)}>
+    <div ref={ref} className={cn(contentClasses({ flush, blocks }), className)}>
       {children}
-    </DrawerPrimitive.Content>
+    </div>
   );
 }

@@ -1,7 +1,7 @@
 import { Fragment, useId, useRef, useState } from 'react';
 import type { ReactNode, RefObject } from 'react';
+import { useSidePanelDrawer } from '../models/providers/use-side-panel-drawer';
 import { sourcePickerItemText } from './intake-source-items';
-import { useSidePanelDrawer } from './use-side-panel-drawer';
 import { Button } from '@/ds/components/Button';
 import {
   Drawer,

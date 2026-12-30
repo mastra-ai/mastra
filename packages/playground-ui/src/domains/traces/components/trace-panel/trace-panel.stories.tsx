@@ -484,7 +484,7 @@ export const KeptSpanColumnResize: Story = {
   },
 };
 
-const DRAWER = '[data-slot="data-panel-popup"]';
+const DRAWER = '[data-slot="drawer-popup"]';
 
 /** The rendered width of an element in the document (the drawer is portaled out of the canvas). */
 const renderedWidth = (selector: string) =>

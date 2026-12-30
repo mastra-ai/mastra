@@ -227,13 +227,13 @@ function EnvironmentVariablesDrawerStory() {
 
   return (
     <EnvironmentVariablesPage>
-      <Drawer side="right" variant="floating" overlay="visible" open={open} onOpenChange={setOpen}>
+      <Drawer side="right" open={open} onOpenChange={setOpen}>
         <DrawerTrigger asChild>
           <Button variant="primary" size="sm">
             Add environment variable
           </Button>
         </DrawerTrigger>
-        <DrawerContent className="w-3xl max-w-[calc(100vw-2rem)]">
+        <DrawerContent width="48rem">
           <EnvironmentVariablesEditor.Root editor={editor} className="contents">
             <DrawerHeader divided>
               <div className="flex items-center justify-between gap-3">

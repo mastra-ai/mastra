@@ -3,6 +3,7 @@
 import { DatasetItemPanelContext } from './dataset-item-panel-context';
 import type { DatasetItemPanelProps } from './dataset-item-panel-context';
 import { DataPanel } from '@/ds/components/DataPanel';
+import { Drawer, DrawerContent } from '@/ds/components/Drawer';
 
 /** A dataset item's details, as a drawer or an inline card. The host picks the body for each state. */
 export function DatasetItemPanelRoot({ itemId, onClose, variant = 'drawer', children }: DatasetItemPanelProps) {
@@ -13,16 +14,20 @@ export function DatasetItemPanelRoot({ itemId, onClose, variant = 'drawer', chil
 
   if (variant === 'inline') {
     if (!body) return null;
-    return (
-      <DataPanel variant="inline" title={title}>
-        {body}
-      </DataPanel>
-    );
+    return <DataPanel title={title}>{body}</DataPanel>;
   }
 
   return (
-    <DataPanel open={Boolean(itemId)} onClose={onClose} title={title}>
-      {body}
-    </DataPanel>
+    <Drawer
+      side="right"
+      open={Boolean(itemId)}
+      onOpenChange={open => {
+        if (!open) onClose();
+      }}
+    >
+      <DrawerContent aria-label={title} showCloseButton={false}>
+        {body}
+      </DrawerContent>
+    </Drawer>
   );
 }
