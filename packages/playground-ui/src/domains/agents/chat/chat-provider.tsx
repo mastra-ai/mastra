@@ -8,7 +8,7 @@ import {
   observationalMemoryQueryKey,
   useMemoryConfig,
 } from '@mastra/react/hooks/memory';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState, useMemo, useRef, useEffect, useCallback } from 'react';
 import type { ReactNode } from 'react';
 import { getCanSendWhileStreaming } from './can-send-while-streaming';
@@ -36,7 +36,7 @@ import { ToolCallProvider } from '@/domains/chat/context/tool-call-context';
 import {
   buildGlobalOmPartsByCycleId,
   convertOmPartsInMastraMessage,
-  hasInProgressBufferingMarkers,
+  inProgressBufferingCycleIds,
   injectBufferingEnds,
   markOmMarkersAsDisconnected,
   scanOmInitialState,
@@ -58,7 +58,6 @@ export function ChatProvider({
   children,
   agentId,
   initialMessages,
-  isHistoryFetching,
   threadId,
   refreshThreadList,
   settings,
@@ -104,6 +103,26 @@ export function ChatProvider({
     return ctx;
   }, [agentVersionId, requestContext]);
 
+  const queryClient = useQueryClient();
+  const baseClient = useMastraClient();
+
+  // Memory still being processed when the history was stored: ask how it ended, and give the chat that history.
+  const bufferingCycleIds = inProgressBufferingCycleIds(initialMessages ?? []);
+  const { data: bufferStatus, isError: isBufferStatusLost } = useQuery({
+    queryKey: ['memory', 'buffer-status', agentId, threadId, bufferingCycleIds],
+    queryFn: () => baseClient.awaitBufferStatus({ agentId, resourceId: agentId, threadId }),
+    enabled: Boolean(threadId) && bufferingCycleIds.length > 0,
+    gcTime: 0,
+    retry: false,
+    refetchOnWindowFocus: false,
+  });
+  // useChat takes a new array for a new history.
+  const history = useMemo(() => {
+    if (!initialMessages) return undefined;
+    if (bufferStatus) return injectBufferingEnds(initialMessages, bufferStatus.record);
+    return isBufferStatusLost ? markOmMarkersAsDisconnected(initialMessages) : initialMessages;
+  }, [initialMessages, bufferStatus, isBufferStatusLost]);
+
   const {
     messages,
     tasks,
@@ -124,7 +143,7 @@ export function ChatProvider({
   } = useChat({
     agentId,
     threadId,
-    initialMessages,
+    initialMessages: history,
     requestContext: chatRequestContext,
     enableThreadSignals: threadSignalsEnabled,
     onSignalSent: () => {
@@ -137,8 +156,6 @@ export function ChatProvider({
   });
 
   const refreshWorkingMemory = features.refreshWorkingMemory;
-  const queryClient = useQueryClient();
-  const baseClient = useMastraClient();
 
   const { data: memoryConfigData } = useMemoryConfig({
     agentId: agentId,
@@ -238,27 +255,6 @@ export function ChatProvider({
       handleProgressUpdate(lastProgress);
     }
   }, [handleProgressUpdate, initialMessages, markCycleIdActivated]);
-
-  useEffect(() => {
-    // Messages changed here count as newer than the history being asked for.
-    if (!threadId || isHistoryFetching || !hasInProgressBufferingMarkers(initialMessages || [])) return;
-
-    let cancelled = false;
-    baseClient
-      .awaitBufferStatus({ agentId, resourceId: agentId, threadId })
-      .then(result => {
-        if (cancelled) return;
-        setMessages(prev => injectBufferingEnds(prev, result?.record));
-      })
-      .catch(() => {
-        if (cancelled) return;
-        setMessages(prev => markOmMarkersAsDisconnected(prev));
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [agentId, baseClient, initialMessages, isHistoryFetching, setMessages, threadId]);
 
   const {
     frequencyPenalty,

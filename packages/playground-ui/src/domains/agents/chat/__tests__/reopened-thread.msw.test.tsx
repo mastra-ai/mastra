@@ -137,14 +137,17 @@ function serveAgent(steps: Step[]) {
         { headers: { 'content-type': 'text/event-stream' } },
       );
     }),
-    http.post(`${TEST_BASE_URL}/api/agents/support/send-message`, async ({ request }) => {
-      const { message: sent } = (await request.json()) as SendAgentMessageParams;
-      const { accepted, signal } = send(sent);
-      const settled = await accepted;
-      const runId = 'runId' in settled && settled.runId ? settled.runId : signal.id;
-      runIds.push(runId);
-      return HttpResponse.json({ accepted: true, runId, signal });
-    }),
+    http.post<never, SendAgentMessageParams>(
+      `${TEST_BASE_URL}/api/agents/support/send-message`,
+      async ({ request }) => {
+        const { message: sent } = await request.json();
+        const { accepted, signal } = send(sent);
+        const settled = await accepted;
+        const runId = 'runId' in settled && settled.runId ? settled.runId : signal.id;
+        runIds.push(runId);
+        return HttpResponse.json({ accepted: true, runId, signal });
+      },
+    ),
   );
   return { agent, runIds, stored: async () => (await memory.recall({ threadId: 't1' })).messages };
 }
@@ -230,17 +233,17 @@ describe('a thread opened again', () => {
       () => [QUESTION, reply(buffering('end'), { type: 'text', text: 'It just shipped.' })],
       history.promise,
     );
-    let asked = 0;
+    let answered = false;
     server.use(
       http.post(`${TEST_BASE_URL}/api/memory/observational-memory/buffer-status`, () => {
-        asked++;
+        answered = true;
         return HttpResponse.json({ record: null });
       }),
     );
     show();
-    // Asking changes the message it is about, which would then count as newer than the history on its way.
+    // How the processing ended comes first, for the messages of the last visit.
+    await waitFor(() => expect(answered).toBe(true));
     await new Promise(resolve => setTimeout(resolve, 100));
-    expect(asked).toBe(0);
     history.resolve();
     await screen.findByText('It just shipped.');
   });

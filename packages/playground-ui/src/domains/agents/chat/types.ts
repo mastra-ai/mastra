@@ -32,8 +32,6 @@ export interface ChatProps {
   supportsMemory?: boolean;
   threadId: string;
   initialMessages?: MastraDBMessage[];
-  /** `initialMessages` may be out of date: they are being asked for again. */
-  isHistoryFetching?: boolean;
   refreshThreadList?: () => void;
   settings?: AgentSettingsType;
   requestContext?: Record<string, any>;

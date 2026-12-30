@@ -9,7 +9,7 @@ import type { ChatProps } from './types';
 import { Button } from '@/ds/components/Button';
 import { Txt } from '@/ds/components/Txt';
 
-export type AgentChatProps = Omit<ChatProps, 'initialMessages' | 'isHistoryFetching'> & {
+export type AgentChatProps = Omit<ChatProps, 'initialMessages'> & {
   memory?: boolean;
   messageId?: string;
   suggestedPrompts?: string[];
@@ -42,7 +42,6 @@ export function AgentChat({
   const {
     data,
     isLoading: isMessagesLoading,
-    isFetching,
     error,
     refetch,
     fetchNextPage,
@@ -108,7 +107,7 @@ export function AgentChat({
 
   return (
     <RuntimeFeatures {...chat}>
-      <ChatProvider {...chat} initialMessages={messages} isHistoryFetching={isFetching}>
+      <ChatProvider {...chat} initialMessages={messages}>
         <ComposerFeatures {...thread}>
           <Thread {...thread} />
         </ComposerFeatures>
