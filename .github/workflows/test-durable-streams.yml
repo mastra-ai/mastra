@@ -127,7 +127,7 @@ jobs:
       # The delivery cases Valkey Streams runs too (pubsub/_test-utils), so a fix in one package
       # fails here or in the job below until the other has it.
       - name: Verify the delivery behavior shared with Valkey Streams
-        run: pnpm exec vitest run src/shared-suite.test.ts src/settle-window.test.ts
+        run: pnpm exec vitest run src/shared-suite.test.ts src/settle-window.test.ts src/close-drain.test.ts
         working-directory: pubsub/redis-streams
 
       - name: Verify native evented request context

@@ -195,14 +195,14 @@ const DESTROY_GROUP_AND_TRIM_SCRIPT = `${STREAM_LUA}
  * the same millisecond, because the new stream can give it that id again.
  * KEYS[1] stream, ARGV[1] group, ARGV[2] where to continue in a stream that
  * still exists, ARGV[3] idle TTL ms (0 = none). A group a sibling already
- * recreated is left as it is.
+ * recreated is left as it is. Returns 1 if the stream was gone, else 0.
  */
 const RECREATE_GROUP_SCRIPT = `
-  local anchor = redis.call("EXISTS", KEYS[1]) == 1 and ARGV[2] or "0"
-  local created = redis.pcall("XGROUP", "CREATE", KEYS[1], ARGV[1], anchor, "MKSTREAM")
+  local gone = redis.call("EXISTS", KEYS[1]) == 0
+  local created = redis.pcall("XGROUP", "CREATE", KEYS[1], ARGV[1], gone and "0" or ARGV[2], "MKSTREAM")
   if created.err and not string.find(created.err, "BUSYGROUP", 1, true) then return created end
   if tonumber(ARGV[3]) > 0 then redis.call("PEXPIRE", KEYS[1], ARGV[3]) end
-  return 1
+  return gone and 1 or 0
 `;
 
 /**
@@ -1098,7 +1098,7 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
     }
     // `skipThrough` stays set: the reader may still be dispatching a batch read
     // before this member joined (already replayed), or lagging behind a
-    // `latest` member's starting point. clearTopic resets it.
+    // `latest` member's starting point. resetPosition clears it.
     member.joining = undefined;
   }
 
@@ -1577,11 +1577,7 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
       // Attached subscribers therefore recover this known-new stream from its
       // beginning instead of anchoring past newly published entries.
       for (const sub of this.#subscriptions.values()) {
-        if (sub.topic === topic) {
-          sub.lastId = undefined;
-          sub.groupAnchor = '0';
-          for (const member of sub.members.values()) member.skipThrough = undefined;
-        }
+        if (sub.topic === topic) resetPosition(sub);
       }
     } catch (err) {
       // warn, not debug: a failed delete means the memory leak clearTopic
@@ -1879,10 +1875,11 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
             // One script, because MKSTREAM recreates an (empty) stream key: a
             // detached PEXPIRE that fails or is skipped would leave an
             // abandoned topic lingering with no further write to self-heal it.
-            await this.#writeClient.eval(RECREATE_GROUP_SCRIPT, {
+            const streamWasGone = await this.#writeClient.eval(RECREATE_GROUP_SCRIPT, {
               keys: [sub.streamKey],
               arguments: [sub.group, sub.lastId ?? sub.groupAnchor, String(this.#idleTtlFor(sub.topic))],
             });
+            if (streamWasGone === 1) resetPosition(sub);
             this.#logger?.debug?.('valkey-streams: recreated consumer group after NOGROUP', {
               topic: sub.topic,
               group: sub.group,
@@ -2412,4 +2409,11 @@ interface Subscription {
   // message whose original delivery is still in flight (self-redelivery).
   // `expire` is the timeout path's atomic nack-if-still-owned.
   inFlight: Map<string, { since: number; expire: () => Promise<void> }>;
+}
+
+/** The stream is gone: a new one can reuse old ids, so no earlier position holds for it. */
+function resetPosition(sub: Subscription): void {
+  sub.lastId = undefined;
+  sub.groupAnchor = '0';
+  for (const member of sub.members.values()) member.skipThrough = undefined;
 }

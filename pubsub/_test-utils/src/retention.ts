@@ -438,6 +438,48 @@ export function defineRetentionTests(fixture: StreamsFixture) {
       expect(received.types()).toEqual(['e1', 'e2']);
     });
 
+    // The second subscriber joins the reader of the first and skips what came before it.
+    it.each([
+      { startFrom: 'latest' as const, seen: [] },
+      { startFrom: 'earliest' as const, seen: ['e1'] },
+    ])('delivers that event also to a subscriber that joined later from $startFrom', async ({ startFrom, seen }) => {
+      const pubsub = ctx.create();
+      const [first, second] = [collector(), collector()];
+      await pubsub.subscribe('topic', first.cb);
+      await pubsub.publish('topic', makeEvent({ type: 'e1' }));
+      await waitFor(() => first.events.length === 1);
+      await pubsub.subscribe('topic', second.cb, { startFrom });
+      await waitFor(() => second.events.length === seen.length);
+      const [last] = await ctx.entries('topic');
+      await ctx.create().clearTopic('topic');
+      await waitFor(async () => (await ctx.groups('topic')).length === 1);
+      await ctx.append('topic', storedEvent({ type: 'e2' }), last!.id);
+      await waitFor(() => first.events.length === 2);
+      await sleep(200);
+      expect(first.types()).toEqual(['e1', 'e2']);
+      expect(second.types()).toEqual([...seen, 'e2']);
+    });
+
+    // Twice, because a position lost in the first recovery shows in the second.
+    it('repeats no event when only the group was deleted', async () => {
+      const pubsub = ctx.create();
+      const [first, second] = [collector(), collector()];
+      await pubsub.subscribe('topic', first.cb);
+      await pubsub.publish('topic', makeEvent({ type: 'e1' }));
+      await waitFor(() => first.events.length === 1);
+      await pubsub.subscribe('topic', second.cb, { startFrom: 'latest' });
+      const [group] = await ctx.groups('topic');
+      for (let i = 0; i < 2; i++) {
+        await ctx.command('XGROUP', 'DESTROY', ctx.key('topic'), group!);
+        await waitFor(async () => (await ctx.groups('topic')).length === 1);
+        await sleep(200);
+      }
+      await pubsub.publish('topic', makeEvent({ type: 'e2' }));
+      await waitFor(() => [first, second].every(sub => sub.types().includes('e2')));
+      expect(first.types()).toEqual(['e1', 'e2']);
+      expect(second.types()).toEqual(['e2']);
+    });
+
     it('leaves no stream behind when the last subscriber leaves at the same time', async () => {
       const pubsub = ctx.create({ blockMs: 30_000 });
       const received = collector();
