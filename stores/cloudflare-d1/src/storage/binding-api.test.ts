@@ -41,13 +41,12 @@ const createD1Client = (binding: D1Database): D1Client => ({
 
 const testClient = createD1Client(d1Database);
 
+const createTestStore = (id: string) => new D1Store({ id, binding: d1Database, tablePrefix: 'test_' });
+
 createTestSuite(
-  new D1Store({
-    id: 'd1-test-store',
-    binding: d1Database,
-    tablePrefix: 'test_',
-  }),
+  createTestStore('d1-test-store'),
   { deterministicScorePagination: true },
+  { peerStorage: createTestStore('d1-test-peer') },
 );
 
 // Pre-configured client acceptance tests (using binding)
