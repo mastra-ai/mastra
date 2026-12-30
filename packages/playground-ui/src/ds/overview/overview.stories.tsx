@@ -130,7 +130,7 @@ import { Status, deployStates } from '../components/StatusIndicators';
 import type { StatusPresentation } from '../components/StatusIndicators';
 import { Steps } from '../components/Steps';
 import { Switch } from '../components/Switch';
-import { Cell, Row, Table, Tbody, Th, Thead, TxtCell } from '../components/Table';
+import { Table } from '../components/Table';
 import { Tab, TabContent, TabList, Tabs } from '../components/Tabs';
 import { TextAndIcon } from '../components/Text';
 import { Textarea } from '../components/Textarea';
@@ -763,24 +763,26 @@ function TracesCard() {
       </CardHeader>
       <CardContent>
         <Table>
-          <Thead>
-            <Th>Run</Th>
-            <Th>Tokens</Th>
-            <Th>Status</Th>
-          </Thead>
-          <Tbody>
+          <Table.Header>
+            <Table.Row>
+              <Table.Head className="w-full">Run</Table.Head>
+              <Table.Head align="end">Tokens</Table.Head>
+              <Table.Head>Status</Table.Head>
+            </Table.Row>
+          </Table.Header>
+          <Table.Body>
             {traces.map(trace => (
-              <Row key={trace.id}>
-                <TxtCell>{trace.agent}</TxtCell>
-                <Cell>
+              <Table.Row key={trace.id}>
+                <Table.Cell>{trace.agent}</Table.Cell>
+                <Table.Cell align="end">
                   <CompactNumber value={trace.tokens} />
-                </Cell>
-                <Cell>
+                </Table.Cell>
+                <Table.Cell>
                   <Status presentation={trace.status} />
-                </Cell>
-              </Row>
+                </Table.Cell>
+              </Table.Row>
             ))}
-          </Tbody>
+          </Table.Body>
         </Table>
         <Pagination>
           <PaginationContent>
