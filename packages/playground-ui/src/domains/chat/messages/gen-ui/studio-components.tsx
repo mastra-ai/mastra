@@ -9,11 +9,11 @@ import { Card, CardContent, CardDescription, CardTitle } from '@/ds/components/C
 import { Checkbox } from '@/ds/components/Checkbox';
 import { Field, FieldLabel } from '@/ds/components/Field';
 import { Input } from '@/ds/components/Input';
+import { MarkdownDataTable } from '@/ds/components/MarkdownRenderer/markdown-data-table';
 import { Meter } from '@/ds/components/Meter';
 import { Notice } from '@/ds/components/Notice';
 import { SectionDivider } from '@/ds/components/Section/section-divider';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/ds/components/Select';
-import { Table } from '@/ds/components/Table';
 import { Txt } from '@/ds/components/Txt';
 import { IconArrowDownRight } from '@/ds/icons/central/IconArrowDownRight';
 import { IconArrowRight } from '@/ds/icons/central/IconArrowRight';
@@ -109,33 +109,8 @@ export const studioComponents: Components<StudioCatalog> = {
       </div>
     );
   },
-  Table: ({ props }) => {
-    // While the spec streams in, the table can arrive before its columns and rows.
-    const columns = props.columns ?? [];
-    const rows = props.rows ?? [];
-    return (
-      <Table>
-        <Table.Header>
-          <Table.Row>
-            {columns.map((column, index) => (
-              <Table.Head key={index}>{column}</Table.Head>
-            ))}
-          </Table.Row>
-        </Table.Header>
-        <Table.Body>
-          {rows.map((cells, rowIndex) => (
-            <Table.Row key={rowIndex}>
-              {columns.map((_, cellIndex) => (
-                <Table.Cell key={cellIndex} wrap>
-                  {cells?.[cellIndex] ?? ''}
-                </Table.Cell>
-              ))}
-            </Table.Row>
-          ))}
-        </Table.Body>
-      </Table>
-    );
-  },
+  // While the spec streams in, the table can arrive before its columns and rows.
+  Table: ({ props }) => <MarkdownDataTable columns={props.columns ?? []} rows={props.rows ?? []} />,
   List: ({ props }) => {
     const ListElement = props.ordered ? 'ol' : 'ul';
     return (
