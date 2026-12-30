@@ -1,6 +1,6 @@
 import { RequestContext } from '@mastra/core/request-context';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { MERGED_MESSAGES } from '../channel-thread-announcements.js';
+import { MERGED_MESSAGES } from '../channels/announcements.js';
 import type { GithubSignalSubscriptionRow } from './subscriptions.js';
 
 const getRepositoryCollaboratorPermission = vi.fn<

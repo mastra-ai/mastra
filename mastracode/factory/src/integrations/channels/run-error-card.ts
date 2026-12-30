@@ -9,8 +9,8 @@ import { readFactorySessionScope } from '../../rules/binding-context.js';
 import type { RunErrorRecovery } from '../../run-error.js';
 import { describeRunError } from '../../run-error.js';
 import { runCredential } from '../../session/reply-credential-processor.js';
-import { memorySettingsLink, modelSettingsLink } from './channel-reply-processor.js';
 import { sessionLinkFromRequest } from './channel-session-link-processor.js';
+import { memorySettingsLink, modelSettingsLink } from './session-links.js';
 
 /** Where a run error card's buttons point: the session's project settings and the session itself. */
 export interface RunErrorLinkTarget {

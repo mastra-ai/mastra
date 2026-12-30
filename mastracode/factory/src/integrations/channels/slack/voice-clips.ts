@@ -4,11 +4,11 @@ import type { ProviderFailureKind } from '@mastra/core/error';
 import { Actions, Card, CardText, LinkButton } from 'chat';
 import { z } from 'zod';
 
-import { tenantOrgId } from '../../routes/provider-credentials.js';
-import type { ModelCredentialsStorage } from '../../storage/domains/credentials/base.js';
-import { effectiveModelScope } from '../../storage/domains/projects/base.js';
-import type { VoiceSettingsStorage } from '../../storage/domains/voice-settings/base.js';
-import type { STTChoice, STTSelection, VoiceFactory } from '../../voice/transcription.js';
+import { tenantOrgId } from '../../../routes/provider-credentials.js';
+import type { ModelCredentialsStorage } from '../../../storage/domains/credentials/base.js';
+import { effectiveModelScope } from '../../../storage/domains/projects/base.js';
+import type { VoiceSettingsStorage } from '../../../storage/domains/voice-settings/base.js';
+import type { STTChoice, STTSelection, VoiceFactory } from '../../../voice/transcription.js';
 import {
   chooseSTTModel,
   MAX_TRANSCRIBE_AUDIO_BYTES,
@@ -17,8 +17,8 @@ import {
   transcribeAudio,
   transcriptionFailureReason,
   voicePolicy,
-} from '../../voice/transcription.js';
-import { voiceSettingsLink } from './channel-reply-processor.js';
+} from '../../../voice/transcription.js';
+import { voiceSettingsLink } from '../session-links.js';
 
 type HandlerMessage = Parameters<ChannelHandler>[1];
 type HandlerAttachment = HandlerMessage['attachments'][number];

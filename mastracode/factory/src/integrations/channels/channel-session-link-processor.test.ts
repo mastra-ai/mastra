@@ -13,8 +13,8 @@ import type { ChunkType } from '@mastra/core/stream';
 import { createMockModel } from '@mastra/core/test-utils/llm-mock';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { SESSION_LINK_LABEL } from './channel-reply-processor.js';
 import { sessionLinkFromRequest } from './channel-session-link-processor.js';
+import { SESSION_LINK_LABEL } from './session-links.js';
 
 const factorySessionLinkProcessor = () =>
   new ChannelThreadLinkProcessor({

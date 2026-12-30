@@ -2,7 +2,7 @@ import { createChannelTools, createChannelToolScope, resolveChannelToolsSettings
 import { createSlackTools } from '@mastra/slack';
 import type { Adapter, Chat } from 'chat';
 
-import type { IntegrationTools } from '../base.js';
+import type { IntegrationTools } from '../../base.js';
 import type { SlackToolSettings } from './tool-settings.js';
 
 /**

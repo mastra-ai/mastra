@@ -14,12 +14,12 @@ import { createSlackAdapter } from '@mastra/slack';
 import type { SlackAdapterChannelConfig } from '@mastra/slack';
 import { Card, CardText, Actions, LinkButton } from 'chat';
 import type { Chat } from 'chat';
-import { FACTORY_INTERACTIVE_KEY } from '../../auth.js';
+import { FACTORY_INTERACTIVE_KEY } from '../../../auth.js';
 
 import {
   primeTenantCredentialsForRequestContext,
   primeTenantCredentialsForTenant,
-} from '../../routes/tenant-credentials.js';
+} from '../../../routes/tenant-credentials.js';
 import {
   createSourceControlSessionLookup,
   FactorySourceControlConflictError,
@@ -27,28 +27,28 @@ import {
   resolveFactorySessionModel,
   resolveFactorySourceControl,
   resolvePrimaryEnvironmentRepository,
-} from '../../session/factory-session.js';
-import { readRequestContextOrgId, seedSessionOrg } from '../../session/org-seed.js';
-import { isRunBound, memoryResourceOf, sessionStampCounts, threadRunBinding } from '../../session/session-threads.js';
-import type { SessionRunBindings } from '../../session/session-threads.js';
+} from '../../../session/factory-session.js';
+import { readRequestContextOrgId, seedSessionOrg } from '../../../session/org-seed.js';
+import { isRunBound, memoryResourceOf, sessionStampCounts, threadRunBinding } from '../../../session/session-threads.js';
+import type { SessionRunBindings } from '../../../session/session-threads.js';
 import type {
   ChannelAccountLink,
   ChannelAccountLinkKey,
   ChannelIdentityStorage,
-} from '../../storage/domains/channel-identity/base.js';
-import type { ModelDefaultsStorage } from '../../storage/domains/model-defaults/base.js';
-import type { FactoryProjectsStorage } from '../../storage/domains/projects/base.js';
-import type { SourceControlStorageHandle } from '../../storage/domains/source-control/base.js';
-import type { WorkItemsStorage } from '../../storage/domains/work-items/base.js';
-import { FACTORY_SLACK_SENDER_KEY } from '../../tools/scope.js';
-import { ALERT_THREAD_CONTEXT_KEY, ALERT_THREAD_SETTING } from '../alerts/mention.js';
-import type { AlertThreadCard, AlertThreads } from '../alerts/mention.js';
-import type { FactoryChannelsConfig } from '../base.js';
-import { prepareSessionRunContext } from '../subscription-session.js';
+} from '../../../storage/domains/channel-identity/base.js';
+import type { ModelDefaultsStorage } from '../../../storage/domains/model-defaults/base.js';
+import type { FactoryProjectsStorage } from '../../../storage/domains/projects/base.js';
+import type { SourceControlStorageHandle } from '../../../storage/domains/source-control/base.js';
+import type { WorkItemsStorage } from '../../../storage/domains/work-items/base.js';
+import { FACTORY_SLACK_SENDER_KEY } from '../../../tools/scope.js';
+import { ALERT_THREAD_CONTEXT_KEY, ALERT_THREAD_SETTING } from '../../alerts/mention.js';
+import type { AlertThreadCard, AlertThreads } from '../../alerts/mention.js';
+import type { FactoryChannelsConfig } from '../../base.js';
+import { prepareSessionRunContext } from '../../subscription-session.js';
+import { slackRunErrorCard } from '../run-error-card.js';
 
 import { slackConnectUrl } from './connect-route.js';
 import type { SlackReplayRef } from './connect-route.js';
-import { slackRunErrorCard } from './run-error-card.js';
 import { transcribeVoiceClips, voiceClipFailureCard } from './voice-clips.js';
 import type { VoiceClipDeps, VoiceClipFactories } from './voice-clips.js';
 

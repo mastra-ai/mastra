@@ -7,11 +7,11 @@ import { http, HttpResponse } from 'msw';
 import { setupServer } from 'msw/node';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { FACTORY_INTERACTIVE_KEY } from '../../auth.js';
-import { factoryProjectSettingsUserId } from '../../storage/domains/projects/base.js';
-import { createFactoryStorageForTests } from '../../storage/test-utils.js';
-import { FACTORY_SLACK_SENDER_KEY } from '../../tools/scope.js';
-import { ALERT_THREAD_CONTEXT_KEY } from '../alerts/mention.js';
+import { FACTORY_INTERACTIVE_KEY } from '../../../auth.js';
+import { factoryProjectSettingsUserId } from '../../../storage/domains/projects/base.js';
+import { createFactoryStorageForTests } from '../../../storage/test-utils.js';
+import { FACTORY_SLACK_SENDER_KEY } from '../../../tools/scope.js';
+import { ALERT_THREAD_CONTEXT_KEY } from '../../alerts/mention.js';
 
 // Captures the tenant each prime saw: the stamp can be overwritten later in
 // the gate, so asserting on the final request context alone isn't enough.
@@ -24,7 +24,7 @@ const providerDefault = vi.fn(
   async (_tenant: unknown, _current: string | undefined): Promise<string | undefined> => undefined,
 );
 const canUseModel = vi.fn(async () => true);
-vi.mock('../../routes/tenant-credentials.js', () => ({
+vi.mock('../../../routes/tenant-credentials.js', () => ({
   primeTenantCredentialsForRequestContext: (context: RequestContext) => prime(context),
   primeTenantCredentialsForTenant: (tenant: unknown) => primeTenant(tenant),
   resolveTenantProviderDefaultModel: (tenant: unknown, current: string | undefined) => providerDefault(tenant, current),

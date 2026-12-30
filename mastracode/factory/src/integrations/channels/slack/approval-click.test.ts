@@ -8,7 +8,7 @@ import { InMemoryStore } from '@mastra/core/storage';
 import { createTool } from '@mastra/core/tools';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { FACTORY_SLACK_SENDER_KEY } from '../../tools/scope.js';
+import { FACTORY_SLACK_SENDER_KEY } from '../../../tools/scope.js';
 import { createSlackChannelsConfig } from './slack.js';
 
 vi.setConfig({ testTimeout: 30_000 });

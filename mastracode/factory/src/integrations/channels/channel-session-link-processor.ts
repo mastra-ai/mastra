@@ -2,7 +2,7 @@ import type { AgentControllerRequestContext } from '@mastra/core/agent-controlle
 import type { RequestContext } from '@mastra/core/request-context';
 
 import { readFactorySessionScope } from '../../rules/binding-context.js';
-import { sessionLink } from './channel-reply-processor.js';
+import { sessionLink } from './session-links.js';
 
 export function sessionLinkFromRequest(requestContext: RequestContext): string | undefined {
   const controller = requestContext.get('controller') as AgentControllerRequestContext | undefined;

@@ -5,8 +5,8 @@ import { RequestContext } from '@mastra/core/request-context';
 import { InMemoryStore } from '@mastra/core/storage';
 import { describe, expect, it, vi } from 'vitest';
 
-import { ALERT_THREAD_CONTEXT_KEY } from '../alerts/mention.js';
-import { ALERT_INTEGRATION_ID } from '../alerts/rules.js';
+import { ALERT_THREAD_CONTEXT_KEY } from '../../alerts/mention.js';
+import { ALERT_INTEGRATION_ID } from '../../alerts/rules.js';
 import { SlackIntegration } from './integration.js';
 
 function ctxWith(boundCard: Record<string, unknown> | null | 'missing' = null, bindingStatus = 'active') {

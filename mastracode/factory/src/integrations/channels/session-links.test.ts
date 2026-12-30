@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { factoryReplyInstructions, sessionLink } from './channel-reply-processor.js';
+import { factoryReplyInstructions, sessionLink } from './session-links.js';
 
 describe('factoryReplyInstructions', () => {
   it('tells a run with the reply tool that pull request links are posted for it', () => {

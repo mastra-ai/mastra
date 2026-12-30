@@ -7,8 +7,8 @@ vi.mock('@mastra/slack', () => ({
   createSlackAdapter: vi.fn(() => ({ __adapter: true })),
 }));
 
-import { ALERT_INTEGRATION_ID } from '../alerts/rules.js';
-import { ALERT_SLACK_STATUS_KEY } from '../alerts/slack-status.js';
+import { ALERT_INTEGRATION_ID } from '../../alerts/rules.js';
+import { ALERT_SLACK_STATUS_KEY } from '../../alerts/slack-status.js';
 import { SlackIntegration } from './integration.js';
 
 function ctxWith(overrides: Record<string, unknown> = {}) {
