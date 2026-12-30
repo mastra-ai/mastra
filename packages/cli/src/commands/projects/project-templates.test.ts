@@ -21,12 +21,14 @@ type Template = {
       instructions: string;
       description?: string;
       sharedFiles?: 'read' | 'write';
+      editProjectGuidance?: boolean;
       unattendedEdits?: boolean;
       vault?: { github?: { app?: string; preset?: string } };
       skills?: string[];
     }
   >;
-  skills?: Record<string, { name: string; instructions: string }>;
+  skills?: Record<string, { name: string; description?: string; instructions: string }>;
+  knowledge?: { key: string }[];
   connections?: Record<string, { provider: string }>;
   importers?: Record<string, { connection: string }>;
   githubApps?: Record<string, unknown>;
@@ -74,9 +76,9 @@ describe('project templates', () => {
     expect([...new Set(used)].sort()).toEqual(Object.keys(variables).sort());
   });
 
-  it.each(templates)('%s keeps agent descriptions within the 200 characters setup accepts', file => {
+  it.each(templates)('%s keeps agent and skill descriptions within the 200 characters setup accepts', file => {
     const config = parseProjectConfig(file, readFileSync(join(dir, file), 'utf8')) as Template;
-    for (const { description = '' } of Object.values(config.agents ?? {})) {
+    for (const { description = '' } of [...Object.values(config.agents ?? {}), ...Object.values(config.skills ?? {})]) {
       expect(description.length).toBeLessThanOrEqual(200);
     }
   });
@@ -179,6 +181,23 @@ describe('project templates', () => {
     expect(maintenance[0]).toMatchObject({ key: 'intake', kind: 'resting' });
     expect(maintenance.find(phase => phase.key === 'fix')?.autoStart).toBeUndefined();
     expect(blue!.agents!.compliance!.builtinTools).not.toContain('factory_transition_work_item');
+  });
+
+  it('lets Blue Team agents save expected activity only while a person is talking to them', () => {
+    const file = 'blue-team.project.yaml';
+    const { agents = {}, knowledge } = parseProjectConfig(file, readFileSync(join(dir, file), 'utf8')) as Template;
+    expect(knowledge?.map(page => page.key)).toContain('expected-activity');
+    const recorders = Object.keys(agents).filter(key => agents[key]!.skills?.includes('record-expected-activity'));
+    expect(recorders).toEqual(['coordinator', 'threat-hunter']);
+    for (const key of recorders) {
+      // Platform drops this right in runs a schedule or card starts, unless unattendedEdits is on. Those
+      // runs read logs an attacker can write to, so they must never decide what's expected.
+      expect(agents[key]).toMatchObject({ editProjectGuidance: true });
+      expect(agents[key]).not.toHaveProperty('unattendedEdits');
+    }
+    for (const key of [...recorders, 'investigator']) {
+      expect(agents[key]!.instructions).toMatch(/Read the[^.]*Expected\s+activity/);
+    }
   });
 
   it.each(templates)('%s gives agents the tools their instructions and skills name', file => {
