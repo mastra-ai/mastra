@@ -179,20 +179,6 @@ minimumReleaseAgeExclude:
   - 'mastracode'
   - '@earendil-works/pi-tui'
   - railway@3.3.1
-  # OpenCode 2.7.0, the minimum for the desktop part of @mastra/opencode; pinned to the exact version.
-  - '@opencode/ai@2.7.0'
-  - '@opencode/client@2.7.0'
-  - '@opencode/codemode@2.7.0'
-  - '@opencode/core@2.7.0'
-  - '@opencode/plugin@2.7.0'
-  - '@opencode/plugin-browser@2.7.0'
-  - '@opencode/protocol@2.7.0'
-  - '@opencode/schema@2.7.0'
-  - '@opencode/sdk@2.7.0'
-  - '@opencode/server@2.7.0'
-  - '@opencode/simulation@2.7.0'
-  - '@opencode/theme@2.7.0'
-  - '@opencode/util@2.7.0'
   # Turso-recommended busy_timeout fix (libsql-client-ts#288/#345). Adopted
   # immediately on their guidance; pinned so the release-age gate still applies
   # to any later @libsql/client versions.
