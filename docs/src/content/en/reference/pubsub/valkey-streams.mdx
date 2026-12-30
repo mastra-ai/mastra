@@ -176,7 +176,7 @@ Call `extend` in a handler that runs longer than `reclaimIdleMs` to keep its eve
 
 ## Publish retries
 
-`publish` retries when the connection drops, and while Valkey restarts or fails over. When `publishRetryBudgetMs` runs out, it rejects with the last error it retried, or with `PublishRetryBudgetExhaustedError` from `@mastra/valkey-streams`.
+`publish` retries when the connection drops, and while Valkey restarts or fails over. When `publishRetryBudgetMs` runs out, it rejects with the last error it retried, or with `PublishRetryBudgetExhaustedError` from `@mastra/valkey-streams`. If `publish` rejects, the event may still have been written, so publishing it again can duplicate it.
 
 After a retry, subscribers can receive the same event ID twice.
 
