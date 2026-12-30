@@ -101,7 +101,7 @@ See [Mastra storage exporter](/docs/observability/integrations/exporters/mastra-
 
 ### View hosted data in Studio
 
-Studio reads observability from your self-hosted app's `/api/observability` routes. To answer its reads from your project instead of local storage, pass `project.getObservabilityReader()` from `@mastra/platform` as the `reader`, and set `server.auth` so the routes work in a deployed app. You don't need `MastraStorageExporter` to see the project's traces. To also store the app's datasets and experiments in the project, see [Use a project from your own app](/docs/mastra-platform/self-hosted-app).
+Studio reads observability from your self-hosted app's `/api/observability` routes. To answer its reads from your project instead of local storage, pass `project.getObservabilityReader()` from `@mastra/platform` as the `reader`, and set `server.auth` so the routes work in a deployed app. You don't need `MastraStorageExporter` to see the project's traces. To also store the app's datasets and experiments in the project, see [Datasets](/docs/mastra-platform/datasets).
 
 The example signs Studio in with `SimpleAuth` and a token you choose. Set it next to your Platform API key:
 
