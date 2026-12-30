@@ -244,4 +244,40 @@ describe('a thread opened again', () => {
     history.resolve();
     await screen.findByText('It just shipped.');
   });
+
+  async function reopenWhileHistoryAnswers(status: number) {
+    serveHistory(() => [QUESTION, ANSWER]);
+    const { show, leave } = await openChat();
+    await screen.findByText('It ships tomorrow.');
+    await leave();
+    let answered = false;
+    server.use(
+      http.get(MESSAGES_URL, () => {
+        answered = true;
+        return HttpResponse.json({ error: 'no' }, { status });
+      }),
+    );
+    show();
+    await waitFor(() => expect(answered).toBe(true));
+  }
+
+  it('says it could not be loaded once access to it was lost', async () => {
+    await reopenWhileHistoryAnswers(403);
+    expect((await screen.findByRole('alert')).textContent).toContain('Could not load conversation.');
+    expect(screen.queryByText('It ships tomorrow.')).toBeNull();
+  });
+
+  it('is empty once it was deleted', async () => {
+    await reopenWhileHistoryAnswers(404);
+    await waitFor(() => expect(screen.queryByText('It ships tomorrow.')).toBeNull());
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByRole('textbox')).toBeTruthy();
+  });
+
+  it('keeps its messages when the server only fails for a moment', async () => {
+    await reopenWhileHistoryAnswers(500);
+    await new Promise(resolve => setTimeout(resolve, 100));
+    expect(screen.getByText('It ships tomorrow.')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
 });
