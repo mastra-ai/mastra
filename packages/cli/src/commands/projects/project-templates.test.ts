@@ -43,12 +43,12 @@ type Template = {
           key: string;
           autoStart?: boolean;
           nextPhases: string[];
-          runner?: { agent: string };
-          outcomes?: { to: string }[];
+          runner?: { agent: string; context?: string };
+          outcomes?: { key: string; to: string }[];
         }[];
       }
     >;
-    rules?: { target: { boardKey: string; phaseKey: string } }[];
+    rules?: { name: string; target: { boardKey: string; phaseKey: string } }[];
     versionControl?: Record<string, { connection: string }>;
     intake?: { source: string }[];
   };
@@ -200,6 +200,27 @@ describe('project templates', () => {
     }
   });
 
+  it('has the Investigator triage alerts and Sazabi problems before the Blue Leader tells people', () => {
+    const file = 'blue-team.project.yaml';
+    const { agents, factory, schedules } = parseProjectConfig(file, readFileSync(join(dir, file), 'utf8')) as Template;
+    const alertRule = factory!.rules!.find(({ name }) => name === 'Investigate new incident.io alerts');
+    expect(alertRule?.target).toEqual({ boardKey: 'incident-response', phaseKey: 'triage' });
+    expect(schedules!['problem-check']!.agent).toBe('investigator');
+    expect(schedules!['incident-watch']!.agent).toBe('coordinator');
+
+    const phases = factory!.boards!['incident-response']!.phases;
+    const [triage, tellTeam] = ['triage', 'tell-team'].map(key => phases.find(phase => phase.key === key)!);
+    expect(triage!.outcomes?.filter(({ to }) => to === 'tell-team').map(({ key }) => key)).toEqual(['act', 'blocked']);
+    expect([triage!.runner?.agent, tellTeam!.runner?.agent]).toEqual(['investigator', 'coordinator']);
+    // Phases that name the same context share one session, so these two agents each need their own.
+    expect(triage!.runner?.context).not.toBe(tellTeam!.runner?.context);
+
+    expect(agents!.investigator!.connections).not.toHaveProperty('slack');
+    expect(agents!.investigator!.mcp).toMatchObject({
+      sazabi: { alwaysAllow: ['projects_list', 'logs_ask', 'issues_list', 'issues_get'] },
+    });
+  });
+
   it.each(templates)('%s gives agents the tools their instructions and skills name', file => {
     const config = parseProjectConfig(file, readFileSync(join(dir, file), 'utf8')) as Template;
     for (const [key, agent] of Object.entries(config.agents ?? {})) {
@@ -209,7 +230,7 @@ describe('project templates', () => {
       ].join();
       const named =
         text.match(
-          /\b((factory|slack|incident_io|vanta|linear|github|agent)_[a-z_]+|run_query|list_tables|get_table_schema|subimage[A-Z][A-Za-z]+)\b/g,
+          /\b((factory|slack|incident_io|vanta|linear|github|agent)_[a-z_]+|run_query|list_tables|get_table_schema|projects_list|issues_(?:list|get)|logs_ask|subimage[A-Z][A-Za-z]+)\b/g,
         ) ?? [];
       const granted = [
         ...(agent.builtinTools ?? []),
