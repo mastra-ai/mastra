@@ -5,7 +5,6 @@ import { jsx } from '@opentui/solid/jsx-runtime';
 import { afterEach, test } from 'bun:test';
 import { children, createComponent, createMemo, mergeProps } from 'solid-js';
 import { createStore } from 'solid-js/store';
-import { z } from 'zod';
 import { status } from '../../src/__tests__/__fixtures__/status.ts';
 import themeSource from './fixtures/theme-opencode.json';
 
@@ -14,15 +13,13 @@ import themeSource from './fixtures/theme-opencode.json';
 
 const plugin = (await import('../../dist/tui.js')).default;
 const {
-  activitySchema,
   observationsSchema,
   sessionActivitySchema,
   settingsPatchSchema,
   settingsViewSchema,
+  statusAnswerSchema,
   statusSchema,
 } = await import('../../dist/rpc.js');
-
-const statusAnswer = z.strictObject({ status: statusSchema, activity: z.array(activitySchema) });
 
 // Plugin cleanups and renderers of the running test, undone newest first.
 const teardown = [];
@@ -78,7 +75,7 @@ function host({ statusAnswer: initial = status(), activity = [], observations, f
       },
     },
     'status.get': answer('status.get', ({ sessionID }) =>
-      statusAnswer.parse({ status: { ...current, sessionID }, activity }),
+      statusAnswerSchema.parse({ status: { ...current, sessionID }, activity }),
     ),
     'settings.get': answer('settings.get', () => settings),
     'settings.set': answer('settings.set', patch => {

@@ -35,7 +35,7 @@ describe.for(
         pkgJson.name === 'mastra' ||
           pkgJson.name.startsWith('@internal/') ||
           pkgJson.name === '@mastra/temporal' ||
-          // Not a module: a CommonJS text bundle without types that the OpenCode desktop app evaluates.
+          // Not a module: the manifest of the folder that the OpenCode desktop app reads.
           (pkgJson.name === '@mastra/opencode' && importPath === './gui-experimental'),
       )('should use .js and .d.ts extensions when using import', async () => {
         if (importPath === './package.json') {
