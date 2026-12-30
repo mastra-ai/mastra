@@ -74,6 +74,7 @@ export type MSSQLConfigType = {
    * @example
    * ```typescript
    * const store = new MSSQLStore({
+   *   id: 'my-store',
    *   connectionString: '...',
    *   indexes: [
    *     { name: 'my_threads_type_idx', table: 'mastra_threads', columns: ['JSON_VALUE(metadata, \'$.type\')'] },
