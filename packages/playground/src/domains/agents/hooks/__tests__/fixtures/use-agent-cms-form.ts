@@ -83,6 +83,28 @@ export const storedAgentWithMemoryRef: StoredAgentResponse = {
   memory: { type: 'id', memoryId: 'support-memory' },
 };
 
+/** A stored agent whose fallback model has its own saved thinking level. */
+export const storedAgentWithThinkingLevel: StoredAgentResponse = {
+  id: 'release-notes',
+  status: 'published',
+  createdAt: '2026-06-16T00:00:00.000Z',
+  updatedAt: '2026-06-16T00:00:00.000Z',
+  name: 'Release notes',
+  instructions: 'Be brief.',
+  model: { provider: 'openai', name: '__AI_SDK_OPENAI_MODEL_BASE__' },
+  modelList: [
+    { id: 'primary', provider: 'openai', modelId: '__AI_SDK_OPENAI_MODEL_BASE__', enabled: true, maxRetries: 1 },
+    {
+      id: 'fallback',
+      provider: 'anthropic',
+      modelId: 'claude-sonnet-4-5',
+      enabled: true,
+      maxRetries: 0,
+      thinkingLevel: 'high',
+    },
+  ],
+};
+
 /** `GET /agents/:id` for an agent discovered from an `agents/<name>/` folder. */
 export const fsAgent: GetAgentResponse = {
   id: 'fs-agent',

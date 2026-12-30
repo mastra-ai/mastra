@@ -34,6 +34,7 @@ import type {
 } from '../llm/model/base.types';
 import type { ModelConfigModelSettings } from '../llm/model/model-settings';
 import type { ProviderOptions } from '../llm/model/provider-options';
+import type { ThinkingLevelSetting } from '../llm/reasoning/thinking';
 import type { IMastraLogger } from '../logger';
 import type { ReasoningLevel } from '../loop/types';
 import type { Mastra } from '../mastra';
@@ -590,6 +591,11 @@ export type ModelWithRetries = {
   enabled?: boolean; // defaults to true
   modelSettings?: DynamicArgument<ModelFallbackSettings>;
   providerOptions?: DynamicArgument<ProviderOptions>;
+  /**
+   * How hard this model thinks, sent in the form its own provider reads. Replaces the same options in
+   * `providerOptions`. A `thinkingLevel` passed to the call wins over this one.
+   */
+  thinkingLevel?: ThinkingLevelSetting;
   headers?: DynamicArgument<Record<string, string>>;
 };
 
@@ -1339,7 +1345,11 @@ export type AgentStreamOptions<
   ) &
   (OUTPUT extends undefined ? DefaultLLMStreamOptions : DefaultLLMStreamObjectOptions);
 
-export type AgentModelManagerConfig = ModelManagerModelConfig & { enabled: boolean };
+export type AgentModelManagerConfig = ModelManagerModelConfig & {
+  enabled: boolean;
+  /** The level set on the entry. `providerOptions` already holds the options it becomes for this model. */
+  thinkingLevel?: ThinkingLevelSetting;
+};
 
 export type AgentExecuteOnFinishOptions = {
   /** Runtime terminal cause, applied only once finish-time work has completed. */

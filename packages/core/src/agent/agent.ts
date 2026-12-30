@@ -46,6 +46,7 @@ import type {
   StreamTextResult,
 } from '../llm/model/base.types';
 import { validateModelTimeoutSettings } from '../llm/model/model-settings';
+import { withThinkingLevel } from '../llm/model/model-thinking';
 import { MastraLLMVNext } from '../llm/model/model.loop';
 import type { ProviderOptions } from '../llm/model/provider-options';
 import { mergeProviderOptions } from '../llm/model/provider-options';
@@ -54,8 +55,10 @@ import type {
   MastraLanguageModel,
   MastraLegacyLanguageModel,
   MastraModelConfig,
+  SharedProviderOptions,
   WidenedMastraModelConfig,
 } from '../llm/model/shared.types';
+import type { ThinkingLevelSetting } from '../llm/reasoning/thinking';
 import { RegisteredLogger } from '../logger';
 import { AGENTIC_EXECUTION_WORKFLOW_ID, AGENTIC_LOOP_WORKFLOW_ID } from '../loop/loop-builder';
 import { networkLoop } from '../loop/network';
@@ -850,6 +853,7 @@ type ModelFallbacks = {
   enabled: boolean;
   modelSettings?: DynamicArgument<ModelFallbackSettings>;
   providerOptions?: DynamicArgument<ProviderOptions>;
+  thinkingLevel?: ThinkingLevelSetting;
   headers?: DynamicArgument<Record<string, string>>;
 }[];
 
@@ -4473,9 +4477,12 @@ export class Agent<
   public getLLM({
     requestContext = new RequestContext(),
     model,
+    thinkingLevel,
   }: {
     requestContext?: RequestContext;
     model?: DynamicArgument<MastraModelConfig, TRequestContext>;
+    /** Replaces the `thinkingLevel` of every model entry. */
+    thinkingLevel?: ThinkingLevelSetting;
   } = {}): MastraLLM | Promise<MastraLLM> {
     const modelSelectionPromise = model
       ? this.resolveModelSelection(
@@ -4513,7 +4520,7 @@ export class Agent<
             ? (modelSelection.filter(m => m.enabled) as typeof modelSelection)
             : modelSelection;
 
-          llm = this.prepareModels(requestContext, enabledSelection).then(models => {
+          llm = this.prepareModels(requestContext, enabledSelection, { thinkingLevel }).then(models => {
             return new MastraLLMVNext({
               models,
               mastra: this.#mastra,
@@ -4619,6 +4626,7 @@ export class Agent<
       enabled: mdl.enabled ?? true,
       modelSettings: mdl.modelSettings,
       providerOptions: mdl.providerOptions,
+      thinkingLevel: mdl.thinkingLevel,
       headers: mdl.headers,
     };
   }
@@ -4793,10 +4801,13 @@ export class Agent<
   public async __getModelAndModelList({
     requestContext = new RequestContext(),
     model: modelOverride,
+    thinkingLevel,
   }: {
     requestContext?: RequestContext;
     /** Per-call model override (`stream(msgs, { model })`). */
     model?: Parameters<Agent['resolveModelSelection']>[0];
+    /** Per-call thinking level; replaces the level of every entry in the list. */
+    thinkingLevel?: ThinkingLevelSetting;
   } = {}): Promise<{
     model: MastraLanguageModel | MastraLegacyLanguageModel;
     modelList: Array<AgentModelManagerConfig> | null;
@@ -4812,8 +4823,8 @@ export class Agent<
 
     const enabledModelIndex = resolvedSelection.findIndex(entry => entry.enabled);
     const preparedModels = await this.prepareModels(requestContext, resolvedSelection, {
-      index: enabledModelIndex,
-      model,
+      resolvedModel: { index: enabledModelIndex, model },
+      thinkingLevel,
     });
     const fallbackTimeouts = resolvedSelection.map((modelConfig, index) => {
       if (modelConfig.enabled) {
@@ -8955,10 +8966,17 @@ export class Agent<
   private async prepareModels(
     requestContext: RequestContext,
     resolvedSelection?: ResolvedModelSelection,
-    resolvedModel?: {
-      index: number;
-      model: MastraLanguageModel | MastraLegacyLanguageModel;
-    },
+    {
+      resolvedModel,
+      thinkingLevel,
+    }: {
+      resolvedModel?: {
+        index: number;
+        model: MastraLanguageModel | MastraLegacyLanguageModel;
+      };
+      /** The call's level, which replaces the level of every entry. */
+      thinkingLevel?: ThinkingLevelSetting;
+    } = {},
   ): Promise<Array<AgentModelManagerConfig>> {
     const selection =
       resolvedSelection ??
@@ -8984,6 +9002,7 @@ export class Agent<
           maxRetriesConfigured: this.#maxRetriesConfigured,
           enabled: true,
           headers,
+          providerOptions: withThinkingLevel(resolvedModel, thinkingLevel),
         },
       ];
     }
@@ -9042,7 +9061,12 @@ export class Agent<
           enabled: isEnabled,
           headers: mergedHeaders,
           modelSettings: resolvedModelSettings,
-          providerOptions: resolvedProviderOptions,
+          providerOptions: withThinkingLevel(
+            model,
+            thinkingLevel ?? modelConfig.thinkingLevel,
+            resolvedProviderOptions as SharedProviderOptions | undefined,
+          ),
+          thinkingLevel: modelConfig.thinkingLevel,
         };
       }),
     );
@@ -9635,6 +9659,7 @@ export class Agent<
     const llm = (await this.getLLM({
       requestContext,
       model: options.model as DynamicArgument<MastraModelConfig, TRequestContext> | undefined,
+      thinkingLevel: options.thinkingLevel,
     })) as MastraLLMVNext;
 
     const resolvedModel = llm.getModel();

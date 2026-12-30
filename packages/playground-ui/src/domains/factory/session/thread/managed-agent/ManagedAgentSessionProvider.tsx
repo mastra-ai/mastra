@@ -6,7 +6,7 @@ import type {
   PersonalModelDefaultsResponse,
 } from '@internal/factory-contract';
 import type { MastraDBMessage } from '@mastra/core/agent/message-list';
-import { isThinkingLevelSetting, thinkingProviderOptions } from '@mastra/core/llm/reasoning';
+import { isThinkingLevelSetting } from '@mastra/core/llm/reasoning';
 import type { ThinkingLevelSetting } from '@mastra/core/llm/reasoning';
 import { omEventFromChunk } from '@mastra/core/memory/om-events';
 import type { ChunkType } from '@mastra/core/stream';
@@ -346,7 +346,6 @@ function ManagedThread({
       // A thread with its own model and level needs nothing from the person's defaults, so their outage doesn't stop it.
       const sendPersonal = sendStored.modelId && sendStored.thinkingLevel ? undefined : await loadPersonalDefaults();
       const sendModel = resolveThreadModel(sendStored, personalPacks(sendPersonal));
-      const sendModelId = sendModel.modelId ?? activeModelId;
       const sendLevel = sendModel.thinkingLevel ?? sendPersonal?.thinkingLevel ?? undefined;
       // useChat keys its copy of a shown prompt by the prompt's id, so the bubble stays one element across the send.
       const shownMessageId = outgoing.shownMessageId;
@@ -358,9 +357,7 @@ function ManagedThread({
         threadId: sendThreadId,
         onChunk,
         ...(sendModel.modelId ? { model: sendModel.modelId } : {}),
-        modelSettings: {
-          providerOptions: sendModelId ? thinkingProviderOptions(sendModelId, sendLevel) : undefined,
-        },
+        modelSettings: { thinkingLevel: sendLevel },
         coreUserMessages: outgoing.files?.length
           ? [
               {

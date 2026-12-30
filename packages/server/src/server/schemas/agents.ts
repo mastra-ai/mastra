@@ -35,7 +35,13 @@ type ModelSettings = {
   headers?: Record<string, string | undefined>;
   reasoning?: ReasoningLevel;
 };
-import { tracingOptionsSchema, coreMessageSchema, messageResponseSchema, typedPermissive } from './common';
+import {
+  tracingOptionsSchema,
+  coreMessageSchema,
+  messageResponseSchema,
+  thinkingLevelSchema,
+  typedPermissive,
+} from './common';
 import { defaultOptionsSchema } from './default-options';
 
 export {
@@ -450,6 +456,9 @@ export const agentExecutionBodySchema = z
     // Model Configuration
     model: z.string().optional(),
     providerOptions: z.record(z.string(), z.record(z.string(), jsonValueSchema)).optional(),
+    thinkingLevel: thinkingLevelSchema
+      .optional()
+      .describe("How hard the run's models think, instead of the level saved for each of the agent's models"),
     modelSettings: typedPermissive<ModelSettings>(z.unknown()).optional(),
 
     // Tool Configuration

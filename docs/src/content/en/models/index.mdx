@@ -248,6 +248,16 @@ const highEffort = await planner.generate([
 ]);
 ```
 
+### Thinking level
+
+Set `thinkingLevel` to choose how hard a model thinks without writing options for each provider. Mastra converts the level to the options the model's provider reads. A model that can't reason receives none.
+
+```typescript
+await planner.generate("Plan a simple 3 item dinner menu", { thinkingLevel: "high" });
+```
+
+The level is `"off"`, `"low"`, `"medium"`, `"high"`, `"xhigh"`, or `"max"`. If a model doesn't offer the level, it runs at the closest one it does. `"off"` adds no thinking options, and leaves any you set in `providerOptions` in place.
+
 ## Custom headers
 
 If you need to specify custom headers, such as an organization ID or other provider-specific fields, use this syntax.
@@ -308,7 +318,7 @@ Your users never experience the disruption - the response comes back with the sa
 
 ### Per-model settings
 
-Each fallback entry can carry its own `modelSettings`, `providerOptions`, and `headers` — useful when models in the chain need different temperatures or provider-specific knobs to produce comparable output.
+Each fallback entry can carry its own `modelSettings`, `providerOptions`, [`thinkingLevel`](#thinking-level), and `headers` — useful when models in the chain need different temperatures or provider-specific knobs to produce comparable output.
 
 ```typescript title="src/mastra/agents/tuned-resilient-agent.ts"
 import { Agent } from '@mastra/core/agent';
@@ -337,9 +347,10 @@ const agent = new Agent({
 **Precedence:**
 
 - `modelSettings` and `providerOptions`: per-fallback entry overrides call-time options, which override agent `defaultOptions`. `modelSettings` shallow-merges by key. `providerOptions` deep-merges recursively, so nested provider config (e.g. `google.thinkingConfig`) preserves sibling keys across layers.
+- `thinkingLevel`: the call-time level overrides the level of every entry. The level's options replace the same ones in the entry's `providerOptions`.
 - `headers`: call-time `modelSettings.headers` overrides per-fallback `headers`, which overrides headers extracted from model-router models. Runtime headers (tracing, auth, tenancy) intentionally take precedence over model-level headers.
 
-Each field also accepts a function of `requestContext`, matching how dynamic models are resolved.
+Each field except `thinkingLevel` also accepts a function of `requestContext`, matching how dynamic models are resolved.
 
 ## Use local models with Mastra
 

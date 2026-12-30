@@ -32,6 +32,7 @@ import {
   oneUnpublishedAgentVersion,
   savedModelList,
   storedAgentWithMemoryRef,
+  storedAgentWithThinkingLevel,
 } from './fixtures/use-agent-cms-form';
 import { server } from '@/test/msw-server';
 
@@ -836,6 +837,48 @@ describe('useAgentCmsForm — registered memory reference', () => {
 
       await waitFor(() => expect(sink.body).not.toBeNull());
       expect(sink.body?.memory).toEqual({ type: 'id', memoryId: 'support-memory' });
+    });
+  });
+});
+
+// The form sends the whole model list on every save, so a field it drops is erased from the stored agent.
+describe('useAgentCmsForm — model thinking levels', () => {
+  describe('when an unrelated field of a stored agent is saved', () => {
+    it('sends back the thinking level saved on each model', async () => {
+      const sink: { body: Record<string, unknown> | null } = { body: null };
+      server.use(
+        http.patch(`${BASE_URL}/api/stored/agents/${storedAgentWithThinkingLevel.id}`, async ({ request }) => {
+          const body: unknown = await request.json();
+          if (!isRecord(body)) throw new Error('Expected update-stored-agent request body to be an object');
+          sink.body = body;
+          return HttpResponse.json(storedAgentWithThinkingLevel);
+        }),
+      );
+
+      const { result } = renderHook(
+        () =>
+          useAgentCmsForm({
+            mode: 'edit',
+            agentId: storedAgentWithThinkingLevel.id,
+            dataSource: storedAgentWithThinkingLevel,
+            hasStoredOverride: true,
+            onSuccess: () => {},
+          }),
+        { wrapper: makeWrapper() },
+      );
+
+      act(() => {
+        result.current.form.setValue('instructionBlocks', [createInstructionBlock('Be very brief.')], {
+          shouldDirty: true,
+        });
+      });
+
+      await act(async () => {
+        await result.current.handleSaveDraft();
+      });
+
+      await waitFor(() => expect(sink.body).not.toBeNull());
+      expect(sink.body?.modelList).toEqual(storedAgentWithThinkingLevel.modelList);
     });
   });
 });

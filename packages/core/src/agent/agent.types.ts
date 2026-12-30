@@ -7,6 +7,7 @@ import type { MastraScorer, MastraScorers, ScoringFilter, ScoringSamplingConfig 
 import type { SystemMessage } from '../llm';
 import type { ProviderOptions } from '../llm/model/provider-options';
 import type { MastraLanguageModel, MastraModelConfig } from '../llm/model/shared.types';
+import type { ThinkingLevelSetting } from '../llm/reasoning/thinking';
 import type { CompletionConfig, CompletionRunResult } from '../loop/network/validation';
 import type {
   AgentLoopResumeClaim,
@@ -708,6 +709,12 @@ export type AgentExecutionOptionsBase<OUTPUT> = {
 
   /** Provider-specific options passed to the language model */
   providerOptions?: ProviderOptions;
+
+  /**
+   * How hard every model of this run thinks, fallbacks included, each asked in the form its own provider reads.
+   * Wins over the `thinkingLevel` of the agent's model entries; `'off'` asks for no thinking.
+   */
+  thinkingLevel?: ThinkingLevelSetting;
 
   /** Callback fired after each execution step. */
   onStepFinish?: LoopConfig<OUTPUT>['onStepFinish'];

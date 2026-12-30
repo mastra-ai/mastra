@@ -1,5 +1,11 @@
 import { z } from 'zod/v4';
-import { paginationInfoSchema, createPagePaginationSchema, resolvedAuthorSchema, statusQuerySchema } from './common';
+import {
+  paginationInfoSchema,
+  createPagePaginationSchema,
+  resolvedAuthorSchema,
+  statusQuerySchema,
+  thinkingLevelSchema,
+} from './common';
 import { defaultOptionsSchema } from './default-options';
 import { storedMemoryRefSchema } from './memory-config';
 import { ruleGroupSchema } from './rule-group';
@@ -116,6 +122,9 @@ const modelListEntrySchema = z.object({
   modelId: z.string(),
   enabled: z.boolean(),
   maxRetries: z.number(),
+  thinkingLevel: thinkingLevelSchema
+    .optional()
+    .describe('How hard this model thinks when it runs; unset or off sends no thinking options'),
 });
 
 /** Per-tool config schema */

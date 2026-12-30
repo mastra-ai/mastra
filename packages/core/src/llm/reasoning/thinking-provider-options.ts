@@ -1,8 +1,9 @@
 import type { JSONValue } from '../../stream/types';
+import type { ModelReasoningOption } from '../model/gateways/base';
 import { ANTHROPIC_THINKING_BUDGET_TOKENS, getAnthropicThinkingCapability } from './anthropic-thinking';
 import { resolveGoogleThinkingConfig } from './gemini-thinking';
-import { normalizeAnthropicModelId, stripMastraGatewayPrefix } from './model-ids';
-import { runThinkingLevel } from './thinking';
+import { MASTRA_GATEWAY_PREFIX, normalizeAnthropicModelId, stripMastraGatewayPrefix } from './model-ids';
+import { requestableReasoningOptions, runThinkingLevel } from './thinking';
 import type { ThinkingLevelSetting } from './thinking';
 import { thinkingRequestFormatFor } from './thinking-request';
 
@@ -12,22 +13,31 @@ export type ThinkingProviderOptionsRecord = Record<string, Record<string, JSONVa
  * Per-call `providerOptions` that ask `modelId` to think at `level`, for callers that pass
  * options with a request instead of wrapping the model. Undefined when the level is off or the
  * model has no known thinking control.
+ *
+ * `reasoningOptions` is the model's catalog entry (`getModelReasoningOptions` on the server). A model
+ * routed through the Mastra gateway is asked only when its entry says it can reason: the gateway
+ * refuses `reasoning` for a model that cannot.
  */
 export function thinkingProviderOptions(
   modelId: string,
   level: ThinkingLevelSetting | undefined,
+  reasoningOptions?: readonly ModelReasoningOption[],
 ): ThinkingProviderOptionsRecord | undefined {
   if (!level || level === 'off') return undefined;
-  const format = thinkingRequestFormatFor(modelId);
-  // No catalog entry is available here, so limit the level to what the provider accepts.
+  const viaGateway = modelId.startsWith(MASTRA_GATEWAY_PREFIX);
+  if (viaGateway && !requestableReasoningOptions(modelId, reasoningOptions)?.length) return undefined;
+  // The gateway's chat endpoint reads only OpenRouter's `reasoning`, whichever provider serves the model.
+  const requestModelId = viaGateway ? `openrouter/${stripMastraGatewayPrefix(modelId)}` : modelId;
+  const format = thinkingRequestFormatFor(requestModelId);
+  // Without a catalog entry, limit the level to what the provider accepts.
   const acceptedEfforts = format?.acceptedEfforts;
   const runLevel = runThinkingLevel(
     modelId,
     level,
-    acceptedEfforts && [{ type: 'effort', values: [...acceptedEfforts] }],
+    reasoningOptions ?? (acceptedEfforts && [{ type: 'effort', values: [...acceptedEfforts] }]),
   );
   if (runLevel === 'off') return undefined;
-  const [provider = '', ...rest] = stripMastraGatewayPrefix(modelId).split('/');
+  const [provider = '', ...rest] = requestModelId.split('/');
   const bareModelId = rest.join('/');
 
   if (provider === 'anthropic') {

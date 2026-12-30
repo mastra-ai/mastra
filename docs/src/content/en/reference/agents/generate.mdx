@@ -660,6 +660,13 @@ const result = await agent.generate('message for agent')
                 'Save messages incrementally after each generation step completes (default: false). Disabled internally when observational memory is enabled.',
             },
             {
+              name: 'thinkingLevel',
+              type: "'off' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'",
+              isOptional: true,
+              description:
+                "How hard every model of the run thinks, fallbacks included. Mastra converts it to each provider's own options. Overrides the `thinkingLevel` of the agent's model entries. See [Thinking level](/models#thinking-level).",
+            },
+            {
               name: 'providerOptions',
               type: 'Record<string, Record<string, JSONValue>>',
               isOptional: true,
