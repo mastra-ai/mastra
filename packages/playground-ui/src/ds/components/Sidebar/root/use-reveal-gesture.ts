@@ -71,6 +71,7 @@ export function useRevealGesture({ scopeRef, open, onGrab, onRelease, onSettled 
     if (!scope) return;
     const settles = settleRef;
     let track: Track | undefined;
+    let press: PointerEvent | undefined;
 
     const release = (ended: Track, velocity: number) => {
       const committed = Math.abs(ended.offset - ended.origin) >= COMMIT_DISTANCE_PX;
@@ -92,7 +93,7 @@ export function useRevealGesture({ scopeRef, open, onGrab, onRelease, onSettled 
       const width = layerNamed(layers, 'panel')?.offsetWidth ?? 0;
       const opening = !isOpen();
       if (!width || Math.abs(dx) <= Math.abs(dy) || dx > 0 !== opening) return 'ignored';
-      if (ownsHorizontalSwipe(current.target, scope, dx)) return 'ignored';
+      if (press?.defaultPrevented || ownsHorizontalSwipe(current.target, scope, dx)) return 'ignored';
 
       current.locked = true;
       current.startedOpen = !opening;
@@ -106,6 +107,11 @@ export function useRevealGesture({ scopeRef, open, onGrab, onRelease, onSettled 
       settleRef.current++;
       handleGrab();
       return 'locked';
+    };
+
+    // Kept to be read once the finger moves: by then, a control that takes the drag has prevented its press.
+    const onPointerDown = (event: PointerEvent) => {
+      press = event;
     };
 
     const onTouchStart = (event: TouchEvent) => {
@@ -162,11 +168,13 @@ export function useRevealGesture({ scopeRef, open, onGrab, onRelease, onSettled 
       release(ended, event.type === 'touchcancel' ? 0 : velocityAt(ended.samples, event.timeStamp));
     };
 
+    scope.addEventListener('pointerdown', onPointerDown, { capture: true });
     scope.addEventListener('touchstart', onTouchStart, { passive: true });
     scope.addEventListener('touchmove', onTouchMove, { passive: false });
     scope.addEventListener('touchend', onTouchEnd);
     scope.addEventListener('touchcancel', onTouchEnd);
     return () => {
+      scope.removeEventListener('pointerdown', onPointerDown, { capture: true });
       scope.removeEventListener('touchstart', onTouchStart);
       scope.removeEventListener('touchmove', onTouchMove);
       scope.removeEventListener('touchend', onTouchEnd);
@@ -229,7 +237,8 @@ function ownsHorizontalSwipe(target: Element | undefined, scope: Element, dx: nu
     if (node instanceof HTMLInputElement && node.type === 'range') return true;
 
     const style = getComputedStyle(node);
-    if (style.touchAction && !/auto|manipulation|pan-x/.test(style.touchAction)) return true;
+    // `pan-y` alone claims nothing: a resizable panel declares it on everything it holds, so on a whole page.
+    if (style.touchAction && !/auto|manipulation|pan/.test(style.touchAction)) return true;
 
     const scrollable = /auto|scroll/.test(style.overflowX) && node.scrollWidth > node.clientWidth;
     const canScrollToward = dx > 0 ? node.scrollLeft > 0 : node.scrollLeft + node.clientWidth < node.scrollWidth - 1;
