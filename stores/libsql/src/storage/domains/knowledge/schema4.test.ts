@@ -28,6 +28,7 @@ describe('KnowledgeLibSQL schema 4 wiring', () => {
           }
         },
         async () => {
+          await client.execute('DROP INDEX idx_kpages_record');
           for (const [table, column] of records)
             await client.execute(`ALTER TABLE mastra_knowledge_${table} DROP COLUMN ${column}`);
         },

@@ -3,6 +3,7 @@ import {
   createKnowledgeLegacyUpgradeTests,
   createKnowledgePageStoreTests,
   createKnowledgeSchemaDefinitionTests,
+  createKnowledgePageAccessTests,
   createKnowledgeTypedPageTests,
 } from '@internal/storage-test-utils';
 import { MongoClient } from 'mongodb';
@@ -17,6 +18,26 @@ const uri =
   process.env.MONGODB_RS_URL ||
   'mongodb://mongodb:mongodb@localhost:27018/?authSource=admin&directConnection=true&serverSelectionTimeoutMS=2000';
 
+createKnowledgePageAccessTests(
+  () => new KnowledgeMongoDB({ uri, dbName: 'knowledge_contract_test' }),
+  // The plan of the check the store itself runs, read back from the database profiler.
+  async () => {
+    const db = client.db('knowledge_contract_test');
+    await db.command({ profile: 0 });
+    await db.collection('system.profile').drop();
+    await db.command({ profile: 2 });
+    try {
+      await new KnowledgeMongoDB({ uri, dbName: 'knowledge_contract_test' }).usePlainPageFilter({ addresses: [] });
+    } finally {
+      await db.command({ profile: 0 });
+    }
+    const [query] = await db
+      .collection('system.profile')
+      .find({ op: 'query', ns: 'knowledge_contract_test.mastra_knowledge_pages' })
+      .toArray();
+    return JSON.stringify(query?.execStats);
+  },
+);
 createKnowledgeTypedPageTests(() => new KnowledgeMongoDB({ uri, dbName: 'knowledge_contract_test' }));
 createKnowledgePageStoreTests(() => new KnowledgeMongoDB({ uri, dbName: 'knowledge_contract_test' }));
 createKnowledgeKeepApartTests(() => new KnowledgeMongoDB({ uri, dbName: 'knowledge_contract_test' }));

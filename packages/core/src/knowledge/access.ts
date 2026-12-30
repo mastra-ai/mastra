@@ -395,9 +395,10 @@ export function knowledgeRoleOn(
   principals: readonly string[],
   scope: { address: string; parentAddress?: string | null },
   rules?: KnowledgeScopeRules,
+  ceiling?: KnowledgeRole,
 ): KnowledgeRole | null {
   let role: KnowledgeRole | null = null;
   for (const grant of knowledgeAccessGrants(compiled, principals, scope, rules))
     role = strongerKnowledgeRole(role, grant.role);
-  return role;
+  return ceiling && knowledgeRoleAtLeast(role, ceiling) ? ceiling : role;
 }

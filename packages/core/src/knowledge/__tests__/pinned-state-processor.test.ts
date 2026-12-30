@@ -67,6 +67,19 @@ describe('PinnedStateProcessor', () => {
     expect(KNOWLEDGE_READ_INSTRUCTIONS).toContain('only when the answer depends on what its notes say');
   });
 
+  it('rechecks pins between steps even when principals are unchanged', async () => {
+    const { call, processor, args } = harness();
+    const page = 'policy:acme#tone';
+    await call('knowledge_page', { op: 'write', page, body: 'Earlier instructions.' });
+    await call('knowledge_pin', { op: 'pin', page, audience: ['org:acme'] });
+    const first = await processor.computeStateSignal(args());
+    expect(first?.contents).toContain('Earlier instructions.');
+    await call('knowledge_page', { op: 'write', page, body: 'Current instructions.' });
+    const next = await processor.computeStateSignal(args({ stepNumber: 1 }));
+    expect(next?.contents).toContain('Current instructions.');
+    expect(next?.contents).not.toContain('Earlier instructions.');
+  });
+
   it('drives the processor end to end: snapshot, delta on an edit, and lane clear on unpin', async () => {
     const { call, processor, args } = harness();
     await call('knowledge_page', { op: 'write', page: 'policy:acme#tone', body: 'Answer in French.' });

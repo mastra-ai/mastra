@@ -649,8 +649,7 @@ export const GET_KNOWLEDGE_ACTIVITY_ROUTE = createRoute({
 
 const KEEPALIVE_MS = 25_000;
 /**
- * The read scope is resolved when the stream opens. Ending it after this long makes the client reconnect,
- * which resolves the caller's read scope again, so a revoked grant stops receiving changes.
+ * Bound connection lifetime even though scoped delivery refreshes authorization for each event.
  */
 const STREAM_MAX_AGE_MS = 5 * 60_000;
 
@@ -669,6 +668,7 @@ async function visibleChange(store: KnowledgeStorage, read: KnowledgeReadScope, 
     readable(scopeId),
     readable(fromScopeId),
   ]);
+  if (!page && read !== 'all' && read.visiblePageIds) return null;
   if (!page && !scope && !fromScope) return null;
   return {
     kind: event.kind,
@@ -707,7 +707,10 @@ export const STREAM_KNOWLEDGE_EVENTS_ROUTE = createRoute({
           let queue = Promise.resolve();
           const unsubscribe = instance.onChange(event => {
             queue = queue.then(async () => {
-              const change = await visibleChange(store, read, event).catch(error => {
+              const change = await (async () => {
+                const current = read === 'all' ? read : await callerReadScope(mastra, requestContext, instance);
+                return visibleChange(store, current, event);
+              })().catch(error => {
                 logger?.error('Error filtering a Knowledge change', { error });
                 return null;
               });

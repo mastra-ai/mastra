@@ -716,8 +716,36 @@ export class KnowledgeSemanticIndex {
    * The `limit` best candidates `accept` lets through, in vector order. Over-fetches and refills
    * until enough are accepted or the index runs out, so hidden content neither takes result slots
    * nor reorders what's left.
+   *
+   * With `unavailable`, an embedder or vector-store failure is reported there and finds nothing, so
+   * keyword results can still answer. A failed `accept` always throws: the run's access could not be
+   * confirmed, so keyword hits read under the same access can't be served either.
    */
   async search<T>(
+    query: string,
+    limit: number,
+    accept: (candidate: KnowledgeSemanticCandidate) => Promise<T | null>,
+    { truncated, unavailable }: { truncated?: () => void; unavailable?: (error: unknown) => void } = {},
+  ): Promise<T[]> {
+    let readFailed = false;
+    const read = async (candidate: KnowledgeSemanticCandidate) => {
+      try {
+        return await accept(candidate);
+      } catch (error) {
+        readFailed = true;
+        throw error;
+      }
+    };
+    try {
+      return await this.#search(query, limit, read, truncated);
+    } catch (error) {
+      if (readFailed || !unavailable) throw error;
+      unavailable(error);
+      return [];
+    }
+  }
+
+  async #search<T>(
     query: string,
     limit: number,
     accept: (candidate: KnowledgeSemanticCandidate) => Promise<T | null>,

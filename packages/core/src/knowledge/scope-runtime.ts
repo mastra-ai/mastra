@@ -9,6 +9,7 @@ import {
   KnowledgeUnsupportedCapabilityError,
   parseKnowledgePageRef,
 } from '../storage/domains/knowledge';
+import type { KnowledgePageFacts } from '../storage/domains/knowledge/pages';
 import {
   assertKnowledgeExclusive,
   knowledgeAccessDenials,
@@ -29,9 +30,11 @@ import type {
   KnowledgeScopeDeclaration,
   KnowledgeScopeDeclarations,
 } from './declarations';
-import { knowledgeHiddenItemTypes, knowledgeItemTypeRules } from './item-types';
+import { knowledgeHiddenItemTypes, knowledgeTypeRules } from './item-types';
 import { refreshKnowledgeLinksTo, updateKnowledgeLinks } from './links';
+import { knowledgePageRules } from './page-types';
 import { KnowledgeNotFoundError } from './run';
+import type { KnowledgeSchemaRuntime } from './schema-runtime';
 
 /** Why a run can or can't reach a scope or page. See {@link Knowledge.explainAccess}. @experimental */
 export interface KnowledgeAccessExplanation {
@@ -86,8 +89,9 @@ export class KnowledgeScopeRuntime {
     declarations: KnowledgeScopeDeclarations,
     private readonly getStorage: () => Promise<KnowledgeStorage>,
     private readonly warn: (message: string) => void,
-    /** Item types some property schema marks `sensitive`. */
+    /** Item and page types some property schema marks `sensitive`. */
     readonly sensitiveTypes: () => Promise<string[]> = async () => [],
+    private readonly schemas?: KnowledgeSchemaRuntime,
   ) {
     this.#config = structuredClone(declarations);
     this.#configCompiled = compileKnowledgeScopes(structuredClone(declarations));
@@ -301,6 +305,28 @@ export class KnowledgeScopeRuntime {
     this.#assertCurrent(scope);
   }
 
+  hasRoutes() {
+    const { declarations, concrete } = this.compiled;
+    return [...declarations.values(), ...concrete.values()].some(entry => entry.declaration.discovery === 'routes');
+  }
+
+  /**
+   * Whether page-level visibility applies on this store. A store that can't filter pages keeps plain
+   * scope checks, unless the config declares page-type access or routes, or a property schema marks a
+   * type `sensitive`. Reads then refuse instead.
+   */
+  async enforcesPageVisibility(storage: KnowledgeStorage): Promise<boolean> {
+    if (storage.getCapabilities().pageProjectionsV1 || this.hasRoutes()) return true;
+    const { declarations, concrete } = this.compiled;
+    if ([...declarations.values(), ...concrete.values()].some(entry => entry.declaration.pageTypeAccess)) return true;
+    return (await this.sensitiveTypes()).length > 0;
+  }
+
+  requiresRoute(address: string) {
+    const match = this.compiled.match(address);
+    return (match?.concrete?.discovery ?? match?.compiled.declaration.discovery) === 'routes';
+  }
+
   async readScopeFor(principals: readonly string[]): Promise<Exclude<KnowledgeReadScope, 'all'>> {
     this.validatePrincipals(principals);
     await this.checkDeclarations();
@@ -338,7 +364,7 @@ export class KnowledgeScopeRuntime {
   ): Promise<KnowledgeRole | null | undefined> {
     this.validatePrincipals(principals);
     if (!scope.isScope || !scope.address) throw new Error('Knowledge roles require a scope page.');
-    const rules = knowledgeItemTypeRules(this.compiled, scope.address, type, await this.sensitiveTypes());
+    const rules = knowledgeTypeRules(this.compiled, scope.address, type, await this.sensitiveTypes());
     if (!rules) return undefined;
     if (!this.#isCurrent(scope)) return null;
     const storage = await this.getStorage();
@@ -347,6 +373,27 @@ export class KnowledgeScopeRuntime {
       principals,
       { address: scope.address, parentAddress: await this.#currentParentAddress(storage, scope) },
       rules,
+    );
+  }
+
+  async pageRoleOn(
+    principals: readonly string[],
+    scope: KnowledgePage,
+    page: KnowledgePageFacts,
+  ): Promise<KnowledgeRole | null> {
+    const ceiling = await this.roleOn(principals, scope);
+    if (!ceiling || !scope.address || !page.type) return ceiling;
+    const storage = await this.getStorage();
+    if (!(await this.enforcesPageVisibility(storage))) return ceiling;
+    const rules = await knowledgePageRules(this.compiled, scope.address, page, this.schemas);
+    if (rules === null) return null;
+    if (!rules) return ceiling;
+    return knowledgeRoleOn(
+      this.compiled,
+      principals,
+      { address: scope.address, parentAddress: await this.#currentParentAddress(storage, scope) },
+      rules,
+      ceiling,
     );
   }
 

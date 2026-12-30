@@ -1,18 +1,29 @@
-import { describe, expect, it, vi } from 'vitest';
+import { createPool } from 'mysql2/promise';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { MySQLStore } from './index';
 import type { MySQLStoreConfig } from './index';
 
-const TEST_CONFIG: MySQLStoreConfig = {
+const connection = {
   host: process.env.MYSQL_HOST || 'localhost',
   port: Number(process.env.MYSQL_PORT) || 3306,
-  user: process.env.MYSQL_USER || 'mastra',
-  password: process.env.MYSQL_PASSWORD || 'mastra',
+  user: process.env.MYSQL_ROOT_USER || 'root',
+  password: process.env.MYSQL_ROOT_PASSWORD || 'root',
   allowPublicKeyRetrieval: true,
-  database: process.env.MYSQL_DB || 'mastra',
-  max: 10,
 };
+// Its own database: the shared storage suite deletes every dataset and experiment in the default one.
+const database = `purge_barrier_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+const TEST_CONFIG: MySQLStoreConfig = { ...connection, database, max: 10 };
+const admin = createPool({ ...connection, connectionLimit: 1 });
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+
+beforeAll(async () => {
+  await admin.query(`CREATE DATABASE \`${database}\``);
+});
+afterAll(async () => {
+  await admin.query(`DROP DATABASE IF EXISTS \`${database}\``);
+  await admin.end();
+});
 
 /**
  * The result writer runs under REPEATABLE READ: its first plain read (the experiment's datasetId)

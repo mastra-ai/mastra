@@ -55,10 +55,26 @@ it('uses the project-scoped operation route with bearer auth', async () => {
       body: JSON.stringify({ input: { read: 'all' } }),
     },
   ]);
-  await store.listPages({ read: 'all' });
-  expect(store.getCapabilities().pageRecordsV1).toBe(true);
-  await store.listPages({ read: 'all' });
-  expect(store.getCapabilities().pageRecordsV1).toBe(true);
+});
+
+it('tracks page filter support on each answer and refuses filtered reads without it', async () => {
+  let filters = true;
+  vi.spyOn(globalThis, 'fetch').mockImplementation(
+    async () =>
+      new Response(JSON.stringify({ result: { pages: [] } }), {
+        headers: filters ? { 'x-mastra-knowledge-page-projections': '1' } : {},
+      }),
+  );
+  onTestFinished(() => void vi.restoreAllMocks());
+  const store = await new PlatformKnowledge({ apiUrl: 'http://test', instanceId: 'i', accessToken: 't' }).getStorage();
+  const filtered = { addresses: [], prefixes: [], children: [], visiblePageIds: [] };
+  expect(store.getCapabilities().pageProjectionsV1).toBe(false);
+  expect(await store.listPages({ read: filtered })).toEqual({ pages: [] });
+  expect(store.getCapabilities().pageProjectionsV1).toBe(true);
+  filters = false;
+  await expect(store.listPages({ read: filtered })).rejects.toBeInstanceOf(KnowledgeUnsupportedCapabilityError);
+  expect(store.getCapabilities().pageProjectionsV1).toBe(false);
+  expect(await store.listPages({ read: { addresses: [], prefixes: [], children: [] } })).toEqual({ pages: [] });
 });
 
 it('calls an access token getter before every operation', async () => {
