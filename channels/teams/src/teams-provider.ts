@@ -497,7 +497,9 @@ export class TeamsProvider implements ChannelProvider {
         console.warn(`[Teams] Failed to delete Entra application for agent "${agentId}":`, err);
       }
     }
+    const adapter = this.#adapters.get(existing.id);
     this.#adapters.delete(existing.id);
+    if (adapter) await this.#mastra?.__disconnectChannelAdapter?.(adapter);
     await store.deleteByAgent(agentId);
     this.#configured = (await store.list()).some(i => i.status === 'active' && !i.secretUnreadable);
   }
@@ -561,7 +563,8 @@ export class TeamsProvider implements ChannelProvider {
     let channels = agent.getChannels();
     if (!channels || channels.adapters[PLATFORM] !== adapter) {
       channels = this.#createAgentChannels(agent, adapter);
-      await channels.initialize(this.#mastra);
+      // Not awaited: `handleWebhookEvent` waits for it, and answers 503 when it takes too long.
+      channels.initialize(this.#mastra).catch(err => console.error('[Teams] Failed to initialize channels:', err));
     }
 
     // Authentication happens inside the adapter's handleWebhook: Microsoft

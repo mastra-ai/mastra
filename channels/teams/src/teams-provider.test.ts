@@ -1,7 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MockAgent, setGlobalDispatcher } from 'undici';
+import { Agent } from '@mastra/core/agent';
+import { AgentChannels } from '@mastra/core/channels';
+import type { ChannelConfig } from '@mastra/core/channels';
 import { coreFeatures } from '@mastra/core/features';
-import { InMemoryChannelsStorage } from '@mastra/core/storage';
+import { Mastra } from '@mastra/core/mastra';
+import { InMemoryChannelsStorage, InMemoryStore } from '@mastra/core/storage';
 import { isEncrypted } from './crypto';
 import {
   DEV_PORTAL_BOTS_URL,
@@ -559,6 +563,34 @@ describe('TeamsProvider.configure', () => {
 });
 
 describe('TeamsProvider.disconnect', () => {
+  it('does not bring the bot back when another platform is added', async () => {
+    stubCredentialMint();
+    const agent = new Agent({ id: 'agent-1', name: 'agent-1', instructions: 'x', model: 'openai/gpt-4o' });
+    const { provider } = makeProvider({ appId: APP_ID, appPassword: APP_PASSWORD });
+    const mastra = new Mastra({
+      logger: false,
+      storage: new InMemoryStore(),
+      agents: { 'agent-1': agent },
+      channels: { teams: provider },
+    });
+    const { installationId } = await provider.connect('agent-1');
+    const teamsStart = vi.spyOn(provider.getAdapter(installationId)!, 'initialize');
+
+    await provider.disconnect('agent-1');
+    // What a provider for another platform does.
+    const existing = agent.getChannels()!.channelConfig;
+    const start = vi.fn(async () => {});
+    const added = { name: 'other', initialize: start } as unknown as ChannelConfig['adapters'][string];
+    const next = new AgentChannels({ ...existing, adapters: { ...existing.adapters, other: added } });
+    agent.setChannels(next);
+    await next.initialize(mastra);
+
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(teamsStart).not.toHaveBeenCalled();
+    expect(Object.keys(next.channelConfig.adapters)).toEqual(['other']);
+    await mastra.shutdown({ drainTimeout: 0 });
+  });
+
   it('deletes the Dev Portal registration and Entra app for provisioned bots', async () => {
     stubProvisioning();
     const tokenResolver = makeTokenResolver();

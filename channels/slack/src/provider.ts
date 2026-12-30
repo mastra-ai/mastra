@@ -883,7 +883,7 @@ export class SlackProvider implements ChannelProvider {
           `[Slack] App ${installation.appId} for "${installation.agentId}" appears deleted from Slack — removing stale installation`,
         );
         // Clean up local state
-        this.#adapters.delete(installation.id);
+        await this.#disconnectAdapter(installation.id);
         await this.#deleteInstallation(installation.id);
       } else {
         console.error(`[Slack] Failed to update manifest for "${installation.agentId}":`, err);
@@ -922,6 +922,13 @@ export class SlackProvider implements ChannelProvider {
       userName,
     });
     return withNativeCards(adapter, this.#channelConfig.nativeCards ?? true, this.#approvalCardStore(installation.id));
+  }
+
+  /** Drop an installation's adapter, also from the agent's channels, so later channels don't bring it back. */
+  async #disconnectAdapter(installationId: string): Promise<void> {
+    const adapter = this.#adapters.get(installationId);
+    this.#adapters.delete(installationId);
+    if (adapter) await this.#mastra?.__disconnectChannelAdapter?.(adapter);
   }
 
   /**
@@ -967,9 +974,8 @@ export class SlackProvider implements ChannelProvider {
    *
    * If the agent already has an `AgentChannels` (e.g. the author configured a
    * Discord adapter directly on `agent.channels`), we preserve its config and
-   * adapters and merge Slack in alongside them. We also call `close()` on the
-   * existing instance first so any persistent thread subscriptions from the
-   * previous instance are torn down before we replace it.
+   * adapters and merge Slack in alongside them. Core hands the open
+   * connections over when the new instance initializes.
    */
   #createAgentChannels(agent: any, adapter: SlackAdapter): AgentChannels {
     const adapterConfig = this.#resolveSlackAdapterConfig();
@@ -1046,7 +1052,7 @@ export class SlackProvider implements ChannelProvider {
       let channels = controller.getChannels();
       if (!channels || channels.adapters.slack !== currentAdapter) {
         channels = this.#createAgentControllerChannels(controller, currentAdapter);
-        await channels.initialize(this.#mastra);
+        this.#startChannels(channels, this.#mastra);
       }
       return channels;
     }
@@ -1059,9 +1065,14 @@ export class SlackProvider implements ChannelProvider {
     let channels = agent.getChannels();
     if (!channels || channels.adapters.slack !== currentAdapter) {
       channels = this.#createAgentChannels(agent, currentAdapter);
-      await channels.initialize(this.#mastra);
+      this.#startChannels(channels, this.#mastra);
     }
     return channels;
+  }
+
+  /** Not awaited: `handleWebhookEvent` waits for the start, and answers 503 when it takes too long. */
+  #startChannels(channels: AgentChannels, mastra: Mastra): void {
+    channels.initialize(mastra).catch(err => console.error('[Slack] Failed to initialize channels:', err));
   }
 
   /**
@@ -1351,8 +1362,7 @@ export class SlackProvider implements ChannelProvider {
           console.warn(`[Slack] Failed to delete Slack app ${installation.appId}:`, err);
         }
 
-        // Remove adapter
-        this.#adapters.delete(installation.id);
+        await this.#disconnectAdapter(installation.id);
       } else if (record.status === 'pending') {
         // A pending installation already minted a real Slack app via the
         // manifest API (OAuth was just never completed). Delete that app too,
