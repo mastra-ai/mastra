@@ -12,7 +12,7 @@ The adapter already handles the Discord protocol (Ed25519 request verification, 
 npm install @mastra/discord
 ```
 
-Peer: `@mastra/core >= 1.22`.
+Peer: `@mastra/core >= 1.92`.
 
 ## Usage
 
@@ -80,9 +80,12 @@ The mounted route only ever receives HTTP **Interactions** (PING, slash commands
 
 ### The Gateway is core's job
 
-For each adapter with `gateway !== false` (default `true`), `@mastra/core` owns the persistent Gateway WebSocket + its reconnection loop (`AgentChannels` → `startGatewayLoop`). This wrapper just sets `gateway: true` on the adapter entry — it never calls `startGatewayListener` and never runs a reconnect loop. Set `gateway: false` for serverless deployments that only need slash commands over HTTP.
+With `gateway: true` (default), `@mastra/core` keeps a Gateway WebSocket open for each connected agent. Set `gateway: false` for serverless deployments that only need slash commands and buttons over HTTP. The Gateway needs a `@mastra/core` that can close it, so the constructor throws on an older one unless `gateway` is `false`.
 
-Because core owns the loop (there is no `stopGatewayListener`), `disconnect()` removes the install row and drops the adapter entry but **cannot** kill an in-flight Gateway window — it lapses at the next duration boundary.
+- **Failed logins:** core retries after 5 seconds and doubles the delay up to 5 minutes. After three failures in a row it logs an error. Check the bot token and that the **Message Content** intent is on.
+- **Closing:** the connection closes on `disconnect()`, `configure(null)`, a credential change, and `mastra.shutdown()`.
+- **Restarting:** connecting another platform to the same agent logs the bot in again. Discord does not resend messages that arrive in between, unless another process is connected.
+- **Several processes:** each process opens its own connection and receives every message. Configure a pubsub that shares leases, such as `@mastra/redis-streams`, so that only one of them replies.
 
 ### Known caveat: reactions on a thread's starter message
 
@@ -125,7 +128,7 @@ The deferred type-5 ACK is sent synchronously inside the 3-second window; the ag
 | `permissions`      | read/reply/embed/react bitfield         | Invite-URL permissions (`bigint` or decimal string).                                                   |
 | `commands`         | `/help`                                 | Default command seed.                                                                                  |
 | `commandScope`     | `'guild'`                               | `'guild'` \| `'global'`.                                                                               |
-| `gateway`          | `true`                                  | Start the core-owned Gateway loop (DMs/@mentions/reactions).                                           |
+| `gateway`          | `true`                                  | Keep a Gateway connection open (DMs/@mentions/reactions).                                              |
 | `streaming`        | `true`                                  | Post-and-edit reply streaming (`{ updateIntervalMs }` to tune).                                        |
 | `typingStatus`     | `true`                                  | Typing keepalive.                                                                                      |
 | `toolDisplay`      | `'cards'`                               | How tool calls render (Discord has native embeds/buttons).                                             |
