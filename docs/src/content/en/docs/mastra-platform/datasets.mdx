@@ -37,7 +37,7 @@ MASTRA_PLATFORM_ACCESS_TOKEN=<your-access-token>
 MASTRA_PROJECT_ID=<your-project-id>
 ```
 
-`MASTRA_PROJECT_ID` is optional with a project access token, which names its project. To set these in code instead, pass `accessToken` and `projectId` to `new MastraProject()`. It also takes `organizationId` and `apiUrl`.
+`MASTRA_PROJECT_ID` is optional with a project access token, which names its project. To set these in code instead, pass `accessToken` and `projectId` to `new MastraProject()`. It also takes `organizationId` and `apiUrl`. Pass the same `accessToken` and `projectId` to `new MastraPlatformExporter()`, which doesn't get them from the project and sends nothing without a token.
 
 Add both storage domains to a [composite store](/reference/storage/composite). The following example uses LibSQL as the default store, which keeps everything else, including experiment scores. It sends your app's traces to the project with `MastraPlatformExporter` and reads them back with the project's observability reader:
 
