@@ -12,8 +12,9 @@ import {
   resolveKeyedOrder,
   splitGridTracks,
 } from './data-list-column-order';
-import { DataListReorderContext } from './data-list-reorder-context';
+import { DataListColumnCountContext, DataListReorderContext } from './data-list-reorder-context';
 import type { DataListReorderContextValue } from './data-list-reorder-context';
+import { expandColumns } from './shared';
 import { ScrollArea, ScrollAreaViewport } from '@/ds/components/ScrollArea/scroll-area';
 import type { ScrollAreaMask, ScrollAreaProps } from '@/ds/components/ScrollArea/scroll-area';
 import { raisedSurfaceStyle } from '@/ds/primitives/raised-surface';
@@ -333,7 +334,9 @@ function DataListBase({
       data-data-list={reorder.reorderable ? scopeId : undefined}
     >
       {orderRules && <style>{orderRules}</style>}
-      {children}
+      <DataListColumnCountContext.Provider value={expandColumns(columns).length}>
+        {children}
+      </DataListColumnCountContext.Provider>
     </div>
   );
 

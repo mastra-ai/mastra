@@ -8,12 +8,12 @@ import { TraceIntelligenceExplainer } from '../trace-intelligence-explainer';
 import { useTraceIntelligence } from '../use-trace-intelligence';
 import { EntityIndexCompactGrid } from './entity-index-compact-grid';
 import { EntityIndexList } from './entity-index-list';
+import { EntityIndexListSkeleton } from './entity-index-list-skeleton';
 import { filterAndSortEntities } from './entity-index-model';
 import type { TraceIntelligenceEntitySort, TraceIntelligenceEntityView } from './entity-index-model';
 import { PermissionDenied } from '@/domains/auth/components/permission-denied';
 import { Button } from '@/ds/components/Button';
 import { ButtonsGroup } from '@/ds/components/ButtonsGroup';
-import { DataListSkeleton } from '@/ds/components/DataList';
 import { EmptyState } from '@/ds/components/EmptyState';
 import { SearchInput, listSearchProps } from '@/ds/components/SearchInput';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/ds/components/Select';
@@ -22,8 +22,6 @@ import { IconListBullets } from '@/ds/icons/central/IconListBullets';
 import { is401UnauthorizedError, is403ForbiddenError } from '@/utils/errors';
 
 export type { TraceIntelligenceEntitySort, TraceIntelligenceEntityView } from './entity-index-model';
-
-const listColumns = 'minmax(12rem,1.5fr) minmax(7rem,0.6fr) minmax(8rem,0.7fr) minmax(8rem,0.7fr) minmax(12rem,1fr)';
 
 export interface TraceIntelligenceEntityIndexProps {
   entityType: string;
@@ -153,12 +151,8 @@ export function TraceIntelligenceEntityIndex({
     />
   );
   if (entitiesQuery.isPending) {
-    body = (
-      <div role="status" aria-label="Loading Trace Intelligence agents">
-        <DataListSkeleton columns={listColumns} />
-      </div>
-    );
-  } else if (entitiesQuery.data.entities.length === 0 && !hasSearch) {
+    body = <EntityIndexListSkeleton />;
+  } else if (sourceEntities.length === 0 && !hasSearch) {
     body = (
       <EmptyState
         titleSlot="No Trace Intelligence agents yet"

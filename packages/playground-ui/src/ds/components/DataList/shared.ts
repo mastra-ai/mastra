@@ -162,3 +162,19 @@ export function splitColumns(columns: string): string[] {
   if (current) parts.push(current);
   return parts;
 }
+
+/**
+ * The template's columns, with `repeat(3, auto)` written out and line names (`[start]`) left out. `auto-fill` and
+ * `auto-fit` depend on the list's width, so they count as one.
+ */
+export function expandColumns(columns: string): string[] {
+  const unnamed = columns.replace(/\[[^\]]*\]/g, ' ');
+  return splitColumns(unnamed).flatMap(part => {
+    if (!/^repeat\(/i.test(part)) return [part];
+    const comma = part.indexOf(',');
+    const count = Number(part.slice('repeat('.length, comma));
+    if (!Number.isInteger(count)) return [part];
+    const tracks = expandColumns(part.slice(comma + 1, -1));
+    return Array.from({ length: count }, () => tracks).flat();
+  });
+}

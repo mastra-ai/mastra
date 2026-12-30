@@ -1,6 +1,6 @@
 import type { McpServerInfo, McpServerTaskSurface, McpToolInfo } from '@mastra/client-js';
 import { Badge } from '@mastra/playground-ui/components/Badge';
-import { DataList, DataListSkeleton, useDataListKeyboard } from '@mastra/playground-ui/components/DataList';
+import { DataList, useDataListKeyboard } from '@mastra/playground-ui/components/DataList';
 import { SearchInput } from '@mastra/playground-ui/components/SearchInput';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@mastra/playground-ui/components/Tooltip';
 import { Txt } from '@mastra/playground-ui/components/Txt';
@@ -13,6 +13,7 @@ import { ToolIconMap } from '@/domains/tools/components/ToolIcon';
 
 const COLUMNS = 'auto minmax(0, 1fr) auto';
 const COLUMNS_WITH_TASKS = 'auto minmax(0, 1fr) auto auto';
+const LOADING_COLUMNS = [{}, {}, { align: 'center' }] as const;
 
 const TOOL_TYPE_LABELS = { tool: 'Tool', agent: 'Agent', workflow: 'Workflow' } as const;
 
@@ -118,20 +119,22 @@ export function McpServerToolsList({ server }: { server: McpServerInfo }) {
         </div>
       </div>
 
-      {isLoading ? (
-        <DataListSkeleton columns={columns} />
-      ) : (
-        <DataList columns={columns} fit="container" scrollRef={containerRef}>
-          <DataList.Top>
-            <DataList.TopCell>Name</DataList.TopCell>
-            <DataList.TopCell>Description</DataList.TopCell>
-            <DataList.TopCell align="center">Type</DataList.TopCell>
-            {showTasks && <DataList.TopCell>Task</DataList.TopCell>}
-          </DataList.Top>
+      <DataList columns={columns} fit="container" scrollRef={containerRef}>
+        <DataList.Top>
+          <DataList.TopCell>Name</DataList.TopCell>
+          <DataList.TopCell>Description</DataList.TopCell>
+          <DataList.TopCell align="center">Type</DataList.TopCell>
+          {showTasks && <DataList.TopCell>Task</DataList.TopCell>}
+        </DataList.Top>
 
-          {filteredTools.length === 0 && search ? <DataList.NoMatch message="No tools match your search" /> : null}
+        {!isLoading && filteredTools.length === 0 && search ? (
+          <DataList.NoMatch message="No tools match your search" />
+        ) : null}
 
-          {filteredTools.map((tool, index) => (
+        {isLoading ? (
+          <DataList.LoadingRows label="Loading tools" columns={LOADING_COLUMNS} />
+        ) : (
+          filteredTools.map((tool, index) => (
             <DataList.RowLink
               key={tool.name}
               to={paths.mcpServerToolLink(server.id, tool.name)}
@@ -154,9 +157,9 @@ export function McpServerToolsList({ server }: { server: McpServerInfo }) {
                 </DataList.Cell>
               )}
             </DataList.RowLink>
-          ))}
-        </DataList>
-      )}
+          ))
+        )}
+      </DataList>
     </section>
   );
 }

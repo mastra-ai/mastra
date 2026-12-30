@@ -4,6 +4,7 @@ import type { ReactNode } from 'react';
 import { Badge } from '../Badge';
 import { Cell, TxtCell, DateTimeCell, EntryCell } from './Cells';
 import { Table, Thead, Th, Tbody, Row } from './Table';
+import { TableSkeletonRows } from './table-skeleton-rows';
 import { ActionRow } from '@/ds/components/ActionRow';
 import { Button } from '@/ds/components/Button/Button';
 import { Combobox } from '@/ds/components/Combobox/combobox';
@@ -52,6 +53,34 @@ const meta: Meta<typeof Table> = {
 
 export default meta;
 type Story = StoryObj<typeof Table>;
+
+/** Rows still loading under the real header; bars follow each column's `align`. */
+export const Loading: Story = {
+  render: () => (
+    <div className="flex w-150 flex-col gap-8">
+      <Table variant="inset">
+        <Thead>
+          <Th>Name</Th>
+          <Th align="center">Status</Th>
+          <Th align="end">Cost</Th>
+        </Thead>
+        <Tbody>
+          <TableSkeletonRows columns={[{}, { align: 'center' }, { align: 'end' }]} rows={5} />
+        </Tbody>
+      </Table>
+      <Table>
+        <Thead>
+          <Th>Name</Th>
+          <Th>Status</Th>
+          <Th>Cost</Th>
+        </Thead>
+        <Tbody>
+          <TableSkeletonRows columns={3} rows={5} />
+        </Tbody>
+      </Table>
+    </div>
+  ),
+};
 
 export const Default: Story = {
   render: () => (

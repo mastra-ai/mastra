@@ -58,7 +58,7 @@ export default function PromptBlocks() {
   if (isPending) {
     return (
       <PromptBlocksPageLayout headerActions={createAction} actionRow={searchRow}>
-        <PromptsListSkeleton />
+        <PromptsListSkeleton updatedSort={sort?.direction} onSortChange={onSortChange} />
       </PromptBlocksPageLayout>
     );
   }

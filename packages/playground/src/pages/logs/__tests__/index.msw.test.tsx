@@ -72,7 +72,8 @@ describe('when logs are sorted from the Date column', () => {
 
   it('asks the server for oldest-first when toggled', async () => {
     renderWithProviders(<LogsPage />, { router: true });
-    await waitFor(() => expect(urls.length).toBeGreaterThan(0));
+    await screen.findByRole('status', { name: 'Loading logs' });
+    await waitFor(() => expect(screen.queryByRole('status', { name: 'Loading logs' })).toBeNull());
 
     fireEvent.click(screen.getByRole('button', { name: 'Date, sorted descending, sort ascending' }));
 
@@ -85,6 +86,28 @@ describe('when logs are sorted from the Date column', () => {
 
     await waitFor(() => expect(urls.length).toBeGreaterThan(0));
     expect(lastOrderBy(urls)).toEqual({ field: 'timestamp', direction: 'ASC' });
+  });
+});
+
+describe('when the first logs are still loading', () => {
+  it('keeps Date out of reach until the rows arrive, so a focused header never disappears', async () => {
+    useHandlers([]);
+    const response = Promise.withResolvers<void>();
+    server.use(
+      http.get(`${TEST_BASE_URL}/api/observability/logs`, async () => {
+        await response.promise;
+        return HttpResponse.json(oneLog);
+      }),
+    );
+    renderWithProviders(<LogsPage />, { router: true });
+
+    await screen.findByRole('status', { name: 'Loading logs' });
+    expect(screen.getByRole('button', { name: /^Date/ }).closest('[inert]')).not.toBeNull();
+
+    response.resolve();
+
+    await waitFor(() => expect(screen.queryByRole('status', { name: 'Loading logs' })).toBeNull());
+    expect(screen.getByRole('button', { name: /^Date/ }).closest('[inert]')).toBeNull();
   });
 });
 
