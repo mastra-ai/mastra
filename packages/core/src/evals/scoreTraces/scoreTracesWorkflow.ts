@@ -6,7 +6,7 @@ import { createStep, createWorkflow } from '../../workflows/evented';
 import type { MastraScorer, ScorerRun } from '../base';
 import type { NotScorableOutcome } from '../not-scorable';
 import type { ScoreRowData } from '../types';
-import { saveScorePayloadSchema } from '../types';
+import { saveScorePayloadSchema, wrapScalarStepResults } from '../types';
 import { transformTraceToScorerInputAndOutput } from './utils';
 
 const getTraceStep = createStep({
@@ -428,7 +428,7 @@ async function validateAndSaveScore({ storage, scorerResult }: { storage: Mastra
       text: 'Scores storage domain is not available',
     });
   }
-  const payloadToSave = saveScorePayloadSchema.parse(scorerResult);
+  const payloadToSave = saveScorePayloadSchema.parse(wrapScalarStepResults(scorerResult));
   const result = await scoresStore.saveScore(payloadToSave);
   return result.score;
 }

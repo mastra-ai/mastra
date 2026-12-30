@@ -4,17 +4,19 @@ import { BoardFilterOptions } from './board-filter-options';
 import type { BoardFilterOptionsProps } from './board-filter-options';
 import { DropdownMenu } from '@/ds/components/DropdownMenu';
 
-import { IconMagnifyingGlass } from '@/ds/icons/central/IconMagnifyingGlass';
-import { menuEmptyClass, menuSearchClasses } from '@/ds/primitives/menu-item';
-import { passwordManagerOptOutProps } from '@/ds/primitives/password-manager-autofill';
 import { rankBySearch } from '@/lib/search/search-score';
 
 export function SearchableBoardFilterContent({
+  Content,
   label,
   options,
   selected,
   onChange,
-}: BoardFilterOptionsProps & { label: string }) {
+}: BoardFilterOptionsProps & {
+  /** The popup the options sit in: a menu of their own, or a submenu. */
+  Content: typeof DropdownMenu.Content | typeof DropdownMenu.SubContent;
+  label: string;
+}) {
   const [query, setQuery] = useState('');
   const [pickedOnOpen] = useState(() => new Set(selected));
   const searchRef = useRef<HTMLInputElement>(null);
@@ -31,14 +33,8 @@ export function SearchableBoardFilterContent({
 
   // Base UI menu typeahead eats printable keys and keyboard-open focuses the first option, not the box.
   const keepTypingInSearch = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.target === searchRef.current) {
-      if (event.key === 'Escape' || event.key === 'Tab') return;
-      event.stopPropagation();
-      if (event.key !== 'ArrowDown') return;
-      event.preventDefault();
-      event.currentTarget.querySelector<HTMLElement>('[role=menuitemcheckbox]')?.focus();
-      return;
-    }
+    // The search field keeps its own keys; a letter typed on an option goes back to it.
+    if (event.target === searchRef.current) return;
     const typed = event.key.length === 1 && event.key !== ' ' && !event.metaKey && !event.ctrlKey && !event.altKey;
     if (!typed) return;
     event.stopPropagation();
@@ -46,30 +42,24 @@ export function SearchableBoardFilterContent({
   };
 
   return (
-    <DropdownMenu.SubContent
+    <Content
       onKeyDownCapture={keepTypingInSearch}
       header={
-        <div className={menuSearchClasses.header}>
-          <IconMagnifyingGlass className={menuSearchClasses.icon} aria-hidden />
-          <input
-            ref={searchRef}
-            type="text"
-            value={query}
-            onChange={event => setQuery(event.target.value)}
-            placeholder="Search"
-            aria-label={`Search ${label.toLowerCase()}`}
-            className={menuSearchClasses.input}
-            autoFocus
-            {...passwordManagerOptOutProps}
-          />
-        </div>
+        <DropdownMenu.Search
+          ref={searchRef}
+          value={query}
+          onChange={event => setQuery(event.target.value)}
+          placeholder="Search"
+          aria-label={`Search ${label.toLowerCase()}`}
+          autoFocus
+        />
       }
     >
       {ordered.length === 0 ? (
-        <div className={menuEmptyClass}>No matches</div>
+        <DropdownMenu.Empty>No matches</DropdownMenu.Empty>
       ) : (
         <BoardFilterOptions options={ordered} selected={selected} onChange={onChange} />
       )}
-    </DropdownMenu.SubContent>
+    </Content>
   );
 }

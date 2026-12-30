@@ -145,7 +145,7 @@ export function AddApiKeyDialog({
             </Txt>
           )}
           {error && (
-            <Txt as="p" variant="caption" className="text-destructive-foreground" role="alert">
+            <Txt as="p" variant="caption" tone="destructive" role="alert">
               {error}
             </Txt>
           )}

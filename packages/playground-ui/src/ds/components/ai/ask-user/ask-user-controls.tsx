@@ -30,7 +30,7 @@ export function AskUserOptions({ children, className, ...props }: ComponentProps
 
   if (context.selectionMode === 'multi_select') {
     return (
-      <Fieldset aria-label="Answer options" {...props} className={cn('gap-2', className)}>
+      <Fieldset aria-label="Answer options" {...props} className={className}>
         {children}
       </Fieldset>
     );
@@ -43,7 +43,7 @@ export function AskUserOptions({ children, className, ...props }: ComponentProps
   return (
     <Fieldset
       {...props}
-      className={cn('gap-2', className)}
+      className={className}
       render={
         <RadioGroup
           aria-labelledby={context.questionId}
@@ -63,20 +63,12 @@ export interface AskUserOptionItemProps {
   children: ReactNode;
   description?: string;
   recommended?: boolean;
-  disabled?: boolean;
   className?: string;
 }
 
-export function AskUserOptionItem({
-  value,
-  children,
-  description,
-  recommended,
-  disabled = false,
-  className,
-}: AskUserOptionItemProps) {
+export function AskUserOptionItem({ value, children, description, recommended, className }: AskUserOptionItemProps) {
   const context = useAskUserContext();
-  const isDisabled = context.disabled || disabled;
+  const isDisabled = context.disabled;
 
   const handleOptionToggle = () => {
     if (!isDisabled) context.selectOption(value);
@@ -141,15 +133,11 @@ export function AskUserTextAnswer({ disabled = false, ...props }: AskUserTextAns
 
 export interface AskUserCustomAnswerProps {
   className?: string;
-  label?: string;
-  inputLabel?: string;
 }
 
-export function AskUserCustomAnswer({
-  className,
-  label = 'Other…',
-  inputLabel = 'Your answer',
-}: AskUserCustomAnswerProps) {
+const customAnswerLabel = 'Other…';
+
+export function AskUserCustomAnswer({ className }: AskUserCustomAnswerProps) {
   const context = useAskUserContext();
 
   const handleRowClick = (event: MouseEvent<HTMLDivElement>) => {
@@ -174,7 +162,7 @@ export function AskUserCustomAnswer({
       disabled={context.disabled}
       onClick={handleRowClick}
       className={cn(
-        'items-start gap-2.5 rounded-lg px-3 py-2 data-disabled:opacity-50',
+        'items-start gap-2 rounded-lg px-3 py-2 data-disabled:opacity-50',
         !context.isCustomAnswerSelected && 'state-layer',
         className,
       )}
@@ -182,28 +170,28 @@ export function AskUserCustomAnswer({
       {context.selectionMode === 'multi_select' ? (
         <Checkbox
           className="mt-0.5"
-          aria-label={label}
+          aria-label={customAnswerLabel}
           disabled={context.disabled}
           checked={context.isCustomAnswerSelected}
           onMouseDown={handleControlMouseDown}
           onCheckedChange={context.setCustomAnswerSelected}
         />
       ) : (
-        <RadioGroupItem aria-label={label} className="mt-0.5" value={customAnswerValue} />
+        <RadioGroupItem aria-label={customAnswerLabel} className="mt-0.5" value={customAnswerValue} />
       )}
       {context.isCustomAnswerSelected ? (
         <AskUserTextAnswer
-          aria-label={inputLabel}
+          aria-label="Your answer"
           onBlur={context.unselectEmptyCustomAnswer}
-          placeholder={label}
+          placeholder={customAnswerLabel}
           variant="unstyled"
-          className={cn('h-auto min-w-0 flex-1 px-0', 'text-body')}
+          className={cn('h-auto min-w-0 flex-1 px-0', 'text-body-sm')}
           autoFocus
         />
       ) : (
         <FieldLabel className="flex-1">
-          <Txt as="span" variant="body" tone="ink">
-            {label}
+          <Txt as="span" variant="body-sm" tone="ink">
+            {customAnswerLabel}
           </Txt>
         </FieldLabel>
       )}

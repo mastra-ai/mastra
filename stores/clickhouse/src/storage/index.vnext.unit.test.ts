@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ObservabilityStorageClickhouseVNext } from './domains/observability/v-next';
 import { RETENTION_MANAGED_TABLES, TABLE_LOG_EVENTS } from './domains/observability/v-next/ddl';
-import { ClickhouseStoreVNext } from '.';
+import { ClickhouseStoreVNext } from './index';
 
 describe('ClickhouseStoreVNext retention configuration', () => {
   it('forwards retention to the vNext observability domain', async () => {

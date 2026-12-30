@@ -18,24 +18,20 @@ function ObjectGroup({ label, children }: Pick<ObjectWrapperProps, 'label' | 'ch
   const { expanded, invalid, setExpanded } = useSectionDisclosure(path, false);
 
   return (
-    <Collapsible
-      open={expanded}
-      onOpenChange={setExpanded}
-      className="motion-reduce:[&_[data-slot=collapsible-content]]:transition-none motion-reduce:[&_svg]:transition-none"
-    >
-      <CollapsibleTrigger className="flex min-h-11 w-full items-center gap-2 text-left text-caption text-muted-foreground">
+    <Collapsible open={expanded} onOpenChange={setExpanded}>
+      <CollapsibleTrigger variant="caption" tone="muted" className="min-h-11">
         <DisclosureChevron direction="right" className="size-3.5" />
         <span className="flex min-w-0 items-center gap-1.5">
           <IconCodeBrackets aria-hidden className="size-icon-sm" />
           {label}
         </span>
         {invalid && (
-          <Txt as="span" variant="meta" className="ml-auto shrink-0 text-destructive-foreground">
+          <Txt as="span" variant="meta" tone="destructive" className="ml-auto shrink-0">
             Needs input
           </Txt>
         )}
       </CollapsibleTrigger>
-      <CollapsibleContent keepMounted className="border-l border-border pt-2 pl-4">
+      <CollapsibleContent keepMounted gap="field" nested>
         {children}
       </CollapsibleContent>
     </Collapsible>

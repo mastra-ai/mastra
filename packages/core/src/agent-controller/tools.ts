@@ -3,6 +3,7 @@ import { z } from 'zod/v4';
 import { Agent } from '../agent';
 import type { ToolsInput, ToolsetsInput } from '../agent/types';
 import { CHAT_CHANNEL_RENDER_CONTEXT_KEY } from '../channels/output-processor';
+import { NEW_CHANNEL_THREAD_KEY } from '../channels/thread-link-processor';
 import { getErrorFromUnknown } from '../error';
 import type { MastraModelConfig } from '../llm/model/shared.types';
 import type { Mastra } from '../mastra';
@@ -276,6 +277,8 @@ Use this tool when:
           // key so the subagent's stream never renders back to the chat
           // platform — without this the fork would post to Slack.
           subagentRequestContext.delete(CHAT_CHANNEL_RENDER_CONTEXT_KEY);
+          // The fork opened no channel thread, so it must not link one.
+          subagentRequestContext.delete(NEW_CHANNEL_THREAD_KEY);
         }
 
         // Inherit the parent's toolsets with the fork request context so tools that
@@ -357,6 +360,7 @@ Use this tool when:
           tools: mergedTools,
           workspace,
           mastra,
+          ...(definition.inputProcessors ? { inputProcessors: definition.inputProcessors } : {}),
         });
 
         // Only resolve workspace tool names when an allowlist is configured,

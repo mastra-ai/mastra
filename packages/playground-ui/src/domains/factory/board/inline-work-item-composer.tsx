@@ -1,7 +1,6 @@
 import type { FormEvent } from 'react';
 import { useRef, useState } from 'react';
 import type { BoardStageId } from './board-icons';
-import { IntakeIcon } from './intake-icon';
 import { Button } from '@/ds/components/Button';
 import { Input } from '@/ds/components/Input';
 import { Metadata } from '@/ds/components/Metadata';
@@ -9,6 +8,7 @@ import { Metadata } from '@/ds/components/Metadata';
 import { Txt } from '@/ds/components/Txt';
 import { IconCheckmark2Medium } from '@/ds/icons/central/IconCheckmark2Medium';
 import { IconCrossMedium } from '@/ds/icons/central/IconCrossMedium';
+import { CircleArrowIcon } from '@/ds/icons/CircleArrowIcon';
 import { cn } from '@/utils/cn';
 
 interface InlineWorkItemComposerProps {
@@ -57,21 +57,23 @@ export function InlineWorkItemComposer({ stage, stageLabel, onCreate, onClose }:
       )}
       onSubmit={event => void submit(event)}
     >
-      <Txt as="span" variant="meta" tone="faint" className="truncate pr-14">
+      {/* Clear of the two corner buttons. */}
+      <Txt as="span" variant="meta" tone="faint" truncate className="me-[calc(var(--spacing-control-sm)*2)]">
         <Metadata singleLine>
           <Metadata.Item>Manual</Metadata.Item>
           <Metadata.Item>new</Metadata.Item>
         </Metadata>
       </Txt>
       <div className="flex min-w-0 items-center gap-1.5">
-        <IntakeIcon className="shrink-0 text-muted-foreground" />
+        <CircleArrowIcon tone="muted" className="size-icon-md shrink-0" />
         <Input
           ref={inputRef}
           variant="unstyled"
+          textVariant="card-title-strong"
           autoFocus
           aria-label="Work item title"
           autoComplete="off"
-          className="h-auto min-w-0 flex-1 p-0 text-card-title-strong text-foreground placeholder:text-muted-foreground"
+          className="min-w-0 flex-1"
           value={title}
           onChange={event => {
             setTitle(event.target.value);
@@ -110,7 +112,7 @@ export function InlineWorkItemComposer({ stage, stageLabel, onCreate, onClose }:
         </Button>
       </div>
       {error ? (
-        <Txt variant="meta" className="m-0 text-destructive-foreground" role="alert">
+        <Txt variant="meta" tone="destructive" className="m-0" role="alert">
           {error}
         </Txt>
       ) : null}

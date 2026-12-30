@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import type { WorkspaceChanges } from '@internal/factory-contract';
 import { server } from '../../../../../../e2e/ui/msw-server';
 import { TEST_BASE_URL, renderWithProviders } from '../../../../../../e2e/ui/render';
-import { WorkspaceViewerPanel } from '../WorkspaceViewerPanel';
+import { OpenSessionWorkspace } from './OpenSessionWorkspace';
 import { WORKSPACE, multiRepositoryChanges } from './fixtures/workspace-repositories';
 
 const TREE_URL = `${TEST_BASE_URL}/web/workspace/tree`;
@@ -47,7 +47,7 @@ describe('workspace overview of a multi-repository session', () => {
   it('counts the changed files with the repositories that hold them', async () => {
     installHandlers(multiRepositoryChanges);
 
-    renderWithProviders(<WorkspaceViewerPanel workspacePath={WORKSPACE} />);
+    renderWithProviders(<OpenSessionWorkspace workspacePath={WORKSPACE} />);
 
     expect(await screen.findByRole('button', { name: 'Changes, 3 files in 2 of 3 repos' })).toBeInTheDocument();
   });
@@ -63,10 +63,9 @@ describe('workspace overview of a multi-repository session', () => {
     });
     const user = userEvent.setup();
 
-    renderWithProviders(<WorkspaceViewerPanel workspacePath={WORKSPACE} />);
+    renderWithProviders(<OpenSessionWorkspace workspacePath={WORKSPACE} />);
     await user.click(await screen.findByRole('button', { name: 'Changes, 0 files, 1 repo unreadable' }));
 
-    expect(screen.getByRole('tab', { name: 'Changes' })).toHaveAttribute('aria-selected', 'true');
     expect(await screen.findByText("Couldn't read changes in mastra-ai/platform")).toBeInTheDocument();
   });
 
@@ -79,8 +78,9 @@ describe('workspace overview of a multi-repository session', () => {
     });
     const user = userEvent.setup();
 
-    renderWithProviders(<WorkspaceViewerPanel workspacePath={WORKSPACE} />);
-    await user.click(await screen.findByRole('button', { name: 'Changes, unavailable' }));
+    renderWithProviders(<OpenSessionWorkspace workspacePath={WORKSPACE} />);
+    await user.click(await screen.findByRole('button', { name: 'Show files' }));
+    await user.click(await screen.findByRole('button', { name: 'Show changes' }));
 
     expect(
       await screen.findByText("Couldn't read changes in mastra-ai/mastra, mastra-ai/platform"),
@@ -100,9 +100,9 @@ describe('workspace overview of a multi-repository session', () => {
     });
     const user = userEvent.setup();
 
-    renderWithProviders(<WorkspaceViewerPanel workspacePath={WORKSPACE} />);
+    renderWithProviders(<OpenSessionWorkspace workspacePath={WORKSPACE} />);
     await user.click(await screen.findByRole('button', { name: /^Changes, / }));
-    await user.click(screen.getByRole('tab', { name: 'Files' }));
+    await user.click(screen.getByRole('button', { name: 'Show files' }));
 
     expect(await screen.findByText('Change marks unavailable for mastra-ai/platform')).toBeInTheDocument();
   });
@@ -111,12 +111,12 @@ describe('workspace overview of a multi-repository session', () => {
 describe('workspace files when changes cannot be read', () => {
   it('says change marks are unavailable instead of showing every file unchanged', async () => {
     installHandlers(multiRepositoryChanges);
-    server.use(http.get(CHANGES_URL, () => HttpResponse.json({ error: 'git failed' }, { status: 500 })));
+    server.use(http.get(PATCHES_URL, () => HttpResponse.json({ error: 'git failed' }, { status: 500 })));
     const user = userEvent.setup();
 
-    renderWithProviders(<WorkspaceViewerPanel workspacePath={WORKSPACE} />);
-    await user.click(await screen.findByRole('button', { name: 'Changes, unavailable' }));
-    await user.click(screen.getByRole('tab', { name: 'Files' }));
+    renderWithProviders(<OpenSessionWorkspace workspacePath={WORKSPACE} />);
+    await user.click(await screen.findByRole('button', { name: /^Changes, / }));
+    await user.click(screen.getByRole('button', { name: 'Show files' }));
 
     expect(await screen.findByText('Change marks unavailable')).toBeInTheDocument();
   });

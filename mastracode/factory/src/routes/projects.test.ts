@@ -1597,18 +1597,31 @@ describe('ProjectRoutes', () => {
         withHistory = false;
         /** Extra provider output, as a user's setup command might print it. */
         printed = '';
+        /** Log pages the fake serves, one per read, from offset 0. */
+        logPages: string[][] = [];
         readonly builds: FactorySandboxBuilds<Settings> = {
           start: async (ctx, settings) => {
             this.starts.push({ sessionId: ctx.sessionId, settings });
             return { buildId: 'tpl-1:build-1', status: 'building', templateId: 'tpl-1' };
           },
-          get: async (ctx, _settings, buildId) => {
+          get: async (ctx, _settings, buildId, options) => {
             this.reads.push({
               buildId,
               heads: { api: await ctx.resolveHead!('https://github.com/acme/api.git') },
             });
+            if (this.logPages.length && options?.logsOffset !== undefined) {
+              let start = 0;
+              const page = this.logPages.find(lines => (start += lines.length) > options.logsOffset!) ?? [];
+              return { buildId, status: 'failed', error: 'setup failed', ...(page.length ? { logs: page } : {}) };
+            }
             return this.printed
-              ? { buildId, status: 'failed', error: `setup failed: ${this.printed}`, logs: [this.printed] }
+              ? {
+                  buildId,
+                  status: 'failed',
+                  error: `setup failed: ${this.printed}`,
+                  // Like real providers, the log only comes back when asked for.
+                  ...(options?.logsOffset === 0 ? { logs: [this.printed] } : {}),
+                }
               : { buildId, status: 'ready', templateId: 'tpl-1' };
           },
           list: async () =>
@@ -1733,12 +1746,15 @@ describe('ProjectRoutes', () => {
         });
 
         const detail = await app.request(
-          `/web/factory/projects/${project.id}/environment/builds/${encodeURIComponent('tpl-1:build-2')}`,
+          `/web/factory/projects/${project.id}/environment/builds/${encodeURIComponent('tpl-1:build-2')}?logsOffset=0`,
         );
         expect(detail.status).toBe(200);
         const detailText = await detail.text();
         expect(detailText).not.toContain('npm-sentinel-77');
-        expect(JSON.parse(detailText).build).toMatchObject({ error: 'setup failed: auth failed for ***' });
+        expect(JSON.parse(detailText).build).toMatchObject({
+          error: 'setup failed: auth failed for ***',
+          logs: ['auth failed for ***'],
+        });
       });
 
       it('reports triggers and the last build on GET without calling the provider', async () => {
@@ -1781,6 +1797,23 @@ describe('ProjectRoutes', () => {
         });
         // The route decoded the composite id and resolved heads from the pinned template, not GitHub.
         expect(sandbox.reads.at(-1)).toEqual({ buildId: 'tpl-1:build-1', heads: { api: SHA } });
+
+        // The route passes `logsOffset` through and returns that one page; the caller pages on.
+        sandbox.logPages = [['line 1', 'line 2'], ['line 3']];
+        const page = async (query: string) => {
+          const res = await app.request(
+            `/web/factory/projects/${project.id}/environment/builds/${encodeURIComponent('tpl-1:build-1')}${query}`,
+          );
+          return { status: res.status, build: ((await res.json()) as { build?: { logs?: string[] } }).build };
+        };
+        expect((await page('?logsOffset=0')).build?.logs).toEqual(['line 1', 'line 2']);
+        expect((await page('?logsOffset=2')).build?.logs).toEqual(['line 3']);
+        expect((await page('?logsOffset=3')).build?.logs).toBeUndefined();
+        // A status poll reads no log at all.
+        expect((await page('')).build?.logs).toBeUndefined();
+        expect((await page('?logsOffset=-1')).status).toBe(400);
+        expect((await page('?logsOffset=abc')).status).toBe(400);
+        sandbox.logPages = [];
 
         sandbox.withHistory = true;
         const history = await app.request(`/web/factory/projects/${project.id}/environment/builds`);

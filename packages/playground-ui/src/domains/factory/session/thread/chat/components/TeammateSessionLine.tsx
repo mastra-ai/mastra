@@ -41,7 +41,7 @@ export function TeammateSessionLine() {
           <Avatar name={owner.name} src={owner.avatarUrl} size="xs" />
         </div>
       )}
-      <Txt as="p" variant="caption" tone="muted" className="truncate">
+      <Txt as="p" variant="caption" tone="muted" truncate>
         {lock ? `${steering}. ${lockReason(lock, modelScope === 'factory')}.` : steering}
       </Txt>
       {canTakeOwnership && takeSessionOwnership && (

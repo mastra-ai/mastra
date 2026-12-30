@@ -34,6 +34,7 @@ import {
   getDynamicModel,
   getGoalJudgeModel,
   resolveModel,
+  resolveRunHostModelRoute,
   setHostModelRoute,
   startHostModelRouteOnRecentFallback,
 } from './model.js';
@@ -198,6 +199,36 @@ describe('request-scoped credentials', () => {
     // An unrouted provider on the same request is not narrowed.
     await scoped.getApiKey('openai-codex');
     expect(base.getApiKey).toHaveBeenCalledWith('openai-codex', undefined);
+  });
+
+  it('never resolves a control call on the context clone of a model call in flight', async () => {
+    const lookedUp: RequestContext[] = [];
+    const pending: Array<() => void> = [];
+    setCredentialStoreProvider(
+      () => undefined,
+      requestContext =>
+        new Promise(resolve => {
+          lookedUp.push(requestContext);
+          pending.push(() => resolve(undefined));
+        }),
+    );
+    const requestContext = new RequestContext();
+    const model = resolveModel('anthropic/claude-opus-5-5', { requestContext }) as unknown as {
+      doStream(options: unknown): Promise<unknown>;
+      resolveApiProviderId(): Promise<string | undefined>;
+    };
+
+    const stream = model.doStream({ prompt: [] }).catch(() => undefined);
+    await vi.waitFor(() => expect(lookedUp).toHaveLength(1));
+    const providerId = model.resolveApiProviderId();
+    await vi.waitFor(() => expect(lookedUp).toHaveLength(2));
+
+    // Each call prepares credentials on its own copy of the request context.
+    expect(lookedUp[1]).not.toBe(lookedUp[0]);
+    expect(lookedUp).not.toContain(requestContext);
+    for (const settle of pending) settle();
+    await expect(providerId).resolves.toBeUndefined();
+    await stream;
   });
 });
 
@@ -562,6 +593,79 @@ describe('getDynamicModel model route', () => {
     expect(activeHostRouteModelIds(request.requestContext)).toEqual(['anthropic/claude-fable-5', 'openai/gpt-5.6-sol']);
     advanceHostModelRoute(request.requestContext);
     expect(activeHostRouteModelIds(request.requestContext)).toEqual(['openai/gpt-5.6-sol']);
+  });
+
+  /** Gives the request the run's pins as core does: `saved` is what the run's binding holds. */
+  function withRunPins(request: { requestContext: RequestContext }, saved: Record<string, unknown> = {}) {
+    const controller = request.requestContext.get('controller') as Record<string, unknown>;
+    controller.runPins = {
+      get: (key: string) => saved[key],
+      set: (key: string, value: unknown) => {
+        saved[key] = value;
+      },
+    };
+    return saved;
+  }
+
+  const modelIds = (model: ReturnType<typeof getDynamicModel>) =>
+    (Array.isArray(model) ? model : [model]).map(entry => entry.id);
+
+  // COR-1702: the host resolves its route from a selection the user can change during a run. A
+  // server that rebuilt the run for a later step resolved it again and answered with another model.
+  it.each([
+    {
+      started: 'the host route',
+      pickedAtStart: [{ modelId: 'anthropic/claude-fable-5' }, { modelId: 'openai/gpt-5.6-sol' }],
+      runsOn: ['anthropic/claude-fable-5', 'openai/gpt-5.6-sol'],
+    },
+    // Without a host route the run is on the session model alone.
+    { started: 'no host route', pickedAtStart: undefined, runsOn: ['anthropic/claude-fable-5'] },
+  ])('keeps $started a run started with when the host would now resolve another', async ({ pickedAtStart, runsOn }) => {
+    const pickedDuringTheRun = [{ modelId: 'github-copilot/gpt-4.1' }];
+
+    const start = requestWithSession('anthropic/claude-fable-5');
+    const saved = withRunPins(start);
+    await resolveRunHostModelRoute(start.requestContext, () => pickedAtStart);
+    expect(modelIds(getDynamicModel(start))).toEqual(runsOn);
+
+    // Another server gets the run's pins as a JSON copy, after the user picked another pack.
+    const rebuilt = requestWithSession('anthropic/claude-fable-5');
+    withRunPins(rebuilt, JSON.parse(JSON.stringify(saved)));
+    await resolveRunHostModelRoute(rebuilt.requestContext, () => pickedDuringTheRun);
+    expect(modelIds(getDynamicModel(rebuilt))).toEqual(runsOn);
+
+    // The next run starts with no pins and takes the new pick.
+    const next = requestWithSession('anthropic/claude-fable-5');
+    withRunPins(next);
+    await resolveRunHostModelRoute(next.requestContext, () => pickedDuringTheRun);
+    expect(modelIds(getDynamicModel(next))).toEqual(['github-copilot/gpt-4.1']);
+  });
+
+  it('starts a kept host route on the model the run fell back to', async () => {
+    const start = requestWithSession('anthropic/claude-fable-5');
+    const saved = withRunPins(start);
+    await resolveRunHostModelRoute(start.requestContext, () => [
+      { modelId: 'anthropic/claude-fable-5' },
+      { modelId: 'openai/gpt-5.6-sol' },
+    ]);
+
+    // The run fell back on the server that started it and recorded that on the thread.
+    const rebuilt = requestWithSession('anthropic/claude-fable-5', {
+      threadId: 'thread-1',
+      threadPending: {
+        fromEntryId: 'anthropic/claude-fable-5',
+        toEntryId: 'openai/gpt-5.6-sol',
+        toModelId: 'openai/gpt-5.6-sol',
+        threadId: 'thread-1',
+        routeEntryIds: ['anthropic/claude-fable-5', 'openai/gpt-5.6-sol'],
+        reason: 'pool-exhausted',
+        at: new Date().toISOString(),
+      },
+    });
+    withRunPins(rebuilt, JSON.parse(JSON.stringify(saved)));
+    await resolveRunHostModelRoute(rebuilt.requestContext, () => [{ modelId: 'github-copilot/gpt-4.1' }]);
+
+    expect(modelIds(getDynamicModel(rebuilt))).toEqual(['openai/gpt-5.6-sol', 'anthropic/claude-fable-5']);
   });
 });
 

@@ -97,23 +97,21 @@ export function ThemeDetailPanel({
       variant="floating"
     >
       <DrawerContent>
-        <DrawerHeader className="border-b border-border">
+        <DrawerHeader divided>
           {signalName !== undefined && (
             <Txt
               as="span"
-              variant="column"
+              variant="eyebrow"
 
               style={{ color: getSignalColor(signalName) }}
             >
               {signalDisplayDescription ? (
                 <Tooltip>
-                  <TooltipTrigger aria-label={signalDisplayLabel} className="cursor-default uppercase">
-                    {signalDisplayLabel}
-                  </TooltipTrigger>
+                  <TooltipTrigger aria-label={signalDisplayLabel}>{signalDisplayLabel}</TooltipTrigger>
                   <TooltipContent>{signalDisplayDescription}</TooltipContent>
                 </Tooltip>
               ) : (
-                <span className="uppercase">{signalDisplayLabel}</span>
+                signalDisplayLabel
               )}
             </Txt>
           )}
@@ -122,138 +120,144 @@ export function ThemeDetailPanel({
             Details for the {signalName ?? 'selected'} theme {title}
           </DrawerDescription>
         </DrawerHeader>
-        <DrawerBody className="grid content-start gap-6 overflow-y-auto p-6">
-          {insightTraceId !== undefined && (
-            <TraceInsightView traceId={insightTraceId} onBack={() => setInsightTraceId(undefined)} />
-          )}
-          {insightTraceId === undefined && (
-            <>
-              {detailQuery.isPending && <Txt tone="muted">Loading theme details…</Txt>}
-              {detailQuery.isError && <Txt className="text-destructive-foreground">Unable to load theme details.</Txt>}
-              {detailQuery.data && !detailQuery.data.theme && (
-                <section>
-                  <Txt as="h2" variant="subheading" tone="ink">
-                    Not present in this snapshot
-                  </Txt>
-                  <Txt tone="muted" className="mt-2">
-                    This theme has no data in the selected snapshot.
-                  </Txt>
-                </section>
-              )}
-              {detailQuery.data?.theme && (
-                <>
-                  <section aria-labelledby="theme-summary-heading">
-                    <Txt as="h2" variant="eyebrow" tone="muted" id="theme-summary-heading">
-                      Summary
+        <DrawerBody>
+          <div className="flex flex-col gap-6">
+            {insightTraceId !== undefined && (
+              <TraceInsightView traceId={insightTraceId} onBack={() => setInsightTraceId(undefined)} />
+            )}
+            {insightTraceId === undefined && (
+              <>
+                {detailQuery.isPending && <Txt tone="muted">Loading theme details…</Txt>}
+                {detailQuery.isError && <Txt tone="destructive">Unable to load theme details.</Txt>}
+                {detailQuery.data && !detailQuery.data.theme && (
+                  <section>
+                    <Txt as="h2" variant="subheading" tone="ink">
+                      Not present in this snapshot
                     </Txt>
-                    <Txt tone="ink" className="mt-3">
-                      {detailQuery.data.theme.description ?? 'No description available.'}
-                    </Txt>
-                    <Txt tone="ink" className="mt-3 tabular-nums">
-                      {shareSentence(
-                        filteredStats?.traceCount ?? detailQuery.data.theme.traceCount,
-                        filteredStats?.stageShare ?? detailQuery.data.theme.coverage,
-                      )}
+                    <Txt tone="muted" className="mt-2">
+                      This theme has no data in the selected snapshot.
                     </Txt>
                   </section>
-
-                  <section aria-labelledby="theme-examples-heading">
-                    <Txt as="h2" variant="eyebrow" tone="muted" id="theme-examples-heading">
-                      Examples
-                    </Txt>
-                    {examplesQuery.isPending && (
-                      <Txt tone="muted" className="mt-3">
-                        Loading examples…
+                )}
+                {detailQuery.data?.theme && (
+                  <>
+                    <section aria-labelledby="theme-summary-heading">
+                      <Txt as="h2" variant="eyebrow" tone="muted" id="theme-summary-heading">
+                        Summary
                       </Txt>
-                    )}
-                    {examplesQuery.isError && (
-                      <Txt className="mt-3 text-destructive-foreground">Unable to load examples.</Txt>
-                    )}
-                    {examplesQuery.data && (
-                      <>
-                        {examplesQuery.data.examples.length === 0 ? (
-                          <Txt tone="muted" className="mt-3">
-                            No examples in this snapshot.
-                          </Txt>
-                        ) : (
-                          <ul className="mt-3 space-y-3">
-                            {examplesQuery.data.examples.map(example => (
-                              <li key={example.traceId}>
-                                <button
-                                  type="button"
-                                  aria-label={`View trace insight for ${example.signalText}`}
-                                  onClick={() => setInsightTraceId(example.traceId)}
-                                  className={cn(
-                                    'text-foreground',
-                                    raisedSurfaceStyle,
-                                    'w-full cursor-pointer rounded-md state-layer p-3 text-left',
-                                  )}
-                                >
-                                  <Txt as="span" variant="body" className="block">
-                                    {example.signalText}
-                                  </Txt>
-                                </button>
-                              </li>
-                            ))}
-                          </ul>
+                      <Txt tone="ink" className="mt-3">
+                        {detailQuery.data.theme.description ?? 'No description available.'}
+                      </Txt>
+                      <Txt tone="ink" numeric className="mt-3">
+                        {shareSentence(
+                          filteredStats?.traceCount ?? detailQuery.data.theme.traceCount,
+                          filteredStats?.stageShare ?? detailQuery.data.theme.coverage,
                         )}
-                        <ExamplesPager
-                          traceCount={filteredStats?.traceCount ?? detailQuery.data.theme.traceCount}
-                          offset={examplesOffset}
-                          onOffsetChange={offset => setExamplesPage({ contextKey: examplesContextKey, offset })}
-                        />
-                      </>
-                    )}
-                  </section>
-
-                  {snapshotTotal > 1 && (
-                    <section aria-labelledby="theme-trend-heading">
-                      <Txt as="h2" variant="eyebrow" tone="muted" id="theme-trend-heading">
-                        Trend
                       </Txt>
-                      {historyQuery.isPending && (
+                    </section>
+
+                    <section aria-labelledby="theme-examples-heading">
+                      <Txt as="h2" variant="eyebrow" tone="muted" id="theme-examples-heading">
+                        Examples
+                      </Txt>
+                      {examplesQuery.isPending && (
                         <Txt tone="muted" className="mt-3">
-                          Loading trend…
+                          Loading examples…
                         </Txt>
                       )}
-                      {historyQuery.isError && (
-                        <Txt className="mt-3 text-destructive-foreground">Unable to load the trend.</Txt>
+                      {examplesQuery.isError && (
+                        <Txt tone="destructive" className="mt-3">
+                          Unable to load examples.
+                        </Txt>
                       )}
-                      {oldestHistoryPoint !== undefined && (
+                      {examplesQuery.data && (
                         <>
-                          <Txt tone="ink" className="mt-3">
-                            {/* A nextCursor means older points exist beyond the fetched window,
-                                so the oldest loaded point is a lower bound, not the true origin. */}
-                            <Metadata>
-                              {historyQuery.data?.nextCursor ? (
-                                <>
-                                  <Metadata.Item>
-                                    {`Active since at least ${formatSnapshotDate(oldestHistoryPoint.startedAt)}`}
-                                  </Metadata.Item>
-                                  <Metadata.Item>{`in ${historyPoints.length}+ snapshots`}</Metadata.Item>
-                                </>
-                              ) : (
-                                <>
-                                  <Metadata.Item>{`First seen ${formatSnapshotDate(oldestHistoryPoint.startedAt)}`}</Metadata.Item>
-                                  <Metadata.Item>
-                                    {`in ${historyPoints.length} ${historyPoints.length === 1 ? 'snapshot' : 'snapshots'}`}
-                                  </Metadata.Item>
-                                </>
-                              )}
-                              <Metadata.Item>{themeTrendDirection(historyPoints)}</Metadata.Item>
-                            </Metadata>
-                          </Txt>
-                          {historyPoints.length >= 2 && (
-                            <ThemeTrendChart points={historyPoints} signalName={signalName ?? 'goal'} />
+                          {examplesQuery.data.examples.length === 0 ? (
+                            <Txt tone="muted" className="mt-3">
+                              No examples in this snapshot.
+                            </Txt>
+                          ) : (
+                            <ul className="mt-3 space-y-3">
+                              {examplesQuery.data.examples.map(example => (
+                                <li key={example.traceId}>
+                                  <button
+                                    type="button"
+                                    aria-label={`View trace insight for ${example.signalText}`}
+                                    onClick={() => setInsightTraceId(example.traceId)}
+                                    className={cn(
+                                      'text-foreground',
+                                      raisedSurfaceStyle,
+                                      'w-full cursor-pointer rounded-md state-layer p-3 text-left',
+                                    )}
+                                  >
+                                    <Txt as="span" variant="body" className="block">
+                                      {example.signalText}
+                                    </Txt>
+                                  </button>
+                                </li>
+                              ))}
+                            </ul>
                           )}
+                          <ExamplesPager
+                            traceCount={filteredStats?.traceCount ?? detailQuery.data.theme.traceCount}
+                            offset={examplesOffset}
+                            onOffsetChange={offset => setExamplesPage({ contextKey: examplesContextKey, offset })}
+                          />
                         </>
                       )}
                     </section>
-                  )}
-                </>
-              )}
-            </>
-          )}
+
+                    {snapshotTotal > 1 && (
+                      <section aria-labelledby="theme-trend-heading">
+                        <Txt as="h2" variant="eyebrow" tone="muted" id="theme-trend-heading">
+                          Trend
+                        </Txt>
+                        {historyQuery.isPending && (
+                          <Txt tone="muted" className="mt-3">
+                            Loading trend…
+                          </Txt>
+                        )}
+                        {historyQuery.isError && (
+                          <Txt tone="destructive" className="mt-3">
+                            Unable to load the trend.
+                          </Txt>
+                        )}
+                        {oldestHistoryPoint !== undefined && (
+                          <>
+                            <Txt tone="ink" className="mt-3">
+                              {/* A nextCursor means older points exist beyond the fetched window,
+                                so the oldest loaded point is a lower bound, not the true origin. */}
+                              <Metadata>
+                                {historyQuery.data?.nextCursor ? (
+                                  <>
+                                    <Metadata.Item>
+                                      {`Active since at least ${formatSnapshotDate(oldestHistoryPoint.startedAt)}`}
+                                    </Metadata.Item>
+                                    <Metadata.Item>{`in ${historyPoints.length}+ snapshots`}</Metadata.Item>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Metadata.Item>{`First seen ${formatSnapshotDate(oldestHistoryPoint.startedAt)}`}</Metadata.Item>
+                                    <Metadata.Item>
+                                      {`in ${historyPoints.length} ${historyPoints.length === 1 ? 'snapshot' : 'snapshots'}`}
+                                    </Metadata.Item>
+                                  </>
+                                )}
+                                <Metadata.Item>{themeTrendDirection(historyPoints)}</Metadata.Item>
+                              </Metadata>
+                            </Txt>
+                            {historyPoints.length >= 2 && (
+                              <ThemeTrendChart points={historyPoints} signalName={signalName ?? 'goal'} />
+                            )}
+                          </>
+                        )}
+                      </section>
+                    )}
+                  </>
+                )}
+              </>
+            )}
+          </div>
         </DrawerBody>
       </DrawerContent>
     </Drawer>

@@ -88,4 +88,39 @@ describe('AgentController createSession({ resumeOnly })', () => {
     expect(isSessionNotStartedError(error)).toBe(true);
     expect(await after.queryThreads({ resourceId: 'r-1' })).toHaveLength(1);
   });
+
+  it('never creates the thread it resumes onto when the thread is deleted mid-resume', async () => {
+    const storage = new InMemoryStore();
+    const before = await createController(storage);
+    await before.createSession({ resourceId: 'r-1', id: 'r-1', threadId: 'thread-1' });
+    const memory = (await storage.getStore('memory'))!;
+
+    // A restarted process recovers the session: the check sees the thread, then a writer deletes it.
+    const after = await createController(storage);
+    const check = after.queryThreadById.bind(after);
+    vi.spyOn(after, 'queryThreadById').mockImplementation(async args => {
+      const thread = await check(args);
+      await memory.deleteThread({ threadId: args.threadId });
+      return thread;
+    });
+    const error = await after
+      .createSession({ resourceId: 'r-1', id: 'r-1', threadId: 'thread-1', resumeOnly: true })
+      .catch(e => e);
+
+    expect(isSessionNotStartedError(error)).toBe(true);
+    expect(await after.queryThreads({ resourceId: 'r-1' })).toEqual([]);
+  });
+
+  it('never creates a missing thread a live session is asked to resume onto', async () => {
+    const storage = new InMemoryStore();
+    const controller = await createController(storage);
+    await controller.createSession({ resourceId: 'r-1', id: 'r-1', threadId: 'thread-1' });
+
+    const error = await controller
+      .createSession({ resourceId: 'r-1', id: 'r-1', threadId: 'thread-2', resumeOnly: true })
+      .catch(e => e);
+
+    expect(isSessionNotStartedError(error)).toBe(true);
+    expect((await controller.queryThreads({ resourceId: 'r-1' })).map(t => t.id)).toEqual(['thread-1']);
+  });
 });

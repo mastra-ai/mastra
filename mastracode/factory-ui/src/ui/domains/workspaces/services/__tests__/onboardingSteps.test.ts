@@ -18,8 +18,8 @@ const repository: GithubRepo = {
 describe('onboarding sections', () => {
   it('opens the first section still missing a choice', () => {
     expect(nextOnboardingStep({})).toBe('vcs');
-    expect(nextOnboardingStep({ repository })).toBe('project-management');
-    expect(nextOnboardingStep({ repository, workConfirmed: true })).toBe('model');
+    expect(nextOnboardingStep({ repositories: [repository] })).toBe('project-management');
+    expect(nextOnboardingStep({ repositories: [repository], workConfirmed: true })).toBe('model');
   });
 
   it('reopens Codebase whenever the draft has no repository', () => {
@@ -27,12 +27,12 @@ describe('onboarding sections', () => {
   });
 
   it('falls back to the next incomplete section when no section was stored', () => {
-    expect(restoredOnboardingStep(undefined, { repository })).toBe('project-management');
+    expect(restoredOnboardingStep(undefined, { repositories: [repository] })).toBe('project-management');
   });
 
   it('keeps a reopened section open across a reload', () => {
     const complete: OnboardingDraft = {
-      repository,
+      repositories: [repository],
       workConfirmed: true,
       modelScope: 'factory',
       model: { providerId: 'openai', method: 'api_key', modelId: 'openai/gpt-5.6-sol' },

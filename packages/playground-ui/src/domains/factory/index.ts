@@ -1,4 +1,5 @@
 export * from './factory-boards-nav';
+export * from './factory-board-menu';
 export * from './board';
 export * from './canvas';
 export * from './factory-sessions-nav';
@@ -13,6 +14,7 @@ export * from './rules';
 export * from './card';
 export * from './board-page';
 export * from './new-board';
+export * from './new-session';
 export * from './settings';
 export * from './card-panel';
 export * from './sessions-nav';
@@ -20,3 +22,4 @@ export * from './settings-pages';
 export * from './halftone';
 export * from './illustration';
 export * from './onboarding';
+export * from './tools';

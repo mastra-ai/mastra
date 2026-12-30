@@ -2,7 +2,7 @@ import { MastraCompositeStore } from '@mastra/core/storage';
 import { Agent } from '@mastra/core/agent';
 import { readdir } from 'fs/promises';
 import { Memory } from '@mastra/memory';
-import { MockLanguageModelV2 } from '../test-utils/mock-model';
+import { MockLanguageModelV3, createMockTextResult } from '../test-utils/mock-model';
 import { cachedOpenAI } from '../embeddings/cached-openai-provider';
 import { embeddingCacheStats } from '../embeddings';
 import chalk from 'chalk';
@@ -385,15 +385,7 @@ export class PrepareCommand {
     // For others, use the geminiFlash model
     const model = configDef.needsRealModel
       ? geminiFlash.model
-      : new MockLanguageModelV2({
-          doGenerate: async () => ({
-            rawCall: { rawPrompt: null, rawSettings: {} },
-            finishReason: 'stop',
-            usage: { inputTokens: 10, outputTokens: 20, totalTokens: 30 },
-            content: [],
-            warnings: [],
-          }),
-        });
+      : new MockLanguageModelV3({ doGenerate: async () => createMockTextResult() });
 
     // Track active questions progress
     const activeQuestions = new Map<
@@ -931,16 +923,7 @@ export class PrepareCommand {
 
     // For OM: use mock model for main agent (it doesn't generate real responses during ingestion)
     // Only the Observer/Reflector subagents need real LLMs
-    const mockAgentModel = new MockLanguageModelV2({
-      doGenerate: async () => ({
-        rawCall: { rawPrompt: null, rawSettings: {} },
-        finishReason: 'stop',
-        usage: { inputTokens: 10, outputTokens: 20, totalTokens: 30 },
-        content: [],
-        warnings: [],
-      }),
-      // No streaming needed for ingestion
-    });
+    const mockAgentModel = new MockLanguageModelV3({ doGenerate: async () => createMockTextResult() });
 
     // Create agent with appropriate model and processors
     const agent = new Agent({

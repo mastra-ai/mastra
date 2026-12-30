@@ -1,3 +1,4 @@
+import { createRequire } from 'node:module';
 import process from 'node:process';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -91,5 +92,38 @@ describe('GoogleVertexGateway', () => {
         models: ['gemini-3.8-flash'],
       },
     });
+  });
+
+  it.each([
+    [
+      'claude-sonnet-4-6@default',
+      'vertex.anthropic.messages',
+      '/publishers/anthropic/models/claude-sonnet-4-6@default:rawPredict',
+    ],
+    ['gemini-3.8-flash', 'google.vertex.chat', '/publishers/google/models/gemini-3.8-flash:generateContent'],
+  ])('calls the endpoint that serves %s (#34235)', async (modelId, provider, path) => {
+    // The auth library is a dependency of the Vertex package, not of this one.
+    const vertexPackage = createRequire(import.meta.url).resolve('@ai-sdk/google-vertex');
+    const { GoogleAuth } = createRequire(vertexPackage)('google-auth-library');
+    const getClient = vi
+      .spyOn(GoogleAuth.prototype, 'getClient')
+      .mockResolvedValue({ getAccessToken: async () => ({ token: 'test-token' }) } as any);
+    fetchMock.mockResolvedValue(jsonResponse({}, 400));
+
+    const { createGoogleVertexGateway } = await import('../google-vertex-gateway.js');
+    const model = createGoogleVertexGateway().resolveLanguageModel({
+      modelId,
+      providerId: 'google-vertex',
+      apiKey: '',
+      headers: { 'x-test': 'kept' },
+    }) as any;
+    await model.doGenerate({ prompt: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }] }).catch(() => {});
+    getClient.mockRestore();
+
+    expect(model.provider).toBe(provider);
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(String(url)).toContain('/projects/test-project/locations/us-central1' + path);
+    expect(new Headers(init.headers).get('x-test')).toBe('kept');
+    expect(new Headers(init.headers).get('authorization')).toBe('Bearer test-token');
   });
 });

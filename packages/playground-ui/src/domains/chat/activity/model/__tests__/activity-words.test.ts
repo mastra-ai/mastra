@@ -1,7 +1,15 @@
 import { describe, expect, it } from 'vitest';
 
 import type { ActivityCallStatus } from '../activity-members';
-import { callsOutcome, liveWords, outcomeText, settledWords, stretchPose, wordsName } from '../activity-words';
+import {
+  callsOutcome,
+  currentWords,
+  liveWords,
+  outcomeText,
+  settledWords,
+  stretchPose,
+  wordsName,
+} from '../activity-words';
 import { agentGlyph } from '@/ds/components/AgentIndicator';
 
 const call = (toolName: string, args: unknown, status: ActivityCallStatus = 'done') => ({ toolName, args, status });
@@ -14,6 +22,12 @@ describe('liveWords', () => {
     const words = liveWords([view('a.ts'), view('src/b.ts', 'running')]);
     expect(words).toMatchObject({ label: 'Reading', detail: 'src/b.ts' });
     expect(wordsName(words)).toBe('Reading src/b.ts');
+  });
+
+  it('names the file being written alone, then where it is once written', () => {
+    const edit = call('string_replace_lsp', { path: 'packages/react/src/use-chat.ts' });
+    expect(wordsName(liveWords([{ ...edit, status: 'running' }]))).toBe('Editing use-chat.ts');
+    expect(wordsName(settledWords([edit]))).toBe('Edited packages/react/src/use-chat.ts');
   });
 
   it("prefers the call's own description", () => {
@@ -122,5 +136,43 @@ describe('outcomeText', () => {
   it('only says a lone call never finished', () => {
     expect(outcomeText(callsOutcome([view('a.ts', 'error')]), 1)).toBe('');
     expect(outcomeText(callsOutcome([view('a.ts', 'running')]), 1)).toBe('incomplete');
+  });
+});
+
+describe('words for calls to an integration', () => {
+  const slack = (status?: ActivityCallStatus) => call('slack_send_message', { text: 'hi' }, status);
+  const linear = call('linear_create_issue', { title: 'Bug' });
+  const integrations = new Map([
+    ['slack', 'Slack'],
+    ['linear', 'Linear'],
+  ]);
+  const source = (toolName: string) => integrations.get(toolName.split('_')[0] ?? '');
+
+  it('names the integration while its call runs, and once it is done', () => {
+    expect(liveWords([view('a.ts'), slack('running')], source).label).toBe('Using Slack');
+    const settled = settledWords([slack()], undefined, source);
+    expect(settled.label).toBe('Used Slack');
+    expect(settled.detail).toBeUndefined();
+  });
+
+  it('says each integration once beside the other kinds, in order of first use', () => {
+    expect(settledWords([slack(), run('pnpm test'), slack(), linear], undefined, source).label).toBe(
+      'Used Slack, ran a command, used Linear',
+    );
+  });
+
+  it('falls back to the tool name without a source', () => {
+    expect(settledWords([slack()]).label).toBe('Used Slack send message');
+  });
+});
+
+describe('currentWords', () => {
+  it('keeps naming the latest call between calls, so the verb stays put', () => {
+    expect(wordsName(currentWords([view('a.ts'), view('b.ts')]))).toBe('Reading b.ts');
+    expect(wordsName(currentWords([view('a.ts', 'running')]))).toBe('Reading a.ts');
+  });
+
+  it('follows the running call over a later settled one', () => {
+    expect(wordsName(currentWords([run('pnpm test', 'running'), view('a.ts')]))).toBe('Running pnpm test');
   });
 });

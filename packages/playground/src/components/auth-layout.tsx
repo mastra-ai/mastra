@@ -12,8 +12,11 @@ export function AuthLayout() {
       <ThemeProvider defaultTheme="system">
         <TooltipProvider delayDuration={0}>
           <AppShell>
-            <MainCard className="flex items-center justify-center overflow-y-auto">
-              <Outlet />
+            <MainCard>
+              {/* Centres the form in the card, and scrolls when the form is taller than the window. */}
+              <div className="flex h-full items-center justify-center overflow-y-auto">
+                <Outlet />
+              </div>
             </MainCard>
           </AppShell>
         </TooltipProvider>

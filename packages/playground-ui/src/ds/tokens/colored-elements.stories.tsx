@@ -3,7 +3,6 @@ import { Avatar } from '../components/Avatar';
 import { Badge } from '../components/Badge';
 import type { BadgeVariant } from '../components/Badge';
 import { CodeBlock } from '../components/CodeBlock';
-import { ComposerToneLabel } from '../components/Composer';
 import { Field, FieldError, FieldLabel } from '../components/Field';
 import { Input } from '../components/Input/input';
 import { percentileSeries, requestsByHour } from '../components/MetricsCard/metrics-story-data';
@@ -161,11 +160,8 @@ export const AllColoredElements: Story = {
         </div>
       </FoundationSection>
 
-      <FoundationSection label="Accents" description="Mode labels and status icons that take a ramp step directly.">
+      <FoundationSection label="Accents" description="Status icons that take a ramp step directly.">
         <div className="flex items-center gap-6 text-body-sm">
-          <ComposerToneLabel tone="green">Build</ComposerToneLabel>
-          <ComposerToneLabel tone="purple">Plan</ComposerToneLabel>
-          <ComposerToneLabel tone="orange">Fast</ComposerToneLabel>
           <span className="flex items-center gap-2 text-muted-foreground">
             <PullRequestIcon status="merged" role="img" aria-label="Merged pull request" /> Merged
           </span>

@@ -1,5 +1,6 @@
 import type { ProcessInputStepArgs, Processor } from '../processors';
 import type { RequestContext } from '../request-context';
+import type { MemoryStorage } from '../storage/domains/memory/base';
 import type { ChatChannelRenderContext } from './output-processor';
 import { ChannelReplyGuidanceProcessor } from './reply-guidance-processor';
 import type { ChannelReplyGuidanceOptions } from './reply-guidance-processor';
@@ -99,6 +100,8 @@ interface ChannelReplyModeDeps {
   /** Adapter settings for a platform. */
   adapter: (platform: string) => ChannelReplyModeAdapter | undefined;
   now?: () => number;
+  /** Where the run's memory thread keeps the reply reminder's clock, shared by every process of the run. */
+  memoryStore?: () => Promise<MemoryStorage | undefined>;
 }
 
 /**
@@ -121,26 +124,38 @@ export class ChannelReplyModeProcessor implements Processor {
     const { requestContext, state } = args;
     const render = await this.#deps.resolveRender(requestContext, state);
     const adapter = render && this.#deps.adapter(render.platform);
-    if (!requestContext || !render || !adapter?.replyMode) return undefined;
+    // An agent may register the reply tool so other processes can rebuild it. Runs that
+    // can't post through it (no chat thread, or no reply mode) don't get it offered.
+    if (!requestContext || !render || !adapter?.replyMode) return withoutReplyTool(args);
     const config = adapter.replyMode === 'tool' ? {} : adapter.replyMode;
     // With reply text shown the reply already posts, so the tool would double every message.
     // The agent still gets the guidance on how to write for the thread.
     if (render.textDisplay !== 'hidden') {
-      new ChannelReplyGuidanceProcessor({ instructions: config.instructions }).processInputStep(args);
-      return { messageList: args.messageList };
+      const stripped = withoutReplyTool(args);
+      new ChannelReplyGuidanceProcessor({ instructions: config.instructions }).processInputStep({
+        ...args,
+        ...stripped,
+      });
+      return { ...stripped, messageList: args.messageList };
     }
-    const tools = {
-      ...args.tools,
-      ...createChannelReplyTool(requestContext, {
-        resolveRender: async () => render,
-        link: threadLinkOptions(adapter.threadLink),
-      }),
-    };
+    // An agent that registers its own reply tool keeps it: its tools are rebuilt on whichever
+    // process runs a tool step, while one added here exists only on the process that ran this step.
+    const tools = args.tools?.[REPLY_TOOL_NAME]
+      ? args.tools
+      : {
+          ...args.tools,
+          ...createChannelReplyTool(requestContext, {
+            resolveRender: async () => render,
+            link: threadLinkOptions(adapter.threadLink),
+          }),
+        };
     const withTools = { ...args, tools };
     new ChannelReplyGuidanceProcessor({ instructions: config.instructions }).processInputStep(withTools);
-    await new ChannelReplyReminderProcessor({ afterMs: config.reminderAfterMs, now: this.#deps.now }).processInputStep(
-      withTools,
-    );
+    await new ChannelReplyReminderProcessor({
+      afterMs: config.reminderAfterMs,
+      now: this.#deps.now,
+      memoryStore: this.#deps.memoryStore,
+    }).processInputStep(withTools);
     // A run that narrows its tools must still be able to post its reply.
     const activeTools =
       args.activeTools && !args.activeTools.includes(REPLY_TOOL_NAME)
@@ -148,4 +163,12 @@ export class ChannelReplyModeProcessor implements Processor {
         : undefined;
     return { tools, messageList: args.messageList, ...(activeTools ? { activeTools } : {}) };
   }
+}
+
+/** The step's tools and active tools without an agent-registered `reply_in_thread`, or undefined when it has none. */
+function withoutReplyTool(args: ProcessInputStepArgs) {
+  if (!args.tools?.[REPLY_TOOL_NAME]) return undefined;
+  const { [REPLY_TOOL_NAME]: _reply, ...tools } = args.tools;
+  const activeTools = args.activeTools?.filter(name => name !== REPLY_TOOL_NAME);
+  return { tools, ...(activeTools ? { activeTools } : {}) };
 }

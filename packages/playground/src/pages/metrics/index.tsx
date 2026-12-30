@@ -4,7 +4,6 @@ import { Notice } from '@mastra/playground-ui/components/Notice';
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
 import type { PropertyFilterToken } from '@mastra/playground-ui/components/PropertyFilter';
 import { PermissionDenied } from '@mastra/playground-ui/domains/auth/components/permission-denied';
-import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
 import { MetricsGrid } from '@mastra/playground-ui/domains/metrics/components/metrics-grid/metrics-grid';
 import { MetricsProvider, isValidPreset } from '@mastra/playground-ui/domains/metrics/hooks/use-metrics';
 import type { DatePreset, DateRange } from '@mastra/playground-ui/domains/metrics/hooks/use-metrics';
@@ -25,6 +24,7 @@ import { useEntityNames, useEnvironments, useServiceNames, useTags } from '@mast
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { useSearchParams } from 'react-router';
 import { PageBreadcrumbs } from '@/components/ui/page-breadcrumbs';
+import { StudioSessionExpired } from '@/domains/auth/components/studio-session-expired';
 import { useObservabilityStorageCapabilities } from '@/domains/configuration/hooks/use-observability-storage-capabilities';
 import { AgentRuns } from '@/domains/metrics/components/cards/agent-runs';
 import { Breakdown } from '@/domains/metrics/components/cards/breakdown';
@@ -196,7 +196,7 @@ function MetricsContent() {
     return (
       <PageLayout variant="page" breadcrumbs={<PageBreadcrumbs crumbs={metricsCrumbs} />}>
         <h1 className="sr-only">Metrics</h1>
-        <SessionExpired variant="fill" />
+        <StudioSessionExpired variant="fill" />
       </PageLayout>
     );
   }

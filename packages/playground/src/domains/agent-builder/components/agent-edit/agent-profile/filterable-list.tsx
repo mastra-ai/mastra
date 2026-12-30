@@ -93,51 +93,51 @@ export const FilterableList = ({
       </div>
 
       <ScrollArea className="min-h-0 flex-1">
-        <ScrollAreaViewport className="pr-2">
-          {filteredItems.length === 0 ? (
-            <Txt variant="meta" tone="muted" className="px-1 py-2">
-              No matches
-            </Txt>
-          ) : (
-            <ul className="flex flex-col gap-0.5">
-              {filteredItems.map(item => {
-                const checked = isChecked(item.id);
-                const checkboxStyle: CSSProperties | undefined = checked
-                  ? {
-                      backgroundColor: agentColor.tint,
-                      borderColor: agentColor.tint,
-                      color: 'var(--background)',
-                    }
-                  : undefined;
+        <ScrollAreaViewport>
+          <div className="pr-2">
+            {filteredItems.length === 0 ? (
+              <Txt variant="meta" tone="muted" className="mx-1 my-2">
+                No matches
+              </Txt>
+            ) : (
+              <ul className="flex flex-col gap-0.5">
+                {filteredItems.map(item => {
+                  const checked = isChecked(item.id);
+                  const checkboxStyle: CSSProperties | undefined = checked
+                    ? {
+                        backgroundColor: agentColor.tint,
+                        borderColor: agentColor.tint,
+                        color: 'var(--background)',
+                      }
+                    : undefined;
 
-                return (
-                  <li key={item.id}>
-                    <Field disabled={disabled}>
-                      <FieldLabel
-                        data-testid={`${testIdPrefix}-filter-item-${item.id}`}
-                        data-checked={checked ? 'true' : 'false'}
-                        className={cn(
-                          'flex shrink items-center gap-2 rounded-md px-2 py-1.5 select-none hover:bg-fill-subtle',
-                          disabled && 'opacity-60',
-                          'text-caption',
-                        )}
-                      >
-                        <Checkbox
-                          checked={checked}
-                          onCheckedChange={() => onToggle(item.id)}
-                          style={checkboxStyle}
-                          data-testid={`${testIdPrefix}-filter-checkbox-${item.id}`}
-                          className="h-3.5 w-3.5 shrink-0 shadow-none data-[state=checked]:shadow-none [&_svg]:h-2.5 [&_svg]:w-2.5"
-                        />
-                        {item.icon && <span className="flex shrink-0 items-center">{item.icon}</span>}
-                        <span className="min-w-0 flex-1 truncate">{item.label}</span>
-                      </FieldLabel>
-                    </Field>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
+                  return (
+                    <li key={item.id}>
+                      <Field disabled={disabled}>
+                        <FieldLabel
+                          variant="option"
+                          size="smaller"
+                          data-testid={`${testIdPrefix}-filter-item-${item.id}`}
+                          data-checked={checked ? 'true' : 'false'}
+                          className="shrink select-none"
+                        >
+                          <Checkbox
+                            size="sm"
+                            checked={checked}
+                            onCheckedChange={() => onToggle(item.id)}
+                            style={checkboxStyle}
+                            data-testid={`${testIdPrefix}-filter-checkbox-${item.id}`}
+                          />
+                          {item.icon && <span className="flex shrink-0 items-center">{item.icon}</span>}
+                          <span className="min-w-0 flex-1 truncate">{item.label}</span>
+                        </FieldLabel>
+                      </Field>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
         </ScrollAreaViewport>
       </ScrollArea>
     </div>

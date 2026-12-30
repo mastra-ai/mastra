@@ -51,7 +51,7 @@ async function sharedProcessMastraStream({
   const reader = stream.getReader();
   const decoder = new TextDecoder();
   const splitEvents = createSseEventSplitter();
-  const abort = () => void reader.cancel();
+  const abort = () => void reader.cancel().catch(() => {});
   if (signal?.aborted) abort();
   else signal?.addEventListener('abort', abort, { once: true });
 
@@ -65,6 +65,9 @@ async function sharedProcessMastraStream({
       const lines = splitEvents(decoder.decode(value, { stream: true }));
 
       for (const line of lines) {
+        // Cancelling the reader doesn't discard events already buffered in this read.
+        if (signal?.aborted) return;
+
         if (line.startsWith('data: ')) {
           const data = line.slice(6); // Remove 'data: '
 

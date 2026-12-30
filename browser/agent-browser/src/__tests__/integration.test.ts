@@ -10,6 +10,7 @@ import { readFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { platform } from 'node:os';
 
+import type { Page } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { AgentBrowser } from '../agent-browser';
@@ -64,6 +65,17 @@ function isAlive(pid: number): boolean {
     return true;
   } catch {
     return false;
+  }
+}
+
+/** Read the running browser's own command line over CDP. */
+async function browserCommandLine(page: Page): Promise<string[]> {
+  const session = await page.context().newCDPSession(page);
+  try {
+    const { arguments: commandLine } = await session.send('Browser.getBrowserCommandLine');
+    return commandLine;
+  } finally {
+    await session.detach();
   }
 }
 
@@ -457,4 +469,91 @@ describe.skipIf(!canLaunchBrowser)('BrowserManager with real Chrome', () => {
       await manager.close();
     }
   }, 30_000);
+});
+
+describe.skipIf(!canLaunchBrowser)('AgentBrowser launch arguments', () => {
+  const flag = '--lang=en-US';
+  // Chromium only reports its command line when --enable-automation is set.
+  const inspectable = ['--enable-automation', flag];
+
+  it.each(['shared', 'thread'] as const)(
+    'passes launch arguments to a local %s-scope browser',
+    async scope => {
+      const browser = new AgentBrowser({ headless: true, scope, args: inspectable });
+      try {
+        await browser.ensureReady();
+        const page = (await browser.getManagerForThread('launch-args-test')).getPage();
+        expect(await browserCommandLine(page)).toContain(flag);
+      } finally {
+        await browser.close();
+      }
+    },
+    60_000,
+  );
+
+  it.each(['shared', 'thread'] as const)(
+    "keeps viewport: 'window' flags alongside launch arguments in %s scope",
+    async scope => {
+      const browser = new AgentBrowser({ headless: true, scope, viewport: 'window', args: inspectable });
+      try {
+        await browser.ensureReady();
+        const page = (await browser.getManagerForThread('launch-args-test')).getPage();
+        const commandLine = await browserCommandLine(page);
+        expect(commandLine).toContain('--start-maximized');
+        expect(commandLine).toContain(flag);
+      } finally {
+        await browser.close();
+      }
+    },
+    60_000,
+  );
+
+  it.each(['shared', 'thread'] as const)(
+    'launches the default browser when args is omitted in %s scope',
+    async scope => {
+      const browser = new AgentBrowser({ headless: true, scope });
+      try {
+        await browser.ensureReady();
+        const page = (await browser.getManagerForThread('launch-args-test')).getPage();
+
+        await page.goto('data:text/html,<title>Defaults</title>');
+        expect(await page.title()).toBe('Defaults');
+        expect(page.viewportSize()).toEqual({ width: 1280, height: 720 });
+      } finally {
+        await browser.close();
+      }
+    },
+    60_000,
+  );
+
+  it('attaches over cdpUrl without launching a local browser or applying launch arguments', async () => {
+    const port = await freePort();
+    const owner = new BrowserManager();
+    await owner.launch({ headless: true, args: ['--enable-automation', `--remote-debugging-port=${port}`] });
+    try {
+      await owner.getPage().goto('data:text/html,<title>Owner Page</title>');
+
+      const provider = new AgentBrowser({
+        headless: true,
+        cdpUrl: `http://127.0.0.1:${port}`,
+        args: [flag],
+      });
+      try {
+        await provider.ensureReady();
+        const page = (await provider.getManagerForThread()).getPage();
+
+        // Only an attached browser shows the owner's page and its command line.
+        expect(await page.title()).toBe('Owner Page');
+        expect(await browserCommandLine(page)).not.toContain(flag);
+      } finally {
+        await provider.close();
+      }
+
+      // Closing the provider only disconnects; the owner and its page are untouched.
+      expect(owner.getBrowser()?.isConnected()).toBe(true);
+      expect(await owner.getPage().title()).toBe('Owner Page');
+    } finally {
+      await owner.close();
+    }
+  }, 60_000);
 });

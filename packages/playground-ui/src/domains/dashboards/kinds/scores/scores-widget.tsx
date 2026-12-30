@@ -11,7 +11,9 @@ import { ExpandAction } from '../../components/widget-controls';
 import { viewName, viewTitle } from '../../hooks/use-widget-views';
 import { alertAction, pendingHeading, withAction } from '../../lib/alert-actions';
 import type { ViewHeading } from '../../lib/chrome';
+import type { OnDashboardRangeSelect } from '../../lib/definition';
 import { FORMATTERS } from '../../lib/format';
+import { rangeSelect } from '../../lib/range-select';
 import type { DashboardPageContext, DashboardResult } from '../../lib/requests';
 import { scorersOf, shapeScores } from '../../lib/scores';
 import type { ResolvedView, WidgetKindProps } from '../../widget-kind';
@@ -41,6 +43,7 @@ export function ScoresWidget({
   onTitleChange,
   actions,
   alert,
+  onRangeSelect,
 }: WidgetKindProps<ScoresOptions>) {
   const [view] = views;
   // Scores show their first view only, so the title is plain; with somewhere to expand to, an action links there.
@@ -80,6 +83,7 @@ export function ScoresWidget({
       results={results}
       onRetry={onRetry}
       sessionExpired={sessionExpired}
+      onRangeSelect={onRangeSelect}
     />
   );
 }
@@ -92,10 +96,12 @@ function ScoresView({
   results,
   onRetry,
   sessionExpired,
+  onRangeSelect,
 }: {
   heading: ViewHeading;
   view: ResolvedView<ScoresOptions>;
   page: DashboardPageContext;
+  onRangeSelect?: OnDashboardRangeSelect;
   discovered: (DashboardResult | undefined)[];
   results: (DashboardResult | undefined)[];
   onRetry: () => void;
@@ -149,6 +155,7 @@ function ScoresView({
             valueFormatter={FORMATTERS.score.value}
             axisFormatter={FORMATTERS.score.axis}
             isLoading={isLoading}
+            onZoom={rangeSelect(onRangeSelect, buckets, stepHours, page.window)}
             {...BUCKET_AXIS}
           />
         </ChartArea>

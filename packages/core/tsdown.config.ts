@@ -76,6 +76,8 @@ const browserSafeEntries = [
   'storage/trace-query-text.cjs',
   'storage/trace-aggregate-limits.js',
   'storage/trace-aggregate-limits.cjs',
+  'llm/model-order.js',
+  'llm/model-order.cjs',
   'llm/reasoning/index.js',
   'llm/reasoning/index.cjs',
   'memory/om-events/index.js',
@@ -125,6 +127,7 @@ export default defineConfig({
     'src/vector/filter/index.ts',
     'src/test-utils/llm-mock.ts',
     'src/a2a/client.ts',
+    'src/llm/model-order.ts',
     'src/llm/reasoning/index.ts',
     'src/memory/om-events/index.ts',
     'src/a2a/v1.ts',
@@ -135,9 +138,12 @@ export default defineConfig({
     'src/evals/scoreTraces/index.ts',
     'src/agent/message-list/index.ts',
     'src/agent/durable/index.ts',
+    'src/memory/internal.ts',
     'src/auth/ee/index.ts',
     'src/auth/ee/fga-check.ts',
     'src/agent-builder/ee/index.ts',
+    'src/identity/ee/index.ts',
+    'src/vault/ee/index.ts',
     'src/storage/domains/agents/index.ts',
     'src/storage/domains/mcp-clients/index.ts',
     'src/storage/domains/mcp-servers/index.ts',
@@ -204,6 +210,7 @@ export default defineConfig({
       {
         rollupTypes: {
           'tools/mcp-types.d.ts': ['@modelcontextprotocol/server', '@modelcontextprotocol/core'],
+          'server/openapi-types.d.ts': ['hono-openapi', '@standard-community/standard-openapi'],
         },
       },
     );

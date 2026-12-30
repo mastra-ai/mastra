@@ -95,4 +95,22 @@ describe('formatUsageMetrics', () => {
       cacheReadTokens: 30,
     });
   });
+
+  it('sends the cost the provider reported as total_cost', () => {
+    const result = formatUsageMetrics(
+      { inputTokens: 100, outputTokens: 50 },
+      { estimatedCost: 0.0012, costUnit: 'USD', costMetadata: { source: 'provider_reported' } },
+    );
+
+    expect(result).toEqual({ inputTokens: 100, outputTokens: 50, totalTokens: 150, total_cost: 0.0012 });
+  });
+
+  it('leaves the cost to Datadog when the provider reported none or zero', () => {
+    const usage = { inputTokens: 100, outputTokens: 50 };
+
+    expect(formatUsageMetrics(usage, { estimatedCost: 0.0012, costUnit: 'USD' })).not.toHaveProperty('total_cost');
+    expect(
+      formatUsageMetrics(usage, { estimatedCost: 0, costUnit: 'USD', costMetadata: { source: 'provider_reported' } }),
+    ).not.toHaveProperty('total_cost');
+  });
 });

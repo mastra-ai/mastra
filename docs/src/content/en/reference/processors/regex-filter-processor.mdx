@@ -76,7 +76,7 @@ import { RegexFilterProcessor } from '@mastra/core/processors'
 const agent = new Agent({
   id: 'my-agent',
   name: 'my-agent',
-  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  model: '__ROUTER_OPENAI_MODEL_LUNA__',
   inputProcessors: [
     new RegexFilterProcessor({
       presets: ['pii', 'secrets'],
@@ -90,117 +90,117 @@ const agent = new Agent({
 
 <PropertiesTable
   content={[
-  {
-    name: 'rules',
-    type: 'RegexRule[]',
-    description:
-      'Custom regex rules to apply. Each rule has a name, a regex pattern, and an optional replacement string.',
-    isOptional: true,
-    properties: [
-      {
-        type: 'RegexRule',
-        parameters: [
-          {
-            name: 'name',
-            type: 'string',
-            description: 'Display name for the rule (used in match reports and error messages).',
-            isOptional: false,
-          },
-          {
-            name: 'pattern',
-            type: 'RegExp',
-            description: 'The regex pattern to match against.',
-            isOptional: false,
-          },
-          {
-            name: 'replacement',
-            type: 'string',
-            description: "Replacement string for redact strategy. Defaults to '[REDACTED]'.",
-            isOptional: true,
-          },
-        ],
-      },
-    ],
-  },
-  {
-    name: 'presets',
-    type: "('pii' | 'secrets' | 'urls')[]",
-    description:
-      "Built-in preset categories. 'pii' matches emails, phone numbers, SSNs, credit cards. 'secrets' matches API keys, bearer tokens, AWS keys. 'urls' matches HTTP/HTTPS URLs.",
-    isOptional: true,
-  },
-  {
-    name: 'strategy',
-    type: "'block' | 'redact' | 'warn'",
-    description:
-      "Strategy when a pattern match is found. 'block' aborts with a TripWire error. 'redact' replaces matched content with replacement text. 'warn' logs a warning but passes content through unchanged.",
-    isOptional: true,
-    defaultValue: "'block'",
-  },
-  {
-    name: 'phase',
-    type: "'input' | 'output' | 'all'",
-    description:
-      "Phases to apply the filter. 'input' filters input messages. 'output' filters output stream and result. 'all' filters both.",
-    isOptional: true,
-    defaultValue: "'all'",
-  },
-  {
-    name: 'includeRedactedValues',
-    type: 'boolean',
-    description:
-      'Include the text that was redacted in each report entry. Off by default, because the values are the data the processor removes.',
-    isOptional: true,
-    defaultValue: 'false',
-  },
-  {
-    name: 'streamCarryoverSize',
-    type: 'number',
-    description:
-      'Trailing characters the streaming redact path holds back between chunks, so a match split across a chunk boundary is redacted whole. The default covers every built-in preset with a wide margin. Raise it for custom rules whose matches stay invisible to the rule until they complete, such as a fixed-length secret or a value with a closing delimiter, when such a match can be longer than the window.',
-    isOptional: true,
-    defaultValue: '128',
-  },
-]}
+    {
+      name: 'rules',
+      type: 'RegexRule[]',
+      description:
+        'Custom regex rules to apply. Each rule has a name, a regex pattern, and an optional replacement string.',
+      isOptional: true,
+      properties: [
+        {
+          type: 'RegexRule',
+          parameters: [
+            {
+              name: 'name',
+              type: 'string',
+              description: 'Display name for the rule (used in match reports and error messages).',
+              isOptional: false,
+            },
+            {
+              name: 'pattern',
+              type: 'RegExp',
+              description: 'The regex pattern to match against.',
+              isOptional: false,
+            },
+            {
+              name: 'replacement',
+              type: 'string',
+              description: "Replacement string for redact strategy. Defaults to '[REDACTED]'.",
+              isOptional: true,
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: 'presets',
+      type: "('pii' | 'secrets' | 'urls')[]",
+      description:
+        "Built-in preset categories. 'pii' matches emails, phone numbers, SSNs, credit cards. 'secrets' matches API keys, bearer tokens, AWS keys. 'urls' matches HTTP/HTTPS URLs.",
+      isOptional: true,
+    },
+    {
+      name: 'strategy',
+      type: "'block' | 'redact' | 'warn'",
+      description:
+        "Strategy when a pattern match is found. 'block' aborts with a TripWire error. 'redact' replaces matched content with replacement text. 'warn' logs a warning but passes content through unchanged.",
+      isOptional: true,
+      defaultValue: "'block'",
+    },
+    {
+      name: 'phase',
+      type: "'input' | 'output' | 'all'",
+      description:
+        "Phases to apply the filter. 'input' filters input messages. 'output' filters output stream and result. 'all' filters both.",
+      isOptional: true,
+      defaultValue: "'all'",
+    },
+    {
+      name: 'includeRedactedValues',
+      type: 'boolean',
+      description:
+        'Include the text that was redacted in each report entry. Off by default, because the values are the data the processor removes.',
+      isOptional: true,
+      defaultValue: 'false',
+    },
+    {
+      name: 'streamCarryoverSize',
+      type: 'number',
+      description:
+        'Trailing characters the streaming redact path holds back between chunks, so a match split across a chunk boundary is redacted whole. The default covers every built-in preset with a wide margin. Raise it for custom rules whose matches stay invisible to the rule until they complete, such as a fixed-length secret or a value with a closing delimiter, when such a match can be longer than the window.',
+      isOptional: true,
+      defaultValue: '128',
+    },
+  ]}
 />
 
 ## Returns
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: "'regex-filter'",
-    description: 'Processor identifier.',
-    isOptional: false,
-  },
-  {
-    name: 'name',
-    type: "'Regex Filter'",
-    description: 'Processor display name.',
-    isOptional: false,
-  },
-  {
-    name: 'processInput',
-    type: '(args: ProcessInputArgs) => ProcessInputResult | Promise<ProcessInputResult>',
-    description:
-      'Checks input messages against all configured rules. Blocks, redacts, or warns depending on strategy. Skipped when phase is output. Returns a promise when redaction reporting is pending.',
-    isOptional: false,
-  },
-  {
-    name: 'processOutputStream',
-    type: '(args: ProcessOutputStreamArgs) => Promise<ChunkType | null | undefined>',
-    description: 'Checks streaming text-delta chunks against all configured rules. Skipped when phase is input.',
-    isOptional: false,
-  },
-  {
-    name: 'processOutputResult',
-    type: '(args: ProcessOutputResultArgs) => ProcessorMessageResult',
-    description:
-      'Checks output messages against all configured rules. Blocks, redacts, or warns depending on strategy. Skipped when phase is input.',
-    isOptional: false,
-  },
-]}
+    {
+      name: 'id',
+      type: "'regex-filter'",
+      description: 'Processor identifier.',
+      isOptional: false,
+    },
+    {
+      name: 'name',
+      type: "'Regex Filter'",
+      description: 'Processor display name.',
+      isOptional: false,
+    },
+    {
+      name: 'processInput',
+      type: '(args: ProcessInputArgs) => ProcessInputResult | Promise<ProcessInputResult>',
+      description:
+        'Checks input messages against all configured rules. Blocks, redacts, or warns depending on strategy. Skipped when phase is output. Returns a promise when redaction reporting is pending.',
+      isOptional: false,
+    },
+    {
+      name: 'processOutputStream',
+      type: '(args: ProcessOutputStreamArgs) => Promise<ChunkType | null | undefined>',
+      description: 'Checks streaming text-delta chunks against all configured rules. Skipped when phase is input.',
+      isOptional: false,
+    },
+    {
+      name: 'processOutputResult',
+      type: '(args: ProcessOutputResultArgs) => ProcessorMessageResult',
+      description:
+        'Checks output messages against all configured rules. Blocks, redacts, or warns depending on strategy. Skipped when phase is input.',
+      isOptional: false,
+    },
+  ]}
 />
 
 ## Error behavior
@@ -269,81 +269,81 @@ The `block` strategy reports through the same callback. There the processor runn
 
 <PropertiesTable
   content={[
-  {
-    name: 'strategy',
-    type: "'redact'",
-    description: 'Distinguishes a redaction report from the block strategy payload.',
-    isOptional: false,
-  },
-  {
-    name: 'phase',
-    type: "'processInput' | 'processOutputStream' | 'processOutputResult'",
-    description: 'Processor method that applied the redactions.',
-    isOptional: false,
-  },
-  {
-    name: 'messageId',
-    type: 'string',
-    description: 'Id of the message the text came from. Absent for stream chunks.',
-    isOptional: true,
-  },
-  {
-    name: 'partIndex',
-    type: 'number',
-    description:
-      "Index of the redacted part in the message's parts array, which also contains non-text parts. Absent for string content and stream chunks.",
-    isOptional: true,
-  },
-  {
-    name: 'redactions',
-    type: 'RegexRedaction[]',
-    description: 'Redactions in the order they appear in the text.',
-    isOptional: false,
-    properties: [
-      {
-        type: 'RegexRedaction',
-        parameters: [
-          {
-            name: 'rule',
-            type: 'string',
-            description: 'Name of the rule whose replacement was used.',
-            isOptional: false,
-          },
-          {
-            name: 'index',
-            type: 'number',
-            description: 'Start offset of the redacted span in the text.',
-            isOptional: false,
-          },
-          {
-            name: 'length',
-            type: 'number',
-            description: 'Length of the redacted span.',
-            isOptional: false,
-          },
-          {
-            name: 'replacement',
-            type: 'string',
-            description: 'Text that replaced the span.',
-            isOptional: false,
-          },
-          {
-            name: 'overlappingRules',
-            type: 'string[]',
-            description: 'Names of all rules that matched this span, set only when more than one overlapped.',
-            isOptional: true,
-          },
-          {
-            name: 'value',
-            type: 'string',
-            description: 'The text that was redacted. Set only when includeRedactedValues is enabled.',
-            isOptional: true,
-          },
-        ],
-      },
-    ],
-  },
-]}
+    {
+      name: 'strategy',
+      type: "'redact'",
+      description: 'Distinguishes a redaction report from the block strategy payload.',
+      isOptional: false,
+    },
+    {
+      name: 'phase',
+      type: "'processInput' | 'processOutputStream' | 'processOutputResult'",
+      description: 'Processor method that applied the redactions.',
+      isOptional: false,
+    },
+    {
+      name: 'messageId',
+      type: 'string',
+      description: 'Id of the message the text came from. Absent for stream chunks.',
+      isOptional: true,
+    },
+    {
+      name: 'partIndex',
+      type: 'number',
+      description:
+        "Index of the redacted part in the message's parts array, which also contains non-text parts. Absent for string content and stream chunks.",
+      isOptional: true,
+    },
+    {
+      name: 'redactions',
+      type: 'RegexRedaction[]',
+      description: 'Redactions in the order they appear in the text.',
+      isOptional: false,
+      properties: [
+        {
+          type: 'RegexRedaction',
+          parameters: [
+            {
+              name: 'rule',
+              type: 'string',
+              description: 'Name of the rule whose replacement was used.',
+              isOptional: false,
+            },
+            {
+              name: 'index',
+              type: 'number',
+              description: 'Start offset of the redacted span in the text.',
+              isOptional: false,
+            },
+            {
+              name: 'length',
+              type: 'number',
+              description: 'Length of the redacted span.',
+              isOptional: false,
+            },
+            {
+              name: 'replacement',
+              type: 'string',
+              description: 'Text that replaced the span.',
+              isOptional: false,
+            },
+            {
+              name: 'overlappingRules',
+              type: 'string[]',
+              description: 'Names of all rules that matched this span, set only when more than one overlapped.',
+              isOptional: true,
+            },
+            {
+              name: 'value',
+              type: 'string',
+              description: 'The text that was redacted. Set only when includeRedactedValues is enabled.',
+              isOptional: true,
+            },
+          ],
+        },
+      ],
+    },
+  ]}
 />
 
 Values are left out by default. An audit trail that copies the data it protects widens the exposure it was added to narrow. Set `includeRedactedValues` only when the destination is as protected as the original, and note that the `block` strategy also withholds matched text from its `TripWire` metadata for the same reason.

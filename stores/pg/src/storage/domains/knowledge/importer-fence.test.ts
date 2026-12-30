@@ -2,11 +2,11 @@ import { Knowledge, KnowledgeImporter, knowledgeImporterFlushDigest } from '@mas
 import type { KnowledgeImporterContext, KnowledgeImporterOp, KnowledgeImportItem } from '@mastra/core/knowledge';
 import { Pool } from 'pg';
 import type { PoolClient } from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { PostgresStore } from '../../index';
 import { connectionString as defaultConnectionString } from '../../test-utils';
-import { KnowledgePG, pgKnowledgeTransactionClient } from '.';
+import { KnowledgePG, pgKnowledgeTransactionClient } from './index';
 
 /**
  * The importer sink against a concurrent writer that commits while the flush waits for it (r347 O3
@@ -87,11 +87,61 @@ async function setup(bindings: { id: string; target: string }[]) {
     await ready.opened;
     return { pid, release: release.open, done };
   };
+  const setDeadline = (runId: string, deadline: number) =>
+    pool.query(`UPDATE "${schemaName}".mastra_knowledge_importer_runs SET deadline_at = $2 WHERE id = $1`, [
+      runId,
+      new Date(deadline),
+    ]);
   const drop = () => pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
-  return { knowledge, run, page, hold, schemaName, drop };
+  return { knowledge, run, page, hold, setDeadline, schemaName, drop };
 }
 
 describe('PG importer sink fences (r347 O3)', () => {
+  it('imports valid siblings when one sequence item contains a NUL', async () => {
+    const schemaName = `knowledge_importer_nul_${process.pid}`;
+    class Feed extends KnowledgeImporter({ id: 'feed', label: 'Feed' }) {
+      async import() {}
+    }
+    const knowledge = new Knowledge({
+      scopes: { 'docs:$orgId': {} },
+      storage: new PostgresStore({ id: 'importer-nul', pool, schemaName }),
+      importers: [new Feed({ id: 'b1', target: 'docs:acme#feed' })],
+    });
+    try {
+      const host = knowledge.importers!.host;
+      const started = await host.startRun('b1');
+      if (started.status !== 'started') throw new Error('Importer did not start');
+      const ops: KnowledgeImporterOp[] = [
+        { op: 'upsert', item: { sourceId: 'general', title: 'General', body: '', sequence: {} } },
+        ...[
+          ['good-before', 'before'],
+          ['bad', 'bad\u0000body'],
+          ['good-after', 'after'],
+        ].map(
+          ([externalId, body]): KnowledgeImporterOp => ({
+            op: 'sequenceItem',
+            sequence: 'general',
+            sequenceItem: { externalId: externalId!, body: body!, occurredAt: '2026-11-29T10:00:00Z' },
+          }),
+        ),
+      ];
+      const receipt = await host.flush({
+        runId: started.runId,
+        generation: started.generation,
+        seq: 1,
+        digest: await knowledgeImporterFlushDigest({ ops }),
+        ops,
+      });
+      expect(receipt).toMatchObject({ items: { created: 2, refused: 1 } });
+      const storage = await knowledge.getStorage();
+      const [scope] = await storage.getScopesByAddress(['docs:acme']);
+      const page = await storage.getPageByPath({ scopeId: scope!.id, path: ['feed', 'general'], read: 'all' });
+      const { items } = await storage.sequences!.listItems({ sequenceId: page!.id, read: 'all', limit: 10 });
+      expect(items.map(item => item.externalId).sort()).toEqual(['good-after', 'good-before']);
+    } finally {
+      await pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
+    }
+  });
   beforeAll(async () => {
     await observerPool.query('SELECT 1');
   });
@@ -122,6 +172,7 @@ describe('PG importer sink fences (r347 O3)', () => {
           unresolvedLinks: [],
           links: [],
           linkSection: null,
+          template: null,
           stub: false,
           adopted: false,
           unsettled: false,
@@ -169,7 +220,7 @@ describe('PG importer sink fences (r347 O3)', () => {
     const t = await setup([{ id: 'b1', target: 'docs:acme#notion' }]);
     try {
       const host = t.knowledge.importers!.host;
-      const started = await host.startRun('b1', { deadline: Date.now() + 1000 });
+      const started = await host.startRun('b1', { deadline: Date.now() + 3_600_000 });
       if (started.status !== 'started') throw new Error('not started');
       const flush = async (seq: number, ops: KnowledgeImporterOp[]) =>
         host.flush({
@@ -183,7 +234,7 @@ describe('PG importer sink fences (r347 O3)', () => {
       const receipt = await flush(1, committedOps);
       expect(receipt).toMatchObject({ seq: 1, created: 1 });
 
-      await new Promise(resolve => setTimeout(resolve, 1100));
+      await t.setDeadline(started.runId, Date.now() - 1000);
       // Past the run's deadline: the lost ack can still be recovered, and only that.
       expect(await flush(1, committedOps)).toEqual(receipt);
       await expect(flush(1, [upsert({ sourceId: 'p1', body: 'changed' })])).rejects.toMatchObject({
@@ -222,12 +273,20 @@ describe('PG importer sink fences (r347 O3)', () => {
     let guardHolder: PoolClient | undefined;
     try {
       const host = t.knowledge.importers!.host;
-      const started = await host.startRun('b1', { deadline: Date.now() + 1500 });
+      const started = await host.startRun('b1', { deadline: Date.now() + 3_600_000 });
       if (started.status !== 'started') throw new Error('not started');
 
       guardHolder = await otherPool.connect();
       await guardHolder.query('BEGIN');
       await guardHolder.query(`SELECT * FROM "${t.schemaName}".mastra_knowledge_importer_writer_guard FOR UPDATE`);
+
+      // The deadline starts when the flush reads its run, so a slow runner still reaches the lock before it.
+      const importers = (await t.knowledge.getStorage()).importers!;
+      const getRun = importers.getRun.bind(importers);
+      vi.spyOn(importers, 'getRun').mockImplementationOnce(async runId => {
+        await t.setDeadline(runId, Date.now() + 1500);
+        return getRun(runId);
+      });
 
       const ops = [upsert({ sourceId: 'p1' })];
       const digest = await knowledgeImporterFlushDigest({ ops });

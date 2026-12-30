@@ -52,10 +52,43 @@ export function getPackageManager(): PackageManager {
 export function wrapAction(fn: (...args: any[]) => Promise<void>): (...args: any[]) => void {
   return (...args: any[]) => {
     fn(...args).catch((err: Error) => {
-      console.error(`Error: ${err.message}`);
+      console.error(`Error: ${errorText(err)}`);
       process.exit(1);
     });
   };
+}
+
+/** Option parser for counts and durations: rejects anything but a safe non-negative whole number. */
+export function parseWholeNumber(value: string): number {
+  if (!/^\d+$/.test(value)) throw new InvalidArgumentError('Expected a whole number.');
+  const parsed = Number(value);
+  if (!Number.isSafeInteger(parsed)) {
+    throw new InvalidArgumentError('Expected a whole number within the safe integer range.');
+  }
+  return parsed;
+}
+
+/** Option parser for 1-based counts (pages, limits): rejects zero and non-integers. */
+export function parsePositiveWholeNumber(value: string): number {
+  const parsed = parseWholeNumber(value);
+  if (parsed < 1) throw new InvalidArgumentError('Expected a whole number from 1.');
+  return parsed;
+}
+
+/** Run a command action loaded only when the command executes, not at startup. */
+export function lazyAction(load: () => Promise<(...args: any[]) => any>): (...args: any[]) => void {
+  return wrapAction(async (...args: any[]) => {
+    const fn = await load();
+    await fn(...args);
+  });
+}
+
+// @mastra/client-js puts the whole response body in the message; show the reason the server gave.
+function errorText(err: Error & { status?: number; body?: unknown }): string {
+  if (err.name !== 'MastraClientError' || !err.body || typeof err.body !== 'object') return err.message;
+  const { detail, message, error } = err.body as Record<string, unknown>;
+  const reason = [detail, message, error].find(value => typeof value === 'string' && value.trim() !== '');
+  return reason ? `${reason} (HTTP ${err.status})` : err.message;
 }
 
 export function parseMcp(value: string) {

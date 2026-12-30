@@ -3,8 +3,8 @@ import { FactoryRequestError } from '@mastra/client-js';
 import type { IntakeRouteWriteResult, RouteWrite } from '@mastra/react/hooks/factory';
 import { useState } from 'react';
 
-import { laneRules, reorderWithin } from '..';
-import type { RuleEvent } from '..';
+import { laneRules, reorderWithin } from '../index';
+import type { RuleEvent } from '../index';
 import { boardRulesOf } from './canvas-model';
 import { slotAboveCatchAll } from './rule-draft';
 import type { RuleDraft } from './rule-draft';
@@ -142,8 +142,7 @@ export function useRuleWrites(rules: readonly IntakeRouteInfo[], onWrite: RuleWr
               name: draft.name,
               on: draft.on,
               when: draft.when,
-              // A rule that joined a pull request to its issue's card keeps doing so: there is no switch for it now.
-              target: { boardKey: rule.target.boardKey, ...draft.target, joinClosedIssue: rule.target.joinClosedIssue },
+              target: { boardKey: rule.target.boardKey, ...draft.target },
               expectedRevision: rule.revision,
             },
           },

@@ -1,22 +1,70 @@
 name: Issue Pending Release
 
+# A squash merge into main is a push to main, so this runs on the merged,
+# reviewed commit and never sees PR head code. GitHub blocks
+# pull_request_target on public repositories by default.
 on:
-  pull_request_target:
-    types: [closed]
+  push:
+    branches: [main]
 
-permissions:
-  contents: read
+permissions: {}
 
 jobs:
   label-linked-issues:
-    if: |
-      github.repository == 'mastra-ai/mastra' &&
-      github.event.pull_request.merged == true &&
-      github.event.pull_request.base.ref == 'main'
+    if: github.repository == 'mastra-ai/mastra'
     runs-on: starsling-ubuntu-26.04
     timeout-minutes: 10
+    permissions:
+      contents: read
+      # Label and comment on the issues the PR closes.
+      issues: write
+      # Find the PR for this commit and read its closing issue references.
+      pull-requests: read
     steps:
+      - name: Find the merged pull request
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT_SUBJECT: ${{ github.event.head_commit.message }}
+        run: |
+          set -euo pipefail
+          merged_as_this_commit='select(.merged_at != null and .base.ref == "main" and .merge_commit_sha == $sha)'
+
+          # GitHub links a merge commit to its PR shortly after the push, so
+          # this lookup can come back empty for the first few seconds.
+          PR_NUMBER=''
+          for attempt in 1 2 3 4 5; do
+            PR_NUMBER=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/pulls" \
+              | jq -r --arg sha "$GITHUB_SHA" "[.[] | ${merged_as_this_commit}][0].number // empty")
+            if [ -n "$PR_NUMBER" ]; then break; fi
+            if [ "$attempt" -lt 5 ]; then sleep 10; fi
+          done
+
+          # Squash merges end their subject with "(#1234)". Use that number only
+          # if GitHub confirms that PR was merged as this commit, so the commit
+          # message cannot point the job at a different PR.
+          if [ -z "$PR_NUMBER" ]; then
+            CANDIDATE=$(printf '%s\n' "${COMMIT_SUBJECT%%$'\n'*}" | sed -nE 's/.*\(#([0-9]+)\)$/\1/p')
+            if [ -n "$CANDIDATE" ]; then
+              # A "(#N)" that is an issue, not a PR, returns 404: treat it as no
+              # match. Any other error fails the run rather than ending in a warning.
+              gh_err=$(mktemp)
+              if PR_JSON=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${CANDIDATE}" 2>"$gh_err"); then
+                PR_NUMBER=$(jq -r --arg sha "$GITHUB_SHA" "${merged_as_this_commit} | .number" <<<"$PR_JSON")
+              elif ! grep -q 'HTTP 404' "$gh_err"; then
+                cat "$gh_err" >&2
+                exit 1
+              fi
+            fi
+          fi
+
+          if [ -z "$PR_NUMBER" ]; then
+            echo "::warning::No pull request was found merged as ${GITHUB_SHA}, so no linked issues were labeled. Expected for a direct push to main; otherwise re-run this job."
+          fi
+          echo "number=$PR_NUMBER" >> "$GITHUB_OUTPUT"
+
       - name: Checkout automation scripts
+        if: steps.pr.outputs.number != ''
         uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
         timeout-minutes: 20
         with:
@@ -26,17 +74,8 @@ jobs:
             scripts/release-issue-notification
           sparse-checkout-cone-mode: false
 
-      - name: Generate GitHub App token
-        id: app-auth
-        uses: ./.github/actions/app-auth
-        with:
-          client-id: ${{ vars.DANE_CLIENT_ID }}
-          private-key: ${{ secrets.DANE_APP_PRIVATE_KEY }}
-          repositories: ${{ github.event.repository.name }}
-          permission-issues: write
-          permission-pull-requests: read
-
       - name: Setup pnpm and node
+        if: steps.pr.outputs.number != ''
         uses: ./.github/actions/setup-pnpm-node
         with:
           install-dependencies: false
@@ -44,15 +83,17 @@ jobs:
           version: '10'
 
       - name: Install dependencies
+        if: steps.pr.outputs.number != ''
         run: pnpm install --ignore-workspace --ignore-scripts
         working-directory: scripts/release-issue-notification
 
       - name: Label linked issues as pending release
+        if: steps.pr.outputs.number != ''
         run: npx tsx index.ts
         working-directory: scripts/release-issue-notification
         env:
           MODE: pending-release
-          GITHUB_TOKEN: ${{ steps.app-auth.outputs.token }}
+          GITHUB_TOKEN: ${{ github.token }}
           OWNER: ${{ github.repository_owner }}
           REPO: ${{ github.event.repository.name }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_NUMBER: ${{ steps.pr.outputs.number }}

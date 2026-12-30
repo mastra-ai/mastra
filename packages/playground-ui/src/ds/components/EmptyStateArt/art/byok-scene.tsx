@@ -1,5 +1,6 @@
 import { s } from './scene-style';
 import type { SceneProps } from './scene-style';
+import './byok-scene.css';
 
 export function ByokScene({ id }: SceneProps) {
   return (

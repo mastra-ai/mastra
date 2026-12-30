@@ -296,6 +296,22 @@ export function runEvals<TWorkflow extends AnyWorkflow>(config: {
   concurrency?: number;
 }): Promise<RunEvalsResult>;
 
+// Agent with per-turn assertions only: every item uses `turns`, so top-level gates and scorers are optional
+export function runEvals<TAgent extends Agent>(config: {
+  data: (RunEvalsDataItem<TAgent> & { turns: EvalTurn[] })[];
+  /** Gates: scorers that must score 1.0 for the run to pass. */
+  gates?: MastraScorer<any, any, any, any>[];
+  scorers?: ScorerEntry[];
+  target: TAgent;
+  targetOptions?: RunEvalsAgentOptions;
+  onItemComplete?: (params: {
+    item: RunEvalsDataItem<TAgent>;
+    targetResult: Awaited<ReturnType<Agent['generate']>>;
+    scorerResults: Record<string, any>; // Flat structure: { scorerName: result }
+  }) => void | Promise<void>;
+  concurrency?: number;
+}): Promise<RunEvalsResult>;
+
 // Agent with agent scorer configuration (agent-level + trajectory scorers)
 export function runEvals<TAgent extends Agent>(config: {
   data: RunEvalsDataItem<TAgent>[];
@@ -706,7 +722,7 @@ function aggregateTurnResults(perItemTurnResults: ItemTurnResults[]): {
 } {
   type Bucket = {
     gates: Map<string, number[]>;
-    thresholds: Map<string, { scores: number[]; threshold: ThresholdConfig }>;
+    thresholds: Map<string, { id: string; scores: number[]; threshold: ThresholdConfig }>;
     scores: Map<string, number[]>;
   };
   const byIndex = new Map<number, Bucket>();
@@ -724,9 +740,12 @@ function aggregateTurnResults(perItemTurnResults: ItemTurnResults[]): {
         bucket.gates.set(g.id, arr);
       }
       for (const th of turn.thresholds) {
-        const existing = bucket.thresholds.get(th.id);
+        // Conversations can set different thresholds for one scorer on a turn, so each threshold gets its own check.
+        const { min, max } = typeof th.threshold === 'number' ? { min: th.threshold, max: undefined } : th.threshold;
+        const key = JSON.stringify([th.id, min, max]);
+        const existing = bucket.thresholds.get(key);
         if (existing) existing.scores.push(th.score);
-        else bucket.thresholds.set(th.id, { scores: [th.score], threshold: th.threshold });
+        else bucket.thresholds.set(key, { id: th.id, scores: [th.score], threshold: th.threshold });
       }
       for (const s of turn.scores) {
         const arr = bucket.scores.get(s.id) ?? [];
@@ -760,7 +779,7 @@ function aggregateTurnResults(perItemTurnResults: ItemTurnResults[]): {
     if (bucket.thresholds.size > 0) {
       hasTurnThresholds = true;
       turnResult.thresholdResults = [];
-      for (const [id, { scores: thresholdScores, threshold }] of bucket.thresholds) {
+      for (const { id, scores: thresholdScores, threshold } of bucket.thresholds.values()) {
         const averageScore = average(thresholdScores);
         const passed = checkThresholdPassed(averageScore, threshold);
         if (!passed) turnThresholdsPassed = false;

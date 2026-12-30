@@ -74,10 +74,10 @@ export function ExperimentRowCells({
           {STATUS_LABEL[status] ?? status}
         </Badge>
       </DataList.Cell>
-      <DataList.TextCell className="text-center">{total}</DataList.TextCell>
-      <DataList.TextCell className="text-center">{succeeded}</DataList.TextCell>
-      <DataList.TextCell className="text-center">
-        <span className={failed > 0 ? 'text-destructive-foreground' : ''}>{failed}</span>
+      <DataList.TextCell align="center">{total}</DataList.TextCell>
+      <DataList.TextCell align="center">{succeeded}</DataList.TextCell>
+      <DataList.TextCell align="center" tone={failed > 0 ? 'destructive' : undefined}>
+        {failed}
       </DataList.TextCell>
       <ExperimentMetricCell value={runDurationMs(exp)} format={formatDuration} />
       {usage}

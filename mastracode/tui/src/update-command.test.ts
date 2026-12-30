@@ -7,7 +7,7 @@ import {
 } from '@mastra/code-sdk/utils/update-check';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { getUpdateCommandArgs, runUpdateCommand } from './update-command.js';
+import { runUpdateCommand } from './update-command.js';
 
 vi.mock('@mastra/code-sdk/utils/update-check', async importOriginal => ({
   ...(await importOriginal<typeof import('@mastra/code-sdk/utils/update-check')>()),
@@ -39,19 +39,6 @@ async function run(args: string[] = [], currentVersion = '1.0.0') {
   const code = await runUpdateCommand({ args, output: out.writable, errorOutput: err.writable, currentVersion });
   return { code, text: out.stream.text, errorText: err.stream.text };
 }
-
-describe('getUpdateCommandArgs', () => {
-  it.each(['update', 'upgrade'])('treats `mastracode %s` as the update subcommand', word => {
-    expect(getUpdateCommandArgs(['node', 'mastracode', word])).toEqual([]);
-    expect(getUpdateCommandArgs(['node', 'mastracode', word, '--help'])).toEqual(['--help']);
-  });
-
-  it('leaves other invocations alone', () => {
-    expect(getUpdateCommandArgs(['node', 'mastracode'])).toBeUndefined();
-    expect(getUpdateCommandArgs(['node', 'mastracode', 'update the readme'])).toBeUndefined();
-    expect(getUpdateCommandArgs(['node', 'mastracode', '--prompt', 'update'])).toBeUndefined();
-  });
-});
 
 describe('runUpdateCommand', () => {
   beforeEach(() => {

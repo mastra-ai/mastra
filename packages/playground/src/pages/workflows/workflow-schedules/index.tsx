@@ -1,9 +1,9 @@
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
 import { PermissionDenied } from '@mastra/playground-ui/domains/auth/components/permission-denied';
-import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
 import { is401UnauthorizedError, is403ForbiddenError } from '@mastra/playground-ui/utils/errors';
 import { useSchedules } from '@mastra/react/hooks/schedules';
 import { useParams } from 'react-router';
+import { StudioSessionExpired } from '@/domains/auth/components/studio-session-expired';
 import { SchedulesPage as SchedulesPageContent } from '@/domains/schedules/components/schedules-page';
 
 /**
@@ -18,7 +18,7 @@ function WorkflowSchedules() {
 
   let content: React.ReactNode;
   if (error && is401UnauthorizedError(error)) {
-    content = <SessionExpired variant="fill" />;
+    content = <StudioSessionExpired variant="fill" />;
   } else if (error && is403ForbiddenError(error)) {
     content = <PermissionDenied variant="fill" resource="schedules" />;
   } else {

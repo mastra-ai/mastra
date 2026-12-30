@@ -216,23 +216,20 @@ function TrajectoryStepItem({
       </div>
 
       {details.length > 0 && (
-        <Txt as="p" variant="caption" tone="muted" className="pl-8">
+        <Txt as="p" variant="caption" tone="muted" className="ml-8">
           Also expects the recorded {details.join(', ')}
         </Txt>
       )}
 
       {isToolStepType(step.stepType) && (
         <Collapsible>
-          <CollapsibleTrigger
-            aria-label={`${label} expected args`}
-            className="flex items-center gap-1.5 rounded-sm pl-8"
-          >
+          <CollapsibleTrigger aria-label={`${label} expected args`} className="ml-8">
             <DisclosureChevron direction="right" />
             <Txt as="span" variant="caption" tone="muted">
               Expected args
             </Txt>
           </CollapsibleTrigger>
-          <CollapsibleContent className="pt-2 pl-8">
+          <CollapsibleContent gap="field" className="ml-8">
             <CodeEditor
               value={step.toolArgs}
               onChange={toolArgs => onChange({ toolArgs })}

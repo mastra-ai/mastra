@@ -9,11 +9,16 @@ import { describe, expect, it, vi } from 'vitest';
 import { MarkdownEditor } from '../markdown-editor';
 import { TooltipProvider } from '@/ds/components/Tooltip';
 
-const open = (initial: string) => {
+const open = (initial: string, { revealMarkupOnActiveLine }: { revealMarkupOnActiveLine?: boolean } = {}) => {
   const onChange = vi.fn<(value: string) => void>();
   render(
     <TooltipProvider>
-      <MarkdownEditor aria-label="Instructions" value={initial} onChange={onChange} />
+      <MarkdownEditor
+        aria-label="Instructions"
+        value={initial}
+        onChange={onChange}
+        revealMarkupOnActiveLine={revealMarkupOnActiveLine}
+      />
     </TooltipProvider>,
   );
   const view = EditorView.findFromDOM(screen.getByRole('textbox', { name: 'Instructions' }));
@@ -44,12 +49,14 @@ async function turnInto(view: EditorView, text: string, target: string) {
   await user.click(within(screen.getByRole('toolbar', { name: 'Turn into' })).getByRole('button', { name: target }));
 }
 
-describe('MarkdownEditor — keeping the line when the caret goes to its start', () => {
+describe('MarkdownEditor — keeping the line when the caret goes to its start behind hidden marks', () => {
+  const openRendered = (initial: string) => open(initial, { revealMarkupOnActiveLine: false });
+
   it.each([
     ['heading', 'Intro\n## Steps', 'Intro\n## Now Steps'],
     ['bullet', 'Intro\n- Steps', 'Intro\n- Now Steps'],
   ] as const)('types at the start of a %s after Home', async (_block, initial, expected) => {
-    const { view, saved } = open(initial);
+    const { view, saved } = openRendered(initial);
     const user = userEvent.setup();
 
     placeCaret(view, view.state.doc.length);
@@ -59,7 +66,7 @@ describe('MarkdownEditor — keeping the line when the caret goes to its start',
   });
 
   it('selects to the start of the heading text with Shift+Home, and typing replaces only that', async () => {
-    const { view, saved } = open('Intro\n## Steps');
+    const { view, saved } = openRendered('Intro\n## Steps');
     const user = userEvent.setup();
 
     placeCaret(view, view.state.doc.length);
@@ -71,7 +78,7 @@ describe('MarkdownEditor — keeping the line when the caret goes to its start',
 
 describe('MarkdownEditor — closing heading marks', () => {
   it('shows the closing # while the caret is on the heading, so typing at the end lands in view', () => {
-    const { view } = open('# Title #');
+    const { view } = open('# Title #', { revealMarkupOnActiveLine: false });
     const shown = () => [...document.querySelectorAll('.cm-line')].map(line => line.textContent);
 
     expect(shown()).toEqual(['Title']);

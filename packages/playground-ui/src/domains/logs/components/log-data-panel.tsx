@@ -69,12 +69,13 @@ export function LogDataPanel({
                   {log.traceId && (
                     <ButtonsGroup className="w-full min-w-0">
                       <Button
-                        className="min-w-0 flex-1 justify-between overflow-hidden"
+                        align="start"
+                        className="min-w-0 flex-1"
                         icon={<IconArrowRight />}
                         onClick={() => log.traceId && onTraceClick?.(log.traceId)}
                       >
                         <span>Trace</span>
-                        <Txt as="span" variant="caption" tone="faint" className="ml-auto min-w-0 truncate">
+                        <Txt as="span" variant="caption" tone="faint" truncate className="ml-auto min-w-0">
                           # {log.traceId}
                         </Txt>
                       </Button>
@@ -84,13 +85,14 @@ export function LogDataPanel({
                   {log.spanId && (
                     <ButtonsGroup className="w-full min-w-0">
                       <Button
-                        className="min-w-0 flex-1 justify-between overflow-hidden"
+                        align="start"
+                        className="min-w-0 flex-1"
                         disabled={!log.traceId || !onSpanClick}
                         onClick={() => log.traceId && log.spanId && onSpanClick?.(log.traceId, log.spanId)}
                         icon={<IconArrowRight />}
                       >
                         <span>Span</span>
-                        <Txt as="span" variant="caption" tone="faint" className="ml-auto min-w-0 truncate">
+                        <Txt as="span" variant="caption" tone="faint" truncate className="ml-auto min-w-0">
                           # {log.spanId}
                         </Txt>
                       </Button>

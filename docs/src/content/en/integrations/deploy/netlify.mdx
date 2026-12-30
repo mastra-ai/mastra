@@ -84,24 +84,25 @@ After setting up your project, push it to your remote Git provider of choice (e.
     Once you're ready, select **Deploy** and wait for the first deployment to complete. It'll tell you that one
     function has been deployed.
   </StepItem>
-
-  <StepItem>
-    Verify your deployment at `https://<random-slug>.netlify.app/api/agents`, which should return a JSON list of your agents.
-
-    Since the [Mastra server](/docs/server/overview) prefixes every API endpoint with `/api`, you have to add it to your URLs when making requests.
-
-    :::note
-
-    Netlify functions are typically deployed at `https://<random-slug>.netlify.app/.netlify/functions/api`. The `NetlifyDeployer` redirects any request from `/*` to `/.netlify/functions/api/:splat`, so you don't need to include the `.netlify/functions` prefix in your URLs.
-
-    :::
-  </StepItem>
-
-  <StepItem>
-    You can now call your Mastra endpoints over HTTP.
-
-    :::warning
-    Set up [authentication](/docs/auth/overview) before exposing your endpoints publicly.
-    :::
-  </StepItem>
 </Steps>
+
+:::warning
+Set up [authentication](/docs/auth/overview) before exposing your endpoints publicly.
+:::
+
+## Verify the deployment
+
+Call the health check and the agents endpoint of your deployment:
+
+```bash
+curl https://<your-site>.netlify.app/health
+curl https://<your-site>.netlify.app/api/agents
+```
+
+The health check returns `{"success":true}`. The agents endpoint returns a JSON object keyed by agent ID with one entry for each agent registered on your `Mastra` instance. If you configured authentication, add your credentials to the second request, for example an `Authorization: Bearer <token>` header.
+
+The [Mastra server](/docs/server/overview) prefixes every API endpoint with `/api`, so add it to your URLs when making requests.
+
+:::note
+Netlify functions are typically deployed at `https://<your-site>.netlify.app/.netlify/functions/api`. The `NetlifyDeployer` redirects any request from `/*` to `/.netlify/functions/api/:splat`, so you don't need to include the `.netlify/functions` prefix in your URLs.
+:::

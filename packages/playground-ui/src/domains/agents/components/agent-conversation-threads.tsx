@@ -52,7 +52,7 @@ export const AgentConversationThreads = ({
             isActive={thread.id === selectedThreadId}
             onClick={() => onSelectThread(thread.id)}
           >
-            <Txt as="span" variant="body-sm" className="block truncate">
+            <Txt as="span" variant="body-sm" truncate className="block">
               {thread.title}
             </Txt>
           </ThreadListItem>

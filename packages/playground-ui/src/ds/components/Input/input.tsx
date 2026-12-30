@@ -8,6 +8,7 @@ import { controlSizeClasses } from '@/ds/primitives/control-size';
 import {
   deprecatedErrorAria,
   fieldErrorRim,
+  inlineFieldStyle,
   inputSurfaceAndFocusStyle,
   resolveFieldVariant,
   sharedFormElementDisabledStyle,
@@ -15,7 +16,9 @@ import {
 } from '@/ds/primitives/form-element';
 import type { DeprecatedFilledVariant } from '@/ds/primitives/form-element';
 import { textFieldAutofillProps } from '@/ds/primitives/password-manager-autofill';
+import { textStyle } from '@/ds/primitives/text';
 import { controlStateColorTransition } from '@/ds/primitives/transitions';
+import type { TextRole } from '@/ds/tokens';
 import { cn } from '@/lib/utils';
 
 const inputVariants = cva(
@@ -43,7 +46,12 @@ const inputVariants = cva(
     variants: {
       variant: {
         default: cn(inputSurfaceAndFocusStyle, 'rounded-full', sharedFormElementDisabledStyle),
+        // Bare text in a box that draws the frame, the spacing and the focus (a composer card, a chip being
+        // renamed): no fill, rim, height or padding of its own.
         unstyled: unstyledFormElementStyle,
+        // A value edited where it's shown (a title, a name): it reads as the text until hovered or focused, then
+        // takes a light fill, and focus repaints the field rim.
+        inline: inlineFieldStyle,
       },
       size: {
         sm: cn(controlSizeClasses.sm, 'px-[.75em]'),
@@ -51,6 +59,7 @@ const inputVariants = cva(
         lg: cn(controlSizeClasses.lg, 'px-[.85em]'),
       },
     },
+    compoundVariants: [{ variant: 'unstyled', class: 'h-auto px-0' }],
     defaultVariants: {
       variant: 'default',
       size: 'md',
@@ -72,16 +81,41 @@ export type InputProps = Omit<React.ComponentProps<'input'>, 'size'> &
      * `new-password`, `one-time-code`, ...) on credential and account forms to opt back in.
      */
     autoComplete?: React.HTMLInputAutoCompleteAttribute;
+    /** `mono` for a code-like value: an id, a key, a token, a path. */
+    font?: 'body' | 'mono';
+    /** Where the value sits: `end` for a figure in a column, `center` for a name under a centred heading. */
+    align?: 'start' | 'center' | 'end';
+    /**
+     * The type role of the value, when the field edits text that is shown in that role (a card title, a page
+     * heading). Defaults to the role of the field's `size`.
+     */
+    textVariant?: TextRole;
   };
 
 /**
  * Single-line text field. Opts out of password manager autofill unless `autoComplete`
  * names a real autofill token; see `textFieldAutofillProps`.
  */
-function Input({ className, size, testId, variant, error, autoComplete, ...props }: InputProps) {
+function Input({
+  className,
+  size,
+  testId,
+  variant,
+  error,
+  autoComplete,
+  font,
+  align,
+  textVariant,
+  ...props
+}: InputProps) {
   return (
     <InputPrimitive
-      className={cn(inputVariants({ variant: resolveFieldVariant(variant), size }), fieldErrorRim, className)}
+      className={cn(
+        inputVariants({ variant: resolveFieldVariant(variant), size }),
+        textStyle({ variant: textVariant, font: font === 'mono' ? 'mono' : undefined, align }),
+        fieldErrorRim,
+        className,
+      )}
       data-testid={testId}
       {...deprecatedErrorAria(error)}
       {...props}

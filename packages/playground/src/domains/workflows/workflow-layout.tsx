@@ -3,7 +3,6 @@ import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
 import { Skeleton } from '@mastra/playground-ui/components/Skeleton';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { useEntityRequestContext } from '@mastra/playground-ui/domains/request-context/hooks/use-entity-request-context';
-import { WorkflowInformation } from '@mastra/playground-ui/domains/workflows/components/workflow-information';
 import { WorkflowLayout as WorkflowLayoutUI } from '@mastra/playground-ui/domains/workflows/components/workflow-layout';
 import { PlaygroundWorkflowRunProvider } from '@mastra/playground-ui/domains/workflows/context/playground-workflow-run-provider';
 import { WorkflowSelectedStepProvider } from '@mastra/playground-ui/domains/workflows/context/workflow-selected-step-context';
@@ -12,14 +11,14 @@ import { KeyboardScope } from '@mastra/playground-ui/keyboard/keyboard-shortcuts
 import { useKeydown } from '@mastra/playground-ui/keyboard/use-keydown';
 import { useWorkflow } from '@mastra/react/hooks/workflows';
 import { useMatch, useNavigate, useParams } from 'react-router';
+import { WorkflowSidePanel } from './components/workflow-side-panel/workflow-side-panel';
 import { WorkflowRunCopyAction, WorkflowRunCrumb } from './workflow-crumbs';
 import { WorkflowHeader } from './workflow-header';
+import { WorkflowLoadErrorToast } from './workflow-load-error-toast';
 import { PageBreadcrumbs } from '@/components/ui/page-breadcrumbs';
-import { usePermissions } from '@/domains/auth/hooks/use-permissions';
 import { useHasObservability } from '@/domains/configuration/hooks/use-has-observability';
 import { navCrumb, workflowCrumb } from '@/domains/navigation/crumbs';
 import type { CrumbDef } from '@/domains/navigation/crumbs';
-import { WorkflowRunActions } from '@/domains/run-options/components/workflow-run-actions';
 import { WorkflowPageTabs } from '@/domains/workflows/components/workflow-page-tabs';
 import type { WorkflowPageTab } from '@/domains/workflows/components/workflow-page-tabs';
 
@@ -51,7 +50,11 @@ function WorkflowRoute({ children }: { children: React.ReactNode }) {
   // Match the child segment rather than searching the pathname, so a workflow whose id is
   // itself "traces" or "schedules" doesn't get the wrong tab highlighted.
   const tabMatch = useMatch('/workflows/:workflowId/:tab/*');
-  const { isLoading: isWorkflowLoading } = useWorkflow({
+  const {
+    data: workflow,
+    isPending: isWorkflowPending,
+    error: workflowError,
+  } = useWorkflow({
     workflowId: workflowId,
     requestContext: useEntityRequestContext('workflow', workflowId!)[0],
     queryOptions: { enabled: Boolean(workflowId) },
@@ -71,7 +74,7 @@ function WorkflowRoute({ children }: { children: React.ReactNode }) {
       <PageLayout variant="page" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
         <h1 className="sr-only">{workflowId}</h1>
         <div className="flex h-full flex-col items-center justify-center">
-          <Txt variant="body" tone="ink" className="text-center">
+          <Txt variant="body" tone="ink" align="center">
             No workflow ID provided
           </Txt>
         </div>
@@ -79,7 +82,7 @@ function WorkflowRoute({ children }: { children: React.ReactNode }) {
     );
   }
 
-  if (isWorkflowLoading && activeTab === 'graph') {
+  if (isWorkflowPending && activeTab === 'graph') {
     return (
       <PageLayout variant="page" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
         <h1 className="sr-only">{workflowId}</h1>
@@ -87,6 +90,11 @@ function WorkflowRoute({ children }: { children: React.ReactNode }) {
       </PageLayout>
     );
   }
+
+  // The panel needs the workflow: when its details fail to load, the graph shows without it.
+  const sidePanel = workflow ? (
+    <WorkflowSidePanel workflowId={workflowId} workflow={workflow} runId={runId} />
+  ) : undefined;
 
   const page = (content: React.ReactNode) => (
     <PageLayout
@@ -110,13 +118,8 @@ function WorkflowRoute({ children }: { children: React.ReactNode }) {
         <WorkflowStepDetailProvider key={workflowId}>
           <PlaygroundWorkflowRunProvider workflowId={workflowId} initialRunId={runId}>
             <WorkflowSelectedStepProvider>
-              {page(
-                <WorkflowLayoutUI
-                  leftSlot={<PlaygroundWorkflowInformation workflowId={workflowId} initialRunId={runId} />}
-                >
-                  {children}
-                </WorkflowLayoutUI>,
-              )}
+              {workflowError && !workflow && <WorkflowLoadErrorToast error={workflowError} />}
+              {page(<WorkflowLayoutUI leftSlot={sidePanel}>{children}</WorkflowLayoutUI>)}
             </WorkflowSelectedStepProvider>
           </PlaygroundWorkflowRunProvider>
         </WorkflowStepDetailProvider>
@@ -124,21 +127,5 @@ function WorkflowRoute({ children }: { children: React.ReactNode }) {
         page(children)
       )}
     </KeyboardScope>
-  );
-}
-
-function PlaygroundWorkflowInformation({ workflowId, initialRunId }: { workflowId: string; initialRunId?: string }) {
-  const [requestContext] = useEntityRequestContext('workflow', workflowId);
-  const { canExecute, canDelete } = usePermissions();
-
-  return (
-    <WorkflowInformation
-      workflowId={workflowId}
-      initialRunId={initialRunId}
-      requestContext={requestContext}
-      runActionsSlot={ctx => <WorkflowRunActions workflowId={workflowId} {...ctx} />}
-      canExecute={canExecute('workflows')}
-      canDelete={canDelete('workflows')}
-    />
   );
 }

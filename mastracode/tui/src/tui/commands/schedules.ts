@@ -15,6 +15,7 @@ import type {
   ThreadScheduler,
   ThreadScheduleSource,
 } from '@mastra/code-sdk/schedules';
+import { formatDuration } from '../format-duration.js';
 import { askModalQuestion } from '../modal-question.js';
 import type { SlashCommandContext } from './types.js';
 
@@ -60,20 +61,17 @@ export function formatNextFire(nextFireAt: number, now = Date.now()): string {
   const time = at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
   const sameDay = at.toDateString() === new Date(now).toDateString();
   const when = sameDay ? time : `${at.toLocaleDateString([], { month: 'short', day: 'numeric' })} ${time}`;
-  const totalSeconds = Math.max(0, Math.ceil((nextFireAt - now) / 1000));
-  const hours = Math.floor(totalSeconds / 3600);
-  const minutes = Math.floor((totalSeconds % 3600) / 60);
-  const seconds = totalSeconds % 60;
-  const delta = hours
-    ? `${hours}h${minutes ? ` ${minutes}m` : ''}`
-    : minutes
-      ? `${minutes}m${seconds ? ` ${seconds}s` : ''}`
-      : `${seconds}s`;
+  // Round up so a fire due in 0.4s reads "in 1s", not "in 0s".
+  const delta = formatDuration(Math.ceil((nextFireAt - now) / 1000) * 1000);
   return `${when} (in ${delta})`;
 }
 
 function scheduleLabel(schedule: ThreadSchedule): string {
-  const timing = schedule.status === 'paused' ? 'paused' : `next at ${formatNextFire(schedule.nextFireAt)}`;
+  const timing = schedule.blockedLocally
+    ? 'disabled on this device; recreate locally'
+    : schedule.status === 'paused'
+      ? 'paused'
+      : `next at ${formatNextFire(schedule.nextFireAt)}`;
   return `${shortScheduleId(schedule.id)}  every ${schedule.trigger.interval.label} · ${timing}`;
 }
 
@@ -95,7 +93,7 @@ export async function handleSchedulesCommand(ctx: SlashCommandContext, args: str
 
   // A pending /new thread has no schedules yet; don't show the old thread's.
   const { threadId } = ctx.state.pendingNewThread ? {} : await resolveThread(ctx);
-  const schedules = threadId ? scheduler.list({ threadId }) : [];
+  const schedules = threadId ? await scheduler.list({ threadId }) : [];
   const rows = new Map(schedules.map(schedule => [scheduleLabel(schedule), schedule]));
 
   const picked = await askModalQuestion(ctx.state.ui, {
@@ -133,9 +131,12 @@ async function createScheduleFlow(ctx: SlashCommandContext, scheduler: ThreadSch
   if (!trigger) return;
 
   const summary = `every ${trigger.interval.label} — ${describeScheduleSource(source)}`;
+  const lifetime = scheduler.persistent
+    ? 'It survives restarts and fires only while this thread is selected.'
+    : 'It ends when Mastra Code exits.';
   const confirm = await askModalQuestion(ctx.state.ui, {
     title: 'Schedules',
-    question: `Create schedule ${summary}?\nIt fires on clock boundaries and lasts until this Mastra Code session exits.`,
+    question: `Create schedule ${summary}?\n${lifetime}`,
     options: [{ label: 'Create' }, { label: 'Cancel' }],
     allowCustomResponse: false,
   });
@@ -153,7 +154,7 @@ async function createScheduleFlow(ctx: SlashCommandContext, scheduler: ThreadSch
     ctx.showError('Schedules need an active thread. Send a message first, then try again.');
     return;
   }
-  const schedule = scheduler.create(
+  const schedule = await scheduler.create(
     { ...source, trigger },
     { threadId: target.threadId, resourceId: target.resourceId },
   );
@@ -266,11 +267,17 @@ async function manageScheduleFlow(
 
   switch (action) {
     case 'Pause':
-      scheduler.pause(schedule.id);
+      if (!(await scheduler.pause(schedule.id))) {
+        ctx.showError('Schedule no longer exists.');
+        return;
+      }
       ctx.showInfo(`Paused schedule ${id}.`);
       return;
     case 'Resume':
-      scheduler.resume(schedule.id);
+      if (!(await scheduler.resume(schedule.id))) {
+        ctx.showError('Schedule no longer exists.');
+        return;
+      }
       ctx.showInfo(`Resumed schedule ${id}.`);
       return;
     case 'Run now':
@@ -295,7 +302,10 @@ async function manageScheduleFlow(
         allowCustomResponse: false,
       });
       if (confirm !== 'Delete') return;
-      scheduler.delete(schedule.id);
+      if (!(await scheduler.delete(schedule.id))) {
+        ctx.showError('Schedule no longer exists.');
+        return;
+      }
       ctx.showInfo(`Deleted schedule ${id}.`);
       break;
     }

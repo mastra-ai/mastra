@@ -86,7 +86,7 @@ export class AudioStreamManager {
     }
 
     const currentStream = this.speakerStreams.get(currentResponseId);
-    return currentStream ? (currentStream as NodeJS.ReadableStream) : null;
+    return currentStream ? currentStream : null;
   }
 
   /**

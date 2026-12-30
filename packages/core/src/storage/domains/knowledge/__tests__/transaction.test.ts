@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { InMemoryDB } from '../../inmemory-db';
 import { KnowledgeStorage, KnowledgeUnsupportedCapabilityError } from '../base';
@@ -23,6 +23,21 @@ async function setup() {
 // The real-database contract (a second reader, importer rows in the same transaction) runs against
 // LibSQL and Postgres in stores/_test-utils. In memory, transactions roll back by snapshot.
 describe('InMemoryKnowledgeStorage.transaction', () => {
+  it('takes no rollback snapshot for a read, and one for each write', async () => {
+    const { store, scopeId } = await setup();
+    const page = await store.createPage({ parentId: scopeId, key: 'alpha', name: 'Alpha', provenance: who });
+    const snapshots = vi.spyOn(store.sequences!, 'snapshot');
+    await store.transaction(async tx => {
+      snapshots.mockClear();
+      await tx.getPage({ id: page.id, read: 'all' });
+      await tx.listChildPages({ parentId: scopeId, read: 'all' });
+      await tx.searchPages({ query: 'alpha', read: 'all' });
+      expect(snapshots).not.toHaveBeenCalled();
+      await tx.createPage({ parentId: scopeId, key: 'beta', name: 'Beta', provenance: who });
+      expect(snapshots).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it('commits every write when the operation resolves', async () => {
     const { store, scopeId, keys } = await setup();
     await store.transaction(async tx => {

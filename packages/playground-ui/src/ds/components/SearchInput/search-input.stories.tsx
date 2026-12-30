@@ -38,6 +38,25 @@ export const Small: Story = {
   render: args => <ControlledSearch {...args} />,
 };
 
+/** Rests as a ghost icon button at the end of a toolbar and opens into the field, in room kept for it. */
+function ToolbarSearch(props: Pick<SearchInputProps, 'label' | 'placeholder' | 'size'>) {
+  const [value, setValue] = useState('');
+
+  return (
+    <div className="flex w-120 items-center justify-between gap-4">
+      <Button size="sm">All cards</Button>
+      <div className="flex w-60 justify-end">
+        <SearchInput {...props} collapsible value={value} onValueChange={setValue} />
+      </div>
+    </div>
+  );
+}
+
+export const ExpandsFromButton: Story = {
+  args: { label: 'Search cards', placeholder: 'Search cards', size: 'sm' },
+  render: args => <ToolbarSearch {...args} />,
+};
+
 function CollapsibleSearch(props: Pick<SearchInputProps, 'label' | 'placeholder'>) {
   const [open, setOpen] = useState(false);
   const [value, setValue] = useState('');

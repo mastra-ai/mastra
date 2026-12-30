@@ -164,6 +164,13 @@ export const LIST_CHANNEL_INSTALLATIONS_ROUTE = createRoute({
     try {
       const channel = await getChannelOrThrow(mastra, platform);
 
+      // Prefer a storage-only read: an interactive listing must not wait on
+      // provider initialization (adapter restore, agent construction, drift checks).
+      const storage = mastra.getStorage?.();
+      if (channel.listInstallationsFromStorage && storage) {
+        return await channel.listInstallationsFromStorage(storage);
+      }
+
       if (!channel.listInstallations) {
         return [];
       }

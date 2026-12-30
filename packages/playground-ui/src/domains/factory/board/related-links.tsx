@@ -38,15 +38,11 @@ export function RelatedItemLink({
   const content = (
     <>
       {icon}
-      <Txt as="span" variant="meta" className="min-w-0 flex-1 truncate">
+      <Txt as="span" variant="meta" truncate className="min-w-0 flex-1">
         {label}
       </Txt>
       {live && (
-        <IconChatBubble7
-          data-live-session-indicator
-          className="size-icon-xs shrink-0 text-badge-green-indicator"
-          aria-hidden
-        />
+        <IconChatBubble7 data-live-session-indicator tone="green" className="size-icon-xs shrink-0" aria-hidden />
       )}
     </>
   );
@@ -95,7 +91,7 @@ export function UpstreamLinks({ links }: { links: readonly UpstreamLink[] }) {
       className={cn('text-muted-foreground', RELATED_ITEM_LINK_CLASS)}
     >
       {link.icon}
-      <Txt as="span" variant="meta" className="min-w-0 truncate">
+      <Txt as="span" variant="meta" truncate className="min-w-0">
         {link.label}
       </Txt>
     </a>
@@ -128,7 +124,8 @@ export function RelatedCardLink({
       icon={icon}
       variant="ghost"
       size="sm"
-      className="w-full justify-start"
+      align="start"
+      className="w-full"
       aria-label={ariaLabel}
       render={<Link href={href} />}
     >

@@ -377,4 +377,31 @@ export class ScoresSpanner extends ScoresStorage {
       );
     }
   }
+
+  async listScoresByTrace({
+    traceId,
+    pagination,
+    filters,
+  }: {
+    traceId: string;
+    pagination: StoragePagination;
+    filters?: ScoreTenancyFilters;
+  }): Promise<ListScoresResponse> {
+    try {
+      const conditions = [`${quoteIdent('traceId', 'column name')} = @traceId`];
+      const params: Record<string, any> = { traceId };
+      applyTenancyFilters(conditions, params, filters);
+      return await this.listScoresByConditions(conditions, params, pagination);
+    } catch (error) {
+      throw new MastraError(
+        {
+          id: createStorageErrorId('SPANNER', 'LIST_SCORES_BY_TRACE', 'FAILED'),
+          domain: ErrorDomain.STORAGE,
+          category: ErrorCategory.THIRD_PARTY,
+          details: { traceId },
+        },
+        error,
+      );
+    }
+  }
 }

@@ -109,7 +109,7 @@ describe('startDevServer - inspect flag integration', () => {
     });
 
     it('should track factory dev analytics command when factory is set', async () => {
-      const { analytics } = await import('../..');
+      const { analytics } = await import('../../index');
       const { startDevServer } = await import('./start-dev-server');
 
       await startDevServer({
@@ -127,7 +127,7 @@ describe('startDevServer - inspect flag integration', () => {
     });
 
     it('should track dev analytics command when factory is not set', async () => {
-      const { analytics } = await import('../..');
+      const { analytics } = await import('../../index');
       const { startDevServer } = await import('./start-dev-server');
 
       await startDevServer({

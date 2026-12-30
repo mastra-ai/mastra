@@ -3,11 +3,13 @@ import { RequestContext } from '@mastra/core/request-context';
 import type { MastraWorker, WorkerDeps } from '@mastra/core/worker';
 import { Hono } from 'hono';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-
 import { createBoardRegistry } from '../../../boards/index.js';
 import { createStateSigner } from '../../../state-signing.js';
+
 import type { IntegrationContext } from '../../base.js';
 import { EXTERNAL_SOURCE_MISSING_KEY } from '../../issue-reconciler.js';
+import { defaultLinearRules } from '../../linear/default-rules.js';
+import type { LinearEventRules } from '../../linear/default-rules.js';
 import { attachLinearIssueReconciler } from '../../linear/issue-reconciler.js';
 import { buildPlatformConnectRoutes } from '../connect/routes.js';
 import { createPlatformStorageForTests, mountApiRoutes } from '../test-utils.js';
@@ -57,9 +59,19 @@ function createIntegration(config: PlatformLinearIntegrationConfig = {}): Platfo
   return new PlatformLinearIntegration({ connect: fake.platform.connect(), ...config });
 }
 
-async function setup(options: { config?: PlatformLinearIntegrationConfig; auth?: ReturnType<typeof fakeAuth> } = {}) {
+async function setup(
+  options: {
+    config?: PlatformLinearIntegrationConfig;
+    auth?: ReturnType<typeof fakeAuth>;
+    rules?: Partial<LinearEventRules>;
+  } = {},
+) {
   const seed = await createPlatformStorageForTests();
   const integration = createIntegration(options.config);
+  // Integrations always run their built-in handlers; a test swaps one in to record what reaches it.
+  if (options.rules) {
+    Object.defineProperty(integration, 'rules', { value: Object.freeze({ ...defaultLinearRules, ...options.rules }) });
+  }
   const auth = options.auth ?? fakeAuth();
   const sourceControl = seed.sourceControl.forIntegration('linear');
   const runtime = { configVersion: 'v1', workItems: seed.workItems, boards: createBoardRegistry() };
@@ -128,8 +140,8 @@ describe('PlatformLinearIntegration', () => {
           mode: 'platform',
           connected: healthy,
           workspaces: expect.arrayContaining([{ id: 'old', name: 'Mastra', urlKey: null, connected: false }]),
-          requiresFreshConnect: [
-            { connectionId: old, accountLabel: 'Mastra', linearWorkspaceId: 'old', requiresFreshConnect: true },
+          requiresReconnect: [
+            { connectionId: old, accountLabel: 'Mastra', linearWorkspaceId: 'old', reconnectable: true },
           ],
         });
       },
@@ -765,9 +777,7 @@ describe('PlatformLinearIntegration', () => {
       await expect(integration.intake.inventory()).resolves.toEqual({
         workspaces: [],
         duplicates: [],
-        unusable: [
-          { connectionId: revoked, accountLabel: 'Acme', linearWorkspaceId: null, requiresFreshConnect: true },
-        ],
+        unusable: [{ connectionId: revoked, accountLabel: 'Acme', linearWorkspaceId: null }],
         // A provider 409 is a failed lookup, retried later, not a fresh connect.
         unidentified: [{ connectionId: 'conn-workspace-2', error: expect.any(String) }],
       });
@@ -926,14 +936,14 @@ describe('PlatformLinearIntegration', () => {
     await expect(integration.intake.getIssue({ connection: oauth, issueId: 'ENG-404' })).resolves.toBeNull();
   });
 
-  it('refuses to report an unscoped issue as gone while a connection needs a fresh connect', async () => {
+  it('refuses to report an unscoped issue as gone while a connection needs to be reconnected', async () => {
     fake.connect(linearWorkspace());
-    fake.connect(linearWorkspace('workspace-2'), { status: 'needs_reauth' });
+    fake.connect(linearWorkspace('workspace-2', { name: 'Other' }), { status: 'needs_reauth' });
     const integration = createIntegration();
     await integration.migration.refreshStatus();
     await expect(integration.intake.getIssue({ connection: oauth, issueId: 'ENG-404' })).rejects.toMatchObject({
       status: 401,
-      message: expect.stringContaining('fresh connect'),
+      message: expect.stringContaining('need to be reconnected'),
     });
   });
 
@@ -1151,6 +1161,54 @@ describe('PlatformLinearIntegration', () => {
     fake.connect(linearWorkspace(), { connectionId: 'conn-fresh', connectedAt: '2026-11-01T00:00:00.000Z' });
     integration.invalidateConnections();
     await expect(integration.intake.getIssue({ connection: oauth, issueId: 'ENG-404' })).resolves.toBeNull();
+  });
+
+  it('ignores expired duplicates of a connected workspace after a restart', async () => {
+    for (const connectionId of ['conn-stale-a', 'conn-stale-b', 'conn-stale-c']) {
+      fake.setStatus(fake.connect(linearWorkspace(), { connectionId }), 'needs_reauth');
+    }
+    fake.connect(linearWorkspace(), { connectionId: 'conn-working' });
+    const integration = createIntegration(); // Has never seen the expired ones work.
+    await integration.migration.refreshStatus();
+
+    await expect(integration.intake.getIssue({ connection: oauth, issueId: 'ENG-404' })).resolves.toBeNull();
+  });
+
+  it.each([
+    [
+      'listing workspaces',
+      async (integration: ReturnType<typeof createIntegration>) => (await integration.listWorkspaces())[0],
+    ],
+    [
+      'handling an event',
+      (integration: ReturnType<typeof createIntegration>) => integration.intake.connectionWorkspace('conn-1'),
+    ],
+  ])('identifies a connection reconnected to another workspace again when %s', async (_when, workspaceOf) => {
+    const connectionId = fake.connect(linearWorkspace(), { connectionId: 'conn-1' });
+    const integration = createIntegration();
+    await integration.listWorkspaces();
+    fake.setStatus(connectionId, 'needs_reauth');
+    integration.invalidateConnections();
+    await integration.intake.inventory();
+
+    // The platform keeps the connection's id and `connectedAt` across a reconnect.
+    fake.platform.orgConnections.length = 0;
+    fake.connect(linearWorkspace('workspace-2', { name: 'Other' }), { connectionId });
+    integration.invalidateConnections();
+
+    await expect(workspaceOf(integration)).resolves.toMatchObject({ linearWorkspaceId: 'workspace-2' });
+  });
+
+  it("says a migrated connection can't be reconnected in place", async () => {
+    fake.addLegacy(linearWorkspace());
+    const { app, integration } = await setup();
+    await integration.migration.run('boot');
+    fake.setStatus('conn-migrated-workspace-1', 'needs_reauth');
+    integration.invalidateConnections();
+
+    await expect((await app.request('/web/linear/status')).json()).resolves.toMatchObject({
+      requiresReconnect: [{ connectionId: 'conn-migrated-workspace-1', reconnectable: false }],
+    });
   });
 
   it('keeps a pre-migration reconcile from marking a card missing, so the post-migration reconcile refreshes it', async () => {
@@ -1709,7 +1767,7 @@ describe('PlatformLinearIntegration', () => {
   it('runs custom Linear rules on Platform issues from the sweep, not from board reads', async () => {
     fake.connect(linearWorkspace());
     const onEvent = vi.fn();
-    const { app, seed, ctx, integration } = await setup({ config: { rules: { issueObserved: onEvent } } });
+    const { app, seed, ctx, integration } = await setup({ rules: { issueObserved: onEvent } });
     const projectRecord = await seed.projects.create({ orgId: 'org-1', userId: 'user-1', input: { name: 'Acme app' } });
     await seed.intake.saveConfig({
       orgId: 'org-1',

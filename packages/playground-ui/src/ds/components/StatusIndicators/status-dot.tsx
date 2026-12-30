@@ -50,7 +50,7 @@ function StatusDotPopoverInner<T>({
           side="top"
           align="start"
           sideOffset={6}
-          className="w-auto max-w-xs px-2.5 py-1.5 text-meta text-foreground"
+          className="w-auto max-w-xs px-3 py-1.5 text-meta text-foreground"
           onMouseEnter={onHoverOpen}
           onMouseLeave={onHoverScheduleClose}
         >

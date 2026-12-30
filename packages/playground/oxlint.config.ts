@@ -1,4 +1,4 @@
-import { copyRuleExclusions, pageRules, recommended as playgroundUiRules } from '@mastra/playground-ui/oxlint';
+import { recommended } from '@mastra/playground-ui/oxlint';
 import { defineConfig } from 'oxlint';
 import rootConfig from '../../oxlint.config.ts';
 
@@ -59,9 +59,21 @@ const E2E_BDD_MESSAGE =
   "Outer test.describe = the unit, inner test.describe('when …') = ONE precondition, each test = ONE outcome. " +
   'See the e2e-tests-studio skill.';
 
+// Drawn straight from the library, text would miss what playground-ui gives every other text.
+const markdownImportRule: ['error', { paths: { name: string; message: string }[] }] = [
+  'error',
+  {
+    paths: [
+      {
+        name: 'react-markdown',
+        message: 'Draw markdown with `MarkdownRenderer` from `@mastra/playground-ui/components/MarkdownRenderer`.',
+      },
+    ],
+  },
+];
+
 export default defineConfig({
-  extends: [rootConfig],
-  jsPlugins: ['@mastra/playground-ui/oxlint'],
+  extends: [rootConfig, recommended],
   ignorePatterns: [
     'e2e/kitchen-sink/**',
     'e2e/scripts/**',
@@ -71,10 +83,7 @@ export default defineConfig({
     'e2e/tests/__utils__/**',
   ],
   rules: {
-    'playground-ui/icon-button-size': 'error',
-    'playground-ui/button-icon-prop': 'error',
-    'playground-ui/button-loading': 'error',
-    'playground-ui/no-barrel-imports': 'error',
+    'no-restricted-imports': markdownImportRule,
     'typescript/no-unnecessary-type-assertion': 'error',
     'typescript/no-unnecessary-template-expression': 'error',
     'typescript/no-unnecessary-type-arguments': 'error',
@@ -91,35 +100,25 @@ export default defineConfig({
   },
   overrides: [
     {
-      files: ['src/**/*.{ts,tsx}'],
-      rules: playgroundUiRules,
-    },
-    copyRuleExclusions,
-    {
-      files: ['src/pages/**/*.tsx'],
-      rules: pageRules,
+      // The root config turns the rule off in tests.
+      files: ['**/__tests__/**', '**/*.{test,spec}.*'],
+      rules: { 'no-restricted-imports': markdownImportRule },
     },
     {
+      // Outside pages, a centred max-w-* column is a reading measure inside a panel (chat, form, call).
+      files: ['**/*'],
+      excludeFiles: ['src/pages/**'],
+      rules: { 'playground-ui/no-page-width': 'off' },
+    },
+    {
+      // A skill reads as a document: an 80ch reading measure, not a page column.
       files: ['src/pages/agent-builder/skills/view.tsx'],
       rules: { 'playground-ui/no-page-width': 'off' },
     },
     {
-      files: ['src/**/*.{test,spec}.*', 'src/**/*.stories.*', 'src/**/__tests__/**'],
-      rules: {
-        'playground-ui/text-role': 'off',
-        'playground-ui/txt-tone': 'off',
-        'playground-ui/font-mono': 'off',
-        'playground-ui/icon-size-from-parent': 'off',
-      },
-    },
-    {
       // Test stubs aren't UI people see.
       files: ['src/**/*.{test,spec}.*', 'src/**/__tests__/**'],
-      rules: {
-        'mastra/sentence-case-labels': 'off',
-        'playground-ui/placeholder-text': 'off',
-        'playground-ui/date-locale': 'off',
-      },
+      rules: { 'mastra/sentence-case-labels': 'off' },
     },
     {
       files: ['src/**/*.{test,spec}.{ts,tsx}'],

@@ -19,7 +19,6 @@ import './composer-status.css';
 export type ComposerProps = ComponentProps<'form'>;
 
 export interface ComposerInputProps extends ComponentProps<'textarea'> {
-  variant?: 'inline' | 'textarea';
   maxHeight?: string;
 }
 
@@ -67,8 +66,6 @@ export function ComposerBox({ children, className, sendingPulseKey = 0, ...props
   );
 }
 
-export type ComposerTone = 'default' | 'green' | 'purple' | 'orange';
-
 export interface ComposerRingProps extends ComponentProps<'div'> {
   busy?: boolean;
 }
@@ -98,26 +95,22 @@ export function ComposerRing({ busy = false, className, children, ...props }: Co
   );
 }
 
+/**
+ * The draft's attachments, in one row 12px apart and 8px in from the box's edge. Wrap it in a horizontal
+ * `ScrollArea` when the row can outgrow the composer.
+ */
 export function ComposerAttachments({ className, ...props }: ComponentProps<'div'>) {
   return (
     <div
       role="region"
       data-slot="composer-attachments"
-      className={cn('mx-auto w-full max-w-3xl pb-2', className)}
+      className={cn('flex w-full items-center gap-3 p-2', className)}
       {...props}
     />
   );
 }
 
-export function ComposerInput({
-  ref,
-  className,
-  variant = 'inline',
-  maxHeight,
-  autoComplete,
-  placeholder,
-  ...props
-}: ComposerInputProps) {
+export function ComposerInput({ ref, className, maxHeight, autoComplete, placeholder, ...props }: ComposerInputProps) {
   const shellInputRef = use(ChatShellComposerInputContext);
   const ownRef = useRef<HTMLTextAreaElement>(null);
   const inputRef = useMemo(() => mergeRefs(ref, shellInputRef, ownRef), [ref, shellInputRef]);
@@ -126,14 +119,12 @@ export function ComposerInput({
     ownRef.current?.dispatchEvent(new Event(COMPOSER_FIT_EVENT, { bubbles: true }));
   }, [props.value, placeholder]);
   return (
-    <ScrollArea maxHeight={maxHeight ?? (variant === 'textarea' ? '16rem' : '13rem')}>
+    <ScrollArea maxHeight={maxHeight ?? '13rem'}>
       <textarea
         ref={inputRef}
         data-slot="composer-input"
-        data-variant={variant}
         className={cn(
-          'field-sizing-content w-full resize-none overflow-hidden bg-transparent px-3 pt-2.5 pb-2 text-body zoom-safe-text text-muted-foreground outline-hidden placeholder:text-placeholder focus:outline-hidden disabled:cursor-not-allowed disabled:opacity-50',
-          variant === 'textarea' ? 'min-h-28' : 'min-h-10',
+          'field-sizing-content min-h-10 w-full resize-none overflow-hidden bg-transparent px-3 pt-3 pb-2 text-body-sm zoom-safe-text text-muted-foreground outline-hidden placeholder:text-placeholder focus:outline-hidden disabled:cursor-not-allowed disabled:opacity-50',
           className,
         )}
         // A blank placeholder keeps `:placeholder-shown`, which the one-line layout reads as "no draft".
@@ -253,11 +244,3 @@ const ComposerSendingPulse = ({ pulseKey }: { pulseKey: number }) => {
     </div>
   );
 };
-
-export interface ComposerToneLabelProps extends ComponentProps<'span'> {
-  tone: ComposerTone;
-}
-
-export function ComposerToneLabel({ tone, className, ...props }: ComposerToneLabelProps) {
-  return <span data-composer-tone={tone} className={cn('composer-tone-label', className)} {...props} />;
-}

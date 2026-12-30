@@ -91,6 +91,23 @@ export const Empty: Story = {
   ),
 };
 
+/** `variant="title"` names the panel itself, in ink, its icon centred on the line. */
+export const TitleHeading: Story = {
+  render: () => (
+    <div className="h-72 w-144">
+      <DataDetailsPanel>
+        <DataDetailsPanel.Header>
+          <DataDetailsPanel.Heading variant="title">
+            <IconCodeBrackets aria-hidden="true" /> Trace signal settings
+          </DataDetailsPanel.Heading>
+          <DataDetailsPanel.CloseButton onClick={fn()} tooltip="Close settings" />
+        </DataDetailsPanel.Header>
+        <DataDetailsPanel.NoData>No signals configured yet.</DataDetailsPanel.NoData>
+      </DataDetailsPanel>
+    </div>
+  ),
+};
+
 export const Collapsed: Story = {
   render: () => (
     <div className="w-144">

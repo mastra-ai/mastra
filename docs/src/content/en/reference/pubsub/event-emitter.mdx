@@ -50,51 +50,51 @@ const pubsub = new EventEmitterPubSub(undefined, { logger })
 
 <PropertiesTable
   content={[
-  {
-    name: 'existingEmitter',
-    type: 'EventEmitter',
-    description: 'An existing Node.js EventEmitter to use for delivery. When omitted, a new EventEmitter is created.',
-    isOptional: true,
-  },
-  {
-    name: 'options',
-    type: 'EventEmitterPubSubOptions',
-    description: 'Optional configuration.',
-    isOptional: true,
-    properties: [
-      {
-        name: 'logger',
-        type: 'IMastraLogger',
-        description:
-          'Logger used to surface errors from batched delivery, such as a throwing `coalesce`. Falls back to `console.error` when omitted.',
-        isOptional: true,
-      },
-    ],
-  },
-]}
+    {
+      name: 'existingEmitter',
+      type: 'EventEmitter',
+      description: 'An existing Node.js EventEmitter to use for delivery. When omitted, a new EventEmitter is created.',
+      isOptional: true,
+    },
+    {
+      name: 'options',
+      type: 'EventEmitterPubSubOptions',
+      description: 'Optional configuration.',
+      isOptional: true,
+      properties: [
+        {
+          name: 'logger',
+          type: 'IMastraLogger',
+          description:
+            'Logger used to surface errors from batched delivery, such as a throwing `coalesce`. Falls back to `console.error` when omitted.',
+          isOptional: true,
+        },
+      ],
+    },
+  ]}
 />
 
 ## Properties
 
 <PropertiesTable
   content={[
-  {
-    name: 'supportedModes',
-    type: 'ReadonlyArray<"pull" | "push">',
-    description:
-      'Returns `["pull", "push"]`. The emitter can serve a pull-style worker or push events directly to listeners.',
-  },
-  {
-    name: 'supportsNativeBatching',
-    type: 'boolean',
-    description: 'Returns `true`. Subscribers can opt in to batched delivery with `options.batch`.',
-  },
-  {
-    name: 'supportsOffsets',
-    type: 'boolean',
-    description: 'Returns `false`. The in-memory emitter does not retain indexed event history.',
-  },
-]}
+    {
+      name: 'supportedModes',
+      type: 'ReadonlyArray<"pull" | "push">',
+      description:
+        'Returns `["pull", "push"]`. The emitter can serve a pull-style worker or push events directly to listeners.',
+    },
+    {
+      name: 'supportsNativeBatching',
+      type: 'boolean',
+      description: 'Returns `true`. Subscribers can opt in to batched delivery with `options.batch`.',
+    },
+    {
+      name: 'supportsOffsets',
+      type: 'boolean',
+      description: 'Returns `false`. The in-memory emitter does not retain indexed event history.',
+    },
+  ]}
 />
 
 ## Methods

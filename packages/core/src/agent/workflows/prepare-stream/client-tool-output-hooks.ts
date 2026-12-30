@@ -205,6 +205,11 @@ export async function applyClientToolModelOutput({
           ...part.providerMetadata,
           mastra: nextMastra,
         } as unknown as typeof part.providerMetadata;
+        // Stored history can load after this and rebuild the part, so the list keeps the mapping too.
+        messageList.setClientToolModelOutput(toolCallId, {
+          toolName,
+          ...(modelOutput != null ? { modelOutput } : {}),
+        });
       } catch (error) {
         // Client-tool mapping runs during preparation on an already-finished
         // result, outside the execution path, so log and preserve the raw result.

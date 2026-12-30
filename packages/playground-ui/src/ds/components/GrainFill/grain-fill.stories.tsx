@@ -21,7 +21,7 @@ export const Tones: Story = {
       {tones.map(tone => (
         <div key={tone} className={surfaceClassName}>
           <div className={backgroundClassName}>
-            <GrainFill tone={tone} width={464} height={200} className="absolute inset-0" />
+            <GrainFill tone={tone} width={464} height={200} />
           </div>
         </div>
       ))}
@@ -37,7 +37,7 @@ export const AnyColorToken: Story = {
       {colorTokens.map(tone => (
         <div key={tone} className={surfaceClassName}>
           <div className={backgroundClassName}>
-            <GrainFill tone={tone} width={464} height={200} className="absolute inset-0" />
+            <GrainFill tone={tone} width={464} height={200} />
           </div>
         </div>
       ))}

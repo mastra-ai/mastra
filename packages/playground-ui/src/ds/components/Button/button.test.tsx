@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import * as React from 'react';
+import { compile } from 'tailwindcss';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { DropdownMenu } from '../DropdownMenu';
@@ -25,6 +26,37 @@ describe('Button', () => {
       ]),
     );
     expect(baseClasses).not.toContain('transition-all');
+  });
+
+  it('switches a toggle in one step and keeps the color fade on a plain button', async () => {
+    render(
+      <>
+        <Button aria-pressed={false}>Unpressed</Button>
+        <Button aria-pressed>Pressed</Button>
+        <Button role="radio" aria-checked={false}>
+          Unchecked
+        </Button>
+        <Button role="radio" aria-checked>
+          Checked
+        </Button>
+        <Button>Plain</Button>
+      </>,
+    );
+    const buttons = [...document.querySelectorAll('button')];
+    const tailwind = await compile('@tailwind utilities;', { base: process.cwd() });
+    const style = document.createElement('style');
+    style.textContent = tailwind.build(buttons.flatMap(button => [...button.classList]));
+    document.head.append(style);
+
+    for (const name of ['Unpressed', 'Pressed']) {
+      expect(getComputedStyle(screen.getByRole('button', { name })).transitionProperty).toBe('none');
+    }
+    for (const name of ['Unchecked', 'Checked']) {
+      expect(getComputedStyle(screen.getByRole('radio', { name })).transitionProperty).toBe('none');
+    }
+    expect(getComputedStyle(screen.getByRole('button', { name: 'Plain' })).transitionProperty).toBe('color');
+
+    style.remove();
   });
 
   // A filled variant covers what is behind it — card text, a list row, the pill it is
@@ -242,6 +274,17 @@ describe('Button', () => {
         </TooltipProvider>,
       );
       expect(screen.getByRole('button', { name: 'Save' })).toBeTruthy();
+    });
+
+    it('keeps the visible label as the name when the label sits inside an element', () => {
+      render(
+        <TooltipProvider>
+          <Button tooltip="Clear selection">
+            <span>3 selected</span>
+          </Button>
+        </TooltipProvider>,
+      );
+      expect(screen.getByRole('button', { name: '3 selected' })).toBeTruthy();
     });
   });
 

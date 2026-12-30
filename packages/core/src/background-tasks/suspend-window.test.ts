@@ -37,8 +37,8 @@ function holdSuspendHook(manager: BackgroundTaskManager, until: () => Promise<un
   let reached!: () => void;
   const held = new Promise<void>(resolve => (reached = resolve));
   const runHooks = manager.runLocalSuspendHooks.bind(manager);
-  manager.runLocalSuspendHooks = async (task: BackgroundTask) => {
-    await runHooks(task);
+  manager.runLocalSuspendHooks = async (task: BackgroundTask, suspendRequest?: number) => {
+    await runHooks(task, suspendRequest);
     reached();
     await until();
   };

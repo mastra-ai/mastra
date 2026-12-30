@@ -14,6 +14,7 @@ export type {
   McpServerConfig,
   McpStdioServerConfig,
   McpHttpServerConfig,
+  McpServerTasksConfig,
   McpSkippedServer,
   McpServerStatus,
 } from './types.js';

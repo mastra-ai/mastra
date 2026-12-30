@@ -5,7 +5,7 @@ export interface EventRouter {
     event: Event,
     ack?: () => Promise<void>,
     nack?: () => Promise<void>,
-    extend?: () => Promise<void>,
+    extend?: () => Promise<boolean | void>,
   ): Promise<void>;
 }
 

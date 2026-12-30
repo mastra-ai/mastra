@@ -347,3 +347,40 @@ describe('InMemoryMemory swapBufferedReflectionToActive bufferedReflectionVerifi
     await expectReadsUnmarked(memory);
   });
 });
+
+describe('InMemoryMemory listThreads ties on the sort field', () => {
+  it.each([
+    {
+      direction: 'ASC' as const,
+      pages: [
+        ['a', 'b'],
+        ['c', 'd'],
+      ],
+    },
+    {
+      direction: 'DESC' as const,
+      pages: [
+        ['d', 'c'],
+        ['b', 'a'],
+      ],
+    },
+  ])('pages threads with the same createdAt in id order ($direction)', async ({ direction, pages }) => {
+    const memory = new InMemoryMemory({ db: new InMemoryDB() });
+    const createdAt = new Date('2026-01-01T00:00:00.000Z');
+    for (const id of ['d', 'b', 'a', 'c']) {
+      await memory.saveThread({ thread: { id, resourceId: 'resource', title: id, createdAt, updatedAt: createdAt } });
+    }
+
+    const read = async (page: number) =>
+      (
+        await memory.listThreads({
+          filter: { resourceId: 'resource' },
+          page,
+          perPage: 2,
+          orderBy: { field: 'createdAt', direction },
+        })
+      ).threads.map(thread => thread.id);
+
+    expect([await read(0), await read(1)]).toEqual(pages);
+  });
+});

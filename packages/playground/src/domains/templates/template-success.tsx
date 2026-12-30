@@ -20,7 +20,7 @@ export function TemplateSuccess({ name, installedEntities }: TemplateSuccessProp
       <Txt as="h2" variant="heading">
         Done!
       </Txt>
-      <Txt tone="muted" className="text-center">
+      <Txt tone="muted" align="center">
         The <b className="text-muted-foreground">{name}</b> template has been successfully installed.
         {installedEntities && installedEntities.length > 0 && (
           <>

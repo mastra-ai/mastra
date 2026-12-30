@@ -4,11 +4,14 @@ import type { MastraErrorPart } from '@mastra/core/agent/message-list';
 import type { MastraDBMessage, MastraMessagePart } from '@mastra/core/agent-controller';
 import { z } from 'zod';
 import { sentByOther } from './message-author';
+import { askUserPayload } from '@/domains/chat/tools/ask-user-payload';
 import { resumeSchemaOf } from '@/domains/chat/tools/badges/tool-resume-schema';
+import { getCodeModeSuspension } from '@/domains/chat/tools/code-mode';
 import type { ActivityStatus } from '@/ds/components/ai/activity';
 import { stripAnsi } from '@/ds/components/ai/tool-call';
-
 import type { ToolCallExit } from '@/ds/components/ai/tool-call';
+
+import { getClientMessageKey } from '@/ds/components/ThreadRail/thread-rail-turns';
 
 export interface ToolCall {
   toolCallId: string;
@@ -78,11 +81,32 @@ export type SuspensionResumeData = unknown;
 const OWN_ANSWER_CARD = new Set(['ask_user', 'submit_plan', 'request_access']);
 
 /**
+ * The suspension as its answer card sees it. A Code Mode program parked on a nested tool with its own
+ * card (`ask_user` in a program) is answered as that tool, with what it asked; the call id and prompt id
+ * stay the program's, since resuming the program hands the answer to the nested call.
+ *
+ * A nested `ask_user` whose question didn't survive (Code Mode caps the payloads it streams) stays the
+ * program's suspension, so it is answered through the nested tool's resume schema instead.
+ */
+export function suspensionToAnswer(prompt: SuspensionPrompt): SuspensionPrompt {
+  const nested = getCodeModeSuspension(prompt.suspendPayload);
+  if (!nested || !OWN_ANSWER_CARD.has(nested.call.tool)) return prompt;
+  if (nested.call.tool === 'ask_user' && !askUserPayload(nested.suspendPayload)) return prompt;
+  return { ...prompt, toolName: nested.call.tool, suspendPayload: nested.suspendPayload };
+}
+
+/**
  * The resume schema a suspension is answered through: its payload's `resumeSchema` (a Code Mode
- * payload carries its nested tool's), else the one core sent with it. None for tools with their own card.
+ * payload carries its nested tool's), else the one core sent with it. None for tools with their own
+ * card, and for `ask_user` and `request_access` nested in a Code Mode program.
  */
 export function suspensionResumeSchema(prompt: SuspensionPrompt): Record<string, unknown> | undefined {
   if (OWN_ANSWER_CARD.has(prompt.toolName)) return undefined;
+  // Every transcript answers `ask_user` in its row. `request_access` never gets a free-text form, nested
+  // or not: any answer starting with "y" grants access. A nested `submit_plan` keeps the schema form for
+  // hosts with no suspension card; a host's card unwraps the program before it asks.
+  const answering = suspensionToAnswer(prompt).toolName;
+  if (answering === 'ask_user' || answering === 'request_access') return undefined;
   return resumeSchemaOf(prompt.suspendPayload, prompt.resumeSchema);
 }
 
@@ -176,6 +200,24 @@ function toOutgoingFilePart(file: OutgoingFile): MastraMessagePart {
   };
 }
 
+/** The user's message as it shows before the server has it, keyed by its local id. */
+export function localUserMessage({
+  id,
+  text,
+  files,
+}: {
+  id: string;
+  text: string;
+  files?: OutgoingFile[];
+}): MastraDBMessage {
+  return {
+    id,
+    role: 'user',
+    createdAt: new Date(),
+    content: { format: 2, parts: [{ type: 'text', text }, ...(files ?? []).map(toOutgoingFilePart)] },
+  };
+}
+
 export function transcriptReducer(state: TranscriptState, action: Action): TranscriptState {
   switch (action.type) {
     case 'reset':
@@ -190,15 +232,7 @@ export function transcriptReducer(state: TranscriptState, action: Action): Trans
         entries: [
           ...state.entries,
           toMessageEntry(
-            {
-              id: action.id ?? createLocalMessageId(),
-              role: 'user',
-              createdAt: new Date(),
-              content: {
-                format: 2,
-                parts: [{ type: 'text', text: action.text }, ...(action.files ?? []).map(toOutgoingFilePart)],
-              },
-            },
+            localUserMessage({ id: action.id ?? createLocalMessageId(), text: action.text, files: action.files }),
             { steer: action.steer, deliveryStatus: action.steer ? 'pending' : undefined },
           ),
         ],
@@ -1159,7 +1193,8 @@ function toMessageEntry(
 
   return {
     kind: 'message',
-    id: message.id,
+    // The server echo swaps a sent message's id; keying by its client id keeps its row mounted across the swap.
+    id: getClientMessageKey(message),
     message: displayMessage,
     runtimeTools: options.runtimeTools,
     streaming: options.streaming,

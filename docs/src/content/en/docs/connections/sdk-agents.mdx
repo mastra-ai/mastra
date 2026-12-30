@@ -138,7 +138,7 @@ export const cursorSDKAgent = new CursorSDKAgent({
   sdkOptions: {
     apiKey: process.env.CURSOR_API_KEY,
     model: {
-      id: '__AI_SDK_OPENAI_MODEL_BASE__',
+      id: '__AI_SDK_OPENAI_MODEL__',
     },
     local: {
       cwd: process.cwd(),
@@ -160,7 +160,7 @@ import { CursorSDKAgent } from '@mastra/cursor'
 const cursorAgent = CursorAgent.create({
   apiKey: process.env.CURSOR_API_KEY,
   model: {
-    id: '__AI_SDK_OPENAI_MODEL_BASE__',
+    id: '__AI_SDK_OPENAI_MODEL__',
   },
   local: {
     cwd: process.cwd(),
@@ -190,7 +190,7 @@ export const cursorSDKAgent = new CursorSDKAgent({
   sdkOptions: {
     apiKey: process.env.CURSOR_API_KEY,
     model: {
-      id: '__AI_SDK_OPENAI_MODEL_BASE__',
+      id: '__AI_SDK_OPENAI_MODEL__',
     },
     local: {
       cwd: process.cwd(),
@@ -232,7 +232,7 @@ export const openaiSDKAgent = new OpenAISDKAgent({
   sdkOptions: {
     name: 'Repository assistant',
     instructions: 'Answer clearly and cite the relevant files.',
-    model: '__AI_SDK_OPENAI_MODEL_BASE__',
+    model: '__AI_SDK_OPENAI_MODEL__',
   },
 })
 ```
@@ -248,7 +248,7 @@ import { OpenAISDKAgent } from '@mastra/openai'
 const sdkAgent = new OpenAIAgent({
   name: 'Repository assistant',
   instructions: 'Answer clearly and cite the relevant files.',
-  model: '__AI_SDK_OPENAI_MODEL_BASE__',
+  model: '__AI_SDK_OPENAI_MODEL__',
 })
 
 export const openaiSDKAgent = new OpenAISDKAgent({
@@ -285,7 +285,7 @@ export const openaiSDKAgent = new OpenAISDKAgent({
   description: 'Use OpenAI Agents SDK through Mastra.',
   sdkOptions: {
     name: 'Weather assistant',
-    model: '__AI_SDK_OPENAI_MODEL_BASE__',
+    model: '__AI_SDK_OPENAI_MODEL__',
     tools: [getTemperature],
   },
 })

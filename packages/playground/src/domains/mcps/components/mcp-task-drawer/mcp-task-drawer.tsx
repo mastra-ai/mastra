@@ -31,7 +31,7 @@ export function McpTaskDrawer({ serverId }: { serverId: string }) {
     <DataPanel open={taskKey !== undefined} onClose={close} title={task?.surface ?? 'Task'}>
       <DataPanel.Header>
         <DataPanel.Heading>
-          <Icon size="sm" className="text-muted-foreground">
+          <Icon size="sm" tone="muted">
             <IconChecklist />
           </Icon>
           <span className="truncate">{task ? `${task.surface} task` : 'Task'}</span>
@@ -40,7 +40,7 @@ export function McpTaskDrawer({ serverId }: { serverId: string }) {
           <DataPanel.CloseButton icon="x" tooltip="Close task" onClick={close} />
         </DataPanel.HeaderActions>
       </DataPanel.Header>
-      <DataPanel.Content className="flex flex-col gap-4 px-3">
+      <DataPanel.Content blocks>
         {task ? (
           <McpTaskDrawerBody key={task.taskKey} serverId={serverId} task={task} />
         ) : (

@@ -2,8 +2,8 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
-import { ExperimentsList } from '..';
 import { experiments } from '../../__tests__/fixtures/experiments';
+import { ExperimentsList } from '../index';
 import { TestLinkProvider } from '@/test/link-provider';
 
 const renderList = (onDeleteExperiment?: (experimentId: string) => Promise<void>) =>

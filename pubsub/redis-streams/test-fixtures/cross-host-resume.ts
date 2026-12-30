@@ -24,6 +24,7 @@ export function addContextProbes(requestContext: RequestContext, sessionId: stri
 
 export function contextSnapshot(requestContext: RequestContext | undefined) {
   const user = requestContext?.get('mastra__user') as { id?: string } | undefined;
+  const legacyUser = requestContext?.get('user') as { id?: string } | undefined;
   const executions = requestContext?.get('mastra__durableExecutions') as
     | Record<string, { executionId?: string }>
     | undefined;
@@ -42,6 +43,7 @@ export function contextSnapshot(requestContext: RequestContext | undefined) {
     closureResult: typeof readSession === 'function' ? readSession() : undefined,
     marker: requestContext?.get('resume-marker'),
     user: user?.id,
+    legacyUser: legacyUser?.id,
     executionIds: Object.values(executions ?? {}).map(claim => claim.executionId),
   };
 }
@@ -88,6 +90,7 @@ export function createCrossHostRuntime(config: {
     model: openai('gpt-4o-mini'),
     // Each caller also gets a tool only they may use, so the log shows whose tools a step was offered.
     tools: ({ requestContext }) => {
+      log('tools-built', requestContext);
       const user = contextSnapshot(requestContext).user ?? 'anonymous';
       return {
         approve,

@@ -6,7 +6,7 @@ import { createClient } from '@libsql/client';
 import { KnowledgeStorage } from '@mastra/core/storage';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 
-import { KnowledgeLibSQL } from '.';
+import { KnowledgeLibSQL } from './index';
 
 const dir = mkdtempSync(join(tmpdir(), 'knowledge-parents-'));
 const client = createClient({ url: `file:${join(dir, 'knowledge.db')}` });

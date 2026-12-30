@@ -42,7 +42,7 @@ export function TraceSignalSettingsPanel({ onClose }: { onClose: () => void }) {
     <aside id="trace-signal-settings" aria-label="Trace signal settings" className="min-h-0">
       <DataDetailsPanel>
         <DataDetailsPanel.Header>
-          <DataDetailsPanel.Heading className="items-center text-subheading text-foreground">
+          <DataDetailsPanel.Heading variant="title">
             <IconSettingsGear5 aria-hidden="true" /> Trace signal settings
           </DataDetailsPanel.Heading>
           <DataDetailsPanel.CloseButton onClick={onClose} tooltip="Close settings" />
@@ -156,14 +156,14 @@ function TraceSignalSettingsContent() {
             <div key={definition.id} className="flex min-h-16 items-center justify-between gap-4 py-2">
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
-                  <Txt as="span" variant="caption" tone="muted" className="truncate">
+                  <Txt as="span" variant="caption" tone="muted" truncate>
                     {definition.displayLabel}
                   </Txt>
                   <Badge variant="neutral" size="sm">
                     v{definition.version}
                   </Badge>
                 </div>
-                <Txt variant="meta" tone="muted" className="truncate">
+                <Txt variant="meta" tone="muted" truncate>
                   {definition.description || definition.name}
                 </Txt>
               </div>
@@ -204,9 +204,11 @@ function TraceSignalSettingsContent() {
           ))}
         </div>
         {active.length === 0 ? (
-          <Txt variant="caption" tone="muted" className="py-3">
-            No custom signals yet.
-          </Txt>
+          <div className="py-3">
+            <Txt variant="caption" tone="muted">
+              No custom signals yet.
+            </Txt>
+          </div>
         ) : null}
       </section>
 

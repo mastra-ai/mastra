@@ -1,7 +1,9 @@
+import { useContext } from 'react';
 import type { ReactNode } from 'react';
 import { reservedSpaceClass } from '../thread/workspace-viewer/layout';
 import { chatHeaderStyle, headerCapsuleClass } from './chat-page-header';
 import { useSidebarHeaderSlots } from './use-sidebar-header-slots';
+import { WorkspacePanelContext } from './workspace-panel-context';
 import { Header } from '@/ds/components/Header';
 
 import { PageLayout } from '@/ds/components/PageLayout';
@@ -28,7 +30,7 @@ export function ChatPageLayout({
   const slots = useSidebarHeaderSlots({
     breadcrumbs: title ? (
       <div className="flex h-control-sm min-w-0 items-center gap-0.5">
-        <Txt as="h1" variant="label" tone="ink" className="min-w-0 truncate px-3">
+        <Txt as="h1" variant="label" tone="ink" truncate className="mx-3 min-w-0">
           {title}
         </Txt>
         {titleMenu}
@@ -37,6 +39,12 @@ export function ChatPageLayout({
   });
   const hasHeader = Boolean(slots.breadcrumbs || headerActions);
   const dock = headerActions && dockActions ? dockActions(headerActions) : undefined;
+  const panel = useContext(WorkspacePanelContext);
+  const covered = Boolean(panel?.docked) && panel?.cardSize === 'expanded';
+  const headerPartClass = cn(
+    'flex min-w-0 items-center transition-opacity duration-(--duration-fast) motion-reduce:transition-none',
+    covered && 'opacity-0',
+  );
 
   return (
     <div className="relative flex h-full min-h-0 flex-col" style={hasHeader ? chatHeaderStyle : undefined}>
@@ -54,12 +62,21 @@ export function ChatPageLayout({
                 : 'grid-cols-[minmax(0,1fr)_auto]',
             )}
           >
-            <Header border={false} className={cn('grid grid-cols-subgrid px-0', dock ? 'col-[1/-2]' : 'col-span-full')}>
+            <Header border={false} layout="subgrid" className={dock ? 'col-[1/-2]' : 'col-span-full'}>
               {/* One shape with or without the center, so the actions keep their state when the stage bar arrives. */}
-              <div className="flex min-w-0 items-center">
-                {slots.breadcrumbs && <div className={headerCapsuleClass}>{slots.breadcrumbs}</div>}
+              <div inert={covered} className={cn('@container', headerPartClass)}>
+                {slots.breadcrumbs && (
+                  // Squeezed to an unreadable stub, a title says nothing: it steps aside for the center.
+                  <div className={cn(headerCapsuleClass, headerCenter && '@max-[4.5rem]:hidden')}>
+                    {slots.breadcrumbs}
+                  </div>
+                )}
               </div>
-              {headerCenter ? <div className="flex min-w-0 items-center">{headerCenter}</div> : null}
+              {headerCenter ? (
+                <div inert={covered} className={headerPartClass}>
+                  {headerCenter}
+                </div>
+              ) : null}
               {dock ? null : (
                 <div className="flex min-w-0 justify-end">
                   {headerActions && <div className={cn(headerCapsuleClass, 'shrink-0')}>{headerActions}</div>}
@@ -70,9 +87,11 @@ export function ChatPageLayout({
           </div>
         </div>
       ) : null}
-      <PageLayout variant="page" body="fixed">
-        {children}
-      </PageLayout>
+      <div inert={covered} className="contents">
+        <PageLayout variant="page" body="fixed">
+          {children}
+        </PageLayout>
+      </div>
     </div>
   );
 }

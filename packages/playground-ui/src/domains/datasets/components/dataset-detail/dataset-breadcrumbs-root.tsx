@@ -14,7 +14,7 @@ export interface DatasetBreadcrumbsProps {
 export function DatasetBreadcrumbsRoot({ datasetsHref, children }: DatasetBreadcrumbsProps) {
   const { Link } = useLinkComponent();
   return (
-    <Breadcrumb label="Breadcrumb" className="min-w-0 flex-1 overflow-hidden" listClassName="min-w-0">
+    <Breadcrumb label="Breadcrumb" className="flex-1">
       <Crumb as={Link} href={datasetsHref} icon={<DatasetsIcon />}>
         Datasets
       </Crumb>

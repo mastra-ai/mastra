@@ -125,7 +125,20 @@ describe('loadSpec', () => {
   afterEach(() => {
     vi.useRealTimers()
     vi.unstubAllGlobals()
+    vi.unstubAllEnvs()
     vi.restoreAllMocks()
+  })
+
+  test('loads the committed snapshot by default without fetching', async () => {
+    vi.stubEnv('GATEWAY_OPENAPI_SPEC', '')
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+
+    const spec = await loadSpec()
+
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(spec.openapi).toMatch(/^3\./)
+    expect(() => transformSpec(spec)).not.toThrow()
   })
 
   test('falls back to the committed snapshot when the spec cannot be fetched', async () => {

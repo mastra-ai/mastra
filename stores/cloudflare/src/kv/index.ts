@@ -1,4 +1,3 @@
-import type { KVNamespace } from '@cloudflare/workers-types';
 import { ErrorCategory, ErrorDomain, MastraError } from '@mastra/core/error';
 import {
   createStorageErrorId,
@@ -8,7 +7,7 @@ import {
   TABLE_WORKFLOW_SNAPSHOT,
   TABLE_SCORERS,
 } from '@mastra/core/storage';
-import type { TABLE_NAMES, StorageDomains } from '@mastra/core/storage';
+import type { StorageDomains } from '@mastra/core/storage';
 import Cloudflare from 'cloudflare';
 import { MemoryStorageCloudflare } from './storage/domains/memory';
 import { ScoresStorageCloudflare } from './storage/domains/scores';
@@ -37,13 +36,20 @@ import type { CloudflareStoreConfig, CloudflareWorkersConfig, CloudflareRestConf
  * const workflows = await storage.getStore('workflows');
  * await workflows?.persistWorkflowSnapshot({ workflowName, runId, snapshot });
  * ```
+ *
+ * @deprecated Use `CloudflareDOStorage` from `@mastra/cloudflare/do`, `D1Store` from `@mastra/cloudflare-d1`,
+ * `PostgresStore` from `@mastra/pg` or `LibSQLStore` from `@mastra/libsql` instead. For evented workflows and agents,
+ * use storage that supports them, such as `PostgresStore`. This class still works, but KV is eventually consistent and
+ * has no conditional writes. Evented workflows throw in `createRun()`, evented agents fall back to the in-process
+ * engine, and canceling a suspended workflow run doesn't store the canceled status. Durable agents on several servers
+ * can't hold a thread in storage or reject writes from a server that lost a run.
  */
 export class CloudflareKVStorage extends MastraCompositeStore {
   stores: StorageDomains;
   private client?: Cloudflare;
   private accountId?: string;
   private namespacePrefix: string;
-  private bindings?: Record<TABLE_NAMES, KVNamespace>;
+  private bindings?: CloudflareWorkersConfig['bindings'];
 
   private validateWorkersConfig(config: CloudflareStoreConfig): asserts config is CloudflareWorkersConfig {
     if (!isWorkersConfig(config)) {
@@ -138,6 +144,6 @@ export class CloudflareKVStorage extends MastraCompositeStore {
 }
 
 /**
- * @deprecated Use CloudflareKVStorage instead
+ * @deprecated Alias of {@link CloudflareKVStorage}, which is deprecated too. See its notice for what to use instead.
  */
 export const CloudflareStore = CloudflareKVStorage;

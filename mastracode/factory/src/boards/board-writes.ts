@@ -10,7 +10,7 @@ import type { z } from 'zod';
 import { findBoardSkillProblems } from '../skills/app-skills.js';
 
 import type { EmitAuditInput } from '../storage/domains/audit/domain.js';
-import { StoredBoardError } from '../storage/domains/boards/base.js';
+import { isAppBoard, StoredBoardError } from '../storage/domains/boards/base.js';
 import type {
   BoardWriteStep,
   StoredBoardInput,
@@ -36,6 +36,7 @@ import {
   sameBoardDefinition,
   storedBoardInputSchema,
   withImplicitDefaultAgent,
+  withStoredIcons,
 } from './stored-board.js';
 import { workBoard } from './work.js';
 
@@ -52,6 +53,7 @@ export interface BoardWritesDeps {
     | 'projectAgents'
     | 'projectModelPacks'
     | 'seedFor'
+    | 'upsertsForAllProjects'
   >;
   /** Read to refuse edits that would strand cards; the retired Review board's cards leave `review` through it. */
   workItems: Pick<WorkItemsStorage, 'listShared' | 'releaseReviewCards'>;
@@ -86,6 +88,17 @@ export function issueMessage(issues: readonly z.core.$ZodIssue[]): string {
 
 const UNKNOWN_SKILL = 'but no such skill exists';
 const UPSERT_ATTEMPTS = 3;
+
+type BoardDefinition = Omit<StoredBoardInput, 'key'>;
+
+/** An app's definition declares the whole board: an icon it leaves out is one it doesn't draw. */
+function withDeclaredIcons(definition: BoardDefinition): BoardDefinition {
+  return {
+    ...definition,
+    icon: definition.icon ?? null,
+    phases: definition.phases.map(phase => ({ ...phase, icon: phase.icon ?? null })),
+  };
+}
 
 /** Storage refusals (a stale revision, a missing or existing board) as board write errors. */
 async function stored<T>(write: () => Promise<T>): Promise<T> {
@@ -224,7 +237,7 @@ export class BoardWrites {
       try {
         if (!row) {
           const inserted = await stored(() =>
-            storage.insertIfMissing(scope, board, writer.id, this.#takeReviewKey(scope, board.key, null)),
+            storage.insertIfMissing(scope, board, writer.id, this.#takeReviewKey(scope, board.key, null), true),
           );
           if (!inserted) {
             throw new BoardWriteError(409, {
@@ -237,7 +250,11 @@ export class BoardWrites {
           return 'inserted';
         }
         const { key, ...definition } = board;
-        const { written } = await this.replace(scope, key, definition, { expectedRevision: row.revision, writer });
+        const { written } = await this.replace(scope, key, withDeclaredIcons(definition), {
+          expectedRevision: row.revision,
+          writer,
+          app: true,
+        });
         return written ? 'updated' : 'unchanged';
       } catch (error) {
         const lost =
@@ -248,14 +265,24 @@ export class BoardWrites {
   }
 
   /**
-   * Replaces a board's definition at `expectedRevision`. Saving it unchanged writes nothing;
-   * `written` says whether anything was stored.
+   * Replaces a board's definition at `expectedRevision`. An icon the definition leaves out keeps the
+   * stored one, and `null` clears it. Saving it unchanged writes nothing; `written` says whether
+   * anything was stored.
    */
   async replace(
     scope: StoredBoardScope,
     key: string,
-    definition: Omit<StoredBoardInput, 'key'>,
-    { expectedRevision, writer }: { expectedRevision: number; writer: BoardWriter },
+    definition: BoardDefinition,
+    {
+      expectedRevision,
+      writer,
+      app,
+    }: {
+      expectedRevision: number;
+      writer: BoardWriter;
+      /** Whether `definition` is the app's (from `upsertBoard`); undefined keeps the board's app-board mark. */
+      app?: boolean;
+    },
   ): Promise<{ row: StoredBoardRecord; written: boolean }> {
     const { storage, boards } = this.deps;
     this.refuseCodeBoard(key, 'edit');
@@ -264,15 +291,23 @@ export class BoardWrites {
     if (seed) await boards.describe(scope);
     const row = await this.existing(scope, key);
     const input = this.validate(
-      { key, ...definition },
+      { key, ...withStoredIcons(definition, row) },
       await boards.projectSkillNames(scope),
       await boards.projectAgents(scope),
       await boards.projectModelPacks(scope),
     );
+    const takeKey = this.#takeReviewKey(scope, key, row);
     if (row.revision === expectedRevision && sameBoardDefinition(row, input)) {
+      // The app's definition, already stored without the mark (as releases before it stored it).
+      // The seed the retired Review board left stays as it is: marking it would take the key
+      // without the takeover, and the mark only keeps Work migrations off a board.
+      if (app !== undefined && isAppBoard(row.createdBy) !== app && !takeKey) {
+        const marked = await stored(() => storage.markAppBoard(scope, key, { expectedRevision, app }));
+        boards.invalidate(scope);
+        return { row: marked, written: false };
+      }
       return { row, written: false };
     }
-    const takeKey = this.#takeReviewKey(scope, key, row);
     // No card is on a seed nobody made into a board: the ones stored there are the retired board's.
     if (!takeKey) await this.#checkPhasesFree(scope, row, input.phases);
     const { key: _key, ...replacement } = input;
@@ -280,6 +315,7 @@ export class BoardWrites {
       storage.replace(scope, key, replacement, {
         expectedRevision,
         actor: writer.id,
+        app,
         before: takeKey,
       }),
     );
@@ -339,10 +375,14 @@ export class BoardWrites {
     const row = await this.existing(scope, key);
     // A board the app upserts for every project resets to the app's. Factory's Work resets to the
     // Work the project was stored with: today's for a project Factory created with it, Work with
-    // Triage for every other.
+    // Triage for every other. The board then holds the app's definition or Factory's, and is marked so.
+    // Read together, before any await, so an app registering its board meanwhile can't mark Factory's.
+    const app = boards.upsertsForAllProjects(key);
     const definition = boards.seedFor(key, row) ?? seed;
     await this.#checkPhasesFree(scope, row, definition.phases);
-    const reset = await stored(() => storage.resetTo(scope, key, definition, { expectedRevision, actor: writer.id }));
+    const reset = await stored(() =>
+      storage.resetTo(scope, key, definition, { expectedRevision, actor: writer.id, app }),
+    );
     boards.invalidate(scope);
     await this.#audit(scope, writer, 'reset', row);
     return reset;

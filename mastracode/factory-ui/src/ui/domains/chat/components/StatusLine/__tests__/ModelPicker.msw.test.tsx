@@ -61,6 +61,12 @@ const models: AvailableModelOption[] = [
   },
 ];
 
+/** Switches the open picker to another provider, from the menu under its list. */
+async function showProvider(user: ReturnType<typeof userEvent.setup>, name: string) {
+  await user.click(screen.getByRole('button', { name: /^Provider/ }));
+  await user.click(await screen.findByRole('menuitem', { name: new RegExp(name) }));
+}
+
 interface SessionPacks {
   modelPacks: ModelPack[];
   defaultModelPackId: string | null;
@@ -103,6 +109,7 @@ function renderPicker({
   sessionPolicy,
   catalog = models,
   withChangeModelAction = false,
+  sessionEnabled = true,
 }: {
   catalog?: AvailableModelOption[];
   packs?: SessionPacks;
@@ -126,6 +133,8 @@ function renderPicker({
   /** The session catalog request fails. */
   catalogFails?: boolean;
   withChangeModelAction?: boolean;
+  /** `false` while the session itself is still loading. */
+  sessionEnabled?: boolean;
 } = {}) {
   const modelSwitches: ModelSelectionRequest[] = [];
   const stateUpdates: unknown[] = [];
@@ -208,7 +217,6 @@ function renderPicker({
     ),
   );
   if (modelScope) {
-    window.__MASTRACODE_CONFIG__ = { authEnabled: true };
     server.use(
       http.get(`${TEST_BASE_URL}/auth/me`, () =>
         HttpResponse.json({ authenticated: true, user: { id: 'user-1', organizationId: 'org-1' } }),
@@ -227,7 +235,7 @@ function renderPicker({
   }
 
   const picker = (
-    <ChatSessionContext.Provider value={{ ...baseSession, kind }}>
+    <ChatSessionContext.Provider value={{ ...baseSession, kind, sessionEnabled }}>
       <ChatConnectionContext.Provider
         value={{
           status: 'ready',
@@ -269,7 +277,6 @@ function renderPicker({
 }
 
 afterEach(() => {
-  delete window.__MASTRACODE_CONFIG__;
   server.events.removeAllListeners('response:mocked');
 });
 
@@ -287,6 +294,35 @@ describe('ModelPicker', () => {
       ]);
     });
   });
+  it('warns on the Mastra Gateway that its credits ran out, with a way to add more', async () => {
+    const user = userEvent.setup();
+    server.use(
+      http.get(`${TEST_BASE_URL}/web/config/providers/mastra/credits`, () =>
+        HttpResponse.json({
+          remaining: 0,
+          unlimited: false,
+          outOfCredits: true,
+          canAddCredits: true,
+          addCreditsUrl: 'https://projects.mastra.ai/add-credits/org1',
+        }),
+      ),
+    );
+    renderPicker({
+      catalog: [
+        { id: 'mastra/openai/gpt-5-mini', provider: 'mastra', modelName: 'openai/gpt-5-mini', hasApiKey: true },
+      ],
+      modelId: 'mastra/openai/gpt-5-mini',
+    });
+
+    await user.click(await screen.findByLabelText(/^Session model/));
+
+    expect(await screen.findByText('No credits left')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Add credits' })).toHaveAttribute(
+      'href',
+      'https://projects.mastra.ai/add-credits/org1',
+    );
+  });
+
   it.each(['user', 'hybrid'] as const)(
     'shows the thread owner catalog to a collaborator in %s scope',
     async modelScope => {
@@ -403,11 +439,26 @@ describe('ModelPicker', () => {
     expect(screen.queryByRole('button', { name: /^Session model/ })).not.toBeInTheDocument();
   });
 
-  it('keeps the plain not-configured label for a personal-scoped Factory with no usable models', async () => {
+  it('keeps the trigger, disabled, for a personal-scoped Factory with no usable models', async () => {
     renderPicker({ modelScope: 'user', emptyCatalog: true });
 
-    expect(await screen.findByLabelText(/gpt-5 is not configured/i)).toHaveTextContent('not configured');
+    const trigger = await screen.findByRole('button', {
+      name: /^Session model, GPT-5 is not configured\..* Connect a provider in settings\.$/,
+    });
+    expect(trigger).toHaveAttribute('aria-disabled', 'true');
+    expect(trigger).toHaveTextContent('not configured');
     expect(screen.queryByRole('link', { name: 'needs an organization credential' })).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['configured', 'openai/gpt-5', /^Session model: GPT-5\./],
+    ['not configured', 'openai/gpt-4o-mini', /^Session model, GPT-4o Mini is not configured\./],
+  ])('keeps the trigger, disabled, for a %s model until the session is ready', async (_state, modelId, name) => {
+    renderPicker({ modelId, sessionEnabled: false });
+
+    const trigger = await screen.findByRole('button', { name });
+    expect(trigger).toHaveAttribute('aria-disabled', 'true');
+    expect(trigger).toHaveAccessibleName(/You can change the model once the session is ready\.$/);
   });
 
   it('offers to connect a personal provider when the Factory uses personal credentials', async () => {
@@ -428,14 +479,15 @@ describe('ModelPicker', () => {
     expect(screen.queryByRole('link', { name: 'Add an organization credential' })).not.toBeInTheDocument();
   });
 
-  it('shows only provider-grouped models and no model-row Default badge', async () => {
+  it("lists one provider's models at a time, with no model-row Default badge", async () => {
     const user = userEvent.setup();
     renderPicker({ packs: everydayPack('anthropic/claude-sonnet-4-6') });
 
     await user.click(await screen.findByLabelText('Session model'));
 
-    expect(screen.getByText('Anthropic')).toBeInTheDocument();
-    expect(screen.getByText('OpenAI')).toBeInTheDocument();
+    const list = await screen.findByRole('listbox');
+    expect(within(list).queryByRole('option', { name: /Claude Sonnet 4\.6/ })).not.toBeInTheDocument();
+    await showProvider(user, 'Anthropic');
     const defaultPackModel = screen.getByRole('option', { name: /Claude Sonnet 4\.6/ });
     expect(within(defaultPackModel).queryByText('Default')).not.toBeInTheDocument();
   });
@@ -500,6 +552,7 @@ describe('ModelPicker', () => {
     });
 
     await openThinking(user, 'Thinking: Max (this session)');
+    await showProvider(user, 'OpenAI');
     await user.click(screen.getByRole('option', { name: /GPT-5/ }));
     await waitForMutationsIdle(client);
 
@@ -597,6 +650,7 @@ describe('ModelPicker', () => {
     const { client } = renderPicker({ modelId: 'anthropic/claude-sonnet-4-6', thinkingLevel: 'high', modelSwitched });
 
     await openThinking(user, 'Thinking: High (this session)');
+    await showProvider(user, 'OpenAI');
     await user.click(screen.getByRole('option', { name: /GPT-5/ }));
 
     const sessionModel = screen.getByRole('button', { name: 'Session model' });
@@ -624,6 +678,7 @@ describe('ModelPicker', () => {
 
     await waitFor(() => expect(screen.getByRole('button', { name: 'Change model' })).toBeEnabled());
     await user.click(screen.getByRole('button', { name: 'Change model' }));
+    await showProvider(user, 'OpenAI');
     await user.click(screen.getByRole('option', { name: /GPT-5/ }));
 
     const sessionModel = await screen.findByRole('button', { name: 'Session model' });

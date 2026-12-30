@@ -1,12 +1,19 @@
+import { currentDeliveryOwnership } from '../../events/delivery-ownership';
 import type { PubSub } from '../../events/pubsub';
 import type { Event } from '../../events/types';
+import type { IMastraLogger } from '../../logger';
 import type { Mastra } from '../../mastra';
 import { createRunScope, createRunScopeKey } from '../../mastra/run-scope';
 import { RequestContext } from '../../request-context';
 import type { Agent } from '../agent';
 import { AGENT_STREAM_TOPIC, AgentStreamEventTypes } from '../streams/constants';
 import type { AgentStreamProducer, AgentStreamPublisher } from '../streams/publisher';
-import { durableReplayOwnerKey, readAgentRunRecord } from '../streams/run-records';
+import {
+  durableReplayOwnerKey,
+  durableReplayProducerKey,
+  readAgentRunRecord,
+  writeDurableReplayProducer,
+} from '../streams/run-records';
 import type { AgentStreamEvent } from '../streams/types';
 import { agentThreadStreamRuntime } from '../thread-stream-runtime';
 import {
@@ -100,17 +107,70 @@ function resolveExecutionPublisher({
   };
 }
 
+type ResolvedExecutionPublisher = NonNullable<ReturnType<typeof resolveExecutionPublisher>>;
+
+/** Each shared producer's recording wrapper, so every resolution of a run's producer returns the same handle. */
+const recordingProducers = new WeakMap<AgentStreamProducer, AgentStreamProducer>();
+
+/**
+ * Before a worker's first frame of a run lands in its cache, record who may replay it there. With per-process caches
+ * the starting process's owner record never reaches this cache, and storage v2 deletes the workflow rows a reader
+ * could fall back to once the run finishes, so without it the frames this process holds cannot be replayed (COR-1732).
+ */
+function recordingProducer(
+  attached: AgentStreamProducer,
+  context: ResolvedExecutionPublisher,
+  runId: string,
+  agentId: string,
+  logger: IMastraLogger | undefined,
+): AgentStreamProducer {
+  const existing = recordingProducers.get(attached);
+  if (existing) return existing;
+  // Only the run's owner identity may authorize replay. A claim without it (resume, recovery, unfenced runs) must
+  // not leave a record that skips the resource and thread checks, so such workers write nothing.
+  const owner = context.executionClaim.resourceId ? context.executionClaim : context.memoryInfo;
+  if (!owner?.resourceId) {
+    recordingProducers.set(attached, attached);
+    return attached;
+  }
+  const cache = context.bus.getRunRecordCache(context.usesSharedRunLog);
+  let recorded = false;
+  const producer: AgentStreamProducer = {
+    publishEvent: (event, transport, publishOptions, beforePublish) =>
+      attached.publishEvent(event, transport, publishOptions, async () => {
+        await beforePublish?.();
+        if (recorded) return;
+        // The thread part is already written, so a failed write must not hold back the event; the next frame retries.
+        try {
+          await writeDurableReplayProducer(cache, {
+            agentId,
+            runId,
+            resourceId: owner.resourceId,
+            threadId: owner.threadId,
+          });
+          recorded = true;
+        } catch (error) {
+          logger?.warn?.(`[AgentStream:${runId}] failed to record the replay owner`, { error });
+        }
+      }),
+    detach: () => attached.detach(),
+  };
+  recordingProducers.set(attached, producer);
+  return producer;
+}
+
 /** Worker output keeps its captured execution authority and cannot settle or clean up the run. */
 export function getExecutionStreamProducer(options: ExecutionPublisherOptions): AgentStreamProducer | undefined {
   const context = resolveExecutionPublisher(options);
   if (!context) return;
   const { publisher, publisherId, runBus, requestContext, entry, createdPlaceholder } = context;
   const { runId, agentId, mastra } = options;
-  const producer = publisher.attachEventProducer({
+  const attached = publisher.attachEventProducer({
     publisherId,
     pubsub: runBus.pubsub,
     assertOwnership: () => assertExecutionNotSuperseded({ runId, agentId, mastra, requestContext }),
   });
+  const producer = recordingProducer(attached, context, runId, agentId, mastra?.getLogger());
   if (!createdPlaceholder) return producer;
   return {
     async publishEvent(event, transport, publishOptions, beforePublish) {
@@ -204,6 +264,7 @@ export function getExecutionStreamOwner(options: ExecutionPublisherOptions): Age
     record: {
       cache: bus.getRunRecordCache(usesSharedRunLog),
       key: durableReplayOwnerKey(agentId, runId),
+      replayKeys: [durableReplayProducerKey(agentId, runId)],
       agentId,
       resourceId: executionClaim.resourceId ?? memoryInfo?.resourceId,
       threadId: executionClaim.threadId ?? memoryInfo?.threadId,
@@ -361,6 +422,19 @@ export function withExecutionStreamProducer(
         ) => {
           if (topic === AGENT_STREAM_TOPIC(options.runId)) {
             const thread = producedThreadWrite({ ...options, state: threadState });
+            // A worker whose step delivery the broker gave to another consumer, for example after this process was
+            // paused, publishes nothing more: the new consumer reruns the step under the same execution claim, so no
+            // claim check tells the two apart (COR-1697).
+            const delivery = currentDeliveryOwnership();
+            const deliveryLost = () =>
+              new DurableExecutionFenceError(EXECUTION_SUPERSEDED_ERROR_ID, {
+                runId: options.runId,
+                agentId: options.agentId,
+                executionId:
+                  options.claim?.executionId ??
+                  getRunRegistryEntry(options.runId, options.mastra)?.executionFence?.claim.executionId ??
+                  '',
+              });
             const producer = getExecutionStreamProducer(options);
             if (producer) {
               try {
@@ -369,7 +443,12 @@ export function withExecutionStreamProducer(
                   event,
                   transport,
                   publishOptions,
-                  thread && (() => writeThread(thread, event)),
+                  delivery || thread
+                    ? async () => {
+                        if (delivery && !(await delivery.verify())) throw deliveryLost();
+                        if (thread) await writeThread(thread, event);
+                      }
+                    : undefined,
                 );
               } catch (error) {
                 // Like fencePubSub, a worker that lost ownership stops publishing without failing the run.
@@ -377,6 +456,7 @@ export function withExecutionStreamProducer(
                 throw error;
               }
             }
+            if (delivery && !(await delivery.verify())) return;
             // No producer to queue behind: the thread part still goes first. The event then goes on the transport,
             // which keeps the fences below; a wrapped producer would write the thread part again.
             if (thread) await writeThread(thread, event);

@@ -1,6 +1,6 @@
+import { Badge } from '@mastra/playground-ui/components/Badge';
 import { Code } from '@mastra/playground-ui/components/Code';
 import { ScrollArea } from '@mastra/playground-ui/components/ScrollArea';
-import { Txt } from '@mastra/playground-ui/components/Txt';
 import { focusRingInset } from '@mastra/playground-ui/primitives/transitions';
 
 interface CodeDisplayProps {
@@ -32,36 +32,23 @@ export function CodeDisplay({
               className={`absolute inset-0 z-10 rounded-md ${focusRingInset}`}
             />
           )}
-          <Code className="pointer-events-none text-meta whitespace-pre-wrap" code={content} />
+          <Code size="meta" overflow="wrap" className="pointer-events-none" code={content} />
           {isDraft && (
             <div className="mt-1.5">
-              <Txt
-                as="span"
-                variant="meta"
-                className="rounded-full bg-warning-subtle px-1.5 py-0.5 text-warning-subtle-foreground"
-              >
+              <Badge variant="warning" size="sm">
                 Draft: save changes to apply
-              </Txt>
+              </Badge>
             </div>
           )}
           {isCopied && (
-            <Txt
-              as="span"
-              variant="meta"
-              className="pointer-events-none absolute top-2 right-2 z-20 rounded-full bg-success-subtle px-1.5 py-0.5 text-success-subtle-foreground"
-            >
+            <Badge variant="success" size="sm" className="pointer-events-none absolute top-2 right-2 z-20">
               Copied!
-            </Txt>
+            </Badge>
           )}
-          {onCopy && (
-            <Txt
-              as="span"
-              variant="meta"
-              tone="muted"
-              className="pointer-events-none absolute top-2 right-2 z-20 rounded-full bg-muted px-1.5 py-0.5 opacity-0 transition-opacity group-hover:opacity-100"
-            >
-              Click to copy
-            </Txt>
+          {onCopy && !isCopied && (
+            <span className="pointer-events-none absolute top-2 right-2 z-20 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100">
+              <Badge size="sm">Click to copy</Badge>
+            </span>
           )}
         </div>
       </ScrollArea>

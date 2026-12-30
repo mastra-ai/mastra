@@ -80,7 +80,7 @@ export const HiddenLabel: Story = {
 
 export const Horizontal: Story = {
   render: () => (
-    <Field orientation="horizontal" className="items-baseline">
+    <Field orientation="horizontal">
       <FieldLabel className="w-24">Provider</FieldLabel>
       <FieldContent>
         <Select>
@@ -118,6 +118,18 @@ export const CodeEditors: Story = {
   ),
 };
 
+/** `fill`: the field stacks as a column so its control takes the height the field is given (an editor pane). */
+export const Fill: Story = {
+  render: () => (
+    <div className="flex h-64 flex-col">
+      <Field fill className="min-h-0 flex-1">
+        <FieldLabel>Schema (JSON)</FieldLabel>
+        <CodeEditor value={'{\n  "type": "object"\n}'} className="min-h-0 flex-1" />
+      </Field>
+    </div>
+  ),
+};
+
 export const Group: Story = {
   render: () => (
     <Fieldset>
@@ -125,11 +137,11 @@ export const Group: Story = {
       <div className="grid grid-cols-2 gap-3">
         <Field>
           <FieldLabel>Key</FieldLabel>
-          <Input className="font-mono" placeholder="OPENAI_API_KEY" />
+          <Input font="mono" placeholder="OPENAI_API_KEY" />
         </Field>
         <Field>
           <FieldLabel>Value</FieldLabel>
-          <Input className="font-mono" type="password" placeholder="sk-xxxxxxxx" />
+          <Input font="mono" type="password" placeholder="sk-xxxxxxxx" />
         </Field>
       </div>
     </Fieldset>

@@ -124,22 +124,25 @@ export async function ensureProductionEnvironment({
 }
 
 /**
- * POST /v1/auth/tokens — mint an `sk_` WorkOS org API key.
+ * POST /v1/auth/tokens — mint an `sk_` WorkOS org API key scoped to
+ * `permissions`.
  * Returns the plaintext secret; the platform never returns it again.
  */
 export async function mintOrgApiKey({
   token,
   orgId,
   keyName,
+  permissions,
 }: {
   token: string;
   orgId: string;
   keyName: string;
+  permissions: string[];
 }): Promise<string> {
   const res = await platformFetch(`${MASTRA_PLATFORM_API_URL}/v1/auth/tokens`, {
     method: 'POST',
     headers: { ...authHeaders(token, orgId), 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name: keyName }),
+    body: JSON.stringify({ name: keyName, permissions }),
   });
   if (!res.ok) {
     throw new PlatformApiError(res.status, `Failed to create API key — ${await extractError(res)}`);

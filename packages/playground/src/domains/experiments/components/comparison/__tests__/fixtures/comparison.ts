@@ -114,6 +114,7 @@ export const contenderResults: DatasetExperimentResult[] = [
 /** Per-experiment usage: totals plus per-item usage keyed by trace id. `item-b`'s contender trace has no token metrics (it errored). */
 export const baselineUsage: ExperimentUsage = {
   summary: { inputTokens: 210, outputTokens: 40, estimatedCost: 0.0025, costUnit: 'usd' },
+  judge: {},
   traces: {
     'trace-res-baseline-a': { inputTokens: 120, outputTokens: 30, estimatedCost: 0.0015, costUnit: 'usd' },
     'trace-res-baseline-b': { inputTokens: 90, outputTokens: 10, estimatedCost: 0.001, costUnit: 'usd' },
@@ -122,6 +123,7 @@ export const baselineUsage: ExperimentUsage = {
 
 export const contenderUsage: ExperimentUsage = {
   summary: { inputTokens: 200, outputTokens: 60, estimatedCost: 0.004, costUnit: 'usd' },
+  judge: {},
   traces: {
     'trace-res-contender-a': { inputTokens: 200, outputTokens: 60, estimatedCost: 0.004, costUnit: 'usd' },
   },
@@ -132,7 +134,10 @@ type MetricBreakdownResponse = Awaited<ReturnType<MastraClient['getMetricBreakdo
 const INPUT = 'mastra_model_total_input_tokens';
 const OUTPUT = 'mastra_model_total_output_tokens';
 
-/** `POST /api/observability/metrics/breakdown` per experiment, grouped by trace id and metric name. */
+/**
+ * `POST /api/observability/metrics/breakdown` per experiment, grouped by trace id, metric name and root entity type.
+ * Each experiment's LLM judge ran in its own scorer trace: $0.004 for the baseline, $0.002 for the contender.
+ */
 export const usageBreakdownByExperimentId: Record<string, MetricBreakdownResponse> = {
   [BASELINE_ID]: {
     groups: [
@@ -148,6 +153,12 @@ export const usageBreakdownByExperimentId: Record<string, MetricBreakdownRespons
         estimatedCost: 0.0005,
         costUnit: 'usd',
       },
+      {
+        dimensions: { traceId: 'judge-trace-baseline-a', name: INPUT, rootEntityType: 'scorer' },
+        value: 900,
+        estimatedCost: 0.004,
+        costUnit: 'usd',
+      },
     ],
   },
   [CONTENDER_ID]: {
@@ -156,6 +167,12 @@ export const usageBreakdownByExperimentId: Record<string, MetricBreakdownRespons
         dimensions: { traceId: 'trace-res-contender-a', name: INPUT },
         value: 200,
         estimatedCost: 0.003,
+        costUnit: 'usd',
+      },
+      {
+        dimensions: { traceId: 'judge-trace-contender-a', name: INPUT, rootEntityType: 'scorer' },
+        value: 500,
+        estimatedCost: 0.002,
         costUnit: 'usd',
       },
     ],
@@ -175,7 +192,7 @@ const makeScoreRow = (
   entityId,
   entity: { id: entityId },
   scorerId,
-  scorer: { name: scorerId },
+  scorer: { name: `Answer ${scorerId}` },
   output: null,
   score,
   reason,

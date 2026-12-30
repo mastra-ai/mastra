@@ -51,9 +51,9 @@ function McpServerRow({ server, rowProps }: { server: McpServer; rowProps?: Reco
     <DataList.RowLink to={paths.mcpServerLink(server.id)} LinkComponent={Link} {...rowProps}>
       <DataList.NameCell>{name}</DataList.NameCell>
       <DataList.DescriptionCell>{serverUrl}</DataList.DescriptionCell>
-      <DataList.TextCell className="text-center">{agentToolsCount || ''}</DataList.TextCell>
-      <DataList.TextCell className="text-center">{toolsCount || ''}</DataList.TextCell>
-      <DataList.TextCell className="text-center">{workflowToolsCount || ''}</DataList.TextCell>
+      <DataList.TextCell align="center">{agentToolsCount || ''}</DataList.TextCell>
+      <DataList.TextCell align="center">{toolsCount || ''}</DataList.TextCell>
+      <DataList.TextCell align="center">{workflowToolsCount || ''}</DataList.TextCell>
     </DataList.RowLink>
   );
 }
@@ -89,14 +89,9 @@ export function McpServersList({ mcpServers, isLoading, search = '', sort, onSor
           <DataList.TopCell>Name</DataList.TopCell>
         )}
         <DataList.TopCell>URL</DataList.TopCell>
-        <DataList.TopCellSmart long="Agents" short={<AgentIcon />} tooltip="Agent tools" className="text-center" />
-        <DataList.TopCellSmart long="Tools" short={<ToolsIcon />} tooltip="Tools" className="text-center" />
-        <DataList.TopCellSmart
-          long="Workflows"
-          short={<WorkflowIcon />}
-          tooltip="Workflow tools"
-          className="text-center"
-        />
+        <DataList.TopCellSmart long="Agents" short={<AgentIcon />} tooltip="Agent tools" align="center" />
+        <DataList.TopCellSmart long="Tools" short={<ToolsIcon />} tooltip="Tools" align="center" />
+        <DataList.TopCellSmart long="Workflows" short={<WorkflowIcon />} tooltip="Workflow tools" align="center" />
       </DataList.Top>
 
       {filteredData.length === 0 && search ? <DataList.NoMatch message="No MCP Servers match your search" /> : null}

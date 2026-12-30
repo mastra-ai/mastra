@@ -10,7 +10,7 @@ import { Txt } from '@/ds/components/Txt';
 import { IconBox } from '@/ds/icons/central/IconBox';
 import { IconServer } from '@/ds/icons/central/IconServer';
 
-const CONNECTED_ROW_CLASS = 'flex min-h-10 items-center gap-2.5 py-1.5 pr-1.5 pl-3';
+const CONNECTED_ROW_CLASS = 'flex min-h-10 items-center gap-2 py-1.5 pr-1.5 pl-3';
 
 export function ProviderRows(props: Omit<ComponentProps<'ul'>, 'className'>) {
   return <ul {...props} className="divide-y divide-border" />;
@@ -23,11 +23,11 @@ export function ProviderRowsSkeleton({ description }: { description?: string }) 
       <ProviderRows aria-hidden>
         {[0, 1].map(index => (
           <li key={index} className={CONNECTED_ROW_CLASS}>
-            <Skeleton className="size-icon-md shrink-0 rounded-sm motion-reduce:before:animate-none" />
+            <Skeleton className="size-icon-md shrink-0" />
             <span className="flex min-w-0 flex-1">
-              <SkeletonText line="text-caption" className="w-32 motion-reduce:before:animate-none" />
+              <SkeletonText line="caption" className="w-32" />
             </span>
-            <SkeletonText line="text-meta" className="w-16 motion-reduce:before:animate-none" />
+            <SkeletonText line="meta" className="w-16" />
             <span className="size-control-sm shrink-0" />
           </li>
         ))}
@@ -40,11 +40,11 @@ export function ProviderRowsSkeleton({ description }: { description?: string }) 
 function RowTitle({ title, detail }: { title: string; detail: ReactNode }) {
   return (
     <span className="flex min-w-0 flex-1 flex-col">
-      <Txt as="span" variant="caption" className="truncate">
+      <Txt as="span" variant="caption" truncate>
         {title}
       </Txt>
       {detail && (
-        <Txt as="span" variant="meta" tone="muted" className="break-words">
+        <Txt as="span" variant="meta" tone="muted" wrap="anywhere">
           {detail}
         </Txt>
       )}
@@ -101,13 +101,11 @@ export function OptionRow({
 }
 
 export function ProviderIcon({ provider }: { provider: string }) {
-  return (
-    <ProviderBrandIcon provider={provider} fallback={<IconBox className="size-icon-md text-muted-foreground" />} />
-  );
+  return <ProviderBrandIcon provider={provider} fallback={<IconBox tone="muted" className="size-icon-md" />} />;
 }
 
 export function CustomEndpointIcon() {
-  return <IconServer aria-hidden="true" className="size-icon-md shrink-0 text-muted-foreground" />;
+  return <IconServer aria-hidden="true" tone="muted" className="size-icon-md shrink-0" />;
 }
 
 export function ProviderOptionRow({

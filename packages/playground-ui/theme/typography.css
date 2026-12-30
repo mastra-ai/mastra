@@ -17,9 +17,15 @@
      475/525. `font-normal` and `font-medium` resolve to the same two
      tokens, so inline emphasis stays on the scale. Factory card titles are the
      exception: their 550 and 600 weights preserve the existing emphasis of
-     work-item and candidate titles. */
+     work-item and candidate titles.
+
+     Bold is Tailwind's own `font-bold`, the weight `<Txt as="strong">` already
+     draws with. It is pinned here so component stylesheets, which load outside
+     Tailwind's build, can read it. Rendered markdown sets its bold and headings
+     in it, since a reply is one ink at one size and only weight sets them apart. */
   --font-weight-normal: 465;
   --font-weight-medium: 515;
+  --font-weight-bold: 700;
 
   /* Large welcome pages share a responsive headline and introduction. */
   --text-hero: clamp(2rem, 3.9vw, 3.25rem);

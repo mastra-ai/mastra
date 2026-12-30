@@ -78,7 +78,7 @@ function Route({ step, initialName }: { step: string; initialName: string }) {
 
 export const Default: Story = {
   render: () => (
-    <ol aria-label="Intake routes" className="flex max-w-2xl flex-col gap-5">
+    <ol aria-label="Intake routes" className="flex max-w-2xl flex-col gap-4">
       <li>
         <Route step="If" initialName="Bugs" />
       </li>

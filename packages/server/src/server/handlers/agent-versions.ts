@@ -42,6 +42,7 @@ const SNAPSHOT_CONFIG_FIELDS = [
   'description',
   'instructions',
   'model',
+  'modelList',
   'tools',
   'defaultOptions',
   'workflows',

@@ -1,5 +1,5 @@
 /**
- * The intake writes setup makes once the Factory project exists and its repository is linked, with
+ * The intake writes setup makes once the Factory project exists and its repositories are linked, with
  * the Work step's switch on. GitHub and GitLab go through the same path, so either both land or
  * setup warns the same way for both. With the switch off, setup calls none of this.
  */
@@ -13,20 +13,29 @@ import { isGitLabRepository } from './github';
 import type { SourceControlRepository } from './github';
 
 /**
- * Select the codebase step's repository as an issue source. A GitLab project is routed to the new
- * Factory first, since routed intake needs a binding to feed its board.
+ * Select the codebase step's repositories as issue sources. Each GitLab project is routed to the new
+ * Factory first, since routed intake needs a binding to feed its board. The selection is one
+ * read-modify-write per integration, so no repository's pick can overwrite another's.
  */
 export async function applyCodeHostIntake(
   baseUrl: string,
-  { factoryProjectId, repository }: { factoryProjectId: string; repository: SourceControlRepository },
+  { factoryProjectId, repositories }: { factoryProjectId: string; repositories: SourceControlRepository[] },
 ): Promise<void> {
-  const gitlab = isGitLabRepository(repository);
-  if (gitlab) {
-    await saveIntakeBinding(baseUrl, { integrationId: 'gitlab', sourceId: repository.id, factoryProjectId });
+  const sourceIds = { github: [] as string[], gitlab: [] as string[] };
+  for (const repository of repositories) {
+    if (isGitLabRepository(repository)) {
+      await saveIntakeBinding(baseUrl, { integrationId: 'gitlab', sourceId: repository.id, factoryProjectId });
+      sourceIds.gitlab.push(repository.id);
+    } else {
+      sourceIds.github.push(repository.fullName);
+    }
   }
-  const integrationId = gitlab ? 'gitlab' : 'github';
+  const integrations = (['github', 'gitlab'] as const).filter(integrationId => sourceIds[integrationId].length > 0);
+  if (integrations.length === 0) return;
   const config = await fetchIntakeConfig(baseUrl);
-  const current = config[integrationId];
-  const selection = selectIntakeSource(current, gitlab ? repository.id : repository.fullName);
-  if (selection !== current) await saveIntakeSelection(baseUrl, integrationId, selection);
+  for (const integrationId of integrations) {
+    const current = config[integrationId];
+    const selection = sourceIds[integrationId].reduce(selectIntakeSource, current);
+    if (selection !== current) await saveIntakeSelection(baseUrl, integrationId, selection);
+  }
 }

@@ -149,7 +149,7 @@ export function ValueControl({
         onValueChange={value => value !== null && onChange({ ...row, value })}
       >
         <SelectTrigger size="sm" aria-label="Value" className="w-fit">
-          <Txt as="span" variant="caption" className="font-medium">
+          <Txt as="span" variant="column">
             {current?.label ?? (row.value === undefined ? 'Choose a value' : String(row.value))}
           </Txt>
         </SelectTrigger>
@@ -202,7 +202,7 @@ function ManyValues({
       onValueChange={next => onChange(next.map(option => option.value))}
     >
       <ComboboxTrigger size="sm" aria-label="Values" title={labels.join(', ')} className="w-fit max-w-64">
-        <Txt as="span" variant="caption" tone={labels.length === 0 ? 'muted' : undefined} className="font-medium">
+        <Txt as="span" variant="column" tone={labels.length === 0 ? 'muted' : undefined}>
           {listSummary(labels)}
         </Txt>
       </ComboboxTrigger>
@@ -272,7 +272,7 @@ function OpenValues({
     </ComboboxContent>
   );
   const summary = (
-    <Txt as="span" variant="caption" tone={labels.length === 0 ? 'muted' : undefined} className="font-medium">
+    <Txt as="span" variant="column" tone={labels.length === 0 ? 'muted' : undefined}>
       {labels.length === 0 ? placeholder : listSummary(labels)}
     </Txt>
   );

@@ -4,7 +4,7 @@ import { createLLMMock, setupDummyApiKeys } from '@internal/test-utils';
 import type { ScorerRunInputForAgent, ScorerRunOutputForAgent } from '@mastra/core/evals';
 import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest';
 import { createAgentTestRun, createTestMessage, getTextContentFromMastraDBMessage } from '../../utils';
-import { createContextRelevanceScorerLLM } from '.';
+import { createContextRelevanceScorerLLM } from './index';
 
 setupDummyApiKeys(getLLMTestMode(), ['openai']);
 

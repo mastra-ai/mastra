@@ -122,6 +122,15 @@ export abstract class WorkflowsStorage extends StorageDomain {
   }
 
   /**
+   * Whether `loadWorkflowRunStatus` honors `storageVersion`. Adapters without storage v2 runs only
+   * hold one version, so they qualify; adapters with storage v2 runs must opt in.
+   * @experimental
+   */
+  supportsVersionedRunStatus(): boolean {
+    return !this.supportsRunJournal();
+  }
+
+  /**
    * Whether `appendWorkflowRunEntries` applies a `headerPatch` in the same write as the append.
    * Callers check it before passing one: an adapter written before the option existed ignores it.
    * Without it, append first and then call `updateWorkflowRunHeader`, as two writes.
@@ -331,7 +340,11 @@ export abstract class WorkflowsStorage extends StorageDomain {
    * order, and start its state over: from `state`, or from `stateBase` with `statePatch` applied, or
    * from `{}`. Earlier state entries are kept, so a nested run built on an earlier version of this
    * run's state still reads it. Writes the header, creating the run if it isn't stored. Returns the
-   * run's `lastSeq`, or null when `expectedStatus` rejected the write (see `appendWorkflowRunEntries`).
+   * run's `lastSeq`, or null when `expectedStatus`, `expectedLastTriggerEventId`, `requireStoredRun`
+   * or `expectedRunToken` rejected the write (see `appendWorkflowRunEntries` and
+   * `persistWorkflowSnapshot`). With `expectedRunToken`, a stored run whose `runToken` differs (the
+   * run that was read was deleted and its id reused) is left as is. Stores that return `runToken`
+   * honor it atomically with the write.
    * Throws when `stateBase` names a version that isn't stored (its run was deleted, or a checkpoint
    * of it dropped that version), rather than starting the run's state from `{}`, or one past its
    * run's `lastSeq` (not written yet): a run only builds on state that already exists.
@@ -352,6 +365,9 @@ export abstract class WorkflowsStorage extends StorageDomain {
     statePatch?: StatePatchOp[];
     fence?: RunFence;
     expectedStatus?: WorkflowRunStatus | WorkflowRunStatus[];
+    expectedLastTriggerEventId?: string | null;
+    requireStoredRun?: boolean;
+    expectedRunToken?: string;
   }): Promise<{ lastSeq: number; runToken?: string } | null> {
     throw runJournalNotSupportedError(this.constructor.name);
   }
@@ -623,6 +639,18 @@ export abstract class WorkflowsStorage extends StorageDomain {
    * snapshot whose status is not one of these values, the write is skipped and the
    * call resolves to `false`. A run with no snapshot yet is always written. Adapters
    * that honor the guard resolve to `true` after a write; others resolve to `undefined`.
+   *
+   * `expectedLastTriggerEventId` is a compare-and-set guard on the last resume or time travel event
+   * applied to the run: the last entry of its `appliedTriggerEventIds`, `null` when none was
+   * applied. When the run is stored and that entry is not this value, nothing is written and the
+   * call resolves to `false` (null for `writeWorkflowRunCheckpoint`). Honored atomically with the
+   * write by stores whose `supportsWorkflowStepGuards()` is true; others ignore it. The evented
+   * engine sets it so a stalled copy of a resume or time travel event cannot write the run back as
+   * it read it after another copy applied the event.
+   *
+   * With `expectedLastTriggerEventId`, `requireStoredRun` also rejects the write when the run isn't
+   * stored, instead of creating it: a run that was read and then deleted (a finished run whose
+   * snapshot its workflow declined) must not come back from a stale write.
    */
   abstract persistWorkflowSnapshot(_: {
     workflowName: string;
@@ -633,6 +661,8 @@ export abstract class WorkflowsStorage extends StorageDomain {
     updatedAt?: Date;
     fence?: RunFence;
     expectedStatus?: WorkflowRunStatus | WorkflowRunStatus[];
+    expectedLastTriggerEventId?: string | null;
+    requireStoredRun?: boolean;
   }): Promise<boolean | void>;
 
   /**
@@ -655,16 +685,19 @@ export abstract class WorkflowsStorage extends StorageDomain {
    * snapshot. Adapters that support run journals look in both stores, as
    * `loadWorkflowSnapshot` does without `storageVersion`. Adapters should override
    * this to avoid reading the whole snapshot (a storage v2 run's header has the
-   * status); the default loads it.
+   * status); the default loads it. `storageVersion` limits the lookup to one store.
    */
   async loadWorkflowRunStatus({
     workflowName,
     runId,
+    storageVersion,
   }: {
     workflowName: string;
     runId: string;
+    /** @experimental Limits the lookup to one store, as on `loadWorkflowSnapshot`. */
+    storageVersion?: 1 | 2;
   }): Promise<WorkflowRunStatus | null> {
-    const snapshot = await this.loadWorkflowSnapshot({ workflowName, runId });
+    const snapshot = await this.loadWorkflowSnapshot({ workflowName, runId, storageVersion });
     return snapshot?.status ?? null;
   }
 

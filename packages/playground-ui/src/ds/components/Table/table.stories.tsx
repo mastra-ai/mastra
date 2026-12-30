@@ -2,8 +2,7 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState } from 'react';
 import type { ReactNode } from 'react';
 import { Badge } from '../Badge';
-import { Cell, TxtCell, DateTimeCell, EntryCell } from './Cells';
-import { Table, Thead, Th, Tbody, Row } from './Table';
+import { Table } from './Table';
 import { ActionRow } from '@/ds/components/ActionRow';
 import { Button } from '@/ds/components/Button/Button';
 import { Combobox } from '@/ds/components/Combobox/combobox';
@@ -27,7 +26,6 @@ import { Txt } from '@/ds/components/Txt/Txt';
 import { IconArrowUpRight } from '@/ds/icons/central/IconArrowUpRight';
 import { IconColumns3 } from '@/ds/icons/central/IconColumns3';
 import { IconDotGrid1x3Horizontal } from '@/ds/icons/central/IconDotGrid1x3Horizontal';
-import { IconRobot } from '@/ds/icons/central/IconRobot';
 import { formatFullNumber } from '@/lib/cost';
 import { cn } from '@/lib/utils';
 
@@ -38,198 +36,10 @@ const meta: Meta<typeof Table> = {
   parameters: {
     layout: 'centered',
   },
-  argTypes: {
-    variant: {
-      control: { type: 'select' },
-      options: ['default', 'inset'],
-    },
-    size: {
-      control: { type: 'select' },
-      options: ['default', 'small'],
-    },
-  },
 };
 
 export default meta;
 type Story = StoryObj<typeof Table>;
-
-export const Default: Story = {
-  render: () => (
-    <div className="w-150">
-      <Table>
-        <Thead>
-          <Th>Name</Th>
-          <Th>Status</Th>
-          <Th>Created</Th>
-        </Thead>
-        <Tbody>
-          <Row>
-            <TxtCell>Item One</TxtCell>
-            <Cell>
-              <Badge variant="success">Active</Badge>
-            </Cell>
-            <TxtCell>Jan 14, 2026</TxtCell>
-          </Row>
-          <Row>
-            <TxtCell>Item Two</TxtCell>
-            <Cell>
-              <Badge>Pending</Badge>
-            </Cell>
-            <TxtCell>Jan 13, 2026</TxtCell>
-          </Row>
-          <Row>
-            <TxtCell>Item Three</TxtCell>
-            <Cell>
-              <Badge variant="destructive">Error</Badge>
-            </Cell>
-            <TxtCell>Jan 12, 2026</TxtCell>
-          </Row>
-        </Tbody>
-      </Table>
-    </div>
-  ),
-};
-
-export const SmallSize: Story = {
-  render: () => (
-    <div className="w-150">
-      <Table size="small">
-        <Thead>
-          <Th>Name</Th>
-          <Th>Status</Th>
-        </Thead>
-        <Tbody>
-          <Row>
-            <TxtCell>Item One</TxtCell>
-            <Cell>
-              <Badge variant="success">Active</Badge>
-            </Cell>
-          </Row>
-          <Row>
-            <TxtCell>Item Two</TxtCell>
-            <Cell>
-              <Badge variant="success">Active</Badge>
-            </Cell>
-          </Row>
-        </Tbody>
-      </Table>
-    </div>
-  ),
-};
-
-export const WithDateTimeCell: Story = {
-  render: () => (
-    <div className="w-150">
-      <Table>
-        <Thead>
-          <Th>Event</Th>
-          <Th>Timestamp</Th>
-        </Thead>
-        <Tbody>
-          <Row>
-            <TxtCell>Agent started</TxtCell>
-            <DateTimeCell dateTime={new Date()} />
-          </Row>
-          <Row>
-            <TxtCell>Workflow completed</TxtCell>
-            <DateTimeCell dateTime={new Date(Date.now() - 3600000)} />
-          </Row>
-          <Row>
-            <TxtCell>Error logged</TxtCell>
-            <DateTimeCell dateTime={new Date(Date.now() - 86400000)} />
-          </Row>
-        </Tbody>
-      </Table>
-    </div>
-  ),
-};
-
-export const WithEntryCell: Story = {
-  render: () => (
-    <div className="w-175">
-      <Table>
-        <Thead>
-          <Th>Agent</Th>
-          <Th>Status</Th>
-        </Thead>
-        <Tbody>
-          <Row>
-            <EntryCell name="Customer Support Agent" description="Handles customer inquiries" icon={<IconRobot />} />
-            <Cell>
-              <Badge variant="success">Online</Badge>
-            </Cell>
-          </Row>
-          <Row>
-            <EntryCell name="Data Analysis Agent" description="Processes analytics data" icon={<IconRobot />} />
-            <Cell>
-              <Badge>Idle</Badge>
-            </Cell>
-          </Row>
-        </Tbody>
-      </Table>
-    </div>
-  ),
-};
-
-export const ClickableRows: Story = {
-  render: () => (
-    <div className="w-150">
-      <Table>
-        <Thead>
-          <Th>Name</Th>
-          <Th>Type</Th>
-        </Thead>
-        <Tbody>
-          <Row onClick={() => console.log('Row 1 clicked')}>
-            <TxtCell>Clickable Row 1</TxtCell>
-            <TxtCell>Type A</TxtCell>
-          </Row>
-          <Row onClick={() => console.log('Row 2 clicked')}>
-            <TxtCell>Clickable Row 2</TxtCell>
-            <TxtCell>Type B</TxtCell>
-          </Row>
-          <Row onClick={() => console.log('Row 3 clicked')}>
-            <TxtCell>Clickable Row 3</TxtCell>
-            <TxtCell>Type C</TxtCell>
-          </Row>
-        </Tbody>
-      </Table>
-    </div>
-  ),
-};
-
-export const SelectedRow: Story = {
-  render: () => (
-    <div className="w-150">
-      <Table>
-        <Thead>
-          <Th>Name</Th>
-          <Th>Status</Th>
-        </Thead>
-        <Tbody>
-          <Row>
-            <TxtCell>Regular Row</TxtCell>
-            <Cell>
-              <Badge variant="success">Active</Badge>
-            </Cell>
-          </Row>
-          <Row selected>
-            <TxtCell>Selected Row</TxtCell>
-            <Cell>
-              <Badge variant="success">Active</Badge>
-            </Cell>
-          </Row>
-          <Row>
-            <TxtCell>Regular Row</TxtCell>
-            <Cell>
-              <Badge variant="success">Active</Badge>
-            </Cell>
-          </Row>
-        </Tbody>
-      </Table>
-    </div>
-  ),
-};
 
 type CreditStatus = 'issued' | 'pending' | 'expired';
 
@@ -415,7 +225,7 @@ function CreditRows({ credits }: { credits: Credit[] }) {
   return credits.map(credit => <CreditRow key={credit.id} credit={credit} />);
 }
 
-export const Inset: Story = {
+export const Default: Story = {
   parameters: {
     layout: 'padded',
     docs: {
@@ -428,7 +238,7 @@ export const Inset: Story = {
   render: () => (
     <div className="flex max-w-5xl flex-col gap-3">
       <CreditHistoryTitle id="credit-history-default" />
-      <Table variant="inset" aria-labelledby="credit-history-default">
+      <Table aria-labelledby="credit-history-default">
         <CreditHeader />
         <Table.Body>
           <CreditRows credits={CREDITS.slice(0, 2)} />
@@ -456,7 +266,7 @@ function CreditSearch({ search, onSearch }: CreditSearchProps) {
   );
 }
 
-export const InsetSearchAndFilter: Story = {
+export const SearchAndFilter: Story = {
   parameters: {
     layout: 'padded',
     docs: {
@@ -494,7 +304,7 @@ export const InsetSearchAndFilter: Story = {
             <BillingPortalLink />
           </ActionRow.End>
         </ActionRow>
-        <Table variant="inset" aria-labelledby="credit-history-search">
+        <Table aria-labelledby="credit-history-search">
           <CreditHeader />
           <Table.Body>
             <CreditRows credits={credits} />
@@ -522,7 +332,7 @@ function matchesCreditToken(credit: Credit, token: PropertyFilterToken) {
   return values.includes(credit.status);
 }
 
-export const InsetPropertyFilter: Story = {
+export const PropertyFilter: Story = {
   parameters: {
     layout: 'padded',
     docs: {
@@ -557,7 +367,7 @@ export const InsetPropertyFilter: Story = {
             <BillingPortalLink />
           </ActionRow.End>
         </ActionRow>
-        <Table variant="inset" aria-labelledby="credit-history-property-filter">
+        <Table aria-labelledby="credit-history-property-filter">
           <CreditHeader />
           <Table.Body>
             <CreditRows credits={credits} />
@@ -574,7 +384,7 @@ const PROJECTS = [
   { id: 'billing-bot', size: 'Medium', price: '$150 / month' },
 ];
 
-export const InsetLinkedRows: Story = {
+export const LinkedRows: Story = {
   parameters: {
     layout: 'padded',
     docs: {
@@ -588,7 +398,7 @@ export const InsetLinkedRows: Story = {
       <Txt as="h2" id="production-projects" variant="subheading">
         Production projects
       </Txt>
-      <Table variant="inset" aria-labelledby="production-projects">
+      <Table aria-labelledby="production-projects">
         <Table.Header>
           <Table.Row>
             <Table.Head className="w-full">Project</Table.Head>
@@ -648,7 +458,8 @@ function AgentBudget({ agent }: { agent: string }) {
       size="sm"
       value={budget}
       onChange={event => setBudget(event.target.value)}
-      className="ml-auto w-20 text-end"
+      align="end"
+      className="ml-auto w-20"
     />
   );
 }
@@ -658,7 +469,7 @@ function AgentPause({ agent }: { agent: string }) {
   return <Switch aria-label={`Pause ${agent}`} checked={paused} onCheckedChange={setPaused} />;
 }
 
-export const InsetComposition: Story = {
+export const Composition: Story = {
   parameters: {
     layout: 'padded',
     docs: {
@@ -673,7 +484,7 @@ export const InsetComposition: Story = {
       <Txt as="h2" id="agent-usage" variant="subheading">
         Usage by agent
       </Txt>
-      <Table variant="inset" columnDividers aria-labelledby="agent-usage">
+      <Table columnDividers aria-labelledby="agent-usage">
         <Table.Header>
           <Table.Row>
             <Table.Head>Agent</Table.Head>
@@ -689,8 +500,8 @@ export const InsetComposition: Story = {
           {AGENT_USAGE.map(usage => (
             <Table.Row key={usage.agent}>
               <Table.Cell>{usage.agent}</Table.Cell>
-              <Table.Cell>
-                <Txt as="p" variant="body-sm" className="min-w-64 whitespace-normal">
+              <Table.Cell wrap>
+                <Txt as="p" variant="body-sm" className="min-w-64">
                   {usage.note}
                 </Txt>
               </Table.Cell>
@@ -711,7 +522,7 @@ export const InsetComposition: Story = {
   ),
 };
 
-export const InsetEmpty: Story = {
+export const Empty: Story = {
   parameters: {
     layout: 'padded',
     docs: { description: { story: 'One cell spans every column and says what is empty. The header stays in place.' } },
@@ -719,7 +530,7 @@ export const InsetEmpty: Story = {
   render: () => (
     <div className="flex max-w-5xl flex-col gap-3">
       <CreditHistoryTitle id="credit-history-empty" />
-      <Table variant="inset" aria-labelledby="credit-history-empty">
+      <Table aria-labelledby="credit-history-empty">
         <CreditHeader />
         <Table.Body>
           <CreditRows credits={[]} />
@@ -731,7 +542,7 @@ export const InsetEmpty: Story = {
 
 const LOADING_ROW_IDS = ['loading-1', 'loading-2', 'loading-3'];
 
-export const InsetLoading: Story = {
+export const Loading: Story = {
   parameters: {
     layout: 'padded',
     docs: {
@@ -743,7 +554,7 @@ export const InsetLoading: Story = {
   render: () => (
     <div className="flex max-w-5xl flex-col gap-3">
       <CreditHistoryTitle id="credit-history-loading" />
-      <Table variant="inset" aria-labelledby="credit-history-loading" aria-busy>
+      <Table aria-labelledby="credit-history-loading" aria-busy>
         <CreditHeader />
         <Table.Body>
           {LOADING_ROW_IDS.map(id => (
@@ -806,7 +617,7 @@ function SortableHead({ label, sortKey, sort, onSort, align }: SortableHeadProps
   );
 }
 
-export const InsetSorting: Story = {
+export const Sorting: Story = {
   parameters: {
     layout: 'padded',
     docs: {
@@ -823,7 +634,7 @@ export const InsetSorting: Story = {
     return (
       <div className="flex max-w-5xl flex-col gap-3">
         <CreditHistoryTitle id="credit-history-sorting" />
-        <Table variant="inset" aria-labelledby="credit-history-sorting">
+        <Table aria-labelledby="credit-history-sorting">
           <Table.Header>
             <Table.Row>
               <SortableHead label="Type" sortKey="type" sort={sort} onSort={handleSort} />
@@ -845,7 +656,7 @@ export const InsetSorting: Story = {
 
 const CREDIT_PAGE_SIZE = 2;
 
-export const InsetPagination: Story = {
+export const Pagination: Story = {
   parameters: {
     layout: 'padded',
     docs: {
@@ -886,13 +697,22 @@ export const InsetPagination: Story = {
             <BillingPortalLink />
           </ActionRow.End>
         </ActionRow>
-        <Table variant="inset" aria-labelledby="credit-history-pagination">
+        <Table
+          aria-labelledby="credit-history-pagination"
+          footer={
+            <Table.Pagination
+              aria-label="Credit history pages"
+              page={page}
+              pageCount={pageCount}
+              onPageChange={setPage}
+            />
+          }
+        >
           <CreditHeader />
           <Table.Body>
             <CreditRows credits={pageCredits} />
           </Table.Body>
         </Table>
-        <Table.Pagination aria-label="Credit history pages" page={page} pageCount={pageCount} onPageChange={setPage} />
       </div>
     );
   },
@@ -900,7 +720,7 @@ export const InsetPagination: Story = {
 
 const MANY_PAGES = 24;
 
-export const InsetPaginationManyPages: Story = {
+export const PaginationManyPages: Story = {
   parameters: {
     layout: 'padded',
     docs: {
@@ -912,6 +732,16 @@ export const InsetPaginationManyPages: Story = {
   render: function ManyPages() {
     const [page, setPage] = useState(5);
     return <Table.Pagination page={page} pageCount={MANY_PAGES} onPageChange={setPage} />;
+  },
+};
+
+export const PaginationWithoutTotal: Story = {
+  parameters: {
+    docs: { description: { story: 'A cursor list passes `hasMore`: pages run to the current one, plus the next.' } },
+  },
+  render: function WithoutTotal() {
+    const [page, setPage] = useState(1);
+    return <Table.Pagination page={page} hasMore={page < 4} onPageChange={setPage} />;
   },
 };
 
@@ -958,7 +788,7 @@ function columnTone(column: CreditColumn, credit: Credit) {
   return 'ink';
 }
 
-export const InsetColumnPicker: Story = {
+export const ColumnPicker: Story = {
   parameters: {
     layout: 'padded',
     docs: {
@@ -1011,7 +841,7 @@ export const InsetColumnPicker: Story = {
             <BillingPortalLink />
           </ActionRow.End>
         </ActionRow>
-        <Table variant="inset" aria-labelledby="credit-history-columns">
+        <Table aria-labelledby="credit-history-columns">
           <Table.Header>
             <Table.Row>
               {columns.map(column => (
@@ -1054,7 +884,7 @@ function CreditDetail({ credit }: { credit: Credit }) {
   );
 }
 
-export const InsetRowButtons: Story = {
+export const RowButtons: Story = {
   parameters: {
     layout: 'padded',
     docs: {
@@ -1070,7 +900,7 @@ export const InsetRowButtons: Story = {
     return (
       <div className="flex max-w-5xl flex-col gap-3">
         <CreditHistoryTitle id="credit-history-row-buttons" />
-        <Table variant="inset" aria-labelledby="credit-history-row-buttons">
+        <Table aria-labelledby="credit-history-row-buttons">
           <CreditHeader />
           <Table.Body>
             {CREDITS.map(credit => (

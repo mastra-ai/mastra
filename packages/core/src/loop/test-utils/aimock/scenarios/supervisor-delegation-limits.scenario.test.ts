@@ -56,6 +56,7 @@ describeForAllEngines('AIMock loop scenario: supervisor delegation limits', engi
     const controller = new AbortController();
     let signalBeforeAbort: boolean | undefined;
     let signalAfterAbort: boolean | undefined;
+    let completed: { success: boolean; finishReason?: string } | undefined;
     const probe = createTool({
       id: 'probe',
       description: 'Aborts the supervisor and records what the sub-agent signal saw.',
@@ -76,6 +77,11 @@ describeForAllEngines('AIMock loop scenario: supervisor delegation limits', engi
       stopWhen: stepCountIs(5),
       abortSignal: controller.signal,
       errorProcessors: [],
+      delegation: {
+        onDelegationComplete: ctx => {
+          completed = { success: ctx.success, finishReason: ctx.result.finishReason };
+        },
+      },
       fixtures: llm => {
         delegate(llm);
         llm.on(
@@ -90,6 +96,8 @@ describeForAllEngines('AIMock loop scenario: supervisor delegation limits', engi
     expect(signalAfterAbort).toBe(true);
     // The aborted sub-agent never asks its model to continue after the probe.
     expect(workerRequestCount(requests)).toBe(1);
+    // A cancelled delegation is not reported as a success (#32324).
+    expect(completed).toEqual({ success: false, finishReason: 'aborted' });
   });
 
   // The worker model always calls its tool, so the number of worker requests is

@@ -164,60 +164,23 @@ describe('MarkdownRenderer', () => {
     expect(screen.getByText('const s = "a\\nb";')).toBeTruthy();
   });
 
-  it('does not reach for a separate window unless it was asked to', () => {
+  it('leaves an external link to the browser, in a new tab that cannot reach back', () => {
     const open = vi.spyOn(window, 'open').mockReturnValue(null);
     render(<MarkdownRenderer>{'[Authorize Gmail](https://connect.composio.dev/link)'}</MarkdownRenderer>);
 
-    fireEvent.click(screen.getByRole('link', { name: 'Authorize Gmail' }), { button: 0 });
+    const link = screen.getByRole<HTMLAnchorElement>('link', { name: 'Authorize Gmail' });
 
+    expect(fireEvent.click(link)).toBe(true);
     expect(open).not.toHaveBeenCalled();
+    expect(link.target).toBe('_blank');
+    expect(link.rel).toBe('noopener noreferrer');
   });
 
-  it('requests a separate browser window for external links when configured', () => {
-    const openSpy = vi.spyOn(window, 'open').mockReturnValue(window);
-    render(
-      <MarkdownRenderer externalLinkTarget="window">
-        {'[Authorize Gmail](https://connect.composio.dev/link)'}
-      </MarkdownRenderer>,
-    );
+  // `Message` keeps no room around a text that draws nothing, which it can only tell from an empty box.
+  it.each(['', '\n\n', '  \n'])('leaves its box empty for a blank text (%j)', blank => {
+    const { container } = render(<MarkdownRenderer>{blank}</MarkdownRenderer>);
 
-    fireEvent.click(screen.getByRole('link', { name: 'Authorize Gmail' }));
-
-    expect(openSpy).toHaveBeenCalledWith(
-      'https://connect.composio.dev/link',
-      '_blank',
-      expect.stringContaining('popup=yes'),
-    );
-  });
-
-  it('holds the page still once the separate window is open', () => {
-    vi.spyOn(window, 'open').mockReturnValue(window);
-    render(
-      <MarkdownRenderer externalLinkTarget="window">
-        {'[Authorize Gmail](https://connect.composio.dev/link)'}
-      </MarkdownRenderer>,
-    );
-
-    expect(fireEvent.click(screen.getByRole('link', { name: 'Authorize Gmail' }))).toBe(false);
-  });
-
-  it.each([
-    ['a middle click', { button: 1 }],
-    ['a command-click', { button: 0, metaKey: true }],
-    ['a control-click', { button: 0, ctrlKey: true }],
-    ['a shift-click', { button: 0, shiftKey: true }],
-    ['an alt-click', { button: 0, altKey: true }],
-  ])('leaves %s to the browser', (_name, init) => {
-    const openSpy = vi.spyOn(window, 'open').mockReturnValue(window);
-    render(
-      <MarkdownRenderer externalLinkTarget="window">
-        {'[Authorize Gmail](https://connect.composio.dev/link)'}
-      </MarkdownRenderer>,
-    );
-
-    fireEvent.click(screen.getByRole('link', { name: 'Authorize Gmail' }), init);
-
-    expect(openSpy).not.toHaveBeenCalled();
+    expect(container.querySelector('.mastra-markdown')?.matches(':empty')).toBe(true);
   });
 
   it('treats a plain http link as external too', () => {
@@ -230,23 +193,6 @@ describe('MarkdownRenderer', () => {
     render(<MarkdownRenderer>{'[Go](/redirect?to=https://example.com)'}</MarkdownRenderer>);
 
     expect(screen.getByRole<HTMLAnchorElement>('link', { name: 'Go' }).target).toBe('');
-  });
-
-  it('falls back to a new tab when the browser blocks the requested window', () => {
-    const openSpy = vi.spyOn(window, 'open').mockReturnValue(null);
-    render(
-      <MarkdownRenderer externalLinkTarget="window">
-        {'[Authorize Gmail](https://connect.composio.dev/link)'}
-      </MarkdownRenderer>,
-    );
-
-    const link = screen.getByRole<HTMLAnchorElement>('link', { name: 'Authorize Gmail' });
-    const defaultAllowed = fireEvent.click(link);
-
-    expect(openSpy).toHaveBeenCalledOnce();
-    expect(defaultAllowed).toBe(true);
-    expect(link.target).toBe('_blank');
-    expect(link.rel).toBe('noopener noreferrer');
   });
 
   it('keeps internal links in the current tab', () => {
@@ -443,6 +389,32 @@ describe('MarkdownRenderer', () => {
 
     expect(container.querySelector('a')).toBeNull();
     expect(container.textContent).toContain('the docs');
+  });
+
+  // PLTFRM-4478: bold at 550 and headings at 515 over 465 prose read as one weight in a chat reply.
+  it('draws bold text and headings heavier than any text role, from a weight token', () => {
+    const here = dirname(fileURLToPath(import.meta.url));
+    const css = readFileSync(join(here, 'markdown-renderer.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+    const tokens = readFileSync(join(here, '../../../../theme/typography.css'), 'utf8');
+    const weightToken = (name: string) => Number(tokens.match(new RegExp(`--${name}:\\s*(\\d+);`))?.[1]);
+    const weightOf = (selector: string) => {
+      const value =
+        [...css.matchAll(/([^{}]+)\{([^}]*)\}/g)]
+          .filter(([, selectors = '']) => selectors.split(/,(?![^(]*\))/).some(entry => entry.trim() === selector))
+          .map(([, , body = '']) => body.match(/font-weight:\s*([^;]+);/)?.[1]?.trim())
+          .findLast(Boolean) ?? '';
+      const token = value.match(/^var\(--(font-weight-[\w-]+)\)$/)?.[1];
+      // A literal weight is off the token scale, so it fails every comparison below.
+      return token ? weightToken(token) : Number.NaN;
+    };
+
+    const heaviestRole = weightToken('font-weight-medium');
+    const bold = weightOf('.mastra-markdown strong');
+    const headings = weightOf('.mastra-markdown :is(h1, h2, h3, h4, h5, h6)');
+
+    expect(bold, 'bold').toBeGreaterThan(heaviestRole);
+    expect(headings, 'headings').toBeGreaterThan(heaviestRole);
+    expect(headings, 'headings against bold').toBeGreaterThanOrEqual(bold);
   });
 
   it('never sets a text-wrap style that re-breaks lines already on screen', () => {

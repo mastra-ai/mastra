@@ -6,7 +6,6 @@ import { PageHeader } from '@mastra/playground-ui/components/PageHeader';
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
 import { SearchInput, listSearchProps } from '@mastra/playground-ui/components/SearchInput';
 import { PermissionDenied } from '@mastra/playground-ui/domains/auth/components/permission-denied';
-import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
 import { IconArrowInbox } from '@mastra/playground-ui/icons/central/IconArrowInbox';
 import { IconPlusMedium } from '@mastra/playground-ui/icons/central/IconPlusMedium';
 import { IconSparklesTwo } from '@mastra/playground-ui/icons/central/IconSparklesTwo';
@@ -22,6 +21,7 @@ import {
   SkillBuilderListSkeleton,
 } from '@/domains/agent-builder/components/skill-list/skill-builder-list';
 import { useBuilderRegistries } from '@/domains/agent-builder/hooks/use-builder-registries';
+import { StudioSessionExpired } from '@/domains/auth/components/studio-session-expired';
 import { usePermissions } from '@/domains/auth/hooks/use-permissions';
 
 export default function AgentBuilderSkillsPage() {
@@ -58,24 +58,12 @@ export default function AgentBuilderSkillsPage() {
 
     if (error) {
       if (is401UnauthorizedError(error)) {
-        return (
-          <div className="flex items-center justify-center pt-10">
-            <SessionExpired />
-          </div>
-        );
+        return <StudioSessionExpired />;
       }
       if (is403ForbiddenError(error)) {
-        return (
-          <div className="flex items-center justify-center pt-10">
-            <PermissionDenied resource="skills" />
-          </div>
-        );
+        return <PermissionDenied resource="skills" />;
       }
-      return (
-        <div className="flex items-center justify-center pt-10">
-          <EmptyState tone="error" titleSlot="Failed to load skills" descriptionSlot={error.message} />
-        </div>
-      );
+      return <EmptyState tone="error" titleSlot="Failed to load skills" descriptionSlot={error.message} />;
     }
 
     if (skills.length === 0) {
@@ -116,7 +104,7 @@ export default function AgentBuilderSkillsPage() {
         variant="page"
         actionRow={
           <>
-            <ActionRow className="items-start">
+            <ActionRow align="start">
               <ActionRow.Start>
                 <PageHeader>
                   <PageHeader.Title>

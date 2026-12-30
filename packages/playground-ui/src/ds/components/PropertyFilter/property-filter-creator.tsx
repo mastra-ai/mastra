@@ -359,13 +359,10 @@ function PickMultiMenuItem({ field, tokens, onChange, open, onToggle, onClose }:
             });
           }}
         >
-          {open && <IconChevronRightMedium className="text-muted-foreground" />}
           <span className="truncate">{field.label}</span>
-          {!open && (
-            <span className={cn(menuItemTrailingIconClass, 'text-muted-foreground')}>
-              <IconChevronRightMedium />
-            </span>
-          )}
+          <span className={cn(menuItemTrailingIconClass, 'text-muted-foreground')}>
+            <IconChevronRightMedium />
+          </span>
         </FilterMenuButton>
       </PopoverTrigger>
       <PopoverContent

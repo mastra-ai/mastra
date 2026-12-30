@@ -40,7 +40,7 @@ const mastra = new Mastra({
     auth: new MastraAuthWorkos({
       /* ... */
       fetchMemberships: true,
-      mapUserToResourceId: user => user.teamId,
+      mapUserToResourceId: user => user.organizationId,
     }),
     fga: new MastraFGAWorkos({
       resourceMapping: {
@@ -119,7 +119,7 @@ const mastra = new Mastra({
   server: {
     auth: new MastraAuthWorkos({
       /* ... */
-      mapUserToResourceId: user => user.teamId,
+      mapUserToResourceId: user => user.organizationId,
     }),
     storedResources: {
       scope: true,
@@ -230,6 +230,8 @@ For OAuth-protected MCP servers, HTTP MCP transports pass authenticated data as 
 
 Direct SDK calls to `createRun().start()`, `resume()`, or `restart()` aren't independently checked by core FGA in this release. Make those calls from a protected route or guard them in application code. Pass a `requestContext` with an authenticated user when invoking protected entry points directly.
 
+A message queued with [`queueMessage()`](/reference/agents/agent#queuemessagemessage-options) on a [durable agent on shared storage](/docs/signals/running-across-processes#durable-agents-on-shared-storage) is checked when it's queued and again when its run starts. If another process may start the run, `getUser()` of your [auth provider](/docs/auth/overview) must return the sender, or the message is rejected.
+
 Core agent, internal workflow, tool, and memory checks also pass `requestContext` and action metadata to the FGA provider. Route checks pass `requestContext`. Thread checks pass the owning `resourceId` when available.
 
 ## Custom FGA provider
@@ -264,6 +266,8 @@ class MyFGAProvider implements IFGAProvider {
   }
 }
 ```
+
+During a [durable agent](/docs/signals/running-across-processes#durable-agents-on-shared-storage) run, Mastra reuses a thread memory check's result within one process instead of calling your provider again. A check is reused only for the same permission, thread, user, actor, `organizationId`, and scopes in `requestContext`. If your provider reads other `requestContext` values, a later check in the same run can get a result decided under earlier values. Base memory decisions on those inputs, or check the other values in application code.
 
 :::note
 See the [`IFGAProvider` reference](/reference/auth/fga) for every method, parameter, and the `ActorSignal` type.

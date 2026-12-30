@@ -156,7 +156,7 @@ export function RuleEditorView<Event extends string>({
           <Button variant="ghost" size="sm" icon={<IconChevronLeftMedium />} onClick={onBackToTest}>
             Back to test
           </Button>
-          <Txt as="span" variant="caption" tone="muted" className="truncate">
+          <Txt as="span" variant="caption" tone="muted" truncate>
             {board.name} rule
           </Txt>
         </div>

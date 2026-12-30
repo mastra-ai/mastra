@@ -1,7 +1,10 @@
+import { restoreToolArgsOrder, saveToolArgsOrder } from '@internal/core/tool-args-order';
 import { ErrorCategory, ErrorDomain, MastraError } from '@mastra/core/error';
 import {
+  createEmptyWorkflowSnapshot,
   createStorageErrorId,
   isRunFenceConflictError,
+  mergeWorkflowStepResult,
   normalizePerPage,
   resolveRunFence,
   TABLE_WORKFLOW_RUN_OWNERS,
@@ -172,6 +175,43 @@ const SNAPSHOT_IDENTITY_LUA = `
   end
 `;
 
+/**
+ * Lua, after {@link SNAPSHOT_IDENTITY_LUA}: the stored record of a run, as the raw JSON string.
+ * The canonical copy (KEYS[1]) when it names the run, else the first legacy copy (KEYS[2..]) that
+ * does. Also returns that legacy copy, the legacy keys holding this run, and the decoded record of
+ * another run that occupies the canonical key.
+ */
+const SELECT_RUN_RECORD_LUA = `
+  local function selectRunRecord(canonicalKey, legacyCount, rid, wf, ns)
+    local canonicalRaw = redis.call('GET', canonicalKey)
+    local existing = nil
+    local displaced = nil
+    if canonicalRaw then
+      local occupant = cjson.decode(canonicalRaw)
+      if matchesIdentity(occupant, rid, wf, ns) then
+        existing = canonicalRaw
+      else
+        displaced = occupant
+      end
+    end
+    local legacyKeys = {}
+    local legacy = nil
+    for i = 2, 1 + legacyCount do
+      local copy = redis.call('GET', KEYS[i])
+      if copy and matchesIdentity(cjson.decode(copy), rid, wf, ns) then
+        legacyKeys[#legacyKeys + 1] = KEYS[i]
+        if not legacy then
+          legacy = copy
+        end
+      end
+    end
+    return existing or legacy, legacy, legacyKeys, displaced
+  end
+`;
+
+/** How many times `updateWorkflowResults` reads and merges again after another write won. */
+const UPDATE_RESULTS_MAX_ATTEMPTS = 100;
+
 export class WorkflowsUpstash extends WorkflowsStorage {
   private client: Redis;
   #db: UpstashDB;
@@ -200,7 +240,7 @@ export class WorkflowsUpstash extends WorkflowsStorage {
     return {
       workflowName: row.workflow_name,
       runId: row.run_id,
-      snapshot: parsedSnapshot,
+      snapshot: restoreToolArgsOrder(parsedSnapshot),
       createdAt: ensureDate(row.createdAt)!,
       updatedAt: ensureDate(row.updatedAt)!,
       resourceId: row.resourceId,
@@ -427,177 +467,93 @@ export class WorkflowsUpstash extends WorkflowsStorage {
         discover: !existing?.resourceId,
       });
 
-      const now = new Date().toISOString();
+      // Concurrent foreach items each write the whole output array with only their own item
+      // set, so the stored step result is merged with core's merge, in JS, and written only if
+      // the record has not changed since it was read; otherwise read and merge again. Lua only
+      // compares and stores the JSON built here: cjson would turn an empty array into `{}`.
+      for (let attempt = 0; ; attempt++) {
+        const [readHash, stored, legacyStored] = (await this.client.eval(
+          `${SNAPSHOT_IDENTITY_LUA}
+${SELECT_RUN_RECORD_LUA}
+          local existing, legacy = selectRunRecord(KEYS[1], tonumber(ARGV[1]), ARGV[2], ARGV[3], ARGV[4])
+          return { 'sha:' .. redis.sha1hex(existing or ''), existing or '', legacy or '' }`,
+          [canonicalKey, ...legacyKeys],
+          [String(legacyKeys.length), runId, workflowName, WORKFLOW_NAMESPACE],
+        )) as [string, WorkflowRunRecord | '', WorkflowRunRecord | ''];
 
-      // Use Lua script for atomic read-modify-write operation
-      // This ensures concurrent updates don't overwrite each other
-      // The script returns the updated full record as JSON string
-      const luaScript = `
-        local canonicalKey = KEYS[1]
-        local legacyCount = tonumber(ARGV[1])
-        local stepId = ARGV[2]
-        local resultJson = ARGV[3]
-        local requestContextJson = ARGV[4]
-        local now = ARGV[5]
-        local namespace = ARGV[6]
-        local workflowName = ARGV[7]
-        local runId = ARGV[8]
-        local timestamp = tonumber(ARGV[9])
-        local stateJson = ARGV[10]
-        local tableName = ARGV[11]
+        const now = new Date().toISOString();
+        let record: WorkflowRunRecord;
+        let snapshot: WorkflowRunState;
+        if (stored) {
+          record = { ...stored };
+          snapshot = restoreToolArgsOrder(
+            typeof stored.snapshot === 'string' ? JSON.parse(stored.snapshot) : stored.snapshot,
+          );
+          // A canonical copy written by an update that did not know the resource has no
+          // resourceId; adopt it from a legacy copy before that copy goes.
+          if (record.resourceId == null && legacyStored && legacyStored.resourceId != null) {
+            record.resourceId = legacyStored.resourceId;
+          }
+        } else {
+          snapshot = { ...createEmptyWorkflowSnapshot(runId), requestContext: {} } as WorkflowRunState;
+          record = {
+            namespace: WORKFLOW_NAMESPACE,
+            workflow_name: workflowName,
+            run_id: runId,
+            snapshot,
+            createdAt: now,
+            updatedAt: now,
+          };
+        }
+        snapshot.context ??= {};
+        const context = mergeWorkflowStepResult({ snapshot, stepId, result, requestContext, state });
 
-${SNAPSHOT_IDENTITY_LUA}
-
-        -- Read the canonical record first, then a legacy resource-suffixed copy.
-        -- A record is used only when it names this run: the canonical key can
-        -- hold another run's legacy record (see displaceForeignOccupant).
-        local canonicalRaw = redis.call('GET', canonicalKey)
-        local existing = nil
-        local displaced = nil
-        if canonicalRaw then
-          local occupant = cjson.decode(canonicalRaw)
-          if matchesIdentity(occupant, runId, workflowName, namespace) then
-            existing = canonicalRaw
-          else
-            displaced = occupant
+        const written = await evalFenced(
+          this.client,
+          `${SNAPSHOT_IDENTITY_LUA}
+${SELECT_RUN_RECORD_LUA}
+          local canonicalKey = KEYS[1]
+          local runId = ARGV[2]
+          local workflowName = ARGV[3]
+          local namespace = ARGV[4]
+          local existing, legacy, legacyKeys, displaced = selectRunRecord(canonicalKey, tonumber(ARGV[1]), runId, workflowName, namespace)
+          if 'sha:' .. redis.sha1hex(existing or '') ~= ARGV[5] then
+            return 0
           end
-        end
 
-        local legacyKeys = {}
-        local legacy = nil
-        for i = 2, 1 + legacyCount do
-          local copy = redis.call('GET', KEYS[i])
-          if copy then
-            local copyRecord = cjson.decode(copy)
-            if matchesIdentity(copyRecord, runId, workflowName, namespace) then
-              legacyKeys[#legacyKeys + 1] = KEYS[i]
-              if not legacy then
-                legacy = copy
-              end
+          -- Another run's record must not be overwritten: move it to its own
+          -- canonical key first, in this same script.
+          if displaced then
+            local placeErr = displaceForeignOccupant(canonicalKey, displaced, cjson.encode(displaced), runId, workflowName, namespace, ARGV[6])
+            if placeErr then
+              return redis.error_reply(placeErr)
             end
           end
-        end
-        if not existing then
-          existing = legacy
-        end
-        local data
-        local snapshot
 
-        if existing then
-          data = cjson.decode(existing)
-          snapshot = data.snapshot
-          if type(snapshot) == 'string' then
-            snapshot = cjson.decode(snapshot)
+          -- Save to the canonical key and drop every legacy copy.
+          redis.call('SET', canonicalKey, ARGV[7])
+          for _, key in ipairs(legacyKeys) do
+            redis.call('DEL', key)
           end
-          -- A canonical copy written by an update that did not know the resource
-          -- has no resourceId; adopt it from a legacy copy before that copy goes.
-          if data.resourceId == nil and legacy then
-            local legacyData = cjson.decode(legacy)
-            if legacyData.resourceId ~= nil then
-              data.resourceId = legacyData.resourceId
-            end
-          end
-        else
-          -- Create new record with default snapshot
-          snapshot = {
-            context = {},
-            activePaths = {},
-            timestamp = timestamp,
-            suspendedPaths = {},
-            activeStepsPath = {},
-            resumeLabels = {},
-            serializedStepGraph = {},
-            status = 'pending',
-            value = {},
-            waitingPaths = {},
-            runId = runId,
-            requestContext = {}
-          }
-          data = {
-            namespace = namespace,
-            workflow_name = workflowName,
-            run_id = runId,
-            createdAt = now,
-            updatedAt = now
-          }
-        end
-
-        -- Initialize context if nil
-        if snapshot.context == nil then
-          snapshot.context = {}
-        end
-
-        -- Merge the new step result
-        local stepResult = cjson.decode(resultJson)
-        snapshot.context[stepId] = stepResult
-
-        -- Record workflow state in the same write when provided
-        if stateJson ~= '' then
-          snapshot.context['__state'] = cjson.decode(stateJson)
-        end
-
-        -- Merge request context
-        local newRequestContext = cjson.decode(requestContextJson)
-        if snapshot.requestContext == nil then
-          snapshot.requestContext = {}
-        end
-        for k, v in pairs(newRequestContext) do
-          snapshot.requestContext[k] = v
-        end
-
-        -- Update the record
-        data.snapshot = snapshot
-        data.updatedAt = now
-
-        -- Another run's record must not be overwritten: move it to its own
-        -- canonical key first, in this same script.
-        if displaced then
-          local placeErr = displaceForeignOccupant(canonicalKey, displaced, cjson.encode(displaced), runId, workflowName, namespace, tableName)
-          if placeErr then
-            return redis.error_reply(placeErr)
-          end
-        end
-
-        -- Save back to the canonical key and drop every legacy copy.
-        redis.call('SET', canonicalKey, cjson.encode(data))
-        for _, key in ipairs(legacyKeys) do
-          redis.call('DEL', key)
-        end
-
-        -- Return the full updated data
-        return cjson.encode(data)
-      `;
-
-      const resultJson = await evalFenced(
-        this.client,
-        luaScript,
-        [canonicalKey, ...legacyKeys],
-        [
-          String(legacyKeys.length),
-          stepId,
-          JSON.stringify(result),
-          JSON.stringify(requestContext),
-          now,
-          WORKFLOW_NAMESPACE,
-          workflowName,
-          runId,
-          String(Date.now()),
-          state === undefined ? '' : JSON.stringify(state),
-          TABLE_WORKFLOW_SNAPSHOT,
-        ],
-        check,
-      );
-
-      // Parse the result - handle both string and already-parsed object
-      let data: any;
-      if (typeof resultJson === 'string') {
-        data = JSON.parse(resultJson);
-      } else {
-        data = resultJson;
+          return 1`,
+          [canonicalKey, ...legacyKeys],
+          [
+            String(legacyKeys.length),
+            runId,
+            workflowName,
+            WORKFLOW_NAMESPACE,
+            readHash,
+            TABLE_WORKFLOW_SNAPSHOT,
+            JSON.stringify({ ...record, snapshot, updatedAt: now }, saveToolArgsOrder),
+          ],
+          check,
+        );
+        if (written === 1) return context;
+        if (attempt >= UPDATE_RESULTS_MAX_ATTEMPTS) {
+          throw new Error(`updateWorkflowResults kept conflicting with other writes to run ${runId}`);
+        }
+        await new Promise(resolve => setTimeout(resolve, Math.random() * 10 * Math.min(attempt + 1, 10)));
       }
-
-      const snapshot = typeof data.snapshot === 'string' ? JSON.parse(data.snapshot) : data.snapshot;
-      return snapshot.context;
     } catch (error) {
       if (error instanceof MastraError) throw error;
       throw new MastraError(
@@ -774,7 +730,7 @@ ${SNAPSHOT_IDENTITY_LUA}
         [canonicalKey, ...legacyKeys],
         [
           String(legacyKeys.length),
-          JSON.stringify(state),
+          JSON.stringify(state, saveToolArgsOrder),
           now,
           expectedStatusJson,
           WORKFLOW_NAMESPACE,
@@ -798,7 +754,7 @@ ${SNAPSHOT_IDENTITY_LUA}
       }
 
       const snapshot = typeof data.snapshot === 'string' ? JSON.parse(data.snapshot) : data.snapshot;
-      return snapshot;
+      return restoreToolArgsOrder(snapshot);
     } catch (error) {
       if (error instanceof MastraError) throw error;
       throw new MastraError(
@@ -928,7 +884,14 @@ ${SNAPSHOT_IDENTITY_LUA}
         return 1
         `,
         [canonicalKey, ...legacyKeys],
-        [String(legacyKeys.length), JSON.stringify(record), namespace, workflowName, runId, TABLE_WORKFLOW_SNAPSHOT],
+        [
+          String(legacyKeys.length),
+          JSON.stringify(record, saveToolArgsOrder),
+          namespace,
+          workflowName,
+          runId,
+          TABLE_WORKFLOW_SNAPSHOT,
+        ],
         check,
       );
     } catch (error) {
@@ -958,7 +921,9 @@ ${SNAPSHOT_IDENTITY_LUA}
     try {
       const data = await this.getWorkflowRunRecord({ namespace, runId, workflowName });
       if (!data) return null;
-      return typeof data.snapshot === 'string' ? (JSON.parse(data.snapshot) as WorkflowRunState) : data.snapshot;
+      return restoreToolArgsOrder(
+        typeof data.snapshot === 'string' ? (JSON.parse(data.snapshot) as WorkflowRunState) : data.snapshot,
+      );
     } catch (error) {
       throw new MastraError(
         {

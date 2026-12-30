@@ -331,7 +331,7 @@ function createOwnerHandle(
     if (!record) return;
     await assertOwnership?.();
     await assertRecordOwnership?.();
-    const { cache, key, ...owner } = record;
+    const { cache, key, replayKeys: _replayKeys, ...owner } = record;
     try {
       if (owner.resourceId === undefined || owner.threadId === undefined) {
         const current = await readAgentRunRecord(cache, owner.agentId, runId, key);
@@ -444,10 +444,16 @@ function createOwnerHandle(
         logger?.warn?.(`[AgentStream:${runId}] failed to clear stream topic ${topic}`, { error });
       });
     }
-    if (record)
+    if (record) {
       void deleteAgentRunRecord(record.cache, record.agentId, runId, record.key).catch(error => {
         logger?.warn?.(`[AgentStream:${runId}] failed to delete the run record`, { error });
       });
+      for (const replayKey of record.replayKeys ?? []) {
+        void record.cache.delete(replayKey).catch(error => {
+          logger?.warn?.(`[AgentStream:${runId}] failed to delete a replay record`, { error });
+        });
+      }
+    }
   };
 
   const scheduleCleanup = () => {

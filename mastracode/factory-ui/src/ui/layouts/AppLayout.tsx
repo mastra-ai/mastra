@@ -4,11 +4,12 @@ import { AppShell, MainCard } from '@mastra/playground-ui/new/layout/app-shell';
 import { Outlet } from 'react-router';
 
 import { ChatSessionRouteProvider } from '../domains/chat/Chat';
-import { ChatOverlays } from '../domains/chat/components/ChatOverlays';
+import { GlobalSearchOverlay } from '../domains/search/components/GlobalSearchOverlay';
 import { useServerStatus } from '../../hooks/useServerStatus';
 import { OverlaysProvider } from '../lib/overlays';
 import { PwaInstallBanner } from '../lib/pwa';
 import { AppSidebar } from '../AppSidebar';
+import { GithubAppsSwitchBanner } from './GithubAppsSwitchBanner';
 import { MobileHeader } from './MobileHeader';
 import { ServerProblemBanner } from './ServerProblemBanner';
 
@@ -26,6 +27,7 @@ function AppBanners() {
     <>
       {problem ? <ServerProblemBanner problem={problem} /> : null}
       <PwaInstallBanner />
+      <GithubAppsSwitchBanner />
     </>
   );
 }
@@ -52,10 +54,10 @@ export function AppLayout() {
     <div className="bg-sidebar h-dvh">
       <Sidebar.Provider storageKey="mastracode-web" collapsedWidth={0} collapseBelow={SIDEBAR_WIDTHS.min}>
         <SidebarShortcuts />
-        <OverlaysProvider>
+        <OverlaysProvider globalSearch>
           <ChatSessionRouteProvider>
             <AppFrame />
-            <ChatOverlays />
+            <GlobalSearchOverlay />
           </ChatSessionRouteProvider>
         </OverlaysProvider>
       </Sidebar.Provider>

@@ -11,6 +11,7 @@ import {
   DialogContent,
   DialogFooter,
   DialogHeader,
+  DialogSection,
   DialogTitle,
 } from '@/ds/components/Dialog';
 import { Notice } from '@/ds/components/Notice';
@@ -83,7 +84,7 @@ export function AddRepositoryDialog({
         <DialogHeader>
           <DialogTitle>Add repository</DialogTitle>
         </DialogHeader>
-        <div className="flex shrink-0 items-center gap-2 px-5 py-2">
+        <DialogSection>
           <SearchInput
             label="Search repositories"
             placeholder="Search repositories"
@@ -106,7 +107,7 @@ export function AddRepositoryDialog({
               <IconArrowRotateClockwise />
             </Button>
           )}
-        </div>
+        </DialogSection>
         <DialogBody>
           {error && <Notice variant="destructive">{error}</Notice>}
           {notices}

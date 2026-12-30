@@ -9,25 +9,71 @@ packages:
 
 The CloudflareVoice class in Mastra provides speech-to-text capabilities using Cloudflare Workers AI Whisper models. It can call Workers AI through the REST API or through a Workers AI binding when running inside a Cloudflare Worker.
 
-## Usage example
+## Installation
+
+```bash npm2yarn
+npm install @mastra/voice-cloudflare@latest
+```
+
+## Usage
+
+### Configure the credentials
+
+Create a Cloudflare API token with Workers AI access and copy your account ID. `CloudflareVoice` reads `CLOUDFLARE_AI_API_KEY` when `listeningModel.apiKey` isn't set, and `CLOUDFLARE_ACCOUNT_ID` when neither the constructor nor `listen()` sets `account_id`. The constructor throws when it has neither a token nor a Workers AI binding.
+
+```bash title=".env"
+CLOUDFLARE_AI_API_KEY=your-cloudflare-api-token
+CLOUDFLARE_ACCOUNT_ID=your-cloudflare-account-id
+```
+
+### Add the voice to an agent
+
+Pass the provider as `voice` when you create the agent:
+
+```typescript title="src/mastra/agents/voice-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { CloudflareVoice } from '@mastra/voice-cloudflare'
+
+export const voiceAgent = new Agent({
+  id: 'voice-agent',
+  name: 'Voice Agent',
+  instructions: 'You are a helpful voice assistant. Keep answers short.',
+  model: '__ROUTER_OPENAI_MODEL__',
+  voice: new CloudflareVoice(),
+})
+```
+
+Register the agent on the `Mastra` instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { voiceAgent } from './agents/voice-agent'
+
+export const mastra = new Mastra({
+  agents: { voiceAgent },
+})
+```
+
+### Transcribe audio
+
+Call `listen()` with an audio stream to get the transcript. `getVoice()` returns the general voice type, so check that the result is a string before you pass it to the agent:
 
 ```typescript
 import { createReadStream } from 'node:fs'
-import { CloudflareVoice } from '@mastra/voice-cloudflare'
+import { mastra } from './mastra'
 
-// Initialize with an API token
-const voice = new CloudflareVoice({
-  listeningModel: {
-    apiKey: 'your-cloudflare-api-token',
-  },
-})
+const agent = mastra.getAgent('voiceAgent')
+const voice = await agent.getVoice()
 
-// Convert speech to text. Model and account ID are per-call options.
-const text = await voice.listen(createReadStream('audio.mp3'), {
-  model: '@cf/openai/whisper-large-v3-turbo',
-  account_id: 'your-cloudflare-account-id',
-})
+const transcript = await voice.listen(createReadStream('./recording.mp3'))
+
+if (typeof transcript === 'string') {
+  const response = await agent.generate(transcript)
+  console.log(response.text)
+}
 ```
+
+### Use a Workers AI binding
 
 Inside a Cloudflare Worker, pass the Workers AI binding instead of an API token:
 
@@ -35,55 +81,79 @@ Inside a Cloudflare Worker, pass the Workers AI binding instead of an API token:
 const voice = new CloudflareVoice({ binding: env.AI })
 ```
 
+## Verify the setup
+
+Record a few seconds of speech, save it as `sample.mp3` in the project root, and run a script that transcribes it through the agent's voice:
+
+```typescript title="src/verify-voice.ts"
+import { createReadStream } from 'node:fs'
+import { mastra } from './mastra'
+
+async function main() {
+  const voice = await mastra.getAgent('voiceAgent').getVoice()
+  const transcript = await voice.listen(createReadStream('./sample.mp3'))
+  console.log(
+    typeof transcript === 'string' && transcript ? `Voice works: ${transcript}` : 'No transcript',
+  )
+}
+
+main()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-voice.ts
+```
+
+The script prints `Voice works:` followed by the transcript. If it throws, check `CLOUDFLARE_AI_API_KEY` and `CLOUDFLARE_ACCOUNT_ID`.
+
 ## Configuration
 
-### Constructor options
+### Constructor parameters
 
 <PropertiesTable
   content={[
-  {
-    name: 'listeningModel',
-    type: 'CloudflareListenOptions',
-    description: 'Configuration for speech-to-text.',
-    isOptional: true,
-    properties: [
-      {
-        type: 'CloudflareListenOptions',
-        parameters: [
-          {
-            name: 'model',
-            type: "'@cf/openai/whisper-tiny-en' | '@cf/openai/whisper' | '@cf/openai/whisper-large-v3-turbo'",
-            description:
-              'Stored as the voice model name, but not used by `listen()`. Pass `model` in the `listen()` options to choose a model.',
-            isOptional: true,
-            defaultValue: "'@cf/openai/whisper-large-v3-turbo'",
-          },
-          {
-            name: 'apiKey',
-            type: 'string',
-            description:
-              'Cloudflare API token with Workers AI access. Falls back to the CLOUDFLARE_AI_API_KEY environment variable. Required when no binding is provided.',
-            isOptional: true,
-          },
-          {
-            name: 'account_id',
-            type: 'string',
-            description:
-              'Ignored by the constructor. Pass `account_id` in the `listen()` options, or set the CLOUDFLARE_ACCOUNT_ID environment variable.',
-            isOptional: true,
-          },
-        ],
-      },
-    ],
-  },
-  {
-    name: 'binding',
-    type: 'Ai',
-    description:
-      'Workers AI binding. When set, requests use the binding instead of the REST API and no API token is needed.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'listeningModel',
+      type: 'CloudflareListenOptions',
+      description: 'Configuration for speech-to-text.',
+      isOptional: true,
+      properties: [
+        {
+          type: 'CloudflareListenOptions',
+          parameters: [
+            {
+              name: 'model',
+              type: "'@cf/openai/whisper-tiny-en' | '@cf/openai/whisper' | '@cf/openai/whisper-large-v3-turbo'",
+              description: 'Whisper model used by `listen()`. A per-call `options.model` overrides it.',
+              isOptional: true,
+              defaultValue: "'@cf/openai/whisper-large-v3-turbo'",
+            },
+            {
+              name: 'apiKey',
+              type: 'string',
+              description:
+                'Cloudflare API token with Workers AI access. Falls back to the CLOUDFLARE_AI_API_KEY environment variable. Required when no binding is provided.',
+              isOptional: true,
+            },
+            {
+              name: 'account_id',
+              type: 'string',
+              description:
+                'Cloudflare account ID used by REST `listen()` calls. A per-call `options.account_id` overrides it. Falls back to the CLOUDFLARE_ACCOUNT_ID environment variable. REST `listen()` throws when none of these is set.',
+              isOptional: true,
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: 'binding',
+      type: 'Ai',
+      description:
+        'Workers AI binding. When set, requests use the binding instead of the REST API and no API token is needed.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ## Methods
@@ -94,20 +164,20 @@ Converts speech to text using a Cloudflare Workers AI Whisper model.
 
 <PropertiesTable
   content={[
-  {
-    name: 'audioStream',
-    type: 'NodeJS.ReadableStream',
-    description: 'Audio stream to transcribe.',
-    isOptional: false,
-  },
-  {
-    name: 'options',
-    type: 'CloudflareListenOptions',
-    description:
-      'Per-call `model` (defaults to `@cf/openai/whisper-large-v3-turbo`) and `account_id` (defaults to CLOUDFLARE_ACCOUNT_ID). These are the only place the model and account ID are read.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'audioStream',
+      type: 'NodeJS.ReadableStream',
+      description: 'Audio stream to transcribe.',
+      isOptional: false,
+    },
+    {
+      name: 'options',
+      type: 'CloudflareListenOptions',
+      description:
+        'Per-call `model` and `account_id`. Either overrides the matching constructor value for this call. Without a constructor value, `model` defaults to `@cf/openai/whisper-large-v3-turbo` and `account_id` defaults to CLOUDFLARE_ACCOUNT_ID.',
+      isOptional: true,
+    },
+  ]}
 />
 
 **Returns:** `Promise<string>`

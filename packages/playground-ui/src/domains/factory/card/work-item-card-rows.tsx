@@ -106,7 +106,9 @@ export function ReworkLine({ rework }: { rework: ReworkReason }) {
     <Txt
       as="span"
       variant="caption"
-      className="max-w-full min-w-0 truncate text-badge-orange-indicator"
+      tone="warning"
+      truncate
+      className="max-w-full min-w-0"
       title={rework.reason ?? text}
     >
       {text}

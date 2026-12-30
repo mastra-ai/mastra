@@ -1,10 +1,12 @@
 import type { MessageMetadata, SuspendedToolMetadata, ToolApprovalMetadata } from '../messages/message-metadata';
 import type { ToolPartFields } from '../messages/renderers/tool-part';
 import { isRecord } from '../messages/signal-data';
-import { KNOWLEDGE_TOOLS, knowledgeCard } from './badges/knowledge-tool-badge';
+import { knowledgeCard } from './badges/knowledge-card';
+import { KNOWLEDGE_TOOLS } from './badges/knowledge-card-data';
 import { sandboxExit } from './badges/workspace-data-parts';
 import { getCodeModeCall } from './code-mode';
 import { CONNECT_PROMPT_TOOL_NAME } from './connect-prompt-tool-id';
+import { credentialAnswerText, credentialRequest, REQUEST_CREDENTIAL_TOOL_NAME } from './credential-request';
 import { suspendedMcpInputRequest } from './mcp-input-request';
 import { SUBMIT_PLAN_TOOL_ID } from './submit-plan-tool-id';
 import type { DataMessagePart } from './tool-card';
@@ -19,6 +21,8 @@ export type ToolCardKind =
   | 'observation'
   | 'ask_user'
   | 'connect_prompt'
+  | 'credential_request'
+  | 'credential_answer'
   | 'submit_plan'
   | 'mcp_input_request'
   | 'background'
@@ -146,6 +150,16 @@ export function toolCardKind(
     (isConnectPromptPayload(output) || isConnectPromptPayload(suspended?.suspendPayload))
   ) {
     return 'connect_prompt';
+  }
+  if (toolName === REQUEST_CREDENTIAL_TOOL_NAME && isSettledState(state) && credentialAnswerText(input, output)) {
+    return 'credential_answer';
+  }
+  if (
+    toolName === REQUEST_CREDENTIAL_TOOL_NAME &&
+    !isSettledState(state) &&
+    credentialRequest(ownSuspendPayload(suspended, toolCallId))
+  ) {
+    return 'credential_request';
   }
   if (
     toolName === SUBMIT_PLAN_TOOL_ID ||

@@ -145,8 +145,8 @@ export function SortableSignalHeaders({
                           >
                             <Tooltip>
                               <TooltipTrigger
+                                focusable
                                 render={<Txt as="span" variant="eyebrow" />}
-                                className="cursor-default"
                                 data-testid="signal-column-header"
                                 style={{ color: getSignalColor(signalName) }}
                               >

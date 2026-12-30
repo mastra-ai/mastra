@@ -2,6 +2,7 @@ import { Badge } from '@mastra/playground-ui/components/Badge';
 import { CopyButton } from '@mastra/playground-ui/components/CopyButton';
 import { InlineCode } from '@mastra/playground-ui/components/InlineCode';
 import { ScrollArea } from '@mastra/playground-ui/components/ScrollArea';
+import { Skeleton } from '@mastra/playground-ui/components/Skeleton';
 import { Spinner } from '@mastra/playground-ui/components/Spinner';
 import { Tab, TabContent, TabList, Tabs } from '@mastra/playground-ui/components/Tabs';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@mastra/playground-ui/components/Tooltip';
@@ -10,12 +11,10 @@ import { IconChip } from '@mastra/playground-ui/icons/central/IconChip';
 import { IconCodeBrackets } from '@mastra/playground-ui/icons/central/IconCodeBrackets';
 import { IconMaintenance } from '@mastra/playground-ui/icons/central/IconMaintenance';
 import { Icon } from '@mastra/playground-ui/icons/Icon';
-import { controlStateColorTransition } from '@mastra/playground-ui/primitives/transitions';
-import { quietTextHover } from '@mastra/playground-ui/primitives/typography';
 import { cn } from '@mastra/playground-ui/utils/cn';
 import type { JsonSchemaProperty } from '@mastra/playground-ui/utils/json-schema';
 import { useCompareAgentVersions } from '@mastra/react/hooks/agents';
-import { useMemo } from 'react';
+import { lazy, Suspense, useMemo } from 'react';
 import { useAgentEditFormContext } from '../../context/agent-edit-form-context';
 import { getEditorOwnership } from '../../utils/editor-ownership';
 import { InstructionBlocksPage } from '../agent-cms-pages/instruction-blocks-page';
@@ -27,10 +26,8 @@ type AgentConfigTab = 'variables' | 'instructions' | 'tools';
 function ConfigTabLabel({ title, icon, badge }: { title: string; icon: React.ReactNode; badge?: React.ReactNode }) {
   return (
     <>
-      <Icon size="xs" className="text-inherit">
-        {icon}
-      </Icon>
-      <Txt as="span" variant="caption" className="text-inherit">
+      <Icon size="xs">{icon}</Icon>
+      <Txt as="span" variant="caption">
         {title}
       </Txt>
       {badge !== undefined && badge !== null ? <> {badge}</> : null}
@@ -50,10 +47,16 @@ function VariableProperty({ name, prop, depth }: { name: string; prop: JsonSchem
   return (
     <div style={depth > 0 ? { paddingLeft: depth * 12 } : undefined}>
       <div className="flex items-center gap-2 py-1">
-        <InlineCode className="text-caption text-foreground">{name}</InlineCode>
-        {typeLabel && <InlineCode className="text-caption text-muted-foreground">{typeLabel}</InlineCode>}
+        <InlineCode size="caption" tone="ink">
+          {name}
+        </InlineCode>
+        {typeLabel && (
+          <InlineCode size="caption" tone="muted">
+            {typeLabel}
+          </InlineCode>
+        )}
         {prop.description && (
-          <Txt as="span" variant="caption" tone="muted" className="truncate italic">
+          <Txt as="span" variant="caption" tone="muted" truncate>
             {prop.description}
           </Txt>
         )}
@@ -70,55 +73,32 @@ function VariableProperty({ name, prop, depth }: { name: string; prop: JsonSchem
 }
 
 // ---------------------------------------------------------------------------
-// Line-level diff algorithm
-// ---------------------------------------------------------------------------
-
-type DiffLine = { type: 'equal' | 'added' | 'removed'; text: string };
-
-function computeLineDiff(oldText: string, newText: string): DiffLine[] {
-  const oldLines = oldText.split('\n');
-  const newLines = newText.split('\n');
-
-  // Build LCS table
-  const m = oldLines.length;
-  const n = newLines.length;
-  const dp: number[][] = Array.from({ length: m + 1 }, () => new Array<number>(n + 1).fill(0));
-
-  for (let i = 1; i <= m; i++) {
-    for (let j = 1; j <= n; j++) {
-      if (oldLines[i - 1] === newLines[j - 1]) {
-        dp[i][j] = dp[i - 1][j - 1] + 1;
-      } else {
-        dp[i][j] = Math.max(dp[i - 1][j], dp[i][j - 1]);
-      }
-    }
-  }
-
-  // Backtrack to produce diff
-  const result: DiffLine[] = [];
-  let i = m;
-  let j = n;
-
-  while (i > 0 || j > 0) {
-    if (i > 0 && j > 0 && oldLines[i - 1] === newLines[j - 1]) {
-      result.push({ type: 'equal', text: oldLines[i - 1] });
-      i--;
-      j--;
-    } else if (j > 0 && (i === 0 || dp[i][j - 1] >= dp[i - 1][j])) {
-      result.push({ type: 'added', text: newLines[j - 1] });
-      j--;
-    } else {
-      result.push({ type: 'removed', text: oldLines[i - 1] });
-      i--;
-    }
-  }
-
-  return result.reverse();
-}
-
-// ---------------------------------------------------------------------------
 // Diff-aware read-only views
 // ---------------------------------------------------------------------------
+
+// The diff highlighter is heavy, so it loads only when a version diff shows.
+const CodeDiff = lazy(() =>
+  import('@mastra/playground-ui/components/CodeDiff').then(({ CodeDiff }) => ({ default: CodeDiff })),
+);
+
+/** The ink of a tool or variable name in a version diff. */
+const diffTones = { removed: 'destructive', added: 'success', same: undefined } as const;
+
+/** One instruction block's text before and after, as a unified diff, with the block's copy button on top. */
+function BlockDiff({ block, before, after }: { block?: Record<string, unknown>; before: string; after: string }) {
+  return (
+    <div className="relative">
+      {block && (
+        <div className="absolute top-2 right-2 z-10">
+          <BlockCopyButton block={block} />
+        </div>
+      )}
+      <Suspense fallback={<Skeleton className="h-32" />}>
+        <CodeDiff codeA={before} codeB={after} filename="instructions.md" layout="unified" />
+      </Suspense>
+    </div>
+  );
+}
 
 // ---------------------------------------------------------------------------
 // Per-block content helpers (raw template text, not resolved)
@@ -174,41 +154,14 @@ function InstructionsDiffView({ previousBlocks, currentBlocks }: { previousBlock
               <BlockCopyButton block={block} />
             </div>
           )}
-          <Txt variant="caption" tone="muted" font="mono" className="whitespace-pre-wrap">
+          <Txt variant="caption" tone="muted" font="mono" wrap="pre">
             {oldStr || '(empty)'}
           </Txt>
         </div>
       );
     }
 
-    const diffLines = computeLineDiff(oldStr, newStr);
-    return (
-      <div className="relative overflow-hidden rounded-md border border-border">
-        {block && (
-          <div className="absolute top-2 right-2 z-10">
-            <BlockCopyButton block={block} />
-          </div>
-        )}
-        {diffLines.map((line, idx) => (
-          <Txt
-            as="p"
-            variant="body"
-            tone="muted"
-            key={idx}
-            className={cn(
-              'px-3 py-0.5 wrap-break-word whitespace-pre-wrap',
-              line.type === 'removed' && 'bg-destructive-subtle text-destructive-subtle-foreground',
-              line.type === 'added' && 'bg-success-subtle text-success-subtle-foreground',
-            )}
-          >
-            <span className="mr-2 inline-block w-4 shrink-0 text-subtle-foreground select-none">
-              {line.type === 'removed' ? '−' : line.type === 'added' ? '+' : ' '}
-            </span>
-            {line.text || '\u00A0'}
-          </Txt>
-        ))}
-      </div>
-    );
+    return <BlockDiff block={block} before={oldStr} after={newStr} />;
   }
 
   // Multiple blocks: show per-block with individual copy buttons
@@ -223,29 +176,22 @@ function InstructionsDiffView({ previousBlocks, currentBlocks }: { previousBlock
 
         if (!prevBlock && currBlock) {
           return (
-            <div key={idx} className="rounded-md border border-success-edge bg-success-subtle p-3">
-              <Txt variant="meta" className="mb-1 text-success-subtle-foreground">
+            <div key={idx} className="flex flex-col gap-1">
+              <Txt variant="meta" tone="success">
                 + Added block
               </Txt>
-              <Txt variant="caption" className="whitespace-pre-wrap text-success-subtle-foreground">
-                {newStr}
-              </Txt>
+              <BlockDiff before="" after={newStr} />
             </div>
           );
         }
 
         if (prevBlock && !currBlock) {
           return (
-            <div key={idx} className="relative rounded-md border border-destructive-edge bg-destructive-subtle p-3">
-              <div className="absolute top-2 right-2">
-                <BlockCopyButton block={prevBlock} />
-              </div>
-              <Txt variant="meta" className="mb-1 text-destructive-subtle-foreground">
+            <div key={idx} className="flex flex-col gap-1">
+              <Txt variant="meta" tone="destructive">
                 − Removed in latest
               </Txt>
-              <Txt variant="caption" className="whitespace-pre-wrap text-destructive-subtle-foreground">
-                {oldStr}
-              </Txt>
+              <BlockDiff block={prevBlock} before={oldStr} after="" />
             </div>
           );
         }
@@ -258,41 +204,14 @@ function InstructionsDiffView({ previousBlocks, currentBlocks }: { previousBlock
                   <BlockCopyButton block={prevBlock} />
                 </div>
               )}
-              <Txt variant="caption" tone="muted" font="mono" className="whitespace-pre-wrap">
+              <Txt variant="caption" tone="muted" font="mono" wrap="pre">
                 {oldStr || '(empty)'}
               </Txt>
             </div>
           );
         }
 
-        const diffLines = computeLineDiff(oldStr, newStr);
-        return (
-          <div key={idx} className="relative overflow-hidden rounded-md border border-border">
-            {prevBlock && (
-              <div className="absolute top-2 right-2 z-10">
-                <BlockCopyButton block={prevBlock} />
-              </div>
-            )}
-            {diffLines.map((line, lidx) => (
-              <Txt
-                as="p"
-                variant="body"
-                tone="muted"
-                key={lidx}
-                className={cn(
-                  'px-3 py-0.5 wrap-break-word whitespace-pre-wrap',
-                  line.type === 'removed' && 'bg-destructive-subtle text-destructive-subtle-foreground',
-                  line.type === 'added' && 'bg-success-subtle text-success-subtle-foreground',
-                )}
-              >
-                <span className="mr-2 inline-block w-4 shrink-0 text-subtle-foreground select-none">
-                  {line.type === 'removed' ? '−' : line.type === 'added' ? '+' : ' '}
-                </span>
-                {line.text || '\u00A0'}
-              </Txt>
-            ))}
-          </div>
-        );
+        return <BlockDiff key={idx} block={prevBlock} before={oldStr} after={newStr} />;
       })}
     </div>
   );
@@ -325,7 +244,7 @@ function RefBlockPreview({ promptBlockId }: { promptBlockId: string }) {
           {promptBlock.name}
         </Txt>
       )}
-      <Txt variant="caption" tone="muted" font="mono" className="whitespace-pre-wrap">
+      <Txt variant="caption" tone="muted" font="mono" wrap="pre">
         {content || '(empty)'}
       </Txt>
     </div>
@@ -337,7 +256,7 @@ function ReadOnlyInstructions({ blocks }: { blocks: unknown }) {
 
   if (blocksArr.length === 0) {
     return (
-      <Txt variant="caption" tone="muted" className="py-2">
+      <Txt variant="caption" tone="muted" className="my-2">
         No instruction blocks configured
       </Txt>
     );
@@ -359,7 +278,7 @@ function ReadOnlyInstructions({ blocks }: { blocks: unknown }) {
                 <CopyButton content={content} tooltip="Copy prompt text" />
               </div>
             )}
-            <Txt variant="caption" tone="muted" font="mono" className="whitespace-pre-wrap">
+            <Txt variant="caption" tone="muted" font="mono" wrap="pre">
               {content || '(empty)'}
             </Txt>
           </div>
@@ -402,15 +321,8 @@ function ToolsDiffView({
               status === 'same' && 'border-border bg-background',
             )}
           >
-            <Txt
-              variant="caption"
-              font="mono"
-              className={cn(
-                status === 'removed' && 'text-destructive-subtle-foreground line-through',
-                status === 'added' && 'text-success-subtle-foreground',
-              )}
-            >
-              {tool}
+            <Txt variant="caption" font="mono" tone={diffTones[status]}>
+              {status === 'removed' ? <del>{tool}</del> : tool}
             </Txt>
             {status === 'removed' && (
               <Badge variant="destructive" className="ml-auto">
@@ -434,7 +346,7 @@ function ReadOnlyTools({ tools }: { tools: Record<string, unknown> | undefined }
 
   if (entries.length === 0) {
     return (
-      <Txt variant="caption" tone="muted" className="py-2">
+      <Txt variant="caption" tone="muted" className="my-2">
         No tools configured
       </Txt>
     );
@@ -474,7 +386,7 @@ function VariablesDiffView({
 
   if (allKeys.length === 0) {
     return (
-      <Txt variant="caption" tone="muted" className="py-2">
+      <Txt variant="caption" tone="muted" className="my-2">
         No variables configured
       </Txt>
     );
@@ -501,15 +413,8 @@ function VariablesDiffView({
               status === 'same' && 'border-border bg-background',
             )}
           >
-            <Txt
-              variant="caption"
-              font="mono"
-              className={cn(
-                status === 'removed' && 'text-destructive-subtle-foreground line-through',
-                status === 'added' && 'text-success-subtle-foreground',
-              )}
-            >
-              {`{{${name}}}`}
+            <Txt variant="caption" font="mono" tone={diffTones[status]}>
+              {status === 'removed' ? <del>{`{{${name}}}`}</del> : `{{${name}}}`}
             </Txt>
             {status === 'removed' && (
               <Badge variant="destructive" className="ml-auto">
@@ -534,7 +439,7 @@ function ReadOnlyVariables({ variables }: { variables: Record<string, unknown> |
 
   if (entries.length === 0) {
     return (
-      <Txt variant="caption" tone="muted" className="py-2">
+      <Txt variant="caption" tone="muted" className="my-2">
         No variables configured
       </Txt>
     );
@@ -616,14 +521,14 @@ function ReadOnlyConfigWithDiff({
 
   if (isLoadingCompare) {
     return (
-      <div className="flex items-center justify-center py-5">
+      <div className="flex items-center justify-center py-6">
         <Spinner className="h-5 w-5" />
       </div>
     );
   }
 
   return (
-    <Tabs<AgentConfigTab> defaultTab="variables" className="flex min-h-full flex-col overflow-visible">
+    <Tabs<AgentConfigTab> defaultTab="variables" layout="flow" className="min-h-full">
       <TabList variant="pill-ghost" className="shrink-0">
         <Tab value="variables">
           <ConfigTabLabel title="Variables" icon={<IconCodeBrackets />} badge={variablesBadge} />
@@ -636,37 +541,43 @@ function ReadOnlyConfigWithDiff({
         </Tab>
       </TabList>
 
-      <TabContent value="variables" className="px-4 py-4">
-        {variablesDiff ? (
-          <VariablesDiffView
-            previousVars={variablesDiff.previousValue as Record<string, unknown> | undefined}
-            currentVars={variablesDiff.currentValue as Record<string, unknown> | undefined}
-          />
-        ) : (
-          <ReadOnlyVariables variables={variables as Record<string, unknown> | undefined} />
-        )}
+      <TabContent value="variables" flush>
+        <div className="p-4">
+          {variablesDiff ? (
+            <VariablesDiffView
+              previousVars={variablesDiff.previousValue as Record<string, unknown> | undefined}
+              currentVars={variablesDiff.currentValue as Record<string, unknown> | undefined}
+            />
+          ) : (
+            <ReadOnlyVariables variables={variables as Record<string, unknown> | undefined} />
+          )}
+        </div>
       </TabContent>
 
-      <TabContent value="instructions" className="px-4 py-4">
-        {instructionsDiff ? (
-          <InstructionsDiffView
-            previousBlocks={instructionsDiff.previousValue}
-            currentBlocks={instructionsDiff.currentValue}
-          />
-        ) : (
-          <ReadOnlyInstructions blocks={instructionBlocks} />
-        )}
+      <TabContent value="instructions" flush>
+        <div className="p-4">
+          {instructionsDiff ? (
+            <InstructionsDiffView
+              previousBlocks={instructionsDiff.previousValue}
+              currentBlocks={instructionsDiff.currentValue}
+            />
+          ) : (
+            <ReadOnlyInstructions blocks={instructionBlocks} />
+          )}
+        </div>
       </TabContent>
 
-      <TabContent value="tools" className="px-4 py-4">
-        {toolsDiff ? (
-          <ToolsDiffView
-            previousTools={toolsDiff.previousValue as Record<string, unknown> | undefined}
-            currentTools={toolsDiff.currentValue as Record<string, unknown> | undefined}
-          />
-        ) : (
-          <ReadOnlyTools tools={tools} />
-        )}
+      <TabContent value="tools" flush>
+        <div className="p-4">
+          {toolsDiff ? (
+            <ToolsDiffView
+              previousTools={toolsDiff.previousValue as Record<string, unknown> | undefined}
+              currentTools={toolsDiff.currentValue as Record<string, unknown> | undefined}
+            />
+          ) : (
+            <ReadOnlyTools tools={tools} />
+          )}
+        </div>
       </TabContent>
     </Tabs>
   );
@@ -706,7 +617,7 @@ export function AgentPlaygroundConfig({ agentId, selectedVersionId, latestVersio
             latestVersionId={latestVersionId}
           />
         ) : (
-          <Tabs<AgentConfigTab> defaultTab="variables" className="flex min-h-full flex-col overflow-visible">
+          <Tabs<AgentConfigTab> defaultTab="variables" layout="flow" className="min-h-full">
             <TabList variant="pill-ghost" className="shrink-0">
               <Tab value="variables">
                 <ConfigTabLabel title="Variables" icon={<IconCodeBrackets />} />
@@ -723,7 +634,7 @@ export function AgentPlaygroundConfig({ agentId, selectedVersionId, latestVersio
               </Tab>
             </TabList>
 
-            <TabContent value="variables" className="py-0">
+            <TabContent value="variables" flush>
               <div className="flex flex-col gap-1 px-4 py-4">
                 {variableEntries.length > 0 ? (
                   <div className="flex flex-col">
@@ -740,40 +651,39 @@ export function AgentPlaygroundConfig({ agentId, selectedVersionId, latestVersio
               </div>
             </TabContent>
 
-            <TabContent value="instructions" className="px-4 py-0 pb-4">
-              <div className="flex flex-col gap-3 pt-4 pb-2">
-                <Txt variant="caption" tone="muted">
-                  Add instruction blocks to your agent. Blocks are combined in order to form the system prompt. You can{' '}
-                  <Tooltip>
-                    <TooltipTrigger
-                      className={cn(
-                        'inline cursor-pointer underline decoration-dotted',
-                        quietTextHover,
-                        controlStateColorTransition,
-                      )}
-                    >
-                      use variables
-                    </TooltipTrigger>
-                    <TooltipContent side="bottom" align="start" className="max-w-72">
-                      <span>
-                        Use <InlineCode className="text-column text-foreground">{'{{variableName}}'}</InlineCode> syntax
-                        to insert dynamic values into your instruction blocks.
-                      </span>
-                    </TooltipContent>
-                  </Tooltip>{' '}
-                  as part of your instruction blocks.
-                </Txt>
-              </div>
+            <TabContent value="instructions" flush>
+              <div className="px-4 pb-4">
+                <div className="flex flex-col gap-3 pt-4 pb-2">
+                  <Txt variant="caption" tone="muted">
+                    Add instruction blocks to your agent. Blocks are combined in order to form the system prompt. You
+                    can{' '}
+                    <Tooltip>
+                      <TooltipTrigger term className="inline">
+                        use variables
+                      </TooltipTrigger>
+                      <TooltipContent side="bottom" align="start" className="max-w-72">
+                        <span>
+                          Use <InlineCode>{'{{variableName}}'}</InlineCode> syntax to insert dynamic values into your
+                          instruction blocks.
+                        </span>
+                      </TooltipContent>
+                    </Tooltip>{' '}
+                    as part of your instruction blocks.
+                  </Txt>
+                </div>
 
-              {readOnly || isInstructionsLocked ? (
-                <ReadOnlyInstructions blocks={instructionBlocks} />
-              ) : (
-                <InstructionBlocksPage />
-              )}
+                {readOnly || isInstructionsLocked ? (
+                  <ReadOnlyInstructions blocks={instructionBlocks} />
+                ) : (
+                  <InstructionBlocksPage />
+                )}
+              </div>
             </TabContent>
 
-            <TabContent value="tools" className="px-4 py-0 pb-4">
-              <ToolsPage />
+            <TabContent value="tools" flush>
+              <div className="px-4 pb-4">
+                <ToolsPage />
+              </div>
             </TabContent>
           </Tabs>
         )}

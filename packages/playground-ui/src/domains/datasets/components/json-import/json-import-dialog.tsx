@@ -227,7 +227,7 @@ function JSONImportStatus({ validation }: { validation: JSONImportValidation }) 
   return (
     <div role="status" className="mr-auto flex min-w-0 items-center gap-2">
       <span className={dotClassName} />
-      <Txt tone="muted" as="span" variant="caption" className="truncate">
+      <Txt tone="muted" as="span" variant="caption" truncate>
         {message}
       </Txt>
     </div>

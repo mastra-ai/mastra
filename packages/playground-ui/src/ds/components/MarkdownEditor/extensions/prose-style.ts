@@ -21,10 +21,13 @@ const proseHighlighter = tagHighlighter([
 ]);
 
 const proseTheme = EditorView.theme({
-  '&.cm-editor': { fontSize: 'var(--text-body)' },
+  '&.cm-editor': { fontSize: 'var(--markdown-size)' },
+  // The editor grows with its text and never scrolls itself: the page, or DocumentEditor's body, scrolls it.
+  // CodeMirror's `overflow-x: auto` still made the scroller a clipping box, which cut the caret at the left edge and
+  // anything drawn past the text's box.
+  '.cm-scroller': { overflow: 'visible' },
   '.cm-content': { lineHeight: 'var(--markdown-leading)' },
   '.cm-placeholder': { color: 'var(--placeholder)' },
-  '.cm-md-slash-cue': { color: 'var(--placeholder)', cursor: 'pointer' },
   // Hidden but still laid out: the caret is measured against the widget beside it, and a display: none
   // placeholder has no box, so focusing an empty editor drew no caret.
   '.cm-line:has(.cm-md-slash-cue) .cm-placeholder': { position: 'absolute', visibility: 'hidden' },
@@ -36,16 +39,21 @@ const proseTheme = EditorView.theme({
     paddingLeft: 'var(--markdown-quote-inset)',
   },
   '.cm-line.cm-md-fence-line': {
-    backgroundColor: 'var(--fill)',
-    padding: '0 0.75em',
+    backgroundColor: 'var(--markdown-code-fill)',
+    padding: '0 var(--markdown-code-inset-inline)',
     fontFamily: 'var(--font-mono)',
-    fontSize: '0.875em',
+    fontSize: 'var(--markdown-code-size)',
+    lineHeight: 'var(--markdown-code-leading)',
   },
-  '.cm-line.cm-md-fence-start': { borderTopLeftRadius: '6px', borderTopRightRadius: '6px', paddingTop: '0.25em' },
+  '.cm-line.cm-md-fence-start': {
+    borderTopLeftRadius: 'var(--markdown-code-radius)',
+    borderTopRightRadius: 'var(--markdown-code-radius)',
+    paddingTop: 'var(--markdown-code-inset-block)',
+  },
   '.cm-line.cm-md-fence-end': {
-    borderBottomLeftRadius: '6px',
-    borderBottomRightRadius: '6px',
-    paddingBottom: '0.25em',
+    borderBottomLeftRadius: 'var(--markdown-code-radius)',
+    borderBottomRightRadius: 'var(--markdown-code-radius)',
+    paddingBottom: 'var(--markdown-code-inset-block)',
   },
   '.cm-md-fence-line .cm-md-code': { backgroundColor: 'transparent', padding: '0', fontSize: 'inherit' },
   '.cm-line.cm-md-rule-line': {

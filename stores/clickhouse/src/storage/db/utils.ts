@@ -76,6 +76,9 @@ export const TABLE_ENGINES: Record<TABLE_NAMES, string> = {
   [TABLE_SKILL_BLOBS]: `ReplacingMergeTree()`,
   [TABLE_FAVORITES]: `ReplacingMergeTree()`,
   [TABLE_TOOL_PROVIDER_CONNECTIONS]: `ReplacingMergeTree()`,
+  // String keys, not TABLE_VAULT_* imports: those constants are not on this package's core peer floor.
+  mastra_vault_sessions: `ReplacingMergeTree()`,
+  mastra_vault_grants: `ReplacingMergeTree()`,
   mastra_background_tasks: `ReplacingMergeTree()`,
   [TABLE_SCHEDULES]: `ReplacingMergeTree()`,
   [TABLE_SCHEDULE_TRIGGERS]: `MergeTree()`,

@@ -13,6 +13,8 @@ export interface AnnotationMarkerProps {
   onHoverStart: () => void;
   onHoverEnd: () => void;
   onToggle: (anchor: HTMLElement) => void;
+  /** What a marker's label calls the passage, capitalized: "Annotation" by default. */
+  noun?: string;
 }
 
 /** Starts hidden: `AnnotationMarkers` shows it once the passage is laid out. */
@@ -25,6 +27,7 @@ export function AnnotationMarker({
   onHoverStart,
   onHoverEnd,
   onToggle,
+  noun = 'Annotation',
 }: AnnotationMarkerProps) {
   return (
     <button
@@ -34,7 +37,7 @@ export function AnnotationMarker({
       data-active={active || undefined}
       data-commented={commented || undefined}
       hidden
-      aria-label={commented ? `Annotation ${number}, with a comment` : `Annotation ${number}`}
+      aria-label={commented ? `${noun} ${number}, with a comment` : `${noun} ${number}`}
       aria-expanded={expanded}
       aria-haspopup="dialog"
       className={cn(

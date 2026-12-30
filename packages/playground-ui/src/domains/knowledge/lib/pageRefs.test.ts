@@ -1,7 +1,15 @@
 import { describe, expect, it } from 'vitest';
 
 import type { KnowledgePagePayload } from '../pageTypes';
-import { bodyLinkEdges, bodyLinkRefs, knowledgePageRefIndex, noteMentionTarget } from './pageRefs';
+import {
+  bodyLinkEdges,
+  bodyLinkRefs,
+  knowledgePageRefIndex,
+  noteMentionTarget,
+  resolveKnowledgeBodyLink,
+  resolveKnowledgeItemRef,
+} from './pageRefs';
+import { knowledgeLinkParts } from './remarkKnowledgeLinks';
 
 function page(id: string, parentId: string | null, extra: Partial<KnowledgePagePayload> = {}): KnowledgePagePayload {
   return {
@@ -55,6 +63,13 @@ describe('knowledgePageRefIndex', () => {
     expect(resolved('Workflows')).toBeUndefined();
   });
 
+  it('keeps a unique name resolving when the same page is listed twice', () => {
+    // The explorer has loaded the page and a [[page-id]] lookup fetched it again.
+    const twice = knowledgePageRefIndex([docs, workflows, { ...workflows }], new Map([['workflows', workflows]]));
+    expect(twice.resolve('Workflows')?.id).toBe('workflows');
+    expect(twice.resolve('workflows')?.id).toBe('workflows');
+  });
+
   it('skips deleted pages', () => {
     expect(resolved('gone')).toBeUndefined();
     expect(resolved('docs:mastra#gone')).toBeUndefined();
@@ -78,6 +93,51 @@ describe('knowledgePageRefIndex with pages fetched by ref', () => {
         'notion:acme:conn#parent/abc123',
       ),
     ).toBeUndefined();
+  });
+});
+
+describe('resolveKnowledgeItemRef', () => {
+  const mailbox = page('mailbox', 'docs', { name: 'ops@Night', key: 'mailbox' });
+  const index = knowledgePageRefIndex([docs, workflows, mailbox]);
+  const item = (ref: string) => {
+    const target = resolveKnowledgeItemRef(index, ref);
+    return target && [target.page.id, target.itemId];
+  };
+
+  it('splits at the last @ and keeps the item id as written', () => {
+    expect(item('Workflows@Item-7')).toEqual(['workflows', 'Item-7']);
+    expect(item('docs:mastra#workflows@a@B')).toBeUndefined();
+    expect(item(' docs:mastra#workflows@B ')).toEqual(['workflows', 'B']);
+  });
+
+  it('leaves a ref a page answers to whole, and one with no page or no item, to page links', () => {
+    expect(item('ops@Night')).toBeUndefined();
+    expect(item('Nowhere@Item-7')).toBeUndefined();
+    expect(item('Workflows@')).toBeUndefined();
+    expect(item('@Item-7')).toBeUndefined();
+  });
+});
+
+describe('resolveKnowledgeBodyLink', () => {
+  const legacy = page('legacy', 'docs', { name: 'Legacy', key: 'a|b' });
+  const index = knowledgePageRefIndex([docs, workflows, legacy]);
+  const resolve = (inner: string) => {
+    const { ref, label, page: target, itemId } = resolveKnowledgeBodyLink(index, knowledgeLinkParts(inner));
+    return { ref, label, page: target?.id, itemId };
+  };
+
+  it('keeps a label out of the item id of a labeled item link', () => {
+    expect(resolve('docs:mastra#workflows@item-1|Details')).toEqual({
+      ref: 'docs:mastra#workflows@item-1',
+      label: 'Details',
+      page: 'workflows',
+      itemId: 'item-1',
+    });
+  });
+
+  it('opens a page whose saved key holds "|" only through an escaped link', () => {
+    expect(resolve('docs:mastra#a\\|b')).toMatchObject({ ref: 'docs:mastra#a|b', page: 'legacy' });
+    expect(resolve('docs:mastra#a|b')).toEqual({ ref: 'docs:mastra#a', label: 'b' });
   });
 });
 
@@ -148,6 +208,16 @@ describe('noteMentionTarget', () => {
 });
 
 describe('bodyLinkRefs', () => {
+  it('extracts trimmed references without display labels or empty references', () => {
+    expect(bodyLinkRefs('[[ docs:mastra#target |Visible title|extra]] [[ |empty]] [[   ]]')).toEqual([
+      'docs:mastra#target',
+    ]);
+  });
+
+  it('reads an escaped pipe as part of the reference', () => {
+    expect(bodyLinkRefs('[[docs:mastra#a\\|b]]')).toEqual(['docs:mastra#a|b']);
+  });
+
   it('finds refs in prose but not in inline code or fenced code', () => {
     const body = 'See [[a]] and `[[b]]`.\n\n```ts\n[[c]]\n```\n\n~~~\n[[d]]\n~~~\nThen [[e]].';
     expect(bodyLinkRefs(body)).toEqual(['a', 'e']);
@@ -155,6 +225,27 @@ describe('bodyLinkRefs', () => {
 });
 
 describe('bodyLinkEdges', () => {
+  it('counts labeled and unlabeled references to the same target together', () => {
+    const overview = page('overview', 'docs', {
+      body: '[[ docs:mastra#workflows |First|label]] [[workflows|Second]] [[workflows]]',
+    });
+    expect(bodyLinkEdges([docs, workflows, overview])).toEqual([
+      { source: 'overview', target: 'workflows', kind: 'link', count: 3 },
+    ]);
+  });
+
+  it('links a page whose key holds a pipe only when the link escapes it, and a labeled link by its ref', () => {
+    const a = page('a', 'docs', { key: 'a' });
+    const piped = page('piped', 'docs', { key: 'a|b', name: 'Piped' });
+    const overview = page('overview', 'docs', {
+      body: '[[docs:mastra#a|b]] [[docs:mastra#a\\|b]] [[docs:mastra#a|details]]',
+    });
+    expect(bodyLinkEdges([docs, a, piped, overview])).toEqual([
+      { source: 'overview', target: 'a', kind: 'link', count: 2 },
+      { source: 'overview', target: 'piped', kind: 'link', count: 1 },
+    ]);
+  });
+
   it('draws one counted edge per linked page, dropping self links and unresolved refs', () => {
     const overview = page('overview', 'docs', {
       key: 'overview',

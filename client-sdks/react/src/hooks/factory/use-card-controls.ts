@@ -1,4 +1,5 @@
 import type {
+  BoardCatalogResponse,
   FactoryDecisionSummary,
   InstalledBoardInfo,
   RunQueueResponse,
@@ -8,7 +9,7 @@ import { useMemo } from 'react';
 
 import { useCardSessions } from './use-board-activity';
 import type { BoardCardTransition } from './use-board-content';
-import { useBoardCatalog } from './use-boards';
+import { useBoardAgents, useBoardCatalog } from './use-boards';
 import { useFactoryDecisionAction, useItemDecisions, useRunQueue } from './use-factory-decisions';
 import { useTransitionWorkItemMutation } from './use-work-items';
 
@@ -18,6 +19,8 @@ const NO_HELD: ReadonlySet<string> = new Set();
 /** What a card's stage bar and draft actions show beyond the card: playground-ui's `CardControlsData`. */
 export interface CardControlValues {
   boards: readonly InstalledBoardInfo[];
+  /** The agents a phase may name, the default first; undefined from a server older than phase agents. */
+  agents: BoardCatalogResponse['agents'];
   decisions: {
     proposalByItem: ReadonlyMap<string, FactoryDecisionSummary>;
     effectByItem: ReadonlyMap<string, FactoryDecisionSummary>;
@@ -60,6 +63,7 @@ export function useCardControls(
   { runQueue = false }: CardControlOptions = {},
 ): CardControlReads {
   const catalog = useBoardCatalog(factoryProjectId);
+  const agents = useBoardAgents(factoryProjectId);
   const { proposalByItem, effectByItem } = useItemDecisions(factoryProjectId);
   const sessions = useCardSessions(factoryProjectId);
   const queue = useRunQueue(runQueue ? factoryProjectId : undefined);
@@ -74,6 +78,7 @@ export function useCardControls(
   return {
     data: {
       boards: catalog.data ?? NO_BOARDS,
+      agents: agents.data,
       decisions: { proposalByItem, effectByItem },
       // Until the activity answers, a card missing from it may still be held: hold none rather than guess.
       sessionHeld: sessions.current ? sessions.held : NO_HELD,

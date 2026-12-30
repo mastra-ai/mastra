@@ -4,6 +4,7 @@ import { Button } from '@mastra/playground-ui/components/Button';
 import { codeFoldGutter, useCodemirrorTheme } from '@mastra/playground-ui/components/CodeEditor';
 import { CopyButton } from '@mastra/playground-ui/components/CopyButton';
 import { Field, FieldLabel } from '@mastra/playground-ui/components/Field';
+import { Notice } from '@mastra/playground-ui/components/Notice';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@mastra/playground-ui/components/Select';
 import { Skeleton } from '@mastra/playground-ui/components/Skeleton';
 import { Textarea } from '@mastra/playground-ui/components/Textarea';
@@ -131,7 +132,7 @@ function ProcessorDetailPanel({ processor }: ProcessorDetailPanelProps) {
       <div className="w-[22rem] overflow-y-auto border-r border-border">
         <ProcessorInformation processor={processor} />
 
-        <div className="space-y-5 p-5">
+        <div className="space-y-4 p-4">
           <div className="space-y-2">
             <Field>
               <FieldLabel>Phase</FieldLabel>
@@ -198,13 +199,13 @@ function ProcessorDetailPanel({ processor }: ProcessorDetailPanelProps) {
           </Button>
 
           {selectedPhase === 'outputStream' && (
-            <Txt variant="meta" className="text-warning-foreground">
+            <Txt variant="meta" tone="warning">
               Output Stream phase cannot be executed directly. Use streaming instead.
             </Txt>
           )}
 
           {selectedPhase === 'llmRequest' && (
-            <Txt variant="meta" className="text-warning-foreground">
+            <Txt variant="meta" tone="warning">
               LLM Request phase cannot be executed directly. It runs on the provider prompt during an agent call.
             </Txt>
           )}
@@ -221,14 +222,9 @@ function ProcessorDetailPanel({ processor }: ProcessorDetailPanelProps) {
                 {result.tripwire?.triggered && <Badge variant="info">Tripwire Triggered</Badge>}
               </div>
               {result.tripwire?.triggered && result.tripwire.reason && (
-                <div className="mt-2 rounded-md border border-warning-edge bg-warning-subtle p-3">
-                  <Txt variant="column" className="text-warning-subtle-foreground">
-                    Tripwire Reason
-                  </Txt>
-                  <Txt variant="caption" tone="muted" className="mt-1">
-                    {result.tripwire.reason}
-                  </Txt>
-                </div>
+                <Notice variant="warning" title="Tripwire Reason" className="mt-2">
+                  {result.tripwire.reason}
+                </Notice>
               )}
             </div>
           )}
@@ -239,7 +235,7 @@ function ProcessorDetailPanel({ processor }: ProcessorDetailPanelProps) {
         <CopyButton content={resultCode} tooltip="Copy JSON result to clipboard" />
       </div>
 
-      <div className="relative h-full overflow-x-auto overflow-y-auto p-5">
+      <div className="relative h-full overflow-x-auto overflow-y-auto p-4">
         <CodeMirror
           value={errorString || resultCode}
           editable
@@ -258,7 +254,7 @@ interface ProcessorInformationProps {
 
 function ProcessorInformation({ processor }: ProcessorInformationProps) {
   return (
-    <div className="border-b border-border px-5 pt-5 pb-4">
+    <div className="border-b border-border p-4">
       <Txt variant="heading" tone="faint" className="mb-2">
         {processor.name || processor.id}
       </Txt>

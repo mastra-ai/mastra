@@ -2,7 +2,7 @@ import { convertArrayToReadableStream, MockLanguageModelV2 } from '@internal/ai-
 import { describe, it, expect } from 'vitest';
 import { createAgentTestRun, createTestMessage } from '../../utils';
 import type { RubricAnalysisResult } from './prompts';
-import { createRubricScorer } from '.';
+import { createRubricScorer } from './index';
 
 /**
  * Build a mock model whose structured-output / text response is the given rubric analysis.

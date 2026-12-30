@@ -6,7 +6,7 @@ import { Txt } from '@/ds/components/Txt';
 /** The Review cell when the host failed to load the review summary. */
 export function ExperimentReviewCellError({ experiment }: { experiment: DatasetExperiment }) {
   return (
-    <DataList.Cell className="text-center">
+    <DataList.Cell align="center">
       <Txt
         as="span"
         variant="caption"

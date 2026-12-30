@@ -22,19 +22,24 @@ Use `MesaFilesystem` when agents need versioned file storage. For a local direct
 ## Installation
 
 ```bash npm2yarn
-npm install @mastra/mesa
+npm install @mastra/mesa@latest
 ```
 
-## Usage example
+## Usage
 
-Mount one Mesa repo and pass the filesystem to a workspace:
+Add your Mesa private key to `.env`:
+
+```bash title=".env"
+MESA_PRIVATE_KEY=your-private-key
+```
+
+Mount one Mesa repo and pass the filesystem to a workspace. Create the workspace in its own file so agents and scripts can share it:
 
 ```typescript title="src/mastra/workspace.ts"
-import { Agent } from '@mastra/core/agent'
 import { Workspace } from '@mastra/core/workspace'
 import { MesaFilesystem, repo } from '@mastra/mesa'
 
-const workspace = new Workspace({
+export const workspace = new Workspace({
   filesystem: new MesaFilesystem({
     privateKey: process.env.MESA_PRIVATE_KEY,
     authors: [{ name: 'File Agent', email: 'agent@example.com' }],
@@ -43,104 +48,146 @@ const workspace = new Workspace({
     },
   }),
 })
+```
 
-const agent = new Agent({
+`privateKey` falls back to `MESA_PRIVATE_KEY` when omitted. The layout uses `repo()`, re-exported from the [Mesa SDK](https://docs.mesa.dev/content/getting-started/introduction), to declare which repos to mount and where.
+
+Assign the workspace to an agent:
+
+```typescript title="src/mastra/agents/file-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { workspace } from '../workspace'
+
+export const fileAgent = new Agent({
   id: 'file-agent',
-  name: 'file-agent',
-  model: '__GATEWAY_ANTHROPIC_MODEL_OPUS__',
+  name: 'File Agent',
+  instructions: 'You manage files in the workspace.',
+  model: '__ROUTER_ANTHROPIC_MODEL_OPUS__',
   workspace,
 })
 ```
 
-`privateKey` falls back to `MESA_PRIVATE_KEY` when omitted. The layout uses `repo()`, re-exported from the [Mesa SDK](https://docs.mesa.dev/content/getting-started/introduction), to declare which repos to mount and where.
+Register the agent on the Mastra instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { fileAgent } from './agents/file-agent'
+
+export const mastra = new Mastra({
+  agents: { fileAgent },
+})
+```
+
+## Verify the setup
+
+Run a short script that writes a file to the mounted repo, reads it back, and deletes it:
+
+```typescript title="src/verify-filesystem.ts"
+import { workspace } from './mastra/workspace'
+
+await workspace.init()
+const filesystem = workspace.filesystem
+if (!filesystem) throw new Error('The workspace has no filesystem')
+
+await filesystem.writeFile('/docs/mastra-verify.txt', 'Filesystem works')
+console.log(await filesystem.readFile('/docs/mastra-verify.txt', { encoding: 'utf-8' }))
+await filesystem.deleteFile('/docs/mastra-verify.txt')
+await workspace.destroy()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-filesystem.ts
+```
+
+The script prints `Filesystem works`. If it throws, check `MESA_PRIVATE_KEY` and that the `docs` repo and its `main` bookmark exist.
 
 ## Constructor parameters
 
 <PropertiesTable
   content={[
-  {
-    name: 'privateKey',
-    type: 'string',
-    description: 'Mesa private key. Falls back to `MESA_PRIVATE_KEY` when omitted.',
-    isOptional: true,
-  },
-  {
-    name: 'authors',
-    type: '[Author, ...Author[]]',
-    description: 'Commit authors attributed to writes made through this filesystem.',
-  },
-  {
-    name: 'layout',
-    type: 'Layout',
-    description: 'Mesa mount layout mapping absolute paths to repos, built with `repo()`.',
-  },
-  {
-    name: 'cache',
-    type: '{ diskCache?: { path: string; maxSizeBytes?: number } }',
-    description: 'Mesa filesystem cache configuration.',
-    isOptional: true,
-  },
-  {
-    name: 'ttl',
-    type: 'number',
-    description: 'Mesa mount token lifetime in seconds.',
-    isOptional: true,
-  },
-  {
-    name: 'readOnly',
-    type: 'boolean',
-    description: 'Mount every repo in the layout as read-only.',
-    isOptional: true,
-    defaultValue: 'false',
-  },
-]}
+    {
+      name: 'privateKey',
+      type: 'string',
+      description: 'Mesa private key. Falls back to `MESA_PRIVATE_KEY` when omitted.',
+      isOptional: true,
+    },
+    {
+      name: 'authors',
+      type: '[Author, ...Author[]]',
+      description: 'Commit authors attributed to writes made through this filesystem.',
+    },
+    {
+      name: 'layout',
+      type: 'Layout',
+      description: 'Mesa mount layout mapping absolute paths to repos, built with `repo()`.',
+    },
+    {
+      name: 'cache',
+      type: '{ diskCache?: { path: string; maxSizeBytes?: number } }',
+      description: 'Mesa filesystem cache configuration.',
+      isOptional: true,
+    },
+    {
+      name: 'ttl',
+      type: 'number',
+      description: 'Mesa mount token lifetime in seconds.',
+      isOptional: true,
+    },
+    {
+      name: 'readOnly',
+      type: 'boolean',
+      description: 'Mount every repo in the layout as read-only.',
+      isOptional: true,
+      defaultValue: 'false',
+    },
+  ]}
 />
 
 ## Properties
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: 'string',
-    description: 'Filesystem instance identifier.',
-  },
-  {
-    name: 'name',
-    type: 'string',
-    description: "Provider name (`'MesaFilesystem'`).",
-  },
-  {
-    name: 'provider',
-    type: 'string',
-    description: "Provider identifier (`'mesa'`).",
-  },
-  {
-    name: 'readOnly',
-    type: 'boolean | undefined',
-    description: 'Whether write operations are blocked.',
-  },
-  {
-    name: 'client',
-    type: 'Mesa | undefined',
-    description: 'Mesa SDK client created by this provider. Undefined before initialization.',
-  },
-  {
-    name: 'filesystem',
-    type: 'MesaFileSystem',
-    description: 'Active Mesa filesystem. Access this after initialization when you need the raw Mesa SDK filesystem.',
-  },
-  {
-    name: 'change',
-    type: 'MesaFileSystem["change"]',
-    description: 'Mesa change management operations for the mounted filesystem.',
-  },
-  {
-    name: 'bookmark',
-    type: 'MesaFileSystem["bookmark"]',
-    description: 'Mesa bookmark management operations for the mounted filesystem.',
-  },
-]}
+    {
+      name: 'id',
+      type: 'string',
+      description: 'Filesystem instance identifier.',
+    },
+    {
+      name: 'name',
+      type: 'string',
+      description: "Provider name (`'MesaFilesystem'`).",
+    },
+    {
+      name: 'provider',
+      type: 'string',
+      description: "Provider identifier (`'mesa'`).",
+    },
+    {
+      name: 'readOnly',
+      type: 'boolean | undefined',
+      description: 'Whether write operations are blocked.',
+    },
+    {
+      name: 'client',
+      type: 'Mesa | undefined',
+      description: 'Mesa SDK client created by this provider. Undefined before initialization.',
+    },
+    {
+      name: 'filesystem',
+      type: 'MesaFileSystem',
+      description: 'Active Mesa filesystem. Access this after initialization when you need the raw Mesa SDK filesystem.',
+    },
+    {
+      name: 'change',
+      type: 'MesaFileSystem["change"]',
+      description: 'Mesa change management operations for the mounted filesystem.',
+    },
+    {
+      name: 'bookmark',
+      type: 'MesaFileSystem["bookmark"]',
+      description: 'Mesa bookmark management operations for the mounted filesystem.',
+    },
+  ]}
 />
 
 ## Methods
@@ -294,18 +341,13 @@ Returns: `Promise<Bash>`
 
 ## Path semantics
 
-Methods expect absolute paths. For `MesaFilesystem`, paths are rooted at the Mesa mount and start with a path from the layout:
+For `MesaFilesystem`, paths are rooted at the Mesa mount. Prefer absolute paths that start with a path from the layout:
 
 ```typescript
 await filesystem.readFile('/docs/README.md')
 ```
 
-Don't omit the leading slash:
-
-```typescript
-await filesystem.readFile('docs/README.md') // Incorrect
-await filesystem.readFile('/docs/README.md') // Correct
-```
+A path without a leading slash is resolved from the mount root, so `readFile('docs/README.md')` reads the same file as `readFile('/docs/README.md')`.
 
 When you mount multiple repos, each repo is available under its layout path:
 

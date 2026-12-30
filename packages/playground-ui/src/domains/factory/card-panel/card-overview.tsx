@@ -1,33 +1,29 @@
 import type { InstalledBoardInfo, WorkItem } from '@mastra/client-js';
 import type { ReactNode } from 'react';
 
-import type { PullRequestSubscription } from '..';
+import type { PullRequestSubscription } from '../index';
 import {
   CardOverview as SharedCardOverview,
   OverviewSkeleton as SharedOverviewSkeleton,
-  boardOf,
   changeRequestsNoun,
   ownChangeRequest,
   sessionChangeRequests,
   relatedWorkItemIndex,
   genericExternalWorkItemUrl,
   SectionLoadError,
-} from '..';
+} from '../index';
 
-import { CardPanelMovesGraph } from './card-moves-graph';
 import { useCardPanelHost } from './card-panel-host';
-import type { CardPanelRepository, CardWorkspaceSlot } from './card-panel-host';
+import type { CardPanelRepository } from './card-panel-host';
+import { cardMoved } from './card-phases-panel';
 import { CardPanelSourceRow } from './card-source-row';
-import { ChangeRequestBadge } from './change-request-badge';
 import { ChangeRequestLink } from './change-request-link';
 import { ChangeRequestList } from './change-request-list';
 import { RelatedCards } from './related-cards';
-import { toMinute } from './stage-stays';
-import { useClock } from '@/hooks/use-clock';
 
-/** Shown while the host reads the card panel; `workspace` holds the place of the session's workspace section. */
-export function CardPanelOverviewSkeleton({ workspace = null }: { workspace?: ReactNode }) {
-  return <SharedOverviewSkeleton workspace={workspace} />;
+/** Shown while the host reads the card panel. */
+export function CardPanelOverviewSkeleton() {
+  return <SharedOverviewSkeleton />;
 }
 
 /** The change requests a panel lists, as the error saying they couldn't be read names them. */
@@ -67,9 +63,11 @@ export interface CardPanelOverviewProps {
   liveSessions: readonly string[];
   /** Set when the host couldn't read the change requests: `requests => <CardPanelPullRequestsError {...requests} />`. */
   pullRequestsError?: CardPanelPullRequestsErrorSlot;
-  /** Drawn in place of the phases when the host couldn't read the boards: `<CardPanelBoardsError />`. */
+  /**
+   * Set when the host couldn't read the boards: `<CardPanelBoardsError />`. Drawn under the related cards,
+   * whose phases then don't show, unless `CardPhasesPanel` already says so for a card that moved.
+   */
   boardsError?: ReactNode;
-  workspace?: CardWorkspaceSlot;
 }
 
 export function CardPanelOverview({
@@ -82,10 +80,8 @@ export function CardPanelOverview({
   liveSessions,
   pullRequestsError,
   boardsError,
-  workspace,
 }: CardPanelOverviewProps) {
   const host = useCardPanelHost();
-  const now = useClock(toMinute);
   const provider = repository?.provider === 'gitlab' ? 'gitlab' : 'github';
   const related = relatedWorkItemIndex(sessionItems)(item);
   const ownRequest = ownChangeRequest(item, repository?.slug, subscriptions);
@@ -100,28 +96,19 @@ export function CardPanelOverview({
     noun: changeRequestsNoun(repository ? [provider] : requests.map(request => request.provider)),
     listed: requests.length > 0,
   });
-  const moved = item.stageHistory.some(entry => entry.exitedAt);
-  const showsPhases = related.length > 0 || moved;
 
   return (
     <SharedCardOverview
       reference={
-        !workspace && ownRequest ? (
+        ownRequest ? (
           <ChangeRequestLink request={ownRequest} sessionRepository={repository?.slug} label="reference" />
         ) : null
       }
       source={<CardPanelSourceRow item={item} url={sourceUrl} repository={repository?.slug} />}
       description={description}
       automation={host.cardRunState?.(item, boards)}
-      workspace={workspace?.({
-        repository: repository && { slug: repository.slug, provider },
-        changeRequest: ownRequest && {
-          badge: <ChangeRequestBadge request={ownRequest} sessionRepository={repository?.slug} />,
-          status: ownRequest.status,
-        },
-      })}
       activity={
-        requestsError || requests.length > 0 || showsPhases ? (
+        requestsError || requests.length > 0 || related.length > 0 ? (
           <>
             <ChangeRequestList requests={requests} repository={repository?.slug} complete={!requestsError} />
             {requestsError}
@@ -132,11 +119,7 @@ export function CardPanelOverview({
               liveSessions={liveSessions}
               subscriptions={subscriptions}
             />
-            {boardsError && showsPhases ? (
-              boardsError
-            ) : moved ? (
-              <CardPanelMovesGraph history={item.stageHistory} board={boardOf(boards, item)} now={now} />
-            ) : null}
+            {related.length > 0 && !cardMoved(item) ? boardsError : null}
           </>
         ) : null
       }

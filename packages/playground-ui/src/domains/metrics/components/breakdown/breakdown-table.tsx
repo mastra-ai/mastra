@@ -98,7 +98,7 @@ export function BreakdownTable({ data, onRowClick, ...state }: BreakdownTablePro
         onRowClick={onRowClick && (row => onRowClick(drilldownFor(tab, row)))}
       />
       {truncated && (
-        <Txt variant="caption" tone="muted" className="pt-2">
+        <Txt variant="caption" tone="muted" className="mt-2">
           Showing the {formatCount(limit)} busiest; sorting covers only these.
         </Txt>
       )}

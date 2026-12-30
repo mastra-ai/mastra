@@ -3,6 +3,8 @@
 //   mastra/test-needs-when-describe   every test()/it() inside a describe('when …') block (BDD test layout)
 //   mastra/import-order               eslint-plugin-import-x's `order` rule, without its module resolver
 //   mastra/sentence-case-labels       button, menu item and tab labels in sentence case ("Add credits", not "Add Credits")
+//   mastra/no-directory-import        no specifier made only of `.`/`..` segments ('.', '..', '../..'): published
+//                                     declarations can't resolve them under moduleResolution NodeNext (#33234)
 
 import { isBuiltin } from 'node:module';
 import path from 'node:path';
@@ -464,9 +466,39 @@ function sentenceCaseLabels(context) {
   };
 }
 
+const directorySpecifier = /^\.{1,2}(?:\/\.{1,2})*\/?$/;
+
+function noDirectoryImport(context) {
+  const check = source => {
+    if (source?.type !== 'Literal' || typeof source.value !== 'string') return;
+    const specifier = source.value;
+    if (!directorySpecifier.test(specifier)) return;
+    const fixed = specifier.endsWith('/') ? `${specifier}index` : `${specifier}/index`;
+    context.report({
+      node: source,
+      message: `Import '${specifier}' points at a directory. Use '${fixed}' instead: under moduleResolution NodeNext, published declarations can't resolve a directory and its types become \`any\`.`,
+      fix: fixer => {
+        const quote = context.sourceCode.getText(source)[0];
+        return fixer.replaceText(source, `${quote}${fixed}${quote}`);
+      },
+    });
+  };
+  return {
+    ImportDeclaration: node => check(node.source),
+    ExportAllDeclaration: node => check(node.source),
+    ExportNamedDeclaration: node => check(node.source),
+    ImportExpression: node => check(node.source),
+    TSImportType: node => check(node.source ?? node.argument?.literal ?? node.argument),
+  };
+}
+
 const plugin = {
   meta: { name: 'mastra' },
   rules: {
+    'no-directory-import': {
+      meta: { type: 'problem', fixable: 'code', schema: false },
+      create: noDirectoryImport,
+    },
     'import-order': {
       meta: { type: 'suggestion', fixable: 'code', schema: false },
       create: importOrder,

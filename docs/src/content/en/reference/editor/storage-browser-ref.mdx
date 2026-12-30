@@ -49,17 +49,17 @@ A `{ type: 'id' }` variant for browsers isn't available: they're always inlined.
 
 <PropertiesTable
   content={[
-  {
-    name: 'type',
-    type: "'inline'",
-    description: 'Discriminant. Must be the literal `"inline"`.',
-  },
-  {
-    name: 'config',
-    type: 'StorageBrowserConfig',
-    description: 'Provider id and per-instance browser configuration. See the section below.',
-  },
-]}
+    {
+      name: 'type',
+      type: "'inline'",
+      description: 'Discriminant. Must be the literal `"inline"`.',
+    },
+    {
+      name: 'config',
+      type: 'StorageBrowserConfig',
+      description: 'Provider id and per-instance browser configuration. See the section below.',
+    },
+  ]}
 />
 
 ## `StorageBrowserConfig`
@@ -68,81 +68,81 @@ The shape embedded under `config`. Defined in `@mastra/core/storage`.
 
 <PropertiesTable
   content={[
-  {
-    name: 'provider',
-    type: 'string',
-    description:
-      'Provider identifier (for example, `"stagehand"`). Must match a `BrowserProvider.id` registered on `MastraEditor.browsers`. There are no built-in providers.',
-  },
-  {
-    name: 'headless',
-    type: 'boolean',
-    description: 'Run the browser in headless mode (no visible UI).',
-    isOptional: true,
-    defaultValue: 'true',
-  },
-  {
-    name: 'viewport',
-    type: '{ width: number; height: number }',
-    description: 'Browser viewport dimensions. Controls window size and how pages render.',
-    isOptional: true,
-  },
-  {
-    name: 'timeout',
-    type: 'number',
-    description: 'Default timeout in milliseconds for browser operations.',
-    isOptional: true,
-    defaultValue: '10000',
-  },
-  {
-    name: 'screencast',
-    type: 'ScreencastOptions',
-    description: 'Screencast options for streaming browser frames to the UI.',
-    isOptional: true,
-    properties: [
-      {
-        type: 'ScreencastOptions',
-        parameters: [
-          {
-            name: 'format',
-            type: "'jpeg' | 'png'",
-            description: 'Image format.',
-            isOptional: true,
-            defaultValue: "'jpeg'",
-          },
-          {
-            name: 'quality',
-            type: 'number',
-            description: 'JPEG quality 0–100.',
-            isOptional: true,
-            defaultValue: '80',
-          },
-          {
-            name: 'maxWidth',
-            type: 'number',
-            description: 'Max width in pixels.',
-            isOptional: true,
-            defaultValue: '1280',
-          },
-          {
-            name: 'maxHeight',
-            type: 'number',
-            description: 'Max height in pixels.',
-            isOptional: true,
-            defaultValue: '720',
-          },
-          {
-            name: 'everyNthFrame',
-            type: 'number',
-            description: 'Capture every Nth frame.',
-            isOptional: true,
-            defaultValue: '1',
-          },
-        ],
-      },
-    ],
-  },
-]}
+    {
+      name: 'provider',
+      type: 'string',
+      description:
+        'Provider identifier (for example, `"stagehand"`). Must match a `BrowserProvider.id` registered on `MastraEditor.browsers`. There are no built-in providers.',
+    },
+    {
+      name: 'headless',
+      type: 'boolean',
+      description: 'Run the browser in headless mode (no visible UI).',
+      isOptional: true,
+      defaultValue: 'true',
+    },
+    {
+      name: 'viewport',
+      type: '{ width: number; height: number }',
+      description: 'Browser viewport dimensions. Controls window size and how pages render.',
+      isOptional: true,
+    },
+    {
+      name: 'timeout',
+      type: 'number',
+      description: 'Default timeout in milliseconds for browser operations.',
+      isOptional: true,
+      defaultValue: '10000',
+    },
+    {
+      name: 'screencast',
+      type: 'ScreencastOptions',
+      description: 'Screencast options for streaming browser frames to the UI.',
+      isOptional: true,
+      properties: [
+        {
+          type: 'ScreencastOptions',
+          parameters: [
+            {
+              name: 'format',
+              type: "'jpeg' | 'png'",
+              description: 'Image format.',
+              isOptional: true,
+              defaultValue: "'jpeg'",
+            },
+            {
+              name: 'quality',
+              type: 'number',
+              description: 'JPEG quality 0–100.',
+              isOptional: true,
+              defaultValue: '80',
+            },
+            {
+              name: 'maxWidth',
+              type: 'number',
+              description: 'Max width in pixels.',
+              isOptional: true,
+              defaultValue: '1280',
+            },
+            {
+              name: 'maxHeight',
+              type: 'number',
+              description: 'Max height in pixels.',
+              isOptional: true,
+              defaultValue: '720',
+            },
+            {
+              name: 'everyNthFrame',
+              type: 'number',
+              description: 'Capture every Nth frame.',
+              isOptional: true,
+              defaultValue: '1',
+            },
+          ],
+        },
+      ],
+    },
+  ]}
 />
 
 ## Hydration

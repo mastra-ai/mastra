@@ -9,11 +9,11 @@ import { Card, CardContent, CardDescription, CardTitle } from '@/ds/components/C
 import { Checkbox } from '@/ds/components/Checkbox';
 import { Field, FieldLabel } from '@/ds/components/Field';
 import { Input } from '@/ds/components/Input';
+import { MarkdownDataTable } from '@/ds/components/MarkdownRenderer/markdown-data-table';
 import { Meter } from '@/ds/components/Meter';
 import { Notice } from '@/ds/components/Notice';
 import { SectionDivider } from '@/ds/components/Section/section-divider';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/ds/components/Select';
-import { Tbody, Th, Thead, Row, Table, TxtCell } from '@/ds/components/Table';
 import { Txt } from '@/ds/components/Txt';
 import { IconArrowDownRight } from '@/ds/icons/central/IconArrowDownRight';
 import { IconArrowRight } from '@/ds/icons/central/IconArrowRight';
@@ -59,7 +59,7 @@ export const studioComponents: Components<StudioCatalog> = {
   ),
   Card: ({ props, children }) => (
     <Card>
-      <CardContent className="flex flex-col gap-4">
+      <CardContent>
         {(props.title || props.description) && (
           <div className="flex flex-col gap-1">
             {props.title && <CardTitle>{props.title}</CardTitle>}
@@ -79,7 +79,7 @@ export const studioComponents: Components<StudioCatalog> = {
     );
   },
   Text: ({ props }) => (
-    <Txt variant="body" tone={props.tone === 'muted' ? 'muted' : 'ink'}>
+    <Txt variant="body-sm" tone={props.tone === 'muted' ? 'muted' : 'ink'}>
       {props.text}
     </Txt>
   ),
@@ -91,52 +91,33 @@ export const studioComponents: Components<StudioCatalog> = {
         <Txt as="span" variant="label" tone="muted">
           {props.label}
         </Txt>
-        <Txt as="span" variant="display" tone="ink" className="tabular-nums">
+        <Txt as="span" variant="display" tone="ink" numeric>
           {props.value}
         </Txt>
         {(props.detail || TrendIcon) && (
-          <Txt as="span" variant="caption" tone="muted" className="flex items-center gap-1">
+          <span className="flex items-center gap-1.5">
             {TrendIcon && (
-              <Icon size="sm">
+              <Icon size="sm" tone="muted">
                 <TrendIcon aria-hidden />
               </Icon>
             )}
-            {props.detail}
-          </Txt>
+            <Txt as="span" variant="caption" tone="muted">
+              {props.detail}
+            </Txt>
+          </span>
         )}
       </div>
     );
   },
-  Table: ({ props }) => {
-    // While the spec streams in, the table can arrive before its columns and rows.
-    const columns = props.columns ?? [];
-    const rows = props.rows ?? [];
-    return (
-      <Table>
-        <Thead>
-          {columns.map((column, index) => (
-            <Th key={index}>{column}</Th>
-          ))}
-        </Thead>
-        <Tbody>
-          {rows.map((cells, rowIndex) => (
-            <Row key={rowIndex}>
-              {columns.map((_, cellIndex) => (
-                <TxtCell key={cellIndex}>{cells?.[cellIndex] ?? ''}</TxtCell>
-              ))}
-            </Row>
-          ))}
-        </Tbody>
-      </Table>
-    );
-  },
+  // While the spec streams in, the table can arrive before its columns and rows.
+  Table: ({ props }) => <MarkdownDataTable columns={props.columns ?? []} rows={props.rows ?? []} />,
   List: ({ props }) => {
     const ListElement = props.ordered ? 'ol' : 'ul';
     return (
-      <ListElement className={cn('flex flex-col gap-1 ps-5', props.ordered ? 'list-decimal' : 'list-disc')}>
+      <ListElement className={cn('flex flex-col gap-1 ps-6', props.ordered ? 'list-decimal' : 'list-disc')}>
         {props.items.map((item, index) => (
           <li key={index}>
-            <Txt as="span" variant="body" tone="ink">
+            <Txt as="span" variant="body-sm" tone="ink">
               {item}
             </Txt>
           </li>
@@ -209,7 +190,7 @@ export const studioComponents: Components<StudioCatalog> = {
     const interactive = useContext(GenUiInteractiveContext);
     const [checked, setChecked] = useBoundProp<boolean>(props.checked, bindings?.checked);
     return (
-      <Field orientation="horizontal" className="gap-1.5">
+      <Field orientation="horizontal">
         <Checkbox
           checked={checked ?? false}
           disabled={!interactive}

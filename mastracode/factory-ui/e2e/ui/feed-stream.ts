@@ -1,6 +1,6 @@
 import { http } from 'msw';
 
-import type { MoveAnswer } from '@mastra/react/hooks/factory';
+import type { FactoryMoveAnswer } from '@mastra/client-js';
 import { TEST_BASE_URL } from './render';
 
 /**
@@ -39,7 +39,7 @@ export function pushableFeedStream(factoryProjectId: string) {
     push() {
       controller?.enqueue(encoder.encode('event: feed\ndata: {}\n\n'));
     },
-    move(answer: MoveAnswer) {
+    move(answer: FactoryMoveAnswer) {
       controller?.enqueue(encoder.encode(`event: move\ndata: ${JSON.stringify(answer)}\n\n`));
     },
     ping() {

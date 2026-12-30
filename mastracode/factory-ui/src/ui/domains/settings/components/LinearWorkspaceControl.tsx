@@ -27,7 +27,7 @@ export function LinearWorkspaceControl({
   const linear = useLinearConnect();
   const [open, setOpen] = useState(false);
   const reconnect = async () => {
-    const outcome = await linear.connect({ workspaceId: workspace.id });
+    const outcome = await linear.reconnect({ workspaceId: workspace.id });
     setOpen(false);
     onFinished?.(outcome);
   };
@@ -61,8 +61,8 @@ export function LinearWorkspaceControl({
           </DialogBody>
           <DialogFooter>
             <DialogCancel>Cancel</DialogCancel>
-            <Button disabled={linear.pending} onClick={() => void reconnect()}>
-              {linear.pending ? 'Connecting…' : 'Continue to Linear'}
+            <Button loading={linear.pending} onClick={() => void reconnect()}>
+              Continue to Linear
             </Button>
           </DialogFooter>
         </DialogContent>

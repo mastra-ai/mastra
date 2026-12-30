@@ -184,11 +184,13 @@ export class ScoresMSSQL extends ScoresStorage {
     }
 
     try {
-      // Generate ID like other storage implementations
-      const scoreId = globalThis.crypto.randomUUID();
+      // A caller's id identifies the score: saving it again replaces the stored one.
+      const suppliedId = validatedScore.id;
+      const scoreId = suppliedId ?? globalThis.crypto.randomUUID();
       const now = new Date();
 
       const {
+        id: _suppliedId,
         scorer,
         preprocessStepResult,
         analyzeStepResult,
@@ -201,24 +203,43 @@ export class ScoresMSSQL extends ScoresStorage {
         ...rest
       } = validatedScore;
 
-      await this.db.insert({
-        tableName: TABLE_SCORERS,
-        record: {
-          id: scoreId,
-          ...rest,
-          input: input || '',
-          output: output || '',
-          preprocessStepResult: preprocessStepResult || null,
-          analyzeStepResult: analyzeStepResult || null,
-          metadata: metadata || null,
-          additionalContext: additionalContext || null,
-          requestContext: requestContext || null,
-          entity: entity || null,
-          scorer: scorer || null,
-          createdAt: now.toISOString(),
-          updatedAt: now.toISOString(),
-        },
-      });
+      // Delete and insert together, so a failed insert keeps the stored score.
+      const transaction = this.pool.transaction();
+      await transaction.begin();
+      try {
+        if (suppliedId !== undefined) {
+          await transaction
+            .request()
+            .input('id', suppliedId)
+            .query(
+              `DELETE FROM ${getTableName({ indexName: TABLE_SCORERS, schemaName: getSchemaName(this.schema) })} WHERE [id] = @id`,
+            );
+        }
+
+        await this.db.insert({
+          tableName: TABLE_SCORERS,
+          transaction,
+          record: {
+            id: scoreId,
+            ...rest,
+            input: input || '',
+            output: output || '',
+            preprocessStepResult: preprocessStepResult || null,
+            analyzeStepResult: analyzeStepResult || null,
+            metadata: metadata || null,
+            additionalContext: additionalContext || null,
+            requestContext: requestContext || null,
+            entity: entity || null,
+            scorer: scorer || null,
+            createdAt: now.toISOString(),
+            updatedAt: now.toISOString(),
+          },
+        });
+        await transaction.commit();
+      } catch (error) {
+        await transaction.rollback().catch(() => {});
+        throw error;
+      }
 
       return { score: { ...validatedScore, id: scoreId, createdAt: now, updatedAt: now } as ScoreRowData };
     } catch (error) {
@@ -498,17 +519,45 @@ export class ScoresMSSQL extends ScoresStorage {
     pagination: StoragePagination;
     filters?: ScoreTenancyFilters;
   }): Promise<ListScoresResponse> {
+    return this.listScoresByTraceAndSpan({ traceId, spanId, pagination, filters });
+  }
+
+  async listScoresByTrace({
+    traceId,
+    pagination,
+    filters,
+  }: {
+    traceId: string;
+    pagination: StoragePagination;
+    filters?: ScoreTenancyFilters;
+  }): Promise<ListScoresResponse> {
+    return this.listScoresByTraceAndSpan({ traceId, pagination, filters });
+  }
+
+  private async listScoresByTraceAndSpan({
+    traceId,
+    spanId,
+    pagination,
+    filters,
+  }: {
+    traceId: string;
+    spanId?: string;
+    pagination: StoragePagination;
+    filters?: ScoreTenancyFilters;
+  }): Promise<ListScoresResponse> {
     try {
       const tenancy = buildTenancyConditions(filters);
       const tenancySql = tenancy.conditions.length > 0 ? ` AND ${tenancy.conditions.join(' AND ')}` : '';
 
+      const spanSql = spanId === undefined ? '' : ' AND [spanId] = @p2';
+
       const request = this.pool.request();
       request.input('p1', traceId);
-      request.input('p2', spanId);
+      if (spanId !== undefined) request.input('p2', spanId);
       Object.entries(tenancy.params).forEach(([key, value]) => request.input(key, value));
 
       const totalResult = await request.query(
-        `SELECT COUNT(*) as count FROM ${getTableName({ indexName: TABLE_SCORERS, schemaName: getSchemaName(this.schema) })} WHERE [traceId] = @p1 AND [spanId] = @p2${tenancySql}`,
+        `SELECT COUNT(*) as count FROM ${getTableName({ indexName: TABLE_SCORERS, schemaName: getSchemaName(this.schema) })} WHERE [traceId] = @p1${spanSql}${tenancySql}`,
       );
 
       const total = totalResult.recordset[0]?.count || 0;
@@ -533,13 +582,13 @@ export class ScoresMSSQL extends ScoresStorage {
 
       const dataRequest = this.pool.request();
       dataRequest.input('p1', traceId);
-      dataRequest.input('p2', spanId);
+      if (spanId !== undefined) dataRequest.input('p2', spanId);
       dataRequest.input('p3', limitValue);
       dataRequest.input('p4', start);
       Object.entries(tenancy.params).forEach(([key, value]) => dataRequest.input(key, value));
 
       const result = await dataRequest.query(
-        `SELECT * FROM ${getTableName({ indexName: TABLE_SCORERS, schemaName: getSchemaName(this.schema) })} WHERE [traceId] = @p1 AND [spanId] = @p2${tenancySql} ORDER BY [seq_id] DESC OFFSET @p4 ROWS FETCH NEXT @p3 ROWS ONLY`,
+        `SELECT * FROM ${getTableName({ indexName: TABLE_SCORERS, schemaName: getSchemaName(this.schema) })} WHERE [traceId] = @p1${spanSql}${tenancySql} ORDER BY [seq_id] DESC OFFSET @p4 ROWS FETCH NEXT @p3 ROWS ONLY`,
       );
 
       return {
@@ -554,10 +603,14 @@ export class ScoresMSSQL extends ScoresStorage {
     } catch (error) {
       throw new MastraError(
         {
-          id: createStorageErrorId('MSSQL', 'LIST_SCORES_BY_SPAN', 'FAILED'),
+          id: createStorageErrorId(
+            'MSSQL',
+            spanId === undefined ? 'LIST_SCORES_BY_TRACE' : 'LIST_SCORES_BY_SPAN',
+            'FAILED',
+          ),
           domain: ErrorDomain.STORAGE,
           category: ErrorCategory.THIRD_PARTY,
-          details: { traceId, spanId },
+          details: { traceId, ...(spanId !== undefined && { spanId }) },
         },
         error,
       );

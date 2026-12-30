@@ -9,9 +9,7 @@ export type SideDialogContentProps = {
 export function SideDialogContent({ children, className }: SideDialogContentProps) {
   return (
     <DrawerInteractive
-      render={
-        <div className={cn('grid content-start gap-4 overflow-y-scroll p-4 pb-5 pl-5', className)}>{children}</div>
-      }
+      render={<div className={cn('grid content-start gap-4 overflow-y-auto p-4', className)}>{children}</div>}
     />
   );
 }

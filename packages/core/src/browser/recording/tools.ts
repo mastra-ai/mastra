@@ -533,7 +533,7 @@ const recordCaptionSchema = z.object({
 /**
  * Create opt-in browser recording tools bound to a browser.
  *
- * These tools are alpha and are only exposed when a browser provider or caller
+ * These tools are beta and are only exposed when a browser provider or caller
  * explicitly enables recording and provides a safe output directory.
  */
 export function createBrowserRecordingTools(browser: MastraBrowser, options: BrowserRecordingOptions) {

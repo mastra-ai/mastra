@@ -54,6 +54,8 @@ export interface SessionHost {
   workspacePath?: string;
   /** What the empty composer asks for; defaults to "Ask Mastra Code". */
   composerPlaceholder?: string;
+  /** The product name the tab title ends with; defaults to "Mastra Factory". */
+  appTitle?: string;
 }
 
 export interface SessionLinks {
@@ -134,14 +136,24 @@ export interface SessionHostData {
   invalidateSessions(projectId: string | undefined): Promise<void>;
 }
 
+export interface SessionConnectProviderProps {
+  /** The provider the session's model runs on, e.g. `openai`. */
+  provider: string;
+  /** Whose credential the session runs on: the viewer's own, or the organization's. */
+  scope: 'user' | 'org';
+  /** Shown instead when the viewer can't connect the provider here, or it is connected already. */
+  fallback: ReactNode;
+  onConnected: () => void;
+}
+
 export interface SessionSlots {
+  /** Connects a stopped run's provider from its error card. Without it the card links to the credential settings. */
+  ConnectProvider?: ComponentType<SessionConnectProviderProps>;
   /**
    * The `submit_plan` card, reading the plan file the call points at. Compose it from
    * `SubmitPlanCard` and `SubmitPlanCardSkeleton`. Without it a plan shows only when the call carries it inline.
    */
   SubmitPlan?: ComponentType<TranscriptSubmitPlanProps>;
-  /** Beside a run error the gateway's credits caused: where to add credits. */
-  gatewayCreditsAction?: ReactNode;
 }
 
 export const SessionHostContext = createContext<SessionHost | null>(null);

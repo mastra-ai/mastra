@@ -2,7 +2,7 @@ import type { DashboardQuery, DashboardWidget, DashboardWidgetView } from '@mast
 import type { ComponentType, ReactNode } from 'react';
 import type { z } from 'zod/v4';
 import type { ChartCardProps } from '../metrics/components/chart-card';
-import type { DashboardScope, OnDashboardDrilldown } from './lib/definition';
+import type { DashboardScope, OnDashboardDrilldown, OnDashboardRangeSelect } from './lib/definition';
 import type { BlockedFields, WidgetGate } from './lib/gate';
 import type { DashboardPageContext, DashboardRequest, DashboardResult } from './lib/requests';
 import type { ValueRef } from './lib/values';
@@ -18,6 +18,8 @@ export type WidgetKindProps<Options> = {
   views: [ResolvedView<Options>, ...ResolvedView<Options>[]];
   scope: DashboardScope;
   onDrilldown?: OnDashboardDrilldown;
+  /** Lets the user drag across a chart's buckets to pick a time span; see `StatelessWidgetProps['onRangeSelect']`. */
+  onRangeSelect?: OnDashboardRangeSelect;
   /** Where a chart card expands to; see `DashboardExpand`. */
   expand?: DashboardExpand;
   /** A grip to drag the widget by, shown left of its title: the host is arranging the dashboard. */
@@ -37,6 +39,13 @@ export type WidgetKindProps<Options> = {
   comparisonLabel: string;
   /** Display name for a project id, when the page spans several projects. */
   projectLabel?: (projectId: string) => string;
+  /**
+   * The host's control beside each column header of a table, called with the column's id, e.g. a
+   * widget editor's column settings in its preview. Return `undefined` to leave a column without one.
+   * Each control needs an accessible name that names its column; see
+   * `MetricsTableColumn.headerActions`. Other kinds ignore it.
+   */
+  columnActions?: (columnId: string) => ReactNode;
   /** What the user picked on the widget, held by the host. */
   state: WidgetState;
   /** Called with the whole next state when the user picks a view, sorts, or compares. */

@@ -23,9 +23,7 @@ function Lane({ name, tasks, onDropTask }: { name: string; tasks: string[]; onDr
       )}
       {...dropZoneProps}
     >
-      <Txt variant="label" className="font-semibold">
-        {name}
-      </Txt>
+      <Txt variant="card-title-strong">{name}</Txt>
       {tasks.map(task => (
         <div
           key={task}

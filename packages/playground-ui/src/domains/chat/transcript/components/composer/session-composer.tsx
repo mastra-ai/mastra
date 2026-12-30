@@ -65,7 +65,7 @@ export function SessionComposer({
   return (
     <>
       <Composer onSubmit={onSubmit} onDrop={onDrop} onDragOver={e => e.preventDefault()}>
-        <ComposerHeader placement="overlay" open={connectionNotice !== undefined}>
+        <ComposerHeader open={connectionNotice !== undefined}>
           {connectionNotice && <ComposerConnectionNotice notice={connectionNotice} />}
         </ComposerHeader>
         <ComposerRing busy={busy && !connectionNotice}>

@@ -1,4 +1,5 @@
 import type { MemorySearchResult, MemorySearchResponse } from '@mastra/client-js';
+import { Badge } from '@mastra/playground-ui/components/Badge';
 import { SearchInput } from '@mastra/playground-ui/components/SearchInput';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { IconSquareArrowTopRight } from '@mastra/playground-ui/icons/central/IconSquareArrowTopRight';
@@ -206,7 +207,7 @@ export const MemorySearch = ({
         <div className={cn(raisedSurfaceStyle, 'mt-2 flex-1 overflow-y-auto rounded-lg')}>
           {error ? (
             <div className="p-4 text-center">
-              <Txt variant="caption" className="text-destructive-foreground">
+              <Txt variant="caption" tone="destructive">
                 {error}
               </Txt>
             </div>
@@ -252,18 +253,7 @@ export const MemorySearch = ({
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0 flex-1">
                         <div className="mb-1 flex items-center gap-2">
-                          <Txt
-                            as="span"
-                            variant="column"
-                            className={cn(
-                              'rounded px-2 py-0.5',
-                              result.role === 'user'
-                                ? 'bg-badge-blue-strong text-badge-blue-foreground'
-                                : 'bg-badge-green-strong text-badge-green-foreground',
-                            )}
-                          >
-                            {result.role}
-                          </Txt>
+                          <Badge variant={result.role === 'user' ? 'blue' : 'green'}>{result.role}</Badge>
                           <Txt variant="meta" tone="muted" title={formatDate(result.createdAt, 'date-time')}>
                             {formatRelativeTime(result.createdAt)}
                           </Txt>
@@ -271,22 +261,20 @@ export const MemorySearch = ({
                             <div className="flex items-center gap-1">
                               <Txt
                                 variant="meta"
-                                tone={result.threadId !== currentThreadId ? undefined : 'muted'}
-                                className={cn(
-                                  'max-w-[150px] truncate',
-                                  result.threadId !== currentThreadId && 'text-info-indicator',
-                                )}
+                                tone={result.threadId !== currentThreadId ? 'info' : 'muted'}
+                                truncate
+                                className="max-w-[150px]"
                                 title={result.threadTitle}
                               >
                                 {result.threadTitle}
                               </Txt>
                               {result.threadId !== currentThreadId && (
-                                <IconSquareArrowTopRight className="size-icon-xs text-info-indicator" />
+                                <IconSquareArrowTopRight tone="info" className="size-icon-xs" />
                               )}
                             </div>
                           )}
                         </div>
-                        <Txt variant="caption" tone="ink" className="wrap-break-word">
+                        <Txt variant="caption" tone="ink" wrap="anywhere">
                           {truncateContent(result.content)}
                         </Txt>
                       </div>

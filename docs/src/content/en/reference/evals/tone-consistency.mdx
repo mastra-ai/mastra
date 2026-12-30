@@ -15,14 +15,14 @@ The `createToneScorer()` function accepts an optional config object with the fol
 
 <PropertiesTable
   content={[
-  {
-    name: 'referenceTone',
-    type: 'string',
-    required: false,
-    description:
-      "Reference text whose sentiment the agent output is compared against. When omitted or empty, the scorer measures sentiment stability across the output's sentences instead.",
-  },
-]}
+    {
+      name: 'referenceTone',
+      type: 'string',
+      required: false,
+      description:
+        "Reference text whose sentiment the agent output is compared against. When omitted or empty, the scorer measures sentiment stability across the output's sentences instead.",
+    },
+  ]}
 />
 
 This function returns an instance of the MastraScorer class. See the [MastraScorer reference](./mastra-scorer) for details on the `.run()` method and its input/output.
@@ -31,23 +31,23 @@ This function returns an instance of the MastraScorer class. See the [MastraScor
 
 <PropertiesTable
   content={[
-  {
-    name: 'runId',
-    type: 'string',
-    description: 'The id of the run (optional).',
-  },
-  {
-    name: 'preprocessStepResult',
-    type: 'object',
-    description:
-      'Object with tone metrics: { score: number, responseSentiment: number, referenceSentiment: number, difference: number } (for comparison mode) OR { score: number, avgSentiment: number, sentimentVariance: number } (for stability mode)',
-  },
-  {
-    name: 'score',
-    type: 'number',
-    description: 'Tone consistency/stability score (0-1).',
-  },
-]}
+    {
+      name: 'runId',
+      type: 'string',
+      description: 'The id of the run (optional).',
+    },
+    {
+      name: 'preprocessStepResult',
+      type: 'object',
+      description:
+        'Object with tone metrics: { score: number, responseSentiment: number, referenceSentiment: number, difference: number } (for comparison mode) OR { score: number, avgSentiment: number, sentimentVariance: number } (for stability mode)',
+    },
+    {
+      name: 'score',
+      type: 'number',
+      description: 'Tone consistency/stability score (0-1).',
+    },
+  ]}
 />
 
 `.run()` returns a result in the following shape:

@@ -4,7 +4,6 @@ import { useState, useEffect, useRef } from 'react';
 import { CodeEditor } from '@/ds/components/CodeEditor';
 import { Field, FieldError, FieldLabel } from '@/ds/components/Field';
 import { Switch } from '@/ds/components/Switch';
-import { cn } from '@/utils/cn';
 
 interface SchemaFieldProps {
   label: string;
@@ -92,12 +91,7 @@ export function SchemaField({ label, value, onChange, sourceSchema, autoPopulate
       {isEnabled && (
         <Field invalid={Boolean(errorMessage)}>
           <FieldLabel className="sr-only">{`${label} JSON`}</FieldLabel>
-          <CodeEditor
-            value={jsonText}
-            onChange={handleJsonChange}
-            showCopyButton={false}
-            className={cn('h-48 rounded-md border', errorMessage && 'border-destructive-indicator')}
-          />
+          <CodeEditor value={jsonText} onChange={handleJsonChange} showCopyButton={false} className="h-48" />
           <FieldError>{errorMessage}</FieldError>
         </Field>
       )}

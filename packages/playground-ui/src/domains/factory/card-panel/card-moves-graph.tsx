@@ -1,11 +1,11 @@
 import type { InstalledBoardInfo, WorkItemStageEntry } from '@mastra/client-js';
 
-import type { MovesGraphLabels } from '..';
+import type { MovesGraphLabels } from '../index';
 import { MovesGraph as SharedMovesGraph, elapsedLabel } from '../session';
 import { movesGraphPhases } from './card-moves-graph-phases';
-import { trackMomentLabel, trackStartLabel } from './session-track';
+import { trackMomentLabel } from './session-track';
 
-const labels: MovesGraphLabels = { elapsed: elapsedLabel, moment: trackMomentLabel, start: trackStartLabel };
+const labels: MovesGraphLabels = { elapsed: elapsedLabel, moment: trackMomentLabel };
 
 export function CardPanelMovesGraph({
   history,

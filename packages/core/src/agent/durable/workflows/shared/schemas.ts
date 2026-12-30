@@ -164,6 +164,7 @@ export const baseDurableAgenticInputSchema = z.object({
   agentId: z.string(),
   agentName: z.string().optional(),
   signalsStored: z.boolean().optional(),
+  holdsThreadInStorage: z.boolean().optional(),
   messageListState: z.any(),
   toolsMetadata: z.array(z.any()),
   modelConfig: modelConfigSchema,
@@ -190,12 +191,15 @@ export const baseIterationStateSchema = z.object({
   agentId: z.string(),
   agentName: z.string().optional(),
   signalsStored: z.boolean().optional(),
+  holdsThreadInStorage: z.boolean().optional(),
   // Absent when the run keeps the transcript in workflow state.
   messageListState: z.any().optional(),
   // Immutable untagged system-message baseline captured before the first
   // iteration. Each model attempt restores it before input-step processors run.
+  // This and `toolsMetadata` and `agentSpanData` are absent when the run keeps
+  // them in workflow state (see loadRunConstants).
   initialUntaggedSystemMessages: z.array(z.any()).optional(),
-  toolsMetadata: z.array(z.any()),
+  toolsMetadata: z.array(z.any()).optional(),
   modelConfig: z.any(),
   options: durableOptionsSchema,
   state: z.any(),

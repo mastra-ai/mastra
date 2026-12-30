@@ -21,7 +21,7 @@ import { getEntryWorkflow } from '../../step-entry';
 import type { StepFlowEntry } from '../../types';
 import type { Workflow } from '../../workflow';
 import { WorkflowEventProcessor } from '../workflow-event-processor';
-import { createStep, createWorkflow } from '..';
+import { createStep, createWorkflow } from '../index';
 
 type Built = { id: string; createRun: (options?: { runId?: string }) => Promise<any> };
 
@@ -166,9 +166,12 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-/** The attempt number of a delivery whose earlier deliveries used up the processor's delivery budget. */
+/**
+ * The attempt number of a delivery whose earlier deliveries used up the processor's delivery budget.
+ * These cases run on `EventEmitterPubSub`, which reports no delivery cap, so the budget is the default.
+ */
 const EXHAUSTED_ATTEMPT =
-  (WorkflowEventProcessor as unknown as { MAX_DELIVERY_ATTEMPTS: number }).MAX_DELIVERY_ATTEMPTS + 1;
+  (WorkflowEventProcessor as unknown as { DEFAULT_MAX_DELIVERY_ATTEMPTS: number }).DEFAULT_MAX_DELIVERY_ATTEMPTS + 1;
 
 /**
  * A copy of `event` as a broker would store it. The start of a nested run
@@ -267,15 +270,28 @@ function withAfterWrite(storage: MastraStorage, afterWrite: AfterWrite): MastraS
         return new Proxy(workflows, {
           get(domain, key) {
             const method = Reflect.get(domain, key, domain);
-            if (key !== 'updateWorkflowResults') {
-              return typeof method === 'function' ? method.bind(domain) : method;
+            if (key === 'updateWorkflowResults') {
+              return async (write: Parameters<WorkflowsStorage['updateWorkflowResults']>[0]) => {
+                const results = await workflows.updateWorkflowResults(write);
+                await afterWrite(write);
+                return results;
+              };
             }
 
-            return async (write: Parameters<WorkflowsStorage['updateWorkflowResults']>[0]) => {
-              const results = await workflows.updateWorkflowResults(write);
-              await afterWrite(write);
-              return results;
-            };
+            // Storage v2 appends step results to the run's journal instead.
+            if (key === 'appendWorkflowRunEntries' || key === 'appendWorkflowRunEntriesContinuing') {
+              return async (append: { steps: Record<string, { status?: string }> }) => {
+                const written = await (method as (append: unknown) => Promise<unknown>).call(domain, append);
+                if (written) {
+                  for (const [stepId, result] of Object.entries(append.steps)) {
+                    await afterWrite({ stepId, result });
+                  }
+                }
+                return written;
+              };
+            }
+
+            return typeof method === 'function' ? method.bind(domain) : method;
           },
         });
       };
@@ -548,12 +564,18 @@ export function describeFinishedOccurrenceCases({
     // and aggregates the entry, which suspends the run. Dropping it would leave nothing to aggregate
     // the entry and the run `running` for good.
     //
-    // A conditional restart dispatches every branch whose condition holds, and a delivery for a
-    // branch saved as suspended runs it again while the run is `running`, so there b can run once
-    // more and suspend again before a's delivery suspends the run. Known issue, outside this case.
-    it.each(['parallel', 'conditional'] as const)(
-      '%s: suspends a run restarted after one branch finished and the other suspended, then finishes it on resume',
-      async kind => {
+    // A conditional restart used to dispatch every branch whose condition holds, so it ran the
+    // suspended b again. a's delivery suspended the run while that second b was still running, and
+    // the second b later suspended the run again over the resumed b: resume() returned `suspended`.
+    // B's b waits before suspending and its resumed body takes longer, so the two always overlap.
+    it.each([
+      ['parallel', 1],
+      ['parallel', 2],
+      ['conditional', 1],
+      ['conditional', 2],
+    ] as const)(
+      '%s: suspends a run restarted after one branch finished and the other suspended, then finishes it on resume (storage v%i)',
+      async (kind, storageVersion) => {
         const executions: string[] = [];
         const build = (replica: string) => {
           const report: Report = async id => void executions.push(`${replica}:${id}`);
@@ -565,13 +587,21 @@ export function describeFinishedOccurrenceCases({
             resumeSchema: z.object({ ok: z.boolean() }),
             execute: async ({ inputData, resumeData, suspend }) => {
               await report('b');
+              if (replica === 'B') {
+                await new Promise(resolve => setTimeout(resolve, resumeData ? 300 : 100));
+              }
               if (!resumeData) {
                 await suspend({});
               }
               return inputData;
             },
           });
-          const workflow = createWorkflow({ id: 'finished', inputSchema: Num, outputSchema: z.any() });
+          const workflow = createWorkflow({
+            id: 'finished',
+            inputSchema: Num,
+            outputSchema: z.any(),
+            options: { storageVersion },
+          });
           const entry =
             kind === 'parallel'
               ? workflow.parallel([a, b])
@@ -627,8 +657,7 @@ export function describeFinishedOccurrenceCases({
 
         await expect.poll(async () => (await storedRun(run.runId))?.status).toBe('suspended');
         expect((await storedRun(run.runId))?.suspendedPaths).toEqual({ b: [0, 1] });
-        const withoutKnownRerun = (label: string) => kind !== 'conditional' || label !== 'B:b';
-        expect(executions.filter(withoutKnownRerun)).toEqual(['A:b', 'A:a']);
+        expect(executions).toEqual(['A:b', 'A:a']);
 
         const before = executions.length;
         const resumed = await (
@@ -639,6 +668,107 @@ export function describeFinishedOccurrenceCases({
         });
         expect(resumed.status).toBe('success');
         expect(executions.slice(before)).toEqual(['B:b', 'B:c']);
+        const stored = await storedRun(run.runId);
+        expect(stored?.status).toBe('success');
+        expect(stored?.context.b?.status).toBe('success');
+      },
+      20_000,
+    );
+
+    // Technical: A saved both branches as suspended and stopped before aggregating the entry. Every
+    // branch the restart reads is settled, so it dispatches only the first suspended one (a): that
+    // runs a again until it suspends, which aggregates the entry and suspends the run. Dispatching
+    // none would leave the run `running` for good, and dispatching both ran b again too, which could
+    // suspend the run again after b was resumed.
+    it.each([1, 2] as const)(
+      'conditional: suspends a run restarted after every branch suspended, then finishes it on resume (storage v%i)',
+      async storageVersion => {
+        const executions: string[] = [];
+        const build = (replica: string) => {
+          const report: Report = async id => void executions.push(`${replica}:${id}`);
+          const gate = (id: string) =>
+            createStep({
+              id,
+              inputSchema: Num,
+              outputSchema: Num,
+              resumeSchema: z.object({ ok: z.boolean() }),
+              execute: async ({ inputData, resumeData, suspend }) => {
+                await report(id);
+                if (replica === 'B') {
+                  await new Promise(resolve => setTimeout(resolve, resumeData ? 300 : 100));
+                }
+                if (!resumeData) {
+                  await suspend({});
+                }
+                return inputData;
+              },
+            });
+          return createWorkflow({
+            id: 'finished',
+            inputSchema: Num,
+            outputSchema: z.any(),
+            options: { storageVersion },
+          })
+            .branch([
+              [async () => true, gate('a')],
+              [async () => true, gate('b')],
+            ])
+            .then(
+              createStep({
+                id: 'c',
+                inputSchema: z.any(),
+                outputSchema: Num,
+                execute: async () => {
+                  await report('c');
+                  return { n: 1 };
+                },
+              }),
+            )
+            .commit();
+        };
+
+        // A stops right after saving the second suspended branch, before it aggregates the entry.
+        const bothSaved = deferred<void>();
+        const suspended = new Set<string>();
+        const a = await startReplica(build('A'), undefined, ({ stepId, result }) => {
+          if (result.status !== 'suspended') {
+            return undefined;
+          }
+
+          suspended.add(stepId);
+          if (suspended.size < 2) {
+            return undefined;
+          }
+
+          bothSaved.resolve();
+          return new Promise<never>(() => {});
+        });
+        const run = await a.workflow.createRun({ runId: uniqueRunId() });
+        startInBackground(run, { n: 1 });
+        await bothSaved.promise;
+        await crash(a);
+        const crashed = await storedRun(run.runId);
+        expect(crashed?.status).toBe('running');
+        expect([crashed?.context.a?.status, crashed?.context.b?.status]).toEqual(['suspended', 'suspended']);
+        expect([...executions].sort()).toEqual(['A:a', 'A:b']);
+
+        const b = await startReplica(build('B'));
+        void (await b.workflow.createRun({ runId: run.runId }))
+          .restart()
+          .catch(error => console.error('A restart left running by the test rejected', error));
+
+        await expect.poll(async () => (await storedRun(run.runId))?.status).toBe('suspended');
+        expect((await storedRun(run.runId))?.suspendedPaths).toEqual({ a: [0, 0], b: [0, 1] });
+        expect(executions.slice(2)).toEqual(['B:a']);
+
+        const resume = async (step: string) =>
+          (await b.workflow.createRun({ runId: run.runId })).resume({ step, resumeData: { ok: true } });
+        expect((await resume('a')).status).toBe('suspended');
+        expect((await resume('b')).status).toBe('success');
+        expect(executions.slice(3)).toEqual(['B:a', 'B:b', 'B:c']);
+        const stored = await storedRun(run.runId);
+        expect(stored?.status).toBe('success');
+        expect([stored?.context.a?.status, stored?.context.b?.status]).toEqual(['success', 'success']);
       },
       20_000,
     );
@@ -1560,6 +1690,149 @@ export function describeFinishedOccurrenceCases({
         expect(canceledBeforeDelete).toBe(true);
         expect(statusAfterDelete).toBe('canceled');
         expect((await storedRun(created.runId))?.status).toBe('canceled');
+      },
+      20_000,
+    );
+
+    // A step bails, and a copy of its step.run arrives after the bail is saved but before the run
+    // ends (for example a broker redelivery while the first worker is slow). The copy adopts the
+    // saved result and must end the run with it, not continue to the next step. (COR-1667)
+    it.each([1, 2] as const)(
+      'does not continue past a bail when a copy of the step arrives before the run ends (storage v%i)',
+      async storageVersion => {
+        const executions: string[] = [];
+        const endHeld = deferred<void>();
+        const endReached = deferred<void>();
+        // Hold the first run end, which the bail starts right after saving the step's result.
+        const processor = WorkflowEventProcessor.prototype as unknown as {
+          endWorkflow: (...args: unknown[]) => Promise<unknown>;
+        };
+        const endWorkflow = processor.endWorkflow;
+        let held = false;
+        vi.spyOn(processor, 'endWorkflow').mockImplementation(async function (this: unknown, ...args: unknown[]) {
+          if (!held) {
+            held = true;
+            endReached.resolve();
+            await endHeld.promise;
+          }
+          return endWorkflow.apply(this, args);
+        });
+        const a = await startReplica(
+          createWorkflow({ id: 'finished', inputSchema: Num, outputSchema: Num, options: { storageVersion } })
+            .then(
+              createStep({
+                id: 'bails',
+                inputSchema: Num,
+                outputSchema: Num,
+                execute: async ({ bail }) => {
+                  executions.push('bails');
+                  return bail({ n: 1 });
+                },
+              }),
+            )
+            .then(work('after', async id => void executions.push(id)))
+            .commit(),
+        );
+        const run = await a.workflow.createRun({ runId: uniqueRunId() });
+        const result = run.start({ inputData: { n: 0 } });
+        try {
+          await endReached.promise;
+          const original = a.delivered.find(event => event.type === 'workflow.step.run' && samePath(event, [0]))!;
+          expect(await redeliver(a, original)).toEqual({ ok: true });
+          // The copy ends the run itself, while the original's end is still held.
+          expect(await result).toMatchObject({ status: 'success', result: { n: 1 } });
+        } finally {
+          endHeld.resolve();
+        }
+
+        expect(executions).not.toContain('after');
+        expect(
+          a.published.filter(
+            event => event.runId === run.runId && event.type === 'workflow.step.run' && samePath(event, [1]),
+          ),
+        ).toEqual([]);
+      },
+      20_000,
+    );
+
+    // The same race inside a nested workflow: the child's bail ends only the child, so the parent
+    // continues with the bail output, and the child's steps after the bail never run. (COR-1667)
+    it.each([1, 2] as const)(
+      'does not continue a nested workflow past a bail when a copy of its step arrives before it ends (storage v%i)',
+      async storageVersion => {
+        const executions: string[] = [];
+        const endHeld = deferred<void>();
+        const endReached = deferred<void>();
+        // Hold the first run end, the child's, which the bail starts right after saving the step's result.
+        const processor = WorkflowEventProcessor.prototype as unknown as {
+          endWorkflow: (...args: unknown[]) => Promise<unknown>;
+        };
+        const endWorkflow = processor.endWorkflow;
+        let held = false;
+        vi.spyOn(processor, 'endWorkflow').mockImplementation(async function (this: unknown, ...args: unknown[]) {
+          if (!held) {
+            held = true;
+            endReached.resolve();
+            await endHeld.promise;
+          }
+          return endWorkflow.apply(this, args);
+        });
+        const child = createWorkflow({
+          id: 'finished-child',
+          inputSchema: Num,
+          outputSchema: Num,
+          options: { storageVersion },
+        })
+          .then(
+            createStep({
+              id: 'bails',
+              inputSchema: Num,
+              outputSchema: Num,
+              execute: async ({ bail }) => {
+                executions.push('bails');
+                return bail({ n: 1 });
+              },
+            }),
+          )
+          .then(work('child-after', async id => void executions.push(id)))
+          .commit();
+        const a = await startReplica(
+          createWorkflow({ id: 'finished', inputSchema: Num, outputSchema: Num, options: { storageVersion } })
+            .then(child)
+            .then(
+              createStep({
+                id: 'parent-after',
+                inputSchema: Num,
+                outputSchema: Num,
+                execute: async ({ inputData }) => {
+                  executions.push('parent-after');
+                  return { n: inputData.n + 10 };
+                },
+              }),
+            )
+            .commit(),
+        );
+        const run = await a.workflow.createRun({ runId: uniqueRunId() });
+        const result = run.start({ inputData: { n: 0 } });
+        const isChildStepRun = (event: Event, path: number[]) =>
+          event.type === 'workflow.step.run' &&
+          (event.data as { workflowId?: string }).workflowId === 'finished-child' &&
+          samePath(event, path);
+        try {
+          await endReached.promise;
+          const original = a.delivered.find(event => isChildStepRun(event, [0]))!;
+          expect(original).toBeDefined();
+          expect(await redeliver(a, original)).toEqual({ ok: true });
+          // The copy ends the child itself, while the original's end is still held, and the parent continues.
+          expect(await result).toMatchObject({ status: 'success', result: { n: 11 } });
+        } finally {
+          endHeld.resolve();
+        }
+
+        // Without step guards the copy may run the bailing step again; nothing after the bail may run.
+        expect(executions).not.toContain('child-after');
+        expect(executions.filter(id => id === 'parent-after')).toHaveLength(1);
+        expect(a.published.filter(event => isChildStepRun(event, [1]))).toEqual([]);
       },
       20_000,
     );

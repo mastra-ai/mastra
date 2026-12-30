@@ -227,6 +227,30 @@ describe('validation runtimes: Ajv (default) and the interpreter (workerd)', () 
     });
   });
 
+  it('both report keyword and params for required and type errors (#32643)', () => {
+    const schema: JSONSchema7 = {
+      type: 'object',
+      properties: { 'a "b"': { type: 'string' }, n: { type: 'integer' } },
+      required: ['a "b"'],
+    };
+    const keywords = (runtime: typeof ajvRuntime) => {
+      const { validate } = runtime.compile(schema);
+      validate({ n: 'x' });
+      return (validate.errors ?? [])
+        .map(({ instancePath, keyword, params }) => ({
+          instancePath,
+          keyword,
+          params: keyword === 'required' ? { missingProperty: params?.missingProperty } : { type: params?.type },
+        }))
+        .sort((x, y) => x.instancePath.localeCompare(y.instancePath));
+    };
+    expect(keywords(ajvRuntime)).toEqual([
+      { instancePath: '', keyword: 'required', params: { missingProperty: 'a "b"' } },
+      { instancePath: '/n', keyword: 'type', params: { type: 'integer' } },
+    ]);
+    expect(keywords(workerdRuntime)).toEqual(keywords(ajvRuntime));
+  });
+
   it('does not modify the schema it is given', () => {
     const schema: JSONSchema7 = {
       type: 'object',

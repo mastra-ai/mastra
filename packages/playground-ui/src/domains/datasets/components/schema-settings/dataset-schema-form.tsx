@@ -53,7 +53,7 @@ export function DatasetSchemaForm({ dataset, onSave, onSaved }: DatasetSchemaFor
   return (
     <>
       <DialogBody layout="fill">
-        <Tabs defaultTab={SCHEMA_TABS[0].key} className="flex min-h-0 flex-1 flex-col">
+        <Tabs defaultTab={SCHEMA_TABS[0].key} layout="fill" className="min-h-0 flex-1">
           <TabList>
             {SCHEMA_TABS.map(({ key, label }) => (
               <Tab key={key} value={key}>

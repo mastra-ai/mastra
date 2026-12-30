@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resolveAuthenticatedCredentialTenant, setCredentialStoreProvider } from '../agents/credential-resolver.js';
 import type { CredentialTenant } from '../agents/credential-resolver.js';
 import type { CredentialStore } from '../auth/types.js';
-import { createMastraCode } from '../index.js';
+import { NOTIFICATION_NOT_BEFORE_METADATA_KEY, createMastraCode, createMastraCodeAgentController } from '../index.js';
 
 vi.setConfig({ testTimeout: 60_000 });
 
@@ -69,7 +69,20 @@ afterEach(async () => {
   rmSync(directory, { recursive: true, force: true });
 });
 
-async function start({ resume, scheduleTools = false }: { resume: 'owner' | 'unresolvable'; scheduleTools?: boolean }) {
+/**
+ * Starts a Mastra Code controller shaped like a Factory host. `resume: 'none'`
+ * leaves `resumeWakeSession` unset, as Factory does with auth off; `pubsub:
+ * false` leaves delivery to the SDK's own resource dispatcher.
+ */
+async function start({
+  resume,
+  scheduleTools = false,
+  pubsub = true,
+}: {
+  resume: 'owner' | 'unresolvable' | 'none';
+  scheduleTools?: boolean;
+  pubsub?: boolean;
+}) {
   const settingsPath = path.join(directory, 'settings.json');
   writeFileSync(
     settingsPath,
@@ -82,14 +95,16 @@ async function start({ resume, scheduleTools = false }: { resume: 'owner' | 'unr
   // Mirrors how a Factory host runs wakes as the session's stored owner.
   const ownerContext = () => new RequestContext([['user', { ...OWNER }]]);
   let controller: Awaited<ReturnType<typeof createMastraCode>>['controller'] | undefined;
-  const code = await createMastraCode({
+  // Schedule tests boot like a server, where each test opens its own sessions.
+  const boot = scheduleTools ? createMastraCodeAgentController : createMastraCode;
+  const code = await boot({
     cwd: directory,
     homeDir: directory,
     configDir: '.mastracode-test',
     settingsPath,
     storage,
     storageBackend: 'libsql',
-    pubsub: new EventEmitterPubSub(),
+    ...(pubsub ? { pubsub: new EventEmitterPubSub() } : {}),
     disableMcp: true,
     disableHooks: true,
     disableEnvFile: true,
@@ -100,20 +115,29 @@ async function start({ resume, scheduleTools = false }: { resume: 'owner' | 'unr
     prepareWakeRequestContext: async ({ requestContext, resourceId }) => {
       if (resourceId === SESSION_ID) requestContext.set('user', { ...OWNER });
     },
-    resumeWakeSession: async ({ resourceId, threadId }) => {
-      // An unresolvable owner (no stored session row, no org) leaves the session offline.
-      if (resume === 'unresolvable' || resourceId !== SESSION_ID) return;
-      await controller!.createSession({
-        id: resourceId,
-        resourceId,
-        ownerId: OWNER.workosId,
-        threadId,
-        requestContext: ownerContext(),
-      });
-    },
+    ...(resume === 'none'
+      ? {}
+      : {
+          resumeWakeSession: async ({ resourceId, threadId }: { resourceId: string; threadId: string }) => {
+            // An unresolvable owner (no stored session row, no org) leaves the session offline.
+            if (resume === 'unresolvable' || resourceId !== SESSION_ID) return;
+            await controller!.createSession({
+              id: resourceId,
+              resourceId,
+              ownerId: OWNER.workosId,
+              threadId,
+              requestContext: ownerContext(),
+            });
+          },
+        }),
   });
   controller = code.controller;
-  stops.push(() => code.controller.shutdown?.());
+  if (scheduleTools) await controller.init();
+  // Stops run in reverse: the store closes after the controller, so its file can be removed.
+  stops.push(() => storage.close());
+  stops.push(() => code.shutdown());
+  // The controller starts its notification dispatcher at boot; stop it first so no tick outlives the store.
+  stops.push(() => code.stopNotificationDispatch());
   return { code, storage, ownerContext };
 }
 
@@ -242,11 +266,14 @@ describe('waking a Factory-style session that is not live in this process', () =
 });
 
 /**
- * Session A has a schedule on its thread, and this process no longer holds A's
- * session live. The scheduler fires it (`run` fires now instead of waiting).
+ * A message held back by a rate limit, sent to the evicted session A's thread
+ * with a not-before time a little in the future, as Factory sends one. The
+ * first dispatch pass runs after it is due, the way the shared core dispatch
+ * schedule would after a restart.
  */
-async function fireScheduleIntoEvictedSession(resume: 'owner' | 'unresolvable') {
-  const { code, ownerContext } = await start({ resume, scheduleTools: true });
+async function deferToEvictedSession(options: Parameters<typeof start>[0]) {
+  const started = await start(options);
+  const { code, storage, ownerContext } = started;
   const session = await code.controller.createSession({
     id: SESSION_ID,
     resourceId: SESSION_ID,
@@ -255,81 +282,96 @@ async function fireScheduleIntoEvictedSession(resume: 'owner' | 'unresolvable') 
   });
   const threadId = session.thread.getId()!;
   await code.controller.deleteSession({ sessionId: SESSION_ID });
-  const schedule = code.threadScheduler.create(
-    { prompt: 'check the build', trigger: { kind: 'every', interval: { ms: 60_000 } } },
+  const notBefore = new Date(Date.now() + 1_000);
+  const sent = await code.codeAgent.sendNotificationSignal(
+    {
+      source: 'factory-session',
+      kind: 'message',
+      summary: 'session-b: over the cap, sent later',
+      priority: 'medium',
+      metadata: { [NOTIFICATION_NOT_BEFORE_METADATA_KEY]: notBefore.toISOString() },
+    },
     { resourceId: SESSION_ID, threadId },
+  );
+  // The policy defers it to that time without bringing the owner's session back for it.
+  expect(sent.record).toMatchObject({ status: 'pending', deliverAt: notBefore });
+  expect(await code.controller.getSession(SESSION_ID)).toBeUndefined();
+  const notifications = (await storage.getStore('notifications'))!;
+  const corePass = () =>
+    dispatchDueNotifications({
+      mastra: code.controller.getMastra()!,
+      storage: notifications,
+      resourceId: SESSION_ID,
+      now: new Date(Date.now() + 60_000),
+    });
+  const record = async () => (await notifications.listNotifications({ threadId, resourceId: SESSION_ID }))[0]!;
+  return { ...started, corePass, record };
+}
+
+describe('a deferred session message to a session that is not live in this process', () => {
+  it('is delivered by the resource dispatcher after the core pass brings the session back, without a pubsub', async () => {
+    // The controller runs its own dispatcher from boot, so the core pass only resumes and holds.
+    const { code, corePass, record } = await deferToEvictedSession({ resume: 'owner', pubsub: false });
+
+    const pass = await corePass();
+
+    expect(pass).toMatchObject({ delivered: [], failed: [] });
+    expect(await record()).toMatchObject({ status: 'pending', deliveryAttempts: 0 });
+    expect(await code.controller.getSession(SESSION_ID)).toBeDefined();
+    // The resource dispatcher ticks every 10 s and picks up the now-live session's resource.
+    await vi.waitFor(async () => expect((await record()).status).toBe('delivered'), { timeout: 25_000 });
+    await vi.waitFor(() => expect(mock.getRequests().length).toBeGreaterThan(0), { timeout: 20_000 });
+    expect(resolvedTenants.every(tenant => tenant.userId === OWNER.workosId)).toBe(true);
+  });
+
+  it('stays pending without counting an attempt when the host cannot resume sessions (auth off)', async () => {
+    // Factory wires `resumeWakeSession` only with auth on. Accepted for auth-off deployments (plan D1).
+    const { code, corePass, record } = await deferToEvictedSession({ resume: 'none' });
+
+    const pass = await corePass();
+
+    expect(pass).toMatchObject({ delivered: [], failed: [] });
+    expect(await record()).toMatchObject({ status: 'pending', deliveryAttempts: 0 });
+    expect(await code.controller.getSession(SESSION_ID)).toBeUndefined();
+    expect(mock.getRequests()).toEqual([]);
+  });
+});
+
+/** Session A has a schedule on its selected thread. */
+async function startWithSchedule() {
+  const { code, ownerContext } = await start({ resume: 'owner', scheduleTools: true });
+  const session = await code.controller.createSession({
+    id: SESSION_ID,
+    resourceId: SESSION_ID,
+    ownerId: OWNER.workosId,
+    requestContext: ownerContext(),
+  });
+  const scheduler = code.getThreadScheduler(session)!;
+  const schedule = await scheduler.create(
+    { prompt: 'check the build', trigger: { kind: 'every', interval: { ms: 60_000, label: '1m' } } },
+    { resourceId: SESSION_ID, threadId: session.thread.getId()! },
   );
   resolvedTenants = [];
   storeTenants = [];
-  const result = await code.threadScheduler.run(schedule.id);
-  code.threadScheduler.delete(schedule.id);
-  return { result, threadId };
+  return { code, scheduler, schedule };
 }
 
-describe('a schedule firing into a session that is not live in this process', () => {
+describe("a schedule on a server session's thread", () => {
   it('runs the scheduled prompt as the session owner, with the owner credentials', async () => {
-    const { result } = await fireScheduleIntoEvictedSession('owner');
+    const { scheduler, schedule } = await startWithSchedule();
 
-    expect(result).toMatchObject({ status: 'fired' });
+    await expect(scheduler.run(schedule.id)).resolves.toEqual({ status: 'fired' });
     await vi.waitFor(() => expect(mock.getRequests().length).toBeGreaterThan(0), { timeout: 20_000 });
     expect(new Set(storeTenants)).toEqual(new Set([OWNER.workosId]));
     expect(resolvedTenants.every(tenant => tenant.userId === OWNER.workosId)).toBe(true);
   });
 
-  it('fails the fire with a clear error, without an anonymous run, when the owner cannot be resolved', async () => {
-    const { result, threadId } = await fireScheduleIntoEvictedSession('unresolvable');
+  it('does not bring a closed session back to run its schedule', async () => {
+    const { code, scheduler, schedule } = await startWithSchedule();
+    await code.controller.deleteSession({ sessionId: SESSION_ID });
 
-    expect(result).toMatchObject({
-      status: 'failed',
-      error: { message: `No session owns resource ${SESSION_ID} to run its wake on thread ${threadId}.` },
-    });
-    expect(mock.getRequests()).toEqual([]);
-    expect(resolvedTenants).toEqual([]);
-    expect(storeTenants).toEqual([]);
-  });
-});
-
-/**
- * Session A is live here, and the schedule's thread is on A's resource but
- * belongs to another project (its `projectPath` differs), so another process
- * owns it. Running it here would run it with no owner identity, in the wrong
- * workspace.
- */
-describe("a schedule firing into another project's thread on this session's resource", () => {
-  it('leaves the wake to the claimed thread owner instead of running it here without one', async () => {
-    const { code, storage, ownerContext } = await start({ resume: 'owner', scheduleTools: true });
-    await code.controller.createSession({
-      id: SESSION_ID,
-      resourceId: SESSION_ID,
-      ownerId: OWNER.workosId,
-      requestContext: ownerContext(),
-    });
-    const memory = await storage.getStore('memory');
-    if (!memory) throw new Error('memory store unavailable');
-    const threadId = 'other-project-thread';
-    const now = new Date();
-    await memory.saveThread({
-      thread: {
-        id: threadId,
-        resourceId: SESSION_ID,
-        title: 'other project',
-        metadata: { projectPath: path.join(directory, 'other-project') },
-        createdAt: now,
-        updatedAt: now,
-      },
-    });
-    const schedule = code.threadScheduler.create(
-      { prompt: 'check the build', trigger: { kind: 'every', interval: { ms: 60_000 } } },
-      { resourceId: SESSION_ID, threadId },
-    );
-
-    const result = await code.threadScheduler.run(schedule.id);
-    code.threadScheduler.delete(schedule.id);
-
-    // No process here claims the thread, so the wake is refused rather than run
-    // locally as a bare wake with no owner identity.
-    expect(result).toMatchObject({ status: 'failed' });
-    expect(result.status === 'failed' ? result.error.message : '').toMatch(/No claimed thread owner responded/);
+    await expect(scheduler.run(schedule.id)).resolves.toEqual({ status: 'not-found' });
+    expect(await code.controller.getSession(SESSION_ID)).toBeUndefined();
     expect(mock.getRequests()).toEqual([]);
   });
 });

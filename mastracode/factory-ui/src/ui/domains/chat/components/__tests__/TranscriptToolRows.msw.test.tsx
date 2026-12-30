@@ -772,8 +772,9 @@ describe('TranscriptEntries tool rows', () => {
     const userBubbleWrapper = screen.getByText('Please run the tests').closest('.ml-auto');
     expect(userBubbleWrapper).toHaveClass('my-3');
 
+    // `Message` spaces the prose it holds.
     const assistantProse = screen.getByText('All 36 tests passed.').closest('.mastra-markdown');
-    expect(assistantProse).toHaveClass('my-3');
+    expect(assistantProse?.parentElement).toHaveClass('[&>:where(.mastra-markdown:not(:empty))]:my-3');
   });
 
   // The time a reader looks for lives in the message's action bar, so a call's line carries none of its own.

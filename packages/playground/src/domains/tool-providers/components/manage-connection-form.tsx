@@ -70,7 +70,7 @@ export const ManageConnectionForm = ({
             onClick={onBack}
             aria-label="Back to connections"
             data-testid={`${testIdPrefix}-back`}
-            className="-mt-1 -ml-1.5 w-fit text-muted-foreground"
+            className="-mt-1 -ml-1.5 w-fit"
             icon={<IconChevronLeftMedium />}
           >
             Connections
@@ -81,7 +81,7 @@ export const ManageConnectionForm = ({
             {iconUrl ? (
               <img src={iconUrl} alt="" className="size-8 object-contain" />
             ) : (
-              <Icon size="lg" className="text-muted-foreground">
+              <Icon size="lg" tone="muted">
                 <IconChainLink3 />
               </Icon>
             )}
@@ -91,7 +91,7 @@ export const ManageConnectionForm = ({
             <Txt variant="meta" tone="muted">
               {integrationName} connection
             </Txt>
-            <Field invalid={Boolean(rename.error)} className="w-full justify-items-center gap-1.5">
+            <Field invalid={Boolean(rename.error)} className="w-full">
               <div className="relative w-full">
                 <Input
                   name={connectionNameField}
@@ -106,7 +106,7 @@ export const ManageConnectionForm = ({
                   autoFocus
                   aria-label="Connection name"
                   testId={`${testIdPrefix}-input`}
-                  className="text-center"
+                  align="center"
                 />
                 {rename.isPending && (
                   <span className="absolute top-1/2 right-2 -translate-y-1/2">
@@ -114,7 +114,11 @@ export const ManageConnectionForm = ({
                   </span>
                 )}
               </div>
-              <FieldError>{rename.error ? String(rename.error) : null}</FieldError>
+              {rename.error ? (
+                <div className="flex justify-center">
+                  <FieldError>{String(rename.error)}</FieldError>
+                </div>
+              ) : null}
             </Field>
           </div>
 

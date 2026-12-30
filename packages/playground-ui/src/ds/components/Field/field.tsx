@@ -11,16 +11,32 @@ import { cn } from '@/lib/utils';
 type FieldProps = Omit<FieldPrimitive.Root.Props, 'className'> & {
   className?: string;
   orientation?: 'vertical' | 'horizontal' | 'responsive';
+  /**
+   * The control takes the field's height: a vertical field stacks as a column, so a `flex-1` control (an editor
+   * filling a panel) gets what the label and the messages leave.
+   */
+  fill?: boolean;
 };
+
+// A row that holds a label and its description (`FieldContent`) beside a control lines the control up with the
+// label, not with the middle of the stack. A 16px checkbox or radio drops 2px to centre on the 20px label line.
+const besideContentClassName = cn(
+  'has-[>[data-slot=field-content]]:items-start',
+  '[&:has(>[data-slot=field-content])>:is([data-slot=checkbox],[data-slot=radio-group-item])]:mt-0.5',
+);
 
 const orientationClassName = {
   vertical: 'grid gap-2',
-  horizontal:
+  horizontal: cn(
     'flex items-center gap-2 has-[>[data-slot=field-label]:first-child,>[data-slot=field-label-row]:first-child]:justify-between',
+    besideContentClassName,
+    // A label before a stacked control (a select over its description) sits on the control's first line.
+    'has-[>[data-slot=field-label]:first-child]:has-[>[data-slot=field-content]]:items-baseline',
+  ),
   responsive: 'flex flex-col gap-2 sm:flex-row sm:items-center',
 } satisfies Record<NonNullable<FieldProps['orientation']>, string>;
 
-function Field({ className, orientation = 'vertical', invalid = false, ...props }: FieldProps) {
+function Field({ className, orientation = 'vertical', invalid = false, fill = false, ...props }: FieldProps) {
   const id = React.useId();
   const [hasDescription, setHasDescription] = React.useState(false);
   const ariaIds = React.useMemo(
@@ -42,7 +58,12 @@ function Field({ className, orientation = 'vertical', invalid = false, ...props 
         invalid={invalid}
         data-slot="field"
         data-orientation={orientation}
-        className={cn('min-w-0 text-foreground', orientationClassName[orientation], className)}
+        className={cn(
+          'min-w-0 text-foreground',
+          orientationClassName[orientation],
+          fill && orientation === 'vertical' && 'flex flex-col',
+          className,
+        )}
         {...props}
       />
     </FieldAriaContext.Provider>
@@ -65,7 +86,11 @@ function FieldItem({ className, ...props }: FieldItemProps) {
 
   return (
     <FieldAriaContext.Provider value={null}>
-      <ItemScope data-slot="field-item" className={cn('flex min-w-0 items-center gap-2', className)} {...props} />
+      <ItemScope
+        data-slot="field-item"
+        className={cn('flex min-w-0 items-center gap-2', besideContentClassName, className)}
+        {...props}
+      />
     </FieldAriaContext.Provider>
   );
 }
@@ -85,6 +110,11 @@ type FieldLabelProps = Omit<FieldPrimitive.Label.Props, 'className' | 'id'> & {
   className?: string;
   required?: boolean;
   size?: 'smaller' | 'default' | 'bigger';
+  /**
+   * `option` is one choice in a list (a filter's values): the label wraps its checkbox and spans the row, 8px from
+   * its sides, and takes a light fill on hover.
+   */
+  variant?: 'default' | 'option';
   /** What the field is for, shown in a tooltip on a muted info icon after the label. */
   info?: React.ReactNode;
 };
@@ -134,6 +164,7 @@ function FieldLabel({
   className,
   required = false,
   size = 'default',
+  variant = 'default',
   info,
   children,
   onClick,
@@ -160,8 +191,12 @@ function FieldLabel({
         'not-data-disabled:has-[[role=checkbox],[role=switch],[role=radio]]:cursor-pointer',
         'not-data-disabled:[:is([data-slot=field],[data-slot=field-item]):has(>[role=checkbox],>[role=switch],>[role=radio])_&]:cursor-pointer',
         'data-disabled:cursor-not-allowed',
+        // A label that wraps its control sits 8px from it, as a control beside its label does.
+        'has-[[role=checkbox],[role=switch],[role=radio]]:gap-2',
         size === 'smaller' && 'text-column',
         size === 'bigger' && 'text-body',
+        variant === 'option' &&
+          'w-full rounded-md px-2 py-1.5 transition-colors duration-fast not-data-disabled:hover:bg-fill-subtle motion-reduce:transition-none',
         className,
       )}
       onClick={focusManualControl}
@@ -263,11 +298,12 @@ type FieldsetProps = Omit<FieldsetPrimitive.Root.Props, 'className'> & {
   className?: string;
 };
 
+/** A group of controls under one legend. The legend sits 8px above them, as a label does above its field. */
 function Fieldset({ className, ...props }: FieldsetProps) {
   return (
     <FieldsetPrimitive.Root
       data-slot="fieldset"
-      className={cn('m-0 grid min-w-0 gap-3 border-0 p-0', className)}
+      className={cn('m-0 grid min-w-0 gap-2 border-0 p-0', className)}
       {...props}
     />
   );

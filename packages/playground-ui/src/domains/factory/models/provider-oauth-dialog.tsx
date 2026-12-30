@@ -135,7 +135,7 @@ function PasteCodeDialog({ provider, session, actions, onClose, onComplete, scop
             }}
           />
           {failure instanceof Error && (
-            <Txt as="p" variant="caption" className="text-destructive-foreground" role="alert">
+            <Txt as="p" variant="caption" tone="destructive" role="alert">
               {failure.message}
             </Txt>
           )}
@@ -194,21 +194,16 @@ function DeviceCodeDialog({ provider, session, actions, onClose, onComplete, sco
   return (
     <Dialog open onOpenChange={open => !open && close()}>
       <DialogContent>
-        <DialogHeader className="items-center text-center">
+        <DialogHeader align="center">
           <DialogTitle>Sign in to {displayName}</DialogTitle>
           <DialogDescription>
             {scopeNotice ?? 'Enter the device code on the provider authorization page.'}
           </DialogDescription>
         </DialogHeader>
-        <DialogBody className="items-center text-center">
+        <DialogBody align="center">
           {session.userCode && (
             <div className="flex w-full min-w-0 items-center justify-center gap-2">
-              <Txt
-                as="span"
-                variant="title"
-                font="mono"
-                className="min-w-0 flex-1 tracking-widest break-all select-all"
-              >
+              <Txt as="span" variant="title" font="mono" wrap="anywhere" className="min-w-0 flex-1 select-all">
                 {session.userCode}
               </Txt>
               <CopyButton content={session.userCode} variant="ghost" size="icon-sm" tooltip="Copy code" />
@@ -224,17 +219,12 @@ function DeviceCodeDialog({ provider, session, actions, onClose, onComplete, sco
         </DialogBody>
         <DialogFooter>
           {flowError ? (
-            <Txt
-              as="p"
-              variant="caption"
-              className="mr-auto min-w-0 break-words text-destructive-foreground"
-              role="alert"
-            >
+            <Txt as="p" variant="caption" tone="destructive" wrap="anywhere" className="mr-auto min-w-0" role="alert">
               {flowError}
             </Txt>
           ) : (
             <div className="mr-auto flex items-center gap-2 text-muted-foreground" role="status">
-              <IconLoadingCircle className="size-icon-sm motion-safe:animate-spin motion-reduce:animate-none" />
+              <IconLoadingCircle spin className="size-icon-sm" />
               <Txt as="span" variant="caption">
                 Waiting for authorization…
               </Txt>

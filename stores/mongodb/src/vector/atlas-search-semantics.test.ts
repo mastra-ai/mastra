@@ -12,7 +12,7 @@ import {
   uniqueName,
   waitFor,
 } from './__fixtures__/atlas-local';
-import { MongoDBVector } from './';
+import { MongoDBVector } from './index';
 
 vi.setConfig({ testTimeout: 300000, hookTimeout: 300000 });
 

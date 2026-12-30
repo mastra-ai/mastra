@@ -48,7 +48,7 @@ function HostActionsHost({ pin, share, favorite }: Args) {
             onClick={() => setFavorites(ids => (isFavorite ? ids.filter(id => id !== widget.id) : [...ids, widget.id]))}
             className={isFavorite ? undefined : onCardHover}
           >
-            <IconStar className={isFavorite ? 'fill-current' : undefined} />
+            <IconStar filled={isFavorite} />
           </MetricsCard.Action>
         )}
         {pin && (

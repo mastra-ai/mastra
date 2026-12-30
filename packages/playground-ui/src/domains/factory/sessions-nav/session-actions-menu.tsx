@@ -19,11 +19,7 @@ export function SessionActionsMenu({
     <DropdownMenu>
       <DropdownMenu.Trigger
         render={
-          <Sidebar.NavAction
-            aria-label={`Session actions for ${name}`}
-            disabled={disabled}
-            className="group-focus-within/nav-row:flex group-hover/nav-row:flex data-[popup-open]:flex pointer-fine:hidden"
-          >
+          <Sidebar.NavAction aria-label={`Session actions for ${name}`} disabled={disabled} revealOnHover>
             <IconDotGrid1x3Horizontal />
           </Sidebar.NavAction>
         }

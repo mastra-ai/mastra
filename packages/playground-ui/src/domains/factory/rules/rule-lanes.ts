@@ -171,10 +171,7 @@ export function newItemRules(rules: readonly IntakeRouteInfo[]): { count: number
   const reached = new Set<string>();
   let catchesAll = true;
   for (const event of ARRIVAL_LANES) {
-    // A rule joining a pull request to its issue's card files nothing new.
-    const lane = laneRules(rules, event).filter(
-      rule => rule.enabled && !rule.target.joinClosedIssue && !movesCardsOnly(rule, event),
-    );
+    const lane = laneRules(rules, event).filter(rule => rule.enabled && !movesCardsOnly(rule, event));
     const catchAll = catchAllIndex(lane, event);
     if (catchAll === -1) catchesAll = false;
     for (const rule of catchAll === -1 ? lane : lane.slice(0, catchAll + 1)) reached.add(rule.id);
@@ -193,7 +190,6 @@ export function catchAllIndex(lane: readonly IntakeRouteInfo[], event: RuleEvent
   return lane.findIndex(
     rule =>
       rule.enabled &&
-      !rule.target.joinClosedIssue &&
       rule.problems.length === 0 &&
       (kind === undefined ? rule.when === null : kindsTakenWhole(rule).includes(kind)),
   );

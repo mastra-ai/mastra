@@ -63,3 +63,26 @@ export const severalKeysProviders = {
     },
   ],
 } satisfies ListAgentsModelProvidersResponse;
+
+const gatewayWithCredits = (credits: { outOfCredits: boolean; topUpUrl?: string }) =>
+  ({
+    providers: [
+      {
+        id: 'mastra',
+        name: 'Gateway',
+        envVar: 'MASTRA_GATEWAY_API_KEY',
+        connected: true,
+        models: ['openai/gpt-5-mini'],
+        credits,
+      },
+    ],
+  }) satisfies ListAgentsModelProvidersResponse;
+
+/** The Gateway's key works, but the gateway has no credits left for it, and links its organization's add-credits page. */
+export const gatewayOutOfCreditsProviders = gatewayWithCredits({
+  outOfCredits: true,
+  topUpUrl: 'https://projects.mastra.ai/add-credits/org_1',
+});
+
+/** At $0, but the key runs on the organization's own provider keys, so the gateway still serves it. */
+export const gatewayByokAtZeroProviders = gatewayWithCredits({ outOfCredits: false });

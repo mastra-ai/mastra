@@ -109,7 +109,7 @@ describe('useBoardIntakeSetup with sources the server files from', () => {
                 position: 0,
                 on: [event],
                 when: null,
-                target: { boardKey: 'release', phaseKey: null, joinClosedIssue: false, moveToBoardKey: null },
+                target: { boardKey: 'release', phaseKey: null, moveToBoardKey: null },
                 revision: 1,
                 createdBy: 'ada',
                 problems: [],

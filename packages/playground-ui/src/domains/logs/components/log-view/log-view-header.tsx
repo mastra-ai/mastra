@@ -42,7 +42,7 @@ export function LogViewActions({ children }: { children: ReactNode }) {
 
 export function LogViewCount({ count }: { count: number }) {
   return (
-    <Txt as="span" variant="caption" tone="muted" className="tabular-nums">
+    <Txt as="span" variant="caption" tone="muted" numeric>
       {count.toLocaleString()} {count === 1 ? 'line' : 'lines'}
     </Txt>
   );

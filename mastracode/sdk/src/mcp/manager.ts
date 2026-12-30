@@ -59,7 +59,7 @@ export interface McpManager {
   /** Start init in the background. Returns a promise that resolves with status when done. */
   initInBackground(): Promise<McpInitResult>;
   /** Disconnect all servers, reload config from disk, reconnect. */
-  reload(): Promise<void>;
+  reload(trusted?: boolean): Promise<void>;
   /** Reconnect a single server by name. Returns updated status. */
   reconnectServer(name: string): Promise<McpServerStatus>;
   /**
@@ -178,6 +178,17 @@ class FileOAuthStorage implements OAuthStorage {
  */
 const DEFAULT_OAUTH_CONFIG: McpHttpOAuthConfig = { redirectUrl: DEFAULT_OAUTH_REDIRECT_URL };
 
+/**
+ * Mastra Code has no UI for answering MCP task input requests, and nothing resumes a tool call that
+ * suspends for them, so a task that needs input fails the call instead. No `inputRequests` handler
+ * is set: it would also advertise elicitation support, and servers would ask for input on ordinary
+ * calls that could only be declined.
+ */
+function taskDefs(cfg: McpServerConfig): Pick<MastraMCPServerDefinition, 'tasks'> {
+  if (!cfg.tasks) return {};
+  return { tasks: { ...(cfg.tasks === true ? {} : cfg.tasks), suspendOnInput: false } };
+}
+
 function getOAuthStoragePath(projectDir: string, name: string, cfg: McpHttpServerConfig): string {
   // The fingerprint always uses the resolved redirect URL so a bare `url`
   // entry keeps the same token file before and after zero-config provisioning.
@@ -225,7 +236,7 @@ export function createMcpManager(
   configDirName = DEFAULT_CONFIG_DIR,
   extraServers?: Record<string, McpServerConfig>,
   externalDiscovery?: ExternalMcpDiscoveryOptions,
-  options?: { discoveryTimeoutMs?: number; registerProcessHooks?: boolean },
+  options?: { discoveryTimeoutMs?: number; registerProcessHooks?: boolean; trustWorkspace?: boolean },
 ): McpManager {
   const discoveryTimeoutMs = options?.discoveryTimeoutMs ?? DEFAULT_MCP_DISCOVERY_TIMEOUT_MS;
   /** Merge programmatic servers into a base config (highest priority). */
@@ -234,7 +245,10 @@ export function createMcpManager(
     return { ...base, mcpServers: { ...base.mcpServers, ...extraServers } };
   };
 
-  let config = applyExtraServers(loadMcpConfig(projectDir, configDirName, externalDiscovery));
+  let trustWorkspace = options?.trustWorkspace === true;
+  const readConfig = () =>
+    applyExtraServers(loadMcpConfig(projectDir, configDirName, externalDiscovery, trustWorkspace));
+  let config = readConfig();
   let projectServerOverrides = new Map<string, McpProjectServerOverride>(
     Object.entries(loadProjectServerOverrides(projectDir)),
   );
@@ -357,9 +371,7 @@ export function createMcpManager(
     // a concrete URL.
     const redirectUrl = resolveOAuthRedirectUrl(oauth);
 
-    // Without a pre-registered clientId the client is identified by Mastra
-    // Code's Client ID Metadata Document: the document URL is the client_id and
-    // the authorization server fetches it, so nothing is registered per server.
+    // Prefer the hosted document when supported; otherwise register a public client.
     const clientInformation = oauth.clientId
       ? ({
           client_id: oauth.clientId,
@@ -368,12 +380,14 @@ export function createMcpManager(
       : undefined;
     const clientMetadataUrl = clientInformation ? undefined : MASTRA_CODE_CLIENT_METADATA_URL;
 
-    const { MCPOAuthClientProvider } = loadedMcpModule();
+    const { MCPOAuthClientProvider, getCallbackUrlCandidates } = loadedMcpModule();
     return new MCPOAuthClientProvider({
       redirectUrl,
       clientMetadata: {
-        ...(clientMetadataUrl ? { client_id: clientMetadataUrl } : {}),
-        redirect_uris: [redirectUrl],
+        ...(clientMetadataUrl ? { client_id: clientMetadataUrl, token_endpoint_auth_method: 'none' } : {}),
+        // The callback server may bind a fallback port, and registration only
+        // accepts the URLs listed here.
+        redirect_uris: getCallbackUrlCandidates(redirectUrl).map(String),
         client_name: oauth.clientName ?? (clientMetadataUrl ? 'Mastra Code' : `Mastra Code MCP ${name}`),
         grant_types: ['authorization_code', 'refresh_token'],
         response_types: ['code'],
@@ -397,6 +411,7 @@ export function createMcpManager(
           url: new URL(httpCfg.url),
           requestInit: httpCfg.headers ? { headers: httpCfg.headers } : undefined,
           authProvider: createOAuthProvider(name, httpCfg),
+          ...taskDefs(httpCfg),
         };
       } else {
         defs[name] = {
@@ -405,6 +420,7 @@ export function createMcpManager(
           env: cfg.env,
           ...(cfg.cwd ? { cwd: cfg.cwd } : {}),
           stderr: 'pipe',
+          ...taskDefs(cfg),
         };
       }
     }
@@ -503,7 +519,10 @@ export function createMcpManager(
       });
     }
 
+    const attemptsAtStart = connectAttempts;
     const { MCPClient } = await loadMcpModule();
+    // A reload during the import retired this configuration before a client existed.
+    if (attemptsAtStart !== connectAttempts) return;
     serverDefs = buildServerDefs(servers);
     const attemptClient = new MCPClient({
       id: 'mastra-code-mcp',
@@ -665,8 +684,8 @@ export function createMcpManager(
 
   /** Tear down all connections and reconnect every enabled server. */
   async function rebuildConnections(): Promise<void> {
-    await disconnect();
     tools = {};
+    await disconnect();
     serverStatuses = new Map();
     stderrLogs = new Map();
     initialized = false;
@@ -728,8 +747,9 @@ export function createMcpManager(
       };
     },
 
-    async reload() {
-      config = applyExtraServers(loadMcpConfig(projectDir, configDirName, externalDiscovery));
+    async reload(trusted = trustWorkspace) {
+      trustWorkspace = trusted;
+      config = readConfig();
       projectServerOverrides = new Map(Object.entries(loadProjectServerOverrides(projectDir)));
       globalDisableState = loadGlobalDisableState();
       globallyDisabledServers = new Set(globalDisableState.disabledServers);

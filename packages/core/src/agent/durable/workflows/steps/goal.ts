@@ -48,6 +48,7 @@ export function createDurableGoalStep() {
         }>;
         lastStepResult?: { isContinued?: boolean; reason?: string; signalPreempted?: boolean };
         options?: { maxSteps?: number };
+        state?: { scopeGrant?: unknown };
         backgroundTaskPending?: boolean;
       };
       if (state.lastStepResult?.signalPreempted) return state;
@@ -73,6 +74,7 @@ export function createDurableGoalStep() {
         initData.requestContextEntries,
         params.requestContext,
         liveRunContext,
+        state.state?.scopeGrant,
       );
       const customContext = restoreCustomContext(initData.requestContextEntries, currentRequestContext);
 

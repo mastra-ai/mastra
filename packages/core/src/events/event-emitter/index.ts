@@ -17,6 +17,7 @@ export interface EventEmitterPubSubOptions {
 // is the broker, there is no transport-level redelivery to negotiate. Hoisted
 // to module scope so we don't allocate two new closures per emitted event.
 const NOOP_ACK = async (): Promise<void> => {};
+const LEASE_SWEEP_INTERVAL = 1000;
 
 /**
  * The default pubsub: delivers events inside the process that published them.
@@ -410,12 +411,20 @@ export class EventEmitterPubSub extends PubSub implements LeaseProvider {
 
   // key → { owner, expiresAt }. In-process so a single Map is enough;
   // there is no other process to race against. The same owner can renew
-  // their own lease; expired entries are reclaimed lazily on the next
-  // acquireLease call.
+  // their own lease. Expired entries are reclaimed when their key is touched
+  // again, and swept every LEASE_SWEEP_INTERVAL acquires so one-shot keys
+  // (such as per-message dedup claims) don't accumulate.
   private leases: Map<string, { owner: string; expiresAt: number }> = new Map();
+  private acquiresSinceSweep = 0;
 
   acquireLease(key: string, owner: string, ttlMs: number): Promise<{ acquired: boolean; owner?: string }> {
     const now = Date.now();
+    if (++this.acquiresSinceSweep >= LEASE_SWEEP_INTERVAL) {
+      this.acquiresSinceSweep = 0;
+      for (const [leaseKey, lease] of this.leases) {
+        if (lease.expiresAt <= now) this.leases.delete(leaseKey);
+      }
+    }
     const existing = this.leases.get(key);
     if (existing && existing.expiresAt > now && existing.owner !== owner) {
       return Promise.resolve({ acquired: false, owner: existing.owner });

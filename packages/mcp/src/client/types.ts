@@ -477,6 +477,13 @@ export interface MCPClientTasksOptions {
    * TTL still applies.
    */
   maxWaitMs?: number;
+  /**
+   * Whether an agent or workflow tool call suspends when its task needs input that no
+   * `inputRequests` handler answers. Set `false` when nothing can answer the suspension: the call
+   * then fails with `MCP_CLIENT_TOOL_TASK_INPUT_UNHANDLED`, as a direct `tool.execute()` does.
+   * @default true
+   */
+  suspendOnInput?: boolean;
 }
 
 /**

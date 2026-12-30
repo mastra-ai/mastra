@@ -114,6 +114,8 @@ export function trackArtMotion(art: HTMLElement | null) {
   host.addEventListener('focusin', onFocusIn);
   host.addEventListener('focusout', onFocusOut);
   const stopRigs = playRigs(art);
+  // A drawing can land after the pointer or focus reached its empty state, with no event left to come.
+  if (host.matches(':hover') || host.contains(document.activeElement)) start(art);
   return () => {
     stopRigs();
     host.removeEventListener('pointerenter', onEnter);

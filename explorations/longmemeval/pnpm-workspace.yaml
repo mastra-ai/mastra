@@ -9,3 +9,7 @@ enableGlobalVirtualStore: true
 # esbuild works without its install script; listing it avoids ERR_PNPM_IGNORED_BUILDS.
 allowBuilds:
   esbuild: false
+
+overrides:
+  # AI SDK 6 still declares Undici 6, which leaves three Aikido findings.
+  '@ai-sdk/provider-utils@4.0.69>undici': 7.30.5

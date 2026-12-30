@@ -22,6 +22,11 @@ const meta: Meta<typeof Spinner> = {
         disable: true,
       },
     },
+    tone: {
+      table: {
+        disable: true,
+      },
+    },
     className: {
       table: {
         disable: true,
@@ -53,10 +58,16 @@ export const Pulse: Story = {
   },
 };
 
-export const ClassNameColor: Story = {
-  args: {
-    className: 'text-muted-foreground',
-  },
+/** Beside muted text the spinner takes `tone="muted"`; a quiet placeholder (a loading chart, a list still empty) takes `faint`. */
+export const Tones: Story = {
+  render: () => (
+    <div className="flex items-center gap-4">
+      <Spinner aria-label="Loading, ink" />
+      <Spinner tone="muted" aria-label="Loading, muted" />
+      <Spinner tone="faint" aria-label="Loading, faint" />
+      <Spinner variant="pulse" tone="faint" aria-label="Loading, faint pulse" />
+    </div>
+  ),
 };
 
 export const Small: Story = {

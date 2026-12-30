@@ -4,6 +4,8 @@ description: "Connect a Mastra agent to Slack channels and direct messages, conf
 packages:
   - "@mastra/core"
   - "@mastra/connect"
+setup_prompt:
+  connect: alternative
 ---
 
 import Tabs from "@theme/Tabs";
@@ -28,7 +30,7 @@ Slack tools and Slack chat use separate connections with different credentials, 
 - `slack` authorizes a workspace for agent tools.
 - `slack-channels` stores an app configuration token for agent chat.
 
-To use both, add both connections.
+To use both, add both connections. For agent chat you can also skip the `slack` connection: [`slackChannelTools()`](/reference/connect/slack-channel-tools) gives the agent the same tools, except a few user-token-only ones, executed as its own Slack app. See [Slack tools as the agent's app](#slack-tools-as-the-agents-app).
 
 <SlackConnectTools />
 
@@ -67,6 +69,29 @@ The [default Slack manifest](/reference/channels/slack-provider#default-manifest
 
 To let the agent post structured cards with tables, charts, and fields, see [Generative UI cards](/reference/agents/channels#generative-ui-cards).
 
+### Slack tools as the agent's app
+
+An agent connected through `slack-channels` can use the generated Slack tools without a separate `slack` connection. [`slackChannelTools()`](/reference/connect/slack-channel-tools) runs the same tools directly against the Slack Web API, authenticated as the agent's own Slack app:
+
+```typescript title="src/mastra/agents/assistant.ts"
+import { Agent } from '@mastra/core/agent'
+import { slackChannelTools } from '@mastra/connect'
+
+export const assistant = new Agent({
+  id: 'assistant',
+  name: 'Assistant',
+  instructions: 'You help the team work in Slack.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  tools: slackChannelTools(),
+})
+```
+
+Each call authenticates with the installation's bot token: in a Slack conversation, the app the user is talking to; outside one, the calling agent's active installation. The tools work from workflows, schedules, and Studio as well as inside Slack threads. Inside a conversation, calls are also checked against the conversation's channel scope: by default the tools can only read and post in the conversation's own channel, and never in other people's DMs with the bot. See [conversation scope](/reference/connect/slack-channel-tools#conversation-scope) for the options that widen it.
+
+`slack_search_messages`, `slack_search_files`, `slack_create_reminder`, and `slack_set_status` are excluded because their Slack API methods only accept user tokens, which a channel app doesn't have. For those, add a `slack` connection and use [`tools()`](/reference/connect/tools).
+
+The [default manifest](/reference/channels/slack-provider#default-manifest) requests every scope these tools need. Agent apps installed before the scope expansion must be reinstalled by a workspace admin before the new scopes take effect; until then, tools needing a missing scope fail with `missing_scope`.
+
 ## Self-managed setup
 
 Create a Slack app yourself and store its credentials in your Mastra environment. Use this path for agent chat when you want to control the Slack app directly.
@@ -89,7 +114,7 @@ export const yourAgent = new Agent({
   id: 'your-agent',
   name: 'Your Agent',
   instructions: 'Help people plan tasks, answer questions, and coordinate work in Slack.',
-  model: '__GATEWAY_ANTHROPIC_MODEL_OPUS__',
+  model: '__ROUTER_ANTHROPIC_MODEL_OPUS__',
   channels: {
     adapters: {
       slack: createSlackAdapter(),
@@ -274,7 +299,7 @@ Update the request URLs in Slack:
 1. Select **Save Changes**.
 1. If Slack asks you to reinstall the app, open **OAuth & Permissions** and select **Reinstall to Workspace**.
 
-### Try it in Slack
+### Test it in Slack
 
 Open a direct message with the Slack bot user and send a message. Direct messages work because the manifest includes the `message.im` event and `im:*` scopes.
 

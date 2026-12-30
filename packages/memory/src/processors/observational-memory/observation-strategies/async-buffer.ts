@@ -88,6 +88,7 @@ export class AsyncBufferObservationStrategy extends ObservationStrategy {
         formatMessagesForObserver(messages, {
           maxPartLength: 500,
           timeZone: this.opts.record.observedTimezone,
+          includeReasoning: this.observationConfig.observeReasoning,
         }),
       threadId: this.opts.threadId,
       resourceId: this.opts.resourceId,

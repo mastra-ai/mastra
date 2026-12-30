@@ -14,11 +14,11 @@ import { DisclosureChevron } from '@/ds/components/DisclosureChevron';
 import { Txt } from '@/ds/components/Txt';
 import { IconPlusMedium } from '@/ds/icons/central/IconPlusMedium';
 import { cn } from '@/utils/cn';
-import { formatModelName } from '@/utils/model';
+import { formatModelName, formatProviderName } from '@/utils/model';
 
 function emptyPacksNote(startModelId: string | null | undefined): string {
   if (startModelId)
-    return `No model packs yet. New sessions start on ${formatModelName(startModelId)}, with no fallbacks.`;
+    return `No model packs yet. New sessions start on ${formatModelName(startModelId)}, the default for the connected ${formatProviderName(startModelId.split('/')[0] ?? '')} provider, with no fallbacks.`;
   if (startModelId === null) {
     return 'No model packs yet, and no start model is available here.';
   }
@@ -189,12 +189,12 @@ export function ModelPackList({ label, packSet, models, startModelId, readOnly, 
         <Collapsible open={showOtherPacks} onOpenChange={setShowOtherPacks}>
           <CollapsibleTrigger
             render={
-              <Button variant="ghost" size="sm" className="w-full justify-between" iconEnd={<DisclosureChevron />}>
+              <Button variant="ghost" size="sm" align="start" className="w-full" iconEnd={<DisclosureChevron />}>
                 Other packs ({otherPacks.length})
               </Button>
             }
           />
-          <CollapsibleContent className="pt-1">
+          <CollapsibleContent gap="title">
             <ul aria-label="Other packs" className="flex flex-col gap-2">
               {otherPacks.map(renderPack)}
             </ul>
@@ -212,7 +212,7 @@ export function ModelPackList({ label, packSet, models, startModelId, readOnly, 
         </Txt>
       )}
       {!creating && error && (
-        <Txt as="p" variant="caption" className="text-destructive-foreground" role="alert">
+        <Txt as="p" variant="caption" tone="destructive" role="alert">
           {error}
         </Txt>
       )}

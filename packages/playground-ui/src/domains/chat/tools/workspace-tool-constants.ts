@@ -27,8 +27,3 @@ export const WORKSPACE_TOOLS = {
     INDEX: `${WORKSPACE_TOOLS_PREFIX}_index` as const,
   },
 } as const;
-
-export type WorkspaceToolName =
-  | (typeof WORKSPACE_TOOLS.FILESYSTEM)[keyof typeof WORKSPACE_TOOLS.FILESYSTEM]
-  | (typeof WORKSPACE_TOOLS.SEARCH)[keyof typeof WORKSPACE_TOOLS.SEARCH]
-  | (typeof WORKSPACE_TOOLS.SANDBOX)[keyof typeof WORKSPACE_TOOLS.SANDBOX];

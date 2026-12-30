@@ -18,7 +18,35 @@ npm install @mastra/oracledb@latest
 
 ## Usage
 
-```ts
+Add the database user, password, and connect string to `.env`. The user needs permission to create tables:
+
+```bash title=".env"
+ORACLE_DATABASE_USER=mastra
+ORACLE_DATABASE_PASSWORD=your-password
+ORACLE_DATABASE_CONNECT_STRING=localhost:1521/FREEPDB1
+```
+
+`OracleStore` reads only the options you pass. Register it as `storage` on the Mastra instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { OracleStore } from '@mastra/oracledb'
+
+export const mastra = new Mastra({
+  storage: new OracleStore({
+    id: 'oracle-storage',
+    user: process.env.ORACLE_DATABASE_USER!,
+    password: process.env.ORACLE_DATABASE_PASSWORD!,
+    connectString: process.env.ORACLE_DATABASE_CONNECT_STRING!,
+  }),
+})
+```
+
+### Adding OracleDB memory to an agent
+
+```ts title="src/mastra/agents/oracle-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { Memory } from '@mastra/memory'
 import { OracleStore } from '@mastra/oracledb'
 
 const storage = new OracleStore({
@@ -27,155 +55,188 @@ const storage = new OracleStore({
   password: process.env.ORACLE_DATABASE_PASSWORD,
   connectString: process.env.ORACLE_DATABASE_CONNECT_STRING,
 })
-```
 
-Use it with Mastra:
-
-```ts
-import { Mastra } from '@mastra/core/mastra'
-
-export const mastra = new Mastra({
-  storage,
+export const oracleAgent = new Agent({
+  id: 'oracle-agent',
+  name: 'Oracle Agent',
+  instructions: 'You are an assistant with persistent OracleDB-backed memory.',
+  model: '__ROUTER_OPENAI_MODEL__',
+  memory: new Memory({ storage }),
 })
 ```
 
-## Parameters
+## Verify the setup
+
+Run a short script that saves a thread through the registered store, reads it back, and deletes it:
+
+```typescript title="src/verify-storage.ts"
+import { mastra } from './mastra'
+
+const storage = mastra.getStorage()
+if (!storage) throw new Error('No storage is registered on the Mastra instance')
+
+await storage.init()
+const memoryStore = await storage.getStore('memory')
+if (!memoryStore) throw new Error('This store has no memory domain')
+
+const now = new Date()
+await memoryStore.saveThread({
+  thread: {
+    id: 'verify-storage',
+    resourceId: 'verify-storage',
+    title: 'Storage check',
+    createdAt: now,
+    updatedAt: now,
+  },
+})
+const thread = await memoryStore.getThreadById({ threadId: 'verify-storage' })
+console.log(thread?.title === 'Storage check' ? 'Storage works' : 'Thread not found')
+await memoryStore.deleteThread({ threadId: 'verify-storage' })
+```
+
+```bash
+npx tsx --env-file=.env src/verify-storage.ts
+```
+
+The script prints `Storage works`. If it throws, check the three `ORACLE_DATABASE_*` values and that the user can create tables.
+
+## Constructor parameters
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: 'string',
-    description: 'Unique identifier for this storage instance.',
-  },
-  {
-    name: 'user',
-    type: 'string',
-    description: 'Oracle Database user. Required unless using `pool` or `externalAuth`.',
-    isOptional: true,
-  },
-  {
-    name: 'password',
-    type: 'string',
-    description: 'Password for the Oracle Database user. Required unless using `pool` or `externalAuth`.',
-    isOptional: true,
-  },
-  {
-    name: 'connectString',
-    type: 'string',
-    description:
-      'Oracle connect string, service name, TNS alias, or Autonomous Database connect descriptor. Required unless using `pool`.',
-    isOptional: true,
-  },
-  {
-    name: 'pool',
-    type: 'oracledb.Pool',
-    description:
-      "Existing Oracle connection pool. When provided, Mastra uses the pool but doesn't close it when `store.close()` is called.",
-    isOptional: true,
-  },
-  {
-    name: 'poolManager',
-    type: 'OraclePoolManager',
-    description:
-      'Shared Oracle pool manager. Use this to share one Oracle pool between `OracleStore` and `OracleVector`.',
-    isOptional: true,
-  },
-  {
-    name: 'schemaName',
-    type: 'string',
-    description: 'Oracle schema name used to qualify storage tables.',
-    isOptional: true,
-  },
-  {
-    name: 'poolMin',
-    type: 'number',
-    description: 'Minimum number of Oracle pool connections.',
-    isOptional: true,
-    defaultValue: '0',
-  },
-  {
-    name: 'poolMax',
-    type: 'number',
-    description: 'Maximum number of Oracle pool connections.',
-    isOptional: true,
-    defaultValue: '4',
-  },
-  {
-    name: 'poolIncrement',
-    type: 'number',
-    description: 'Number of connections to add when the pool grows.',
-    isOptional: true,
-    defaultValue: '1',
-  },
-  {
-    name: 'configDir',
-    type: 'string',
-    description: 'Directory containing Oracle Network configuration files such as `tnsnames.ora`.',
-    isOptional: true,
-  },
-  {
-    name: 'walletLocation',
-    type: 'string',
-    description: 'Oracle wallet directory for mTLS connections such as Autonomous Database.',
-    isOptional: true,
-  },
-  {
-    name: 'walletPassword',
-    type: 'string',
-    description: 'Password for the Oracle wallet, when required by the wallet configuration.',
-    isOptional: true,
-  },
-  {
-    name: 'externalAuth',
-    type: 'boolean',
-    description: 'Use Oracle external authentication instead of username/password authentication.',
-    isOptional: true,
-  },
-  {
-    name: 'disableInit',
-    type: 'boolean',
-    description:
-      'When true, automatic schema initialization is disabled. Use this when schema changes are applied separately before the app starts.',
-    isOptional: true,
-    defaultValue: 'false',
-  },
-  {
-    name: 'messageBatchSize',
-    type: 'number',
-    description:
-      'Number of messages sent per Oracle `executeMany` call when saving messages. The operation still commits once at the transaction boundary.',
-    isOptional: true,
-    defaultValue: '200',
-  },
-  {
-    name: 'skipDefaultIndexes',
-    type: 'boolean',
-    description: "When true, default storage indexes aren't created during initialization.",
-    isOptional: true,
-  },
-  {
-    name: 'indexes',
-    type: 'OracleCreateIndexOptions[]',
-    description:
-      'Custom Oracle index definitions to create during initialization. Indexes are routed to the storage domain that owns the target table.',
-    isOptional: true,
-  },
-  {
-    name: 'migrationTableName',
-    type: 'string',
-    description: 'Oracle table used to track storage schema migrations.',
-    isOptional: true,
-    defaultValue: "'MASTRA_ORACLE_MIGRATIONS'",
-  },
-  {
-    name: 'vectorRegistryTableName',
-    type: 'string',
-    description:
-      "OracleVector registry table used to discover semantic-recall vector tables when threads or messages are deleted. Set this to match `OracleVector`'s `registryTableName` when that option is customized.",
-    isOptional: true,
-  },
-]}
+    {
+      name: 'id',
+      type: 'string',
+      description: 'Unique identifier for this storage instance.',
+    },
+    {
+      name: 'user',
+      type: 'string',
+      description: 'Oracle Database user. Required unless using `pool` or `externalAuth`.',
+      isOptional: true,
+    },
+    {
+      name: 'password',
+      type: 'string',
+      description: 'Password for the Oracle Database user. Required unless using `pool` or `externalAuth`.',
+      isOptional: true,
+    },
+    {
+      name: 'connectString',
+      type: 'string',
+      description:
+        'Oracle connect string, service name, TNS alias, or Autonomous Database connect descriptor. Required unless using `pool`.',
+      isOptional: true,
+    },
+    {
+      name: 'pool',
+      type: 'oracledb.Pool',
+      description:
+        "Existing Oracle connection pool. When provided, Mastra uses the pool but doesn't close it when `store.close()` is called.",
+      isOptional: true,
+    },
+    {
+      name: 'poolManager',
+      type: 'OraclePoolManager',
+      description:
+        'Shared Oracle pool manager. Use this to share one Oracle pool between `OracleStore` and `OracleVector`.',
+      isOptional: true,
+    },
+    {
+      name: 'schemaName',
+      type: 'string',
+      description: 'Oracle schema name used to qualify storage tables.',
+      isOptional: true,
+    },
+    {
+      name: 'poolMin',
+      type: 'number',
+      description: 'Minimum number of Oracle pool connections.',
+      isOptional: true,
+      defaultValue: '0',
+    },
+    {
+      name: 'poolMax',
+      type: 'number',
+      description: 'Maximum number of Oracle pool connections.',
+      isOptional: true,
+      defaultValue: '4',
+    },
+    {
+      name: 'poolIncrement',
+      type: 'number',
+      description: 'Number of connections to add when the pool grows.',
+      isOptional: true,
+      defaultValue: '1',
+    },
+    {
+      name: 'configDir',
+      type: 'string',
+      description: 'Directory containing Oracle Network configuration files such as `tnsnames.ora`.',
+      isOptional: true,
+    },
+    {
+      name: 'walletLocation',
+      type: 'string',
+      description: 'Oracle wallet directory for mTLS connections such as Autonomous Database.',
+      isOptional: true,
+    },
+    {
+      name: 'walletPassword',
+      type: 'string',
+      description: 'Password for the Oracle wallet, when required by the wallet configuration.',
+      isOptional: true,
+    },
+    {
+      name: 'externalAuth',
+      type: 'boolean',
+      description: 'Use Oracle external authentication instead of username/password authentication.',
+      isOptional: true,
+    },
+    {
+      name: 'disableInit',
+      type: 'boolean',
+      description:
+        'When true, automatic schema initialization is disabled. Use this when schema changes are applied separately before the app starts.',
+      isOptional: true,
+      defaultValue: 'false',
+    },
+    {
+      name: 'messageBatchSize',
+      type: 'number',
+      description:
+        'Number of messages sent per Oracle `executeMany` call when saving messages. The operation still commits once at the transaction boundary.',
+      isOptional: true,
+      defaultValue: '200',
+    },
+    {
+      name: 'skipDefaultIndexes',
+      type: 'boolean',
+      description: "When true, default storage indexes aren't created during initialization.",
+      isOptional: true,
+    },
+    {
+      name: 'indexes',
+      type: 'OracleCreateIndexOptions[]',
+      description:
+        'Custom Oracle index definitions to create during initialization. Indexes are routed to the storage domain that owns the target table.',
+      isOptional: true,
+    },
+    {
+      name: 'migrationTableName',
+      type: 'string',
+      description: 'Oracle table used to track storage schema migrations.',
+      isOptional: true,
+      defaultValue: "'MASTRA_ORACLE_MIGRATIONS'",
+    },
+    {
+      name: 'vectorRegistryTableName',
+      type: 'string',
+      description:
+        "OracleVector registry table used to discover semantic-recall vector tables when threads or messages are deleted. Set this to match `OracleVector`'s `registryTableName` when that option is customized.",
+      isOptional: true,
+    },
+  ]}
 />
 
 ## Connection examples
@@ -290,31 +351,6 @@ const vector = new OracleVector({
 `OracleStore` exposes `storage.db` and `await storage.getPool()` for advanced use cases. When using these APIs directly, you're responsible for transaction boundaries and connection lifecycle.
 
 JSON metadata, payloads, and snapshots are stored in native Oracle JSON columns and encoded server-side, so the rows are readable directly with standard Oracle JDBC tools such as DBeaver and SQL Developer.
-
-## Usage example
-
-### Adding OracleDB memory to an agent
-
-```ts title="src/mastra/agents/oracle-agent.ts"
-import { Agent } from '@mastra/core/agent'
-import { Memory } from '@mastra/memory'
-import { OracleStore } from '@mastra/oracledb'
-
-const storage = new OracleStore({
-  id: 'oracle-storage',
-  user: process.env.ORACLE_DATABASE_USER,
-  password: process.env.ORACLE_DATABASE_PASSWORD,
-  connectString: process.env.ORACLE_DATABASE_CONNECT_STRING,
-})
-
-export const oracleAgent = new Agent({
-  id: 'oracle-agent',
-  name: 'Oracle Agent',
-  instructions: 'You are an assistant with persistent OracleDB-backed memory.',
-  model: '__GATEWAY_OPENAI_MODEL__',
-  memory: new Memory({ storage }),
-})
-```
 
 ## Related
 

@@ -29,7 +29,7 @@ function RecursiveFieldRenderer({
           </div>
         </div>
 
-        <JSONSchemaForm.NestedFields className="pl-2">
+        <JSONSchemaForm.NestedFields>
           <JSONSchemaForm.FieldList>
             {(nestedField, _idx, nestedContext) => (
               <RecursiveFieldRenderer

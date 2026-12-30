@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import * as storage from '../../..';
+import * as storage from '../../../index';
 import {
   assertKnowledgeCeilingRaised,
   assertKnowledgeScopeWithinCeiling,

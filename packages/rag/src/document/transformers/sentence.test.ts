@@ -199,4 +199,66 @@ describe('SentenceTransformer boundaries', () => {
       expect(chunks).toEqual([`a${'\n'.repeat(100_000)}X zz.`, 'Next.']);
     }, 5000);
   });
+
+  describe('long passages (#32950)', () => {
+    // Every period below passes the uppercase next-start guard, so the boundary predicate
+    // runs at each one. It used to re-split the whole accumulated sentence each time, which
+    // made these inputs quadratic: the abbreviation passage took ~30s before the change and
+    // the numbered list ~8s, against a few milliseconds after it. The timeouts are the
+    // scaling assertion; the output checks pin the unchanged segmentation.
+    const chunkWithOffsets = (text: string) =>
+      new SentenceTransformer({
+        maxSize: text.length + 100,
+        minSize: 1,
+        overlap: 0,
+        addStartIndex: true,
+      }).createDocuments([text]);
+
+    it('keeps a long passage of titles in one sentence', () => {
+      const text = `  Attendees: ${'Dr. Ada, Prof. Lin, '.repeat(10_000)}and the project team.`;
+      const docs = chunkWithOffsets(text);
+      expect(docs).toHaveLength(1);
+      expect(docs[0]!.text).toBe(text.trim());
+      expect(docs[0]!.metadata.startIndex).toBe(2);
+    }, 5000);
+
+    // targetSize 1 keeps every detected sentence separate, as in `split` above.
+    const segment = (text: string) =>
+      new SentenceTransformer({ maxSize: text.length + 100, minSize: 1, targetSize: 1, overlap: 0 }).splitText({
+        text,
+      });
+
+    it('keeps a long inline numbered list in one sentence', () => {
+      const items = Array.from({ length: 20_000 }, (_, i) => `${i + 1}. Item`).join(' ');
+      const text = `Steps: ${items} done.`;
+      expect(segment(text)).toEqual([text]);
+    }, 5000);
+
+    it('keeps a long multiline numbered list in one sentence', () => {
+      const text = Array.from({ length: 20_000 }, (_, i) => `${i + 1}. Item`).join('\n');
+      expect(segment(text)).toEqual([text]);
+    }, 5000);
+  });
+
+  describe('boundary decisions near abbreviations and numbers', () => {
+    it('only treats a number as a list marker in list context', () => {
+      // Earlier marker separated from the number by a lowercase-start item.
+      expect(split('1. first item 2. Second item')).toEqual(['1. first item 2. Second item']);
+      // A number right after a configured ender is a marker; after a plain word it is not.
+      expect(split('Done! 5. Next.')).toEqual(['Done! 5. Next.']);
+      expect(split('Done 5. Next.')).toEqual(['Done 5.', 'Next.']);
+      // Not a marker: a decimal-like token, or a number after an ordinary word.
+      expect(split('It was 1.5. Then 2. More.')).toEqual(['It was 1.5.', 'Then 2.', 'More.']);
+      // A marker in a previous sentence does not carry over.
+      expect(split('1. Item one. Then it took 5. Next.')).toEqual(['1. Item one.', 'Then it took 5.', 'Next.']);
+      // A number on its own line is a marker even without an earlier one.
+      expect(split('Intro text\n7. Seventh')).toEqual(['Intro text\n7. Seventh']);
+    });
+
+    it('applies the abbreviation rules to the final token only', () => {
+      expect(split('Ask Prof. Lin and Dr. Ada. They know.')).toEqual(['Ask Prof. Lin and Dr. Ada.', 'They know.']);
+      expect(split('See the docs.\tThen Mr. X. Left.')).toEqual(['See the docs.', 'Then Mr. X. Left.']);
+      expect(split('Mrs. Ross\nleft. Then Jr. Smith came.')).toEqual(['Mrs. Ross\nleft.', 'Then Jr. Smith came.']);
+    });
+  });
 });

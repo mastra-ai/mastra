@@ -34,8 +34,8 @@ export const ViewTopBar = ({
 
   return (
     <div data-testid="agent-builder-view-top-bar">
-      <Header className="h-10 min-h-10 gap-2 overflow-hidden px-2">
-        <Breadcrumb label="Agent navigation" className="min-w-0 flex-1 overflow-hidden" listClassName="min-w-0">
+      <Header clip className="h-10 min-h-10">
+        <Breadcrumb label="Agent navigation" className="flex-1">
           <Crumb as={Link} to="/agent-builder/agents" data-testid="agent-builder-back-to-list">
             Agent list
           </Crumb>
@@ -52,7 +52,7 @@ export const ViewTopBar = ({
               size="sm"
               onClick={onModeToggle}
               disabled={modeToggleDisabled}
-              className="hidden shrink-0 lg:inline-flex"
+              className="shrink-0 max-lg:hidden"
               data-testid="agent-builder-mode-toggle"
               aria-label={toggleLabel}
               icon={<IconArrowRotateClockwise />}

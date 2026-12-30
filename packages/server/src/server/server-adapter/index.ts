@@ -54,10 +54,10 @@ import {
 import { resolveServerRoute } from '../mcp/route';
 import { normalizeRoutePath } from '../utils';
 import type { SetMcpRequestAuth } from './mcp-auth';
-import { generateOpenAPIDocument, convertCustomRoutesToOpenAPIPaths } from './openapi-utils';
+import { generateOpenAPIDocument, convertCustomRoutesToOpenAPIPaths, shareRepeatedSchemas } from './openapi-utils';
 import { retainRequestWhileBodyIsOpen } from './retain-request';
 import type { ServerContext, ServerRoute } from './routes';
-import { OPT_IN_ROUTES, SERVER_ROUTES, getEffectivePermission } from './routes';
+import { OPT_IN_ROUTES, SERVER_ROUTES, getEffectivePermission, getServerRoutes } from './routes';
 import { getBuiltInRouteFGAConfig } from './routes/fga-manifest';
 
 export * from './routes';
@@ -73,7 +73,7 @@ export {
   isMCPOAuthDiscoveryEnabled,
   mcpWWWAuthenticate,
 } from '../mcp/oauth';
-export { convertCustomRoutesToOpenAPIPaths } from './openapi-utils';
+export { convertCustomRoutesToOpenAPIPaths, shareRepeatedSchemas } from './openapi-utils';
 export { redactStreamChunk } from './redact';
 export { serializeStreamChunk, type SerializedStreamChunk } from './serialize';
 export { cancelReaderOnResponseClose, writeWithBackpressure } from './stream-disconnect';
@@ -757,13 +757,7 @@ export abstract class MastraServer<TApp, TRequest, TResponse> extends MastraServ
    * Gets the effective FGA provider for the current request based on auth mode.
    */
   protected getEffectiveFGAProvider(requestContext: RequestContext) {
-    const authMode = requestContext.get(MASTRA_AUTH_MODE_KEY) as MastraAuthMode | undefined;
-
-    if (authMode === 'studio') {
-      return this.mastra.getStudio?.()?.fga ?? this.mastra.getServer()?.fga;
-    }
-
-    return this.mastra.getServer()?.fga;
+    return getFGAProvider(this.mastra, requestContext);
   }
 
   /**
@@ -1160,7 +1154,7 @@ export abstract class MastraServer<TApp, TRequest, TResponse> extends MastraServ
     const customRoutes = (this.customApiRoutes ?? serverConfig?.apiRoutes ?? []).filter(
       route => !route._mastraInternal,
     );
-    const routes = [...SERVER_ROUTES, ...customRoutes] as ServerRoute[];
+    const routes = [...getServerRoutes(this.mastra), ...customRoutes] as ServerRoute[];
 
     if (fgaProvider.validatePermissions) {
       const permissions = [...new Set(routes.flatMap(route => getRoutePermissions(route)))];
@@ -1199,7 +1193,8 @@ export abstract class MastraServer<TApp, TRequest, TResponse> extends MastraServ
    * Mastra middleware handlers use Hono's `(c, next)` signature, so only
    * Hono-based adapters can run them. Those adapters override this method and
    * MUST wrap each handler with `skipIfFrameworkPublic` (exported by
-   * `@mastra/hono`) so user middleware cannot block framework-public routes.
+   * `@mastra/hono`) so user middleware cannot block framework-public routes,
+   * unless the entry sets `runOnPublicRoutes: true`.
    * The default implementation warns when middleware is configured so the
    * config is not silently ignored on adapters that cannot honor it.
    */
@@ -1544,7 +1539,7 @@ export abstract class MastraServer<TApp, TRequest, TResponse> extends MastraServ
    * Builds the OpenAPI spec object with servers field and custom route paths.
    */
   private buildOpenAPISpec(config: { title: string; version: string; description: string }, prefix?: string): any {
-    const openApiSpec = generateOpenAPIDocument(SERVER_ROUTES, config);
+    const openApiSpec = generateOpenAPIDocument(getServerRoutes(this.mastra), config);
 
     if (prefix) {
       openApiSpec.servers = [{ url: prefix }];
@@ -1576,6 +1571,7 @@ export abstract class MastraServer<TApp, TRequest, TResponse> extends MastraServ
       openApiSpec.paths = { ...openApiSpec.paths, ...customPaths };
     }
 
+    shareRepeatedSchemas(openApiSpec);
     return openApiSpec;
   }
 
@@ -1603,7 +1599,7 @@ export abstract class MastraServer<TApp, TRequest, TResponse> extends MastraServ
     // Register routes sequentially to maintain order - important for routers where
     // more specific routes (e.g., /versions/compare) must be registered before
     // parameterized routes (e.g., /versions/:versionId)
-    for (const route of SERVER_ROUTES) {
+    for (const route of getServerRoutes(this.mastra)) {
       await this.registerRoute(this.app, resolveServerRoute(route, this.mastra, SERVER_ROUTES), {
         prefix: this.prefix,
       });
@@ -1644,8 +1640,13 @@ export abstract class MastraServer<TApp, TRequest, TResponse> extends MastraServ
     route: ServerRoute,
     error: ZodError,
     context: ValidationErrorContext,
+    input?: unknown,
   ): ValidationErrorResponse {
-    return resolveRouteValidationError(this.mastra, route, error, context);
+    return resolveRouteValidationError(this.mastra, route, error, context, input);
+  }
+
+  protected resolveBodyParseError(route: ServerRoute, error: { message: string }): ValidationErrorResponse {
+    return resolveRouteBodyParseError(route, error);
   }
 }
 
@@ -1764,12 +1765,13 @@ export function resolveRouteValidationError(
   route: ServerRoute,
   error: ZodError,
   context: ValidationErrorContext,
+  input?: unknown,
 ): ValidationErrorResponse {
   const hook = route.onValidationError ?? mastra.getServer()?.onValidationError;
 
   if (hook) {
     try {
-      const result = hook(error, context);
+      const result = hook(error, context, input);
       if (result) {
         return result;
       }
@@ -1784,6 +1786,15 @@ export function resolveRouteValidationError(
     status: 400,
     body: formatZodError(error, VALIDATION_CONTEXT_LABELS[context]),
   };
+}
+
+export function resolveRouteBodyParseError(route: ServerRoute, error: { message: string }): ValidationErrorResponse {
+  return (
+    route.onBodyParseError?.(error) ?? {
+      status: 400,
+      body: { error: 'Invalid request body', issues: [{ field: 'body', message: error.message }] },
+    }
+  );
 }
 
 type RouteAuthorizationError = { status: number; error: string; message: string };
@@ -2144,7 +2155,13 @@ async function runRoutePipeline(
       return { value: await parse() };
     } catch (error) {
       if (isZodError(error)) {
-        const { status, body } = resolveRouteValidationError(mastra, route, error, kind);
+        const { status, body } = resolveRouteValidationError(
+          mastra,
+          route,
+          error,
+          kind,
+          kind === 'body' ? input.body : undefined,
+        );
         return { error: { ok: false, status, body } };
       }
       if (policy.nonZodParseError === 'throw') {
@@ -2358,6 +2375,17 @@ export async function checkRouteFGA(
   requestContext: RequestContext,
   params: Record<string, unknown>,
 ): Promise<{ status: number; error: string; message: string } | null> {
+  // Branch routes authorize the complete lineage in their handlers and deliberately translate
+  // denied access to BRANCH_NOT_FOUND so the route preflight must not disclose the target thread.
+  if (
+    route.path === '/memory/threads/:threadId/branch' ||
+    route.path === '/memory/threads/:threadId/parent' ||
+    route.path === '/memory/threads/:threadId/branches' ||
+    route.path === '/memory/threads/:threadId/branch-history'
+  ) {
+    return null;
+  }
+
   // Use request context to determine which FGA provider to use (studio vs server)
   const fgaProvider = getFGAProvider(mastra, requestContext);
   if (!fgaProvider) return null;

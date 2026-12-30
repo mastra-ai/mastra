@@ -7,6 +7,7 @@ import {
   authHeaders,
   createApiClient,
   extractApiErrorDetail,
+  isEnvApiToken,
   MASTRA_PLATFORM_API_URL,
   platformFetch,
   throwApiError,
@@ -34,7 +35,7 @@ export async function fetchServerProjects(token: string, orgId: string): Promise
   const { data, error, response } = await client.GET('/v1/server/projects');
 
   if (error) {
-    throwApiError('Failed to fetch server projects', response.status);
+    throwApiError('Failed to fetch server projects', response.status, token);
   }
 
   return data.projects;
@@ -69,7 +70,7 @@ export async function createServerProject(
   });
 
   if (error) {
-    throwApiError(`Failed to create server project — ${error.detail ?? 'unknown error'}`, response.status);
+    throwApiError(`Failed to create server project — ${error.detail ?? 'unknown error'}`, response.status, token);
   }
 
   return data.project;
@@ -86,7 +87,7 @@ export async function fetchServerDeployStatus(
   });
 
   if (error) {
-    throwApiError('Failed to fetch server deploy status', response.status);
+    throwApiError('Failed to fetch server deploy status', response.status, token);
   }
 
   return data;
@@ -113,7 +114,7 @@ export async function fetchServerDeployDiagnosis(
     } catch {
       detail = undefined;
     }
-    throwApiError('Failed to fetch server deploy diagnosis', resp.status, detail);
+    throwApiError('Failed to fetch server deploy diagnosis', resp.status, token, detail);
   }
 
   const data = (await resp.json()) as { diagnosis: DeployDiagnosis | null };
@@ -142,7 +143,7 @@ export async function startServerDeployDiagnosis(deployId: string, token: string
     detail = undefined;
   }
 
-  throwApiError('Failed to start server deploy diagnosis', resp.status, detail);
+  throwApiError('Failed to start server deploy diagnosis', resp.status, token, detail);
 }
 
 export async function uploadServerDeploy(
@@ -179,7 +180,7 @@ export async function uploadServerDeploy(
   });
 
   if (error) {
-    throwApiError('Deploy failed', response.status, extractApiErrorDetail(error));
+    throwApiError('Deploy failed', response.status, token, extractApiErrorDetail(error));
   }
 
   const { id, status, uploadUrl } = data;
@@ -208,6 +209,7 @@ export async function uploadServerDeploy(
     postUploadComplete: c => c.POST('/v1/server/deploys/{id}/upload-complete', { params: { path: { id } } }),
     cancelDeploy: cancel,
     client,
+    token,
     orgId,
   });
 
@@ -249,12 +251,12 @@ export async function pollServerDeploy(
       const { data, error, response } = result;
 
       if (error) {
-        if (response.status === 401) {
+        if (response.status === 401 && !isEnvApiToken(currentToken)) {
           currentToken = await getToken();
           client = createApiClient(currentToken, orgId);
           continue;
         }
-        throwApiError('Poll failed', response.status);
+        throwApiError('Poll failed', response.status, currentToken);
       }
 
       if (data.status !== lastStatus) {
@@ -293,7 +295,7 @@ export async function getServerProjectEnv(
   });
 
   if (error) {
-    throwApiError('Failed to fetch environment variables', response.status);
+    throwApiError('Failed to fetch environment variables', response.status, token);
   }
 
   return data.envVars;
@@ -312,7 +314,7 @@ export async function updateServerProjectEnv(
   });
 
   if (error) {
-    throwApiError('Failed to update environment variables', response.status);
+    throwApiError('Failed to update environment variables', response.status, token);
   }
 }
 
@@ -323,7 +325,7 @@ export async function fetchServerProjectDetail(token: string, orgId: string, pro
   });
 
   if (error) {
-    throwApiError('Failed to fetch server project', response.status);
+    throwApiError('Failed to fetch server project', response.status, token);
   }
 
   return data;
@@ -338,10 +340,15 @@ export async function pauseServerProject(token: string, orgId: string, projectId
   if (error) {
     if (response.status === 409) {
       const detail = extractApiErrorDetail(error);
-      throwApiError('Failed to pause server', response.status, detail ?? 'Pause failed: the server is not running.');
+      throwApiError(
+        'Failed to pause server',
+        response.status,
+        token,
+        detail ?? 'Pause failed: the server is not running.',
+      );
     }
     const detail = extractApiErrorDetail(error);
-    throwApiError('Failed to pause server', response.status, detail);
+    throwApiError('Failed to pause server', response.status, token, detail);
   }
 }
 
@@ -366,11 +373,12 @@ export async function restartServerProject(token: string, orgId: string, project
       throwApiError(
         'Failed to restart server',
         response.status,
+        token,
         detail ??
           'Restart failed: a deployment for this project is currently active. Run `mastra server pause` to pause the server before restarting.',
       );
     }
-    throwApiError('Failed to restart server', response.status, detail);
+    throwApiError('Failed to restart server', response.status, token, detail);
   }
 
   if (data?.id) {
@@ -391,12 +399,17 @@ export async function restartServerProject(token: string, orgId: string, project
     } = await pollClient.GET('/v1/server/projects/{id}', { params: { path: { id: projectId } } });
 
     if (snapError) {
-      if (snapResponse.status === 401) {
+      if (snapResponse.status === 401 && !isEnvApiToken(currentToken)) {
         currentToken = await getToken();
         pollClient = createApiClient(currentToken, orgId);
         continue;
       }
-      throwApiError('Failed to fetch server project', snapResponse.status, extractApiErrorDetail(snapError));
+      throwApiError(
+        'Failed to fetch server project',
+        snapResponse.status,
+        currentToken,
+        extractApiErrorDetail(snapError),
+      );
     }
 
     const latest = snap.project.latestDeployId;
@@ -411,7 +424,7 @@ export async function restartServerProject(token: string, orgId: string, project
       } = await pollClient.GET('/v1/server/deploys/{id}', { params: { path: { id: latest } } });
 
       if (statusError) {
-        if (statusResponse.status === 401) {
+        if (statusResponse.status === 401 && !isEnvApiToken(currentToken)) {
           currentToken = await getToken();
           pollClient = createApiClient(currentToken, orgId);
           continue;
@@ -420,6 +433,7 @@ export async function restartServerProject(token: string, orgId: string, project
           throwApiError(
             'Failed to fetch server deploy status',
             statusResponse.status,
+            currentToken,
             extractApiErrorDetail(statusError),
           );
         }
@@ -482,8 +496,9 @@ async function pollServerLogs(
         // Refresh once per interval, never in a tight loop: a headless token
         // that stays invalid would otherwise hammer the endpoint until the
         // deploy finishes. After a few failures leave it to status polling.
+        // A rejected MASTRA_API_TOKEN won't recover; leave it to status polling.
         authFailures += 1;
-        if (authFailures >= MAX_LOG_AUTH_FAILURES) break;
+        if (isEnvApiToken(currentToken) || authFailures >= MAX_LOG_AUTH_FAILURES) break;
         currentToken = await getToken();
         client = createApiClient(currentToken, orgId);
         if (!finalFetchDone) await abortableDelay(SERVER_LOG_POLL_INTERVAL_MS, signal);

@@ -3,6 +3,7 @@ import { ChunkFrom } from '../../types';
 import {
   convertFullStreamChunkToMastra,
   convertMastraChunkToAISDKv5,
+  parseToolCallArgs,
   sanitizeToolCallInput,
   tryRepairJson,
 } from './transform';
@@ -509,6 +510,22 @@ describe('convertFullStreamChunkToMastra', () => {
     it('should preserve multiple <|...|> patterns inside JSON string values', () => {
       const input = '{"prompt": "tokens: <|endoftext|> and <|call|> are special"}';
       expect(sanitizeToolCallInput(input)).toBe('{"prompt": "tokens: <|endoftext|> and <|call|> are special"}');
+    });
+  });
+
+  describe('parseToolCallArgs', () => {
+    it.each([
+      ['{"a":1}', { args: { a: 1 } }],
+      ['{}', { args: {} }],
+      ['{"a":1,}', { args: { a: 1 } }],
+      ['', {}],
+      ['{"a":"secret', { argsParseError: 'the JSON ended before it was complete, 12 characters received' }],
+      ['{"a":', { argsParseError: 'the JSON ended before it was complete, 5 characters received' }],
+      ['{"a": "b" secret}', { argsParseError: 'invalid JSON at position 10, 17 characters received' }],
+      // The engine's message for this one quotes the input, including text that looks like a position.
+      ['secret at position 42', { argsParseError: 'invalid JSON, 21 characters received' }],
+    ])('parses %j without quoting it on failure', (input, expected) => {
+      expect(parseToolCallArgs(input)).toEqual(expected);
     });
   });
 

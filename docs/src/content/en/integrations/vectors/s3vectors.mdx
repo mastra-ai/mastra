@@ -7,7 +7,7 @@ packages:
 
 # Amazon S3 vectors store
 
-The `S3Vectors` class provides vector search using [Amazon S3 Vectors (Preview)](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-vectors.html). It stores vectors in **vector buckets** and performs similarity search in **vector indexes**, with JSON-based metadata filters.
+`S3Vectors` stores embeddings in [Amazon S3 Vectors](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-vectors.html) **vector buckets** and runs similarity search in **vector indexes**, with JSON-based metadata filters. Register it with Mastra to search your own documents, or pass it to `Memory` to give an agent semantic recall. It's part of the `@mastra/s3vectors` package.
 
 :::warning
 
@@ -21,20 +21,50 @@ Amazon S3 Vectors is a Preview service. Preview features may change or be remove
 npm install @mastra/s3vectors@latest
 ```
 
-## Usage example
+## Usage
 
-```typescript
+### Configure the connection
+
+Create a vector bucket in the [Amazon S3 console](https://console.aws.amazon.com/s3/) in a region that supports S3 Vectors. `S3Vectors` takes the bucket name and region as constructor options. This guide reads them from `.env`:
+
+```bash title=".env"
+S3_VECTORS_BUCKET_NAME=my-vector-bucket
+AWS_REGION=us-east-1
+```
+
+The AWS SDK finds credentials through its default provider chain, for example `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` in the environment, or `AWS_PROFILE`. You can also pass `credentials` inside `clientConfig`.
+
+To keep large text fields such as `content` out of filterable metadata, pass `nonFilterableMetadataKeys: ['content']` to the constructor. It applies when the store creates an index.
+
+### Register the vector store
+
+Create the store and register it under `vectors` on the `Mastra` instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
 import { S3Vectors } from '@mastra/s3vectors'
 
-const store = new S3Vectors({
-  id: 's3-vectors',
-  vectorBucketName: process.env.S3_VECTORS_BUCKET_NAME!, // e.g. "my-vector-bucket"
-  clientConfig: {
-    region: process.env.AWS_REGION!, // credentials use the default AWS provider chain
+export const mastra = new Mastra({
+  vectors: {
+    s3Vectors: new S3Vectors({
+      id: 's3-vectors',
+      vectorBucketName: process.env.S3_VECTORS_BUCKET_NAME!,
+      clientConfig: {
+        region: process.env.AWS_REGION!,
+      },
+    }),
   },
-  // Optional: mark large/long-text fields as non-filterable at index creation time
-  nonFilterableMetadataKeys: ['content'],
 })
+```
+
+Get the store anywhere you have the `Mastra` instance with `mastra.getVector('s3Vectors')`.
+
+### Store and query vectors
+
+Create an index whose dimension matches your embedding model, upsert vectors with metadata, and query with metadata filters:
+
+```typescript
+const store = mastra.getVector('s3Vectors')
 
 // Create an index (names are normalized: "_" → "-" and lowercased)
 await store.createIndex({
@@ -69,39 +99,112 @@ const results = await store.query({
   filter: { genre: { $in: ['documentary', 'comedy'] }, year: { $gte: 2020 } },
   includeVector: false, // set true to include raw vectors (may trigger a secondary fetch)
 })
-
-// Clean up resources (closes the underlying HTTP handler)
-await store.disconnect()
 ```
 
-## Constructor options
+Call `store.disconnect()` to close the underlying HTTP handler when your process no longer needs the store.
+
+### Use it for semantic recall
+
+To let an agent recall earlier messages by meaning, pass the store to `Memory` together with an embedder. Memory also needs a storage adapter. Without a `storage` option, it uses the `Mastra` instance's storage once you register the agent under `agents` on that instance. If the instance has no `storage`, register one such as [libSQL](/integrations/databases/libsql) there, or pass `storage` to `Memory`.
+
+```bash npm2yarn
+npm install @mastra/memory@latest
+```
+
+```typescript title="src/mastra/agents/s3vectors-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { ModelRouterEmbeddingModel } from '@mastra/core/llm'
+import { Memory } from '@mastra/memory'
+import { S3Vectors } from '@mastra/s3vectors'
+
+export const memoryAgent = new Agent({
+  id: 'memory-agent',
+  name: 'Memory Agent',
+  instructions: 'You are a helpful assistant.',
+  model: '__ROUTER_OPENAI_MODEL__',
+  memory: new Memory({
+    vector: new S3Vectors({
+      id: 's3-vectors',
+      vectorBucketName: process.env.S3_VECTORS_BUCKET_NAME!,
+      clientConfig: {
+        region: process.env.AWS_REGION!,
+      },
+    }),
+    embedder: new ModelRouterEmbeddingModel('__ROUTER_OPENAI_EMBEDDING_MODEL__'),
+    options: {
+      semanticRecall: true,
+    },
+  }),
+})
+```
+
+## Verify the setup
+
+Run a short script that creates a small index, upserts one vector, queries it back, and deletes the index. It uses a three-dimensional vector, so it doesn't need an embedding model:
+
+```typescript title="src/verify-vector.ts"
+import type { QueryResult } from '@mastra/core/vector'
+import { mastra } from './mastra'
+
+async function main() {
+  const store = mastra.getVector('s3Vectors')
+  const indexName = 'verify-setup'
+
+  await store.createIndex({ indexName, dimension: 3 })
+  const [id] = await store.upsert({
+    indexName,
+    vectors: [[0.1, 0.2, 0.3]],
+    metadata: [{ text: 'hello' }],
+  })
+
+  // Some stores make new vectors searchable after a short delay, so retry for up to 30 seconds
+  let results: QueryResult[] = []
+  for (let attempt = 0; attempt < 30 && results.length === 0; attempt++) {
+    if (attempt > 0) await new Promise(resolve => setTimeout(resolve, 1000))
+    results = await store.query({ indexName, queryVector: [0.1, 0.2, 0.3], topK: 1 })
+  }
+  console.log(results[0]?.id === id ? 'Vector store works' : 'Vector not found', results[0])
+
+  await store.deleteIndex({ indexName })
+}
+
+main()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-vector.ts
+```
+
+The script prints `Vector store works` followed by the matching result. If it throws, check `S3_VECTORS_BUCKET_NAME`, `AWS_REGION`, and that your AWS credentials allow the `s3vectors` actions on the bucket.
+
+## Constructor parameters
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: 'string',
-    description: 'Unique identifier for this vector store instance',
-  },
-  {
-    name: 'vectorBucketName',
-    type: 'string',
-    description: 'Target S3 Vectors vector bucket name.',
-  },
-  {
-    name: 'clientConfig',
-    type: 'S3VectorsClientConfig',
-    isOptional: true,
-    description: 'AWS SDK v3 client options (e.g., `region`, `credentials`).',
-  },
-  {
-    name: 'nonFilterableMetadataKeys',
-    type: 'string[]',
-    isOptional: true,
-    description:
-      'Metadata keys that should NOT be filterable (applied to the index at creation time). Use this for large text fields like `content`.',
-  },
-]}
+    {
+      name: 'id',
+      type: 'string',
+      description: 'Unique identifier for this vector store instance',
+    },
+    {
+      name: 'vectorBucketName',
+      type: 'string',
+      description: 'Target S3 Vectors vector bucket name.',
+    },
+    {
+      name: 'clientConfig',
+      type: 'S3VectorsClientConfig',
+      isOptional: true,
+      description: 'AWS SDK v3 client options (e.g., `region`, `credentials`).',
+    },
+    {
+      name: 'nonFilterableMetadataKeys',
+      type: 'string[]',
+      isOptional: true,
+      description:
+        'Metadata keys that should NOT be filterable (applied to the index at creation time). Use this for large text fields like `content`.',
+    },
+  ]}
 />
 
 ## Methods
@@ -112,25 +215,25 @@ Creates a new vector index in the configured vector bucket. If the index already
 
 <PropertiesTable
   content={[
-  {
-    name: 'indexName',
-    type: 'string',
-    description:
-      'Logical index name. Normalized internally: underscores are replaced with hyphens and the name is lowercased.',
-  },
-  {
-    name: 'dimension',
-    type: 'number',
-    description: 'Vector dimension (must match your embedding model)',
-  },
-  {
-    name: 'metric',
-    type: "'cosine' | 'euclidean'",
-    isOptional: true,
-    defaultValue: 'cosine',
-    description: 'Distance metric for similarity search. `dotproduct` is not supported by S3 Vectors.',
-  },
-]}
+    {
+      name: 'indexName',
+      type: 'string',
+      description:
+        'Logical index name. Normalized internally: underscores are replaced with hyphens and the name is lowercased.',
+    },
+    {
+      name: 'dimension',
+      type: 'number',
+      description: 'Vector dimension (must match your embedding model)',
+    },
+    {
+      name: 'metric',
+      type: "'cosine' | 'euclidean'",
+      isOptional: true,
+      defaultValue: 'cosine',
+      description: 'Distance metric for similarity search. `dotproduct` is not supported by S3 Vectors.',
+    },
+  ]}
 />
 
 ### `upsert()`
@@ -139,29 +242,29 @@ Adds or replaces vectors (full-record put). If `ids` aren't provided, UUIDs are 
 
 <PropertiesTable
   content={[
-  {
-    name: 'indexName',
-    type: 'string',
-    description: 'Name of the index to upsert into',
-  },
-  {
-    name: 'vectors',
-    type: 'number[][]',
-    description: 'Array of embedding vectors',
-  },
-  {
-    name: 'metadata',
-    type: 'Record<string, any>[]',
-    isOptional: true,
-    description: 'Metadata for each vector',
-  },
-  {
-    name: 'ids',
-    type: 'string[]',
-    isOptional: true,
-    description: 'Optional vector IDs (auto-generated if not provided)',
-  },
-]}
+    {
+      name: 'indexName',
+      type: 'string',
+      description: 'Name of the index to upsert into',
+    },
+    {
+      name: 'vectors',
+      type: 'number[][]',
+      description: 'Array of embedding vectors',
+    },
+    {
+      name: 'metadata',
+      type: 'Record<string, any>[]',
+      isOptional: true,
+      description: 'Metadata for each vector',
+    },
+    {
+      name: 'ids',
+      type: 'string[]',
+      isOptional: true,
+      description: 'Optional vector IDs (auto-generated if not provided)',
+    },
+  ]}
 />
 
 ### `query()`
@@ -170,38 +273,38 @@ Searches for nearest neighbors with optional metadata filtering.
 
 <PropertiesTable
   content={[
-  {
-    name: 'indexName',
-    type: 'string',
-    description: 'Name of the index to query',
-  },
-  {
-    name: 'queryVector',
-    type: 'number[]',
-    description: 'Query vector to find similar vectors',
-  },
-  {
-    name: 'topK',
-    type: 'number',
-    isOptional: true,
-    defaultValue: '10',
-    description: 'Number of results to return',
-  },
-  {
-    name: 'filter',
-    type: 'S3VectorsFilter',
-    isOptional: true,
-    description:
-      'JSON-based metadata filter supporting `$and`, `$or`, `$eq`, `$ne`, `$gt`, `$gte`, `$lt`, `$lte`, `$in`, `$nin`, `$exists`.',
-  },
-  {
-    name: 'includeVector',
-    type: 'boolean',
-    isOptional: true,
-    defaultValue: 'false',
-    description: 'Whether to include vectors in the results',
-  },
-]}
+    {
+      name: 'indexName',
+      type: 'string',
+      description: 'Name of the index to query',
+    },
+    {
+      name: 'queryVector',
+      type: 'number[]',
+      description: 'Query vector to find similar vectors',
+    },
+    {
+      name: 'topK',
+      type: 'number',
+      isOptional: true,
+      defaultValue: '10',
+      description: 'Number of results to return',
+    },
+    {
+      name: 'filter',
+      type: 'S3VectorsFilter',
+      isOptional: true,
+      description:
+        'JSON-based metadata filter supporting `$and`, `$or`, `$eq`, `$ne`, `$gt`, `$gte`, `$lt`, `$lte`, `$in`, `$nin`, `$exists`.',
+    },
+    {
+      name: 'includeVector',
+      type: 'boolean',
+      isOptional: true,
+      defaultValue: 'false',
+      description: 'Whether to include vectors in the results',
+    },
+  ]}
 />
 
 :::note
@@ -216,12 +319,12 @@ Returns information about the index.
 
 <PropertiesTable
   content={[
-  {
-    name: 'indexName',
-    type: 'string',
-    description: 'Index name to describe.',
-  },
-]}
+    {
+      name: 'indexName',
+      type: 'string',
+      description: 'Index name to describe.',
+    },
+  ]}
 />
 
 Returns:
@@ -240,12 +343,12 @@ Deletes an index and its data.
 
 <PropertiesTable
   content={[
-  {
-    name: 'indexName',
-    type: 'string',
-    description: 'Index to delete.',
-  },
-]}
+    {
+      name: 'indexName',
+      type: 'string',
+      description: 'Index to delete.',
+    },
+  ]}
 />
 
 ### `listIndexes()`
@@ -260,34 +363,34 @@ Updates a vector or metadata for a specific ID within an index.
 
 <PropertiesTable
   content={[
-  {
-    name: 'indexName',
-    type: 'string',
-    description: 'Index containing the vector.',
-  },
-  {
-    name: 'id',
-    type: 'string',
-    description: 'ID to update.',
-  },
-  {
-    name: 'update',
-    type: 'object',
-    description: 'Update data containing vector and/or metadata',
-  },
-  {
-    name: 'update.vector',
-    type: 'number[]',
-    isOptional: true,
-    description: 'New vector data to update',
-  },
-  {
-    name: 'update.metadata',
-    type: 'Record<string, any>',
-    isOptional: true,
-    description: 'New metadata to update',
-  },
-]}
+    {
+      name: 'indexName',
+      type: 'string',
+      description: 'Index containing the vector.',
+    },
+    {
+      name: 'id',
+      type: 'string',
+      description: 'ID to update.',
+    },
+    {
+      name: 'update',
+      type: 'object',
+      description: 'Update data containing vector and/or metadata',
+    },
+    {
+      name: 'update.vector',
+      type: 'number[]',
+      isOptional: true,
+      description: 'New vector data to update',
+    },
+    {
+      name: 'update.metadata',
+      type: 'Record<string, any>',
+      isOptional: true,
+      description: 'New metadata to update',
+    },
+  ]}
 />
 
 ### `deleteVector()`
@@ -296,17 +399,17 @@ Deletes a specific vector by ID.
 
 <PropertiesTable
   content={[
-  {
-    name: 'indexName',
-    type: 'string',
-    description: 'Index containing the vector.',
-  },
-  {
-    name: 'id',
-    type: 'string',
-    description: 'ID to delete.',
-  },
-]}
+    {
+      name: 'indexName',
+      type: 'string',
+      description: 'Index containing the vector.',
+    },
+    {
+      name: 'id',
+      type: 'string',
+      description: 'ID to delete.',
+    },
+  ]}
 />
 
 ### `deleteVectors()`
@@ -315,24 +418,24 @@ Deletes multiple vectors by ID. Deleting by metadata filter isn't supported: pas
 
 <PropertiesTable
   content={[
-  {
-    name: 'indexName',
-    type: 'string',
-    description: 'Index containing the vectors to delete.',
-  },
-  {
-    name: 'ids',
-    type: 'string[]',
-    description: 'IDs of the vectors to delete. Required for S3 Vectors.',
-  },
-  {
-    name: 'filter',
-    type: 'Record<string, any>',
-    isOptional: true,
-    description:
-      'Metadata filter. Accepted by the interface but not supported by S3 Vectors, which throws when it receives one.',
-  },
-]}
+    {
+      name: 'indexName',
+      type: 'string',
+      description: 'Index containing the vectors to delete.',
+    },
+    {
+      name: 'ids',
+      type: 'string[]',
+      description: 'IDs of the vectors to delete. Required for S3 Vectors.',
+    },
+    {
+      name: 'filter',
+      type: 'Record<string, any>',
+      isOptional: true,
+      description:
+        'Metadata filter. Accepted by the interface but not supported by S3 Vectors, which throws when it receives one.',
+    },
+  ]}
 />
 
 ### `disconnect()`
@@ -418,14 +521,6 @@ try {
   }
 }
 ```
-
-## Environment variables
-
-Typical environment variables when wiring your app:
-
-- `S3_VECTORS_BUCKET_NAME`: Your S3 **vector bucket** name (used to populate `vectorBucketName`).
-- `AWS_REGION`: AWS region for the S3 Vectors bucket.
-- **AWS credentials**: via the standard AWS SDK provider chain (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_PROFILE`, etc.).
 
 ## Best practices
 

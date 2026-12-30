@@ -6,8 +6,8 @@ import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { Route, Routes } from 'react-router';
 import { describe, expect, it } from 'vitest';
-import Workspace from '..';
 import { authDisabledCapabilities, rbacCapabilities } from '../../agent-builder/skills/__tests__/fixtures/auth';
+import Workspace from '../index';
 import {
   popularSkills,
   rootListing,

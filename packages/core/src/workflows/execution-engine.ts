@@ -20,7 +20,7 @@ import type {
   WorkflowStateTracingContext,
   WorkflowStepResults,
 } from './types';
-import type { RestartExecutionParams, StepFlowEntry, TimeTravelExecutionParams } from '.';
+import type { RestartExecutionParams, StepFlowEntry, TimeTravelExecutionParams } from './index';
 
 /**
  * Represents an execution graph for a workflow
@@ -258,6 +258,8 @@ export abstract class ExecutionEngine extends MastraBase {
     requestContext: RequestContext;
     actor?: ActorSignal;
     workflowSpan?: Span<SpanType.WORKFLOW_RUN>;
+    /** Evented engine: the resume tracing context of the run span the caller holds, sent with its resume event. */
+    runTracingContext?: WorkflowStateTracingContext;
     retryConfig?: {
       attempts?: number;
       delay?: number;

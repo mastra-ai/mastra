@@ -26,7 +26,8 @@ describe('FlameGraph', () => {
 
     it('shows distinct UTC second-precision axis labels', () => {
       render(<FlameGraph omRecords={omHistoryRecords} markers={markers} messages={memoryMessages} tDomain={domain} />);
-      const axis = screen.getByText('Time').nextElementSibling;
+      // The label sits in its own cell; the ticks are the next cell of the axis row.
+      const axis = screen.getByText('Time').parentElement?.nextElementSibling;
       const formatter = new Intl.DateTimeFormat(undefined, {
         month: 'short',
         day: 'numeric',

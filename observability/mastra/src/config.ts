@@ -16,6 +16,7 @@ import type {
   CardinalityConfig,
   LogLevel,
   AnyExportedSpan,
+  ObservabilityReader,
 } from '@mastra/core/observability';
 import { SpanType } from '@mastra/core/observability';
 import { z } from 'zod/v4';
@@ -48,13 +49,44 @@ export interface CustomSamplerOptions {
 }
 
 /**
- * Sampling strategy configuration
+ * Sampling strategy configuration.
+ * `type` accepts the `SamplingStrategyType` enum or its string value, for example `'ratio'`.
  */
 export type SamplingStrategy =
+  | { type: `${SamplingStrategyType.ALWAYS}` }
+  | { type: `${SamplingStrategyType.NEVER}` }
+  | { type: `${SamplingStrategyType.RATIO}`; probability: number }
+  | { type: `${SamplingStrategyType.CUSTOM}`; sampler: (options?: CustomSamplerOptions) => boolean };
+
+/**
+ * Sampling strategy after construction, keyed on the `SamplingStrategyType` enum.
+ * Instances store this form so their config stays assignable to older `@mastra/core` types.
+ */
+export type ResolvedSamplingStrategy =
   | { type: SamplingStrategyType.ALWAYS }
   | { type: SamplingStrategyType.NEVER }
   | { type: SamplingStrategyType.RATIO; probability: number }
   | { type: SamplingStrategyType.CUSTOM; sampler: (options?: CustomSamplerOptions) => boolean };
+
+/**
+ * Converts a sampling strategy given with a string `type` (for example `'ratio'`) to its enum form.
+ * @internal
+ */
+export function resolveSamplingStrategy(sampling: SamplingStrategy): ResolvedSamplingStrategy {
+  switch (sampling.type) {
+    case SamplingStrategyType.ALWAYS:
+      return { type: SamplingStrategyType.ALWAYS };
+    case SamplingStrategyType.NEVER:
+      return { type: SamplingStrategyType.NEVER };
+    case SamplingStrategyType.RATIO:
+      return { type: SamplingStrategyType.RATIO, probability: sampling.probability };
+    case SamplingStrategyType.CUSTOM:
+      return { type: SamplingStrategyType.CUSTOM, sampler: sampling.sampler };
+    default:
+      // Unknown types pass through unchanged, so sampling still reports them as not implemented.
+      return sampling;
+  }
+}
 
 // ============================================================================
 // Observability Configuration Types
@@ -112,8 +144,8 @@ export interface ObservabilityInstanceConfig {
    * spanFilter: (span) => {
    *   // Drop all model chunks
    *   if (span.type === SpanType.MODEL_CHUNK) return false;
-   *   // Only keep tool calls that failed
-   *   if (span.type === SpanType.TOOL_CALL && span.attributes?.success) return false;
+   *   // Drop the calls of one tool
+   *   if (span.type === SpanType.TOOL_CALL && span.entityId === 'get-time') return false;
    *   return true;
    * }
    * ```
@@ -147,6 +179,13 @@ export interface ObservabilityInstanceConfig {
     level?: LogLevel;
   };
 }
+
+/**
+ * Instance config after construction, with `sampling` in its enum form.
+ */
+export type ResolvedObservabilityInstanceConfig = Omit<ObservabilityInstanceConfig, 'sampling'> & {
+  sampling?: ResolvedSamplingStrategy;
+};
 
 /**
  * Complete Observability registry configuration
@@ -183,6 +222,15 @@ export interface ObservabilityRegistryConfig {
    * Pre-instantiated `ObservabilityInstance` values are not modified.
    */
   sensitiveDataFilter?: boolean | SensitiveDataFilterOptions;
+  /**
+   * Answers the app's observability reads (Studio's traces, scores, metrics, logs and feedback pages)
+   * from somewhere other than the app's own storage, such as a Mastra Platform project:
+   * `reader: project.getObservabilityReader()`. The server calls it after auth and permission checks,
+   * for reads only: scores and feedback added in Studio are written to the app's observability store
+   * and reach the reader's source through the exporters; deletes, trace scoring, replacing feedback and
+   * updating its review status answer 501.
+   */
+  reader?: ObservabilityReader;
 }
 
 // ============================================================================
@@ -318,6 +366,7 @@ export const observabilityRegistryConfigSchema = z
     configs: z.union([z.record(z.string(), z.any()), z.array(z.any()), z.null()]).optional(),
     configSelector: functionSchema.optional(),
     sensitiveDataFilter: z.union([z.boolean(), sensitiveDataFilterOptionsSchema]).optional(),
+    reader: z.object({ handle: functionSchema }).passthrough().optional(),
   })
   .passthrough() // Allow additional properties
   .refine(

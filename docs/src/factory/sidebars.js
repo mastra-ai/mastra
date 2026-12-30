@@ -31,6 +31,7 @@ const sidebars = {
         { type: 'doc', id: 'configure/auth', label: 'Auth' },
         { type: 'doc', id: 'configure/sandboxes', label: 'Sandboxes' },
         { type: 'doc', id: 'configure/storage', label: 'Storage' },
+        { type: 'doc', id: 'configure/migrations', label: 'Storage migrations' },
         { type: 'doc', id: 'configure/boards-and-rules', label: 'Boards and rules' },
         { type: 'doc', id: 'configure/custom-skills', label: 'Custom skills' },
         { type: 'doc', id: 'configure/metrics', label: 'Health metrics' },
@@ -45,6 +46,7 @@ const sidebars = {
       items: [
         { type: 'doc', id: 'reference/environment-variables', label: 'Environment variables' },
         { type: 'doc', id: 'reference/mastra-factory-api', label: 'MastraFactory API' },
+        { type: 'doc', id: 'reference/storage-migrations-api', label: 'Storage migrations API' },
         { type: 'doc', id: 'reference/create-factory', label: 'create-factory' },
       ],
     },

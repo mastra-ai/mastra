@@ -1,118 +1,85 @@
 // @vitest-environment jsdom
-import { fireEvent, screen, within } from '@testing-library/react';
-import { http, HttpResponse } from 'msw';
-import type { AnchorHTMLAttributes } from 'react';
-import { forwardRef } from 'react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
+import type { WorkflowsListProps } from '../workflows-list';
 import { WorkflowsList } from '../workflows-list';
 import { originWorkflowsFixture, runCountsFixture, workflowsFixture } from './fixtures/workflows';
-import type { LinkComponentProviderProps } from '@/lib/framework';
-import { LinkComponentProvider } from '@/lib/framework';
-import { server } from '@/test/msw-server';
-import { renderWithProviders, TEST_BASE_URL, waitForMutationsIdle } from '@/test/render';
+import { TestLinkProvider } from '@/test/link-provider';
+import { recordRequests } from '@/test/record-requests';
 
-const StubLink = forwardRef<HTMLAnchorElement, AnchorHTMLAttributes<HTMLAnchorElement> & { to?: string }>(
-  ({ children, to, href, ...props }, ref) => (
-    <a ref={ref} href={to ?? href} {...props}>
-      {children}
-    </a>
-  ),
-);
-
-const paths = {
-  workflowLink: (workflowId: string) => `/workflows/${workflowId}`,
-} as unknown as LinkComponentProviderProps['paths'];
-
-const useRunCountsHandler = () => {
-  const onRunCountsRequest = vi.fn<() => void>();
-  server.use(
-    http.get(`${TEST_BASE_URL}/api/workflows/run-counts`, () => {
-      onRunCountsRequest();
-      return HttpResponse.json(runCountsFixture);
-    }),
+/** The list as a host composes it: the header, the rows, and the line that says nothing matched. */
+function ComposedList(props: Omit<WorkflowsListProps, 'children'>) {
+  return (
+    <TestLinkProvider>
+      <WorkflowsList {...props}>
+        <WorkflowsList.Header />
+        <WorkflowsList.Rows />
+        <WorkflowsList.NoMatch />
+      </WorkflowsList>
+    </TestLinkProvider>
   );
-  return onRunCountsRequest;
-};
+}
 
-const useRunCounts404Handler = () => {
-  const onRunCountsRequest = vi.fn<() => void>();
-  server.use(
-    http.get(`${TEST_BASE_URL}/api/workflows/run-counts`, () => {
-      onRunCountsRequest();
-      return new HttpResponse(null, { status: 404 });
-    }),
-  );
-  return onRunCountsRequest;
-};
-
-const renderList = (props?: Partial<Parameters<typeof WorkflowsList>[0]>) =>
-  renderWithProviders(
-    <LinkComponentProvider Link={StubLink} navigate={() => {}} paths={paths}>
-      <WorkflowsList workflows={workflowsFixture} isLoading={false} {...props} />
-    </LinkComponentProvider>,
-  );
+const renderList = (props: Partial<Omit<WorkflowsListProps, 'children'>> = {}) =>
+  render(<ComposedList workflows={workflowsFixture} runCounts={runCountsFixture} {...props} />);
 
 /** Full row scope (toggle cell + link) — the wrapper carrying the row marker. */
 const rowFor = (name: string) => {
-  const row = screen.getByText(name).closest('.data-list-row');
+  const row = screen.getByText(name).closest<HTMLElement>('.data-list-row');
   if (!row) throw new Error(`No row found for ${name}`);
-  return within(row as HTMLElement);
+  return within(row);
 };
+
+const interactiveRows = () => Array.from(document.querySelectorAll<HTMLElement>('[data-row-index]'));
+
+/** The registry keys of the root rows, top to bottom. */
+const rootKeys = () =>
+  Array.from(document.querySelectorAll<HTMLAnchorElement>('[data-row-index] > a')).map(link =>
+    link.getAttribute('href')?.replace('/workflows/', ''),
+  );
 
 describe('WorkflowsList', () => {
   describe('when the list renders', () => {
-    it('shows the workflow rows and the count columns', async () => {
-      useRunCountsHandler();
-      const { queryClient } = renderList();
+    it('shows the workflow rows and the count columns without a request of its own', () => {
+      const requests = recordRequests();
+      renderList();
 
       expect(screen.getByText('prd-ship-product')).not.toBeNull();
       expect(screen.getByText('Running')).not.toBeNull();
       expect(screen.getByText('Pending input')).not.toBeNull();
       expect(screen.getByText('Number of steps')).not.toBeNull();
-
-      await waitForMutationsIdle(queryClient);
+      expect(requests).toEqual([]);
     });
 
-    it('keeps the expand toggle outside the row link', async () => {
-      useRunCountsHandler();
-      const { queryClient } = renderList();
+    it('keeps the expand toggle outside the row link', () => {
+      renderList();
 
       const toggle = screen.getByRole('button', { name: 'Expand nested workflows of prd-ship-product' });
       expect(toggle.closest('a')).toBeNull();
-
-      await waitForMutationsIdle(queryClient);
     });
   });
 
   describe('when workflows have registered nested children', () => {
-    it('shows a nested badge listing children resolved across registry key styles', async () => {
-      useRunCountsHandler();
-      const { queryClient } = renderList();
+    it('shows a nested badge listing children resolved across registry key styles', () => {
+      renderList();
 
-      const parentRow = rowFor('prd-ship-product');
-      const badge = parentRow.getByTitle('Nested workflows: prd-groom-product, prd-fix-product');
+      const badge = rowFor('prd-ship-product').getByTitle('Nested workflows: prd-groom-product, prd-fix-product');
       expect(badge.textContent?.trim()).toBe('2');
-
-      await waitForMutationsIdle(queryClient);
     });
 
-    it('offers no badge or toggle on plain leaf rows', async () => {
-      useRunCountsHandler();
-      const { queryClient } = renderList();
+    it('offers no badge or toggle on plain leaf rows', () => {
+      renderList();
 
       const leafRow = rowFor('prd-fix-product');
       expect(leafRow.queryByTitle(/Nested workflows/)).toBeNull();
       expect(leafRow.queryByRole('button')).toBeNull();
-
-      await waitForMutationsIdle(queryClient);
     });
   });
 
   describe('when a parent row is expanded', () => {
-    it('reveals child rows linked by registry key and collapses back', async () => {
-      useRunCountsHandler();
-      const { queryClient } = renderList();
+    it('reveals child rows linked by registry key and collapses back', () => {
+      renderList();
 
       expect(screen.getAllByText('prd-groom-product')).toHaveLength(1);
 
@@ -132,13 +99,10 @@ describe('WorkflowsList', () => {
 
       fireEvent.click(screen.getByRole('button', { name: 'Collapse nested workflows of prd-ship-product' }));
       expect(screen.getAllByText('prd-groom-product')).toHaveLength(1);
-
-      await waitForMutationsIdle(queryClient);
     });
 
-    it('expands a child row from its own toggle', async () => {
-      useRunCountsHandler();
-      const { queryClient } = renderList();
+    it('expands a child row from its own toggle', () => {
+      renderList();
 
       fireEvent.click(screen.getByRole('button', { name: 'Expand nested workflows of prd-ship-product' }));
       expect(screen.queryByText('use-case-arch')).toBeNull();
@@ -152,15 +116,12 @@ describe('WorkflowsList', () => {
 
       fireEvent.click(screen.getByRole('button', { name: 'Collapse nested workflows of prd-groom-product' }));
       expect(screen.queryByText('use-case-arch')).toBeNull();
-
-      await waitForMutationsIdle(queryClient);
     });
   });
 
   describe('when nested workflows are not registered standalone', () => {
-    it('renders them as non-link rows marked not registered', async () => {
-      useRunCountsHandler();
-      const { queryClient } = renderList();
+    it('renders them as non-link rows marked not registered', () => {
+      renderList();
 
       expect(screen.queryByText('use-case-arch')).toBeNull();
 
@@ -170,15 +131,12 @@ describe('WorkflowsList', () => {
       expect(unregisteredName.closest('a')).toBeNull();
       expect(unregisteredName.closest('.data-list-row')).not.toBeNull();
       expect(screen.getByText('not registered')).not.toBeNull();
-
-      await waitForMutationsIdle(queryClient);
     });
   });
 
   describe('when workflows nest each other in a cycle', () => {
-    it('does not offer expansion into an ancestor', async () => {
-      useRunCountsHandler();
-      const { queryClient } = renderList();
+    it('does not offer expansion into an ancestor', () => {
+      renderList();
 
       expect(screen.getAllByRole('button', { name: /nested workflows of loop-b/ })).toHaveLength(1);
 
@@ -188,77 +146,49 @@ describe('WorkflowsList', () => {
       // expanding back into loop-a — the toggle count for loop-b stays 1.
       expect(screen.getAllByText('loop-b')).toHaveLength(2);
       expect(screen.getAllByRole('button', { name: /nested workflows of loop-b/ })).toHaveLength(1);
-
-      await waitForMutationsIdle(queryClient);
     });
   });
 
   describe('when runs are active or suspended', () => {
-    it('shows running and pending-input counts from the aggregated endpoint and hides zeros', async () => {
-      const onRunCountsRequest = useRunCountsHandler();
-      const { queryClient } = renderList();
+    it('shows the running and pending-input counts the host gives, and hides zeros', () => {
+      renderList();
 
-      const runnerRow = rowFor('eng-runner');
-      expect(await runnerRow.findByLabelText('3 runs in progress')).not.toBeNull();
-
+      expect(rowFor('eng-runner').getByLabelText('3 runs in progress')).not.toBeNull();
       // HITL: suspended runs surface in the Pending input column.
-      const groomRow = rowFor('prd-groom-product');
-      expect(await groomRow.findByLabelText('2 runs awaiting input')).not.toBeNull();
-
+      expect(rowFor('prd-groom-product').getByLabelText('2 runs awaiting input')).not.toBeNull();
       // Idle workflows render empty count cells, never a zero.
       expect(rowFor('prd-fix-product').queryByText('0')).toBeNull();
-
-      // One aggregated request serves every workflow — no per-workflow N+1.
-      expect(onRunCountsRequest).toHaveBeenCalledTimes(1);
-
-      await waitForMutationsIdle(queryClient);
     });
 
-    it('degrades to blank count columns and stops polling when the server lacks the endpoint', async () => {
-      const onRunCountsRequest = useRunCounts404Handler();
-      const { queryClient } = renderList();
+    it('leaves the count columns blank when the host has no counts', () => {
+      renderList({ runCounts: undefined });
 
       expect(screen.getByText('eng-runner')).not.toBeNull();
-      await waitForMutationsIdle(queryClient);
-
-      // No counts light up, and nothing crashes — old servers just show blanks.
       expect(screen.queryByLabelText(/runs? in progress/)).toBeNull();
       expect(screen.queryByLabelText(/awaiting input/)).toBeNull();
-
-      // The server said it doesn't have the endpoint — exactly one attempt,
-      // no retries, and the poll interval shuts off instead of hammering it.
-      expect(onRunCountsRequest).toHaveBeenCalledTimes(1);
     });
   });
 
   describe('when searching', () => {
-    it('filters rows by the search term', async () => {
-      useRunCountsHandler();
-      const { queryClient } = renderList({ search: 'Single entry' });
+    it('filters rows by the search term', () => {
+      renderList({ search: 'Single entry' });
 
       expect(screen.getByText('prd-ship-product')).not.toBeNull();
       expect(screen.queryByText('eng-runner')).toBeNull();
       expect(screen.queryByText('loop-a')).toBeNull();
-
-      await waitForMutationsIdle(queryClient);
+      expect(screen.queryByText('No Workflows match your search')).toBeNull();
     });
 
-    it('shows the no-match message when nothing matches', async () => {
-      useRunCountsHandler();
-      const { queryClient } = renderList({ search: 'zzz-no-such-workflow' });
+    it('shows the no-match message when nothing matches', () => {
+      renderList({ search: 'zzz-no-such-workflow' });
 
       expect(screen.getByText('No Workflows match your search')).not.toBeNull();
-
-      await waitForMutationsIdle(queryClient);
     });
   });
 
   describe('when navigating with the keyboard', () => {
-    const interactiveRows = () => Array.from(document.querySelectorAll<HTMLElement>('[data-row-index]'));
-
-    it('applies a roving tabindex to workflow link rows only', async () => {
-      useRunCountsHandler();
-      const { queryClient } = renderList();
+    it('applies a roving tabindex to workflow link rows only', () => {
+      renderList();
 
       const rowElements = interactiveRows();
       expect(rowElements.length).toBeGreaterThan(1);
@@ -266,13 +196,10 @@ describe('WorkflowsList', () => {
       expect(rowElements.every(row => row.tagName === 'DIV')).toBe(true);
       expect(rowElements.every(row => row.querySelector('a')?.tabIndex === -1)).toBe(true);
       expect(rowElements.map(row => row.tabIndex)).toEqual([0, ...rowElements.slice(1).map(() => -1)]);
-
-      await waitForMutationsIdle(queryClient);
     });
 
-    it('moves focus between rows with ArrowDown/ArrowUp and jumps with Home/End', async () => {
-      useRunCountsHandler();
-      const { queryClient } = renderList();
+    it('moves focus between rows with ArrowDown/ArrowUp and jumps with Home/End', () => {
+      renderList();
 
       const rowElements = interactiveRows();
       fireEvent.focus(rowElements[0]);
@@ -284,83 +211,62 @@ describe('WorkflowsList', () => {
 
       fireEvent.keyDown(rowElements[rowElements.length - 1], { key: 'Home' });
       expect(document.activeElement).toBe(rowElements[0]);
-
-      await waitForMutationsIdle(queryClient);
     });
 
-    it('skips unregistered non-link rows when expanded children are not registered', async () => {
-      useRunCountsHandler();
-      const { queryClient } = renderList();
+    it('skips unregistered non-link rows when expanded children are not registered', () => {
+      renderList();
 
       fireEvent.click(screen.getByRole('button', { name: 'Expand nested workflows of prd-groom-product' }));
-      const unregisteredRow = screen.getByText('use-case-arch').closest('.data-list-row') as HTMLElement;
+      const unregisteredRow = screen.getByText('use-case-arch').closest<HTMLElement>('.data-list-row');
 
-      expect(unregisteredRow.querySelector('[data-row-index]')).toBeNull();
+      expect(unregisteredRow?.querySelector('[data-row-index]')).toBeNull();
 
       const indices = interactiveRows().map(row => Number(row.dataset.rowIndex));
       expect(indices).toEqual(indices.map((_, i) => i));
-
-      await waitForMutationsIdle(queryClient);
     });
   });
 
   describe('when sorted from the Name column', () => {
-    const rootNames = () =>
-      Array.from(document.querySelectorAll<HTMLAnchorElement>('[data-row-index] > a')).map(link =>
-        link.getAttribute('href')?.replace('/workflows/', ''),
-      );
-
-    it('orders root workflows A to Z, then Z to A when the header is toggled', async () => {
-      useRunCountsHandler();
-      const onSortChange = vi.fn();
-      const { queryClient, rerender } = renderList({ onSortChange });
+    it('orders root workflows A to Z, then asks for Z to A when the header is toggled', () => {
+      const onSortChange = vi.fn<NonNullable<WorkflowsListProps['onSortChange']>>();
+      const { rerender } = renderList({ onSortChange });
 
       fireEvent.click(screen.getByRole('button', { name: 'Name, not sorted, sort ascending' }));
       expect(onSortChange).toHaveBeenCalledWith('asc', 'name');
 
       rerender(
-        <LinkComponentProvider Link={StubLink} navigate={() => {}} paths={paths}>
-          <WorkflowsList
-            workflows={workflowsFixture}
-            isLoading={false}
-            sort={{ key: 'name', direction: 'asc' }}
-            onSortChange={onSortChange}
-          />
-        </LinkComponentProvider>,
+        <ComposedList
+          workflows={workflowsFixture}
+          runCounts={runCountsFixture}
+          sort={{ key: 'name', direction: 'asc' }}
+          onSortChange={onSortChange}
+        />,
       );
-      expect(rootNames()).toEqual([
-        'engRunner',
-        'loopA',
-        'loopB',
-        'prdFixProduct',
-        'prdGroomProduct',
-        'prdShipProduct',
-      ]);
+      expect(rootKeys()).toEqual(['engRunner', 'loopA', 'loopB', 'prdFixProduct', 'prdGroomProduct', 'prdShipProduct']);
 
       fireEvent.click(screen.getByRole('button', { name: 'Name, sorted ascending, sort descending' }));
       expect(onSortChange).toHaveBeenLastCalledWith('desc', 'name');
+    });
 
-      await waitForMutationsIdle(queryClient);
+    it('shows plain headers when the host does not sort', () => {
+      renderList();
+
+      expect(screen.queryByRole('button', { name: /^Name/ })).toBeNull();
+      expect(screen.getByText('Name')).not.toBeNull();
     });
   });
 
   describe('when sorted from the Running column', () => {
-    it('puts the workflow with the most running runs first when descending', async () => {
-      useRunCountsHandler();
-      const { queryClient } = renderList({ sort: { key: 'running', direction: 'desc' }, onSortChange: () => {} });
+    it('puts the workflow with the most running runs first when descending', () => {
+      renderList({ sort: { key: 'running', direction: 'desc' }, onSortChange: () => {} });
 
-      await screen.findByLabelText('3 runs in progress');
-      const firstRow = document.querySelector<HTMLElement>('[data-row-index="0"]');
-      expect(firstRow?.textContent).toContain('eng-runner');
-
-      await waitForMutationsIdle(queryClient);
+      expect(interactiveRows()[0]?.textContent).toContain('eng-runner');
     });
   });
 
   describe('when workflows carry an origin field', () => {
-    it("shows the Dynamic badge only for origin: 'dynamic'", async () => {
-      useRunCountsHandler();
-      const { queryClient } = renderList({ workflows: originWorkflowsFixture });
+    it("shows the Dynamic badge only for origin: 'dynamic'", () => {
+      renderList({ workflows: originWorkflowsFixture });
 
       expect(screen.getByText('code-wf')).not.toBeNull();
       expect(screen.getByText('dynamic-wf')).not.toBeNull();
@@ -370,8 +276,14 @@ describe('WorkflowsList', () => {
       expect(rowFor('dynamic-wf').getByText('Dynamic')).not.toBeNull();
       expect(rowFor('code-wf').queryByText('Dynamic')).toBeNull();
       expect(rowFor('legacy-wf').queryByText('Dynamic')).toBeNull();
-
-      await waitForMutationsIdle(queryClient);
     });
+  });
+});
+
+describe('WorkflowsList.Skeleton', () => {
+  it('stands in for the list while the host loads the workflows', () => {
+    render(<WorkflowsList.Skeleton />);
+
+    expect(screen.getByRole('status', { name: 'Loading workflows' })).not.toBeNull();
   });
 });

@@ -17,12 +17,7 @@ const heightClass: Record<LogViewHeight, string> = {
 export function LogViewRoot({ label = 'Logs', height = 'fixed', className, children, ...props }: LogViewRootProps) {
   return (
     <div className={cn('flex min-w-0 flex-col', heightClass[height], className)}>
-      <Card
-        role="region"
-        aria-label={label}
-        className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
-        {...props}
-      >
+      <Card role="region" aria-label={label} fill clip className="min-h-0 min-w-0 flex-1" {...props}>
         {children}
       </Card>
     </div>

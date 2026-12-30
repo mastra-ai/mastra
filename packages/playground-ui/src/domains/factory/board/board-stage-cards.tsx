@@ -58,7 +58,7 @@ export function BoardStageCards({
 export function BoardStageCardsError({ message, onRetry }: { message: string; onRetry: () => void }) {
   return (
     <div className="flex flex-col items-start gap-2 p-1">
-      <Txt as="p" role="alert" variant="meta" className="m-0 text-destructive-foreground">
+      <Txt as="p" role="alert" variant="meta" tone="destructive" className="m-0">
         {message}
       </Txt>
       <Button size="sm" onClick={onRetry}>

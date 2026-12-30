@@ -82,7 +82,7 @@ const themes = { dark: readTheme('dark'), light: readTheme('light') };
 const themeOf = (theme?: string): Theme => (theme === 'light' ? 'light' : 'dark');
 
 const Mono = ({ children, tone = 'muted' }: { children: ReactNode; tone?: 'ink' | 'muted' | 'faint' }) => (
-  <Txt variant="meta" font="mono" tone={tone} className="truncate">
+  <Txt variant="meta" font="mono" tone={tone} truncate>
     {children}
   </Txt>
 );
@@ -235,7 +235,7 @@ const TokenTable = ({ rows, theme }: { rows: TokenRow[]; theme: Theme }) => (
                 <Mono>{chain.length > 0 ? `--${chain.at(-1)}` : value}</Mono>
               </td>
               <td className="py-1.5">
-                <Txt variant="caption" tone="muted" className="truncate">
+                <Txt variant="caption" tone="muted" truncate>
                   {use}
                 </Txt>
               </td>
@@ -335,6 +335,7 @@ const textRows: TokenRow[] = [
   { token: 'placeholder', use: <span className="text-placeholder">Input placeholders, disabled labels</span> },
   { token: 'icon', use: <span className="text-icon">Icon beside foreground text</span> },
   { token: 'muted-icon', use: <span className="text-muted-icon">Icon beside muted text</span> },
+  { token: 'hint-icon', use: <span className="text-hint-icon">An icon that only hints there's more</span> },
   {
     token: 'control-icon-rest',
     use: <span className="text-(color:--control-icon-rest)">Icons inside a control, at rest</span>,

@@ -3,14 +3,15 @@ import type { CardContextSession, WorkItem, WorkItemSessionRef } from '@internal
 import type { InstalledBoardInfo, PullRequestSubscription } from '@mastra/client-js';
 import type { ReactNode } from 'react';
 
-import { boardPhaseIconKind } from '../card/board-flow';
+import { phaseLookOf } from '../card/board-flow';
 import { currentItemStage, phaseLabel } from '../card/board-stages';
 import type { CardControls } from '../card-panel/card-controls';
-import type { CardWorkspaceSlot } from '../card-panel/card-panel-host';
 import { CardPanelStageBar } from '../card-panel/card-panel-stage-bar';
 import { NO_SESSION_CARD } from '../card-panel/session-card-context';
 import type { SessionCardState } from '../card-panel/session-card-context';
+import { agentAtWork } from '../rules/phase-summary';
 import { CardStageSummary } from '../session/card-stage-bar';
+import type { WorkspacePanelPage } from '../session/frame/workspace-panel-context';
 import { useSessionHost } from '../session/thread/chat/context/SessionHostContext';
 import type { SessionFrameSlots } from './session-frame';
 import { Button } from '@/ds/components/Button';
@@ -37,8 +38,10 @@ export interface CardSessionFrameOptions {
   sessionTitle?: string;
   /** The side panel's heading: `SessionPanelSubject`, or its `Skeleton` while the host reads. */
   panelSubject?: (lead: ReactNode) => ReactNode;
-  /** The side panel's body: `SessionPanelOverview`, or its `Skeleton` while the host reads. */
-  panelOverview?: (workspace: CardWorkspaceSlot | undefined) => ReactNode;
+  /** The body of the side panel's first card: `SessionPanelOverview`, or its `Skeleton` while the host reads. */
+  panelOverview?: WorkspacePanelPage['overview'];
+  /** The cards under it: the host's `workspace`, then `CardPhasesPanel`. */
+  sidePanels?: WorkspacePanelPage['panels'];
   /** A menu switching between the card's sessions; the frame adds a link to the one at work. */
   contextMenu?: (sessions: readonly CardSession[], openSessionId: string) => ReactNode;
   /** The title menu of a session whose card holds no other, e.g. sharing it. */
@@ -86,6 +89,7 @@ export function useCardSessionFrame({
   sessionTitle,
   panelSubject,
   panelOverview,
+  sidePanels,
   contextMenu,
   sessionMenu,
 }: CardSessionFrameOptions = {}): SessionFrameSlots {
@@ -97,10 +101,18 @@ export function useCardSessionFrame({
   const title = item ? switchable && `${switchable.label} session` : sessionTitle;
   const note = (boards !== undefined && board === undefined ? 'Board not installed' : undefined) ?? stageNote;
   const stage = item && currentItemStage(item, board);
+  const phase = board?.phases.find(candidate => candidate.id === stage);
 
   return {
     panel:
-      workspacePath && panelSubject && panelOverview ? { subject: panelSubject, overview: panelOverview } : undefined,
+      workspacePath && panelSubject && panelOverview
+        ? {
+            subject: panelSubject,
+            agentName: phase && agentAtWork(phase, controls?.data.agents),
+            overview: panelOverview,
+            panels: sidePanels,
+          }
+        : undefined,
     title,
     titleMenu:
       switchable && sessionId ? (
@@ -135,7 +147,7 @@ export function useCardSessionFrame({
         />
       ) : stage !== undefined && note ? (
         <CardStageSummary
-          phase={{ id: stage, name: phaseLabel(board, stage), kind: boardPhaseIconKind(board, stage) }}
+          phase={{ id: stage, name: phaseLabel(board, stage), ...phaseLookOf(board, stage) }}
           note={note}
         />
       ) : undefined,

@@ -1,11 +1,11 @@
 import React from 'react';
 import type { ReactNode } from 'react';
-import Markdown from 'react-markdown';
 import type { ToolCardProps } from '../tool-card';
 import { BackgroundTaskMetadataDialogTrigger } from './background-task-metadata-dialog';
 import type { MessageMetadata } from '@/domains/chat';
 import { NetworkChoiceMetadataDialogTrigger } from '@/domains/chat/components/network-choice-metadata-dialog';
 import { SectionLabel } from '@/domains/chat/components/section-label';
+import { MessageProse } from '@/domains/chat/messages/renderers/message-prose';
 import { awaitsToolApproval } from '@/domains/chat/tools/badges/awaits-tool-approval';
 import type { ToolApprovalRequest } from '@/domains/chat/tools/badges/tool-approval-badge';
 import { ToolApprovalBadge } from '@/domains/chat/tools/badges/tool-approval-badge';
@@ -32,6 +32,14 @@ type ToolMessage = {
 export type AgentMessage = TextMessage | ToolMessage;
 
 const DelegationIcon = agentGlyph('delegating');
+
+/** Only the last message grows, and only while the call runs: a chat waiting for its user counts as running too. */
+function messageBeingWritten(
+  messages: AgentMessage[],
+  { status, waitsForUser }: { status: ActivityStatus; waitsForUser: boolean },
+): AgentMessage | undefined {
+  return status === 'running' && !waitsForUser ? messages.at(-1) : undefined;
+}
 
 export interface AgentBadgeProps extends Omit<ToolApprovalRequest, 'toolCalled'> {
   agentId: string;
@@ -103,18 +111,13 @@ export const AgentBadge = ({
   const isError = status === 'error';
   const shouldCollapseContent = isComplete && !isError && !toolApprovalMetadata && !keepOpenForStreamingChildMessages;
   const shownError = isError ? errorText : undefined;
-  const hasBody =
-    Boolean(onLoadPrevious) ||
-    messages.length > 0 ||
-    Boolean(shownError) ||
-    Boolean(suspendPayload) ||
-    awaitsToolApproval({ toolApprovalMetadata, toolCalled });
+  const waitsForUser = Boolean(suspendPayload) || awaitsToolApproval({ toolApprovalMetadata, toolCalled });
+  const hasBody = Boolean(onLoadPrevious) || messages.length > 0 || Boolean(shownError) || waitsForUser;
+  const writing = messageBeingWritten(messages, { status, waitsForUser });
 
   let suspendPayloadSlot =
     typeof suspendPayload === 'string' ? (
-      <ToolCallMono copyText={suspendPayload} className="text-muted-foreground">
-        {suspendPayload}
-      </ToolCallMono>
+      <ToolCallMono copyText={suspendPayload}>{suspendPayload}</ToolCallMono>
     ) : (
       <CodeEditor data={suspendPayload} data-testid="tool-suspend-payload" />
     );
@@ -161,7 +164,7 @@ export const AgentBadge = ({
 
           {messages.map((message, index) => {
             if (message.type === 'text') {
-              return <Markdown key={index}>{message.content}</Markdown>;
+              return <MessageProse key={index} text={message.content} size="caption" streaming={message === writing} />;
             }
 
             let result;
@@ -191,7 +194,7 @@ export const AgentBadge = ({
           })}
 
           {shownError && (
-            <ToolCallMono copyText={shownError} data-testid="agent-error" className="text-destructive-foreground">
+            <ToolCallMono copyText={shownError} data-testid="agent-error" tone="destructive">
               {shownError}
             </ToolCallMono>
           )}

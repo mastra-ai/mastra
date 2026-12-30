@@ -3,7 +3,7 @@ import { describe, it, expect } from 'vitest';
 import { createAgentTestRun, createTestMessage, createToolInvocation } from '../../utils';
 import { TRANSCRIPT_END } from './prompts';
 import type { MultiTurnJudgeAnalysisResult } from './prompts';
-import { createMultiTurnJudgeScorer } from '.';
+import { createMultiTurnJudgeScorer } from './index';
 
 /**
  * Build a mock judge model that always answers with the given analysis, capturing the prompts it

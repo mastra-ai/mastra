@@ -1,4 +1,4 @@
-import type { RedisClientType } from 'redis';
+import type { RedisClientType, RespVersions } from 'redis';
 
 export type RedisClient = RedisClientType<Record<string, never>, Record<string, never>, Record<string, never>>;
 
@@ -54,7 +54,7 @@ export type RedisConfig = {
        * const store = new RedisStore({ id: 'my-store', client });
        * ```
        */
-      client: RedisClient;
+      client: RedisClient | RedisClientType<{}, {}, {}, RespVersions>;
     }
   | {
       /**

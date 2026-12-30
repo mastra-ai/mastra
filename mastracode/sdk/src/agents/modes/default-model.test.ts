@@ -9,9 +9,13 @@ import { planMode } from './plan.js';
 // falling back to the provider default, so the mode default must be a model that
 // a ChatGPT (Codex OAuth) account can run.
 describe('top-level mode default models', () => {
-  it.each([buildMode, planMode])('$id mode starts on the Codex provider default', mode => {
-    expect(mode.defaultModelId).toBe('openai/gpt-6.1-sol');
-    expect(mode.defaultModelId).toBe(PROVIDER_DEFAULT_MODELS['openai-codex']);
+  it('starts build mode on the Codex provider default, GPT-6.3 Astra', () => {
+    expect(buildMode.defaultModelId).toBe('openai/gpt-6.3-astra');
+    expect(buildMode.defaultModelId).toBe(PROVIDER_DEFAULT_MODELS['openai-codex']);
+  });
+
+  it('keeps plan mode on GPT-6.1 Sol', () => {
+    expect(planMode.defaultModelId).toBe('openai/gpt-6.1-sol');
   });
 
   it('starts explore mode on GPT-6 Luna', () => {

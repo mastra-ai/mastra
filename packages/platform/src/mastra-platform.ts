@@ -1,19 +1,23 @@
 import { MastraClient } from '@mastra/client-js';
 import { ConnectClient } from '@mastra/connect';
-import type { MastraStorage } from '@mastra/core/storage';
+import type { DatasetsStorage, ExperimentsStorage, MastraStorage } from '@mastra/core/storage';
 import { PlatformClient, PlatformFilesystem, PlatformSandbox } from '@mastra/platform-workspace';
 import type { PlatformFilesystemOptions, PlatformSandboxOptions } from '@mastra/platform-workspace';
 import { PlatformAgent, toAgentBody } from './agents/platform-agent';
 import type { CreatePlatformAgentInput, PlatformAgentRecord } from './agents/platform-agent';
+import { PlatformAgentTeamClient } from './agents/team';
 import { PlatformBrowsers } from './browser/browsers';
 import { PlatformBrowser } from './browser/index';
 import type { PlatformBrowserOptions } from './browser/index';
 import { PlatformDatasets } from './datasets/platform-datasets';
+import { DatasetsPlatform, ExperimentsPlatform } from './datasets/storage/index';
 import { PlatformGateway } from './gateway/index';
 import { PlatformKnowledge } from './knowledge/index';
 import type { PlatformKnowledgeOptions } from './knowledge/index';
 import { PlatformMemory } from './memory/platform-memory';
 import type { PlatformMemoryOptions } from './memory/platform-memory';
+import { createObservabilityReader } from './observability/reader';
+import type { PlatformObservabilityReader } from './observability/reader';
 import {
   MastraPlatformError,
   PlatformApi,
@@ -37,10 +41,6 @@ export interface PlatformStorageOptions {
 
 // A project's handles always use its own credentials, never a client made for another project.
 type ProjectScoped<T> = Omit<T, 'accessToken' | 'projectId' | 'fetch' | 'client'>;
-
-/** Platform sandboxes, and the workspace proxy routes file systems go through, run on E2B. */
-const SANDBOX_PROVIDER = 'e2b';
-type SandboxOptions = Omit<PlatformSandboxOptions, 'sandboxProvider'>;
 
 export interface MastraProjectOptions {
   /**
@@ -136,6 +136,7 @@ export class MastraProject {
   readonly #projectId: string | undefined;
   #project: ProjectServices | undefined;
   #datasets: PlatformDatasets | undefined;
+  #agentTeam: PlatformAgentTeamClient | undefined;
 
   constructor(options: MastraProjectOptions = {}) {
     const { accessToken, apiUrl, organizationId, api } = resolveOptions(options, new.target.name);
@@ -191,16 +192,13 @@ export class MastraProject {
         new PlatformClient({
           accessToken: this.#accessToken,
           projectId,
-          sandboxProvider: SANDBOX_PROVIDER,
           fetch: this.#options.fetch,
         }),
       ),
       browsers: new PlatformBrowsers(
-        // Browsers don't depend on the sandbox provider; naming one keeps a bad `SANDBOX_PROVIDER` out.
         new PlatformClient({
           accessToken: this.#accessToken,
           projectId,
-          sandboxProvider: SANDBOX_PROVIDER,
           fetch: this.#options.fetch,
         }),
       ),
@@ -264,6 +262,16 @@ export class MastraProject {
   get datasets(): PlatformDatasets {
     this.#datasets ??= new PlatformDatasets(this.#services.client);
     return this.#datasets;
+  }
+
+  /**
+   * The project's agent team. A project has one, and its guidance applies to the whole team.
+   * Within it, agents form groups by who they may message, and keep notes about each other. Needs
+   * managed agents set up; writing notes or guidance also needs Knowledge.
+   */
+  get agentTeam(): PlatformAgentTeamClient {
+    this.#agentTeam ??= new PlatformAgentTeamClient(this.#api, this.projectId);
+    return this.#agentTeam;
   }
 
   /** Whether the project is set up to run managed agents. */
@@ -382,12 +390,103 @@ export class MastraProject {
   }
 
   /**
+   * The project's datasets as the `datasets` storage domain of your own Mastra. Use it with
+   * `getExperimentsStorage()` in a `MastraCompositeStore`: your app's datasets, experiment runs
+   * (including `startExperiment`) and local Studio then use the project's rows, and Platform Studio
+   * shows them too. Everything else stays in your default store.
+   *
+   * Platform failures throw `PlatformDatasetsStorageError`. A large `batchInsertItems` is sent in
+   * chunks of up to 500 items or 4 MiB, each creating one dataset version.
+   * A read of every row (`perPage: false`, `getItemsByVersion`) is sent as requests of 500 rows.
+   *
+   * @example
+   * ```ts
+   * const project = new MastraProject();
+   * export const mastra = new Mastra({
+   *   storage: new MastraCompositeStore({
+   *     id: 'storage',
+   *     default: new LibSQLStore({ id: 'local', url: 'file:./mastra.db' }),
+   *     domains: { datasets: project.getDatasetsStorage(), experiments: project.getExperimentsStorage() },
+   *   }),
+   * });
+   * ```
+   */
+  getDatasetsStorage(): DatasetsStorage {
+    return new DatasetsPlatform(this.#storageDomainOptions());
+  }
+
+  /**
+   * The project's experiments as the `experiments` storage domain of your own Mastra. Use it with
+   * `getDatasetsStorage()`: experiment rows reference dataset ids and versions, so both domains must
+   * be in the same project. See `getDatasetsStorage()` for an example.
+   */
+  getExperimentsStorage(): ExperimentsStorage {
+    return new ExperimentsPlatform(this.#storageDomainOptions());
+  }
+
+  /**
+   * Answers your app's observability reads (Studio's traces, scores, metrics, logs and feedback pages)
+   * from this project on Mastra Platform. Pass it as `reader` to `Observability` and send
+   * observability with `MastraPlatformExporter`.
+   *
+   * The reader only reads. Scores and feedback added in Studio are written to the app's
+   * observability store and reach the project through `MastraPlatformExporter`, so they show up after
+   * the exporter's next flush (up to about 5 seconds). Without a `storage` config Mastra uses an
+   * in-memory store, which is enough; a `storage` without an observability domain makes those writes
+   * fail. With `contextMode: 'resolve'`, adding them answers 404 `TRACE_NOT_FOUND` for traces only the
+   * project has; the default `'provided'` works. Deleting scores, feedback or traces, scoring traces,
+   * replacing feedback and updating its review status answer 501. Feedback read from the project has
+   * no `author`.
+   *
+   * The server calls it from its observability routes after `server.auth` and permission checks
+   * (`observability:read`). With auth configured it only answers signed-in users. Without auth
+   * (neither `server.auth` nor `studio.auth`) it answers every caller, so anyone who can reach the
+   * app can read the whole project.
+   * It's for self-hosted apps; apps deployed on Mastra Platform already show the project's
+   * observability in Studio. Requests go to `MASTRA_CLOUD_TRACES_ENDPOINT`, then `MASTRA_PLATFORM_OBSERVABILITY_ENDPOINT`,
+   * else `https://observability.mastra.ai` (an `endpoint` passed to `new MastraPlatformExporter()` isn't
+   * used), with the `MASTRA_PLATFORM_ACCESS_TOKEN` API key and this project's ID, and default to the
+   * app's environment; that is a default filter, not a boundary, so anyone who may read observability
+   * can read every environment in the project.
+   *
+   * @example
+   * ```ts
+   * const project = new MastraProject();
+   * export const mastra = new Mastra({
+   *   observability: new Observability({
+   *     configs: { default: { serviceName: 'mastra', exporters: [new MastraPlatformExporter()] } },
+   *     reader: project.getObservabilityReader(),
+   *   }),
+   *   server: { auth: myAuthProvider },
+   * });
+   * ```
+   */
+  getObservabilityReader(): PlatformObservabilityReader {
+    return createObservabilityReader({
+      accessToken: this.#accessToken,
+      projectId: () => this.#projectId,
+      organizationId: this.#organizationId,
+      fetch: this.#options.fetch,
+    });
+  }
+
+  #storageDomainOptions() {
+    return {
+      apiUrl: this.#apiUrl,
+      projectId: this.projectId,
+      accessToken: this.#accessToken,
+      organizationId: this.#organizationId,
+      fetch: this.#options.fetch,
+    };
+  }
+
+  /**
    * A project file system, by the `id` it was provisioned with, ready to hand to a `Workspace`.
    * Throws while the file system is still provisioning or if provisioning failed.
    */
   async getFilesystem(
     filesystemId: string,
-    options: ProjectScoped<Omit<PlatformFilesystemOptions, 'bucketName' | 'sandboxProvider'>> = {},
+    options: ProjectScoped<Omit<PlatformFilesystemOptions, 'bucketName'>> = {},
   ): Promise<PlatformFilesystem> {
     const record = await this.filesystems.get(filesystemId);
     if (record.status !== 'ready' || !record.bucketName) {
@@ -397,7 +496,6 @@ export class MastraProject {
       id: filesystemId,
       ...options,
       bucketName: record.bucketName,
-      sandboxProvider: SANDBOX_PROVIDER,
       accessToken: this.#accessToken,
       projectId: this.projectId,
       fetch: this.#options.fetch,
@@ -442,10 +540,9 @@ export class MastraProject {
    * Starts a Platform sandbox, on E2B, and resolves once it is running. Pass `sandboxId` to
    * reattach to an existing sandbox instead of provisioning a new one.
    */
-  async createSandbox(options: ProjectScoped<SandboxOptions> = {}): Promise<PlatformSandbox> {
+  async createSandbox(options: ProjectScoped<PlatformSandboxOptions> = {}): Promise<PlatformSandbox> {
     const sandbox = new PlatformSandbox({
       ...options,
-      sandboxProvider: SANDBOX_PROVIDER,
       accessToken: this.#accessToken,
       projectId: this.projectId,
       fetch: this.#options.fetch,
@@ -460,7 +557,7 @@ export class MastraProject {
    */
   async getSandbox(
     sandboxId: string,
-    options: ProjectScoped<Omit<SandboxOptions, 'sandboxId' | 'reattach'>> = {},
+    options: ProjectScoped<Omit<PlatformSandboxOptions, 'sandboxId' | 'reattach'>> = {},
   ): Promise<PlatformSandbox> {
     if (!sandboxId) throw new Error('getSandbox: sandboxId is required');
     return this.createSandbox({ ...options, sandboxId, reattach: 'required' });

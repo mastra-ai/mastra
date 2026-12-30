@@ -14,16 +14,26 @@ import { compact, hoistRepeated, object, str, toJSONSchema } from '../schema';
 
 const PUBLISH_DESCRIPTION = 'Publish the change so call_agent uses it right away. Defaults to true.';
 
-function bodySchema(schema: unknown, omit: string[]) {
+// Shrinking the stored-agent body schemas takes ~150ms each, and the catalogue is rebuilt on every MCP request.
+const bodySchemas = new Map<unknown, JSONSchema7>();
+const OMIT = ['authorId'];
+
+function bodySchema(schema: unknown): JSONSchema7 {
+  let json = bodySchemas.get(schema);
+  if (!json) bodySchemas.set(schema, (json = buildBodySchema(schema)));
+  return structuredClone(json);
+}
+
+function buildBodySchema(schema: unknown) {
   const json = toJSONSchema(schema) ?? { type: 'object' };
   const properties = { ...(json.properties as Record<string, any>) };
-  for (const key of omit) delete properties[key];
+  for (const key of OMIT) delete properties[key];
   properties.autoPublish = { type: 'boolean', description: PUBLISH_DESCRIPTION };
   return hoistRepeated(
     compact({
       ...json,
       properties,
-      required: ((json.required ?? []) as string[]).filter(key => !omit.includes(key)),
+      required: ((json.required ?? []) as string[]).filter(key => !OMIT.includes(key)),
     }) as JSONSchema7,
   );
 }
@@ -334,18 +344,14 @@ export function addStoredAgentTools(kit: CatalogueKit) {
   addOperation(GET_STORED_AGENT_ROUTE, object({ storedAgentId }, ['storedAgentId']), (args, signal) =>
     call(GET_STORED_AGENT_ROUTE, { pathParams: { storedAgentId: args.storedAgentId } }, signal),
   );
-  addOperation(
-    CREATE_STORED_AGENT_ROUTE,
-    bodySchema(createStoredAgentBodySchema, ['authorId']),
-    async (args, signal) => {
-      await assertModelsAllowed(args, true);
-      return call(CREATE_STORED_AGENT_ROUTE, { body: withPublish(args) }, signal);
-    },
-  );
+  addOperation(CREATE_STORED_AGENT_ROUTE, bodySchema(createStoredAgentBodySchema), async (args, signal) => {
+    await assertModelsAllowed(args, true);
+    return call(CREATE_STORED_AGENT_ROUTE, { body: withPublish(args) }, signal);
+  });
   addOperation(
     UPDATE_STORED_AGENT_ROUTE,
     (() => {
-      const schema = bodySchema(updateStoredAgentBodySchema, ['authorId']);
+      const schema = bodySchema(updateStoredAgentBodySchema);
       return { ...schema, properties: { storedAgentId, ...schema.properties }, required: ['storedAgentId'] };
     })(),
     async (args, signal) => {

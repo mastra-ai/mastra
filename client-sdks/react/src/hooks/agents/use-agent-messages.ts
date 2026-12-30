@@ -70,7 +70,6 @@ export const useAgentMessages = <TData = AgentMessagesData>({
       return { ...data, messages } as AgentMessagesData as TData;
     },
     staleTime: 0,
-    gcTime: 0,
     retry: false,
     refetchOnWindowFocus: false,
     ...queryOptions,

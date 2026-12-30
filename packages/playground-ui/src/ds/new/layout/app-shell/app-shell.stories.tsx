@@ -61,7 +61,7 @@ function InstallBanner() {
         <Txt tone="ink" as="p" variant="subheading">
           Install app
         </Txt>
-        <Txt tone="muted" as="p" variant="caption" className="truncate">
+        <Txt tone="muted" as="p" variant="caption" truncate>
           Get faster access from your home screen
         </Txt>
       </div>
@@ -76,7 +76,7 @@ function InstallBanner() {
 }
 
 const crumbs = (
-  <Breadcrumb label="Breadcrumb" className="min-w-0 flex-1 overflow-hidden" listClassName="min-w-0">
+  <Breadcrumb label="Breadcrumb" className="flex-1">
     <Crumb as="span" isCurrent icon={<IconRobot />}>
       Research agent
     </Crumb>
@@ -261,7 +261,7 @@ export const WithFrameWrapper: Story = {
 };
 
 export const LightTheme: Story = {
-  globals: { backgrounds: { value: 'light' } },
+  globals: { theme: 'light' },
   render: () => (
     <TooltipProvider>
       <SidebarProvider>
@@ -278,7 +278,7 @@ export const LightTheme: Story = {
 };
 
 export const DarkTheme: Story = {
-  globals: { backgrounds: { value: 'dark' } },
+  globals: { theme: 'dark' },
   render: () => (
     <TooltipProvider>
       <SidebarProvider>

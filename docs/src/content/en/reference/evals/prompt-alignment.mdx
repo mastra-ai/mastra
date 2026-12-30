@@ -15,58 +15,58 @@ The `createPromptAlignmentScorerLLM()` function creates a scorer that evaluates 
 
 <PropertiesTable
   content={[
-  {
-    name: 'model',
-    type: 'MastraModelConfig',
-    description: 'The language model to use for evaluating prompt-response alignment',
-    required: true,
-  },
-  {
-    name: 'options',
-    type: 'PromptAlignmentOptions',
-    description: 'Configuration options for the scorer',
-    required: false,
-    children: [
-      {
-        name: 'scale',
-        type: 'number',
-        description: 'Scale factor to multiply the final score (default: 1)',
-        required: false,
-      },
-      {
-        name: 'evaluationMode',
-        type: "'user' | 'system' | 'both'",
-        description:
-          "Evaluation mode - 'user' evaluates user prompt alignment only, 'system' evaluates system compliance only, 'both' evaluates both with weighted scoring (default: 'both')",
-        required: false,
-      },
-      {
-        name: 'includeConversationHistory',
-        type: 'boolean | { maxMessages?: number }',
-        description:
-          'Include prior conversation turns from the agent memory in the judge prompt so short replies are scored in context (default: false). Pass an object to cap how many recent messages are included (default: 10). Only applies to agent runs that carry remembered messages.',
-        required: false,
-      },
-    ],
-  },
-]}
+    {
+      name: 'model',
+      type: 'MastraModelConfig',
+      description: 'The language model to use for evaluating prompt-response alignment',
+      required: true,
+    },
+    {
+      name: 'options',
+      type: 'PromptAlignmentOptions',
+      description: 'Configuration options for the scorer',
+      required: false,
+      children: [
+        {
+          name: 'scale',
+          type: 'number',
+          description: 'Scale factor to multiply the final score (default: 1)',
+          required: false,
+        },
+        {
+          name: 'evaluationMode',
+          type: "'user' | 'system' | 'both'",
+          description:
+            "Evaluation mode - 'user' evaluates user prompt alignment only, 'system' evaluates system compliance only, 'both' evaluates both with weighted scoring (default: 'both')",
+          required: false,
+        },
+        {
+          name: 'includeConversationHistory',
+          type: 'boolean | { maxMessages?: number }',
+          description:
+            'Include prior conversation turns from the agent memory in the judge prompt so short replies are scored in context (default: false). Pass an object to cap how many recent messages are included (default: 10). Only applies to agent runs that carry remembered messages.',
+          required: false,
+        },
+      ],
+    },
+  ]}
 />
 
 ## `.run()` returns
 
 <PropertiesTable
   content={[
-  {
-    name: 'score',
-    type: 'number',
-    description: 'Multi-dimensional alignment score between 0 and scale (default 0-1)',
-  },
-  {
-    name: 'reason',
-    type: 'string',
-    description: 'Human-readable explanation of the prompt alignment evaluation with detailed breakdown',
-  },
-]}
+    {
+      name: 'score',
+      type: 'number',
+      description: 'Multi-dimensional alignment score between 0 and scale (default 0-1)',
+    },
+    {
+      name: 'reason',
+      type: 'string',
+      description: 'Human-readable explanation of the prompt alignment evaluation with detailed breakdown',
+    },
+  ]}
 />
 
 `.run()` returns a result in the following shape:
@@ -115,7 +115,7 @@ You can customize the Prompt Alignment Scorer by adjusting the scale parameter a
 
 ```typescript
 const scorer = createPromptAlignmentScorerLLM({
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   options: {
     scale: 10, // Score from 0-10 instead of 0-1
     evaluationMode: 'both', // 'user', 'system', or 'both' (default)
@@ -131,7 +131,7 @@ Set `includeConversationHistory` to give the judge the prior turns from the agen
 
 ```typescript
 const scorer = createPromptAlignmentScorerLLM({
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   options: {
     evaluationMode: 'user',
     includeConversationHistory: { maxMessages: 6 }, // or `true` for the last 10 messages
@@ -294,24 +294,24 @@ const agent = new Agent({
   id: 'coding-assistant',
   name: 'CodingAssistant',
   instructions: 'You are a helpful coding assistant. Always provide working code examples.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
 })
 
 // Evaluate comprehensive alignment (default)
 const scorer = createPromptAlignmentScorerLLM({
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   options: { evaluationMode: 'both' }, // Evaluates both user intent and system guidelines
 })
 
 // Evaluate just user satisfaction
 const userScorer = createPromptAlignmentScorerLLM({
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   options: { evaluationMode: 'user' }, // Focus only on user request fulfillment
 })
 
 // Evaluate system compliance
 const systemScorer = createPromptAlignmentScorerLLM({
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   options: { evaluationMode: 'system' }, // Check adherence to system instructions
 })
 
@@ -363,7 +363,7 @@ for (const agent of agents) {
 import { createPromptAlignmentScorerLLM } from '@mastra/evals/scorers/prebuilt'
 
 const scorer = createPromptAlignmentScorerLLM({
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
 })
 
 // Evaluate a code generation task
@@ -392,7 +392,7 @@ const result = await scorer.run({
 ```typescript
 // Configure scale and evaluation mode
 const scorer = createPromptAlignmentScorerLLM({
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   options: {
     scale: 10, // Score from 0-10 instead of 0-1
     evaluationMode: 'both', // 'user', 'system', or 'both' (default)
@@ -401,13 +401,13 @@ const scorer = createPromptAlignmentScorerLLM({
 
 // User-only evaluation - focus on user satisfaction
 const userScorer = createPromptAlignmentScorerLLM({
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   options: { evaluationMode: 'user' },
 })
 
 // System-only evaluation - focus on compliance
 const systemScorer = createPromptAlignmentScorerLLM({
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   options: { evaluationMode: 'system' },
 })
 
@@ -442,7 +442,7 @@ In this example, the response fully addresses the user's prompt with all require
 import { createPromptAlignmentScorerLLM } from '@mastra/evals/scorers/prebuilt'
 
 const scorer = createPromptAlignmentScorerLLM({
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
 })
 
 const inputMessages = [
@@ -490,7 +490,7 @@ In this example, the response addresses the core intent but misses some requirem
 import { createPromptAlignmentScorerLLM } from '@mastra/evals/scorers/prebuilt'
 
 const scorer = createPromptAlignmentScorerLLM({
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
 })
 
 const inputMessages = [
@@ -531,7 +531,7 @@ In this example, the response fails to address the user's specific requirements.
 import { createPromptAlignmentScorerLLM } from '@mastra/evals/scorers/prebuilt'
 
 const scorer = createPromptAlignmentScorerLLM({
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
 })
 
 const inputMessages = [
@@ -575,7 +575,7 @@ Evaluates how well the response addresses the user's request, ignoring system in
 
 ```typescript title="src/example-user-mode.ts"
 const scorer = createPromptAlignmentScorerLLM({
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   options: { evaluationMode: 'user' },
 })
 
@@ -607,7 +607,7 @@ Evaluates compliance with system behavioral guidelines and constraints:
 
 ```typescript title="src/example-system-mode.ts"
 const scorer = createPromptAlignmentScorerLLM({
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   options: { evaluationMode: 'system' },
 })
 
@@ -639,7 +639,7 @@ Evaluates user intent fulfillment and system compliance together in a single ana
 
 ```typescript title="src/example-both-mode.ts"
 const scorer = createPromptAlignmentScorerLLM({
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   options: { evaluationMode: 'both' }, // This is the default
 })
 

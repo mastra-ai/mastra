@@ -39,16 +39,65 @@ const workspace = new Workspace({
   }),
 })
 
-export const agent = new Agent({
+export const devAgent = new Agent({
   id: 'dev-agent',
   name: 'Development agent',
   instructions: 'You are a helpful development assistant.',
-  model: 'anthropic/claude-sonnet-4-6',
+  model: '__ROUTER_ANTHROPIC_MODEL_SONNET__',
   workspace,
 })
 ```
 
+Register the agent on the Mastra instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { devAgent } from './agents/dev-agent'
+
+export const mastra = new Mastra({
+  agents: { devAgent },
+})
+```
+
 The provider creates a remote sandbox when the workspace starts. Pass `sandboxId` to reconnect to an existing sandbox instead.
+
+## Verify the setup
+
+Run one command in the sandbox through the registered agent's workspace.
+
+Add the credentials to `.env`:
+
+```bash title=".env"
+CLOUDFLARE_SANDBOX_BRIDGE_URL=https://your-bridge.your-subdomain.workers.dev
+CLOUDFLARE_SANDBOX_API_KEY=your-bridge-api-key
+```
+
+Create a script next to the `src/mastra` directory:
+
+```typescript title="src/verify-sandbox.ts"
+import { mastra } from './mastra'
+
+const workspace = await mastra.getAgent('devAgent').getWorkspace()
+if (!workspace?.sandbox?.executeCommand) {
+  throw new Error('The agent has no sandbox')
+}
+
+await workspace.init()
+try {
+  const result = await workspace.sandbox.executeCommand('echo', ['Sandbox works'])
+  console.log(result.stdout.trim())
+} finally {
+  await workspace.destroy()
+}
+```
+
+Run it:
+
+```bash
+npx tsx --env-file=.env src/verify-sandbox.ts
+```
+
+The script prints `Sandbox works`. `workspace.init()` starts the sandbox and `workspace.destroy()` removes it afterward.
 
 ## Execute commands
 
@@ -139,63 +188,63 @@ For execution sessions, use the `CloudflareSandboxBridgeClient` methods (`create
 
 <PropertiesTable
   content={[
-  {
-    name: 'baseUrl',
-    type: 'string',
-    description: 'URL of the deployed Cloudflare Sandbox Bridge Worker.',
-  },
-  {
-    name: 'apiToken',
-    type: 'string',
-    description: "Bearer token matching the Worker's SANDBOX_API_KEY secret.",
-    isOptional: true,
-  },
-  {
-    name: 'sandboxId',
-    type: 'string',
-    description: 'Existing Cloudflare sandbox ID to reconnect to instead of creating a sandbox.',
-    isOptional: true,
-  },
-  {
-    name: 'id',
-    type: 'string',
-    description: 'Stable Mastra identifier. Defaults to a generated UUID-based value.',
-    isOptional: true,
-  },
-  {
-    name: 'name',
-    type: 'string',
-    description: 'Human-readable sandbox name.',
-    isOptional: true,
-    defaultValue: 'Cloudflare Sandbox',
-  },
-  {
-    name: 'env',
-    type: 'Record<string, string>',
-    description: 'Environment variables applied to every command.',
-    isOptional: true,
-  },
-  {
-    name: 'workingDirectory',
-    type: 'string',
-    description:
-      'Default directory for command execution when no per-command `cwd` is given. A per-command `cwd` always wins.',
-    isOptional: true,
-  },
-  {
-    name: 'commandTimeout',
-    type: 'number',
-    description: 'Default command timeout in milliseconds.',
-    isOptional: true,
-    defaultValue: '300000',
-  },
-  {
-    name: 'instructions',
-    type: 'string | ((options) => string)',
-    description: 'Custom instructions returned by getInstructions().',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'baseUrl',
+      type: 'string',
+      description: 'URL of the deployed Cloudflare Sandbox Bridge Worker.',
+    },
+    {
+      name: 'apiToken',
+      type: 'string',
+      description: "Bearer token matching the Worker's SANDBOX_API_KEY secret.",
+      isOptional: true,
+    },
+    {
+      name: 'sandboxId',
+      type: 'string',
+      description: 'Existing Cloudflare sandbox ID to reconnect to instead of creating a sandbox.',
+      isOptional: true,
+    },
+    {
+      name: 'id',
+      type: 'string',
+      description: 'Stable Mastra identifier. Defaults to a generated UUID-based value.',
+      isOptional: true,
+    },
+    {
+      name: 'name',
+      type: 'string',
+      description: 'Human-readable sandbox name.',
+      isOptional: true,
+      defaultValue: 'Cloudflare Sandbox',
+    },
+    {
+      name: 'env',
+      type: 'Record<string, string>',
+      description: 'Environment variables applied to every command.',
+      isOptional: true,
+    },
+    {
+      name: 'workingDirectory',
+      type: 'string',
+      description:
+        'Default directory for command execution when no per-command `cwd` is given. A per-command `cwd` always wins.',
+      isOptional: true,
+    },
+    {
+      name: 'commandTimeout',
+      type: 'number',
+      description: 'Default command timeout in milliseconds.',
+      isOptional: true,
+      defaultValue: '300000',
+    },
+    {
+      name: 'instructions',
+      type: 'string | ((options) => string)',
+      description: 'Custom instructions returned by getInstructions().',
+      isOptional: true,
+    },
+  ]}
 />
 
 ## Lifecycle behavior

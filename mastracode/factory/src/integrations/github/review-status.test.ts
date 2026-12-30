@@ -14,6 +14,7 @@ const ref: PullRequestRef = {
   sourceId: 'acme/app',
   pullRequestId: '7',
 };
+const ANIMATION = { url: 'https://example.test/r.png', width: 204 };
 const BOT = 'factory[bot]';
 const isFactory = (login: string | null | undefined) => login === BOT;
 
@@ -69,11 +70,11 @@ function state(overrides: Partial<ReviewStatusState> = {}): ReviewStatusState {
 }
 
 function step(overrides: Partial<ReviewStatusState> = {}, extra: Partial<ReviewStatusStep> = {}): ReviewStatusStep {
-  return { state: state(overrides), reviewerName: 'Shipyard', gifUrl: 'https://example.test/r.gif', ...extra };
+  return { state: state(overrides), reviewerName: 'Shipyard', animation: ANIMATION, ...extra };
 }
 
 function existing(id: string, recorded: ReviewStatusState, author = BOT): PullRequestComment {
-  return comment_(id, author, renderReviewStatusComment({ state: recorded, reviewerName: 'Shipyard', gifUrl: 'x' }));
+  return comment_(id, author, renderReviewStatusComment({ state: recorded, reviewerName: 'Shipyard', animation: ANIMATION }));
 }
 
 describe('publishReviewStatus', () => {
@@ -102,7 +103,7 @@ describe('publishReviewStatus', () => {
         {
           stats: async recorded => {
             seenStartedAt = recorded.startedAt;
-            return { verdict: 'approve', durationMs: 60_000 };
+            return { review: { label: 'approve', sentBack: false, verdict: true }, durationMs: 60_000 };
           },
         },
       ),

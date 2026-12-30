@@ -4,15 +4,16 @@ import type { FactoryTransitionResult } from '@internal/factory-contract';
 import { isRunFenceConflictError, runOutsideRunFenceScope } from '@mastra/core/storage';
 import { boardForWorkItem } from '../boards/index.js';
 import { startsInAutoPhase } from '../boards/phase-automation.js';
-import { pendingPhaseOutcome } from '../boards/phase-outcomes.js';
+import { outcomeStays, pendingPhaseOutcome } from '../boards/phase-outcomes.js';
 import { toBoardSource } from '../boards/project-boards.js';
 import { moveCardToBoard } from '../boards/relocate.js';
 import { FactoryRuleRejectedError } from '../rules/dispatch-errors.js';
 import { applyPhaseOutcome } from '../rules/phase-outcome-move.js';
 import { failureLabel } from '../rules/public-failure-reason.js';
+import { isTerminalRunFailure, retryBackoff } from '../rules/run-retry-policy.js';
 import { markRunInterrupted } from '../rules/transition-service.js';
 import type { FactoryTransitionRequest } from '../rules/transition-service.js';
-import type { Card, FactoryRunBindingRecord } from '../storage/domains/work-items/base.js';
+import type { Card, FactoryPendingStartRecord, FactoryRunBindingRecord } from '../storage/domains/work-items/base.js';
 import { FIRST_RECORDS_ERA } from '../storage/domains/work-items/board-engine-era.js';
 import {
   boardRunId,
@@ -26,6 +27,7 @@ import type { FactoryBoardWorkflow, FactoryCardRunRecord, FactoryCardRunState } 
 import type {
   FactoryBoardEngine,
   FactoryBoardEngineContext,
+  FactoryBoardRun,
   FactoryBoardEngineFactory,
   FactoryCardPlacement,
   FactoryCardPlacementResult,
@@ -34,6 +36,7 @@ import type {
   FactoryCardStop,
   FactoryStoppedBy,
   FactoryRunFailure,
+  FactoryRunRetry,
   FactorySubmittedMove,
 } from './engine.js';
 
@@ -53,6 +56,15 @@ const RUN_TAKEN_ERROR_IDS = new Set(['WORKFLOW_RUN_NOT_SUSPENDED', 'WORKFLOW_RES
 const INTERRUPT_WAIT_MS = 120_000;
 /** How long a card may be `running` or `probing` before the sweeper looks at it. */
 const RUNNING_DEADLINE_MS = 6 * 60 * 60_000;
+/**
+ * How long after a failed run's retry is due the sweep looks whether it started: the dispatcher
+ * claims a due run within a poll, and a host's kickoff is opened again as the failure is told.
+ */
+const RETRY_START_GRACE_MS = 60_000;
+/** Kickoff statuses `reopenPendingStart` opens again: handed to a host, legacy `running`, or still leased. */
+const REOPENABLE = new Set<FactoryPendingStartRecord['status']>(['sent', 'running', 'leased']);
+/** A kickoff opened again and waiting for the dispatcher (a leased one at the failed attempt is still that attempt). */
+const REOPENED: ReadonlySet<string> = new Set(['pending', 'retry']);
 const PROBING_DEADLINE_MS = 30 * 60_000;
 /** A phase run the dispatcher still has to start, start again, or see end. */
 const UNSETTLED_DECISIONS = ['pending', 'leased', 'retry'] as const;
@@ -77,8 +89,13 @@ type PendingInput =
     }
   | {
       runEnded: FactoryRunEndedBinding;
-      /** Whether the card's phase holds an outcome for the engine to move it by. */
-      answer?: { outcome: boolean } | { error: unknown };
+      /** A host's kickoff for the ended run, which the engine opens again for a probe. */
+      kickoff?: FactoryPendingStartRecord;
+      /**
+       * Whether the card's phase holds an outcome for the engine to move it by, and whether the end
+       * started a probe the engine opens the host's kickoff again for.
+       */
+      answer?: { outcome: boolean; probe?: true } | { error: unknown };
     }
   | {
       runPaused: FactoryRunEndedBinding;
@@ -90,7 +107,7 @@ type PendingInput =
   | {
       runFailed: FactoryCardSeat;
       failure: FactoryRunFailure;
-      answer?: { heard: true } | { error: unknown };
+      answer?: { verdict?: FactoryRunRetry } | { error: unknown };
     }
   | {
       runStopped: FactoryCardStop;
@@ -99,9 +116,15 @@ type PendingInput =
       answer?: { heard: true } | { error: unknown };
     }
   | {
+      runRetried: FactoryCardStop;
+      answer?: { heard: true } | { error: unknown };
+    }
+  | {
       /** A sweep found the card's record past `deadlineAt`; the card's active seats, newest first. */
       deadline: CardAddress;
       deadlineAt: number;
+      /** When the sweep found the card past its deadline. */
+      sweptAt: number;
       bindings: FactoryRunBindingRecord[];
       /** The run end it told the card's run of, when the card holds an outcome to move it by. */
       answer?: DeadlineAnswer | { error: unknown };
@@ -126,11 +149,13 @@ function addressOf(pending: PendingInput): CardAddress {
         ? pending.runFailed
         : 'runStopped' in pending
           ? pending.runStopped
-          : 'deadline' in pending
-            ? pending.deadline
-            : 'adopt' in pending
-              ? pending.adopt
-              : pending.request;
+          : 'runRetried' in pending
+            ? pending.runRetried
+            : 'deadline' in pending
+              ? pending.deadline
+              : 'adopt' in pending
+                ? pending.adopt
+                : pending.request;
 }
 
 /** The record a board run's stored snapshot holds for its card. */
@@ -154,6 +179,11 @@ function sameVisit(previous: FactoryCardRunRecord, board: string, phase: string)
   return previous.phase === phase && previous.board === board;
 }
 
+/** Whether the input's answer lives only in the card's run (a failure's verdict, a retry's reset), not in a committed move. */
+function holdsOnlyInRun(pending: PendingInput): boolean {
+  return 'runFailed' in pending || 'runRetried' in pending;
+}
+
 /** What the record keeps whatever the card does next: the last outcome, and the inputs already heard. */
 function carried(previous: FactoryCardRunRecord): Partial<FactoryCardRunRecord> {
   return {
@@ -163,6 +193,17 @@ function carried(previous: FactoryCardRunRecord): Partial<FactoryCardRunRecord> 
     ...(previous.countedFailures ? { countedFailures: previous.countedFailures } : {}),
     ...(previous.runKey !== undefined ? { runKey: previous.runKey } : {}),
   };
+}
+
+/**
+ * Whether a failed attempt the record counted runs again: when the record set the card going again
+ * for it, at the time it named. Read from the record, a failure told twice gets the same answer,
+ * and one told after the card did anything else since gets none.
+ */
+function retryVerdict(record: FactoryCardRunRecord, failure: FactoryRunFailure): FactoryRunRetry {
+  return record.state === 'running' && record.attempts === failure.attempt && record.retryAt !== undefined
+    ? { retryAt: new Date(record.retryAt) }
+    : { retry: false };
 }
 
 /** The failed attempts counted in this visit of the phase; a phase entered anew starts with none. */
@@ -230,8 +271,11 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     if (next.state !== 'running' && next.state !== 'probing') return rest;
     // An input that sets a deadline of its own (a sweep giving a live run more time) keeps it.
     if (set !== undefined && set !== previous.deadlineAt) return next;
-    // The same state of the same run keeps its deadline; a run started again in the phase gets its own.
+    // The same state of the same run keeps its deadline; a run started again in the phase gets its own,
+    // and so does a run taken on again after another engine ran the card.
+    const era = this.#context.era?.();
     const stays =
+      (era === undefined || (previous.era ?? FIRST_RECORDS_ERA) === era) &&
       previous.state === next.state &&
       previous.deadlineAt !== undefined &&
       previous.runKey === next.runKey &&
@@ -253,8 +297,13 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     if ('runEnded' in pending) {
       if (pending.runEnded.workItemId !== workItemId) return undefined;
       try {
-        const next = await this.#stateAfterRunEnd(pending.runEnded, state);
-        pending.answer = { outcome: next?.state === 'running' && next.lastOutcome !== undefined };
+        const next = await this.#stateAfterRunEnd(pending.runEnded, state, pending.kickoff);
+        pending.answer = {
+          outcome: next?.state === 'running' && next.lastOutcome !== undefined,
+          ...(pending.kickoff && next?.state === 'probing' && state.state !== 'probing'
+            ? { probe: true as const }
+            : {}),
+        };
         return next;
       } catch (error) {
         pending.answer = { error };
@@ -264,8 +313,9 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     if ('runFailed' in pending) {
       if (pending.runFailed.workItemId !== workItemId) return undefined;
       try {
-        const next = await this.#stateAfterRunFailure(pending.runFailed, pending.failure, state);
-        pending.answer = { heard: true };
+        const answer: { verdict?: FactoryRunRetry } = {};
+        const next = await this.#stateAfterRunFailure(pending.runFailed, pending.failure, state, answer);
+        pending.answer = answer;
         return next;
       } catch (error) {
         pending.answer = { error };
@@ -288,6 +338,17 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
       if (pending.runStopped.workItemId !== workItemId) return undefined;
       try {
         const next = await this.#stateAfterRunStop(pending.runStopped, state);
+        pending.answer = { heard: true };
+        return next;
+      } catch (error) {
+        pending.answer = { error };
+        return undefined;
+      }
+    }
+    if ('runRetried' in pending) {
+      if (pending.runRetried.workItemId !== workItemId) return undefined;
+      try {
+        const next = await this.#stateAfterRunRetry(pending.runRetried, state);
         pending.answer = { heard: true };
         return next;
       } catch (error) {
@@ -319,7 +380,7 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     }
     if (pending.request.workItemId !== workItemId) return undefined;
     try {
-      const result = await context.transitionService.transition(pending.request);
+      const result = await context.transitionService.transition(pending.request, state);
       pending.answer = { result };
       return await this.#stateAfterMove(pending.request, result, state);
     } catch (error) {
@@ -353,13 +414,27 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
    * Tells the card's run that a run of its session ended. With an outcome on the card's phase, the
    * card moves by it: the move is requested through the engine Factory holds once the card's run
    * has answered, so it reaches that run as one more input (and a wrapping engine sees it). With
-   * none, the card's run counts the end: the first leaves the card probing, while the dispatcher
-   * runs the phase once more, and the second leaves it needing attention.
+   * none, the card's run counts the end: the first leaves the card probing, while the phase runs
+   * once more asking the agent for its outcome, and the second leaves it needing attention. The
+   * dispatcher runs a probe of a run it started; a host's (`startAgain`) the engine opens its
+   * kickoff again for, and an end of a host's attempt a later one took over from changes nothing.
    */
   async runEnded(binding: FactoryRunEndedBinding, engine: Pick<FactoryBoardEngine, 'requestMove'>): Promise<boolean> {
-    const pending = { runEnded: binding } satisfies PendingInput as Extract<PendingInput, { runEnded: unknown }>;
+    let kickoff: FactoryPendingStartRecord | undefined;
+    if (binding.startAgain) {
+      kickoff = await this.#hostedKickoff(binding, binding.startAgain.attempt);
+      if (!kickoff) return false;
+    }
+    // A host may name its run's ends its own way, or not at all; the kickoff and its attempt name
+    // the end the card counts, so a report told again counts once.
+    const ended = kickoff ? { ...binding, runEnd: `${kickoff.kickoffKey}:${kickoff.attempts}` } : binding;
+    const pending = { runEnded: ended, ...(kickoff ? { kickoff } : {}) } satisfies PendingInput as Extract<
+      PendingInput,
+      { runEnded: unknown }
+    >;
     await this.#ask(binding, pending);
     if (pending.answer && 'error' in pending.answer) throw pending.answer.error;
+    if (kickoff && pending.answer?.probe) await this.#startAgain(kickoff, kickoff.attempts, new Date());
     if (!pending.answer?.outcome) return false;
     return applyPhaseOutcome(
       { storage: this.#context.workItems, boards: this.#context.boards, boardEngine: engine },
@@ -454,16 +529,70 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
   }
 
   /**
-   * Tells the card's run that an attempt at running its phase failed: it counts the attempt, and
-   * the last one leaves the card needing attention, with the failure's label as the reason.
+   * Tells the card's run that an attempt at running its phase failed, and answers whether the phase
+   * runs again. The run counts the attempt and decides: another attempt after a backoff, or, for
+   * the last attempt or a failure no attempt can fix, none, leaving the card needing attention with
+   * the failure's label as the reason. Told again, it answers as it did the first time. A failure
+   * that isn't the card's current run's changes nothing and gets no answer; one of a run a person
+   * stopped gets no retry.
    */
-  async runFailed(seat: FactoryCardSeat, failure: FactoryRunFailure): Promise<void> {
-    const pending = { runFailed: seat, failure } satisfies PendingInput as Extract<
-      PendingInput,
-      { runFailed: unknown }
-    >;
+  async runFailed(seat: FactoryCardSeat, failure: FactoryRunFailure): Promise<FactoryRunRetry | undefined> {
+    const { startAgain } = failure;
+    let kickoff: FactoryPendingStartRecord | undefined;
+    if (startAgain) {
+      // A late report of an attempt a later one took over from, or of a run whose seat was given up,
+      // isn't the card's run's.
+      kickoff = await this.#hostedKickoff({ ...seat, id: startAgain.bindingId }, failure.attempt);
+      if (!kickoff) return undefined;
+    }
+    const pending = {
+      runFailed: seat,
+      // A host may name its run's attempts its own way; the kickoff names the run the card knows.
+      failure: kickoff ? { ...failure, decisionId: kickoff.kickoffKey, runKey: kickoff.kickoffKey } : failure,
+    } satisfies PendingInput as Extract<PendingInput, { runFailed: unknown }>;
     await this.#ask(seat, pending);
     if (pending.answer && 'error' in pending.answer) throw pending.answer.error;
+    const verdict = pending.answer?.verdict;
+    if (kickoff && verdict && 'retryAt' in verdict) await this.#startAgain(kickoff, failure.attempt, verdict.retryAt);
+    return verdict;
+  }
+
+  /**
+   * The kickoff a host's run on `binding` was started by, while it is still on `attempt` and its
+   * seat is still active: a later attempt, or a seat given up, makes the host's report a late one.
+   */
+  async #hostedKickoff(
+    binding: Pick<FactoryRunEndedBinding, 'id' | 'orgId' | 'factoryProjectId' | 'workItemId'>,
+    attempt: number,
+  ): Promise<FactoryPendingStartRecord | undefined> {
+    const [kickoff] =
+      (await this.#context.workItems.listPendingStarts?.(binding.orgId, binding.factoryProjectId, {
+        bindingId: binding.id,
+      })) ?? [];
+    if (!kickoff || kickoff.attempts !== attempt) return undefined;
+    const seats = await this.#context.workItems.listRunBindings?.(
+      binding.orgId,
+      binding.factoryProjectId,
+      binding.workItemId,
+    );
+    return seats?.some(seat => seat.id === binding.id && seat.status === 'active') ? kickoff : undefined;
+  }
+
+  /**
+   * Opens a host's kickoff again for the attempt after `attempt`, and tells the dispatcher it has a
+   * run to start. Opened only once per attempt, so a failure told again starts nothing more.
+   */
+  async #startAgain(kickoff: FactoryPendingStartRecord, attempt: number, availableAt: Date): Promise<boolean> {
+    const reopened = await this.#context.workItems.reopenPendingStart?.({
+      orgId: kickoff.orgId,
+      factoryProjectId: kickoff.factoryProjectId,
+      bindingId: kickoff.bindingId,
+      attempt,
+      availableAt,
+      now: new Date(),
+    });
+    if (reopened) this.#context.startsQueued?.();
+    return reopened !== null && reopened !== undefined;
   }
 
   /**
@@ -476,6 +605,16 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
       { runStopped: unknown }
     >;
     await this.#ask(stop, pending);
+    if (pending.answer && 'error' in pending.answer) throw pending.answer.error;
+  }
+
+  /**
+   * Tells the card's run that a person retried its failed phase run: the card runs again, with the
+   * attempts a first run gets.
+   */
+  async runRetried(retry: FactoryCardStop): Promise<void> {
+    const pending = { runRetried: retry } satisfies PendingInput as Extract<PendingInput, { runRetried: unknown }>;
+    await this.#ask(retry, pending);
     if (pending.answer && 'error' in pending.answer) throw pending.answer.error;
   }
 
@@ -537,6 +676,7 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     card: CardAddress,
     role: string,
     skill: string | undefined,
+    entered: number | undefined,
   ): Promise<{ state: 'running' | 'awaiting_approval' | 'awaiting_start'; runKey?: string }> {
     if (await this.#context.runs?.parked?.({ ...card, role })) return { state: 'awaiting_approval' };
     const decisions =
@@ -551,6 +691,25 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     );
     const going = runs.find(record => record.status !== 'proposed');
     if (going) return { state: 'running', runKey: String(going.decision.idempotencyKey) };
+    // So is a phase kickoff queued, being started or waiting to start again on this role's seat, or
+    // one a host took and whose run it hasn't reported ended.
+    const starts = await this.#context.workItems.listPendingStarts?.(card.orgId, card.factoryProjectId, {
+      statuses: ['pending', 'leased', 'retry', 'running'],
+    });
+    if (starts?.length) {
+      const seats = await this.#context.workItems.listRunBindings?.(card.orgId, card.factoryProjectId, card.workItemId);
+      const seat = seats?.find(binding => binding.status === 'active' && binding.role === role);
+      // A role's seat outlives a phase: only a kickoff queued since the card entered this phase is this phase's.
+      const start =
+        seat &&
+        starts.find(
+          record =>
+            record.bindingId === seat.id &&
+            record.message !== null &&
+            (entered === undefined || record.createdAt.getTime() >= entered),
+        );
+      if (start) return { state: 'running', runKey: start.kickoffKey };
+    }
     // A run with no decision behind it (a person's turn with the phase's session) has no key to
     // name: until a move names one, a Stop or failure told of a run in this phase is the card's.
     if (await this.#context.runs?.inFlight(card)) return { state: 'running' };
@@ -573,10 +732,12 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     // recognised as applied, and a run end or failure told twice is still counted once.
     const { runKey: _replaced, ...heard } = carried(previous);
     if (kind !== 'working') return { ...heard, state: kind, phase, board, probes: 0 };
-    const role = definition.roleForPhase(phase);
+    const role = definition.contextForPhase(phase);
     const spec = definition.phases[phase];
     const skill = spec?.kind === 'working' ? spec.runner.skill : undefined;
-    const run = role ? await this.#adoptedRun(card, role, skill) : { state: 'awaiting_start' as const };
+    const entry = item.stageHistory?.findLast(visit => visit.stage === phase && visit.exitedAt === undefined);
+    const entered = entry ? Date.parse(entry.enteredAt) : undefined;
+    const run = role ? await this.#adoptedRun(card, role, skill, entered) : { state: 'awaiting_start' as const };
     return { ...heard, ...run, phase, board, probes: 0 };
   }
 
@@ -591,11 +752,29 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
       runKey: _run,
       board: _board,
       era: _era,
+      retryAt: _retryAt,
       ...state
     } = recorded;
     return state;
   }
   /** The card's run's whole last record, internal keys included. */
+  async boardRuns(workItemIds: readonly string[]): Promise<ReadonlyMap<string, FactoryBoardRun>> {
+    const ids = [...new Set(workItemIds)];
+    const records = await Promise.all(ids.map(workItemId => this.#recorded({ workItemId })));
+    const runs = new Map<string, FactoryBoardRun>();
+    ids.forEach((workItemId, index) => {
+      const record = records[index];
+      if (!record?.state) return;
+      runs.set(workItemId, {
+        state: record.state,
+        ...(record.runKey !== undefined ? { runKey: record.runKey } : {}),
+        ...(record.attempts !== undefined ? { attempts: record.attempts } : {}),
+        ...(record.retryAt !== undefined ? { retryAt: new Date(record.retryAt) } : {}),
+      });
+    });
+    return runs;
+  }
+
   async #recorded(card: CardRef): Promise<FactoryCardRunRecord | undefined> {
     if (!this.workflow.mastra) return undefined;
     const run = await this.workflow.getWorkflowRunById(boardRunId(card.workItemId), { withNestedWorkflows: false });
@@ -639,11 +818,9 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     };
     if (kind !== 'working') return { state: kind, phase, board, probes: 0, ...kept };
     // The dispatcher's own rule for a run that starts without a person. Whether an outside author's
-    // pull request event moves the card here at all is the project's routes' call (`actor.trusted`);
-    // a run an older release marked as an outside author's still waits for a person, as it does there.
+    // pull request event moves the card here at all is the project's routes' call (`actor.trusted`).
     const goAhead =
       run !== undefined &&
-      run.untrustedPullRequestEvent !== true &&
       (request.actor.type === 'human' ||
         request.actor.type === 'agent' ||
         item.autonomyArmedAt != null ||
@@ -659,7 +836,11 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
   async #stateAfterRunEnd(
     binding: FactoryRunEndedBinding,
     previous: FactoryCardRunRecord,
+    kickoff?: FactoryPendingStartRecord,
   ): Promise<FactoryCardRunRecord | undefined> {
+    // A host's run, read again now that the report reached the card: a later attempt that took over
+    // while it waited, or a seat given up, makes it a late report, whatever it says about the outcome.
+    if (kickoff && !(await this.#hostedKickoff(binding, kickoff.attempts))) return undefined;
     const item = await this.#context.workItems.get({ orgId: binding.orgId, id: binding.workItemId });
     const phase = item?.stages.length === 1 ? item.stages[0] : undefined;
     if (!item || !phase) return undefined;
@@ -683,11 +864,19 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
           : {}),
     };
     const outcome = pendingPhaseOutcome(board, item);
-    if (outcome) return { state: 'running', ...at, probes, lastOutcome: outcome.outcome, ...counted };
+    if (outcome && !outcomeStays(board, item, outcome))
+      return { state: 'running', ...at, probes, lastOutcome: outcome.outcome, ...counted };
+    // An outcome the phase's exit tool reported that keeps the card here ended the phase all the
+    // same: the card waits for what moves it on (a rule on the change request the tool opened,
+    // say), not another run.
+    if (outcome?.exitTool !== undefined) {
+      return { state: 'awaiting_start', ...at, probes, lastOutcome: outcome.outcome, ...counted };
+    }
+    // Any other outcome that keeps the card in place ends the run like no outcome at all.
     // An end already counted, even on the phase the card has since left, and an end of a session
     // that doesn't work this phase, say nothing about how the phase is going.
     if (binding.runEnd !== undefined && heard.includes(binding.runEnd)) return undefined;
-    if (board.roleForPhase(phase) !== binding.role) return undefined;
+    if (board.contextForPhase(phase) !== binding.role) return undefined;
     const kept = previous.lastOutcome ? { lastOutcome: previous.lastOutcome } : {};
     // Nobody runs a phase again that doesn't name how it ends (a goal or an exit tool): its run
     // just ended, nothing is probed, and its next run waits for a person.
@@ -695,20 +884,44 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     if (definition?.kind !== 'working' || !(definition.runner.goal || definition.exitTool)) {
       return { state: 'awaiting_start', ...at, probes, ...kept, ...counted };
     }
+    const exitTool = definition.exitTool;
     // Only a teller that decides whether the phase is run again says how it is going; an end
     // nobody follows up (a person's chat turn with the session, or an end the dispatcher lets
     // stand) stays uncounted, so the teller that does follow up is still heard.
-    if (binding.runsAgain === undefined) return undefined;
+    const runsAgain = kickoff ? true : binding.runsAgain;
+    if (runsAgain === undefined) return undefined;
     // A second run is the probe. Without one, whatever the count, nothing is working the phase.
-    const probed = binding.runsAgain && probes === 0;
+    const probed = runsAgain && probes === 0;
+    const now = Date.now();
     return {
       ...at,
       probes: probes + 1,
       ...kept,
       ...counted,
       ...(probed
-        ? { state: 'probing' as const }
-        : { state: 'needs_attention' as const, reason: probes === 0 ? NOT_RUN_AGAIN_REASON : NO_OUTCOME_REASON }),
+        ? {
+            state: 'probing' as const,
+            // The engine opens the host's kickoff again itself, so the sweep looks soon after, as it
+            // does for a failed attempt: the probe has started by then, or opening it was lost.
+            ...(kickoff
+              ? {
+                  runKey: kickoff.kickoffKey,
+                  attempts: kickoff.attempts,
+                  retryAt: now,
+                  deadlineAt: now + RETRY_START_GRACE_MS,
+                }
+              : {}),
+          }
+        : {
+            state: 'needs_attention' as const,
+            reason: exitTool
+              ? probes === 0
+                ? `The agent's run ended before ${exitTool.id} ended the phase, and it will not be run again.`
+                : `The agent's run ended twice before ${exitTool.id} ended the phase.`
+              : probes === 0
+                ? NOT_RUN_AGAIN_REASON
+                : NO_OUTCOME_REASON,
+          }),
     };
   }
 
@@ -725,7 +938,8 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     const phase = item?.stages.length === 1 ? item.stages[0] : undefined;
     if (!item || !phase || phase !== pausedIn.phase || boardForWorkItem(item) !== pausedIn.board) return undefined;
     const board = (await toBoardSource(this.#context.boards).load(binding)).get(boardForWorkItem(item));
-    if (!board || board.phaseKind(phase) !== 'working' || board.roleForPhase(phase) !== binding.role) return undefined;
+    if (!board || board.phaseKind(phase) !== 'working' || board.contextForPhase(phase) !== binding.role)
+      return undefined;
     return {
       state: 'awaiting_approval',
       phase,
@@ -737,19 +951,49 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
   }
 
   /**
-   * What the card is doing once an attempt at running its phase failed. A failure of a session
-   * that doesn't work the card's phase, or one already counted, changes nothing.
+   * What the card is doing once an attempt at running its phase failed, with whether the phase runs
+   * again in `answer`. A failure of a session that doesn't work the card's phase, or of a run that
+   * isn't the card's, changes nothing and gets no verdict: the caller's own policy stands. One
+   * already counted changes nothing and gets the verdict it got then.
    */
   async #stateAfterRunFailure(
     card: FactoryCardSeat,
     failure: FactoryRunFailure,
     previous: FactoryCardRunRecord,
+    answer: { verdict?: FactoryRunRetry },
   ): Promise<FactoryCardRunRecord | undefined> {
     const item = await this.#context.workItems.get({ orgId: card.orgId, id: card.workItemId });
     const phase = item?.stages.length === 1 ? item.stages[0] : undefined;
     if (!item || !phase) return undefined;
     const board = (await toBoardSource(this.#context.boards).load(card)).get(boardForWorkItem(item));
-    if (!board || board.phaseKind(phase) !== 'working' || board.roleForPhase(phase) !== card.role) return undefined;
+    if (!board || board.phaseKind(phase) !== 'working' || board.contextForPhase(phase) !== card.role) return undefined;
+    // A host's attempt a dispatcher took over from while its report waited for the card, or one
+    // whose seat was given up meanwhile, is not the run's last word: the kickoff, read again now, is.
+    if (
+      failure.startAgain &&
+      !(await this.#hostedKickoff({ ...card, id: failure.startAgain.bindingId }, failure.attempt))
+    ) {
+      return undefined;
+    }
+    // A dispatcher's attempt another worker claimed again while the report waited for the card (its
+    // lease ran out) is not the run's last word either: the claim counted a new attempt on the row.
+    if (!failure.startAgain) {
+      const row = await this.#context.workItems.getDeferredDecision?.(
+        card.orgId,
+        card.factoryProjectId,
+        failure.decisionId,
+      );
+      if (row && row.attempts > failure.attempt) return undefined;
+      // So is a kickoff's (the dispatcher names its kickoff key as the decision).
+      const kickoff = row
+        ? undefined
+        : (
+            await this.#context.workItems.listPendingStarts?.(card.orgId, card.factoryProjectId, {
+              kickoffKey: failure.decisionId,
+            })
+          )?.[0];
+      if (kickoff && kickoff.attempts > failure.attempt) return undefined;
+    }
     // Told late, a failure of a run before the card's current one (an earlier phase's, or the one
     // before a restart) is not this run's.
     if (previous.runKey !== undefined && failure.runKey !== previous.runKey) return undefined;
@@ -759,11 +1003,19 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
       // An earlier attempt told after a later one: the later one already said where the run stands.
       if (failure.attempt < (previous.attempts ?? 0)) return undefined;
       // A card that already needs attention (stopped, say) is not set going by a retry it won't get.
-      if (previous.state === 'needs_attention' && !failure.terminal) return undefined;
+      if (previous.state === 'needs_attention' && !failure.terminal) {
+        answer.verdict = { retry: false };
+        return undefined;
+      }
     }
     const key = `${failure.decisionId}:${failure.attempt}`;
     const heard = previous.countedFailures ?? [];
-    if (heard.includes(key)) return undefined;
+    if (heard.includes(key)) {
+      answer.verdict = retryVerdict(previous, failure);
+      return undefined;
+    }
+    const retryAt = isTerminalRunFailure(failure) ? undefined : retryBackoff(new Date(), failure.attempt);
+    answer.verdict = retryAt ? { retryAt } : { retry: false };
     return {
       phase,
       board: board.id,
@@ -771,10 +1023,17 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
       ...carried(previous),
       countedFailures: [...heard, key].slice(-COUNTED_FAILURES),
       attempts: failure.attempt,
-      // Not the last attempt: the dispatcher runs the phase again.
-      ...(failure.terminal
-        ? { state: 'needs_attention' as const, failure: failure.code, reason: failureLabel(failure.code) }
-        : { state: 'running' as const }),
+      // Not the last attempt: the phase runs again once the backoff is over.
+      ...(retryAt
+        ? {
+            state: 'running' as const,
+            retryAt: retryAt.getTime(),
+            // The engine opens a host's kickoff again itself, so the sweep looks soon after: the next
+            // attempt has started by then, or opening it was lost. A queue row the dispatcher holds
+            // starts its own retry, and the run keeps its deadline.
+            ...(failure.startAgain ? { deadlineAt: retryAt.getTime() + RETRY_START_GRACE_MS } : {}),
+          }
+        : { state: 'needs_attention' as const, failure: failure.code, reason: failureLabel(failure.code) }),
     };
   }
 
@@ -793,7 +1052,7 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     const phase = item?.stages.length === 1 ? item.stages[0] : undefined;
     if (!item || !phase || !RUN_STATES.has(previous.state)) return undefined;
     const board = (await toBoardSource(this.#context.boards).load(seat)).get(boardForWorkItem(item));
-    if (!board || !sameVisit(previous, board.id, phase) || board.roleForPhase(phase) !== seat.role) return undefined;
+    if (!board || !sameVisit(previous, board.id, phase) || board.contextForPhase(phase) !== seat.role) return undefined;
     return {
       state: 'needs_attention',
       phase,
@@ -802,6 +1061,34 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
       ...attemptsIn(previous, board.id, phase),
       ...carried(previous),
       reason: STOPPED_REASON,
+    };
+  }
+
+  /**
+   * What the card is doing once a person retried its phase's failed run: running again, its attempts
+   * and probes counted afresh. A retry of another run than the card's, or of a card that doesn't need
+   * attention in the phase the run works, changes nothing.
+   */
+  async #stateAfterRunRetry(
+    retry: FactoryCardStop,
+    previous: FactoryCardRunRecord,
+  ): Promise<FactoryCardRunRecord | undefined> {
+    if (previous.state !== 'needs_attention') return undefined;
+    if (previous.runKey !== undefined && retry.runKey !== previous.runKey) return undefined;
+    const item = await this.#context.workItems.get({ orgId: retry.orgId, id: retry.workItemId });
+    const phase = item?.stages.length === 1 ? item.stages[0] : undefined;
+    if (!item || !phase) return undefined;
+    const board = (await toBoardSource(this.#context.boards).load(retry)).get(boardForWorkItem(item));
+    if (!board || !sameVisit(previous, board.id, phase) || board.contextForPhase(phase) !== retry.role)
+      return undefined;
+    return {
+      state: 'running',
+      phase,
+      board: board.id,
+      probes: 0,
+      // The attempts of the run before the retry are its own: the retried run counts from its first.
+      ...carried({ ...previous, countedFailures: undefined }),
+      runKey: retry.runKey,
     };
   }
 
@@ -921,6 +1208,7 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
       const pending: Extract<PendingInput, { deadline: unknown }> = {
         deadline: { orgId, factoryProjectId, workItemId },
         deadlineAt,
+        sweptAt: now,
         bindings,
       };
       try {
@@ -987,7 +1275,7 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     const later = { ...previous, deadlineAt: Date.now() + this.#deadlines.probing };
     if (!previous.phase || !previous.board) return later;
     const board = (await toBoardSource(this.#context.boards).load(card)).get(previous.board);
-    const role = board?.roleForPhase(previous.phase);
+    const role = board?.contextForPhase(previous.phase);
     const binding = pending.bindings.find(seat => seat.role === role);
     if (!binding) return later;
     // A card placed elsewhere since its record was written is no longer where its run worked.
@@ -996,16 +1284,52 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
       return later;
     }
     const inFlight = await runs.inFlight(card);
-    // A probe is the phase run once more, and gets as long as any run of the phase, once.
-    if (inFlight && previous.state === 'probing' && !previous.probeExtended)
-      return { ...previous, probeExtended: true, deadlineAt: Date.now() + this.#deadlines.running };
-    // A run the dispatcher still holds a decision for is its to start, watch, retry or give up: one
-    // that started late is still within its own watch, and one whose watch died is taken over.
     const decisions = await this.#context.workItems.listDeferredDecisions?.(card.orgId, card.factoryProjectId, {
       workItemId: card.workItemId,
       statuses: UNSETTLED_DECISIONS,
     });
-    if (decisions?.some(record => record.decision.type === 'invokeSkill')) return later;
+    const queuedRun = decisions?.some(record => record.decision.type === 'invokeSkill') ?? false;
+    const now = pending.sweptAt;
+    const starts = await this.#context.workItems.listPendingStarts?.(card.orgId, card.factoryProjectId, {
+      bindingId: binding.id,
+    });
+    // A kickoff queued to start again, or being started again.
+    const open =
+      starts?.some(
+        start =>
+          start.status === 'retry' ||
+          (start.status === 'leased' && start.attempts > 1 && (start.leaseExpiresAt?.getTime() ?? 0) > now),
+      ) ?? false;
+    // A deadline the engine set to see a host's kickoff it opened again start (see `#stateAfterRunFailure`).
+    if (previous.retryAt !== undefined && previous.deadlineAt === previous.retryAt + RETRY_START_GRACE_MS) {
+      const { retryAt: _due, ...rest } = previous;
+      const attempts = previous.attempts ?? 0;
+      // Only the failed run's own kickoff tells whether it was opened again: another session or
+      // decision on the card is another run.
+      const kickoff = starts?.find(start => start.kickoffKey === previous.runKey);
+      if (kickoff && (kickoff.attempts > attempts || REOPENED.has(kickoff.status))) {
+        // Its next attempt started, or is the dispatcher's to start: it gets a run's time.
+        return { ...rest, deadlineAt: now + this.#deadlines.running };
+      }
+      // Not opened again: the host's failure report was heard, but opening its kickoff was lost.
+      if (kickoff && (await this.#startAgain(kickoff, attempts, new Date(now)))) {
+        return { ...previous, retryAt: now, deadlineAt: now + RETRY_START_GRACE_MS };
+      }
+      // Opening it failed too (a write that didn't land, or a race on the row): the repair stays due,
+      // rather than counting an end of a run that never started. A kickoff nobody can open again
+      // (stopped, failed) falls through.
+      if (kickoff && REOPENABLE.has(kickoff.status)) {
+        return { ...previous, retryAt: now, deadlineAt: now + RETRY_START_GRACE_MS };
+      }
+    }
+    // A probe is the phase run once more, and gets as long as any run of the phase, once. Looked at
+    // after the repair above: extending first would hide a lost reopen behind another session's run.
+    if (inFlight && previous.state === 'probing' && !previous.probeExtended)
+      return { ...previous, probeExtended: true, deadlineAt: Date.now() + this.#deadlines.running };
+    // A run the dispatcher still holds a decision for is its to start, watch, retry or give up: one
+    // that started late is still within its own watch, and one whose watch died is taken over. So is
+    // a kickoff queued to start again or being started again.
+    if (queuedRun || open) return later;
     if (inFlight) {
       const { deadlineAt: _expired, ...kept } = previous;
       if (await runs.stop(card)) {
@@ -1045,7 +1369,8 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     if (await this.#context.workItems.get({ orgId: asked.orgId, id: asked.workItemId })) return false;
     if ('runEnded' in pending) pending.answer = { outcome: false };
     else if ('runPaused' in pending) pending.answer = { paused: true };
-    else if ('runFailed' in pending || 'runStopped' in pending) pending.answer = { heard: true };
+    else if ('runFailed' in pending || 'runStopped' in pending || 'runRetried' in pending)
+      pending.answer = { heard: true };
     else if ('deadline' in pending) pending.answer = {};
     else if ('adopt' in pending) pending.answer = { adopted: false };
     else pending.answer = { result: await this.#context.transitionService.transition(pending.request) };
@@ -1073,16 +1398,26 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
           const result = await run.resume({ step: 'phase', resumeData: { inputId } });
           // A flag the run didn't keep is no entry on the card's trail: the input that flags it next is.
           if (result.status !== 'suspended') this.#flagged.delete(pending);
-          // Once the move was applied its answer stands, however the run fared after it.
-          if (pending.answer) return;
+          // Once a move was applied its answer stands, however the run fared after it. A failure's
+          // verdict or a retry's reset stands once the run saved it, waiting for its next input.
+          if (pending.answer && (result.status === 'suspended' || !holdsOnlyInRun(pending))) return;
+          // Not saved (the run was canceled after applying it, say): applied again to the run as it is now.
+          if (pending.answer) delete pending.answer;
           if (result.status === 'suspended') throw new Error("The card's board run did not apply its input.");
           // The run this process held ended without taking the input (another process may have
           // replaced it since); read what the card's run is now.
         } catch (error) {
           this.#flagged.delete(pending);
-          // Applied, then the run could not be saved: another process replaced it meanwhile. The
-          // move committed, and the run holds nothing the card needs.
-          if (pending.answer) return;
+          if (pending.answer) {
+            // Applied, then the run could not be saved: another process replaced it meanwhile. A
+            // move committed through the transition service, so its answer stands. A failure's
+            // verdict or a retry's reset lives only in the run, so it isn't answered until a saved
+            // run holds it: applied again to the run as it is now, it counts once.
+            if (!holdsOnlyInRun(pending)) return;
+            delete pending.answer;
+            if (isRunFenceConflictError(error)) continue;
+            throw error;
+          }
           // Another caller resumed the run first; wait for it to suspend again.
           if (!RUN_TAKEN_ERROR_IDS.has((error as { id?: unknown } | null)?.id as string)) throw error;
         }

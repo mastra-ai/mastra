@@ -1,36 +1,42 @@
 import { useState } from 'react';
-import { useWorkspaceContext } from './use-workspace-context';
-import { WorkspaceAddSkillDialog } from './workspace-add-skill-dialog';
-import type { AddSkillDialogProps } from './workspace-add-skill-dialog';
+import type { ReactNode } from 'react';
+import { SkillPicker } from './workspace-add-skill-picker';
+import type { WorkspaceInstalledSkills, WorkspaceSkillInstallParams } from './workspace-add-skill-picker';
 import { Button } from '@/ds/components/Button';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/ds/components/Dialog';
 import { IconMagicWand } from '@/ds/icons/central/IconMagicWand';
 
-export type WorkspaceSkillInstallParams = Parameters<AddSkillDialogProps['onInstall']>[0];
+export type { WorkspaceInstalledSkills, WorkspaceSkillInstallParams } from './workspace-add-skill-picker';
 
-export interface WorkspaceAddSkillOptions extends Omit<
-  AddSkillDialogProps,
-  'open' | 'onOpenChange' | 'workspaceId' | 'onInstall' | 'isInstalling'
-> {
+/** What a host knows to install skills: the install itself and the skills the workspace already has. */
+export interface WorkspaceAddSkillOptions extends WorkspaceInstalledSkills {
   /** Installs the picked skill. The dialog closes when it resolves and stays open when it rejects. */
   onInstall: (params: WorkspaceSkillInstallParams) => Promise<void>;
 }
 
-/** "Add skill" button that opens the skills.sh dialog. Renders nothing without `addSkill` options. */
-export function WorkspaceAddSkill({ labeled = false }: { labeled?: boolean }) {
-  const { workspaceId, addSkill } = useWorkspaceContext();
+export interface WorkspaceAddSkillProps extends WorkspaceAddSkillOptions {
+  /** Shows "Add skill" next to the icon, as in the empty workspace. */
+  labeled?: boolean;
+  /** Called on every change of the query. Search skills.sh once `searchesSkillsSh(query)`. */
+  onQueryChange: (query: string) => void;
+  /** The skills to pick from: the popular ones, or the matches while `searching`. Rendered inside the dialog. */
+  skills: ReactNode;
+  /** The picked skill's SKILL.md, read with `selectedSkill`. Rendered once a skill is picked. */
+  preview: ReactNode;
+}
+
+/** "Add skill" button and its dialog, to find a skill on skills.sh and install it. */
+export function WorkspaceAddSkill({ labeled = false, onInstall, ...pickerProps }: WorkspaceAddSkillProps) {
   const [open, setOpen] = useState(false);
   const [isInstalling, setInstalling] = useState(false);
 
-  if (!addSkill) return null;
-  const { onInstall, ...dialogProps } = addSkill;
-
-  const handleInstall = async (params: WorkspaceSkillInstallParams) => {
+  const install = async (params: WorkspaceSkillInstallParams) => {
     setInstalling(true);
     try {
       await onInstall(params);
       setOpen(false);
     } catch {
-      // The caller reports the failure; keep the dialog open so the user can retry.
+      // The host reports the failure; the dialog stays open to retry.
     } finally {
       setInstalling(false);
     }
@@ -47,14 +53,15 @@ export function WorkspaceAddSkill({ labeled = false }: { labeled?: boolean }) {
           <IconMagicWand />
         </Button>
       )}
-      <WorkspaceAddSkillDialog
-        {...dialogProps}
-        open={open}
-        onOpenChange={setOpen}
-        workspaceId={workspaceId}
-        onInstall={params => void handleInstall(params)}
-        isInstalling={isInstalling}
-      />
+      <Dialog open={open} onOpenChange={setOpen} pending={isInstalling}>
+        <DialogContent size="xl" className="h-[80vh]">
+          <DialogHeader>
+            <DialogTitle>Add Skill</DialogTitle>
+            <DialogDescription>Search and install skills from the community registry</DialogDescription>
+          </DialogHeader>
+          <SkillPicker {...pickerProps} onInstall={params => void install(params)} />
+        </DialogContent>
+      </Dialog>
     </>
   );
 }

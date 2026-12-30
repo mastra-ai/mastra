@@ -37,7 +37,7 @@ const docsBoard = {
 };
 
 describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake dry run and tester on %s', backend => {
-  async function setup(options: { evaluator?: 'route-list' | 'intake-order' } = {}) {
+  async function setup() {
     const storage =
       backend === 'postgres'
         ? new PgFactoryStorage({ id: `intake-check-${randomUUID()}`, connectionString: postgresUrl! })
@@ -117,7 +117,6 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake dry run 
         workItems: domains.workItems,
         storage: domains.boards,
         boards: cache,
-        intakeEvaluator: options.evaluator ?? 'intake-order',
         intakeLookups: [lookup],
       }).routes(),
     );
@@ -161,7 +160,6 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake dry run 
     await domains.boards.recordIntakeDecision(scope, {
       idempotencyKey: 'arrival-1-again',
       outcome: 'not_routed',
-      evaluator: 'intake-order',
       sourceKey: 'github:1:issue:1',
       title: 'Issue 1',
       arrival: {
@@ -177,7 +175,6 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake dry run 
     const notRouted = await domains.boards.recordIntakeDecision(scope, {
       idempotencyKey: 'arrival-3',
       outcome: 'not_routed',
-      evaluator: 'intake-order',
       sourceKey: 'github:1:issue:3',
       title: 'Issue 3',
       url: 'https://github.com/acme/app/issues/3',
@@ -195,7 +192,6 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake dry run 
     await domains.boards.recordIntakeDecision(scope, {
       idempotencyKey: 'arrival-1',
       outcome: 'placed',
-      evaluator: 'intake-order',
       boardKey: 'work',
       routeId: workAll.id,
       title: 'Issue 1',
@@ -221,7 +217,6 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake dry run 
       status: 200,
       body: {
         sampled: 3,
-        evaluator: 'intake-order',
         canEdit: false,
         boards: [
           { boardKey: 'work', rules: [{ routeId: workAll.id, filed: 1 }] },
@@ -250,15 +245,15 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake dry run 
     expect(await snapshot()).toEqual(before);
   });
 
-  it("previews a board's saved rules sent back unchanged as no change, a rule joining closed issues included", async () => {
+  it("previews a board's saved rules sent back unchanged as no change", async () => {
     const { send, domains, scope, workAll } = await setup();
     const joining = await domains.boards.createIntakeRoute(
       scope,
       {
-        name: 'Closes an issue',
+        name: 'Pull requests',
         on: ['pull_request.opened'],
         when: null,
-        target: { boardKey: 'work', joinClosedIssue: true },
+        target: { boardKey: 'work' },
       },
       ADMIN,
     );
@@ -267,16 +262,10 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake dry run 
       name: route.name,
       when: route.when,
       on: route.on,
-      target: { phaseKey: route.target.phaseKey, joinClosedIssue: route.target.joinClosedIssue },
+      target: { phaseKey: route.target.phaseKey },
     });
     const draft = { boards: [{ boardKey: 'work', routes: [asDraft(joining), asDraft(workAll)] }] };
     expect(await send('/intake/dry-run', draft)).toMatchObject({ status: 200, body: { changed: 0 } });
-  });
-
-  it('says which evaluator files the project, so a route-list project knows these answers are intake order', async () => {
-    const { send, docsCard } = await setup({ evaluator: 'route-list' });
-    expect((await send('/intake/dry-run', {}, MEMBER)).body.evaluator).toBe('route-list');
-    expect((await send('/intake/test', { itemId: docsCard.id }, MEMBER)).body.evaluator).toBe('route-list');
   });
 
   it("previews a draft rule filing into a phase the board's first phase can't move to, as filing would", async () => {
@@ -450,7 +439,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake dry run 
       name: route.name,
       when: route.when,
       on: route.on,
-      target: { phaseKey: route.target.phaseKey, joinClosedIssue: route.target.joinClosedIssue },
+      target: { phaseKey: route.target.phaseKey },
     });
     const echoed = await send('/intake/test', {
       itemId: docsCard.id,

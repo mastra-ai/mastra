@@ -1,4 +1,5 @@
 import type { BuilderRegistrySkillSummary } from '@mastra/client-js';
+import { Badge } from '@mastra/playground-ui/components/Badge';
 import {
   Dialog,
   DialogAction,
@@ -11,12 +12,12 @@ import {
   DialogTitle,
 } from '@mastra/playground-ui/components/Dialog';
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
-import { MarkdownRenderer } from '@mastra/playground-ui/components/MarkdownRenderer';
 import { Notice } from '@mastra/playground-ui/components/Notice';
 import { ScrollArea } from '@mastra/playground-ui/components/ScrollArea';
 import { SearchInput } from '@mastra/playground-ui/components/SearchInput';
 import { Spinner } from '@mastra/playground-ui/components/Spinner';
 import { Txt } from '@mastra/playground-ui/components/Txt';
+import { WorkspaceAddSkillPreview } from '@mastra/playground-ui/domains/workspace';
 import { IconArrowInbox } from '@mastra/playground-ui/icons/central/IconArrowInbox';
 import { IconCheckmark2Medium } from '@mastra/playground-ui/icons/central/IconCheckmark2Medium';
 import { IconPackage } from '@mastra/playground-ui/icons/central/IconPackage';
@@ -199,10 +200,10 @@ export function BuilderAddSkillDialog({
               <Txt as="p" variant="eyebrow" tone="muted" className="mb-2">
                 {hasSearchResults ? 'Search results' : 'Popular skills'}
               </Txt>
-              <ScrollArea className="flex-1 rounded-lg border border-border">
+              <ScrollArea frame="border" className="flex-1">
                 {isLoadingPopular || isSearching ? (
-                  <div className="flex items-center justify-center py-5">
-                    <Spinner className="text-muted-foreground" />
+                  <div className="flex items-center justify-center py-6">
+                    <Spinner tone="muted" />
                   </div>
                 ) : displaySkills.length === 0 ? (
                   <EmptyState
@@ -228,21 +229,16 @@ export function BuilderAddSkillDialog({
                           <div className="flex items-start justify-between gap-2">
                             <div className="min-w-0 flex-1">
                               <div className="flex items-center gap-2">
-                                <Txt as="span" variant="subheading" tone="ink" className="truncate">
+                                <Txt as="span" variant="subheading" tone="ink" truncate>
                                   {skill.name}
                                 </Txt>
                                 {isInstalled && (
-                                  <Txt
-                                    as="span"
-                                    variant="meta"
-                                    className="inline-flex items-center gap-1 rounded bg-info-subtle px-1.5 py-0.5 text-info-subtle-foreground"
-                                  >
-                                    <IconCheckmark2Medium className="size-icon-xs" />
+                                  <Badge variant="info" emphasis="subtle" size="sm" icon={<IconCheckmark2Medium />}>
                                     Installed
-                                  </Txt>
+                                  </Badge>
                                 )}
                               </div>
-                              <Txt as="p" variant="caption" tone="muted" className="truncate">
+                              <Txt as="p" variant="caption" tone="muted" truncate>
                                 {skill.topSource}
                               </Txt>
                             </div>
@@ -269,10 +265,10 @@ export function BuilderAddSkillDialog({
                   <div className="border-b border-border bg-card p-4">
                     <div className="flex items-start gap-3">
                       <div className="rounded-lg bg-muted p-2">
-                        <SkillIcon className="size-icon-lg text-muted-foreground" />
+                        <SkillIcon tone="muted" className="size-icon-lg" />
                       </div>
                       <div className="min-w-0 flex-1">
-                        <Txt as="h3" variant="subheading" tone="ink" className="truncate">
+                        <Txt as="h3" variant="subheading" tone="ink" truncate>
                           {selectedSkill.name}
                         </Txt>
                         <div className="mt-1 flex items-center gap-3 text-muted-foreground">
@@ -306,14 +302,10 @@ export function BuilderAddSkillDialog({
 
                   {isLoadingPreview ? (
                     <div className="flex flex-1 items-center justify-center">
-                      <Spinner className="text-muted-foreground" />
+                      <Spinner tone="muted" />
                     </div>
                   ) : previewContent ? (
-                    <ScrollArea className="flex-1">
-                      <div className="p-4">
-                        <MarkdownRenderer>{previewContent}</MarkdownRenderer>
-                      </div>
-                    </ScrollArea>
+                    <WorkspaceAddSkillPreview content={previewContent} />
                   ) : (
                     <EmptyState className="flex-1" iconSlot={<IconPackage />} titleSlot="Preview unavailable" />
                   )}

@@ -61,11 +61,12 @@ export function RuleGrip({
       <DropdownMenu.Trigger
         {...move.gripProps(path)}
         data-rule-grip=""
+        aria-label={`${isRule(node) ? 'Rule' : 'Group'} actions`}
         variant="ghost"
         size="icon-sm"
-        aria-label={`${isRule(node) ? 'Rule' : 'Group'} actions`}
+        grip
         tooltip="Drag to move, or click for more actions."
-        className="shrink-0 cursor-grab active:cursor-grabbing"
+        className="shrink-0"
         onClick={event => {
           // The click that ends a move opens nothing. Base UI's own click handler would still open the menu, for
           // example after a key press mid-drag resets how it tracks the press, so it is stopped here too.

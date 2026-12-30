@@ -29,10 +29,9 @@ import { SessionComposer } from '@/domains/chat/transcript';
 import { ComposerAnnotations, formatAnnotatedMessage, useChatAnnotations } from '@/ds/components/ai/annotations';
 import type { ChatAnnotation } from '@/ds/components/ai/annotations';
 import { useComposerCommands } from '@/ds/components/Composer';
-import type { ComposerInputProps } from '@/ds/components/Composer';
 import { useOptionalMessageScroller } from '@/ds/components/MessageScroller';
 
-type ComposerProps = Pick<ComposerInputProps, 'variant'> & {
+type ComposerProps = {
   /** Leads the status row below the composer, e.g. who is steering this session. */
   statusLead?: ReactNode;
 };
@@ -50,7 +49,7 @@ function sendTitleFor(state: {
   return undefined;
 }
 
-export function Composer({ variant = 'inline', statusLead }: ComposerProps) {
+export function Composer({ statusLead }: ComposerProps) {
   const { sessionId, sessionEnabled, baseUrl, factorySessionState } = useChatSessionContext();
   const { routeKind, navigate, links, composerPlaceholder, data } = useSessionHost();
   const { voice } = data;
@@ -112,8 +111,9 @@ export function Composer({ variant = 'inline', statusLead }: ComposerProps) {
   const shownText = preview?.text ?? draft;
   const hasSubmittableDraft =
     shownText.trim().length > 0 || annotations.length > 0 || (images.length > 0 && draftImagesCanBeSent);
-  // Typing never waits on the connection or a card's repository choice: those only hold back sending.
-  const textareaDisabled = (startingDraft || planFeedback.isSubmitting || (onUserDraft && blocked)) && !chatPreparing;
+  // Typing never waits on the connection or a card's repository choice: those only hold back sending. A draft
+  // held for its model stays focusable but read-only, since it goes out as held.
+  const textareaDisabled = planFeedback.isSubmitting && !chatPreparing;
   const initializingPlaceholder = useInitializingPlaceholder(chatPreparing, draft.length === 0);
   const normalPlaceholder = planFeedback.pending
     ? 'Give feedback on this plan'
@@ -155,15 +155,15 @@ export function Composer({ variant = 'inline', statusLead }: ComposerProps) {
     const outgoing = files.map(f => ({ data: f.data, mediaType: f.mediaType, filename: f.filename }));
     if (onDraftComposer) {
       const threadId = await createThread();
-      localUser(text, false, outgoing);
-      await actions.send({ text, files: outgoing });
+      const shownMessageId = localUser(text, false, outgoing);
+      await actions.send({ text, files: outgoing, shownMessageId });
       clearPendingHandoff(sessionId);
       seedThreadMessageCache(threadId, text, files);
       navigate(links.channelThread(threadId), { replace: true });
       return;
     }
-    localUser(text, false, outgoing);
-    await actions.send({ text, files: outgoing });
+    const shownMessageId = localUser(text, false, outgoing);
+    await actions.send({ text, files: outgoing, shownMessageId });
     clearPendingHandoff(sessionId);
   };
 
@@ -184,7 +184,7 @@ export function Composer({ variant = 'inline', statusLead }: ComposerProps) {
     const localId = localUser(text, true);
     scroller?.scrollToEnd({ behavior: 'smooth' });
     try {
-      await actions.send({ text });
+      await actions.send({ text, shownMessageId: localId });
       clearPendingHandoff(sessionId);
     } catch (error) {
       failLocalUser(localId);
@@ -309,9 +309,8 @@ export function Composer({ variant = 'inline', statusLead }: ComposerProps) {
         onPaste,
         placeholder,
         disabled: textareaDisabled,
-        readOnly: preview !== undefined,
-        style: preview ? { height: preview.height } : undefined,
-        variant,
+        readOnly: preview !== undefined || startingDraft,
+        style: preview ? { minHeight: preview.height } : undefined,
       }}
       actions={
         <>
@@ -319,7 +318,7 @@ export function Composer({ variant = 'inline', statusLead }: ComposerProps) {
           {voice && (
             <ComposerVoiceButton
               voice={voice}
-              disabled={textareaDisabled || preview !== undefined}
+              disabled={textareaDisabled || preview !== undefined || startingDraft}
               dictation={dictation}
             />
           )}

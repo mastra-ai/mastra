@@ -1,7 +1,10 @@
 import * as p from '@clack/prompts';
 import type { Command } from 'commander';
+import { deployDashboardUrl, printDeployFailure } from '../../utils/deploy-failure-output.js';
+import { createLogCollector } from '../../utils/deploy-log-format.js';
 import { getToken } from '../auth/credentials.js';
 import { resolveCurrentOrg } from '../auth/orgs.js';
+import { pollEnvironmentDeploy } from '../deploy/index.js';
 import { wrapAction } from '../utils.js';
 import type { Environment, EnvironmentDeploy } from './platform-api.js';
 import {
@@ -10,6 +13,7 @@ import {
   createEnvironment,
   deleteEnvironment,
   restartEnvironment,
+  restoreEnvironment,
 } from './platform-api.js';
 import { resolveProject } from './resolve-project.js';
 import { registerEnvVarsCommands } from './vars.js';
@@ -104,6 +108,14 @@ export function registerEnvCommands(program: Command): Command {
     .option(...PROJECT_OPTION)
     .option('-y, --yes', 'Skip confirmation')
     .action(wrapAction(deleteEnvironmentAction));
+
+  env
+    .command('restore')
+    .description('Restore an environment deleted within its undo window')
+    .argument('<environmentId>', 'ID of the deleted environment (printed by `mastra env delete`)')
+    .option(...PROJECT_OPTION)
+    .option('--json', 'Output as JSON')
+    .action(wrapAction(restoreEnvironmentAction));
 
   env
     .command('restart')
@@ -277,7 +289,7 @@ async function createEnvironmentAction(
   console.info(`  Type: ${environment.type}\n`);
 }
 
-async function restartEnvironmentAction(envArg: string, options?: { project?: string }) {
+export async function restartEnvironmentAction(envArg: string, options?: { project?: string }) {
   const token = await getToken();
   const { orgId } = await resolveCurrentOrg(token);
 
@@ -292,13 +304,33 @@ async function restartEnvironmentAction(envArg: string, options?: { project?: st
 
   const spinner = p.spinner();
   spinner.start(`Restarting ${env.slug}...`);
+  let restart: { id: string; status: string };
   try {
-    await restartEnvironment(token, orgId, project.id, env.id);
+    restart = await restartEnvironment(token, orgId, project.id, env.id);
   } catch (err) {
     spinner.stop('Restart failed.');
     throw err;
   }
-  spinner.stop(`Restarted ${env.slug}. Saved env vars are now live.`);
+  spinner.stop(`Restart started for ${env.slug} (deploy ${restart.id}).`);
+
+  // The old instance keeps serving the old values until the restart deploy is running.
+  p.log.step('Waiting for the restarted service to be running...');
+  const collectedLogs = createLogCollector();
+  const finalStatus = await pollEnvironmentDeploy(token, orgId, project.id, env.id, restart.id, undefined, {
+    collectLogs: collectedLogs,
+  });
+
+  if (finalStatus.status === 'running' || finalStatus.status === 'sleeping') {
+    p.log.success(`Restarted ${env.slug}. Saved env vars are now live.`);
+    return;
+  }
+
+  printDeployFailure({
+    message: `Restart of ${env.slug} ended with status: ${finalStatus.status}${finalStatus.error ? ` (${finalStatus.error})` : ''}`,
+    collectedLogs: collectedLogs.entries(),
+    dashboardUrl: deployDashboardUrl('environment', { orgId, projectId: project.id, deployId: restart.id }),
+  });
+  process.exit(1);
 }
 
 async function deleteEnvironmentAction(envArg: string, options?: { project?: string; yes?: boolean }) {
@@ -333,6 +365,21 @@ async function deleteEnvironmentAction(envArg: string, options?: { project?: str
     }
   }
 
-  await deleteEnvironment(token, orgId, project.id, env.id);
+  const { undoUntil } = await deleteEnvironment(token, orgId, project.id, env.id);
   console.info('Environment deleted.');
+  if (undoUntil) {
+    console.info(`Restore it until ${undoUntil} with: mastra env restore ${env.id} --project ${project.id}`);
+  }
+}
+
+async function restoreEnvironmentAction(envId: string, options?: { project?: string; json?: boolean }) {
+  const token = await getToken();
+  const { orgId } = await resolveCurrentOrg(token);
+  const project = await resolveProject(token, orgId, options?.project);
+  const environment = await restoreEnvironment(token, orgId, project.id, envId);
+  if (options?.json) {
+    console.info(JSON.stringify(toPublicEnvironment(environment), null, 2));
+    return;
+  }
+  console.info(`Environment ${environment.name} (${environment.slug}) restored.`);
 }

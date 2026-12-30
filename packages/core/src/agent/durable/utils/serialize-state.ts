@@ -176,8 +176,10 @@ export function serializeDurableState(params: {
   savePerStep?: boolean;
   observationalMemory?: boolean;
   fixedMemory?: boolean;
+  scopeGrant?: SerializableDurableState['scopeGrant'];
 }): SerializableDurableState {
   return {
+    scopeGrant: params.scopeGrant,
     memoryConfig: params.memoryConfig,
     threadId: params.threadId,
     resourceId: params.resourceId,
@@ -325,8 +327,6 @@ export function serializeDurableOptions(options: {
   backgroundTaskPolicy?: SerializableDurableOptions['backgroundTaskPolicy'];
   tracingOptions?: SerializableDurableOptions['tracingOptions'];
   actor?: SerializableDurableOptions['actor'];
-  instructionsOverride?: SerializableDurableOptions['instructionsOverride'];
-  systemMessage?: SerializableDurableOptions['systemMessage'];
   transform?: SerializableDurableOptions['transform'];
   isTaskComplete?: SerializableDurableOptions['isTaskComplete'];
 }): SerializableDurableOptions {
@@ -370,8 +370,6 @@ export function serializeDurableOptions(options: {
     backgroundTaskPolicy: options.backgroundTaskPolicy,
     tracingOptions: options.tracingOptions,
     actor: options.actor,
-    instructionsOverride: options.instructionsOverride,
-    systemMessage: options.systemMessage,
     transform: options.transform,
     isTaskComplete: options.isTaskComplete,
   };
@@ -385,6 +383,7 @@ export function createWorkflowInput(params: {
   agentId: string;
   agentName?: string;
   signalsStored?: boolean;
+  holdsThreadInStorage?: boolean;
   agentVersionId?: string;
   messageList: MessageList;
   tools: Record<string, CoreTool>;
@@ -416,6 +415,7 @@ export function createWorkflowInput(params: {
     agentId: params.agentId,
     agentName: params.agentName,
     ...(params.signalsStored ? { signalsStored: true } : {}),
+    ...(params.holdsThreadInStorage ? { holdsThreadInStorage: true } : {}),
     agentVersionId: params.agentVersionId,
     messageListState: params.messageList.serialize(),
     toolsMetadata: serializeToolsMetadata(params.tools),

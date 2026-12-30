@@ -18,6 +18,7 @@ export type ErrorCode =
   | 'element_not_visible' // Element hidden
   | 'not_focusable' // Can't type into element
   | 'timeout' // Operation timed out
+  | 'navigation_interrupted' // Page navigated during the operation
   | 'browser_closed' // Browser was externally closed
   | 'browser_error'; // Generic browser error
 
@@ -42,12 +43,12 @@ export interface BrowserToolError {
 /**
  * Error codes that are generally retryable.
  */
-const RETRYABLE_CODES: Set<ErrorCode> = new Set(['timeout', 'element_blocked']);
+const RETRYABLE_CODES: Set<ErrorCode> = new Set(['timeout', 'element_blocked', 'navigation_interrupted']);
 
 /**
  * Creates a structured error response for browser tools.
  *
- * Sets canRetry based on the error code: true for 'timeout' and 'element_blocked'.
+ * Sets canRetry based on the error code: true for 'timeout', 'element_blocked', and 'navigation_interrupted'.
  *
  * @param code - Error classification code
  * @param message - LLM-friendly error description

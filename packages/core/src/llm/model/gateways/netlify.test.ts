@@ -55,6 +55,28 @@ describe('NetlifyGateway', () => {
       expect(providers['netlify'].models).toContain('openai/gpt-4o');
     });
 
+    it("takes release dates and deprecations from the registry entry of each model's own lab", async () => {
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          providers: {
+            anthropic: { models: ['claude-opus-4-5', 'claude-opus-5', 'claude-unheard-of-9'] },
+            gemini: { models: ['gemini-2.5-pro'] },
+          },
+        }),
+      });
+
+      const { netlify } = await gateway.fetchProviders();
+
+      expect(netlify!.modelReleaseDates).toEqual({
+        'anthropic/claude-opus-4-5': expect.stringMatching(/^2025-11-/),
+        'anthropic/claude-opus-5': expect.stringMatching(/^2026-07-/),
+        'gemini/gemini-2.5-pro': expect.stringMatching(/^2025-/),
+      });
+      expect(netlify!.deprecatedModels).toContain('anthropic/claude-opus-4-5');
+      expect(netlify!.deprecatedModels).not.toContain('anthropic/claude-opus-5');
+    });
+
     it('should convert Netlify format to standard ProviderConfig format', async () => {
       mockFetch.mockResolvedValueOnce({
         ok: true,

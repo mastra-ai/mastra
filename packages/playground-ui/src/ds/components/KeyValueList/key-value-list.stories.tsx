@@ -171,10 +171,11 @@ export const HiddenLabels: Story = {
   },
 };
 
-export const CustomClassName: Story = {
+/** `columns="even"` gives labels and values half the width each, so short values line up as in a table of settings. */
+export const EvenColumns: Story = {
   args: {
     data: sampleData,
-    className: 'bg-background p-4 rounded-lg',
+    columns: 'even',
   },
 };
 

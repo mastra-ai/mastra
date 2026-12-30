@@ -1,9 +1,17 @@
+import { createHash } from 'node:crypto';
+import { knowledgeNulStateProblem } from '@internal/core/knowledge-compat';
 import type {
   KnowledgeImportersStorage,
+  KnowledgePage,
+  KnowledgePageFillQueue,
+  KnowledgePageFillRecord,
+  KnowledgePageFillResult,
+  UpdateKnowledgePageInput,
   KnowledgeImporterBindingRecord,
   KnowledgeImporterFlushRecord,
   KnowledgeImporterNodeRecord,
   KnowledgeImporterPage,
+  KnowledgeImporterRefusalRecord,
   KnowledgeImporterRunChangeRecord,
   KnowledgeImporterRunRecord,
   KnowledgeImporterRunStartResult,
@@ -12,6 +20,8 @@ import type {
 } from '@mastra/core/storage';
 
 import type { DbClient, TxClient } from '../../client';
+import { bindable } from './sequences';
+import { missingStatements, runKnowledgeSetup } from './setup';
 
 type Queryable = Pick<TxClient, 'none' | 'one' | 'oneOrNone' | 'any' | 'query'>;
 
@@ -23,6 +33,8 @@ export const PG_KNOWLEDGE_IMPORTER_TABLES = {
   runs: 'mastra_knowledge_importer_runs',
   flushes: 'mastra_knowledge_importer_flushes',
   changes: 'mastra_knowledge_importer_run_changes',
+  refusals: 'mastra_knowledge_importer_refusals',
+  pageFills: 'mastra_knowledge_importer_page_fills',
   guard: 'mastra_knowledge_importer_writer_guard',
 } as const;
 
@@ -48,6 +60,24 @@ const runStateError = async (
 const PG_UNIQUE_VIOLATION = '23505';
 const isUniqueViolation = (error: unknown) =>
   typeof error === 'object' && error !== null && (error as { code?: unknown }).code === PG_UNIQUE_VIOLATION;
+
+export function pgKnowledgePageFillsDDL(schemaName?: string): string[] {
+  const t = tables(schemaName);
+  return [
+    `CREATE TABLE IF NOT EXISTS ${t.pageFills} (
+      page_id text PRIMARY KEY,
+      owner text NOT NULL,
+      binding_id text NOT NULL,
+      source_id text NOT NULL,
+      token text NOT NULL,
+      body_hash text NOT NULL,
+      state text NOT NULL
+    )`,
+    // One waiting page for each source item. Its earlier pages can still have rows in another state.
+    `CREATE UNIQUE INDEX IF NOT EXISTS mastra_knowledge_importer_page_fills_waiting ON ${t.pageFills} (owner, binding_id, source_id COLLATE "C") WHERE state = 'waiting'`,
+    `CREATE INDEX IF NOT EXISTS mastra_knowledge_importer_page_fills_reported ON ${t.pageFills} (owner, binding_id, source_id COLLATE "C") WHERE state = 'edited'`,
+  ];
+}
 
 /** The importer tables in `schemaName`, next to the page tables. */
 export function pgKnowledgeImportersDDL(schemaName?: string): string[] {
@@ -108,6 +138,9 @@ export function pgKnowledgeImportersDDL(schemaName?: string): string[] {
     `CREATE UNIQUE INDEX IF NOT EXISTS mastra_knowledge_importer_runs_one_running ON ${t.runs} (binding_id) WHERE status = 'running'`,
     `CREATE UNIQUE INDEX IF NOT EXISTS mastra_knowledge_importer_runs_fire_key ON ${t.runs} (binding_id, fire_key) WHERE fire_key IS NOT NULL`,
     `CREATE INDEX IF NOT EXISTS mastra_knowledge_importer_runs_recent ON ${t.runs} (binding_id, started_at DESC)`,
+    `ALTER TABLE ${t.nodes} ADD COLUMN IF NOT EXISTS template text`,
+    `ALTER TABLE ${t.nodes} ADD COLUMN IF NOT EXISTS fingerprint text`,
+    `ALTER TABLE ${t.nodes} ADD COLUMN IF NOT EXISTS body_hash text`,
     `CREATE INDEX IF NOT EXISTS mastra_knowledge_importer_nodes_unsettled ON ${t.nodes} (binding_id, source_id COLLATE "C") WHERE unsettled`,
     `CREATE TABLE IF NOT EXISTS ${t.flushes} (
       run_id text NOT NULL REFERENCES ${t.runs} (id) ON DELETE CASCADE,
@@ -117,6 +150,15 @@ export function pgKnowledgeImportersDDL(schemaName?: string): string[] {
       receipt jsonb NOT NULL,
       PRIMARY KEY (run_id, generation, seq)
     )`,
+    `CREATE TABLE IF NOT EXISTS ${t.refusals} (
+      binding_id text NOT NULL REFERENCES ${t.bindings} (id) ON DELETE CASCADE,
+      source_id text COLLATE "C" NOT NULL,
+      external_id text COLLATE "C" NOT NULL,
+      importer text NOT NULL, run_id text NOT NULL, reason text NOT NULL, field text,
+      first_refused_at timestamptz NOT NULL DEFAULT now(), refused_at timestamptz NOT NULL DEFAULT now(),
+      PRIMARY KEY (binding_id, source_id, external_id)
+    )`,
+    ...pgKnowledgePageFillsDDL(schemaName),
     `CREATE TABLE IF NOT EXISTS ${t.changes} (
       run_id text NOT NULL REFERENCES ${t.runs} (id) ON DELETE CASCADE,
       source_id text NOT NULL,
@@ -173,6 +215,9 @@ const toNode = (row: Row): KnowledgeImporterNodeRecord => ({
   unresolvedLinks: row.unresolved_links ?? [],
   links: row.links ?? [],
   linkSection: row.link_section ?? null,
+  template: row.template ?? null,
+  fingerprint: row.fingerprint ?? null,
+  bodyHash: row.body_hash ?? null,
   stub: row.stub,
   adopted: row.adopted,
   unsettled: row.unsettled,
@@ -202,28 +247,135 @@ const toBinding = (row: Row): KnowledgeImporterBindingRecord => ({
 export class PgKnowledgeImporters implements KnowledgeImportersStorage {
   readonly #client: DbClient;
   readonly #schemaName?: string;
+  readonly #setupLockTimeoutMs?: number;
   readonly #t: ReturnType<typeof tables>;
+  readonly #updatePage?: (input: UpdateKnowledgePageInput) => Promise<KnowledgePage>;
+  readonly #pages: string;
 
-  constructor(config: { client: DbClient; schemaName?: string }) {
+  constructor(config: {
+    client: DbClient;
+    schemaName?: string;
+    setupLockTimeoutMs?: number;
+    /** Writes a page in this client's transaction; absent outside one. */
+    updatePage?: (input: UpdateKnowledgePageInput) => Promise<KnowledgePage>;
+  }) {
+    this.#updatePage = config.updatePage;
+    this.#pages = `${config.schemaName ? `"${config.schemaName}".` : ''}"mastra_knowledge_pages"`;
+    this.#setupLockTimeoutMs = config.setupLockTimeoutMs;
     this.#client = config.client;
     this.#schemaName = config.schemaName;
     this.#t = tables(config.schemaName);
   }
 
   async init(): Promise<void> {
-    await this.#client.tx(async tx => {
+    await runKnowledgeSetup(this.#client, this.#setupLockTimeoutMs, async (tx, ddl) => {
       await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
         `mastra-knowledge-importers-schema:${this.#schemaName ?? ''}`,
       ]);
-      for (const statement of pgKnowledgeImportersDDL(this.#schemaName)) await tx.query(statement);
+      const statements = pgKnowledgeImportersDDL(this.#schemaName);
+      for (const statement of await missingStatements(tx, this.#schemaName, statements)) await ddl(statement);
     });
+  }
+
+  /** Locks the rows in page ID order, so two statements over the same pages wait instead of deadlocking. */
+  #lockedPageFills(table: string, where: string): string {
+    return `WITH locked AS MATERIALIZED (SELECT page_id FROM ${table} WHERE ${where} ORDER BY page_id FOR UPDATE)`;
+  }
+
+  async textSaved(tx: Queryable, pageIds: string[]): Promise<void> {
+    const table = this.#t.pageFills;
+    await tx.query(
+      `${this.#lockedPageFills(table, `page_id = ANY ($1::text[]) AND state = 'waiting'`)}
+       UPDATE ${table} f SET state = 'edited' FROM locked WHERE f.page_id = locked.page_id`,
+      [pageIds],
+    );
+  }
+  async pagesDeleted(tx: Queryable, pageIds: string[]): Promise<void> {
+    const table = this.#t.pageFills;
+    await tx.query(
+      `${this.#lockedPageFills(table, `page_id = ANY ($1::text[])`)}
+       DELETE FROM ${table} f USING locked WHERE f.page_id = locked.page_id`,
+      [pageIds],
+    );
+  }
+
+  async declarePageFill(input: KnowledgePageFillQueue & KnowledgePageFillRecord): Promise<void> {
+    if (!this.#updatePage) throw new Error('declarePageFill must run inside a transaction');
+    await this.#client.tx(async tx => {
+      const table = this.#t.pageFills;
+      const page = await tx.oneOrNone(
+        `SELECT "body" FROM ${this.#pages} WHERE "id" = $1 AND "deletedAt" IS NULL FOR UPDATE`,
+        [input.pageId],
+      );
+      if (!page) throw new Error(`Knowledge page ${input.pageId} not found`);
+      // A version without this table can delete a waiting page and leave its row.
+      await tx.query(
+        `DELETE FROM ${table} f WHERE f.owner = $1 AND f.binding_id = $2 AND f.source_id = $3 AND f.state = 'waiting'
+           AND NOT EXISTS (SELECT 1 FROM ${this.#pages} p WHERE p."id" = f.page_id AND p."deletedAt" IS NULL)`,
+        [input.owner, input.bindingId, input.sourceId],
+      );
+      await tx.query(
+        `INSERT INTO ${table} (page_id, owner, binding_id, source_id, token, body_hash, state) VALUES ($1, $2, $3, $4, $5, $6, 'waiting')`,
+        [input.pageId, input.owner, input.bindingId, input.sourceId, input.token, bodyHash(page.body)],
+      );
+    });
+  }
+
+  async fillPage(
+    input: Parameters<NonNullable<KnowledgeImportersStorage['fillPage']>>[0],
+  ): Promise<KnowledgePageFillResult> {
+    const updatePage = this.#updatePage;
+    if (!updatePage) throw new Error('fillPage must run inside a transaction');
+    return this.#client.tx(async tx => {
+      const table = this.#t.pageFills;
+      // The page before its row, the order every page write takes them in.
+      const page = await tx.oneOrNone(
+        `SELECT "body", "version", "deletedAt" FROM ${this.#pages} WHERE "id" = $1 FOR UPDATE`,
+        [input.pageId],
+      );
+      const row = await tx.oneOrNone(
+        `DELETE FROM ${table} WHERE page_id = $1 AND owner = $2 AND binding_id = $3 AND token = $4 AND state IN ('waiting', 'edited') RETURNING state, body_hash`,
+        [input.pageId, input.owner, input.bindingId, input.token],
+      );
+      if (!row || !page || page.deletedAt) return { status: 'stale' };
+      // The hash catches a save by a version that doesn't know this table.
+      if (row.state === 'edited' || row.body_hash !== bodyHash(page.body)) return { status: 'edited' };
+      return {
+        status: 'filled',
+        page: await updatePage({
+          id: input.pageId,
+          expectedVersion: Number(page.version),
+          body: input.body,
+          provenance: input.provenance,
+        }),
+      };
+    });
+  }
+
+  async listPageFills(
+    input: KnowledgePageFillQueue & { after?: string; limit?: number },
+  ): Promise<KnowledgeImporterPage<KnowledgePageFillRecord>> {
+    const table = this.#t.pageFills;
+    const limit = input.limit ?? 500;
+    const rows = await this.#client.any(
+      `SELECT f.page_id, f.source_id, f.token FROM ${table} f JOIN ${this.#pages} p ON p."id" = f.page_id AND p."deletedAt" IS NULL
+       WHERE f.owner = $1 AND f.binding_id = $2 AND f.state = 'waiting' AND ($3::text IS NULL OR f.source_id COLLATE "C" > $3::text COLLATE "C")
+       ORDER BY f.source_id COLLATE "C" LIMIT $4`,
+      [input.owner, input.bindingId, input.after ?? null, limit + 1],
+    );
+    const items = rows.slice(0, limit).map(r => ({ pageId: r.page_id, sourceId: r.source_id, token: r.token }));
+    return { items, next: rows.length > limit ? items[items.length - 1]!.sourceId : null };
   }
 
   async dangerouslyClearAll(): Promise<void> {
     const t = this.#t;
     await this.#client.tx(async tx => {
+      const tables = await tx.one('SELECT to_regclass($1) AS refusals, to_regclass($2) AS fills', [
+        t.refusals,
+        t.pageFills,
+      ]);
       await tx.query(
-        `TRUNCATE ${t.changes}, ${t.flushes}, ${t.runs}, ${t.state}, ${t.nodeLinks}, ${t.nodes}, ${t.bindings}`,
+        `TRUNCATE ${tables.refusals ? `${t.refusals}, ` : ''}${tables.fills ? `${t.pageFills}, ` : ''}${t.changes}, ${t.flushes}, ${t.runs}, ${t.state}, ${t.nodeLinks}, ${t.nodes}, ${t.bindings}`,
       );
       await tx.query(`UPDATE ${t.guard} SET active_path = 'new', generation = 1, first_write_at = NULL`);
     });
@@ -238,8 +390,12 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
     const provisioned = await this.#client.oneOrNone(`SELECT to_regclass($1) AS t`, [this.#t.guard]);
     if (!provisioned?.t) return;
     const t = this.#t;
+    const tables = await this.#client.one('SELECT to_regclass($1) AS refusals, to_regclass($2) AS fills', [
+      t.refusals,
+      t.pageFills,
+    ]);
     await this.#client.query(
-      `TRUNCATE ${t.changes}, ${t.flushes}, ${t.runs}, ${t.state}, ${t.nodeLinks}, ${t.nodes}, ${t.bindings}`,
+      `TRUNCATE ${tables.refusals ? `${t.refusals}, ` : ''}${tables.fills ? `${t.pageFills}, ` : ''}${t.changes}, ${t.flushes}, ${t.runs}, ${t.state}, ${t.nodeLinks}, ${t.nodes}, ${t.bindings}`,
     );
     await this.#client.query(`UPDATE ${t.guard} SET generation = generation + 1, first_write_at = NULL`);
   }
@@ -258,9 +414,13 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
       return { status: 'unchanged' as const, binding: existing };
     });
   }
-  async getBinding(id: string) {
-    const row = await this.#client.oneOrNone(`SELECT * FROM ${this.#t.bindings} WHERE id = $1`, [id]);
-    return row ? toBinding(row) : null;
+  async getBinding(id: string, options?: { checkRefusals?: boolean }) {
+    const check = options?.checkRefusals
+      ? `, EXISTS (SELECT 1 FROM ${this.#t.refusals} WHERE binding_id = $1) AS has_refusals`
+      : '';
+    const row = await this.#client.oneOrNone(`SELECT *${check} FROM ${this.#t.bindings} WHERE id = $1`, [id]);
+    if (!row) return null;
+    return check ? { ...toBinding(row), hasRefusals: row.has_refusals } : toBinding(row);
   }
   async setBindingAnchor(input: { bindingId: string; expected: string | null; pageId: string | null }) {
     const row = await this.#client.oneOrNone(
@@ -274,7 +434,15 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
   }
   /** Nodes, their links, state, runs and runs' flushes and changes go with it, by ON DELETE CASCADE. */
   async retireBinding(id: string) {
-    await this.#client.none(`DELETE FROM ${this.#t.bindings} WHERE id = $1`, [id]);
+    await this.#client.tx(async tx => {
+      await tx.none(`DELETE FROM ${this.#t.bindings} WHERE id = $1`, [id]);
+      const table = this.#t.pageFills;
+      await tx.none(
+        `${this.#lockedPageFills(table, `owner = 'core' AND binding_id = $1`)}
+         DELETE FROM ${table} f USING locked WHERE f.page_id = locked.page_id`,
+        [id],
+      );
+    });
   }
 
   async startRun(input: {
@@ -417,6 +585,7 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
   }
 
   async getNode(bindingId: string, sourceId: string) {
+    if (!bindable(sourceId)) return null;
     const row = await this.#client.oneOrNone(
       `SELECT * FROM ${this.#t.nodes} WHERE binding_id = $1 AND source_id = $2`,
       [bindingId, sourceId],
@@ -424,10 +593,11 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
     return row ? toNode(row) : null;
   }
   async getNodes(bindingId: string, sourceIds: string[]) {
-    if (sourceIds.length === 0) return [];
+    const ids = [...new Set(sourceIds)].filter(bindable);
+    if (ids.length === 0) return [];
     const rows = await this.#client.manyOrNone(
       `SELECT * FROM ${this.#t.nodes} WHERE binding_id = $1 AND source_id = ANY($2::text[])`,
-      [bindingId, [...new Set(sourceIds)]],
+      [bindingId, ids],
     );
     return rows.map(toNode);
   }
@@ -446,13 +616,14 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
     try {
       await this.#client.tx(async tx => {
         await tx.none(
-          `INSERT INTO ${this.#t.nodes} (binding_id, source_id, page_id, kind, parent_source_id, aliases, unresolved_links, links, link_section, stub, adopted, unsettled)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11, $12)
+          `INSERT INTO ${this.#t.nodes} (binding_id, source_id, page_id, kind, parent_source_id, aliases, unresolved_links, links, link_section, stub, adopted, unsettled, template, fingerprint, body_hash)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11, $12, $13, $14, $15)
            ON CONFLICT (binding_id, source_id) DO UPDATE SET
              page_id = EXCLUDED.page_id, kind = EXCLUDED.kind, parent_source_id = EXCLUDED.parent_source_id,
              aliases = EXCLUDED.aliases, unresolved_links = EXCLUDED.unresolved_links, links = EXCLUDED.links,
              link_section = EXCLUDED.link_section, stub = EXCLUDED.stub, adopted = EXCLUDED.adopted,
-             unsettled = EXCLUDED.unsettled, updated_at = clock_timestamp()`,
+             unsettled = EXCLUDED.unsettled, template = EXCLUDED.template, fingerprint = EXCLUDED.fingerprint, body_hash = EXCLUDED.body_hash,
+             updated_at = clock_timestamp()`,
           [
             node.bindingId,
             node.sourceId,
@@ -466,6 +637,9 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
             node.stub,
             node.adopted,
             node.unsettled,
+            node.template ?? null,
+            node.fingerprint ?? null,
+            node.bodyHash ?? null,
           ],
         );
         await tx.none(`DELETE FROM ${this.#t.nodeLinks} WHERE binding_id = $1 AND source_id = $2`, [
@@ -510,15 +684,16 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
         );
         if (!saves.length) return;
         await tx.none(
-          `INSERT INTO ${this.#t.nodes} (binding_id, source_id, page_id, kind, parent_source_id, aliases, unresolved_links, links, link_section, stub, adopted, unsettled, updated_at)
-           SELECT v.b, v.s, v.page, v.kind, v.parent, ARRAY(SELECT e FROM jsonb_array_elements_text(v.aliases) WITH ORDINALITY AS a(e, i) ORDER BY i), ARRAY(SELECT e FROM jsonb_array_elements_text(v.unresolved) WITH ORDINALITY AS u(e, i) ORDER BY i), v.links, v.section, v.stub, v.adopted, v.unsettled, clock_timestamp()
-           FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::jsonb[], $7::jsonb[], $8::jsonb[], $9::text[], $10::boolean[], $11::boolean[], $12::boolean[])
-             AS v(b, s, page, kind, parent, aliases, unresolved, links, section, stub, adopted, unsettled)
+          `INSERT INTO ${this.#t.nodes} (binding_id, source_id, page_id, kind, parent_source_id, aliases, unresolved_links, links, link_section, stub, adopted, unsettled, template, fingerprint, body_hash, updated_at)
+           SELECT v.b, v.s, v.page, v.kind, v.parent, ARRAY(SELECT e FROM jsonb_array_elements_text(v.aliases) WITH ORDINALITY AS a(e, i) ORDER BY i), ARRAY(SELECT e FROM jsonb_array_elements_text(v.unresolved) WITH ORDINALITY AS u(e, i) ORDER BY i), v.links, v.section, v.stub, v.adopted, v.unsettled, v.template, v.fingerprint, v.body_hash, clock_timestamp()
+           FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::jsonb[], $7::jsonb[], $8::jsonb[], $9::text[], $10::boolean[], $11::boolean[], $12::boolean[], $13::text[], $14::text[], $15::text[])
+             AS v(b, s, page, kind, parent, aliases, unresolved, links, section, stub, adopted, unsettled, template, fingerprint, body_hash)
            ON CONFLICT (binding_id, source_id) DO UPDATE SET
              page_id = EXCLUDED.page_id, kind = EXCLUDED.kind, parent_source_id = EXCLUDED.parent_source_id,
              aliases = EXCLUDED.aliases, unresolved_links = EXCLUDED.unresolved_links, links = EXCLUDED.links,
              link_section = EXCLUDED.link_section, stub = EXCLUDED.stub, adopted = EXCLUDED.adopted,
-             unsettled = EXCLUDED.unsettled, updated_at = clock_timestamp()`,
+             unsettled = EXCLUDED.unsettled, template = EXCLUDED.template, fingerprint = EXCLUDED.fingerprint, body_hash = EXCLUDED.body_hash,
+             updated_at = clock_timestamp()`,
           [
             saves.map(n => n.bindingId),
             saves.map(n => n.sourceId),
@@ -532,6 +707,9 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
             saves.map(n => n.stub),
             saves.map(n => n.adopted),
             saves.map(n => n.unsettled),
+            saves.map(n => n.template ?? null),
+            saves.map(n => n.fingerprint ?? null),
+            saves.map(n => n.bodyHash ?? null),
           ],
         );
         await tx.none(
@@ -617,6 +795,8 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
     return out;
   }
   async setState(bindingId: string, state: Record<string, string>) {
+    const problem = knowledgeNulStateProblem(state);
+    if (problem) throw new TypeError(problem);
     const keys = Object.keys(state);
     if (keys.length === 0) return;
     await this.#client.none(
@@ -655,6 +835,58 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
       ],
     );
   }
+  async recordRefusals(input: Parameters<NonNullable<KnowledgeImportersStorage['recordRefusals']>>[0]) {
+    const { bindingId, importer, runId, refused, accepted } = input;
+    if (!refused.length && !accepted.length) return;
+    const key = (r: { sourceId: string; externalId: string | null }) =>
+      JSON.stringify([r.sourceId, r.externalId ?? '']);
+    const open = new Map(refused.map(r => [key(r), r]));
+    const landed = accepted.filter(r => !open.has(key(r)));
+    await this.#client.tx(async tx => {
+      if (landed.length)
+        await tx.none(
+          `DELETE FROM ${this.#t.refusals} r USING jsonb_to_recordset($2::jsonb) AS a("sourceId" text,"externalId" text,declared boolean,removed boolean)
+        WHERE (r.external_id <> '' OR r.field IS DISTINCT FROM 'sequence' OR a.declared OR a.removed) AND r.binding_id=$1 AND r.source_id=a."sourceId" AND r.external_id=coalesce(a."externalId",'')`,
+          [bindingId, JSON.stringify(landed)],
+        );
+      if (open.size)
+        await tx.none(
+          `INSERT INTO ${this.#t.refusals} (binding_id,source_id,external_id,importer,run_id,reason,field)
+        SELECT $1,"sourceId",coalesce("externalId",''),$2,$3,reason,field FROM jsonb_to_recordset($4::jsonb) AS r("sourceId" text,"externalId" text,reason text,field text)
+        ON CONFLICT(binding_id,source_id,external_id) DO UPDATE SET run_id=excluded.run_id, reason=excluded.reason,
+          field=CASE WHEN ${this.#t.refusals}.field='sequence' THEN 'sequence' ELSE excluded.field END, refused_at=now()`,
+          [bindingId, importer, runId, JSON.stringify([...open.values()])],
+        );
+    });
+  }
+
+  async listRefusals(
+    bindingId: string,
+    options: Parameters<NonNullable<KnowledgeImportersStorage['listRefusals']>>[1] = {},
+  ): Promise<KnowledgeImporterPage<KnowledgeImporterRefusalRecord>> {
+    const limit = options.limit ?? 100;
+    const after = options.after === undefined ? null : JSON.parse(options.after);
+    const rows = await this.#client.any(
+      `SELECT source_id AS "sourceId", external_id AS "externalId", importer,run_id AS "runId",reason,field,first_refused_at AS "firstRefusedAt",refused_at AS "refusedAt" FROM ${this.#t.refusals}
+      WHERE binding_id=$1 AND ($2::text IS NULL OR (source_id,external_id)>($2,$3)) AND ($4::text IS NULL OR run_id=$4) AND ($5::text IS NULL OR reason=$5)
+      ORDER BY source_id,external_id LIMIT $6`,
+      [bindingId, after?.[0] ?? null, after?.[1] ?? null, options.runId ?? null, options.reason ?? null, limit + 1],
+    );
+    const items = rows.slice(0, limit).map(row => ({
+      bindingId,
+      sourceId: String(row.sourceId),
+      externalId: String(row.externalId) || null,
+      importer: String(row.importer),
+      runId: String(row.runId),
+      reason: row.reason as KnowledgeImporterRefusalRecord['reason'],
+      field: row.field === null ? null : String(row.field),
+      firstRefusedAt: new Date(row.firstRefusedAt),
+      refusedAt: new Date(row.refusedAt),
+    }));
+    const last = items[limit - 1];
+    return { items, next: rows.length > limit && last ? JSON.stringify([last.sourceId, last.externalId ?? '']) : null };
+  }
+
   async listRunChanges(
     runId: string,
     options: { after?: string; limit?: number } = {},
@@ -701,3 +933,9 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
     return toGuard(row);
   }
 }
+
+/** Fingerprint of a page's stored text; no text and empty text are the same. */
+const bodyHash = (body: unknown) =>
+  createHash('sha256')
+    .update(typeof body === 'string' ? body : '')
+    .digest('hex');

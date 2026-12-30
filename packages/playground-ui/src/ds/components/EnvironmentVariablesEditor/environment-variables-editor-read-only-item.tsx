@@ -85,7 +85,7 @@ export function EnvironmentVariablesEditorReadOnlyItem({
                 variant="meta"
                 tone="muted"
                 font="mono"
-                className={cn('block min-w-0 flex-1 truncate', canCopyValue && 'pr-7')}
+                className={cn('block min-w-0 flex-1 truncate', canCopyValue && 'pr-control-sm')}
               >
                 {displayedValue}
               </Txt>

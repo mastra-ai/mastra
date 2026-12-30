@@ -451,6 +451,25 @@ export class ScoresMySQL extends ScoresStorage {
     );
   }
 
+  async listScoresByTrace({
+    traceId,
+    pagination,
+    filters,
+  }: {
+    traceId: string;
+    pagination: StoragePagination;
+    filters?: ScoreTenancyFilters;
+  }): Promise<ListScoresResult> {
+    return this.fetchScores(
+      this.buildWhereClause({
+        traceId,
+        organizationId: filters?.organizationId,
+        projectId: filters?.projectId,
+      }),
+      pagination,
+    );
+  }
+
   async listScoresByEntityId({
     entityId,
     pagination,

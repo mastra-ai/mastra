@@ -102,6 +102,7 @@ function collapseStringify(value: unknown): string {
  * completes in bounded time instead of hanging on the exponential expansion.
  */
 export function ensureSerializable(value: unknown): unknown {
+  if (typeof value === 'bigint') return value.toString();
   if (value === null || typeof value !== 'object') return value;
   if (isBoundedSerializable(value)) return value;
   return JSON.parse(collapseStringify(value));

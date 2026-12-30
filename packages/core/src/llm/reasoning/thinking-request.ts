@@ -9,6 +9,8 @@ export interface ThinkingRequestFormat {
   sendEffort?: (effort: ActiveThinkingLevel) => ThinkingProviderOptions;
   acceptedEfforts?: readonly ActiveThinkingLevel[];
   enableThinking?: ThinkingProviderOptions;
+  /** The provider turns an effort into a token budget for models that only publish `budget_tokens`. */
+  convertsEffortToBudget?: boolean;
 }
 
 const LOW_TO_HIGH: readonly ActiveThinkingLevel[] = ['low', 'medium', 'high'];
@@ -48,6 +50,16 @@ const REQUEST_FORMATS_BY_PROVIDER: Partial<Record<string, ThinkingRequestFormat>
   perplexity: { optionsKey: 'perplexity', sendEffort: effort => ({ reasoning_effort: effort }) },
 };
 
+// Cortex reads `reasoning_effort` for GPT, the `reasoning` object for Claude, and ignores both for other models.
+function cortexFormatFor(bareModelId: string): ThinkingRequestFormat | undefined {
+  const cortex = { optionsKey: 'snowflakeCortex', acceptedEfforts: LOW_TO_HIGH };
+  if (bareModelId.startsWith('openai-')) return { ...cortex, sendEffort: sendReasoningEffort };
+  if (bareModelId.startsWith('claude-')) {
+    return { ...cortex, sendEffort: effort => ({ reasoning: { effort } }), convertsEffortToBudget: true };
+  }
+  return undefined;
+}
+
 const THINKING_ADAPTER_PROVIDERS: ReadonlySet<string> = new Set(['anthropic', 'openai', 'google']);
 
 export function isThinkingAdapterProvider(provider: string): boolean {
@@ -68,8 +80,9 @@ export function isRoutedWithoutThinking(modelId: string): boolean {
 
 export function thinkingRequestFormatFor(modelId: string): ThinkingRequestFormat | undefined {
   const routedThroughMastraGateway = modelId.startsWith(MASTRA_GATEWAY_PREFIX);
-  const [provider = ''] = stripMastraGatewayPrefix(modelId).split('/');
+  const [provider = '', bareModelId = ''] = stripMastraGatewayPrefix(modelId).split('/');
   if (isThinkingAdapterProvider(provider)) return undefined;
   if (routedThroughMastraGateway) return OPENROUTER_FORMAT;
+  if (provider === 'snowflake-cortex') return cortexFormatFor(bareModelId);
   return REQUEST_FORMATS_BY_PROVIDER[provider.includes('alibaba') ? 'alibaba' : provider];
 }

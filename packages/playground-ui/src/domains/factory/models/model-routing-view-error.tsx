@@ -9,7 +9,7 @@ export function ModelRoutingViewError({ error, onRetry }: { error: unknown; onRe
   return (
     <SettingsSubsection scope="factory" title={TITLE} description={DESCRIPTION}>
       <div className="flex flex-col items-start gap-2">
-        <Txt as="p" variant="caption" className="text-destructive-foreground" role="alert">
+        <Txt as="p" variant="caption" tone="destructive" role="alert">
           {error instanceof Error ? error.message : 'Failed to load model routing.'}
         </Txt>
         {onRetry && (
