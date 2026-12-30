@@ -19,6 +19,9 @@ const cases = [
   { delivery: 'window', signals: false, om: false },
   { delivery: 'late', signals: true, om: false },
   { delivery: 'late', signals: false, om: true },
+  { delivery: 'finished', signals: true, om: true },
+  { delivery: 'foreign', signals: false, om: true },
+  { delivery: 'beyond limit', signals: false, om: false },
   { delivery: 'unknown', signals: false, om: true },
 ];
 
@@ -27,9 +30,11 @@ describe.each(['memory', 'libsql'])('client outcomes (%s)', adapter => {
     it.each(cases)('$delivery, signals=$signals, OM=$om', async ({ delivery, signals, om }) => {
       const storage = adapter === 'memory' ? new InMemoryStore() : new LibSQLStore({ id: 'db', url: ':memory:' });
       const prompts: string[] = [];
+      let atContinuation: MastraDBMessage[] = [];
       const model = new MockLanguageModelV2({
         doStream: async ({ prompt }) => {
           const step = prompts.length;
+          if (step === 2 && engine === 'durable' && om && delivery === 'alone') atContinuation = await replies();
           prompts.push(JSON.stringify(prompt));
           const text = step === 1 ? 'Original reply' : 'Done';
           const tool = step === 0 ? (signals ? 'setWorkingMemory' : 'updateWorkingMemory') : 'card';
@@ -95,7 +100,7 @@ describe.each(['memory', 'libsql'])('client outcomes (%s)', adapter => {
       expect(rows.flatMap(calls)).toContainEqual(expect.objectContaining({ toolCallId: 'client', state: 'call' }));
       if (signals) expect(rows.length).toBeGreaterThan(1);
       if (delivery === 'late' || delivery === 'window') await send('One more thing');
-      const fresh = delivery === 'late' || delivery === 'unknown';
+      const fresh = ['late', 'unknown', 'finished', 'foreign', 'beyond limit'].includes(delivery);
       const echo: MastraDBMessage = {
         ...first,
         id: fresh ? 'fresh' : first.id,
@@ -141,8 +146,51 @@ describe.each(['memory', 'libsql'])('client outcomes (%s)', adapter => {
         content: { format: 2, parts: [{ type: 'text', text: 'Next question' }] },
       };
       const index = prompts.length;
+      if (delivery === 'beyond limit') {
+        await store.saveMessages({ messages: Array.from({ length: 130 }, (_, i) => ({ ...next, id: `later-${i}` })) });
+        await send([echo]);
+        expect(prompts[index]).toContain('card shown');
+        expect(
+          (await replies())
+            .flatMap(calls)
+            .filter(call => call.toolCallId === 'client')
+            .map(call => call.state),
+        ).toEqual(['call', 'result']);
+        return;
+      }
+      if (delivery === 'finished' || delivery === 'foreign') {
+        if (delivery === 'foreign') {
+          await store.saveThread({
+            thread: {
+              title: 'Other',
+              id: 'different',
+              resourceId: 'resource',
+              createdAt: new Date(),
+              updatedAt: new Date(),
+            },
+          });
+          await store.saveMessages({ messages: [{ ...first, id: echo.id, threadId: 'different' }] });
+        } else {
+          const part = echo.content.parts[0]!;
+          if (part.type !== 'tool-invocation') throw new Error('missing client call');
+          part.toolInvocation.toolCallId = 'server';
+        }
+        await send([echo]);
+        expect(JSON.stringify(prompts.slice(index))).not.toContain('card shown');
+        expect(JSON.stringify(await replies())).not.toContain('card shown');
+        expect((await replies()).flatMap(calls).find(call => call.toolCallId === 'server')).toEqual(server);
+        return;
+      }
       await send(delivery === 'with user' ? [echo, next] : [echo]);
       expect(prompts[index]).toContain('card shown');
+      if (engine === 'durable' && om && delivery === 'alone') {
+        // A crash during the continuation must not lose the reply or the client's answer.
+        expect(JSON.stringify(atContinuation)).toContain('Original reply');
+        expect(atContinuation.flatMap(calls).find(call => call.toolCallId === 'server')).toEqual(server);
+        expect(atContinuation.flatMap(calls)).toContainEqual(
+          expect.objectContaining({ toolCallId: 'client', result: 'card shown' }),
+        );
+      }
       expect(prompts[index]).not.toMatch(/made up|stale answer/);
       await send('Third question');
       const after = await replies();
