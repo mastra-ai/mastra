@@ -4,6 +4,7 @@ import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
 
 import { SkillEditDialog } from '../skill-edit-dialog';
+import { createdRefundPolicySkill, workspaceWriteOk } from './fixtures/skills';
 import { server } from '@/test/msw-server';
 import { renderWithProviders, TEST_BASE_URL } from '@/test/render';
 
@@ -65,15 +66,18 @@ describe('SkillEditDialog', () => {
     it('saves it with its name and description', async () => {
       const requests = useDialogHandlers();
       let saved: unknown;
+      let created: unknown;
       server.use(
-        http.post(`${TEST_BASE_URL}/api/workspaces/dyn-ws/fs/write`, () => HttpResponse.json({ success: true })),
+        http.post(`${TEST_BASE_URL}/api/workspaces/dyn-ws/fs/write`, () => HttpResponse.json(workspaceWriteOk)),
         http.post(`${TEST_BASE_URL}/api/stored/skills`, async ({ request }) => {
           saved = await request.json();
-          return HttpResponse.json({});
+          return HttpResponse.json(createdRefundPolicySkill);
         }),
       );
 
-      renderWithProviders(<SkillEditDialog isOpen onClose={() => {}} isAdmin />);
+      renderWithProviders(
+        <SkillEditDialog isOpen onClose={() => {}} isAdmin onSkillCreated={skill => (created = skill)} />,
+      );
       await waitFor(() => expect(requests.workspaceInfo).toBeGreaterThan(0));
       fireEvent.click(await screen.findByText('or fill in manually'));
       fireEvent.change(screen.getByPlaceholderText('Skill name'), { target: { value: 'refund-policy' } });
@@ -82,9 +86,8 @@ describe('SkillEditDialog', () => {
       });
       fireEvent.click(screen.getByRole('button', { name: 'Create' }));
 
-      await waitFor(() =>
-        expect(saved).toMatchObject({ name: 'refund-policy', description: 'Decide whether an order can be refunded' }),
-      );
+      await waitFor(() => expect(created).toEqual(createdRefundPolicySkill));
+      expect(saved).toMatchObject({ name: 'refund-policy', description: 'Decide whether an order can be refunded' });
     });
   });
 });
