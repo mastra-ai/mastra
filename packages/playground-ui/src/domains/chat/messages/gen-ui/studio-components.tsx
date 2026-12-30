@@ -13,7 +13,7 @@ import { Meter } from '@/ds/components/Meter';
 import { Notice } from '@/ds/components/Notice';
 import { SectionDivider } from '@/ds/components/Section/section-divider';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/ds/components/Select';
-import { Tbody, Th, Thead, Row, Table, TxtCell } from '@/ds/components/Table';
+import { Table } from '@/ds/components/Table';
 import { Txt } from '@/ds/components/Txt';
 import { IconArrowDownRight } from '@/ds/icons/central/IconArrowDownRight';
 import { IconArrowRight } from '@/ds/icons/central/IconArrowRight';
@@ -115,20 +115,24 @@ export const studioComponents: Components<StudioCatalog> = {
     const rows = props.rows ?? [];
     return (
       <Table>
-        <Thead>
-          {columns.map((column, index) => (
-            <Th key={index}>{column}</Th>
-          ))}
-        </Thead>
-        <Tbody>
+        <Table.Header>
+          <Table.Row>
+            {columns.map((column, index) => (
+              <Table.Head key={index}>{column}</Table.Head>
+            ))}
+          </Table.Row>
+        </Table.Header>
+        <Table.Body>
           {rows.map((cells, rowIndex) => (
-            <Row key={rowIndex}>
+            <Table.Row key={rowIndex}>
               {columns.map((_, cellIndex) => (
-                <TxtCell key={cellIndex}>{cells?.[cellIndex] ?? ''}</TxtCell>
+                <Table.Cell key={cellIndex} wrap>
+                  {cells?.[cellIndex] ?? ''}
+                </Table.Cell>
               ))}
-            </Row>
+            </Table.Row>
           ))}
-        </Tbody>
+        </Table.Body>
       </Table>
     );
   },
