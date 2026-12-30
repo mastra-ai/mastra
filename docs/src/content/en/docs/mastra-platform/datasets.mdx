@@ -37,7 +37,7 @@ MASTRA_PLATFORM_ACCESS_TOKEN=<your-access-token>
 MASTRA_PROJECT_ID=<your-project-id>
 ```
 
-`MASTRA_PROJECT_ID` is optional with a project access token, which names its project. To set these in code instead, pass `accessToken` and `projectId` to `new MastraProject()`. It also takes `organizationId` and `apiUrl`.
+`MASTRA_PROJECT_ID` is optional with a project access token, which names its project. To set these in code instead, pass `accessToken` and `projectId` to `new MastraProject()`. It also takes `organizationId` and `apiUrl`. Pass the same `accessToken` and `projectId` to `new MastraPlatformExporter()`, which doesn't get them from the project and sends nothing without a token.
 
 Add both storage domains to a [composite store](/reference/storage/composite). The following example uses LibSQL as the default store, which keeps everything else, including experiment scores. It sends your app's traces to the project with `MastraPlatformExporter` and reads them back with the project's observability reader:
 
@@ -114,7 +114,7 @@ const { experimentId } = await dataset.createExperiment({
 for (const item of items) {
   const startedAt = new Date()
   const { text } = await agent.generate(String(item.input))
-  await dataset.submitExperimentResult({
+  const { scoreFailures } = await dataset.submitExperimentResult({
     experimentId,
     itemId: item.id,
     input: item.input,
@@ -124,6 +124,8 @@ for (const item of items) {
     completedAt: new Date(),
     scores: [{ scorerId: 'exact-match', score: text.trim() === item.groundTruth ? 1 : 0 }],
   })
+  if (scoreFailures.length > 0)
+    console.warn(`Scores not confirmed for item ${item.id}`, scoreFailures)
 }
 
 const experiment = await dataset.finalizeExperiment({ experimentId })
@@ -132,7 +134,7 @@ console.log(experiment.status, experiment.succeededCount, experiment.failedCount
 
 An experiment created from a script has no target, because your script runs the agent, not the project. `createExperiment()` refuses `targetType`, `targetId`, and `scorers`. To record what ran, such as the agent, model, or commit, use `metadata` or `provenance`. Send a failed item as a result with `error: { message }`. `finalizeExperiment()` marks the experiment `completed` and counts its successes and failures.
 
-Submitted scores go to the project's observability, so set up observability on the project first. Each result takes at most 50 scores, and `completedAt` is required with scores. Scores can take a few seconds to show up, so a comparison run right after `finalizeExperiment()` can miss the last ones.
+Submitted scores go to the project's observability, so set up observability on the project first. Each result takes at most 50 scores, and `completedAt` is required with scores. If the project saves a result but can't confirm its scores, `submitExperimentResult()` still resolves and lists them in `scoreFailures`. Some of them may have been stored. Scores can take a few seconds to show up, so a comparison run right after `finalizeExperiment()` can miss the last ones.
 
 To compare 2 to 10 experiments item by item, with the first as the baseline:
 
@@ -149,7 +151,7 @@ See [`createExperiment()`](/reference/datasets/createExperiment), [`submitExperi
 - Datasets storage is available only in the US [region](/docs/mastra-platform/deploy/regions). It isn't available yet for projects in the EU region.
 - Datasets storage retries calls for up to 30 seconds when that can't duplicate a write. After a timeout, a write may have run, such as `createDataset` without an `id`, `addItem` without an `externalId`, or `createExperiment`: the error says so. Check the data before you repeat it. To make writes safe to repeat, give datasets an `id` and items an `externalId`.
 - Large imports, including Studio's CSV import, are saved in chunks of up to 500 items or 4 MiB, and each chunk creates a dataset version. An experiment started during an import may see only part of it. If a later chunk fails, the call throws `DATASETS_STORAGE_BATCH_PARTIAL` with the number of items saved in `savedItems`. When every item has an `externalId`, run the same import again: saved items are kept, and only the missing ones are added.
-- A script using `project.datasets` doesn't retry or split large imports. Its calls throw `MastraPlatformError` with the HTTP `status`.
+- A script using `project.datasets` retries a failed read up to 3 times, but sends every write once and doesn't split large imports. Platform errors throw `MastraPlatformError` with the HTTP `status`.
 - Reads aren't paged on the server, so large datasets and experiments take longer to load.
 - Your app's Studio shows scores only for experiments your app ran: it reads them from your default store. Experiments run from a script or by another deployment of your app show their results without scores there. Platform Studio shows every experiment's scores.
 
