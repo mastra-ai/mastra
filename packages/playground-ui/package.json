@@ -288,7 +288,7 @@
     "clsx": "^2.1.1",
     "eslint-plugin-storybook": "^11.0.2",
     "fake-indexeddb": "^6.2.6",
-    "jsdom": "^30.1.3",
+    "jsdom": "^31.3.0",
     "lucide-react": "catalog:",
     "msw": "^2.15.0",
     "oxlint-tailwindcss": "1.16.0",
