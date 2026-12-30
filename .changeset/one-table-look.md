@@ -11,7 +11,7 @@
 - `Thead`. Use `Table.Header` with a `Table.Row` inside
 - `TxtCell` and `EntryCell`. Put the content straight in `Table.Cell`
 - `DateTimeCell`. Format the date first: `<Table.Cell>{formatDate(date, 'date-time-seconds')}</Table.Cell>`, with `formatDate` from `@mastra/playground-ui/utils/date-format`
-- `useTableKeyboardNavigation`. For rows people move through with the keyboard, use a `DataList` with `useDataListKeyboard`: put its `containerRef` on the element around the list, and spread `getRowProps(index)` on each `DataList.RowButton`. Its `onClick` replaces `onSelect`, and runs on Enter too
+- `useTableKeyboardNavigation`. For rows people move through with the keyboard, use a `DataList` with `useDataListKeyboard`: put its `containerRef` on the element around the list, and spread `getRowProps(index)` on each `DataList.RowButton`. Its `onClick` replaces `onSelect`, and runs on Enter too. For rows that open a page, use `DataList.RowLink` instead
 - The `TableVariant` type
 
 ```tsx
