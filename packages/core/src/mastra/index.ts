@@ -24,6 +24,7 @@ import { InMemoryServerCache } from '../cache';
 import type { MastraServerCache } from '../cache';
 import { AgentChannels } from '../channels';
 import type { ChannelProvider, ChannelsResolver } from '../channels';
+import type { ChannelConnections } from '../channels/connection';
 import type { Classifier, ClassifierQuestions } from '../classifier';
 import { EXPERIMENT_WORKFLOW_ID } from '../datasets/experiment/workflow-id.js';
 import { DatasetsManager } from '../datasets/manager.js';
@@ -1172,6 +1173,12 @@ export class Mastra<
   #durableRecoveryRechecks = new Map<string, ReturnType<typeof setTimeout>>();
   #durableRecoveryRechecksInFlight = new Set<Promise<unknown>>();
   #shuttingDown = false;
+  /**
+   * What the channel adapters keep open. The agents don't reach all of them: a controller can
+   * hide an agent's own channels, and a stored agent's outlive the agent.
+   * @internal
+   */
+  readonly __channelConnections: ChannelConnections = new Map();
   /** The default-engine recovery pass in flight; see `#recoverStoppedRuns`. */
   #recoveryPass?: Promise<RecoveryPass>;
   /** Stops the recovery loop `startWorkers()` started; unset while none runs. */
@@ -2941,6 +2948,33 @@ export class Mastra<
   }
 
   /**
+   * Disconnect an adapter and remove it from the channels that use it. Channel providers
+   * call this when an installation ends or its credentials change.
+   * @internal
+   */
+  async __disconnectChannelAdapter(adapter: AgentChannels['adapters'][string]): Promise<void> {
+    const connection = this.__channelConnections.get(adapter);
+    await connection?.owner.__stop(connection.platform);
+  }
+
+  /**
+   * Stop the channels a removed agent owns. A stored agent keeps them: the editor removes it
+   * on every edit, and a bot without a webhook would stay offline until the next restart.
+   */
+  #stopRemovedAgentChannels(removedAgent: Agent<any, any, any> | undefined): void {
+    if (!removedAgent || removedAgent.source === 'stored') return;
+    const owner = isDurableAgentLike(removedAgent) ? (removedAgent as DurableAgentLike).agent : removedAgent;
+    const inUse = new Set(Object.values(this.getChannels()));
+    for (const channels of this.#connectedChannels()) {
+      if (channels.__isOwnedBy(owner.id) && !inUse.has(channels)) void channels.__stop();
+    }
+  }
+
+  #connectedChannels(): Set<AgentChannels> {
+    return new Set([...this.__channelConnections.values()].map(connection => connection.owner));
+  }
+
+  /**
    * Retrieves a registered agent by its unique ID.
    *
    * This method searches for an agent using its internal ID property. If no agent
@@ -3890,6 +3924,7 @@ export class Mastra<
       const agentId = removedAgent?.id;
       delete agents[keyOrId];
       this.#unregisterSignalProviderRoutes(removedAgent);
+      this.#stopRemovedAgentChannels(removedAgent);
       // Clear from stored agents cache to prevent stale data
       if (agentId) {
         this.#storedAgentsCache.delete(agentId);
@@ -3905,6 +3940,7 @@ export class Mastra<
       const agentId = removedAgent?.id;
       delete agents[key];
       this.#unregisterSignalProviderRoutes(removedAgent);
+      this.#stopRemovedAgentChannels(removedAgent);
       // Clear from stored agents cache to prevent stale data
       if (agentId) {
         this.#storedAgentsCache.delete(agentId);
@@ -9165,6 +9201,7 @@ export class Mastra<
    * - tracing registry and all tracing instances
    * - Event engine and pub/sub system
    * - registered workspaces (sandbox processes, filesystem handles, LSP, browser)
+   * - Channel connections (gateways, sockets, and polling)
    * - All registered components and their resources
    *
    * It's important to call this method when your application is shutting down
@@ -9205,6 +9242,11 @@ export class Mastra<
    * fails the release, the lease is kept until it expires. Handing runs back can take up to about 1.5 seconds past
    * `drainTimeout`.
    *
+   * Channel connections close after the runs, so a run that drains can still post its reply. Gateway
+   * sessions (Discord, iMessage) end as soon as shutdown starts. Sockets and polling close
+   * after runs are handed back, which can take up to 2 more seconds when a platform is still
+   * connecting or a polled message is still being handled.
+   *
    * On a pubsub that redelivers unacknowledged events (`PubSub.redeliversUnacked`)
    * the instance first stops taking workflow events, so it starts no further
    * steps of evented runs and another process continues them. The steps it is
@@ -9236,6 +9278,9 @@ export class Mastra<
     this.#durableRecoveryRechecks.clear();
     // A pass in flight is drained below; stopWorkers() releases the recovery leader row after it.
     this.#stopWorkflowRecoveryLoop?.();
+
+    // Take no new gateway messages while draining. Runs that drain can still post their replies.
+    this.__channelConnections.forEach(connection => connection.stopGateway());
 
     // The scorer hook lives on a process-global emitter. Release it before any
     // awaited teardown so even a later cleanup failure cannot retain this
@@ -9292,6 +9337,11 @@ export class Mastra<
     // processes and release its thread lease, so the thread is free right away instead of after the lease
     // lapses. Pubsub must still be open.
     await this.#shutdownThreadRuns(deadline);
+
+    // No run has a reply left to post. Pubsub and storage must still be open: a message being
+    // handled uses both. Each stop is bounded.
+    await Promise.all([...this.#connectedChannels()].map(channels => channels.__stop()));
+
     // The shared BackgroundTaskWorker deliberately delegates manager ownership
     // to Mastra. Stop the manager while workers, pubsub, and storage are still
     // available so it can abort active tasks, preserve retry recovery, and

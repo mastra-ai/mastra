@@ -72,4 +72,8 @@ export const coreFeatures = new Set<string>([
   // thread. Older cores accept the option and ignore it, so channel providers
   // must refuse it unless this flag is present.
   'channel-dispatch-agent',
+  // Core backs off and closes channel connections. Older cores reconnect a
+  // failing gateway with no delay and cannot stop it, so a provider must not
+  // hand them its gateway unless this flag is present.
+  'channel-connection-lifecycle',
 ]);

@@ -38,6 +38,8 @@ import { createChatLogger } from './chat-logger';
 import { createChannelToolScope } from './chat-tools';
 import type { ChannelToolScope, ChannelToolsSettings } from './chat-tools';
 import { resolveSlackTopLevelThreadId } from './compat/slack';
+import { ChannelConnection, CLOSE_TIMEOUT_MS, settlesWithin } from './connection';
+import type { ChannelConnections } from './connection';
 import { ChannelSessionRejectedError } from './errors';
 
 import {
@@ -135,6 +137,11 @@ const APPROVAL_LOOKUP_MISSING_TTL_MS = 60_000;
 const APPROVAL_LOOKUP_TTL_MS = 10 * 60_000;
 /** Longest a tool's outcome waits for the Approve click's own card edit to land. */
 const APPROVAL_EDIT_WAIT_MS = 5_000;
+/**
+ * Longest a webhook waits for the first start to finish before it is answered with 503, so
+ * the platform sends it again. A start can hang, for example while a platform is down.
+ */
+const WEBHOOK_STARTUP_TIMEOUT_MS = 10_000;
 /** How long a tool call's running card stays findable by another process; covers a slow approval. */
 const RUNNING_TOOL_CARD_TTL_MS = 24 * 60 * 60_000;
 
@@ -271,6 +278,8 @@ export class AgentChannels {
   private chat: Chat | null = null;
   /** Stored initialization promise so webhook handlers can await readiness on serverless cold starts. */
   private initPromise: Promise<void> | null = null;
+  /** The connections of the Mastra this was initialized with, including those of other instances. */
+  private connections: ChannelConnections = new Map();
   private agent!: ChannelAgent;
   private dispatchAgent?: ChannelAgent;
   private logger?: IMastraLogger;
@@ -304,7 +313,8 @@ export class AgentChannels {
   /** Errors thrown by `resolveDispatchAgent`, so approval handling never reads them as a resume outcome. */
   private dispatchAgentHookErrors = new WeakSet<object>();
   /**
-   * The original `ChannelConfig` passed to the constructor.
+   * The original `ChannelConfig` passed to the constructor, without the adapters
+   * of platforms that were disconnected since.
    *
    * Useful for rebuilding `AgentChannels` while preserving existing adapters/handlers,
    * e.g. when a `ChannelProvider` wants to inject its own adapter without clobbering
@@ -320,7 +330,12 @@ export class AgentChannels {
    * agent.setChannels(next);
    * ```
    */
-  public readonly channelConfig: ChannelConfig;
+  public get channelConfig(): ChannelConfig {
+    return this.config;
+  }
+  private config: ChannelConfig;
+  /** Platforms their provider disconnected. */
+  private removedPlatforms = new Set<string>();
   /** Channel tool names whose effects are already visible on the platform (skip rendering cards). */
   private channelToolNames!: Set<string>;
   /** Platforms whose routes are managed externally (e.g., by SlackProvider). */
@@ -393,7 +408,7 @@ export class AgentChannels {
     this.resolveResourceId = config.resolveResourceId;
     this.resolveThreadId = config.resolveThreadId;
     this.resolveDispatchAgent = config.dispatchAgent;
-    this.channelConfig = config;
+    this.config = config;
     this.channelToolNames = new Set(Object.keys(this.getTools()));
     // The card itself is the output; a tool card for the call would duplicate it.
     if (this.generativeUIEnabled) this.channelToolNames.add(RENDER_CARD_TOOL_NAME);
@@ -690,14 +705,26 @@ export class AgentChannels {
   /**
    * Initialize the Chat SDK, register handlers, and start gateway listeners.
    * Called by Mastra.addAgent after the server is ready.
+   *
+   * Adapters another instance already connected are taken over from it. When this
+   * fails, those stay connected.
    */
   async initialize(mastra: Mastra): Promise<void> {
-    if (this.chat) return;
-    if (this.initPromise) {
-      return this.initPromise;
-    }
+    if (mastra.__shuttingDown) return;
+    if (this.initPromise) return this.initPromise;
 
-    this.initPromise = (async () => {
+    const adapters = this.connectableAdapters();
+    const previous = this.connections;
+    // Optional: hosts may pass their own `Mastra`-shaped object.
+    this.connections = mastra.__channelConnections ?? new Map();
+    // An agent moving here from another Mastra may still be closing its connections there.
+    const left =
+      previous === this.connections ? [] : [...previous.values()].filter(connection => connection.owner === this);
+    const replaced = this.replacedConnections(adapters);
+    const { claimed, available, giveBack } = this.claimConnections(mastra, adapters);
+    // Stopping this instance clears `initPromise`.
+    const canConnect = () => this.initPromise === initializing && !mastra.__shuttingDown;
+    const initializing = (async () => {
       // Resolve state adapter: custom > Mastra storage > in-memory fallback
       if (this.customState) {
         this.stateAdapter = this.customState;
@@ -731,7 +758,8 @@ export class AgentChannels {
 
       const { Chat, Message: ChatMessage, ThreadImpl } = await getChatModule();
       const chat = new Chat({
-        adapters: this.adapters,
+        // Read again: a provider may have removed a platform since.
+        adapters: this.connectableAdapters(),
         state: this.stateAdapter,
         userName: this.userName,
         // Dispatch every incoming message immediately. Concurrency and queueing
@@ -1361,31 +1389,144 @@ export class AgentChannels {
           return defaultHandler();
         });
       }
-      await chat.initialize();
-      this.chat = chat;
-
-      // Start gateway listeners for adapters that support it (e.g. Discord)
-      for (const [name, adapter] of Object.entries(this.adapters)) {
-        if (!(this.adapterConfigs[name]?.gateway ?? true)) continue;
-
-        const adapterAny = adapter as unknown as Record<string, unknown>;
-        if (typeof adapterAny.startGatewayListener === 'function') {
-          const startGateway = adapterAny.startGatewayListener.bind(adapter) as (
-            options: { waitUntil: (p: Promise<unknown>) => void },
-            durationMs?: number,
-          ) => Promise<Response>;
-
-          this.startGatewayLoop(name, startGateway);
-        }
+      await Promise.all([available, ...left.map(connection => connection.close())]);
+      // The Chat SDK connects the state too, but by then the open connections were ended for it.
+      await this.stateAdapter.connect();
+      if (!canConnect()) return;
+      await ChannelConnection.prepare(claimed);
+      if (!canConnect()) return;
+      try {
+        await chat.initialize();
+      } catch (error) {
+        await Promise.all(claimed.map(connection => connection.recover(chat)));
+        throw error;
       }
-    })();
+      this.chat = chat;
+      if (!canConnect()) return;
 
-    try {
-      await this.initPromise;
-    } catch (error) {
-      this.initPromise = null;
+      await Promise.all(
+        claimed.map(async connection => {
+          connection.chat = chat;
+          // Another agent may have started using the older adapter in the meantime.
+          const older = replaced.filter(
+            ({ connection: other, owner }) => other.owner === owner && other.platform === connection.platform,
+          );
+          await settlesWithin(Promise.all(older.map(({ connection: other }) => other.close())), CLOSE_TIMEOUT_MS);
+          connection.gateway = this.adapterConfigs[connection.platform]?.gateway ?? true;
+          if (connection.gateway) connection.startGateway();
+        }),
+      );
+    })().catch(error => {
+      if (this.initPromise === initializing) this.initPromise = null;
+      giveBack();
       throw error;
+    });
+    this.initPromise = initializing;
+    const startup = initializing.catch(() => {});
+    for (const connection of claimed) connection.startup = startup;
+    return initializing;
+  }
+
+  /**
+   * Take over the connections of this instance's adapters. `available` settles once they can be used.
+   * `giveBack` returns the ones that belong to another agent or controller, for a start that failed.
+   */
+  private claimConnections(
+    mastra: Mastra,
+    adapters: Record<string, Adapter>,
+  ): { claimed: ChannelConnection[]; available: Promise<unknown>; giveBack: () => void } {
+    const available: Promise<unknown>[] = [];
+    const borrowed: { connection: ChannelConnection; owner: AgentChannels }[] = [];
+    const claimed = Object.entries(adapters).map(([platform, adapter]) => {
+      let connection = this.connections.get(adapter);
+      if (connection) available.push(connection.isClosing ? connection.close() : connection.startup);
+      if (!connection || connection.isClosing) {
+        connection = new ChannelConnection(mastra, this.connections, adapter, this, platform);
+        connection.log = (level, message, fields) => connection!.owner.log(level, message, fields);
+      }
+      if (connection.owner.getWebhookBasePath() !== this.getWebhookBasePath()) {
+        borrowed.push({ connection, owner: connection.owner });
+      }
+      connection.owner = this;
+      connection.platform = platform;
+      return connection;
+    });
+    const giveBack = () => {
+      for (const { connection, owner } of borrowed) {
+        if (connection.owner === this) connection.owner = owner;
+      }
+    };
+    return { claimed, available: Promise.all(available), giveBack };
+  }
+
+  /** Connections the same owner has with another adapter for these platforms, for example with older credentials. */
+  private replacedConnections(
+    adapters: Record<string, Adapter>,
+  ): { connection: ChannelConnection; owner: AgentChannels }[] {
+    if (this.getOwnerId() === null) return [];
+    const own = new Set(Object.values(adapters));
+    return [...this.connections]
+      .filter(
+        ([adapter, { owner, platform }]) =>
+          !own.has(adapter) && platform in adapters && owner.getWebhookBasePath() === this.getWebhookBasePath(),
+      )
+      .map(([, connection]) => ({ connection, owner: connection.owner }));
+  }
+
+  /** The adapters of platforms that were not removed. */
+  private connectableAdapters(): Record<string, Adapter> {
+    return Object.fromEntries(
+      Object.entries(this.adapters).filter(([platform]) => !this.removedPlatforms.has(platform)),
+    );
+  }
+
+  /** Whether this instance belongs to the agent itself, not to a controller the agent backs. @internal */
+  __isOwnedBy(agentId: string): boolean {
+    return this.agent?.id === agentId;
+  }
+
+  /**
+   * Close the connections of every platform until the next `initialize()`, or remove one
+   * platform for good, so that neither this instance nor one built from its
+   * {@link channelConfig} connects it again. Resolves after `CLOSE_TIMEOUT_MS` at the
+   * latest; a slower connection closes in the background. The state adapter stays
+   * connected, since it may be shared.
+   * @internal
+   */
+  async __stop(platform?: string): Promise<void> {
+    if (platform === undefined) {
+      this.initPromise = null;
+    } else {
+      // The adapter itself stays, for runs that still reply through it.
+      this.removedPlatforms.add(platform);
+      const { [platform]: _removed, ...adapters } = this.config.adapters;
+      this.config = { ...this.config, adapters };
     }
+    const closing = [...this.connections.values()].filter(
+      connection => connection.owner === this && (platform === undefined || connection.platform === platform),
+    );
+    if (!(await settlesWithin(Promise.all(closing.map(connection => connection.close())), CLOSE_TIMEOUT_MS))) {
+      this.log('warn', 'Channel connections are slow to close; they keep closing in the background', {
+        platforms: closing.map(connection => connection.platform),
+      });
+    }
+  }
+
+  /**
+   * The Chat SDK instance that serves a platform. Until this instance has started, and when
+   * that fails, it is the one that had the platform connected before.
+   */
+  private chatFor(platform: string): Chat | null {
+    const adapter = this.adapters[platform];
+    return this.chat ?? (adapter && this.connections.get(adapter)?.chat) ?? null;
+  }
+
+  /** {@link chatFor} a webhook, or null when the first start takes too long. */
+  private async chatForWebhook(platform: string): Promise<Chat | null> {
+    if (!this.chatFor(platform) && this.initPromise) {
+      await settlesWithin(this.initPromise, WEBHOOK_STARTUP_TIMEOUT_MS);
+    }
+    return this.chatFor(platform);
   }
 
   /**
@@ -1415,15 +1556,7 @@ export class AgentChannels {
           return async c => {
             // Await initialization to handle serverless cold starts where
             // the first request arrives before initialize() completes.
-            if (self.initPromise) {
-              try {
-                await self.initPromise;
-              } catch {
-                return c.json({ error: 'Chat initialization failed' }, 503);
-              }
-            }
-
-            const sdkInstance = self.chat;
+            const sdkInstance = await self.chatForWebhook(platform);
             if (!sdkInstance) {
               return c.json({ error: 'Chat not initialized' }, 503);
             }
@@ -1462,19 +1595,7 @@ export class AgentChannels {
     request: Request,
     options?: { waitUntil?: (p: Promise<unknown>) => void },
   ): Promise<Response> {
-    // Ensure initialization is complete
-    if (this.initPromise) {
-      try {
-        await this.initPromise;
-      } catch {
-        return new Response(JSON.stringify({ error: 'Channel initialization failed' }), {
-          status: 503,
-          headers: { 'Content-Type': 'application/json' },
-        });
-      }
-    }
-
-    const sdkInstance = this.chat;
+    const sdkInstance = await this.chatForWebhook(platform);
     if (!sdkInstance) {
       return new Response(JSON.stringify({ error: 'Chat not initialized' }), {
         status: 503,
@@ -1559,7 +1680,7 @@ export class AgentChannels {
    * Skipped if the user already added a processor with the same id.
    */
   /**
-   * @deprecated No longer needed — `AgentChannels` no longer holds stateful resources that require cleanup.
+   * @deprecated Does nothing. Mastra closes the connections when it shuts down or another instance replaces this one.
    * Kept as a no-op for backwards compatibility with existing `ChannelProvider` implementations.
    */
   close(): void {
@@ -1633,9 +1754,10 @@ export class AgentChannels {
     settings: ChannelToolsSettings,
   ): Promise<ChannelToolScope> {
     const { adapter, threadId } = await this.getAdapterFromContext(context ?? {});
-    if (!this.chat) throw new Error('Channels are not initialized yet.');
     const platform = Object.keys(this.adapters).find(key => this.adapters[key] === adapter) ?? adapter.name;
-    return createChannelToolScope({ chat: this.chat, adapter, platform, threadId, settings });
+    const chat = this.chatFor(platform);
+    if (!chat) throw new Error('Channels are not initialized yet.');
+    return createChannelToolScope({ chat, adapter, platform, threadId, settings });
   }
 
   // ---------------------------------------------------------------------------
@@ -2849,8 +2971,8 @@ export class AgentChannels {
 
     // `Mastra` starts initialization without awaiting it, so a run that starts right after the
     // agent is registered (a signal or schedule wake) can get here first.
-    if (platform === 'slack' && !this.chat && this.initPromise) await this.initPromise.catch(() => {});
-    const chat = this.chat;
+    if (platform === 'slack' && !this.chatFor(platform) && this.initPromise) await this.initPromise.catch(() => {});
+    const chat = this.chatFor(platform);
     if (!chat) {
       this.log('warn', 'Cannot render to channel thread: chat is not initialized', { platform, threadId });
       return null;
@@ -3449,48 +3571,6 @@ export class AgentChannels {
         },
       }),
     };
-  }
-
-  /**
-   * Persistent reconnection loop for Gateway-based adapters (e.g. Discord).
-   */
-  private startGatewayLoop(
-    name: string,
-    startGateway: (options: { waitUntil: (p: Promise<unknown>) => void }, durationMs?: number) => Promise<Response>,
-  ): void {
-    const DURATION = 24 * 60 * 60 * 1000;
-    const RETRY_DELAY = 5000;
-
-    const reconnect = async () => {
-      while (true) {
-        try {
-          let resolve: () => void;
-          let reject: (err: unknown) => void;
-          const done = new Promise<void>((res, rej) => {
-            resolve = res;
-            reject = rej;
-          });
-          await startGateway(
-            {
-              waitUntil: (p: Promise<unknown>) => {
-                void p.then(
-                  () => resolve!(),
-                  err => reject!(err),
-                );
-              },
-            },
-            DURATION,
-          );
-          await done;
-          this.log('info', 'Gateway session ended, reconnecting...', { platform: name });
-        } catch (err) {
-          this.log('error', `Gateway error, retrying in ${RETRY_DELAY / 1000}s`, { platform: name, error: err });
-          await new Promise(r => setTimeout(r, RETRY_DELAY));
-        }
-      }
-    };
-
-    void reconnect();
   }
 
   /**
