@@ -183,7 +183,7 @@ export function aiV4CoreMessageToV1PromptMessage(coreMessage: CoreMessageV4): La
  * keys, and an unstable prompt busts provider prompt caches on resumed runs.
  * Arrays keep their order; non-plain values (Dates, Uint8Arrays, class instances) pass through.
  */
-function sortKeysDeep(value: unknown): unknown {
+export function sortKeysDeep(value: unknown): unknown {
   if (Array.isArray(value)) {
     return value.map(sortKeysDeep);
   }

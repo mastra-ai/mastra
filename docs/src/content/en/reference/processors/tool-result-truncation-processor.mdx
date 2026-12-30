@@ -1,17 +1,19 @@
 ---
 title: 'Reference: ToolResultTruncationProcessor | Processors'
-description: 'The ToolResultTruncationProcessor replaces large tool results in the prompt with a numbered preview and gives the model a readToolResult tool to page through or search the rest.'
+description: 'The ToolResultTruncationProcessor shows the model a numbered preview of each large tool result and gives it a readToolResult tool to page through or search the rest.'
 packages:
   - '@mastra/core'
 ---
 
 # ToolResultTruncationProcessor
 
-The `ToolResultTruncationProcessor` is an **input processor** that keeps large tool results out of the prompt. When a tool result is over the token budget, the model receives a numbered preview of its first lines instead. The processor also adds a `readToolResult` tool so the model can read the rest by line offset or find lines that contain a search term.
+The `ToolResultTruncationProcessor` keeps large tool results out of the prompt. When a tool returns a result over the token budget, the processor saves a numbered preview of its first lines, and the model receives the preview instead. The processor also adds a `readToolResult` tool so the model can read the rest by line offset or find lines that contain a search term.
 
-Only the outgoing prompt changes. Your application, the stream, and stored history keep the full original result.
+The preview is made once, when the tool returns. Every later request sends the same preview, in the same run and after the conversation is loaded from memory, which keeps the provider's prompt cache valid. Your application, the stream, and stored history keep the full original result.
 
-By default, the rest of a result stays in memory for the step. Set `storage: 'workspace'` to write each large result to a file in the agent's workspace instead. The model then reads the file with its workspace file tools, and no `readToolResult` tool is added. See [Store results in a workspace file](#store-results-in-a-workspace-file).
+Add one instance to both `inputProcessors` and `outputProcessors`. As an output processor it makes the preview when a tool returns. As an input processor it offers `readToolResult` on each step.
+
+By default, the model reads the rest of a result from the conversation history. Set `storage: 'workspace'` to write each large result to a file in the agent's workspace instead. The model then reads the file with its workspace file tools, and no `readToolResult` tool is added. See [Store results in a workspace file](#store-results-in-a-workspace-file).
 
 ## Usage example
 
@@ -19,21 +21,24 @@ By default, the rest of a result stays in memory for the step. Set `storage: 'wo
 import { Agent } from '@mastra/core/agent'
 import { ToolResultTruncationProcessor } from '@mastra/core/processors'
 
+const truncation = new ToolResultTruncationProcessor({
+  maxTokens: 300,
+  previewLines: 3,
+  enableSearch: true,
+})
+
 export const agent = new Agent({
   id: 'data-agent',
   name: 'Data Agent',
   instructions: 'You answer questions about sales data.',
   model: '__ROUTER_OPENAI_MODEL__',
   tools: { queryDatabase },
-  inputProcessors: [
-    new ToolResultTruncationProcessor({
-      maxTokens: 300,
-      previewLines: 3,
-      enableSearch: true,
-    }),
-  ],
+  inputProcessors: [truncation],
+  outputProcessors: [truncation],
 })
 ```
+
+In `outputProcessors`, list it after any processor that changes tool results, such as one that redacts them. The preview is then made from the changed result.
 
 ## Constructor parameters
 
@@ -75,7 +80,7 @@ export const agent = new Agent({
               name: 'storage',
               type: "'auto' | 'in-memory' | 'workspace'",
               description:
-                "Where the rest of a truncated result goes. `'in-memory'` keeps it in memory for the step and adds the `readToolResult` tool. `'workspace'` writes it to a file in the agent's workspace, which the model reads with the workspace file tools. `'auto'` uses `'workspace'` on a step where the agent's workspace can write to `directory` and the model can call its read tool, and `'in-memory'` otherwise.",
+                "Where the model reads the rest of a truncated result from. With `'in-memory'`, it reads the result in the conversation history with the `readToolResult` tool, and nothing is written elsewhere. With `'workspace'`, the result is written to a file in the agent's workspace, which the model reads with the workspace file tools. `'auto'` uses `'workspace'` for a result whose step has a workspace that can write to `directory` and a model that can call its read tool, and `'in-memory'` otherwise.",
               isOptional: true,
               defaultValue: "'in-memory'",
             },
@@ -114,14 +119,14 @@ export const agent = new Agent({
       name: 'processInputStep',
       type: '(args: ProcessInputStepArgs) => Promise<ProcessInputStepResult | undefined>',
       description:
-        "Adds the `readToolResult` tool for the step when a stored tool result is likely over budget. Returns undefined when no tool result is large, or when the step's results go to a workspace file.",
+        "Adds the `readToolResult` tool to every step. Returns undefined with `storage: 'workspace'`, which needs no reader, or when the agent has its own tool of that name. On the first step of a request, it also writes again any result file the workspace has lost.",
       isOptional: false,
     },
     {
-      name: 'processLLMRequest',
-      type: '(args: ProcessLLMRequestArgs) => ProcessLLMRequestResult | Promise<ProcessLLMRequestResult>',
+      name: 'processToolResult',
+      type: '(args: ProcessToolResultArgs) => Promise<void>',
       description:
-        "Replaces each over-budget tool result in the outgoing prompt with a preview. When the step's results go to a workspace file, it writes the file first. Changes to the prompt are transient and are not persisted to the message list or memory.",
+        "Runs when a tool returns. For a result over budget, it saves a preview as the result's model output and, with workspace storage, writes the file. The stored result stays as the tool returned it.",
       isOptional: false,
     },
   ]}
@@ -129,7 +134,7 @@ export const agent = new Agent({
 
 ## How it works
 
-On each step, the processor checks the tool results in the conversation. If one is over `maxTokens`, it adds a `readToolResult` tool to the step. Before the request is sent to the model, it replaces each over-budget tool result with a preview:
+When a tool returns, the processor measures its result. If the result is over `maxTokens`, the processor saves a preview beside it as the value the model reads. The model receives the preview on the next request and on every request after it:
 
 ```text
 Use readToolResult with toolCallId="call_1" and optional pattern. Lines: 482
@@ -139,11 +144,15 @@ Use readToolResult with toolCallId="call_1" and optional pattern. Lines: 482
 Next offset=4
 ```
 
-The processor measures and splits the value the model would have seen, after redaction and [`toModelOutput`](/docs/agents/tools#shape-output-for-the-model). The model can't use `readToolResult` to read data that `toModelOutput` hides.
+The processor measures and splits the value the model would have seen, which is the tool's [`toModelOutput`](/docs/agents/tools#shape-output-for-the-model) value when it has one. The model can't use `readToolResult` to read data that `toModelOutput` hides.
+
+A saved preview doesn't change. If you later change `maxTokens` or `previewLines`, results that already have a preview keep it, and new results use the new settings.
+
+The `readToolResult` tool is offered on every step, before any result is large and whatever `toolChoice` is. The tool list stays the same for the whole run, which also keeps the prompt cache valid.
 
 Text results are split on line breaks. JSON results, and text results that hold JSON, are laid out one entry per line, so an array of records reads as one record per line. Keys, strings, and numbers appear as the tool wrote them. A long line is soft-wrapped across numbered lines, and a `+` after a line number marks the continuation of the line before it. Dense text, such as CJK characters, wraps sooner so one line takes at most half of `maxTokens`.
 
-Results the model receives as images or other media aren't truncated.
+JSON is laid out with its keys in alphabetical order, the order Mastra sends them to the model in.
 
 ## `readToolResult` input
 
@@ -193,16 +202,22 @@ readToolResult({ toolCallId: 'call_1', pattern: 'Northfield' })
 // End of matches.
 ```
 
-A tool call ID that wasn't truncated in the current step returns `RESULT_UNAVAILABLE`.
+The model can read any truncated result in the conversation, including one from an earlier turn. A tool call ID with no truncated result returns `RESULT_UNAVAILABLE`.
 
 ## Store results in a workspace file
 
-With `storage: 'workspace'`, the processor writes each over-budget result to a file in the agent's [workspace](/reference/workspace/workspace-class) and adds no tool. The workspace needs a writable filesystem, such as [`LocalFilesystem`](/reference/workspace/local-filesystem). You don't pass the workspace to the processor. It uses the one the agent's tools use on that step:
+With `storage: 'workspace'`, the processor writes each over-budget result to a file in the agent's [workspace](/reference/workspace/workspace-class) and adds no tool. The workspace needs a writable filesystem, such as [`LocalFilesystem`](/reference/workspace/local-filesystem). You don't pass the workspace to the processor. It uses the one the agent's tools use on that step, and writes the file when the tool returns:
 
 ```typescript title="src/mastra/agents/data-agent.ts"
 import { Agent } from '@mastra/core/agent'
 import { ToolResultTruncationProcessor } from '@mastra/core/processors'
 import { LocalFilesystem, Workspace } from '@mastra/core/workspace'
+
+const truncation = new ToolResultTruncationProcessor({
+  maxTokens: 300,
+  previewLines: 3,
+  storage: 'workspace',
+})
 
 export const agent = new Agent({
   id: 'data-agent',
@@ -213,13 +228,8 @@ export const agent = new Agent({
   workspace: new Workspace({
     filesystem: new LocalFilesystem({ basePath: './workspace' }),
   }),
-  inputProcessors: [
-    new ToolResultTruncationProcessor({
-      maxTokens: 300,
-      previewLines: 3,
-      storage: 'workspace',
-    }),
-  ],
+  inputProcessors: [truncation],
+  outputProcessors: [truncation],
 })
 ```
 
@@ -236,26 +246,27 @@ Read it with mastra_workspace_read_file (path, offset, limit) or search it with 
 The file holds the value the model would have seen, laid out the same way as the in-memory preview. Its line numbers match what the read tool returns. Keep these points in mind:
 
 - **File names**: A file is named after the tool and a hash of its content. A result is written once, identical results share one file, and different results never do.
-- **Missing files**: When a file is gone on a later step or turn, for example because the sandbox was replaced, the processor writes it again from the stored result.
+- **Workspace access**: The processor writes the file when the tool returns and doesn't touch the workspace again during that run.
+- **Missing files**: At the start of each request, the processor checks that the files named in the conversation still exist. It writes a missing one again from the stored result, for example after the sandbox was replaced. A file deleted in the middle of a run isn't restored until the next request.
 - **Long lines**: A line too long for the workspace read tool to return in one call is split across lines in the file, after a space where there is one. Every line can then be read whole. The search tool matches one line at a time, and the preview tells the model to search for one word at a time.
 - **Mounts**: In a workspace with mounts, set `directory` to a path inside a writable mount, such as `/data/tool-results`. The default `tool-results` is outside every mount.
 - **Page size**: Results of the workspace read and search tools are never truncated or written to a file. Set their size with the workspace's [`maxOutputTokens` tool config](/reference/workspace/workspace-class#tool-configuration).
-- **Renamed tools**: The preview uses the names the workspace gives its tools.
+- **Renamed tools**: The preview uses the names the workspace gives its tools. It names the search tool only when the model can call it on the step the result arrives.
 - **Cleanup**: The processor doesn't delete result files. They stay until you remove them or the workspace is discarded.
 - **Access**: Anything that can read the workspace can read the result files, including other callers of an agent that shares one workspace. When tool results must stay separate, give each user or thread its own filesystem. See [Filesystems per user or thread](/docs/sandbox/filesystem#filesystems-per-user-or-thread). The processor writes to the filesystem the workspace resolves for the request.
 
 ### Choose where results go
 
-Results stay in memory unless you set `storage`:
+Results stay in the conversation history unless you set `storage`:
 
 ```typescript
-// Default: keep results in memory, even when the agent has a workspace
+// Default: read results from history, even when the agent has a workspace
 new ToolResultTruncationProcessor({ storage: 'in-memory' })
 
 // Always write a workspace file
 new ToolResultTruncationProcessor({ storage: 'workspace' })
 
-// Write a workspace file when one can be written and read, otherwise keep results in memory
+// Write a workspace file when one can be written and read, otherwise read from history
 new ToolResultTruncationProcessor({ storage: 'auto' })
 ```
 
@@ -263,21 +274,25 @@ A file is written only when all of these hold:
 
 - `storage` is `'workspace'` or `'auto'`.
 - The workspace can write to `directory`. In a workspace with mounts, that means a directory inside a writable mount.
-- The model can call the workspace read tool on that step.
+- The model can call the workspace read tool on the step the result arrives.
 
-With `storage: 'workspace'`, the processor throws an error if an over-budget result arrives and the agent has no workspace, or the workspace can't write to `directory`. With `storage: 'auto'`, it keeps the result in memory and adds `readToolResult` instead.
+With `storage: 'workspace'`, the processor throws an error if an over-budget result arrives and the agent has no workspace, or the workspace can't write to `directory`. With `storage: 'auto'`, the result stays in history for `readToolResult` instead. For that reason `'auto'` also adds `readToolResult` to every step.
 
 ## When the processor leaves results untouched
 
-When results stay in memory, the processor sends the full result when the model can't call `readToolResult` on that step:
+The model receives the full result in these cases:
 
-- The agent already has a tool named `readToolResult`. The processor never replaces your tool.
-- `toolChoice` is `'none'` or forces a specific tool.
-- A later processor or `prepareStep()` removes `readToolResult` from the step's tools or active tools.
+- **One processor list only**: The processor isn't in both `inputProcessors` and `outputProcessors`.
+- **Tool errors**: The tool throws. A large error message isn't shortened, because output processors don't run for a failed tool call.
+- **Earlier results**: The result was stored before the processor was added to the agent. Only results returned while the processor is in place get a preview.
+- **Provider-executed tools**: The model provider ran the tool, as with a hosted web search.
+- **Media**: The model receives the result as images or other media.
+- **Your own `readToolResult`**: The agent already has a tool named `readToolResult`. The processor never replaces your tool. With `storage: 'workspace'` or `'auto'`, results can still go to a workspace file.
+- **No read tool**: With `storage: 'workspace'`, the workspace read tool is turned off or isn't among the tools or active tools of the step the result arrives.
 
-With `storage: 'workspace'`, the processor sends the full result when the workspace read tool is turned off or isn't among the step's tools or active tools. With `storage: 'auto'`, it keeps the result in memory in that case.
+A step's `toolChoice` doesn't change this. On a step where `toolChoice` is `'none'` or forces another tool, the model still receives the preview and can't read the rest until a later step. Sending the full result on that step would invalidate the prompt cache.
 
-Lines kept in memory last for the current step only and need no sandbox or external store.
+If you remove the processor from an agent, results that already have a preview keep it, and those previews name a `readToolResult` tool the model no longer has.
 
 ## Related
 

@@ -1,77 +1,188 @@
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import type { LanguageModelV2Prompt, LanguageModelV2ToolResultOutput } from '@ai-sdk/provider-v5';
+import type { LanguageModelV2ToolResultOutput } from '@ai-sdk/provider-v5';
 import { estimateTokenCount } from 'tokenx';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { MessageList } from '../../agent/message-list';
 import type { MastraDBMessage } from '../../agent/message-list';
+import { readToolResultFromMessageList } from '../../loop/shared/read-tool-result';
+import {
+  commitToolResult,
+  resolveModelOutputAfterToolResultProcessors,
+} from '../../loop/shared/steps/tool-result-commit-core';
 import { RequestContext } from '../../request-context';
 import { LocalFilesystem } from '../../workspace/filesystem';
 import { Workspace } from '../../workspace/workspace';
 import type { AnyWorkspace } from '../../workspace/workspace';
-import type { ProcessInputStepArgs, ProcessLLMRequestArgs } from '../index';
+import type { ProcessInputStepArgs, ProcessToolResultArgs } from '../index';
 import { ToolResultTruncationProcessor } from './tool-result-truncation';
 import type { ToolResultTruncationProcessorOptions } from './tool-result-truncation';
 
 /**
  * The scenario suites (`tool-result-truncation.scenario.test.ts` and
  * `tool-result-truncation-workspace.scenario.test.ts`) cover the processor inside a real agent
- * loop. These cases cover the line layout and paging edge cases a model can hit, and where the
- * rest of a result goes for each kind of workspace.
+ * loop, on every engine. These cases cover the line layout and paging edge cases a model can
+ * hit, what is saved beside a result, and where the rest of a result goes for each kind of
+ * workspace.
  */
 
 type Reader = { execute: (input: Record<string, unknown>, context: unknown) => Promise<string> };
 
-function storedResult(result: unknown): MastraDBMessage {
-  return {
-    id: 'msg-1',
-    role: 'assistant',
-    createdAt: new Date(),
-    content: {
-      format: 2,
-      parts: [
-        {
-          type: 'tool-invocation',
-          toolInvocation: { state: 'result', toolCallId: 'call_1', toolName: 'fetch', args: {}, result },
+type Environment = {
+  workspace?: AnyWorkspace;
+  tools?: Record<string, unknown>;
+  activeTools?: string[];
+  toolChoice?: ProcessInputStepArgs['toolChoice'];
+  requestContext?: RequestContext;
+  /** Messages loaded from storage: the turns before this request. */
+  history?: MastraDBMessage[];
+};
+
+type ToolCall = {
+  toolCallId?: string;
+  toolName?: string;
+  /** What the tool's `toModelOutput` made of the result. */
+  modelOutput?: unknown;
+  providerExecuted?: boolean;
+  /** An output processor listed before this one, run on the same result first. */
+  earlierProcessor?: (messageList: MessageList, toolCallId: string) => void;
+};
+
+/**
+ * One request to an agent that has the processor in both of its processor lists, driven the way
+ * the loop drives it: the input-step hook before each model call, the tool-result hook when a
+ * tool returns, then the loop's own commit of the result to the message list.
+ */
+class AgentRequest {
+  readonly state: Record<string, unknown> = {};
+  readonly messageList = new MessageList();
+  private stepNumber = 0;
+
+  constructor(
+    private readonly processor: ToolResultTruncationProcessor,
+    private readonly env: Environment = {},
+  ) {
+    if (env.history) this.messageList.add(env.history, 'memory');
+    this.messageList.add('Go on.', 'input');
+  }
+
+  private get context() {
+    return {
+      state: this.state,
+      agent: { getWorkspace: async () => this.env.workspace },
+      requestContext: this.env.requestContext,
+    };
+  }
+
+  /** The input-step hook of the next step. Returns what the model is offered on it. */
+  async step() {
+    const tools = this.env.tools ?? { fetch: {} };
+    const result = await this.processor.processInputStep({
+      ...this.context,
+      messages: this.messageList.get.all.db(),
+      tools,
+      activeTools: this.env.activeTools,
+      toolChoice: this.env.toolChoice,
+      stepNumber: this.stepNumber++,
+    } as unknown as ProcessInputStepArgs);
+    return { tools: result?.tools ?? tools, activeTools: result?.activeTools ?? this.env.activeTools };
+  }
+
+  /** The model calls a tool and it returns `result`: the tool-result hook, then the commit. */
+  async toolReturns(result: unknown, call: ToolCall = {}) {
+    const { toolCallId = 'call_1', toolName = 'fetch', modelOutput } = call;
+    this.messageList.add(
+      {
+        id: `call-${this.messageList.get.all.db().length}`,
+        role: 'assistant',
+        createdAt: new Date(),
+        content: {
+          format: 2,
+          parts: [{ type: 'tool-invocation', toolInvocation: { state: 'call', toolCallId, toolName, args: {} } }],
         },
-      ],
-    },
-  };
+      },
+      'response',
+    );
+    call.earlierProcessor?.(this.messageList, toolCallId);
+    const providerMetadata = modelOutput === undefined ? undefined : { mastra: { modelOutput } };
+    // Every processor in the list is handed the value the tool returned.
+    await this.processor.processToolResult({
+      ...this.context,
+      messages: this.messageList.get.all.db(),
+      messageList: this.messageList,
+      toolCallId,
+      toolName,
+      args: {},
+      result,
+      modelOutput,
+      providerExecuted: call.providerExecuted,
+    } as unknown as ProcessToolResultArgs);
+    commitToolResult({
+      messageList: this.messageList,
+      outcome: { kind: 'result', result: readToolResultFromMessageList(this.messageList, toolCallId) ?? result },
+      toolCallId,
+      toolName,
+      toolArgs: {},
+      providerMetadata: await resolveModelOutputAfterToolResultProcessors({
+        messageList: this.messageList,
+        tool: undefined,
+        toolName,
+        toolCallId,
+        resultBeforeProcessors: result,
+        providerMetadata,
+      }),
+    });
+  }
+
+  /** What the next model call is sent for the latest result of `toolCallId`. */
+  async sent(toolCallId = 'call_1'): Promise<LanguageModelV2ToolResultOutput> {
+    let output: LanguageModelV2ToolResultOutput | undefined;
+    for (const message of await this.messageList.get.all.aiV5.llmPrompt()) {
+      if (message.role !== 'tool') continue;
+      for (const part of message.content) {
+        if (part.type === 'tool-result' && part.toolCallId === toolCallId) output = part.output;
+      }
+    }
+    return output!;
+  }
+
+  /** The reader the model is offered on the next step, reading `call_1` unless told otherwise. */
+  async reader() {
+    const { tools } = await this.step();
+    const reader = tools.readToolResult as Reader;
+    return (input: Record<string, unknown>) => reader.execute({ toolCallId: 'call_1', ...input }, undefined);
+  }
+
+  /** The stored result of `toolCallId`, as the app and storage have it. */
+  stored(toolCallId = 'call_1') {
+    const parts = this.messageList.get.all.db().flatMap(message => message.content.parts ?? []);
+    return parts.findLast(part => part.type === 'tool-invocation' && part.toolInvocation.toolCallId === toolCallId) as {
+      toolInvocation: { result: unknown };
+      providerMetadata?: { mastra?: Record<string, unknown> };
+    };
+  }
+
+  /** The messages of this request as storage would hand them to a later one. */
+  saved(): MastraDBMessage[] {
+    return structuredClone(this.messageList.get.all.db());
+  }
 }
 
-/** Runs one step: the input-step hook, then the request hook on a prompt holding `output`. */
+/**
+ * One step in which a tool returns `output`. A text output is the tool's own result; any other
+ * output is what the tool's `toModelOutput` made of it.
+ */
 async function runStep(
   options: ToolResultTruncationProcessorOptions,
   output: LanguageModelV2ToolResultOutput,
-  step: { activeTools?: string[]; toolChoice?: ProcessInputStepArgs['toolChoice'] } = {},
+  env: Environment = {},
 ) {
-  const processor = new ToolResultTruncationProcessor(options);
-  const state: Record<string, unknown> = {};
-  const stepResult = await processor.processInputStep({
-    messages: [storedResult(output.value)],
-    tools: { fetch: {} },
-    activeTools: step.activeTools,
-    toolChoice: step.toolChoice,
-    state,
-  } as unknown as ProcessInputStepArgs);
-  const tools = stepResult?.tools;
-  const prompt: LanguageModelV2Prompt = [
-    { role: 'tool', content: [{ type: 'tool-result', toolCallId: 'call_1', toolName: 'fetch', output }] },
-  ];
-  const request = await processor.processLLMRequest({
-    prompt,
-    tools,
-    activeTools: stepResult?.activeTools,
-    state,
-  } as unknown as ProcessLLMRequestArgs);
-  const sent = request && 'prompt' in request ? request.prompt! : prompt;
-  const part = (sent[0]!.content as Array<{ output: LanguageModelV2ToolResultOutput }>)[0]!;
-  const reader = tools?.readToolResult as Reader | undefined;
-  return {
-    tools,
-    output: part.output,
-    read: (input: Record<string, unknown>) => reader!.execute({ toolCallId: 'call_1', ...input }, undefined),
-  };
+  const request = new AgentRequest(new ToolResultTruncationProcessor(options), env);
+  const { tools } = await request.step();
+  if (output.type === 'text') await request.toolReturns(output.value);
+  else await request.toolReturns({ raw: true }, { modelOutput: output });
+  return { request, tools, output: await request.sent(), read: await request.reader() };
 }
 
 const lineNumber = (line: string) => Number(/^(\d+)/.exec(line)![1]);
@@ -282,17 +393,152 @@ describe('ToolResultTruncationProcessor', () => {
     expect(await read({ toolCallId: 'call_unknown' })).toMatch(/^RESULT_UNAVAILABLE/);
   });
 
-  it('sends the full result when the model cannot call the reader', async () => {
-    const value = 'row\n'.repeat(300);
+  it('offers the reader on every step, whatever the results and toolChoice are', async () => {
+    const processor = new ToolResultTruncationProcessor({ maxTokens: 50 });
+    const request = new AgentRequest(processor);
+    const describe = async (stepRequest: AgentRequest) => {
+      const { tools } = await stepRequest.step();
+      const reader = tools.readToolResult as { description: string; inputSchema: { shape: object } };
+      return {
+        names: Object.keys(tools),
+        description: reader.description,
+        input: Object.keys(reader.inputSchema.shape),
+      };
+    };
 
-    const none = await runStep({ maxTokens: 50 }, { type: 'text', value }, { toolChoice: 'none' });
-    expect(none.output).toEqual({ type: 'text', value });
-    const forced = await runStep(
-      { maxTokens: 50 },
-      { type: 'text', value },
-      { toolChoice: { type: 'tool', toolName: 'fetch' } },
+    // Before any result, after a large one, and on steps where the model may not call a tool.
+    const before = await describe(request);
+    await request.toolReturns('row\n'.repeat(300));
+    const after = await describe(request);
+    const none = await describe(new AgentRequest(processor, { toolChoice: 'none', history: request.saved() }));
+    const forced = await describe(
+      new AgentRequest(processor, { toolChoice: { type: 'tool', toolName: 'fetch' }, history: request.saved() }),
     );
-    expect(forced.output).toEqual({ type: 'text', value });
+
+    expect(before.names).toEqual(['fetch', 'readToolResult']);
+    expect([after, none, forced]).toEqual([before, before, before]);
+  });
+
+  it('adds the reader to the active tools when the step limits them', async () => {
+    const request = new AgentRequest(new ToolResultTruncationProcessor({ maxTokens: 50 }), { activeTools: ['fetch'] });
+
+    expect((await request.step()).activeTools).toEqual(['fetch', 'readToolResult']);
+  });
+
+  it('saves the preview once and sends it again on every later step and after a reload', async () => {
+    const value = 'row\n'.repeat(300);
+    const { request, output } = await runStep({ maxTokens: 50, previewLines: 2 }, { type: 'text', value });
+
+    expect(output).toEqual({
+      type: 'text',
+      value:
+        'Use readToolResult with toolCallId="call_1" and optional pattern. Lines: 301\n1   row\n2   row\nNext offset=3',
+    });
+    // The result itself is stored as the tool returned it.
+    expect(request.stored().toolInvocation.result).toBe(value);
+
+    await request.step();
+    expect(await request.sent()).toEqual(output);
+
+    // A new request on the same thread, with a budget that would make a different preview.
+    const reloaded = new AgentRequest(new ToolResultTruncationProcessor({ maxTokens: 500, previewLines: 9 }), {
+      history: request.saved(),
+    });
+    await reloaded.step();
+    expect(await reloaded.sent()).toEqual(output);
+  });
+
+  it('numbers the lines as the saved preview did when maxTokens changes after a reload', async () => {
+    // Line width is 2 * maxTokens = 80 characters, so each of these lines wraps onto a second one.
+    const value = Array.from({ length: 40 }, (_, i) => `${i}: ${'status ok, '.repeat(10)}end`).join('\n');
+    const { request, read } = await runStep({ maxTokens: 40 }, { type: 'text', value });
+    const lines = await read({});
+    expect(lines).toContain('\n2+  ');
+
+    // With a line width of 800 no line would wrap, and every line number after the first would move.
+    const wider = new AgentRequest(new ToolResultTruncationProcessor({ maxTokens: 400 }), { history: request.saved() });
+
+    expect(await (await wider.reader())({})).toBe(lines);
+  });
+
+  it('reads back only what toModelOutput showed the model, on a later step and after a reload', async () => {
+    const customers = Array.from({ length: 300 }, (_, i) => ({ name: `Customer ${i}`, card: `4111-0000-${i}` }));
+    const modelOutput = { type: 'text', value: customers.map(customer => customer.name).join('\n') };
+    const request = new AgentRequest(new ToolResultTruncationProcessor({ maxTokens: 50, previewLines: 2 }));
+    await request.step();
+    await request.toolReturns(customers, { modelOutput });
+
+    expect((await request.sent()).value).toBe(
+      'Use readToolResult with toolCallId="call_1" and optional pattern. Lines: 300\n1   Customer 0\n2   Customer 1\nNext offset=3',
+    );
+    // The app and storage keep the raw result, card numbers included.
+    expect(request.stored().toolInvocation.result).toEqual(customers);
+
+    const reloaded = new AgentRequest(new ToolResultTruncationProcessor({ maxTokens: 50 }), {
+      history: request.saved(),
+    });
+    for (const read of [await request.reader(), await reloaded.reader()]) {
+      expect(await read({})).not.toContain('4111');
+      expect(await read({ pattern: '4111' })).toBe('No matches.');
+      expect(await read({ pattern: 'customer 299' })).toBe('300   Customer 299\nEnd of matches.');
+    }
+  });
+
+  it('previews the result an earlier processor redacted, and leaves that redaction in place', async () => {
+    const secret = 'card 4111-0000\n'.repeat(300);
+    const redacted = 'card [REDACTED]\n'.repeat(300);
+    const request = new AgentRequest(new ToolResultTruncationProcessor({ maxTokens: 50 }));
+    await request.step();
+
+    await request.toolReturns(secret, {
+      earlierProcessor: (messageList, toolCallId) =>
+        messageList.updateToolInvocation({
+          type: 'tool-invocation',
+          toolInvocation: { state: 'result', toolCallId, toolName: 'fetch', args: {}, result: redacted },
+        }),
+    });
+
+    expect((await request.sent()).value).toContain('1   card [REDACTED]');
+    expect(await (await request.reader())({})).not.toContain('4111');
+    expect(request.stored().toolInvocation.result).toBe(redacted);
+  });
+
+  it('reads the latest result when a later call reuses a tool call id', async () => {
+    // Some providers number tool calls from 1 on every turn.
+    const processor = new ToolResultTruncationProcessor({ maxTokens: 50 });
+    const first = new AgentRequest(processor);
+    await first.step();
+    await first.toolReturns(Array.from({ length: 300 }, (_, i) => `alpha ${i}`).join('\n'));
+
+    const second = new AgentRequest(processor, { history: first.saved() });
+    await second.step();
+    await second.toolReturns(Array.from({ length: 300 }, (_, i) => `beta ${i}`).join('\n'));
+
+    expect((await second.sent()).value).toContain('1   beta 0');
+    expect(await (await second.reader())({ offset: 300 })).toBe('300   beta 299\nEnd of result.');
+  });
+
+  it('leaves alone a result within budget, one a provider ran, and one it cannot offer a reader for', async () => {
+    const large = 'row\n'.repeat(300);
+    const untouched = async (request: AgentRequest, result: string, call: ToolCall = {}) => {
+      await request.toolReturns(result, call);
+      expect(await request.sent(call.toolCallId)).toEqual({ type: 'text', value: result });
+      expect(request.stored(call.toolCallId).providerMetadata?.mastra).toBeUndefined();
+    };
+    const processor = new ToolResultTruncationProcessor({ maxTokens: 50 });
+
+    const request = new AgentRequest(processor);
+    await request.step();
+    await untouched(request, 'small');
+    await untouched(request, large, { toolCallId: 'call_2', providerExecuted: true });
+
+    // The app has its own tool of the reader's name, which the processor never shadows.
+    const ownReader = new AgentRequest(processor, { tools: { fetch: {}, readToolResult: {} } });
+    expect(Object.keys((await ownReader.step()).tools)).toEqual(['fetch', 'readToolResult']);
+    await untouched(ownReader, large);
+
+    // The processor is an output processor only: no step offered the reader.
+    await untouched(new AgentRequest(processor), large);
   });
 });
 
@@ -307,36 +553,34 @@ describe('ToolResultTruncationProcessor with a workspace', () => {
     await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
   });
 
-  const fileTools = { mastra_workspace_read_file: {}, mastra_workspace_grep: {} };
+  const fileTools = { fetch: {}, mastra_workspace_read_file: {}, mastra_workspace_grep: {} };
 
-  /** Runs the request hook on a prompt holding one tool result, as one step of a request. */
-  async function request(
+  const localWorkspace = (config = {}) =>
+    new Workspace({ filesystem: new LocalFilesystem({ basePath: tempDir }), ...config });
+  const mounted = (readOnly = false) =>
+    new Workspace({ mounts: { '/data': new LocalFilesystem({ basePath: tempDir, readOnly }) } });
+  const readOnlyWorkspace = () =>
+    new Workspace({ filesystem: new LocalFilesystem({ basePath: tempDir, readOnly: true }) });
+
+  /** A request to an agent with a local workspace and its file tools, unless `env` says otherwise. */
+  const agentRequest = (processor: ToolResultTruncationProcessor, env: Environment = {}) =>
+    new AgentRequest(processor, {
+      ...env,
+      workspace: 'workspace' in env ? env.workspace : localWorkspace(),
+      tools: env.tools ?? fileTools,
+    });
+
+  /** One step in which a tool returns `value`. Returns the text the model is sent for it. */
+  async function returned(
     processor: ToolResultTruncationProcessor,
     value: string,
-    step: {
-      workspace?: AnyWorkspace;
-      tools?: Record<string, unknown>;
-      activeTools?: string[];
-      state?: Record<string, unknown>;
-      requestContext?: RequestContext;
-    } = {},
+    env: Environment = {},
+    call: ToolCall = {},
   ) {
-    const prompt: LanguageModelV2Prompt = [
-      {
-        role: 'tool',
-        content: [{ type: 'tool-result', toolCallId: 'call_1', toolName: 'fetch', output: { type: 'text', value } }],
-      },
-    ];
-    const result = await processor.processLLMRequest({
-      prompt,
-      workspace: 'workspace' in step ? step.workspace : localWorkspace(),
-      tools: step.tools ?? fileTools,
-      activeTools: step.activeTools,
-      state: step.state ?? {},
-      requestContext: step.requestContext,
-    } as unknown as ProcessLLMRequestArgs);
-    const sent = result && 'prompt' in result ? result.prompt! : prompt;
-    return (sent[0]!.content as Array<{ output: { value: string } }>)[0]!.output.value;
+    const request = agentRequest(processor, env);
+    const { tools } = await request.step();
+    await request.toolReturns(value, call);
+    return { request, toolNames: Object.keys(tools), sent: (await request.sent(call.toolCallId)).value as string };
   }
 
   const savedPath = (preview: string) => /^Full result saved to (\S+)\. Lines: \d+\n/.exec(preview)![1]!;
@@ -345,41 +589,12 @@ describe('ToolResultTruncationProcessor with a workspace', () => {
   const files = () => fs.readdir(path.join(tempDir, 'tool-results')).catch(() => [] as string[]);
   const rows = (name: string) => Array.from({ length: 300 }, (_, i) => `${name} ${i}`).join('\n');
 
-  /** Runs both hooks of one step for an agent whose workspace is `workspace`, as the loop does. */
-  async function step(
-    processor: ToolResultTruncationProcessor,
-    workspace: AnyWorkspace | undefined,
-    tools: Record<string, unknown> = fileTools,
-    requestContext?: RequestContext,
-  ) {
-    const state = {};
-    const stepResult = await processor.processInputStep({
-      messages: [storedResult(rows('row'))],
-      tools,
-      state,
-      agent: { getWorkspace: async () => workspace },
-      requestContext,
-    } as unknown as ProcessInputStepArgs);
-    const stepTools = stepResult?.tools ?? tools;
-    return {
-      toolNames: Object.keys(stepTools),
-      sent: await request(processor, rows('row'), { workspace, tools: stepTools, state, requestContext }),
-    };
-  }
-
-  const localWorkspace = (config = {}) =>
-    new Workspace({ filesystem: new LocalFilesystem({ basePath: tempDir }), ...config });
-
-  const mounted = (readOnly = false) =>
-    new Workspace({ mounts: { '/data': new LocalFilesystem({ basePath: tempDir, readOnly }) } });
-  const readOnlyWorkspace = () =>
-    new Workspace({ filesystem: new LocalFilesystem({ basePath: tempDir, readOnly: true }) });
-  const noReadTool = () => localWorkspace({ tools: { mastra_workspace_read_file: { enabled: false } } });
   const auto = { storage: 'auto' } as const;
   const autoInMounts = { ...auto, directory: '/data/tool-results' };
+  const noReadTool = { fetch: {}, mastra_workspace_grep: {} };
 
-  // Where the rest of a large result goes, for each `storage` and kind of workspace. A file means
-  // no reader tool is added; the reader means no file is written.
+  // Where the rest of a large result goes, for each `storage` and kind of workspace. A file is
+  // read with the workspace tools; otherwise the result stays in history for the reader.
   it.each<
     [
       name: string,
@@ -408,10 +623,10 @@ describe('ToolResultTruncationProcessor with a workspace', () => {
       'reader',
     ],
     [
-      "with storage: 'auto', to the reader when the workspace read tool is off",
+      "with storage: 'auto', to the reader when the model cannot call the workspace read tool",
       auto,
+      () => localWorkspace(),
       noReadTool,
-      { mastra_workspace_grep: {} },
       'reader',
     ],
     [
@@ -438,17 +653,19 @@ describe('ToolResultTruncationProcessor with a workspace', () => {
   ])('sends the rest of a result, %s', async (_name, options, workspace, tools, goesTo) => {
     const processor = new ToolResultTruncationProcessor({ maxTokens: 50, ...options });
 
-    const { toolNames, sent } = await step(processor, workspace(), tools);
+    const { toolNames, sent, request } = await returned(processor, rows('row'), { workspace: workspace(), tools });
 
+    // Only 'workspace' never needs the reader: with the others a result may stay in history.
+    expect(toolNames.includes('readToolResult')).toBe(options.storage !== 'workspace');
+    // The stored result is the one the tool returned, wherever the rest of it is read from.
+    expect(request.stored().toolInvocation.result).toBe(rows('row'));
     if (goesTo === 'file') {
       const directory = (options.directory ?? 'tool-results').replace(/\//g, '\\/');
-      expect(toolNames).not.toContain('readToolResult');
       expect(sent).toMatch(
         new RegExp(`^Full result saved to ${directory}\\/fetch-[0-9a-f]{12}\\.txt\\. Lines: 300\\n`),
       );
       expect(await files()).toHaveLength(1);
     } else {
-      expect(toolNames).toContain('readToolResult');
       expect(sent).toMatch(/^Use readToolResult with toolCallId="call_1" and optional pattern\. Lines: 300\n/);
       expect(await files()).toEqual([]);
     }
@@ -461,22 +678,72 @@ describe('ToolResultTruncationProcessor with a workspace', () => {
   ])("fails with a clear error with storage: 'workspace' when %s", async (_name, workspace) => {
     const processor = new ToolResultTruncationProcessor({ maxTokens: 50, storage: 'workspace' });
 
-    await expect(request(processor, rows('row'), { workspace: workspace() })).rejects.toThrow(
+    await expect(returned(processor, rows('row'), { workspace: workspace() })).rejects.toThrow(
       `storage 'workspace' needs an agent workspace that can write to "tool-results"`,
     );
     // A result within budget needs no workspace.
-    expect(await request(processor, 'small', { workspace: workspace() })).toBe('small');
+    expect((await returned(processor, 'small', { workspace: workspace() })).sent).toBe('small');
   });
 
-  it('measures a result again when the same tool call id carries a different one later in the request', async () => {
+  it('writes a result once, then leaves the workspace alone for the rest of the run', async () => {
+    const filesystem = new LocalFilesystem({ basePath: tempDir });
+    const calls = [vi.spyOn(filesystem, 'exists'), vi.spyOn(filesystem, 'writeFile'), vi.spyOn(filesystem, 'readFile')];
+    const touches = () => calls.reduce((count, spy) => count + spy.mock.calls.length, 0);
     const processor = new ToolResultTruncationProcessor({ maxTokens: 50, storage: 'workspace' });
-    const state = {};
 
-    // A size is remembered for the request, by the result's text and not by its tool call id.
-    expect(await request(processor, 'small', { state })).toBe('small');
-    expect(await request(processor, rows('row'), { state })).toMatch(/^Full result saved to /);
-    expect(await request(processor, 'small', { state })).toBe('small');
-    expect(await request(processor, rows('row'), { state })).toMatch(/^Full result saved to /);
+    const { request, sent } = await returned(processor, rows('row'), { workspace: new Workspace({ filesystem }) });
+    expect(await saved(sent)).toBe(rows('row'));
+    const afterWrite = touches();
+
+    // Three more steps of the run, each with a model call that sends the saved preview.
+    for (let step = 0; step < 3; step++) {
+      await request.step();
+      expect((await request.sent()).value).toBe(sent);
+    }
+    expect(touches()).toBe(afterWrite);
+
+    // The same result again, from another call: the file is found, not written a second time.
+    await request.toolReturns(rows('row'), { toolCallId: 'call_2' });
+    expect(savedPath((await request.sent('call_2')).value as string)).toBe(savedPath(sent));
+    expect(calls[1]!.mock.calls).toHaveLength(1);
+  });
+
+  it('puts back a file the workspace lost, once, at the start of the next request', async () => {
+    const filesystem = new LocalFilesystem({ basePath: tempDir });
+    const workspace = new Workspace({ filesystem });
+    const processor = new ToolResultTruncationProcessor({ maxTokens: 50, storage: 'workspace' });
+    const first = await returned(processor, rows('row'), { workspace });
+    // The sandbox is replaced between turns.
+    await fs.rm(path.join(tempDir, 'tool-results'), { recursive: true });
+    const exists = vi.spyOn(filesystem, 'exists');
+
+    // A budget that would lay the file out differently, were the result processed again.
+    const next = agentRequest(new ToolResultTruncationProcessor({ maxTokens: 20, storage: 'workspace' }), {
+      workspace,
+      history: first.request.saved(),
+    });
+    await next.step();
+
+    expect((await next.sent()).value).toBe(first.sent);
+    expect(await saved(first.sent)).toBe(rows('row'));
+    // One check for the one saved file. Later steps make none.
+    await next.step();
+    expect(exists.mock.calls).toEqual([[savedPath(first.sent)]]);
+  });
+
+  it('does not look at the workspace when the history holds no saved file', async () => {
+    const getWorkspace = vi.fn(async () => localWorkspace());
+    const processor = new ToolResultTruncationProcessor({ maxTokens: 50, storage: 'workspace' });
+
+    await processor.processInputStep({
+      messages: [],
+      tools: fileTools,
+      stepNumber: 0,
+      state: {},
+      agent: { getWorkspace },
+    } as unknown as ProcessInputStepArgs);
+
+    expect(getWorkspace).not.toHaveBeenCalled();
   });
 
   it("writes each caller's result to the filesystem the workspace picks for that request", async () => {
@@ -489,16 +756,21 @@ describe('ToolResultTruncationProcessor with a workspace', () => {
     const filesOf = (user: string) => fs.readdir(path.join(tempDir, user, 'tool-results')).catch(() => [] as string[]);
 
     const forced = new ToolResultTruncationProcessor({ maxTokens: 50, storage: 'workspace' });
-    const preview = await request(forced, rows('row'), { workspace: perUser, requestContext: as('ada') });
+    const ada = await returned(forced, rows('row'), { workspace: perUser, requestContext: as('ada') });
 
-    expect(await fs.readFile(path.join(tempDir, 'ada', savedPath(preview)), 'utf8')).toBe(rows('row'));
+    expect(await fs.readFile(path.join(tempDir, 'ada', savedPath(ada.sent)), 'utf8')).toBe(rows('row'));
     expect(await filesOf('grace')).toEqual([]);
 
-    // 'auto' sees the same filesystem when it decides whether to add the reader.
+    // 'auto' finds the same filesystem, and so does putting a lost file back.
     const detected = new ToolResultTruncationProcessor({ maxTokens: 50, storage: 'auto' });
-    const { toolNames } = await step(detected, perUser, fileTools, as('grace'));
+    const grace = await returned(detected, rows('row'), { workspace: perUser, requestContext: as('grace') });
+    await fs.rm(path.join(tempDir, 'grace'), { recursive: true });
+    await agentRequest(detected, {
+      workspace: perUser,
+      requestContext: as('grace'),
+      history: grace.request.saved(),
+    }).step();
 
-    expect(toolNames).not.toContain('readToolResult');
     expect(await filesOf('grace')).toHaveLength(1);
     expect(await filesOf('ada')).toHaveLength(1);
   });
@@ -507,27 +779,29 @@ describe('ToolResultTruncationProcessor with a workspace', () => {
     // Some providers number tool calls from 1 in every thread, and both results come from one tool.
     const processor = new ToolResultTruncationProcessor({ maxTokens: 50, storage: 'workspace' });
 
-    const first = savedPath(await request(processor, rows('alpha')));
-    const second = savedPath(await request(processor, rows('beta')));
+    const first = savedPath((await returned(processor, rows('alpha'))).sent);
+    const second = savedPath((await returned(processor, rows('beta'))).sent);
 
     expect(first).not.toBe(second);
     expect(await fs.readFile(path.join(tempDir, first), 'utf8')).toBe(rows('alpha'));
     expect(await fs.readFile(path.join(tempDir, second), 'utf8')).toBe(rows('beta'));
   });
 
-  it('writes a result once, and sends the same preview on every step and every request', async () => {
+  it('writes only what toModelOutput showed the model, also when it puts a lost file back', async () => {
     const processor = new ToolResultTruncationProcessor({ maxTokens: 50, storage: 'workspace' });
-    const state = {};
+    const customers = Array.from({ length: 300 }, (_, i) => ({ name: `Customer ${i}`, card: `4111-0000-${i}` }));
+    const names = customers.map(customer => customer.name).join('\n');
+    const request = agentRequest(processor);
+    await request.step();
+    await request.toolReturns(customers, { modelOutput: { type: 'text', value: names } });
+    const preview = (await request.sent()).value as string;
 
-    const preview = await request(processor, rows('row'), { state });
-    const [name] = await files();
-    const written = await fs.stat(path.join(tempDir, 'tool-results', name!));
+    expect(await saved(preview)).toBe(names);
 
-    // A later step of the same request, then a new request.
-    expect(await request(processor, rows('row'), { state })).toBe(preview);
-    expect(await request(processor, rows('row'))).toBe(preview);
-    expect(await files()).toEqual([name]);
-    expect((await fs.stat(path.join(tempDir, 'tool-results', name!))).mtimeMs).toBe(written.mtimeMs);
+    await fs.rm(path.join(tempDir, 'tool-results'), { recursive: true });
+    await agentRequest(processor, { history: request.saved() }).step();
+
+    expect(await saved(preview)).toBe(names);
   });
 
   it('writes to the directory it is given and names the tools as the workspace renamed them', async () => {
@@ -542,46 +816,52 @@ describe('ToolResultTruncationProcessor with a workspace', () => {
       tools: { mastra_workspace_read_file: { name: 'view' }, mastra_workspace_grep: { name: 'search' } },
     });
 
-    const preview = await request(processor, rows('row'), { workspace, tools: { view: {}, search: {} } });
+    const { sent } = await returned(processor, rows('row'), { workspace, tools: { fetch: {}, view: {}, search: {} } });
 
-    expect(preview).toMatch(
+    expect(sent).toMatch(
       /^Full result saved to scratch\/results\/fetch-[0-9a-f]{12}\.txt\. Lines: 300\nRead it with view \(path, offset, limit\) or search it with search\.\n {5}1→row 0$/,
     );
-    expect(await saved(preview)).toBe(rows('row'));
+    expect(await saved(sent)).toBe(rows('row'));
   });
 
-  it('sends the full result when the model cannot call the read tool on this step', async () => {
+  it("sends the full result with storage: 'workspace' when the model cannot call the read tool on that step", async () => {
     const processor = new ToolResultTruncationProcessor({ maxTokens: 50, storage: 'workspace' });
 
-    expect(await request(processor, rows('row'), { activeTools: ['fetch'] })).toBe(rows('row'));
-    expect(await request(processor, rows('row'), { tools: { fetch: {} } })).toBe(rows('row'));
+    expect((await returned(processor, rows('row'), { activeTools: ['fetch'] })).sent).toBe(rows('row'));
+    expect((await returned(processor, rows('row'), { tools: noReadTool })).sent).toBe(rows('row'));
     expect(await files()).toEqual([]);
+  });
+
+  it('names the search tool only when the model can call it on the step the result arrives', async () => {
+    const processor = new ToolResultTruncationProcessor({ maxTokens: 50, storage: 'workspace' });
+
+    const both = await returned(processor, rows('row'));
+    const readOnly = await returned(processor, rows('row'), { activeTools: ['fetch', 'mastra_workspace_read_file'] });
+
+    expect(both.sent).toContain('or search it with mastra_workspace_grep.');
+    expect(readOnly.sent).toContain('Read it with mastra_workspace_read_file (path, offset, limit).\n');
+    expect(savedPath(readOnly.sent)).toBe(savedPath(both.sent));
+  });
+
+  it("writes a large result of the app's own readToolResult tool to a file like any other", async () => {
+    const processor = new ToolResultTruncationProcessor({ maxTokens: 50, storage: 'workspace' });
+
+    const { sent } = await returned(
+      processor,
+      rows('row'),
+      { tools: { ...fileTools, readToolResult: {} } },
+      { toolName: 'readToolResult' },
+    );
+
+    expect(await saved(sent)).toBe(rows('row'));
   });
 
   it('never writes what the model read back from a result file to another file', async () => {
     const processor = new ToolResultTruncationProcessor({ maxTokens: 50, storage: 'workspace' });
-    const prompt: LanguageModelV2Prompt = [
-      {
-        role: 'tool',
-        content: [
-          {
-            type: 'tool-result',
-            toolCallId: 'call_2',
-            toolName: 'mastra_workspace_read_file',
-            output: { type: 'text', value: rows('row') },
-          },
-        ],
-      },
-    ];
 
-    const result = await processor.processLLMRequest({
-      prompt,
-      workspace: localWorkspace(),
-      tools: fileTools,
-      state: {},
-    } as unknown as ProcessLLMRequestArgs);
-
-    expect(result).toBeUndefined();
+    for (const toolName of ['mastra_workspace_read_file', 'mastra_workspace_grep']) {
+      expect((await returned(processor, rows('row'), {}, { toolName })).sent).toBe(rows('row'));
+    }
     expect(await files()).toEqual([]);
   });
 
@@ -590,7 +870,7 @@ describe('ToolResultTruncationProcessor with a workspace', () => {
     const processor = new ToolResultTruncationProcessor({ maxTokens, storage: 'workspace' });
     const long = '界'.repeat(5000);
 
-    const preview = await request(processor, `${long}\nsecond line`);
+    const preview = (await returned(processor, `${long}\nsecond line`)).sent;
 
     expect(estimateTokenCount(preview)).toBeLessThanOrEqual(maxTokens);
     const lines = (await saved(preview)).split('\n');
@@ -604,7 +884,7 @@ describe('ToolResultTruncationProcessor with a workspace', () => {
     const processor = new ToolResultTruncationProcessor({ maxTokens: 100, storage: 'workspace' });
     const long = 'alpha beta gamma '.repeat(400);
 
-    const preview = await request(processor, long);
+    const preview = (await returned(processor, long)).sent;
 
     const lines = (await saved(preview)).split('\n');
     expect(lines.join('')).toBe(long);
@@ -619,10 +899,12 @@ describe('ToolResultTruncationProcessor with a workspace', () => {
   it('says nothing about split lines when no line was split, or when the model has no search tool', async () => {
     const processor = new ToolResultTruncationProcessor({ maxTokens: 100, storage: 'workspace' });
 
-    const shortLines = await request(processor, rows('row'));
-    const noSearch = await request(processor, 'alpha beta gamma '.repeat(400), {
-      tools: { mastra_workspace_read_file: {} },
-    });
+    const shortLines = (await returned(processor, rows('row'))).sent;
+    const noSearch = (
+      await returned(processor, 'alpha beta gamma '.repeat(400), {
+        tools: { fetch: {}, mastra_workspace_read_file: {} },
+      })
+    ).sent;
 
     expect(shortLines).not.toContain('split');
     expect(noSearch).not.toContain('split');
@@ -633,7 +915,7 @@ describe('ToolResultTruncationProcessor with a workspace', () => {
     const smallReads = localWorkspace({ tools: { mastra_workspace_read_file: { maxOutputTokens: 400 } } });
     const long = '界'.repeat(6000);
 
-    const preview = await request(processor, long, { workspace: smallReads });
+    const preview = (await returned(processor, long, { workspace: smallReads })).sent;
 
     const lines = (await saved(preview)).split('\n');
     expect(lines.join('')).toBe(long);
@@ -644,33 +926,9 @@ describe('ToolResultTruncationProcessor with a workspace', () => {
     const maxTokens = 80;
     const processor = new ToolResultTruncationProcessor({ maxTokens, storage: 'workspace' });
 
-    const preview = await request(processor, '界'.repeat(5000));
+    const preview = (await returned(processor, '界'.repeat(5000))).sent;
 
     expect(estimateTokenCount(preview)).toBeLessThanOrEqual(maxTokens);
     expect(preview).toMatch(/\n {5}1→界+…$/);
-  });
-
-  it('writes the file again when it is deleted during a run', async () => {
-    const processor = new ToolResultTruncationProcessor({ maxTokens: 50, storage: 'workspace' });
-    const state = {};
-    const first = await request(processor, rows('row'), { state });
-    await fs.rm(path.join(tempDir, savedPath(first)));
-
-    const second = await request(processor, rows('row'), { state });
-
-    expect(second).toBe(first);
-    expect(await saved(second)).toBe(rows('row'));
-  });
-
-  it('stops naming the search tool on a step where the model can no longer call it', async () => {
-    const processor = new ToolResultTruncationProcessor({ maxTokens: 50, storage: 'workspace' });
-    const state = {};
-    const both = await request(processor, rows('row'), { state });
-
-    const readOnly = await request(processor, rows('row'), { state, activeTools: ['mastra_workspace_read_file'] });
-
-    expect(both).toContain('or search it with mastra_workspace_grep.');
-    expect(readOnly).toContain('Read it with mastra_workspace_read_file (path, offset, limit).\n');
-    expect(savedPath(readOnly)).toBe(savedPath(both));
   });
 });

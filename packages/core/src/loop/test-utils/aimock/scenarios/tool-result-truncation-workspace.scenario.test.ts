@@ -76,13 +76,18 @@ const readLog = createTool({
   execute: async () => LOG,
 });
 
-/** Writes to the workspace unless a test names another `storage`. `undefined` is the processor's default. */
+/**
+ * One instance in both lists: it writes the file as an output processor, and as an input
+ * processor it tells that hook which tools the model can call. Writes to the workspace unless a
+ * test names another `storage`. `undefined` is the processor's default.
+ */
 function truncation(...storage: ['auto' | undefined] | []) {
-  return new ToolResultTruncationProcessor({
+  const processor = new ToolResultTruncationProcessor({
     maxTokens: 300,
     previewLines: 3,
     storage: storage.length === 0 ? 'workspace' : storage[0],
   });
+  return { inputProcessors: [processor], agentOutputProcessors: [processor] };
 }
 
 /** Content of the tool message answering `toolCallId` in a captured chat request. */
@@ -122,7 +127,7 @@ describeForAllEngines('AIMock loop scenario: tool result truncation to a workspa
       prompt: 'Which vendor had the 1300 total?',
       tools: { queryDatabase },
       workspace,
-      inputProcessors: [truncation()],
+      ...truncation(),
       memory,
       threadId,
       resourceId,
@@ -209,7 +214,7 @@ describeForAllEngines('AIMock loop scenario: tool result truncation to a workspa
       prompt: 'Load the totals.',
       tools: { queryDatabase },
       workspace,
-      inputProcessors: [truncation()],
+      ...truncation(),
       memory,
       threadId,
       resourceId,
@@ -236,7 +241,7 @@ describeForAllEngines('AIMock loop scenario: tool result truncation to a workspa
       prompt: 'Find Northfield.',
       tools: { queryDatabase },
       workspace,
-      inputProcessors: [truncation()],
+      ...truncation(),
       memory,
       threadId,
       resourceId,
@@ -286,7 +291,7 @@ describeForAllEngines('AIMock loop scenario: tool result truncation to a workspa
       prompt: 'List customers.',
       tools: { customers },
       workspace,
-      inputProcessors: [truncation()],
+      ...truncation(),
       stopWhen: stepCountIs(4),
       fixtures: llm => {
         llm.on(
@@ -332,7 +337,7 @@ describeForAllEngines('AIMock loop scenario: tool result truncation to a workspa
       prompt: 'Find Northfield.',
       tools: { queryDatabase },
       workspace: noReadTool,
-      inputProcessors: [truncation('auto')],
+      ...truncation('auto'),
       stopWhen: stepCountIs(4),
       fixtures: llm => {
         llm.on(
@@ -366,7 +371,7 @@ describeForAllEngines('AIMock loop scenario: tool result truncation to a workspa
       prompt: 'Load the totals.',
       tools: { queryDatabase },
       workspace,
-      inputProcessors: [truncation(undefined)],
+      ...truncation(undefined),
       stopWhen: stepCountIs(3),
       fixtures: llm => {
         llm.on(
@@ -389,7 +394,7 @@ describeForAllEngines('AIMock loop scenario: tool result truncation to a workspa
       prompt: 'Load the totals.',
       tools: { queryDatabase },
       workspace,
-      inputProcessors: [truncation('auto')],
+      ...truncation('auto'),
       stopWhen: stepCountIs(3),
       fixtures: llm => {
         llm.on(
@@ -400,7 +405,10 @@ describeForAllEngines('AIMock loop scenario: tool result truncation to a workspa
       },
     });
 
-    expect(toolNames(requests[1])).not.toContain('readToolResult');
+    // With 'auto' a later result may have to stay in memory, so the reader is offered on every
+    // step. The tool list is the same before and after the large result.
+    expect(toolNames(requests[0])).toContain('readToolResult');
+    expect((requests[1] as any).body.tools).toEqual((requests[0] as any).body.tools);
     expect(toolMessage(requests[1], 'call_1')).toBe(ROWS_PREVIEW);
     expect(await onDisk(ROWS_PATH)).toBe(ROWS_FILE);
   });
@@ -421,7 +429,7 @@ describeForAllEngines('AIMock loop scenario: tool result truncation to a workspa
         tools: { queryDatabase },
         workspace: perUser,
         requestContext: new RequestContext([['user-id', user]]),
-        inputProcessors: [truncation()],
+        ...truncation(),
         stopWhen: stepCountIs(4),
         fixtures: llm => {
           llm.on(
@@ -464,7 +472,7 @@ describeForAllEngines('AIMock loop scenario: tool result truncation to a workspa
       prompt: 'How does the log end?',
       tools: { readLog },
       workspace,
-      inputProcessors: [truncation()],
+      ...truncation(),
       stopWhen: stepCountIs(4),
       fixtures: llm => {
         llm.on(
@@ -510,7 +518,7 @@ describeForAllEngines('AIMock loop scenario: tool result truncation to a workspa
       prompt: 'Look it up.',
       tools: { lookup },
       workspace,
-      inputProcessors: [truncation()],
+      ...truncation(),
       stopWhen: stepCountIs(3),
       fixtures: llm => {
         llm.on(

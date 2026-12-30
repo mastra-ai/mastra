@@ -8,9 +8,10 @@ import { describeForAllEngines, runLoopScenario, useLoopScenarioAimock } from '.
 
 /**
  * Story: an agent queries a database that returns 480 rows. Sent whole, the rows would fill the
- * context window on every later step. ToolResultTruncationProcessor sends the model a short
- * numbered preview instead, and the model pages and searches the rest with `readToolResult`.
- * The app, the stream and memory must still see all 480 rows.
+ * context window on every later step. ToolResultTruncationProcessor makes a short numbered
+ * preview when the tool returns and saves it as what the model reads for that result, so every
+ * later request sends the same preview. The model pages and searches the rest with
+ * `readToolResult`. The app, the stream and memory must still see all 480 rows.
  */
 
 const ROWS = Array.from({ length: 480 }, (_, i) => ({
@@ -45,8 +46,15 @@ const CUSTOMERS_PREVIEW = [
   'Next offset=4',
 ].join('\n');
 
-function truncation() {
-  return new ToolResultTruncationProcessor({ maxTokens: 300, previewLines: 3, enableSearch: true });
+/** One instance in both lists: it shortens a result as an output processor and offers the reader as an input processor. */
+function truncation(options: { maxTokens?: number } = {}) {
+  const processor = new ToolResultTruncationProcessor({
+    maxTokens: 300,
+    previewLines: 3,
+    enableSearch: true,
+    ...options,
+  });
+  return { inputProcessors: [processor], agentOutputProcessors: [processor] };
 }
 
 /** Content of the tool message answering `toolCallId` in a captured chat request. */
@@ -80,7 +88,7 @@ describeForAllEngines('AIMock loop scenario: tool result truncation', engine => 
       llm: getMock(),
       prompt: 'Which vendor had the 1300 total?',
       tools: { queryDatabase },
-      inputProcessors: [truncation()],
+      ...truncation(),
       memory,
       threadId,
       resourceId,
@@ -114,15 +122,19 @@ describeForAllEngines('AIMock loop scenario: tool result truncation', engine => 
     expect(await output.text).toBe('Northfield had the 1300 total.');
     expect(requests).toHaveLength(4);
 
-    // No large result yet: the reader is not offered.
-    expect(toolNames(requests[0])).not.toContain('readToolResult');
+    // The reader is offered before any large result exists, and the tool list never changes
+    // after one appears: a change there would invalidate the prompt cache.
+    expect(toolNames(requests[0])).toEqual(['queryDatabase', 'readToolResult']);
+    for (const request of requests) {
+      expect((request as any).body.tools).toEqual((requests[0] as any).body.tools);
+    }
 
-    // The model sees a numbered preview instead of 480 rows, and can call the reader.
+    // The model sees a numbered preview instead of 480 rows.
     expect(toolMessage(requests[1], 'call_1')).toBe(PREVIEW);
-    expect(toolNames(requests[1])).toEqual(['queryDatabase', 'readToolResult']);
 
-    // A page from offset 4, and the preview again: every step rebuilds the prompt from history.
+    // A page from offset 4, and the same saved preview on every later step.
     expect(toolMessage(requests[2], 'call_1')).toBe(PREVIEW);
+    expect(toolMessage(requests[3], 'call_1')).toBe(PREVIEW);
     expect(toolMessage(requests[2], 'call_2')).toBe(
       [
         ...Array.from({ length: 10 }, (_, i) => `${i + 4}   {"total":200,"vendor":"Vendor ${i + 2}"},`),
@@ -139,15 +151,16 @@ describeForAllEngines('AIMock loop scenario: tool result truncation', engine => 
     ) as any;
     expect(streamed?.payload?.result).toEqual(ROWS);
 
-    // Memory stores the full result, not the preview.
+    // Memory stores the full result, with the preview beside it as what the model reads.
     const { messages } = await memory.recall({ threadId, resourceId, perPage: false });
     const stored = messages
       .flatMap(m => m.content.parts ?? [])
       .find(p => p.type === 'tool-invocation' && p.toolInvocation.toolCallId === 'call_1') as any;
     expect(stored?.toolInvocation?.result).toEqual(ROWS);
+    expect(stored?.providerMetadata?.mastra?.modelOutput).toEqual({ type: 'text', value: PREVIEW });
   });
 
-  it('truncates a large result recalled from memory on the next turn', async () => {
+  it('sends the preview saved on the first turn after a reload, though maxTokens has changed since', async () => {
     const memory = new MockMemory();
     const threadId = 'truncation-recall-thread';
     const resourceId = 'truncation-recall-resource';
@@ -158,7 +171,7 @@ describeForAllEngines('AIMock loop scenario: tool result truncation', engine => 
       llm: getMock(),
       prompt: 'Load the totals.',
       tools: { queryDatabase },
-      inputProcessors: [truncation()],
+      ...truncation(),
       memory,
       threadId,
       resourceId,
@@ -181,7 +194,8 @@ describeForAllEngines('AIMock loop scenario: tool result truncation', engine => 
       llm: getMock(),
       prompt: 'Find Northfield.',
       tools: { queryDatabase },
-      inputProcessors: [truncation()],
+      // A budget small enough to cut the preview short, were the preview made again.
+      ...truncation({ maxTokens: 60 }),
       memory,
       threadId,
       resourceId,
@@ -202,7 +216,61 @@ describeForAllEngines('AIMock loop scenario: tool result truncation', engine => 
     expect(await output.text).toBe('Found it.');
     expect(toolMessage(requests[0], 'call_1')).toBe(PREVIEW);
     expect(toolNames(requests[0])).toContain('readToolResult');
+    // The reader still numbers the lines as the saved preview does.
     expect(toolMessage(requests[1], 'call_2')).toBe('305   {"total":1300,"vendor":"Northfield"},\nEnd of matches.');
+  });
+
+  it("keeps the tool list and the preview on a step with toolChoice: 'none'", async () => {
+    const memory = new MockMemory();
+    const threadId = 'truncation-tool-choice-thread';
+    const resourceId = 'truncation-tool-choice-resource';
+    await memory.createThread({ threadId, resourceId });
+
+    const first = await runLoopScenario({
+      engine,
+      llm: getMock(),
+      prompt: 'Load the totals.',
+      tools: { queryDatabase },
+      ...truncation(),
+      memory,
+      threadId,
+      resourceId,
+      stopWhen: stepCountIs(3),
+      fixtures: llm => {
+        llm.on(
+          { endpoint: 'chat', hasToolResult: false },
+          { toolCalls: [{ id: 'call_1', name: 'queryDatabase', arguments: { sql: 'select * from totals' } }] },
+        );
+        llm.on({ endpoint: 'chat', toolCallId: 'call_1' }, { content: 'Loaded.' });
+      },
+    });
+    const tools = (first.requests[0] as any).body.tools;
+
+    getMock().clearRequests();
+    getMock().clearFixtures();
+    getMock().resetMatchCounts();
+
+    const { requests } = await runLoopScenario({
+      engine,
+      llm: getMock(),
+      prompt: 'Summarize what you loaded.',
+      tools: { queryDatabase },
+      ...truncation(),
+      toolChoice: 'none',
+      memory,
+      threadId,
+      resourceId,
+      stopWhen: stepCountIs(2),
+      fixtures: llm => {
+        llm.on({ endpoint: 'chat', sequenceIndex: 0 }, { content: 'A table of totals.' });
+      },
+    });
+
+    // The model cannot call the reader on this step. The request is still the one the cache
+    // holds: the same tools, and the preview where the full result would bust it.
+    expect((requests[0] as any).body.tool_choice).toBe('none');
+    expect((requests[0] as any).body.tools).toEqual(tools);
+    expect(toolMessage(requests[0], 'call_1')).toBe(PREVIEW);
   });
 
   it('reads the whole result in one call when the model leaves out limit', async () => {
@@ -211,7 +279,7 @@ describeForAllEngines('AIMock loop scenario: tool result truncation', engine => 
       llm: getMock(),
       prompt: 'Sum every total.',
       tools: { queryDatabase },
-      inputProcessors: [truncation()],
+      ...truncation(),
       stopWhen: stepCountIs(4),
       fixtures: llm => {
         llm.on(
@@ -242,7 +310,7 @@ describeForAllEngines('AIMock loop scenario: tool result truncation', engine => 
       llm: getMock(),
       prompt: 'List customers.',
       tools: { customers },
-      inputProcessors: [truncation()],
+      ...truncation(),
       stopWhen: stepCountIs(4),
       fixtures: llm => {
         llm.on(
@@ -274,7 +342,7 @@ describeForAllEngines('AIMock loop scenario: tool result truncation', engine => 
       llm: getMock(),
       prompt: 'List customers.',
       tools: { customers },
-      inputProcessors: [truncation()],
+      ...truncation(),
       memory,
       threadId,
       resourceId,
@@ -304,7 +372,7 @@ describeForAllEngines('AIMock loop scenario: tool result truncation', engine => 
       llm: getMock(),
       prompt: 'Which card does Northfield use?',
       tools: { customers },
-      inputProcessors: [truncation()],
+      ...truncation(),
       memory,
       threadId,
       resourceId,
@@ -370,7 +438,7 @@ describeForAllEngines('AIMock loop scenario: tool result truncation', engine => 
       llm: getMock(),
       prompt: 'Load the totals.',
       tools: { queryDatabase, readToolResult: appReader },
-      inputProcessors: [truncation()],
+      ...truncation(),
       stopWhen: stepCountIs(4),
       fixtures: llm => {
         llm.on(
@@ -391,7 +459,7 @@ describeForAllEngines('AIMock loop scenario: tool result truncation', engine => 
     expect(appReaderCalls).toBe(1);
   });
 
-  it('leaves a result within budget untouched and offers no reader', async () => {
+  it('leaves a result within budget untouched', async () => {
     const lookup = createTool({
       id: 'lookup',
       description: 'Looks up a few rows',
@@ -404,7 +472,7 @@ describeForAllEngines('AIMock loop scenario: tool result truncation', engine => 
       llm: getMock(),
       prompt: 'Look it up.',
       tools: { lookup },
-      inputProcessors: [truncation()],
+      ...truncation(),
       stopWhen: stepCountIs(3),
       fixtures: llm => {
         llm.on(
@@ -417,6 +485,6 @@ describeForAllEngines('AIMock loop scenario: tool result truncation', engine => 
 
     expect(await output.text).toBe('Done.');
     expect(JSON.parse(toolMessage(requests[1], 'call_1')!)).toEqual(ROWS.slice(0, 3));
-    expect(toolNames(requests[1])).toEqual(['lookup']);
+    expect(toolNames(requests[1])).toEqual(['lookup', 'readToolResult']);
   });
 });
