@@ -45,6 +45,18 @@ describe('LogDataPanel', () => {
       expect((await screen.findByRole('tooltip')).textContent).toBe('Sep 24, 2026, 9:40:48.289 AM');
     });
 
+    it('closes with "Close log" at the right end of the header, after the log navigation', () => {
+      const onClose = vi.fn();
+      render(<LogDataPanel log={log} onClose={onClose} onNext={vi.fn()} />);
+
+      const next = screen.getByRole('button', { name: 'Go to next log' });
+      const close = screen.getByRole('button', { name: 'Close log' });
+      expect(next.compareDocumentPosition(close) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+      fireEvent.click(close);
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
     it('renders the message in a "Message" code section', () => {
       render(<LogDataPanel log={log} onClose={vi.fn()} />);
 

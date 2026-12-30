@@ -542,10 +542,10 @@ describe('TracesExplorer', () => {
       expect(screen.getByRole('dialog', { name: 'Trace details', hidden: true })).toBeTruthy();
     });
 
-    it('closes only the thread with "Back to trace"', async () => {
+    it('closes only the thread with "Close thread"', async () => {
       await openFullThread();
 
-      fireEvent.click(screen.getByRole('button', { name: 'Back to trace' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Close thread' }));
 
       await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Thread weather-thread' })).toBeNull());
       expect(screen.getByRole('dialog', { name: 'Trace details' })).toBeTruthy();

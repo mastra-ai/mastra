@@ -53,7 +53,6 @@ function ExperimentScorePanelBody({
   return (
     <>
       <DataPanel.Header>
-        <DataPanel.CloseButton onClick={onClose} tooltip="Close score panel" />
         <DataPanel.Heading>
           Score
           <DataPanel.CopyId id={score.scorerId} />
@@ -72,6 +71,7 @@ function ExperimentScorePanelBody({
               nextLabel="Go to next score"
             />
           )}
+          <DataPanel.CloseButton onClick={onClose} label="Close score" tooltip="Close score" />
         </DataPanel.HeaderActions>
       </DataPanel.Header>
 

@@ -237,7 +237,7 @@ export function TracePanelCloseButton() {
   return (
     <>
       <div aria-hidden="true" className="mx-1 h-4 w-px shrink-0 bg-border-strong" />
-      <DataPanel.CloseButton icon="x" onClick={onClose} label="Close trace" tooltip="Close trace" />
+      <DataPanel.CloseButton onClick={onClose} label="Close trace" tooltip="Close trace" />
     </>
   );
 }

@@ -41,7 +41,6 @@ export function LogDataPanel({
       {log && (
         <>
           <DataPanel.Header>
-            <DataPanel.CloseButton onClick={onClose} />
             <DataPanel.Heading>Log</DataPanel.Heading>
             <DataPanel.Metadata>
               <DataPanel.Meta tooltip={formattedDate}>{formattedDate}</DataPanel.Meta>
@@ -54,6 +53,7 @@ export function LogDataPanel({
                 previousLabel="Go to previous log"
                 nextLabel="Go to next log"
               />
+              <DataPanel.CloseButton onClick={onClose} label="Close log" tooltip="Close log" />
             </DataPanel.HeaderActions>
           </DataPanel.Header>
 

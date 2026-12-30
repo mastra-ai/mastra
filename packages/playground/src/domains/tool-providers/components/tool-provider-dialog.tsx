@@ -70,7 +70,7 @@ export function ToolProviderDialog({ provider, onClose, selectedToolIds, onSubmi
       level={1}
     >
       {/* The header sits straight in the dialog, not in a SideDialog.Content, so it brings the inset itself. */}
-      <div className="px-8 pt-4">
+      <div className="pt-2 pl-8">
         <SideDialog.Header>
           <SideDialog.Heading>{provider?.name}</SideDialog.Heading>
           {onSubmit && (

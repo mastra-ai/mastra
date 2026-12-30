@@ -126,7 +126,7 @@ export function SpanDataPanelNavigation({ onPrevious, onNext }: SpanDataPanelNav
 }
 
 export function SpanDataPanelCloseButton({ onClose }: { onClose: () => void }) {
-  return <DataPanel.CloseButton icon="x" onClick={onClose} label="Close span" tooltip="Close span" />;
+  return <DataPanel.CloseButton onClick={onClose} label="Close span" tooltip="Close span" />;
 }
 
 /* ------------------------------------------------------------------------------------------------

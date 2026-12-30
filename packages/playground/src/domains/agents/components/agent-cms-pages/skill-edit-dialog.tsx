@@ -284,7 +284,7 @@ export function SkillEditDialog({
             </Tooltip>
           )}
         </SideDialog.Heading>
-        <div className="mr-6 flex items-center gap-2">
+        <div className="flex items-center gap-2">
           {isViewMode && isOwner && (
             <Button size="sm" onClick={() => setIsEditing(true)} icon={<IconPencil />}>
               Edit
