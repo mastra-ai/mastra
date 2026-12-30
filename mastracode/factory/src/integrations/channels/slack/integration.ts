@@ -18,12 +18,6 @@
  * capabilities by implementing `FactoryIntegration` from outside the package.
  */
 
-import {
-  ChannelToolAnnouncementProcessor,
-  createChannelAttachFileTool,
-  createChannelReplyTool,
-  resolveChannelRenderContext,
-} from '@mastra/core/channels';
 import type { AgentChannels } from '@mastra/core/channels';
 import type { OutputProcessor } from '@mastra/core/processors';
 import type { RequestContext } from '@mastra/core/request-context';
@@ -31,18 +25,14 @@ import type { ApiRoute } from '@mastra/core/server';
 import type { SlackAdapterChannelConfig } from '@mastra/slack';
 
 import { factoryWorkItemUrl } from '../../../links.js';
-import type { Card, WorkItemsStorage } from '../../../storage/domains/work-items/base.js';
-import { ALERT_THREAD_CONTEXT_KEY, ALERT_THREAD_SETTING, createAlertThreads } from '../../alerts/mention.js';
-import { ALERT_INTEGRATION_ID } from '../../alerts/rules.js';
-import { alertThreadOwnsPullRequestAnnouncements } from '../../alerts/slack-status.js';
+import type { WorkItemsStorage } from '../../../storage/domains/work-items/base.js';
+import { createAlertThreads } from '../../alerts/mention.js';
 import type { FactoryChannelsConfig, FactoryIntegration, IntegrationContext, IntegrationTools } from '../../base.js';
-import { parseCreatedPullRequest } from '../../github/session-subscriptions.js';
-import { sessionLinkFromRequest } from '../channel-session-link-processor.js';
-import { factoryReplyInstructions, SESSION_LINK_LABEL } from '../session-links.js';
+import { channelAgentTools, createPullRequestAnnouncer, FACTORY_REPLY_OPTIONS } from '../agent-tools.js';
+import { configuredSourceControls } from '../sessions.js';
+import { AlertConfinement } from './alert-confinement.js';
 import { createSlackChatTools } from './chat-tools.js';
 import { createSlackConnectRoutes } from './connect-route.js';
-import { slackThreadOf } from './slack-thread.js';
-import type { SlackThreadDeps } from './slack-thread.js';
 import { createSlackChannelsConfig, replayTurnedAwayMention } from './slack.js';
 import { DEFAULT_SLACK_TOOL_SETTINGS, slackToolSettingsSchema } from './tool-settings.js';
 import type { SlackToolSettings } from './tool-settings.js';
@@ -72,7 +62,9 @@ export interface SlackIntegrationConfig {
   /** SPA origin the post-connect redirect returns to. */
   uiOrigin?: string;
   /**
-   * Overrides for the Slack channel adapter entry.
+   * Overrides for the Slack channel adapter entry. Tool calls stay out of the
+   * thread by default; `toolDisplay: 'grouped'` shows them in Slack's
+   * "Thinking Steps" widget.
    *
    * @example
    * ```ts
@@ -112,19 +104,6 @@ function adapterOverrides(options: SlackAdapterChannelConfig | undefined): Slack
   ) as SlackAdapterChannelConfig;
 }
 
-/**
- * Core's reply mode, under the caller's overrides. Tool calls stay out of the
- * thread: a Factory session runs hundreds of them, and a row per call (or a
- * card per call) buries the reply. Progress shows through the typing status
- * instead, which names the tool's current step; the session link carries the
- * full trace. `grouped` remains available via `adapterOptions` for callers
- * who want Slack's "Thinking Steps" widget.
- */
-const FACTORY_REPLY_OPTIONS: Pick<SlackAdapterChannelConfig, 'replyMode' | 'threadLink'> = {
-  replyMode: { instructions: factoryReplyInstructions },
-  threadLink: { label: SESSION_LINK_LABEL, link: ({ requestContext }) => sessionLinkFromRequest(requestContext) },
-};
-
 export class SlackIntegration implements FactoryIntegration {
   readonly id = 'slack';
   /**
@@ -140,16 +119,17 @@ export class SlackIntegration implements FactoryIntegration {
   /** Posts pull requests the agent opens to the session's Slack thread. */
   readonly processors: { output: OutputProcessor[] };
   /** Bound in `initialize()`; the controller mounts after integrations are built. */
-  #channels: SlackThreadDeps['channels'];
-  readonly #deps: SlackThreadDeps = { channels: () => this.#channels?.() };
+  #boundChannels: (() => AgentChannels | null | undefined) | undefined;
+  readonly #channels = () => this.#boundChannels?.();
   /**
    * Whether `channels()` found a source-control owner on the context and wired
    * repo-backed sessions. Set at the channels() attach path, which runs once at
    * boot before diagnostics are served.
    */
   #repoBackedSessions = false;
-  /** Set by `channels()`; reads the card a run serves when deciding what to announce. */
-  #workItems: Pick<WorkItemsStorage, 'findActiveRunBindingByThread' | 'listRunBindingsForSession' | 'get'> | undefined;
+  /** Set by `channels()`. */
+  #workItems: WorkItemsStorage | undefined;
+  readonly #alerts = new AlertConfinement(() => this.#workItems);
 
   constructor(config: SlackIntegrationConfig) {
     const mode = config.mode ?? 'webhook';
@@ -172,170 +152,54 @@ export class SlackIntegration implements FactoryIntegration {
     this.#toolSettings = slackToolSettingsSchema.parse({ ...DEFAULT_SLACK_TOOL_SETTINGS, ...granted });
     const overrides = adapterOverrides(config.adapterOptions);
     this.#adapterOptions = { ...FACTORY_REPLY_OPTIONS, ...overrides };
-    const announcements = new ChannelToolAnnouncementProcessor({
-      channels: this.#deps.channels,
-      announce: ({ toolName, args, result }) => {
-        const url = parseCreatedPullRequest({ toolName, input: args, output: result });
-        return url ? `Pull request opened: ${url}` : undefined;
-      },
-    });
     this.processors = {
       output: [
-        {
-          id: announcements.id,
-          processOutputStream: async args => {
-            const { part, requestContext } = args;
-            if (part.type !== 'tool-result' || !requestContext || part.payload.isError || part.payload.preliminary) {
-              return part;
-            }
-            const url = parseCreatedPullRequest({
-              toolName: part.payload.toolName,
-              input: part.payload.args,
-              output: part.payload.result,
-            });
-            if (url && (await this.#alertOwnsAnnouncements(requestContext, url))) return part;
-            return announcements.processOutputStream(args);
-          },
-        },
+        createPullRequestAnnouncer({
+          channels: this.#channels,
+          announcedElsewhere: (requestContext, url) => this.#alerts.ownsAnnouncement(requestContext, url),
+        }),
       ],
     };
   }
 
   initialize(args: { channels?: () => AgentChannels | null | undefined }): void {
-    this.#channels = args.channels;
+    this.#boundChannels = args.channels;
   }
 
   /**
-   * On runs whose session is linked to a Slack thread: `attach_file` and the
-   * Slack read, post,
-   * search, lookup and DM tools. The tools find the thread to post into when
-   * they are called.
+   * On runs whose session is linked to a Slack thread: the tools every channel
+   * gives, and the Slack read, post, search, lookup and DM tools.
    *
    * A Mastra Alerts card's run reads untrusted alert content, so it gets none of these: it replies
    * in the alert's own thread only, with `reply_in_thread` and `alert_post_update`. Neither does a
    * session a human started in an alert's thread, whose first message carries the alert, on this
    * turn or any later one. A run whose card or thread can't be looked up gets none either.
-   *
-   * Every Slack run in reply mode, alert runs included, gets `reply_in_thread` here. Core's reply
-   * mode would add it to each model step, but only on the server that ran the step; a tool call
-   * that runs on another server rebuilds the tools from here and would not find it.
    */
   async agentTools({ requestContext }: { requestContext: RequestContext }): Promise<IntegrationTools> {
-    const slackThread = await slackThreadOf(requestContext, this.#deps);
-    if (!slackThread) return {};
-    const reply = this.#replyTool(requestContext);
-    try {
-      if (await this.#inAlertThread(requestContext)) return reply;
-      if (await this.#everServedAlert(requestContext)) return reply;
-    } catch (error) {
-      console.warn('[slack] Could not check whether this run works on an alert; leaving out Slack tools:', error);
-      return reply;
-    }
-    const chat = this.#channels?.()?.sdk;
-    const sessionThreadId = slackThread.threadId;
+    const tools = await channelAgentTools(requestContext, {
+      platformId: this.id,
+      channels: this.#channels,
+      adapterOptions: this.#adapterOptions,
+    });
+    if (!tools) return {};
+    if (await this.#alerts.confines(requestContext)) return tools.reply;
+    const chat = this.#channels()?.sdk;
+    const sessionThreadId = tools.threadId;
     return {
-      ...reply,
-      ...createChannelAttachFileTool(requestContext, this.#deps),
+      ...tools.reply,
+      ...tools.attachFile,
       ...(chat && sessionThreadId
         ? await createSlackChatTools({ chat, sessionThreadId, settings: this.#toolSettings })
         : {}),
     };
   }
 
-  /** The reply tool core's reply mode would add, when reply mode hides reply text. */
-  #replyTool(requestContext: RequestContext): IntegrationTools {
-    const { replyMode, textDisplay, threadLink } = this.#adapterOptions;
-    if (!replyMode || textDisplay === 'show') return {};
-    return createChannelReplyTool(requestContext, {
-      resolveRender: context => resolveChannelRenderContext(context, this.#deps.channels),
-      link: typeof threadLink === 'function' ? { link: threadLink } : threadLink,
-    }) as IntegrationTools;
-  }
-
-  /** The card the session's active run works on, or null when none is bound. Throws when a bound card is missing. */
-  async #runCard(requestContext: RequestContext): Promise<Card | null> {
-    const controller = requestContext.get('controller') as
-      { threadId?: string; resourceId?: string; sessionId?: string } | undefined;
-    const user = requestContext.get('user') as { organizationId?: string } | undefined;
-    if (!this.#workItems || !controller?.threadId || !controller.resourceId || !controller.sessionId) return null;
-    if (!user?.organizationId) return null;
-    const binding = await this.#workItems.findActiveRunBindingByThread({
-      orgId: user.organizationId,
-      threadId: controller.threadId,
-      resourceId: controller.resourceId,
-      sessionId: controller.sessionId,
-    });
-    if (!binding) return null;
-    const card = await this.#workItems.get({ orgId: binding.orgId, id: binding.workItemId });
-    if (!card) throw new Error(`Run is bound to card ${binding.workItemId}, which could not be found.`);
-    return card;
-  }
-
-  /**
-   * Whether this run's memory thread is an alert's Slack thread: the Slack handler marked this
-   * message as one, or an earlier one did and it was kept on the thread. Marking keeps it there.
-   */
-  async #inAlertThread(requestContext: RequestContext): Promise<boolean> {
-    const controller = requestContext.get('controller') as
-      | {
-          getThreadSetting?: (key: string) => Promise<unknown>;
-          setThreadSetting?: (setting: { key: string; value: unknown }) => Promise<void>;
-        }
-      | undefined;
-    const marked = requestContext.get(ALERT_THREAD_CONTEXT_KEY);
-    if (marked === 'unknown') return true;
-    if (marked === true) {
-      // This turn is confined either way. A failed write is retried by the next Slack message,
-      // which marks the thread before it dispatches (see `markAlertThread` in slack.ts).
-      await controller?.setThreadSetting?.({ key: ALERT_THREAD_SETTING, value: 'true' }).catch((error: unknown) => {
-        console.error('[slack] Could not keep this alert thread confined on later turns:', error);
-      });
-      return true;
-    }
-    return (await controller?.getThreadSetting?.(ALERT_THREAD_SETTING)) === 'true';
-  }
-
-  /**
-   * Whether this session ever ran for a Mastra Alerts card, revoked bindings included, so a session
-   * resumed after its alert run ended (a thread reply after terminal cleanup) stays confined.
-   * Throws when a card the session was bound to is missing.
-   */
-  async #everServedAlert(requestContext: RequestContext): Promise<boolean> {
-    const controller = requestContext.get('controller') as { sessionId?: string } | undefined;
-    const user = requestContext.get('user') as { organizationId?: string } | undefined;
-    if (!this.#workItems || !controller?.sessionId || !user?.organizationId) return false;
-    const bindings = await this.#workItems.listRunBindingsForSession({
-      orgId: user.organizationId,
-      sessionId: controller.sessionId,
-    });
-    for (const workItemId of new Set(bindings.map(binding => binding.workItemId))) {
-      const card = await this.#workItems.get({ orgId: user.organizationId, id: workItemId });
-      if (!card) throw new Error(`Session was bound to card ${workItemId}, which could not be found.`);
-      if (card.externalSource?.integrationId === ALERT_INTEGRATION_ID) return true;
-    }
-    return false;
-  }
-
-  /** A Mastra Alerts card's own Slack status carries its PR link; see `alertThreadOwnsPullRequestAnnouncements`. */
-  async #alertOwnsAnnouncements(requestContext: RequestContext, pullRequestUrl: string): Promise<boolean> {
-    try {
-      return alertThreadOwnsPullRequestAnnouncements(await this.#runCard(requestContext), pullRequestUrl);
-    } catch (error) {
-      // A duplicate announcement beats a missing one.
-      console.warn('[slack] Could not check whether an alert owns this thread:', error);
-      return false;
-    }
-  }
-
   channels(ctx: IntegrationContext): FactoryChannelsConfig {
-    this.#workItems = ctx.runtime?.workItems;
-    // Repo-backed sessions select the source-control provider from the linked
-    // repository on each Factory project.
-    const sourceControls =
-      ctx.storage.sourceControls ?? (ctx.storage.sourceControlOwner ? [ctx.storage.sourceControlOwner] : []);
-    this.#repoBackedSessions = sourceControls.length > 0;
+    const workItems = ctx.runtime?.workItems;
+    this.#workItems = workItems;
+    this.#repoBackedSessions = configuredSourceControls(ctx).length > 0;
     const mode = this.#config.mode ?? 'webhook';
-    return createSlackChannelsConfig({
+    return createSlackChannelsConfig(ctx, {
       slack: {
         mode: this.#config.mode,
         ...(mode === 'webhook' ? { clientId: this.#config.clientId, clientSecret: this.#config.clientSecret } : {}),
@@ -343,25 +207,11 @@ export class SlackIntegration implements FactoryIntegration {
         appToken: this.#config.appToken,
         botToken: this.#config.botToken,
       },
-      accountLinks: ctx.storage.channelIdentity,
-      projects: ctx.storage.projects,
-      sourceControls,
-      modelDefaults: ctx.storage.modelDefaults,
-      modelCredentials: ctx.storage.modelCredentials,
-      voiceSettings: ctx.storage.voiceSettings,
-      workItems: ctx.runtime?.workItems,
-      controllerId: ctx.controller?.id,
-      ...(ctx.runtime?.workItems
-        ? {
-            alertThreads: createAlertThreads(ctx.runtime.workItems, {
-              workItemUrl: card =>
-                factoryWorkItemUrl({
-                  factoryProjectId: card.factoryProjectId,
-                  workItemId: card.id,
-                }),
-            }),
-          }
-        : {}),
+      alertThreads:
+        workItems &&
+        createAlertThreads(workItems, {
+          workItemUrl: card => factoryWorkItemUrl({ factoryProjectId: card.factoryProjectId, workItemId: card.id }),
+        }),
       adapterOptions: this.#adapterOptions,
     });
   }
@@ -378,7 +228,7 @@ export class SlackIntegration implements FactoryIntegration {
           : undefined,
       projects: ctx.storage.projects,
       onAccountLinked: async (key, replay) => {
-        const chat = this.#channels?.()?.sdk;
+        const chat = this.#channels()?.sdk;
         if (!chat) return;
         await replayTurnedAwayMention({ chat, key, replay });
       },

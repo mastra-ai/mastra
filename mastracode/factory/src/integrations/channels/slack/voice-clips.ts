@@ -1,4 +1,3 @@
-import type { ChannelHandler } from '@mastra/core/channels';
 import { classifyProviderError } from '@mastra/core/error';
 import type { ProviderFailureKind } from '@mastra/core/error';
 import { Actions, Card, CardText, LinkButton } from 'chat';
@@ -18,9 +17,11 @@ import {
   transcriptionFailureReason,
   voicePolicy,
 } from '../../../voice/transcription.js';
+import { retryHint } from '../gate.js';
+import type { GatedMessage, HandlerMessage } from '../platform.js';
 import { voiceSettingsLink } from '../session-links.js';
+import { typedText } from './raw-message.js';
 
-type HandlerMessage = Parameters<ChannelHandler>[1];
 type HandlerAttachment = HandlerMessage['attachments'][number];
 
 /** Download plus provider call, per clip. The provider call isn't cancelled; a late result is dropped. */
@@ -172,6 +173,25 @@ async function transcribeAll(
   return failures;
 }
 
+/**
+ * Replace the clips of a gated message, and of the ones batched with it, by their transcripts. A
+ * failure is told to the sender alone. Returns whether anything is left to answer.
+ */
+export async function transcribeBatch(
+  { thread, message, skipped, link, factories }: GatedMessage,
+  deps: VoiceClipDeps,
+): Promise<boolean> {
+  const batch = [...skipped, message];
+  const report = await transcribeVoiceClips(batch, link, deps, factories);
+  if (report.failures.length === 0) return true;
+  await thread
+    .postEphemeral(message.author, voiceClipFailureCard(report, retryHint(thread)), { fallbackToDM: true })
+    .catch((error: unknown) => {
+      console.warn('[slack] voice clip failure card failed', { thread: thread.id, messageId: message.id, error });
+    });
+  return report.transcribed > 0 || batch.some(m => m.attachments.length > 0 || typedText(m) !== '');
+}
+
 export async function transcribeVoiceClips(
   messages: readonly HandlerMessage[],
   sender: { orgId?: string; userId: string } | undefined,
@@ -234,7 +254,8 @@ export function voiceClipFailureCard({ failures, settingsFactoryId }: VoiceClipR
   const reasons = [...new Set(failures.map(failure => failure.reason))];
   const fixes = [...new Set(failures.map(failure => failure.fix))];
   const steps = fixes.flatMap(fix => nextStep(fix, retryHint) ?? []);
-  const settingsUrl = fixes.includes('settings') && settingsFactoryId ? voiceSettingsLink(settingsFactoryId) : undefined;
+  const settingsUrl =
+    fixes.includes('settings') && settingsFactoryId ? voiceSettingsLink(settingsFactoryId) : undefined;
   return Card({
     title: failures.length === 1 ? 'Voice clip not transcribed' : `${failures.length} voice clips not transcribed`,
     children: [

@@ -9,5 +9,29 @@ export default defineConfig({
       files: ['**/*.{ts,tsx}'],
       rules: { 'typescript/no-floating-promises': 'off', 'typescript/no-misused-promises': 'off' },
     },
+    {
+      // Every chat platform runs on these files, so they can't depend on one.
+      files: ['src/integrations/channels/*.ts'],
+      rules: {
+        'no-restricted-imports': [
+          'error',
+          {
+            patterns: [
+              {
+                group: [
+                  './slack/**',
+                  '**/channels/slack/**',
+                  '**/integrations/slack/**',
+                  '../slack/**',
+                  '@mastra/slack',
+                ],
+                message:
+                  'Shared channel code must not depend on a platform. Pass what it needs through ChannelPlatform.',
+              },
+            ],
+          },
+        ],
+      },
+    },
   ],
 });

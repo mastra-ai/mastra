@@ -6,7 +6,7 @@ import type { AgentControllerRequestContext } from '@mastra/core/agent-controlle
 import { RequestContext } from '@mastra/core/request-context';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { slackRunErrorCard } from './run-error-card.js';
+import { channelRunErrorCard } from './run-error-card.js';
 
 const PUBLIC_URL = 'https://factory.example.com';
 const SLACK_SESSION = 'channel:slack:C-1:1700.42';
@@ -71,7 +71,7 @@ function rendered(card: unknown) {
   return JSON.stringify(card);
 }
 
-describe('slackRunErrorCard', () => {
+describe('channelRunErrorCard', () => {
   beforeEach(() => {
     vi.stubEnv('MASTRACODE_PUBLIC_URL', PUBLIC_URL);
   });
@@ -82,7 +82,7 @@ describe('slackRunErrorCard', () => {
 
   it('names the organization’s subscription behind a rate limit, so nobody reconnects their own account', async () => {
     const card = rendered(
-      slackRunErrorCard(accountRateLimit(), await slackRunOn('anthropic/claude-opus-4-5', 'factory')),
+      channelRunErrorCard(accountRateLimit(), await slackRunOn('anthropic/claude-opus-4-5', 'factory')),
     );
 
     expect(card).toContain('Provider rate limit reached');
@@ -95,14 +95,16 @@ describe('slackRunErrorCard', () => {
   });
 
   it('says a rate limit hit a personal subscription when the session runs on one', async () => {
-    const card = rendered(slackRunErrorCard(accountRateLimit(), await slackRunOn('anthropic/claude-opus-4-5', 'user')));
+    const card = rendered(
+      channelRunErrorCard(accountRateLimit(), await slackRunOn('anthropic/claude-opus-4-5', 'user')),
+    );
 
     expect(card).toContain('Runs on Claude Pro/Max · Personal credential');
   });
 
   it('names no credential once the session runs on a model other than the one that failed', async () => {
     const card = rendered(
-      slackRunErrorCard(accountRateLimit(), await slackRunOn('anthropic/claude-sonnet-4-5', 'factory')),
+      channelRunErrorCard(accountRateLimit(), await slackRunOn('anthropic/claude-sonnet-4-5', 'factory')),
     );
 
     expect(card).toContain('Provider rate limit reached');
@@ -110,7 +112,7 @@ describe('slackRunErrorCard', () => {
   });
 
   it('links a refused model to the Slack session, where the model can be changed', () => {
-    const card = rendered(slackRunErrorCard(codexPlanRefusal(), slackRun()));
+    const card = rendered(channelRunErrorCard(codexPlanRefusal(), slackRun()));
 
     expect(card).toContain('Model not available');
     expect(card).toContain("The 'gpt-5.5' model is not supported when using Codex with a ChatGPT account.");
@@ -122,7 +124,7 @@ describe('slackRunErrorCard', () => {
     const error = new Error(
       "Observational memory observation run failed: The 'gpt-5.4-mini' model is not supported when using Codex with a ChatGPT account: HTTP 400",
     );
-    const card = rendered(slackRunErrorCard(error, slackRun()));
+    const card = rendered(channelRunErrorCard(error, slackRun()));
 
     expect(card).toContain('Memory model not available');
     expect(card).toContain('Change memory model');
@@ -134,7 +136,7 @@ describe('slackRunErrorCard', () => {
     const error = new ProviderAuthRequiredError(
       "No usable openai credential is available for openai/gpt-5.5. This Factory uses organization credentials only, so personal provider sign-ins don't apply. Add an organization credential, then try again.",
     );
-    const card = rendered(slackRunErrorCard(error, slackRun()));
+    const card = rendered(channelRunErrorCard(error, slackRun()));
 
     expect(card).toContain('Provider sign-in required');
     expect(card).toContain('Add an organization credential');
@@ -154,7 +156,7 @@ describe('slackRunErrorCard', () => {
       }),
       requestBodyValues: { model: 'claude-opus-4-5', messages: [{ role: 'user', content: 'secret prompt' }] },
     });
-    const card = rendered(slackRunErrorCard(invalidKey, slackRun()));
+    const card = rendered(channelRunErrorCard(invalidKey, slackRun()));
 
     expect(card).toContain('Provider access failed');
     expect(card).toContain('Model: claude-opus-4-5');
@@ -170,7 +172,7 @@ describe('slackRunErrorCard', () => {
       }),
       responseHeaders: { 'request-id': 'req_abc' },
     });
-    const card = rendered(slackRunErrorCard(weeklyLimit, slackRun()));
+    const card = rendered(channelRunErrorCard(weeklyLimit, slackRun()));
 
     expect(card).toContain('Provider quota exhausted');
     expect(card).toContain('It resets Monday at 9:00 AM.');
@@ -187,7 +189,7 @@ describe('slackRunErrorCard', () => {
         message: 'Invalid value for parameter timeout.',
       },
     };
-    const card = rendered(slackRunErrorCard(new Error('[object Object]', { cause: frame }), slackRun()));
+    const card = rendered(channelRunErrorCard(new Error('[object Object]', { cause: frame }), slackRun()));
 
     expect(card).toContain('Model request rejected');
     expect(card).toContain('Invalid value for parameter timeout.');
@@ -205,14 +207,14 @@ describe('slackRunErrorCard', () => {
     const wrapped = new Error('Bad Request (HTTP 400): Invalid schema for function search.', {
       cause: serializedCallError,
     });
-    const card = rendered(slackRunErrorCard(wrapped, slackRun()));
+    const card = rendered(channelRunErrorCard(wrapped, slackRun()));
 
     expect(card).toContain('Invalid schema for function search.');
     expect(card).toContain('Request id: req_123');
   });
 
   it('opens the session for a failure nothing in settings fixes', () => {
-    const card = rendered(slackRunErrorCard(new Error('Request timed out.'), slackRun()));
+    const card = rendered(channelRunErrorCard(new Error('Request timed out.'), slackRun()));
 
     expect(card).toContain('Request timed out');
     expect(card).toContain('"id":"run_continue"');
@@ -223,9 +225,9 @@ describe('slackRunErrorCard', () => {
 
   it('offers Continue only for a failure continuing the run can fix', () => {
     const timeout = rendered(
-      slackRunErrorCard(new Error('Request timed out.'), { requestContext: new RequestContext() }),
+      channelRunErrorCard(new Error('Request timed out.'), { requestContext: new RequestContext() }),
     );
-    const refused = rendered(slackRunErrorCard(codexPlanRefusal(), slackRun()));
+    const refused = rendered(channelRunErrorCard(codexPlanRefusal(), slackRun()));
 
     expect(timeout).toContain('run_continue');
     expect(refused).not.toContain('run_continue');
@@ -233,9 +235,9 @@ describe('slackRunErrorCard', () => {
   });
 
   it('still explains the failure when the run has no session or no public URL', () => {
-    const withoutSession = rendered(slackRunErrorCard(codexPlanRefusal(), { requestContext: new RequestContext() }));
+    const withoutSession = rendered(channelRunErrorCard(codexPlanRefusal(), { requestContext: new RequestContext() }));
     vi.stubEnv('MASTRACODE_PUBLIC_URL', '');
-    const withoutPublicUrl = rendered(slackRunErrorCard(codexPlanRefusal(), slackRun()));
+    const withoutPublicUrl = rendered(channelRunErrorCard(codexPlanRefusal(), slackRun()));
 
     for (const card of [withoutSession, withoutPublicUrl]) {
       expect(card).toContain('Model not available');

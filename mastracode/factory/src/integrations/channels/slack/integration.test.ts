@@ -472,7 +472,7 @@ describe('SlackIntegration pull request announcements', () => {
 
 describe('SlackIntegration early typing status', () => {
   // Factory pins "is thinking..." before dispatching a run (acknowledgeReceipt
-  // in slack.ts). Drive core's real typing wrapper with Factory's real Slack
+  // in handlers.ts). Drive core's real typing wrapper with Factory's real Slack
   // adapter config to prove the run end clears it, including runs whose
   // stream maps to no status under Factory's typingStatus (text only, empty).
   async function statusesAfterRun(chunkTypes: string[]): Promise<string[]> {
