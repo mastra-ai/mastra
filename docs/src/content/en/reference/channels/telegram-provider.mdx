@@ -366,7 +366,7 @@ Returns: `ApiRoute[]`
 ## Delivery modes
 
 - **`webhook`** registers a per-bot webhook under `/telegram/events/:webhookId` and verifies the `X-Telegram-Bot-Api-Secret-Token` header.
-- **`polling`** removes any existing webhook before starting Telegram's `getUpdates` loop.
+- **`polling`** removes any existing webhook before starting Telegram's `getUpdates` loop. Use it in one process only, because Telegram allows a single reader per bot. To run several processes, use `webhook`.
 - **`auto`** selects webhooks when a public base URL is available and polling otherwise.
 
 In production, use persistent channels storage and set `encryptionKey` or `MASTRA_ENCRYPTION_KEY`, because the in-memory fallback doesn't preserve installations across restarts.
