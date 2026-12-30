@@ -40,12 +40,11 @@
  *     (the normal client shape sends no ids, so ids and `createdAt` come from the server, and a
  *     client-supplied `createdAt` cannot reorder the thread). If that assistant message carries
  *     client tool updates (a result, error, denial, or approval answer), keep the ones that fill
- *     in a call its stored copy still has pending; see `advanceStoredToolCalls`.
+ *     in a call its stored copy still has pending; see `answeringStoredCalls`.
  *   - ends with an assistant message → keep only its trailing run of client tool updates. This
  *     is the client-side tool flow: the assistant turn was stored with a pending call, and the
  *     client is returning the outcome for it. Everything earlier in that message is already
- *     stored. An update for a call the stored copy already finished is ignored when the two
- *     copies are layered in `MessageList.add`.
+ *     stored. An update for a call the stored copy already finished is ignored. A split reply can hold calls on several rows.
  *   - ends with an assistant message and no new results → drop it, but only if it exists in
  *     storage (see the `listMessagesById` check below). Internal callers such as the agent
  *     network pass assistant-role instruction messages that were never persisted; those are
@@ -82,46 +81,9 @@ import type { RequestContext } from '../../request-context';
 import type { MemoryStorage } from '../../storage';
 import type { Processor } from '../index';
 
-/**
- * A client returning tool outcomes usually doesn't know the id of the stored message that holds
- * the calls (`@mastra/client-js` sends a fresh assistant or tool message), so the outcomes would
- * be saved as a second copy of the call. When every outcome is for a call in the latest stored
- * message and at least one completes a call still pending there, that is the message being
- * answered: take its id so `MessageList.add` folds the outcomes into it. Calls completed in the
- * same step (a server tool next to the client tool) come back too; the merge drops them as stale.
- * A pending client call can only be completed by the client, so this can't mistake a duplicated
- * server result for a new one. A message sealed by observational memory takes nothing more, so its
- * outcomes keep their own id and are saved as a new message.
- *
- * Only the latest stored message is checked. That covers `@mastra/client-js`, which answers a call
- * before anything else is added to the thread. If newer messages were stored after the pending
- * call, the outcomes keep their own id: the result is still saved and reaches the model, but the
- * older message keeps its pending copy of the call.
- */
-function answeringStoredCalls(outcomes: MastraDBMessage, latestStored: MastraDBMessage): MastraDBMessage {
-  if (
-    outcomes.role !== 'assistant' ||
-    latestStored.role !== 'assistant' ||
-    outcomes.id === latestStored.id ||
-    MessageMerger.isSealed(latestStored)
-  ) {
-    return outcomes;
-  }
-
-  const storedStates = new Map<string, MastraToolInvocationPart['toolInvocation']['state']>();
-  for (const part of latestStored.content.parts) {
-    if (part.type === 'tool-invocation') storedStates.set(part.toolInvocation.toolCallId, part.toolInvocation.state);
-  }
-  const toolParts = outcomes.content.parts.filter(part => part.type === 'tool-invocation');
-  const answersStoredCalls =
-    toolParts.length > 0 &&
-    toolParts.length === outcomes.content.parts.length &&
-    toolParts.every(part => storedStates.has(part.toolInvocation.toolCallId)) &&
-    toolParts.some(part =>
-      advancesToolInvocationState(storedStates.get(part.toolInvocation.toolCallId)!, part.toolInvocation.state),
-    );
-  return answersStoredCalls ? { ...outcomes, id: latestStored.id } : outcomes;
-}
+const CALL_PAGE_SIZE = 32;
+// Standalone outcomes can arrive long after the call. Bound the cost of an unmatched id.
+const MAX_HISTORY_PAGES = 4;
 
 export interface MemoryInputFilterOptions {
   storage: MemoryStorage;
@@ -258,53 +220,100 @@ export class MemoryInputFilter implements Processor {
       if (persisted.length === 0) return messageList;
     }
 
-    if (boundaryAssistant) {
-      const advanced = await this.advanceStoredToolCalls(boundaryAssistant, threadId);
-      if (advanced) retainedInput = [advanced, ...retainedInput];
-    } else if (retainedInput[0]) {
-      retainedInput[0] = answeringStoredCalls(retainedInput[0], stored.messages[0]!);
+    const reply = boundaryAssistant ?? retainedInput[0];
+    const rows: MastraDBMessage[] = [];
+    if (reply?.role === 'assistant') {
+      const updates = await this.answeringStoredCalls(
+        reply,
+        threadId,
+        resourceId,
+        stored.messages[0]!,
+        !boundaryAssistant,
+        rows,
+      );
+      retainedInput = boundaryAssistant ? [...updates, ...retainedInput] : updates;
     }
 
     messageList.clear.input.db();
     for (const message of retainedInput) {
       messageList.add(message, 'input', { merge: false });
     }
-
+    // Layer now: durable input is saved before history loads, and a short window may never load
+    // the call. MessageList merges outcomes into its argument, so don't mutate the store's copy.
+    if (rows.length) messageList.add(structuredClone(rows), 'memory');
     return messageList;
   }
 
-  /**
-   * `useChat` without `sendAutomaticallyWhen` sends a client tool result together with the next
-   * user message, so the result rides on the assistant message just before the user tail. Keep a
-   * tool part from that message only when it fills in a call the stored copy still has pending.
-   * If the message isn't stored under that id, keep none: the AI SDK client can fold several
-   * server messages into one UI message under a new id, and then a client result can't be told
-   * apart from a duplicated server result.
-   */
-  private async advanceStoredToolCalls(
-    message: MastraDBMessage,
+  /** A folded UI reply uses its first row's id. A standalone client result can have a fresh id
+   * instead: match by call id, including across intervening turns. Keep unmatched standalone
+   * outcomes under their own id because the client can hold calls we never persisted. */
+  private async answeringStoredCalls(
+    reply: MastraDBMessage,
     threadId: string,
-  ): Promise<MastraDBMessage | undefined> {
-    const updates = message.content.parts.filter(
-      (part): part is MastraToolInvocationPart =>
-        part.type === 'tool-invocation' && isClientToolInvocationUpdate(part.toolInvocation.state),
-    );
-    if (updates.length === 0 || !message.id) return undefined;
-
-    const { messages } = await this.storage.listMessagesById({ messageIds: [message.id] });
-    const stored = messages.find(candidate => candidate.id === message.id && candidate.threadId === threadId);
-    if (!stored) return undefined;
-
-    const storedStates = new Map<string, MastraToolInvocationPart['toolInvocation']['state']>();
-    for (const part of stored.content.parts) {
-      if (part.type === 'tool-invocation') storedStates.set(part.toolInvocation.toolCallId, part.toolInvocation.state);
+    resourceId: string | undefined,
+    latest: MastraDBMessage,
+    standalone: boolean,
+    rows: MastraDBMessage[],
+  ): Promise<MastraDBMessage[]> {
+    const pending = new Map<string, MastraToolInvocationPart>();
+    for (const part of reply.content.parts) {
+      if (part.type === 'tool-invocation' && isClientToolInvocationUpdate(part.toolInvocation.state))
+        pending.set(part.toolInvocation.toolCallId, part);
     }
-    const advancing = updates.filter(part => {
-      const storedState = storedStates.get(part.toolInvocation.toolCallId);
-      return storedState !== undefined && advancesToolInvocationState(storedState, part.toolInvocation.state);
-    });
-    if (advancing.length === 0) return undefined;
+    if (!pending.size) return [];
+    const anchor =
+      reply.id === latest.id
+        ? latest
+        : (await this.storage.listMessagesById({ messageIds: [reply.id] })).messages.find(row => row.id === reply.id);
+    const belongs = (row: MastraDBMessage) =>
+      row.threadId === threadId && (resourceId === undefined || row.resourceId === resourceId);
+    if (anchor ? !belongs(anchor) || anchor.role !== 'assistant' : !standalone) return [];
+    const results: MastraDBMessage[] = [];
+    const take = (row: MastraDBMessage) => {
+      if (row.role !== 'assistant' || !belongs(row)) return;
+      const parts: MastraToolInvocationPart[] = [];
+      for (const part of row.content.parts) {
+        if (part.type !== 'tool-invocation') continue;
+        const call = part.toolInvocation;
+        const update = pending.get(call.toolCallId);
+        if (!update) continue;
+        pending.delete(call.toolCallId);
+        if (advancesToolInvocationState(call.state, update.toolInvocation.state)) parts.push(update);
+      }
+      if (!parts.length) return;
+      const sealed = MessageMerger.isSealed(row);
+      if (!sealed) rows.push(row);
+      results.push({ ...reply, id: sealed ? crypto.randomUUID() : row.id, content: { format: 2, parts } });
+    };
 
-    return { ...message, content: { ...message.content, content: '', parts: advancing } };
+    take(anchor ?? latest);
+    if (pending.size) {
+      // Start inclusively and locate the anchor in storage order. The question, the reply and
+      // even the next question can have identical timestamps.
+      let reachedAnchor = !anchor;
+      pages: for (let page = 0; anchor || page < MAX_HISTORY_PAGES; page++) {
+        const batch = await this.storage.listMessages({
+          threadId,
+          resourceId,
+          page,
+          perPage: CALL_PAGE_SIZE,
+          includeTotal: false,
+          filter: anchor ? { dateRange: { start: anchor.createdAt } } : undefined,
+          orderBy: { field: 'createdAt', direction: anchor ? 'ASC' : 'DESC' },
+        });
+        for (const row of batch.messages) {
+          if (!reachedAnchor) {
+            if (row.id === anchor?.id) reachedAnchor = true;
+            continue;
+          }
+          if (anchor && row.role === 'user') break pages;
+          take(row);
+          if (!pending.size) break pages;
+        }
+        if (!batch.hasMore || !batch.messages.length) break;
+      }
+    }
+    if (!anchor && pending.size) results.push({ ...reply, content: { format: 2, parts: [...pending.values()] } });
+    return results;
   }
 }
