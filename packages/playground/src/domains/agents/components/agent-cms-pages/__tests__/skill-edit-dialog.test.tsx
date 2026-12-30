@@ -60,4 +60,31 @@ describe('SkillEditDialog', () => {
       expect(await screen.findByText(/resolves its filesystem per request/)).not.toBeNull();
     });
   });
+
+  describe('when a skill is filled in and created', () => {
+    it('saves it with its name and description', async () => {
+      const requests = useDialogHandlers();
+      let saved: unknown;
+      server.use(
+        http.post(`${TEST_BASE_URL}/api/workspaces/dyn-ws/fs/write`, () => HttpResponse.json({ success: true })),
+        http.post(`${TEST_BASE_URL}/api/stored/skills`, async ({ request }) => {
+          saved = await request.json();
+          return HttpResponse.json({});
+        }),
+      );
+
+      renderWithProviders(<SkillEditDialog isOpen onClose={() => {}} isAdmin />);
+      await waitFor(() => expect(requests.workspaceInfo).toBeGreaterThan(0));
+      fireEvent.click(await screen.findByText('or fill in manually'));
+      fireEvent.change(screen.getByPlaceholderText('Skill name'), { target: { value: 'refund-policy' } });
+      fireEvent.change(screen.getByPlaceholderText('Brief description of the skill'), {
+        target: { value: 'Decide whether an order can be refunded' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+
+      await waitFor(() =>
+        expect(saved).toMatchObject({ name: 'refund-policy', description: 'Decide whether an order can be refunded' }),
+      );
+    });
+  });
 });
