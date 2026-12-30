@@ -30,8 +30,8 @@
 # accounts that have only Logs Viewer (roles/logging.viewer) and Monitoring Viewer
 # (roles/monitoring.viewer). IAM, not Vault, limits which projects they can read.
 # Threat Hunter looks for signs of an attacker in Google Cloud audit logs every hour. Supply it a
-# separate service account with only Logs Viewer and Private Logs Viewer
-# (roles/logging.privateLogViewer), and turn on Data Access audit logs for Secret Manager and the IAM
+# separate service account with only Private Logs Viewer (roles/logging.privateLogViewer), which
+# includes Logs Viewer, and turn on Data Access audit logs for Secret Manager and the IAM
 # APIs. Without both, it can't see secret reads or token creation, and says so in every check.
 # It also checks your own services' request logs for stolen or old API keys. That needs logs in Google Cloud
 # that name the key, never its value, on each request. Intel records which services do that.
@@ -60,7 +60,9 @@
 # move it back to Investigate, but then it asks you to confirm before it saves anything as expected.
 # Intel has the other, so it can read more: install it on every repository the team should know
 # about. Supply Intel's own
-# service account with only Cloud Asset Viewer (roles/cloudasset.viewer) on the projects to map.
+# service account with only Cloud Asset Viewer (roles/cloudasset.viewer) on the projects to map, and
+# Service Usage Consumer (roles/serviceusage.serviceUsageConsumer) on the project the account belongs
+# to. Turn on the Cloud Asset API in that project too.
 # Google has no read-only scope for that API, so a broader role would let Intel change more.
 # Intel maps your repositories and the Google Cloud projects they name on its first daily run. To start
 # sooner, open a chat with Intel and ask it to map the system. Name any project your code doesn't mention.
