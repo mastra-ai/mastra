@@ -742,7 +742,15 @@ export async function executeStep(
 
       return { output, suspended, bailed, contextMutations, nestedWflowStepPaused };
     },
-    { retries, delay, stepSpan, workflowId, runId, abortSignal: abortController?.signal },
+    {
+      retries,
+      delay,
+      stepSpan,
+      workflowId,
+      runId,
+      abortSignal: abortController?.signal,
+      foreachIndex: executionContext.foreachIndex,
+    },
   );
 
   // Check if step execution failed

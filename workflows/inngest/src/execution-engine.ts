@@ -78,6 +78,12 @@ export class InngestExecutionEngine extends DefaultExecutionEngine {
     private inngestRunId?: string,
     /** The run's root span. Step spans start without a live parent, so they take its trace state. */
     private workflowSpan?: Pick<SpanSnapshot<SpanType>, 'traceState'>,
+    /**
+     * Whether this function run gives each foreach item its own operation ids. False for runs that
+     * started before items had them: their finished items are memoized under the shared id, so
+     * changing it would run those items again or fail the run.
+     */
+    private indexForeachOperations = false,
   ) {
     super({ mastra, options });
     this.inngestStep = inngestStep;
@@ -91,6 +97,16 @@ export class InngestExecutionEngine extends DefaultExecutionEngine {
   // =============================================================================
   // Hook Overrides
   // =============================================================================
+
+  /**
+   * Inngest tells repeated step ids apart by arrival order, which can change between replays when
+   * foreach items run in parallel. The index keeps each item bound to its own memoized result.
+   */
+  private foreachOperationId(operationId: string, foreachIndex: number | undefined): string {
+    return this.indexForeachOperations && foreachIndex !== undefined
+      ? `${operationId}.foreach.${foreachIndex}`
+      : operationId;
+  }
 
   /**
    * Format errors while preserving Error instances and their custom properties.
@@ -143,11 +159,13 @@ export class InngestExecutionEngine extends DefaultExecutionEngine {
       stepSpan?: any;
       workflowId: string;
       runId: string;
+      foreachIndex?: number;
     },
   ): Promise<
     | { ok: true; result: T }
     | { ok: false; error: { status: 'failed'; error: Error; endedAt: number; nonRetryable?: true } }
   > {
+    stepId = this.foreachOperationId(stepId, params.foreachIndex);
     for (let i = 0; i < params.retries + 1; i++) {
       if (i > 0 && params.delay) {
         await new Promise(resolve => setTimeout(resolve, params.delay));
@@ -658,12 +676,10 @@ export class InngestExecutionEngine extends DefaultExecutionEngine {
         ? `${executionContext.runId}-foreach-${executionContext.foreachIndex}`
         : executionContext.runId;
 
-    // Inngest tells repeated step ids apart by arrival order, which can change between replays when
-    // foreach items run in parallel. The index keeps each item bound to its own memoized result.
-    const nestedOperationId =
-      executionContext.foreachIndex !== undefined
-        ? `workflow.${executionContext.workflowId}.step.${step.id}.foreach.${executionContext.foreachIndex}`
-        : `workflow.${executionContext.workflowId}.step.${step.id}`;
+    const nestedOperationId = this.foreachOperationId(
+      `workflow.${executionContext.workflowId}.step.${step.id}`,
+      executionContext.foreachIndex,
+    );
 
     try {
       if (isResume) {
