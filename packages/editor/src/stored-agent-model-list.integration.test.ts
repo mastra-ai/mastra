@@ -1,4 +1,5 @@
 import { LLMock } from '@copilotkit/aimock';
+import { Agent } from '@mastra/core/agent';
 import { Mastra } from '@mastra/core/mastra';
 import { RequestContext } from '@mastra/core/request-context';
 import { InMemoryStore } from '@mastra/core/storage';
@@ -9,6 +10,7 @@ import { MastraEditor } from './index';
 
 const PRIMARY = 'gpt-6-luna';
 const FALLBACK = 'gpt-6.2-sol';
+const ADDED = 'gpt-6.2-astra';
 const TURNED_OFF = 'gpt-6.2-astra';
 const FALLBACK_REPLY = 'answered by the fallback model';
 
@@ -95,7 +97,7 @@ describe('stored agent with a model list', () => {
     expect(modelsTried()).toEqual([PRIMARY, FALLBACK]);
   });
 
-  // `model` and the list are saved apart, so they can name a different first model.
+  // Agents saved before saves lined the two up can name a different first model.
   it.each([
     ['is second in the list', [entry(PRIMARY), entry(FALLBACK)]],
     ['is turned off in the list', [entry(PRIMARY), entry(FALLBACK, { enabled: false })]],
@@ -113,15 +115,78 @@ describe('stored agent with a model list', () => {
     ]);
   });
 
-  it('runs a new model first and keeps the saved list when an update changes only the model', async () => {
+  // The fallback starts turned off in the list, so selecting it also has to turn it on.
+  it('moves a new model to the front of the list when an update changes only the model', async () => {
     llm.on({ model: FALLBACK }, { content: FALLBACK_REPLY });
-    const editor = await saveStoredAgent([entry(PRIMARY), entry(FALLBACK)]);
+    const editor = await saveStoredAgent([entry(PRIMARY), entry(FALLBACK, { enabled: false })]);
 
     const agent = await editor.agent.update({ id: 'release-notes', model: { provider: 'openai', name: FALLBACK } });
     await agent.generate('Summarize the release.');
 
     expect(modelsTried()).toEqual([FALLBACK]);
-    expect(agent.toRawConfig()?.modelList).toEqual([entry(PRIMARY), entry(FALLBACK)]);
+    expect(agent.toRawConfig()?.modelList).toEqual([entry(FALLBACK), entry(PRIMARY)]);
+  });
+
+  it('runs the next model when an update turns off the first one', async () => {
+    llm.on({ model: FALLBACK }, { content: FALLBACK_REPLY });
+    const editor = await saveStoredAgent([entry(PRIMARY), entry(FALLBACK)]);
+
+    const agent = await editor.agent.update({
+      id: 'release-notes',
+      modelList: [entry(PRIMARY, { enabled: false }), entry(FALLBACK)],
+    });
+    await agent.generate('Summarize the release.');
+
+    expect(modelsTried()).toEqual([FALLBACK]);
+    expect(agent.toRawConfig()?.model).toMatchObject({ provider: 'openai', name: FALLBACK });
+  });
+
+  it('keeps a fallback that another save adds at the same time', async () => {
+    const editor = await saveStoredAgent([entry(PRIMARY), entry(FALLBACK)]);
+    const id = 'release-notes';
+
+    await Promise.all([
+      editor.agent.update({ id, modelList: [entry(PRIMARY), entry(FALLBACK), entry(ADDED)] }),
+      editor.agent.update({ id, model: { provider: 'openai', name: FALLBACK } }),
+    ]);
+
+    const agent = await editor.agent.getById(id, { status: 'draft' });
+    expect(agent?.toRawConfig()?.modelList).toEqual([entry(FALLBACK), entry(PRIMARY), entry(ADDED)]);
+  });
+
+  it('puts the model first in the list of a new agent when they disagree', async () => {
+    const editor = await saveStoredAgent([entry(PRIMARY)]);
+
+    const agent = await editor.agent.create({
+      id: 'changelog',
+      name: 'Changelog',
+      instructions: 'Be brief.',
+      model: { provider: 'openai', name: FALLBACK },
+      modelList: [entry(PRIMARY), entry(FALLBACK)],
+    });
+
+    expect(agent.toRawConfig()?.modelList).toEqual([entry(FALLBACK), entry(PRIMARY)]);
+  });
+
+  it('leaves the model of a code-defined agent alone when an update changes only the list', async () => {
+    const storage = new InMemoryStore();
+    const editor = new MastraEditor();
+    const id = 'code-agent';
+    const agent = new Agent({
+      id,
+      name: id,
+      instructions: 'Be brief.',
+      model: [{ id: PRIMARY, model: `openai/${PRIMARY}` }],
+      editor: { model: true },
+    });
+    new Mastra({ logger: false, storage, editor, agents: { agent } });
+    const agents = await storage.getStore('agents');
+    const model = { provider: 'openai', name: PRIMARY };
+    await agents!.create({ agent: { id, name: id, instructions: 'Be brief.', model, modelList: [entry(PRIMARY)] } });
+
+    await editor.agent.update({ id, modelList: [entry(FALLBACK)] });
+
+    expect(await agents!.getLatestVersion(id)).toMatchObject({ model, modelList: [entry(FALLBACK)] });
   });
 
   it('keeps choosing a conditional model from the request context', async () => {

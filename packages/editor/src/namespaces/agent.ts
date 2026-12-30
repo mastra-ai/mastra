@@ -1,3 +1,4 @@
+import { alignStoredAgentModelList } from '@internal/core/stored-agents';
 import { Memory } from '@mastra/memory';
 import { Agent } from '@mastra/core/agent';
 import type { AgentInstructions, ToolsInput } from '@mastra/core/agent';
@@ -308,6 +309,7 @@ export class EditorAgentNamespace extends CrudEditorNamespace<
         parentIdField: 'agentId',
         snapshotFields: AGENT_SNAPSHOT_CONFIG_FIELDS,
         providedConfig,
+        resolveConfig: this.getCodeDefinedAgent(input.id) ? undefined : alignStoredAgentModelList,
       });
     }
 
@@ -365,7 +367,7 @@ export class EditorAgentNamespace extends CrudEditorNamespace<
       return existingCodeAgent;
     }
 
-    return super.create(finalInput);
+    return super.create({ ...finalInput, ...alignStoredAgentModelList(finalInput, {}) });
   }
 
   /**

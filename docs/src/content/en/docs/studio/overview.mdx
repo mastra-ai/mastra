@@ -66,7 +66,7 @@ Open an agent's **Models** panel to view its primary model and fallback models i
 
 When the agent sets `editor: { model: true }`, these edits are saved through [Editor](/docs/studio/editor#decide-what-collaborators-can-edit). This requires a configured `MastraEditor` and agent storage; without either, saving fails with HTTP 500. Otherwise they change the running server's in-memory agent and are lost when the server restarts. Persistent editing for other agents is tracked in [GitHub issue #27089](https://github.com/mastra-ai/mastra/issues/27089).
 
-Function-valued model lists can vary by request context, so Studio displays them as read-only. Change a dynamic model list in code instead. The list of an agent that only exists as a [stored agent](/docs/studio/editor) is read-only here too. Change it with `modelList` in `PATCH /stored/agents/:storedAgentId`.
+Function-valued model lists can vary by request context, so Studio displays them as read-only. Change a dynamic model list in code instead. The list of an agent that only exists as a [stored agent](/docs/studio/editor) is read-only here too. Change it with `modelList` in `PATCH /stored/agents/:storedAgentId`. The first enabled entry becomes the agent's `model`.
 
 ### Workflows
 
