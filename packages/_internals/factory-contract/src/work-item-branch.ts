@@ -175,7 +175,6 @@ export function mergeRequestNumberFromBranch(branch: string): number | undefined
 
 export const USER_BRANCH_PREFIX = 'user/';
 export const USER_SESSION_BRANCH_PREFIX = `${USER_BRANCH_PREFIX}session-`;
-export const SLACK_SESSION_BRANCH_PREFIX = 'slack/';
 
 export const CHAT_PLATFORMS = ['slack', 'discord'] as const;
 export type ChatPlatform = (typeof CHAT_PLATFORMS)[number];

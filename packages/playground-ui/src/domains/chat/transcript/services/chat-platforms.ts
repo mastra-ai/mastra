@@ -14,9 +14,7 @@ export const CHAT_PLATFORM_DISPLAY: Record<ChatPlatform, ChatPlatformDisplay> = 
   discord: { name: 'Discord', Icon: DiscordIcon },
 };
 
-/** How to show the platform a message or thread came from; one we have no logo for goes by its id. */
-export function chatPlatformDisplay(platform: string): Partial<ChatPlatformDisplay> & { name: string } {
-  return (
-    CHAT_PLATFORM_DISPLAY[platform as ChatPlatform] ?? { name: platform.charAt(0).toUpperCase() + platform.slice(1) }
-  );
+/** For a platform named by stored data, which can be one we don't know. */
+export function chatPlatformDisplay(platform: string): ChatPlatformDisplay | undefined {
+  return CHAT_PLATFORM_DISPLAY[platform as ChatPlatform];
 }

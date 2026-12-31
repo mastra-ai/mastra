@@ -8,7 +8,7 @@ import { Txt } from '@/ds/components/Txt';
 import { focusRing } from '@/ds/primitives/transitions';
 
 export function ChannelOriginBadge({ origin, author }: { origin: ChannelOrigin; author?: MessageAuthor }) {
-  const { name: label, Icon } = chatPlatformDisplay(origin.platform);
+  const { name: label, Icon } = chatPlatformDisplay(origin.platform) ?? { name: origin.platform };
   const authorName = origin.authorName ?? author?.name;
   return (
     <div aria-label={`Sent from ${label}`} className="mt-1 flex items-center gap-1 text-muted-foreground">

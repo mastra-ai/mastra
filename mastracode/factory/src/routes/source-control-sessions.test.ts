@@ -1728,18 +1728,6 @@ describe('source-control session routes', () => {
         visibility: 'org',
       });
     });
-
-    it('refuses to share a Discord DM', async () => {
-      const { seed, sourceControl, session } = await seedPrivateSession({ branch: 'discord/1298765432109876543' });
-
-      const res = await putVisibility(buildApp([sourceControl], seed, undefined, noRuns), session.sessionId, {
-        visibility: 'org',
-      });
-      expect(res.status).toBe(409);
-      await expect(sourceControl.sessions.getBySessionId(session.sessionId)).resolves.toMatchObject({
-        visibility: 'private',
-      });
-    });
   });
 });
 

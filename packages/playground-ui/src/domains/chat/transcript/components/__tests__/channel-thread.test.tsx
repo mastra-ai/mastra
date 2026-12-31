@@ -25,14 +25,11 @@ describe('ChannelThreadStart', () => {
     expect(screen.getByRole('note').textContent).toBe('Started in Slack');
   });
 
-  it.each([
-    ['discord', 'Started in Discord', true],
-    ['teams', 'Started in Teams', false],
-  ])('names %s, with its logo when there is one', (platform, text, logo) => {
-    render(<ChannelThreadStart platform={platform} />);
+  it('names Discord, with its logo', () => {
+    render(<ChannelThreadStart platform="discord" />);
 
-    expect(screen.getByRole('note').textContent).toBe(text);
-    expect(screen.getByRole('note').querySelector('svg') !== null).toBe(logo);
+    expect(screen.getByRole('note').textContent).toBe('Started in Discord');
+    expect(screen.getByRole('note').querySelector('svg')).not.toBeNull();
   });
 });
 

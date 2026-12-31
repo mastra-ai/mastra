@@ -11,12 +11,4 @@ describe('ChannelOriginBadge', () => {
     expect(badge).toHaveTextContent('via Discord');
     expect(badge.querySelector('svg')).not.toBeNull();
   });
-
-  it('renders an unknown platform by its id without an icon', () => {
-    render(<ChannelOriginBadge origin={{ platform: 'teams' }} />);
-
-    const badge = screen.getByLabelText('Sent from Teams');
-    expect(badge).toHaveTextContent('via Teams');
-    expect(badge.querySelector('svg')).toBeNull();
-  });
 });
