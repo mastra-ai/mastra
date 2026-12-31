@@ -153,11 +153,11 @@ type ExecutionLossErrorId =
 
 const EXECUTION_LOSS_MESSAGES: Record<ExecutionLossErrorId, (runId: string) => string> = {
   [EXECUTION_SUPERSEDED_ERROR_ID]: runId =>
-    `Durable run ${runId} lost its execution lease (taken over by another execution, or expired); this execution stopped without writing.`,
+    `Run ${runId} lost its execution lease (taken over by another execution, or expired); this execution stopped without writing.`,
   [EXECUTION_UNVERIFIED_ERROR_ID]: runId =>
-    `Durable run ${runId}: could not verify that this execution still owns the run; stopping without writing.`,
+    `Run ${runId}: could not verify that this execution still owns the run; stopping without writing.`,
   [EXECUTION_ABANDONED_ERROR_ID]: runId =>
-    `Durable run ${runId}: the process shut down before this execution finished; it stopped without writing and released the run for recovery.`,
+    `Run ${runId}: the process shut down before this execution finished; it stopped without writing and released the run.`,
 };
 type ExecutionDetails = { agentId: string; runId: string; executionId: string };
 
@@ -783,6 +783,8 @@ export class ExecutionFence implements RunFenceScope {
     mode: 'acquire' | 'recover' | 'takeover';
     untrackedRun?: UntrackedRunLiveness;
     logger?: IMastraLogger;
+    /** Asked before each new try of `acquire`. `false` ends the grace period at once. */
+    keepTrying?: () => Promise<boolean>;
   }): Promise<ExecutionFence> {
     const { agentId, runId, mode } = args;
     const workflowsStore = (await supportsRunFencing(args.workflowsStore)) ? args.workflowsStore : undefined;
@@ -803,6 +805,9 @@ export class ExecutionFence implements RunFenceScope {
         attemptStartedAt = Date.now();
         attempt = await backend.tryAcquire(executionId);
         if (attempt.claimed || Date.now() >= deadline) break;
+
+        const givesUp = args.keepTrying && !(await args.keepTrying());
+        if (givesUp) break;
         const local = activeFenceByRunId.get(runId);
         const wait = Math.min(CLAIM_POLL_INTERVAL_MS, deadline - Date.now());
         await (local ? Promise.race([local.whenSettled, sleep(wait)]) : sleep(wait));
@@ -826,7 +831,7 @@ export class ExecutionFence implements RunFenceScope {
         category: ErrorCategory.USER,
         text:
           mode === 'acquire'
-            ? `Durable run ${runId} is already being executed. Wait for it to finish, or call recover(runId, { force: true }) to take it over.`
+            ? `Run ${runId} is already being executed. Wait for it to finish, or, for a durable agent, call recover(runId, { force: true }) to take it over.`
             : `Durable run ${runId}: another execution claimed it while this one was taking it over.`,
         details: { agentId, runId, ...(attempt.holder ? { holder: attempt.holder } : {}) },
       });
@@ -1383,7 +1388,7 @@ export class ExecutionFence implements RunFenceScope {
       });
     } catch (error) {
       this.#logger?.warn?.(
-        `[DurableAgent] run ${this.runId}: failed to release the abandoned run; it can be recovered once its claim expires: ${error}`,
+        `[Agent] run ${this.runId}: failed to release the abandoned run; it can be recovered once its claim expires: ${error}`,
       );
       if (whileOwned) throw error;
     }
@@ -1416,7 +1421,7 @@ export class ExecutionFence implements RunFenceScope {
     try {
       await released;
     } catch (error) {
-      this.#logger?.warn?.(`[DurableAgent] run ${this.runId}: failed to release the execution claim: ${error}`);
+      this.#logger?.warn?.(`[Agent] run ${this.runId}: failed to release the execution claim: ${error}`);
     }
     if (this.generation !== undefined) {
       await this.#retireMemoryFence({ runId: this.runId, generation: this.generation, ownerId: this.executionId });
@@ -1430,7 +1435,7 @@ export class ExecutionFence implements RunFenceScope {
       await this.#memoryStore.retireRunFence(fence);
     } catch (error) {
       this.#logger?.warn?.(
-        `[DurableAgent] run ${this.runId}: failed to retire the memory run fence; retention will not prune it: ${error}`,
+        `[Agent] run ${this.runId}: failed to retire the memory run fence; retention will not prune it: ${error}`,
       );
     }
   }
@@ -1461,14 +1466,14 @@ export class ExecutionFence implements RunFenceScope {
     if (this.#lossError) return;
     this.#lossError = error;
     this.stopHeartbeat();
-    this.#logger?.warn?.(`[DurableAgent] run ${this.runId}: ${error.message}`);
+    this.#logger?.warn?.(`[Agent] run ${this.runId}: ${error.message}`);
     const listeners = this.#lossListeners;
     this.#lossListeners = [];
     for (const listener of listeners) {
       try {
         listener(error);
       } catch (listenerError) {
-        this.#logger?.warn?.(`[DurableAgent] run ${this.runId}: loss listener failed: ${listenerError}`);
+        this.#logger?.warn?.(`[Agent] run ${this.runId}: loss listener failed: ${listenerError}`);
       }
     }
   }
@@ -1583,7 +1588,7 @@ export class ExecutionFence implements RunFenceScope {
             this.#markLost(new DurableExecutionFenceError(EXECUTION_UNVERIFIED_ERROR_ID, this.#details(), cause));
             return;
           }
-          this.#logger?.warn?.(`[DurableAgent] run ${this.runId}: execution lease renewal failed, retrying: ${cause}`);
+          this.#logger?.warn?.(`[Agent] run ${this.runId}: execution lease renewal failed, retrying: ${cause}`);
         })
         .finally(() => {
           this.#renewalInFlight = false;
