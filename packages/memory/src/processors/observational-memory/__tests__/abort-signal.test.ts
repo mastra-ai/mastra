@@ -14,8 +14,9 @@ import { Agent, MessageList } from '@mastra/core/agent';
 import { createDurableAgent } from '@mastra/core/agent/durable';
 import { Mastra } from '@mastra/core/mastra';
 import { InMemoryStore, InMemoryMemory, InMemoryDB } from '@mastra/core/storage';
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 
+import { captureOutcomeEvents } from '../../../../../core/src/loop/test-utils/aimock/outcome-test-utils';
 import { Memory } from '../../../index';
 import { runOMCommit, waitingOMCommits } from '../commit-queue';
 import { Extractor } from '../extractor';
@@ -1369,3 +1370,124 @@ it.each(['stale boundary reset', 'post-commit buffering reset'] as const)(
     expect(written).toEqual(mode === 'stale boundary reset' ? [reset] : [reset, reset]);
   },
 );
+
+describe.each(['plain', 'durable'])('%s processor termination', engine => {
+  it.each([
+    'observer',
+    'observer with reason',
+    'observer continue',
+    'observer failure',
+    'processInputStep',
+    'processLLMRequest',
+    'guardrail',
+  ])('%s', async scenario => {
+    const controller = new AbortController();
+    const storage = new InMemoryStore();
+    const observer = createLatchedModel('unused');
+    const actor = createLatchedModel('unexpected', false);
+    const failure = scenario === 'observer failure';
+    const observing = scenario.startsWith('observer');
+    const model = failure
+      ? new MockLanguageModelV2({
+          doStream: async () => {
+            throw new Error('provider down');
+          },
+        })
+      : observer.model;
+    const memory = new Memory({
+      storage,
+      options: {
+        generateTitle: false,
+        observationalMemory: observing
+          ? {
+              enabled: true,
+              observation: {
+                model,
+                messageTokens: 1,
+                bufferTokens: false,
+                bufferOnIdle: false,
+                maxRetries: 0,
+                failurePolicy: scenario === 'observer continue' ? 'continue' : 'abort',
+              },
+              reflection: { model, observationTokens: 100_000 },
+            }
+          : undefined,
+      },
+    });
+    const guard = ({ abort }: { abort: (reason: string) => never }) => {
+      if (scenario !== 'guardrail') controller.abort();
+      return abort('blocked by guard');
+    };
+    const agent = new Agent({
+      id: 'processor',
+      name: 'processor',
+      instructions: 'Help.',
+      model: actor.model,
+      memory,
+      inputProcessors: observing
+        ? []
+        : [
+            scenario === 'processLLMRequest'
+              ? { id: 'guard', processLLMRequest: guard }
+              : { id: 'guard', processInputStep: guard },
+          ],
+    });
+    const running = engine === 'durable' ? createDurableAgent({ agent }) : agent;
+    const { observability, ended } = captureOutcomeEvents();
+    const mastra = new Mastra({ agents: { agent: running }, storage, logger: false, observability });
+    const onAbort = vi.fn();
+    try {
+      const result = await running.stream('Remember this. '.repeat(20), {
+        abortSignal: controller.signal,
+        onAbort,
+        memory: { thread: 't', resource: 'r' },
+      });
+      const reading = (async () => {
+        const terminal = [];
+        for await (const chunk of result.fullStream) {
+          if (chunk.type === 'abort' || chunk.type === 'tripwire' || chunk.type === 'error' || chunk.type === 'finish')
+            terminal.push(chunk);
+        }
+        return terminal;
+      })();
+      const custom = scenario === 'observer with reason';
+      if (observing && !failure) {
+        await observer.started;
+        controller.abort(custom ? new Error('lease lost') : undefined);
+      }
+      const terminal = await reading;
+      expect(actor.calls).toBe(0);
+      if (failure || scenario === 'guardrail') {
+        expect(terminal.map(c => c.type)).toEqual(['tripwire']);
+        expect(onAbort).not.toHaveBeenCalled();
+        await vi.waitFor(() =>
+          expect(ended()).toContainEqual(
+            expect.objectContaining(
+              failure
+                ? { outcome: 'interrupted', stopReason: 'observer_failed' }
+                : { outcome: 'blocked', stopReason: 'guardrail' },
+            ),
+          ),
+        );
+      } else {
+        expect(terminal).toMatchObject([
+          {
+            type: 'abort',
+            payload: {
+              reason: observing ? `Agent execution was aborted${custom ? ': lease lost' : ''}` : 'blocked by guard',
+            },
+          },
+          { type: 'finish', payload: { stepResult: { reason: 'abort' } } },
+        ]);
+        expect(onAbort).toHaveBeenCalledTimes(1);
+        await vi.waitFor(() =>
+          expect(ended()).toContainEqual(expect.objectContaining({ outcome: 'abort', stopReason: 'caller_cancelled' })),
+        );
+      }
+    } finally {
+      controller.abort();
+      observer.release();
+      await mastra.stopWorkers();
+    }
+  });
+});
