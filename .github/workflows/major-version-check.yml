@@ -24,7 +24,7 @@ jobs:
       github.repository == 'mastra-ai/mastra' &&
       github.event_name == 'issue_comment' &&
       github.event.issue.pull_request &&
-      github.event.comment.body == '!allow-major'
+      (github.event.comment.body == '!allow-major' || github.event.changes.body.from == '!allow-major')
     environment: CI_ENV
     timeout-minutes: 10
     permissions:
@@ -49,45 +49,81 @@ jobs:
           vault-url: ${{ secrets.VAULT_PROXY_URL }}
           workload-id: ${{ secrets.VAULT_ORG_MEM_WORKLOAD_ID }}
 
-      - name: Record the approval if the commenter is an org member
+      - name: Record an approval by an org member
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
         env:
           VAULT_TOKEN: ${{ steps.vault.outputs.token }}
         with:
           script: |
             const { owner, repo } = context.repo;
-            const { comment } = context.payload;
-            const username = comment.user.login;
+            const failures = [];
 
-            const response = await fetch(
-              `https://${process.env.GH_HOST}/api/v3/orgs/${encodeURIComponent(owner)}/members/${encodeURIComponent(username)}`,
-              {
-                headers: {
-                  accept: 'application/vnd.github+json',
-                  authorization: `Bearer ${process.env.VAULT_TOKEN}`,
-                  'x-github-api-version': '2022-11-28',
+            const isMember = async username => {
+              const response = await fetch(
+                `https://${process.env.GH_HOST}/api/v3/orgs/${encodeURIComponent(owner)}/members/${encodeURIComponent(username)}`,
+                {
+                  headers: {
+                    accept: 'application/vnd.github+json',
+                    authorization: `Bearer ${process.env.VAULT_TOKEN}`,
+                    'x-github-api-version': '2022-11-28',
+                  },
+                  // Do not follow: the redirect only covers public members.
+                  redirect: 'manual',
                 },
-                // Do not follow: the redirect only covers public members.
-                redirect: 'manual',
-              },
-            );
+              );
+              // Only 204 means member.
+              if (response.status === 204) return true;
+              if (response.status === 404) return false;
+              throw new Error(`HTTP ${response.status}`);
+            };
 
-            if (response.status === 404) {
-              console.log(`${username} is not an organization member; the comment does not approve anything.`);
-              return;
-            }
-            // Only 204 means member.
-            if (response.status !== 204) {
-              throw new Error(`Could not check org membership for ${username}: HTTP ${response.status}`);
-            }
-
-            await github.rest.reactions.createForIssueComment({
+            // Check every approval comment, not only the one that started this run:
+            // a newer comment cancels the run that was checking an earlier one.
+            const comments = await github.paginate(github.rest.issues.listComments, {
               owner,
               repo,
-              comment_id: comment.id,
-              content: 'rocket',
+              issue_number: context.payload.issue.number,
             });
-            console.log(`Recorded the approval by organization member ${username}`);
+            const members = new Map();
+            for (const comment of comments) {
+              if (comment.body !== '!allow-major' || !comment.user) continue;
+
+              const reactions = await github.paginate(github.rest.reactions.listForIssueComment, {
+                owner,
+                repo,
+                comment_id: comment.id,
+                content: 'rocket',
+              });
+              if (reactions.some(({ user }) => user?.type === 'Bot' && user.login === 'github-actions[bot]')) {
+                console.log(`Already approved by organization member ${comment.user.login}`);
+                return;
+              }
+
+              const username = comment.user.login;
+              if (!members.has(username)) {
+                try {
+                  members.set(username, await isMember(username));
+                } catch (error) {
+                  members.set(username, false);
+                  failures.push(`${username}: ${error.message}`);
+                }
+              }
+              if (!members.get(username)) continue;
+
+              await github.rest.reactions.createForIssueComment({
+                owner,
+                repo,
+                comment_id: comment.id,
+                content: 'rocket',
+              });
+              console.log(`Recorded the approval by organization member ${username}`);
+              return;
+            }
+
+            if (failures.length > 0) {
+              throw new Error(`Could not check org membership for ${failures.join(', ')}`);
+            }
+            console.log('No approval by an organization member.');
 
   check-major-bump:
     needs: verify-approval
