@@ -34,6 +34,10 @@ export function mastraInternalAliasPlugin(entryFile: string): Plugin {
           return slash(fileURLToPath(import.meta.resolve('@mastra/deployer/server')));
         }
 
+        if (id === '#server/shutdown') {
+          return slash(fileURLToPath(import.meta.resolve('@mastra/deployer/server/shutdown')));
+        }
+
         if (id.startsWith('@mastra/server/')) {
           return fileURLToPath(import.meta.resolve(id));
         }

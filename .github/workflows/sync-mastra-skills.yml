@@ -178,6 +178,9 @@ jobs:
           git commit -m "chore: sync official Mastra skills from mastra-ai/skills@${COMMIT}"
           git -c core.hooksPath=/dev/null -c credential.helper= \
             -c 'credential.helper=!f() { test "$1" = get && echo username=x-access-token && echo "password=${GH_ENTERPRISE_TOKEN}"; }; f' \
+            fetch --no-tags --depth=1 origin refs/heads/main
+          git -c core.hooksPath=/dev/null -c credential.helper= \
+            -c 'credential.helper=!f() { test "$1" = get && echo username=x-access-token && echo "password=${GH_ENTERPRISE_TOKEN}"; }; f' \
             push --force origin "HEAD:refs/heads/${BRANCH}"
 
           BODY="Updates the official Mastra skills served by the built-in MCP server to [mastra-ai/skills@${COMMIT}](https://github.com/mastra-ai/skills/commit/${COMMIT}).

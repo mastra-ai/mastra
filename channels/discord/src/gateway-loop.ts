@@ -2,20 +2,18 @@
  * Provider-owned Discord Gateway reconnection loop.
  *
  * Core's `AgentChannels` has a built-in gateway loop, but the provider opts out
- * of it (`gateway: false` on the adapter entry) and runs this one instead,
- * because the core loop has two failure modes that combine into a connect
- * storm — severe enough that Discord's abuse tripwire (>1000 connects in a
- * short window) force-resets the bot token:
+ * of it (`gateway: false` on the adapter entry) and runs this one instead. The
+ * core loop only stops when Mastra shuts down, so every credential rotation
+ * would leave another loop running with the stale token. Core versions before
+ * 1.92 also reconnect with no delay.
  *
- * - `@chat-adapter/discord` **swallows `client.login()` errors**: a session
- *   that fails IDENTIFY (invalid/reset token, the MessageContent privileged
- *   intent not enabled on the app) resolves "cleanly" within milliseconds.
- * - The core loop reconnects **immediately** on a clean session end and keeps
- *   **no abort handle**, so a failing session becomes a zero-delay IDENTIFY
- *   loop that nothing can stop, and every credential rotation leaks another
- *   immortal loop still hammering with the stale token.
+ * `@chat-adapter/discord` **swallows `client.login()` errors**: a session that
+ * fails IDENTIFY (invalid/reset token, the MessageContent privileged intent not
+ * enabled on the app) resolves "cleanly" within milliseconds. Reconnecting at
+ * once would trip Discord's abuse limit (>1000 connects in a short window),
+ * which force-resets the bot token.
  *
- * This loop defends against both: a session that ends before
+ * So a session that ends before
  * {@link HEALTHY_SESSION_MS} is treated as a failed connect and backed off
  * exponentially; a REST token check distinguishes a revoked token (park the
  * loop until `configure()` delivers new credentials and restarts it) from a

@@ -126,8 +126,8 @@ describe('DiscordProvider — gateway loop ownership', () => {
 
     expect(mockRunGatewayLoop).toHaveBeenCalledTimes(1);
     expect(loopSignal(0).aborted).toBe(false);
-    // Core's AgentChannels loop reconnects with no backoff and cannot be
-    // aborted — the entry must always opt out, even with gateway on.
+    // Core's AgentChannels loop would open a second connection that the provider
+    // can't stop, so the entry must always opt out, even with gateway on.
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const entry = agent.getChannels()!.channelConfig.adapters.discord as any;
     expect(entry.gateway).toBe(false);
