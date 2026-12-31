@@ -20,7 +20,16 @@ vi.setConfig({ testTimeout: 200_000, hookTimeout: 200_000 });
 const storage = await LanceStorage.create('lance-test-storage', 'LanceTestStorage', 'test');
 const testClient = await connect('test-factory-db');
 
-createTestSuite(storage);
+createTestSuite(storage, {
+  // Core's default moves a thread through `saveThread`, then its messages.
+  threadOwnerCheck: false,
+  atomicThreadMove: false,
+  // Reads a row, changes it and writes it back, without a lock.
+  atomicThreadUpdates: false,
+  atomicResourceUpdates: false,
+  // Replaces a stored message without reading it.
+  savedMessagesKeepCreatedAt: false,
+});
 
 // Pre-configured client acceptance tests
 createClientAcceptanceTests({

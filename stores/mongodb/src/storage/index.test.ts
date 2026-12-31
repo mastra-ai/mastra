@@ -84,13 +84,21 @@ const createMockConnectorHandler = (): ConnectorHandler => {
 };
 
 // Run the shared test suite. The default test topology is standalone MongoDB,
-// where identity-aware item writes and permanent purge require transactions.
-createTestSuite(new MongoDBStore(TEST_CONFIG), {
-  datasetItemIdentity: false,
-  datasetItemVersionCheck: false,
-  datasetItemPurge: false,
-  skillsMetadataFilter: false,
-});
+// where identity-aware item writes, permanent purge and pending signals require transactions.
+const peerStorage = new MongoDBStore({ ...TEST_CONFIG, id: 'mongodb-peer' });
+afterAll(() => peerStorage.close());
+createTestSuite(
+  new MongoDBStore(TEST_CONFIG),
+  {
+    datasetItemIdentity: false,
+    datasetItemVersionCheck: false,
+    datasetItemPurge: false,
+    skillsMetadataFilter: false,
+    pendingSignals: false,
+    saveMessagesReturnsStoredDate: false,
+  },
+  { peerStorage },
+);
 
 // Configuration validation tests
 createConfigValidationTests({

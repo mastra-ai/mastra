@@ -75,7 +75,16 @@ const TEST_CONFIG: CloudflareWorkersConfig = {
   keyPrefix: 'mastra-test',
 };
 
-createTestSuite(new CloudflareStore(TEST_CONFIG));
+createTestSuite(new CloudflareStore(TEST_CONFIG), {
+  // Core's default moves a thread through `saveThread`, then its messages.
+  threadOwnerCheck: false,
+  atomicThreadMove: false,
+  // KV has no atomic writes that depend on a read.
+  atomicThreadUpdates: false,
+  atomicResourceUpdates: false,
+  // Replaces a stored message with the given one.
+  savedMessagesKeepCreatedAt: false,
+});
 
 // Pre-configured client acceptance tests (using bindings)
 createClientAcceptanceTests({

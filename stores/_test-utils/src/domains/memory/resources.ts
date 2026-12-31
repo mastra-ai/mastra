@@ -1,9 +1,18 @@
 import type { MastraStorage, MemoryStorage } from '@mastra/core/storage';
 import { beforeAll, describe, expect, it } from 'vitest';
+import type { TestCapabilities } from '../../factory';
 import { createSampleResource } from './data';
 import { randomUUID } from 'node:crypto';
 
-export function createResourcesTest({ storage }: { storage: MastraStorage }) {
+export function createResourcesTest({
+  storage,
+  peerStorage,
+  capabilities = {},
+}: {
+  storage: MastraStorage;
+  peerStorage?: MastraStorage;
+  capabilities?: TestCapabilities;
+}) {
   let memoryStorage: MemoryStorage;
 
   beforeAll(async () => {
@@ -305,6 +314,30 @@ export function createResourcesTest({ storage }: { storage: MastraStorage }) {
         expect(new Date(updatedResource.updatedAt).getTime()).toBeGreaterThan(originalUpdatedAtTime);
       }
     });
+
+    // An app sets metadata while an agent saves working memory: neither may write back what it read.
+    it.skipIf(capabilities.atomicResourceUpdates === false).each(['a stored', 'a new'])(
+      'keeps the metadata and the working memory of %s resource when both are saved at once',
+      async kind => {
+        const peer = peerStorage ? (await peerStorage.getStore('memory'))! : memoryStorage;
+        for (let round = 0; round < 10; round++) {
+          const resourceId = `resource-${randomUUID()}`;
+          if (kind === 'a stored') {
+            await memoryStorage.updateResource({ resourceId, workingMemory: 'old', metadata: { plan: 'free' } });
+          }
+
+          await Promise.all([
+            memoryStorage.updateResource({ resourceId, metadata: { plan: 'pro' } }),
+            peer.updateResource({ resourceId, workingMemory: 'notes' }),
+          ]);
+
+          expect(await memoryStorage.getResourceById({ resourceId })).toMatchObject({
+            workingMemory: 'notes',
+            metadata: { plan: 'pro' },
+          });
+        }
+      },
+    );
 
     it('should handle concurrent updates to the same resource', async () => {
       const resource = createSampleResource();

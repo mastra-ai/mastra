@@ -21,7 +21,7 @@ beforeEach(({ task, skip }) =>
 const storage = object.createStore('test_');
 const peerStorage = object.createStore('test_', 'peer');
 
-createTestSuite(storage, {}, { peerStorage });
+createTestSuite(storage, { saveMessagesReturnsStoredDate: false }, { peerStorage });
 
 describe('step guards across two stores', () => {
   createWorkflowStepGuardTests({ storage, peerStorage });

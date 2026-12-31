@@ -68,6 +68,33 @@ export type TestCapabilities = {
    * resolved version (defaults to true). Pending adapters: MongoDB, MySQL, Spanner.
    */
   skillsMetadataFilter?: boolean;
+  /**
+   * Whether `saveThread` on a stored thread refuses another owner and keeps `createdAt` (defaults to
+   * true). A store that inherits core's `updateThreadResourceId` can't, since it moves a thread
+   * through `saveThread`.
+   */
+  threadOwnerCheck?: boolean;
+  /** Whether `updateThreadResourceId` moves a thread and its messages as one write (defaults to true). */
+  atomicThreadMove?: boolean;
+  /** Whether concurrent `updateThread` calls keep each other's metadata keys (defaults to true). */
+  atomicThreadUpdates?: boolean;
+  /** Whether a message saved again keeps its stored `createdAt` (defaults to true). */
+  savedMessagesKeepCreatedAt?: boolean;
+  /**
+   * Whether `saveMessages` returns the stored `createdAt` of a message saved again, rather than the
+   * given one (defaults to true). Off where it would take another read on every save.
+   */
+  saveMessagesReturnsStoredDate?: boolean;
+  /**
+   * Whether `updateResource` with one field leaves the other alone when another write changes it at
+   * the same time (defaults to true).
+   */
+  atomicResourceUpdates?: boolean;
+  /**
+   * Set to false when the test database can't store pending signals. Without it, a suite that gets a
+   * peer fails when the store doesn't support them, so that they are not skipped by mistake.
+   */
+  pendingSignals?: boolean;
 };
 
 export type TestSuiteOptions = {
@@ -165,9 +192,10 @@ export function createTestSuite(
     // checking if the storage domain is available
     createWorkflowsTests({
       storage,
+      peerStorage,
       workflowResultsNoopWhenRunMissing: capabilities.workflowResultsNoopWhenRunMissing,
     });
-    createMemoryTest({ storage, peerStorage });
+    createMemoryTest({ storage, peerStorage, capabilities });
     createScoresTest({ storage, capabilities });
     createObservabilityTests({ storage, capabilities });
     createAgentsTests({ storage });

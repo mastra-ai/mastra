@@ -122,7 +122,18 @@ createTestSuite(
     id: 'upstash-test-store',
     ...TEST_CONFIG,
   }),
-  { deterministicScorePagination: true, workflowResultsNoopWhenRunMissing: false },
+  {
+    deterministicScorePagination: true,
+    workflowResultsNoopWhenRunMissing: false,
+    // Core's default moves a thread through `saveThread`, then its messages.
+    threadOwnerCheck: false,
+    atomicThreadMove: false,
+    // Reads a row, changes it and writes it back, without a lock.
+    atomicThreadUpdates: false,
+    atomicResourceUpdates: false,
+    // Replaces a stored message without reading it.
+    savedMessagesKeepCreatedAt: false,
+  },
 );
 
 // Configuration validation tests
