@@ -557,11 +557,17 @@ export class InMemoryMemory extends MemoryStorage {
       }
     }
 
-    for (const message of messages) {
+    // A message saved again keeps its place in the conversation. A queued signal takes the saved date.
+    const saved = messages.map(message => {
+      const stored = this.db.messages.get(message.id);
+      const keepsDate = stored && !isQueueThreadId(stored.thread_id);
+      return keepsDate ? { ...message, createdAt: stored.createdAt } : message;
+    });
+    for (const message of saved) {
       this.db.messages.set(message.id, toStorageMessage(message));
     }
 
-    const list = new MessageList().add(messages, 'memory');
+    const list = new MessageList().add(saved, 'memory');
     return { messages: list.get.all.db() };
   }
 
