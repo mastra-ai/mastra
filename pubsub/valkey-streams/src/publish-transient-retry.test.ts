@@ -323,6 +323,41 @@ describe('publish retries while Valkey is loading its dataset', () => {
   }, 15_000);
 });
 
+// During a cluster or proxy failover the server answers writes with an error
+// reply instead of dropping the connection. Publish must retry those too, or a
+// terminal event published in that window is lost (#32977).
+describe.each(TOPICS)('publish to %s retries failover error replies', topic => {
+  it.each([
+    'READONLY You cannot write against a read only replica.',
+    'MOVED 3999 127.0.0.1:6381',
+    'ASK 3999 127.0.0.1:6381',
+    'TRYAGAIN Multiple keys request during rehashing of slot',
+    'CLUSTERDOWN The cluster is down',
+    'MASTERDOWN Link with MASTER is down and replica-serve-stale-data is set to no',
+    'ERR server closed connection',
+  ])(
+    'delivers an event published while the server replies %s',
+    async reply => {
+      const proxy = makeLoadingProxy(valkeyTarget(), reply);
+      cleanups.push(() => proxy.close());
+      const keyPrefix = `publish-failover-${randomUUID()}`;
+      const publisher = createPubSub(`valkey://127.0.0.1:${await proxy.listening}`, keyPrefix);
+      const received = await collect(keyPrefix, topic);
+      // Connect the publisher before the failover starts.
+      await publisher.publish(topic, { type: 'warmup', runId: 'run-1', data: {} });
+
+      const failover = proxy.load(700);
+      await publisher.publish(topic, { type: 'finish', runId: 'run-1', data: { n: 1 } });
+      await failover;
+
+      expect(proxy.refused).toContain(topic === 'workflows' ? 'EVAL' : 'XADD');
+      await waitFor(() => received.length >= 2);
+      expect(received.map(event => event.type)).toEqual(['warmup', 'finish']);
+    },
+    15_000,
+  );
+});
+
 describe('publish does not retry an error a later attempt cannot get past', () => {
   it.each(TOPICS)(
     'rejects at once when the %s stream key holds a string (WRONGTYPE)',
