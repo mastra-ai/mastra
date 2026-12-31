@@ -1480,7 +1480,9 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
       const interruption = new AbortController();
       let interruptionOutcome: SpanTermination = { outcome: 'interrupted', stopReason: 'signal_received' };
       let interruptible = false;
+      let queuedDuringRead = false;
       const stopListening = subscribePendingSignals?.(runId, signals => {
+        queuedDuringRead = true;
         if (interruptible && !options?.abortSignal?.aborted && !interruption.signal.aborted) {
           interruptionOutcome = {
             outcome: 'interrupted',
@@ -1768,9 +1770,13 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
 
       const queuedSignals: CreatedAgentSignal[] = [];
       for (const scope of signalScopes) {
-        const drained = drainPendingSignals?.(runId, scope) ?? [];
-        // Only a promise is awaited: signals taken from memory must reach the message list before anything else runs.
-        queuedSignals.push(...(Array.isArray(drained) ? drained : await drained));
+        do {
+          queuedDuringRead = false;
+          const drained = drainPendingSignals?.(runId, scope) ?? [];
+          // Only a promise is awaited: signals taken from memory must reach the message list before anything else runs.
+          queuedSignals.push(...(Array.isArray(drained) ? drained : await drained));
+          // It can have come too late for the read, and it could not interrupt the request yet.
+        } while (queuedDuringRead);
       }
       if (queuedSignals.length) currentMessageId = rotateLoopResponseMessageId();
       for (const signal of queuedSignals) safeEnqueue(controller, messageList.addSignal(signal).toDataPart());

@@ -12,6 +12,7 @@ import { InMemoryStore } from '../../storage/mock';
 import { MastraLanguageModelV2Mock } from '../../test-utils/llm-mock';
 import { createTool } from '../../tools';
 import { Agent } from '../agent';
+import { agentThreadStreamRuntime } from '../thread-stream-runtime';
 import {
   askToPay,
   Conversation,
@@ -104,6 +105,29 @@ describe('replies of plain agents on several servers', () => {
 
     expect(chat.calls).toEqual(['A: first', 'A: and this']);
     expect(await chat.savedTexts()).toEqual(['first', 'reply to first', 'and this', 'reply to and this']);
+    expect(await chat.holder()).toBeNull();
+  }, 30_000);
+
+  it('read a message with their next words that is stored while they read the stored ones', async () => {
+    const chat = new Conversation();
+    const a = chat.server('A');
+    const store = (await chat.storage.getStore('memory'))!;
+    const list = store.listPendingSignals.bind(store);
+    const listen = vi.spyOn(agentThreadStreamRuntime, 'subscribePendingSignals');
+    let sent: Promise<unknown> | undefined;
+    vi.spyOn(store, 'listPendingSignals').mockImplementation(async args => {
+      const waiting = await list(args);
+      // From here on, the model call is about to start.
+      if (listen.mock.calls.length > 0) sent ??= a.sendMessage('and this', target).accepted;
+      await sent;
+      return waiting;
+    });
+
+    await readAll(await a.stream('first', { memory }));
+
+    expect(chat.calls).toEqual(['A: and this']);
+    expect(chat.prompts[0]!.split('"text":"and this"')).toHaveLength(2);
+    expect((await chat.savedTexts()).filter(text => text === 'and this')).toHaveLength(1);
     expect(await chat.holder()).toBeNull();
   }, 30_000);
 
