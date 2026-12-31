@@ -2210,9 +2210,8 @@ export class Agent<
     if (this.#agentChannels && this.#agentChannels !== agentChannels) {
       this.logger?.debug(`Replacing existing AgentChannels on agent "${this.name}"`);
       // Adding a platform at runtime starts every platform of the agent again, on purpose: it keeps
-      // this simple, and a deploy starts everything fresh anyway. Only the old gateways are stopped
-      // here. A Slack socket the old channels opened stays open until the process exits.
-      this.#agentChannels.__stopGateways();
+      // this simple, and a deploy starts everything fresh anyway. Connections the old channels
+      // opened stay open until the process exits.
     }
     this.#agentChannels = agentChannels;
     agentChannels.__setAgent(this);

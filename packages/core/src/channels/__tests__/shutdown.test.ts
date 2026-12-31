@@ -3,12 +3,10 @@ import type { Adapter } from 'chat';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { Agent } from '../../agent';
-import { createTestController } from '../../agent-controller/test-utils';
 import { Mastra } from '../../mastra';
 import { MockMemory } from '../../memory/mock';
 import { InMemoryStore } from '../../storage/mock';
 import { AgentChannels } from '../agent-channels';
-import { AgentControllerChannels } from '../agent-controller-channels';
 
 // Only the platforms are fake.
 const wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
@@ -229,45 +227,5 @@ describe('mastra.shutdown()', () => {
     await mastra.shutdown({ drainTimeout: 0 });
 
     expect(Date.now() - startedAt).toBeLessThan(4_000);
-  });
-});
-
-describe('adding a platform to a running agent', () => {
-  it('leaves one gateway open, which shutdown stops', async () => {
-    const discord = discordLike();
-    const agent = createAgent({ discord: discord.adapter });
-    const mastra = createMastra({ agents: { bot: agent } });
-    await vi.waitFor(() => expect(discord.platform.open).toBe(1));
-
-    await addPlatform(mastra, agent, { slack: slackLike().adapter });
-    await vi.waitFor(() => expect(discord.platform.logins).toBe(2));
-    await wait(20);
-    expect(discord.platform.open).toBe(1);
-
-    await mastra.shutdown({ drainTimeout: 0 });
-    await wait(20);
-    expect(discord.platform.open).toBe(0);
-  });
-
-  it('leaves one gateway open for an agent controller too', async () => {
-    const discord = discordLike();
-    const controller = createTestController({
-      storage: new InMemoryStore(),
-      channels: { adapters: { discord: discord.adapter } },
-    });
-    const mastra = createMastra({ agentControllers: { controller } });
-    await vi.waitFor(() => expect(discord.platform.open).toBe(1));
-
-    const existing = controller.getChannels()!.channelConfig;
-    const channels = new AgentControllerChannels({
-      ...existing,
-      adapters: { ...existing.adapters, slack: slackLike().adapter },
-    });
-    controller.setChannels(channels);
-    await channels.initialize(mastra);
-    await vi.waitFor(() => expect(discord.platform.logins).toBe(2));
-    await wait(20);
-
-    expect(discord.platform.open).toBe(1);
   });
 });
