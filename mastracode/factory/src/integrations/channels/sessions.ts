@@ -446,7 +446,7 @@ export function createChannelSessionStartHook(
     if (activeThreadId) {
       await session.thread.setSettingOn({ threadId: activeThreadId, key: 'factorySessionId', value: sessionId });
     }
-    if (await persistedModel(session, activeThreadId)) {
+    if (await migratePersistedModel(session, activeThreadId)) {
       await restoreSubagentModels(platform, session);
       return;
     }
@@ -465,8 +465,8 @@ export function createChannelSessionStartHook(
 
 type StartingSession = Parameters<ChannelSessionStart>[0]['session'];
 
-/** The model stored on the session's thread, if one was ever chosen. */
-function persistedModel(session: StartingSession, threadId: string | null | undefined) {
+/** The model stored on the session's thread, if one was ever chosen, moved to its current key. */
+function migratePersistedModel(session: StartingSession, threadId: string | null | undefined) {
   return migratePersistedModelSelection({
     getMetadata: async () =>
       threadId

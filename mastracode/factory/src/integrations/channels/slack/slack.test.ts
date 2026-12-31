@@ -539,6 +539,26 @@ describe('handler dispatch gating', () => {
     expect(mentioned).toHaveBeenCalledWith(thread, expect.objectContaining({ text: 'hello bot' }));
   });
 
+  it("doesn't note an untagged DM follow-up on the alert card", async () => {
+    const thread = makeSubscribedThread();
+    thread.isDM = true;
+    const card = { id: 'card-1', orgId: 'org-1', factoryProjectId: 'fp-1', preamble: 'ALERT CONTEXT' };
+    const alertThreads = { find: vi.fn().mockResolvedValue(card), recordMention: vi.fn().mockResolvedValue(undefined) };
+    const threads = [{ id: 'thread-1', resourceId: 'channel:D-1', metadata: { factory_alert_thread: 'true' } }];
+    const mastra = { getStorage: () => ({ getStore: async () => ({ listThreads: async () => ({ threads }) }) }) };
+    const defaultHandler = vi.fn();
+    const handlers = createHandlers({
+      accountLinks: fullStore({ orgId: 'org-1', userId: 'user-1' }),
+      projects: makeProjects([{ id: 'fp-1' }]),
+      alertThreads,
+    });
+
+    await handlers.onSubscribedMessage!(thread, makeMessage('T-1'), defaultHandler, handlerCtx(mastra));
+
+    expect(defaultHandler).toHaveBeenCalledOnce();
+    expect(alertThreads.recordMention).not.toHaveBeenCalled();
+  });
+
   it("lands a mention in an alert's thread on the alert card, with the card's context", async () => {
     const thread = makeThread();
     thread.id = 'slack:C-1:1700.1';
@@ -963,6 +983,65 @@ describe('handler dispatch gating', () => {
     expect(defaultHandler).not.toHaveBeenCalled();
     expect(prime).not.toHaveBeenCalled();
   });
+
+  it("doesn't run an existing Factory session for a sender whose link has no organization", async () => {
+    const row = { orgId: 'org-1', userId: 'owner-1', visibility: 'org' };
+    const threads = [{ id: 'thread-1', resourceId: 'session-1' }];
+    const output = vi.fn();
+    const mastra = {
+      getLogger: () => ({ error: output }),
+      getStorage: () => ({ getStore: async () => ({ listThreads: async () => ({ threads }) }) }),
+    };
+    const defaultHandler = vi.fn();
+    // Without projects there is no factory routing, which would refuse the sender as well.
+    const handlers = createHandlers({
+      accountLinks: fullStore({ userId: 'user-1' }),
+      sourceControl: { sessions: { getBySessionId: vi.fn().mockResolvedValue(row) } },
+    });
+
+    await handlers.onSubscribedMessage!(makeSubscribedThread(), makeMessage('T-1'), defaultHandler, handlerCtx(mastra));
+
+    expect(defaultHandler).not.toHaveBeenCalled();
+    expect(output).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining("session-1: the sender's account link has no organization."),
+    );
+  });
+
+  it('gives a sender whose link has no organization no Factory tools', async () => {
+    const defaultHandler = vi.fn();
+    const ctx = handlerCtx(chatOnlyMastra());
+    const handlers = createHandlers({
+      accountLinks: fullStore({ userId: 'user-1', defaultFactoryProjectId: 'fp-1' }),
+      projects: makeProjects([{ id: 'fp-1' }]),
+    });
+
+    await handlers.onSubscribedMessage!(makeSubscribedThread(), makeMessage('T-1'), defaultHandler, ctx);
+
+    expect(defaultHandler).toHaveBeenCalledOnce();
+    expect(ctx.requestContext.get(FACTORY_SLACK_SENDER_KEY)).toBeUndefined();
+    expect(ctx.requestContext.get(FACTORY_INTERACTIVE_KEY)).toBeUndefined();
+  });
+
+  it.each(['onMention', 'onSubscribedMessage', 'onAction'] as const)(
+    'tells the sender when looking up the project of the thread fails (%s)',
+    async slot => {
+      const { ctx, platform, adapter } = slackSetup({ accountLinks: fullStore({ orgId: 'org-1', userId: 'user-1' }) });
+      const projectForThread = vi.fn().mockRejectedValue(new Error('db down'));
+      const handler = createChannelHandlers(ctx, { ...platform, projectForThread }, adapter)[slot] as any;
+      const thread = { ...makeSubscribedThread(), id: 'slack:C-1:1700.1' };
+      const { author: user, raw } = makeMessage('T-1');
+      const click = { actionId: 'tool_approve:call-1', thread, messageId: '1700.2', user, raw };
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const run = vi.fn();
+
+      await (slot === 'onAction'
+        ? handler(click, run, handlerCtx(chatOnlyMastra()))
+        : handler(thread, makeMessage('T-1'), run, handlerCtx(chatOnlyMastra())));
+
+      expect(run).not.toHaveBeenCalled();
+      expect(thread.post).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('Couldn’t start processing'));
+    },
+  );
 
   it('rejects a subscribed Factory follow-up when its internal thread cannot be resolved', async () => {
     const thread = makeSubscribedThread();
@@ -3246,6 +3325,24 @@ describe('answering an approval card', () => {
       messageId: '1700.2',
     });
     expect(defaultHandler).not.toHaveBeenCalled();
+  });
+
+  it("tells the clicker when the card's conversation can't be looked up", async () => {
+    const thread = { ...makeThread(), id: 'slack:C-1:1700.1' };
+    const defaultHandler = vi.fn();
+    const mastra = { getStorage: () => ({ getStore: vi.fn().mockRejectedValue(new Error('db down')) }) };
+    const { author: user, raw } = makeMessage('T-1');
+    const event = { actionId: 'tool_approve:call-1', thread, messageId: '1700.2', user, raw };
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    await (createHandlers({ accountLinks: makeStore(null) }).onAction as any)(
+      event,
+      defaultHandler,
+      handlerCtx(mastra),
+    );
+
+    expect(defaultHandler).not.toHaveBeenCalled();
+    expect(thread.post).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('Couldn’t start processing'));
   });
 
   it.each([

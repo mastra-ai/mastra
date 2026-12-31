@@ -325,7 +325,9 @@ async function prepareRepoBackedSession(
 
 /** The projects a linked sender's run concerns; `ungated` when Factory routing isn't configured. */
 type RunRoute =
-  { status: 'ungated' } | { status: 'blocked' } | { status: 'resolved'; runProjectId: string; homeProjectId?: string };
+  | { status: 'ungated' }
+  | { status: 'blocked' }
+  | { status: 'resolved'; routedProjectId: string; homeProjectId?: string };
 
 /**
  * A thread with a project of its own routes there, as the resource resolver
@@ -353,12 +355,12 @@ async function routeRun(
     const threadProject = await projects.get({ orgId: project.orgId, id: project.factoryProjectId });
     if (threadProject) {
       // The sender's own project stays their home, even when the thread's project routes the run.
-      return { status: 'resolved', runProjectId: threadProject.id, homeProjectId: link.defaultFactoryProjectId };
+      return { status: 'resolved', routedProjectId: threadProject.id, homeProjectId: link.defaultFactoryProjectId };
     }
   }
   const route = await resolveFactoryForLink(integration, platform, { thread, link, key, retry });
   if (route.status !== 'resolved') return route;
-  return { status: 'resolved', runProjectId: route.factoryProjectId, homeProjectId: route.factoryProjectId };
+  return { status: 'resolved', routedProjectId: route.factoryProjectId, homeProjectId: route.factoryProjectId };
 }
 
 function messageFactories(
@@ -368,11 +370,11 @@ function messageFactories(
   route: RunRoute,
 ): MessageFactories {
   if (!projects || route.status !== 'resolved') return {};
-  const { runProjectId, homeProjectId } = route;
+  const { routedProjectId, homeProjectId } = route;
   const load = async (id: string) => (await projects.get({ orgId: link.orgId ?? '', id })) ?? undefined;
   const factories: MessageFactories = {};
   if (runFactory.kind === 'session') factories.run = async () => load(await runFactory.resolve());
-  if (runFactory.kind === 'new-thread') factories.run = () => load(runProjectId);
+  if (runFactory.kind === 'new-thread') factories.run = () => load(routedProjectId);
   if (homeProjectId) factories.home = () => load(homeProjectId);
   return factories;
 }

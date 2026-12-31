@@ -56,7 +56,7 @@ export function createChannelHandlers<P extends ThreadProject>(
   platform: ChannelPlatform<P>,
   adapter: ReplyDisplay,
 ): ChannelHandlers {
-  const gated = Boolean(integration.storage.channelIdentity);
+  const linksAccounts = Boolean(integration.storage.channelIdentity);
   const repliesCarryLink = repliesRecordLink(adapter);
   const showsTyping = adapter.typingStatus !== false;
 
@@ -66,6 +66,29 @@ export function createChannelHandlers<P extends ThreadProject>(
       threadId,
       requestContext: ctx.requestContext,
     })) ?? null;
+
+  /**
+   * Find the thread's project and gate the sender. Returns `null` when nothing may run: the
+   * sender was turned away, or something failed and they were told.
+   */
+  const gateSender = async (
+    thread: HandlerThread,
+    message: HandlerMessage,
+    ctx: ChannelHandlerContext,
+    {
+      findProject,
+      ...options
+    }: Omit<Parameters<typeof gateDispatch>[5], 'project'> & { findProject: () => Promise<P | null> },
+  ) => {
+    try {
+      const project = await findProject();
+      const sender = await gateDispatch(integration, platform, thread, message, ctx, { ...options, project });
+      return sender && { ...sender, project };
+    } catch (error) {
+      await reportPreDispatchError(platform, thread, message, ctx, error);
+      return null;
+    }
+  };
 
   /** Show typing, then let the platform prepare the message. Returns whether to dispatch it. */
   const prepareMessage = async (gated: GatedMessage<P>): Promise<boolean> => {
@@ -82,18 +105,15 @@ export function createChannelHandlers<P extends ThreadProject>(
    */
   const startSession = async (
     [thread, message, defaultHandler, ctx]: Parameters<ChannelHandler>,
-    project: P | null,
+    findProject: () => Promise<P | null>,
   ) => {
     // Gate on the sender having linked their platform account to a Mastra tenant.
     // Unlinked → post the Connect card and stop; no session/run is
     // created (which would otherwise be tenant-less and fail credential
     // resolution).
+    const sender = await gateSender(thread, message, ctx, { requireStoredThread: false, findProject });
+    if (!sender) return;
     try {
-      const sender = await gateDispatch(integration, platform, thread, message, ctx, {
-        requireStoredThread: false,
-        project,
-      });
-      if (!sender) return;
       // A mention on a not-yet-subscribed thread is a NEW session. The default
       // handler auto-subscribes, so once subscribed this is a follow-up — the
       // thread already carries its link. Factory posts nothing of its own:
@@ -106,8 +126,7 @@ export function createChannelHandlers<P extends ThreadProject>(
       ) {
         markNewChannelThread(ctx.requestContext);
       }
-      const { skipped } = ctx;
-      if (!(await prepareMessage({ thread, message, skipped, ctx, addressed: true, project, ...sender }))) return;
+      if (!(await prepareMessage({ thread, message, ctx, addressed: true, ...sender }))) return;
     } catch (error) {
       await reportPreDispatchError(platform, thread, message, ctx, error);
       return;
@@ -129,12 +148,12 @@ export function createChannelHandlers<P extends ThreadProject>(
       const storedThread = await findStoredThread(ctx.mastra, { id: threadId, channelId, adapter });
       // Nothing to resume, and no session to check the clicker against.
       if (!storedThread) return false;
-      const sender = await gateDispatch(integration, platform, thread, click, ctx, {
+      const sender = await gateSender(thread, click, ctx, {
         requireStoredThread: true,
         storedThread,
         addressed: false,
         retry: 'answer the request again',
-        project: await projectForThread(threadId, click, ctx),
+        findProject: () => projectForThread(threadId, click, ctx),
       });
       return sender !== null;
     } catch (error) {
@@ -154,22 +173,17 @@ export function createChannelHandlers<P extends ThreadProject>(
       // A muted thread ignores everything that doesn't tag the bot, and the
       // skipped messages never reach the session.
       if (!message.isMention && storedThread?.metadata?.[MUTED_KEY] === 'true') return;
-      const addressed = thread.isDM || !!message.isMention;
-      // A thread with a project of its own routes there on every message, not only the first.
-      const project = await projectForThread(thread.id, message, ctx);
       // A subscribed follow-up from an unlinked sender must not run either
       // (e.g. the link was removed mid-conversation), and it must still
       // resolve a factory (e.g. the default was cleared or its factory
       // deleted mid-conversation). Mute and unmute pass the same gate, so only
       // someone allowed to prompt this session can change what it listens to.
-      const sender = await gateDispatch(integration, platform, thread, message, ctx, {
+      const sender = await gateSender(thread, message, ctx, {
         requireStoredThread: true,
         storedThread,
-        addressed,
-        project,
-      }).catch(async (error: unknown) => {
-        await reportPreDispatchError(platform, thread, message, ctx, error);
-        return null;
+        addressed: thread.isDM || !!message.isMention,
+        // A thread with a project of its own routes there on every message, not only the first.
+        findProject: () => projectForThread(thread.id, message, ctx),
       });
       if (!sender) return;
       const command = message.isMention ? muteCommand(platform, message) : undefined;
@@ -177,9 +191,8 @@ export function createChannelHandlers<P extends ThreadProject>(
         return setThreadMuted(platform, thread, storedThread, message, ctx, command === 'mute');
       }
       try {
-        const { skipped } = ctx;
-        const gatedMessage = { thread, message, skipped, ctx, addressed, storedThread, project, ...sender };
-        if (!(await prepareMessage(gatedMessage))) return;
+        const addressed = !!message.isMention;
+        if (!(await prepareMessage({ thread, message, ctx, addressed, storedThread, ...sender }))) return;
       } catch (error) {
         await reportPreDispatchError(platform, thread, message, ctx, error);
         return;
@@ -195,13 +208,13 @@ export function createChannelHandlers<P extends ThreadProject>(
       // `@bot mute` in a thread the bot never joined has nothing to mute, and
       // must not start a session about the word "mute".
       if (muteCommand(platform, message)) return;
-      await startSession(args, await projectForThread(thread.id, message, ctx));
+      await startSession(args, () => projectForThread(thread.id, message, ctx));
     },
-    onDirectMessage: (...args) => startSession(args, null),
+    onDirectMessage: (...args) => startSession(args, async () => null),
     // An answer to an approval card resumes the run, so whoever clicks passes the same gate as
     // whoever writes a message, and the run continues as them.
     onAction: async (event, defaultHandler, ctx) => {
-      if (gated && event.thread && /^tool_(approve|deny):/.test(event.actionId)) {
+      if (linksAccounts && event.thread && /^tool_(approve|deny):/.test(event.actionId)) {
         const click = { id: event.messageId, author: event.user, raw: event.raw } as HandlerMessage;
         if (!(await gateApprovalClick(event.thread as HandlerThread, click, ctx))) return;
       }

@@ -178,10 +178,10 @@ async function transcribeAll(
  * failure is told to the sender alone. Returns whether anything is left to answer.
  */
 export async function transcribeBatch(
-  { thread, message, skipped, link, factories }: GatedMessage,
+  { thread, message, ctx, link, factories }: GatedMessage,
   deps: VoiceClipDeps,
 ): Promise<boolean> {
-  const batch = [...skipped, message];
+  const batch = [...ctx.skipped, message];
   const report = await transcribeVoiceClips(batch, link, deps, factories);
   if (report.failures.length === 0) return true;
   await thread

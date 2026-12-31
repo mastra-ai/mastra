@@ -38,10 +38,12 @@ export interface MessageFactories {
 export interface GatedMessage<P extends ThreadProject = ThreadProject> {
   thread: HandlerThread;
   message: HandlerMessage;
-  /** Earlier messages of the same sender, batched into this run. */
-  skipped: readonly HandlerMessage[];
+  /** Its `skipped` holds the messages batched into this run before this one. */
   ctx: ChannelHandlerContext;
-  /** Whether the sender addressed the agent (a mention or a DM). */
+  /**
+   * Always true from the mention and DM handlers. On a follow-up in a subscribed thread, whether it
+   * mentions the agent, even in a DM.
+   */
   addressed: boolean;
   /** Unset when account linking isn't configured. */
   link?: ChannelAccountLink;
@@ -70,8 +72,8 @@ export interface ChannelPlatform<P extends ThreadProject = ThreadProject> {
    *
    * Called before the gate for mentions, follow-ups and approval clicks, but not for DMs. Those calls
    * pass the run's `requestContext`, which it may mark, even when it returns null. Called again
-   * without one when a new thread's session is created, DMs included. It must handle its own
-   * failures: a throw for a mention or follow-up is not reported to the sender.
+   * without one when a new thread's session is created, DMs included. Throwing refuses the message or
+   * click and tells the sender it failed.
    */
   projectForThread?(thread: {
     accountScope: string | undefined;

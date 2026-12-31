@@ -4,7 +4,7 @@ import type { AddressInfo } from 'node:net';
 import { LLMock } from '@copilotkit/aimock';
 import { Agent } from '@mastra/core/agent';
 import { AgentController } from '@mastra/core/agent-controller';
-import { AgentControllerChannels, CONTINUE_RUN_ACTION_ID } from '@mastra/core/channels';
+import { CONTINUE_RUN_ACTION_ID } from '@mastra/core/channels';
 import { MockMemory } from '@mastra/core/memory';
 import type { RequestContext } from '@mastra/core/request-context';
 import { InMemoryStore } from '@mastra/core/storage';
@@ -130,16 +130,8 @@ async function slackFactory() {
       }),
     },
   });
-  const controller = new AgentController({
-    id: 'code',
-    storage,
-    resourceId: project.id,
-    modes: [{ id: 'build', agent, defaultModelId: 'openai/gpt-5.4-mini' }],
-    defaultModeId: 'build',
-  });
   const slack = new SlackIntegration({ botToken: 'xoxb-test', signingSecret: SECRET });
   const channelsConfig = slack.channels({
-    controller,
     storage: {
       channelIdentity: seed.channelIdentity,
       projects: seed.projects,
@@ -150,7 +142,14 @@ async function slackFactory() {
     },
     runtime: { workItems: seed.workItems },
   } as unknown as IntegrationContext);
-  controller.setChannels(new AgentControllerChannels(channelsConfig));
+  const controller = new AgentController({
+    id: 'code',
+    storage,
+    resourceId: project.id,
+    modes: [{ id: 'build', agent, defaultModelId: 'openai/gpt-5.4-mini' }],
+    defaultModeId: 'build',
+    channels: channelsConfig,
+  });
   await controller.init();
   const mastra = controller.getMastra()!;
   await mastra.startWorkers();
