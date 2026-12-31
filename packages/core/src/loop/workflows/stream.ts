@@ -573,6 +573,7 @@ export function workflowLoopStream<Tools extends ToolSet = ToolSet, OUTPUT = und
             await deleteRunSnapshots();
           } else {
             keepRegisteredForResume = true;
+            await rest.options?.releaseThread?.('parked');
           }
 
           safeClose(controller);
@@ -582,9 +583,14 @@ export function workflowLoopStream<Tools extends ToolSet = ToolSet, OUTPUT = und
         // Enqueuing finish does not await the agent's final memory save. Hand successful
         // cleanup to the output's awaited finish lifecycle; bails retain immediate cleanup.
         if (finalization && executionResult.result.stepResult.reason !== 'tripwire' && !upstreamAbortSignal?.aborted) {
-          finalization.register(deleteRunSnapshots);
+          finalization.register(async () => {
+            await deleteRunSnapshots();
+            await rest.options?.releaseThread?.('ended');
+          });
         } else {
           await deleteRunSnapshots();
+          // What a stopped run wrote so far is saved first.
+          finalization?.register(async () => rest.options?.releaseThread?.('ended'));
         }
 
         // Always emit finish chunk, even for abort (tripwire) cases

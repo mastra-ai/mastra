@@ -234,6 +234,11 @@ export type LoopConfig<OUTPUT = undefined> = {
   onDeadlineTripwire?: (turn: MessageList) => Promise<void>;
   /** @internal Wraps the output processors that run once the model is done. They also save the reply. */
   whileSavingReply?: <T>(save: () => Promise<T>) => Promise<T>;
+  /**
+   * @internal Lets other servers have the thread. Awaited before the caller sees that the run ended or parked: a
+   * serverless platform stops the process right after.
+   */
+  releaseThread?: (outcome: 'ended' | 'parked') => Promise<void>;
 };
 
 /**

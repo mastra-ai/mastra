@@ -24,6 +24,7 @@ import {
 import { getRequestContextInputSource } from '../request-context/input-source';
 import type { MemoryStorage } from '../storage/domains/memory/base';
 import { pendingQueueThreadId, queuedQueueThreadId, takenQueueThreadId } from '../storage/domains/memory/queue-thread';
+import { currentRunGeneration } from '../storage/run-fencing';
 import type { MastraModelOutput } from '../stream/base/output';
 import { getChunkProducedAt } from '../stream/base/produced-at';
 import { isSignalChunkExcluded } from '../stream/signal-exclusions';
@@ -713,6 +714,8 @@ type AgentThreadRunRecord<OUTPUT = unknown> = {
   /** Signals of the run's own processors, for a run that `leavesThread`. */
   ownSignals?: CreatedAgentSignal[];
   hold: ThreadHold;
+  /** See {@link AgentThreadRunClaim.threadRelease}. */
+  threadRelease?: ThreadRelease;
   lifecycle: AgentThreadRunLifecycle;
   suspensions?: Map<string | undefined, AgentThreadRunSuspension>;
   /** When the record was parked as suspended (ms epoch); drives the TTL sweep. */
@@ -1108,6 +1111,13 @@ export type ActiveThreadRun = { runId: string; resourceId?: string; threadId: st
 
 type AgentThreadRunContinuationMode = 'across-suspension';
 
+interface ThreadRelease {
+  /** Gives the thread back, if the run did not do so as it ended. */
+  release(): Promise<void>;
+  /** Resolves once storage has the thread back, or once the run parked. */
+  released: Promise<void>;
+}
+
 /** The durable execution claim producing a run, when the run is fenced. */
 type AgentThreadRunClaim = {
   /**
@@ -1138,6 +1148,8 @@ type AgentThreadRunClaim = {
   produced?: boolean;
   /** Set for a run that takes no thread lease. */
   hold?: ThreadHold;
+  /** Set for a run that gives its thread back in storage itself. */
+  threadRelease?: ThreadRelease;
   /**
    * The new stream carries on a run that already ran, in a process that may never have held it: local subscribers get
    * a synthetic `start` for it, as for a later stream of a run this process registered before.
@@ -7891,6 +7903,7 @@ export class AgentThreadStreamRuntime {
       generation: registrationOptions?.generation,
       ...(registrationOptions?.produced ? { produced: true } : {}),
       hold: registrationOptions?.hold ?? this.#leaseHold(agent, key, pubsub),
+      threadRelease: registrationOptions?.threadRelease,
       ...(registrationOptions?.strict ? { supersedes: registrationOptions.generation !== undefined, leaseOwner } : {}),
       ownershipLost: registrationOptions?.ownershipLost,
       stepOwner: registrationOptions?.stepOwner,
@@ -8451,6 +8464,9 @@ export class AgentThreadStreamRuntime {
         return;
       }
 
+      // Before anyone hears of the end: a turn that waits on another server asks for the thread then, and not again
+      // for 15 s.
+      if (record.threadRelease) await record.threadRelease.release();
       record.lifecycle = 'completed';
       this.#clearSuspendedRun(state, record.runId);
       state.threadRunsByStreamId.delete(record.streamId);
@@ -9879,6 +9895,7 @@ export class AgentThreadStreamRuntime {
         const activeRecord = state.threadRunsById.get(activeRunId);
         if (activeRecord) {
           if (!this.#isThreadBlockingRun(state, activeRecord)) {
+            await this.#untilThreadReleased(activeRecord);
             return;
           }
 
@@ -9886,9 +9903,10 @@ export class AgentThreadStreamRuntime {
           const activeRun = state.preparedRunsById.get(activeRunId);
           if (activeRun && savingRuns.getStore()?.includes(activeRun)) return;
 
-          // Without leases, a parked run of any agent gives up the thread.
+          // Without leases, a parked run of any agent gives up the thread, except a plain agent's: there, other agents
+          // wait for the approval, as they always did.
           let canTakeOverParked = false;
-          if (!activeRecord.hold.usesLease) {
+          if (!activeRecord.hold.usesLease && hasDurableExecution(activeRecord.agent)) {
             const hold = await pickHold();
             canTakeOverParked = !hold.usesLease;
           }
@@ -9947,6 +9965,12 @@ export class AgentThreadStreamRuntime {
     }
   }
 
+  /** For a run that ended here, while storage may not know yet. A call from inside the run can't wait for that. */
+  async #untilThreadReleased({ runId, threadRelease }: AgentThreadRunRecord<any>): Promise<void> {
+    const isInsideRun = currentRunGeneration(runId) !== undefined;
+    if (threadRelease && !isInsideRun) await threadRelease.released;
+  }
+
   /** Settles when the run parks. Its output stays open then, so it can't tell. */
   #untilParked(record: AgentThreadRunRecord<any>): Promise<void> {
     return new Promise(resolve => {
@@ -9964,6 +9988,13 @@ export class AgentThreadStreamRuntime {
       };
       run?.abortController.signal.addEventListener('abort', onStop, { once: true, signal: doneWaiting });
     });
+  }
+
+  /** Whether the run on the thread made this call itself, for example from its `onFinish`. */
+  isInsideThreadRun(options: Pick<AgentExecutionOptions<any>, 'memory' | 'requestContext'>, pubsub?: PubSub): boolean {
+    const { threadId, resourceId } = this.#getThreadTarget(options);
+    const runId = threadId && this.#getState(pubsub).activeThreadRunIds.get(this.#threadKey(resourceId, threadId));
+    return !!runId && currentRunGeneration(runId) !== undefined;
   }
 
   /** This process's run on the thread, while it may not have the thread yet. */
@@ -9990,9 +10021,10 @@ export class AgentThreadStreamRuntime {
       expectedAbortSignal,
       unstartedRun,
     }: {
-      failedRun?: Pick<AgentThreadRunRecord<any>, 'agent' | 'streamOptions'>;
+      failedRun?: Pick<AgentThreadRunRecord<any>, 'agent' | 'streamOptions'> &
+        Partial<Pick<AgentThreadRunRecord<any>, 'hold' | 'signalsStore'>>;
       expectedAbortSignal?: AbortSignal;
-      /** A durable run that never got its thread. Signals that joined it get their own turn. */
+      /** A run on a stored thread that never registered. Signals that joined it get their own turn. */
       unstartedRun?: Pick<AgentThreadRunRecord<any>, 'agent' | 'streamOptions'>;
     } = {},
   ) {
@@ -10028,7 +10060,7 @@ export class AgentThreadStreamRuntime {
           threadId: target.threadId,
           resourceId: target.resourceId,
           runId,
-          hold: this.#leaseHold(failedRun.agent, key, pubsub),
+          hold: failedRun.hold ?? this.#leaseHold(failedRun.agent, key, pubsub),
         });
       } else if (unstartedRun) {
         void this.#startAfterUnstartedRun(state, pubsub, key, runId, unstartedRun);
@@ -13056,7 +13088,12 @@ export class AgentThreadStreamRuntime {
 
       // Queued input that got here starts its own run. When another run takes the thread first, that run waits for it.
       const asking = waitForIdle && signalsStore ? undefined : hold.sendToHolder(message);
-      const answer = asking && (await asking);
+      let answer = asking && (await asking);
+      const blockedBy = answer?.accepted.action === 'blocked' && state.threadRunsById.get(answer.holderRunId);
+      if (blockedBy && blockedBy.threadRelease && !this.#isThreadBlockingRun(state, blockedBy)) {
+        await this.#untilThreadReleased(blockedBy);
+        answer = await hold.sendToHolder(message);
+      }
       if (answer) {
         this.#dropReservation(state, reservedKey, reservedRunId);
 
