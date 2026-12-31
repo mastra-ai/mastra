@@ -91,7 +91,7 @@ export class WorkflowsStorageClickhouse extends WorkflowsStorage {
     updatedAt?: Date;
   }): Promise<void> {
     try {
-      const currentSnapshot = await this.#db.load({
+      const currentSnapshot = await this.#db.load<{ resourceId?: string }>({
         tableName: TABLE_WORKFLOW_SNAPSHOT,
         keys: { workflow_name: workflowName, run_id: runId },
       });
