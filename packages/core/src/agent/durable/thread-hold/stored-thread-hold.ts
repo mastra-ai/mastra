@@ -19,16 +19,16 @@ import type { SignalRunAdmissionStore } from './thread-store-lookup';
 import { ThreadTurn } from './thread-turn';
 import type { EnteringRun, ThreadTurnMode } from './thread-turn';
 
-export interface DurableThreadHoldOptions extends ThreadHoldOptions {
+export interface StoredThreadHoldOptions extends ThreadHoldOptions {
   store: SignalRunAdmissionStore;
   recoversCrashedHolders: boolean;
 }
 
-/** Durable agents hold a thread through its row in memory storage. */
-export class DurableThreadHold implements ThreadHold {
+/** A run holds its thread through the thread's row in memory storage. */
+export class StoredThreadHold implements ThreadHold {
   readonly usesLease = false;
 
-  constructor(private readonly options: DurableThreadHoldOptions) {}
+  constructor(private readonly options: StoredThreadHoldOptions) {}
 
   get signalsStore(): ThreadSignalsStore | undefined {
     const { store, thread } = this.options;
