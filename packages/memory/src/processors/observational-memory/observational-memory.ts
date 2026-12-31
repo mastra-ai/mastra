@@ -2492,7 +2492,8 @@ export class ObservationalMemory {
         ? {
             tokenCounter: this.tokenCounter,
             windowTokens: this.getHistoryWindowTokens(record),
-            skip: (msg: MastraDBMessage) => msg.role === 'system' || (isOMOwnedStateSignal(msg) && !keepSnapshot(msg)),
+            skip: (msg: MastraDBMessage) => msg.role === 'system' || isOMOwnedStateSignal(msg),
+            keepUncounted: keepSnapshot,
           }
         : undefined;
 
