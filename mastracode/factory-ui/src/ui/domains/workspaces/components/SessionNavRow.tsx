@@ -3,6 +3,7 @@ import { isPullRequestSource } from '@internal/factory-contract';
 import { Avatar } from '@mastra/playground-ui/components/Avatar';
 import { ContextMenu } from '@mastra/playground-ui/components/ContextMenu';
 import { DropdownMenu } from '@mastra/playground-ui/components/DropdownMenu';
+import { DiscordIcon } from '@mastra/playground-ui/icons/DiscordIcon';
 import { IconArrowRotateClockwise } from '@mastra/playground-ui/icons/central/IconArrowRotateClockwise';
 import { IconLock } from '@mastra/playground-ui/icons/central/IconLock';
 import { IconUser } from '@mastra/playground-ui/icons/central/IconUser';
@@ -332,6 +333,9 @@ function SessionSourceIcon({
   }
   if (pullRequestStatus) {
     return <PullRequestStatusIcon status={pullRequestStatus} provider={provider} decorative className="size-3.5" />;
+  }
+  if (source === 'discord-thread') {
+    return <DiscordIcon data-source={source} aria-hidden className="size-icon-sm shrink-0" />;
   }
   return <SourceIcon source={source} className="size-3.5" />;
 }

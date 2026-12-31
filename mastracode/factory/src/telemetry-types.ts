@@ -11,6 +11,7 @@ export const FACTORY_WEB_PAGES = [
   'knowledge',
   'settings',
   'slack_connection',
+  'discord_connection',
   'workspace',
   'thread',
   'new_session',

@@ -1,4 +1,4 @@
-import { SLACK_SESSION_BRANCH_PREFIX } from '@internal/factory-contract';
+import { chatPlatformOf } from '@internal/factory-contract';
 import { toast } from '@mastra/playground-ui/components/Toaster';
 import type { ReactNode } from 'react';
 import { useLocation } from 'react-router';
@@ -87,12 +87,8 @@ export function SessionListItem({
       onAnswerApproval={answer}
       answeringApproval={answering}
       visibility={row.origin === 'user' ? row.session.visibility : undefined}
-      // Slack threads keep the visibility they were created with; the server refuses a change.
-      onVisibilityChange={
-        ownUserSession && !row.session.branch.startsWith(SLACK_SESSION_BRANCH_PREFIX)
-          ? handleVisibilityChange
-          : undefined
-      }
+      // Chat threads keep the visibility they were created with; the server refuses a change.
+      onVisibilityChange={ownUserSession && !chatPlatformOf(row.session.branch) ? handleVisibilityChange : undefined}
       changingVisibility={changing}
       pullRequest={row.pullRequest}
       pullRequestStatus={

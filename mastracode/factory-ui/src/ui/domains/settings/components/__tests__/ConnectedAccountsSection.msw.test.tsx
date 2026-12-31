@@ -113,6 +113,45 @@ describe('ConnectedAccountsSection', () => {
     expect(await screen.findByRole('button', { name: 'Connect Slack' })).toBeEnabled();
   });
 
+  describe('given a factory on Discord', () => {
+    const mockDiscord = (accounts: ConnectedChannelAccount[]) =>
+      server.use(
+        http.get(`${TEST_BASE_URL}/web/channel-accounts`, () =>
+          HttpResponse.json({ platform: 'discord', accounts, canConnect: true }),
+        ),
+      );
+
+    it('offers Discord and no Slack, even with an old Slack link', async () => {
+      mockDiscord([slackLink]);
+
+      renderSection();
+
+      expect(await screen.findByRole('button', { name: 'Connect Discord' })).toBeEnabled();
+      expect(screen.queryByText(/Slack|Example Workspace/)).not.toBeInTheDocument();
+    });
+
+    it('shows a linked account by name, with no workspace', async () => {
+      mockDiscord([
+        {
+          platform: 'discord',
+          externalTeamId: 'discord',
+          externalUserId: '101',
+          externalUserName: 'Ada',
+          linkedAt: '',
+        },
+      ]);
+
+      renderSection();
+
+      const account = await screen.findByText('Ada');
+      expect(account.closest('[data-slot="metadata"]')).toHaveTextContent(/^Ada$/);
+      expect(screen.getByRole('link', { name: 'Configure Discord' })).toHaveAttribute(
+        'href',
+        '/factories/fp-1/settings/connections/discord',
+      );
+    });
+  });
+
   it('given no link and no OIDC config, when rendered, then the connect action is unavailable', async () => {
     mockAccounts([]);
 

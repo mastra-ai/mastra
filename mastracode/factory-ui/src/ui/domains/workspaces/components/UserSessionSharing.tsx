@@ -1,4 +1,4 @@
-import { SLACK_SESSION_BRANCH_PREFIX } from '@internal/factory-contract';
+import { chatPlatformOf } from '@internal/factory-contract';
 import { toast } from '@mastra/playground-ui/components/Toaster';
 
 import { useFactoryAuth } from '../../../../hooks/useFactoryAuth';
@@ -9,7 +9,7 @@ import { SessionSharingPopover } from './SessionSharingPopover';
 export function UserSessionSharing({ factoryId, session }: { factoryId: string; session: FactoryUserSession }) {
   const viewerUserId = useFactoryAuth().data?.user?.userId;
   const { changeVisibility, changing } = useSessionVisibility(factoryId, session.sessionId);
-  const canShare = viewerUserId === session.userId && !session.branch.startsWith(SLACK_SESSION_BRANCH_PREFIX);
+  const canShare = viewerUserId === session.userId && !chatPlatformOf(session.branch);
 
   if (session.visibility !== 'private') return null;
 

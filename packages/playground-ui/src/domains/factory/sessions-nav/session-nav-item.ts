@@ -17,7 +17,7 @@ export interface SessionNavItem {
   description?: ReactNode;
 }
 
-export type SessionGroupIcon = 'board' | 'review' | 'user' | 'slack' | 'status' | 'owner' | 'agent' | 'all';
+export type SessionGroupIcon = 'board' | 'review' | 'user' | 'slack' | 'discord' | 'status' | 'owner' | 'agent' | 'all';
 
 export interface SessionGroupHeading {
   key: string;

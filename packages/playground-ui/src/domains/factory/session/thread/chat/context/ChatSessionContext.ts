@@ -1,3 +1,4 @@
+import type { ChatPlatform } from '@internal/factory-contract';
 import { createContext } from 'react';
 
 import type { ThreadOwner } from '../services/reply-credential';
@@ -16,6 +17,8 @@ export interface ChatSessionContextApi {
    * sessions; used only to create the session.
    */
   resourceId: string;
+  /** The chat platform the session was started from, if any. */
+  chatPlatform?: ChatPlatform;
   /** Tags that pick this session's threads out of its shared resource. */
   threadTags?: Record<string, string>;
   /**

@@ -1040,6 +1040,8 @@ export const sessionRowsResponseSchema = z.object({
   ),
   /** Boards some row belongs to, whatever the filters. */
   boards: z.array(z.string()),
+  /** Set when some row started on Discord, whatever the filters. */
+  discord: z.literal(true).optional(),
   /** People who own some row, whatever the filters. */
   owners: z.array(z.object({ userId: z.string(), name: z.string().optional(), avatarUrl: z.string().optional() })),
 });

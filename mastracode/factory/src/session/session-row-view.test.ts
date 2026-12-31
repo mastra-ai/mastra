@@ -173,6 +173,8 @@ describe('session filters', () => {
     const rows = [userRow('web'), userRow('discord', {}, { branch: 'discord/1298' })];
 
     expect(sessionIds(rows, { source: 'discord' })).toEqual(['discord']);
+    expect(listed(rows, { source: 'user' }).discord).toBe(true);
+    expect(listed([userRow('web')]).discord).toBeUndefined();
     expect(sessionIds(rows, { source: 'user' })).toEqual(['web']);
     expect(listed(rows, { groupBy: 'board' }).groups.map(group => group.key)).toEqual(
       expect.arrayContaining(['discord', 'user']),

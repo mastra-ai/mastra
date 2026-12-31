@@ -312,10 +312,10 @@ export default defineConfig(({ mode }) => {
           target: apiTarget,
           changeOrigin: true,
         },
-        // Slack account-linking deep link (`/connect/slack?state=...`) is an
-        // API-server route, not an SPA page — without this entry Vite serves
-        // the SPA shell (a white page) for it in dev.
-        '/connect/slack': {
+        // Chat account-linking deep links (`/connect/slack?state=...`) are
+        // API-server routes, not SPA pages: without this entry Vite serves
+        // the SPA shell (a white page) for them in dev.
+        '/connect/': {
           target: apiTarget,
           changeOrigin: true,
         },

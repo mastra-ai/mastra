@@ -141,6 +141,7 @@ export function sessionRowsView(
     boards: [...new Set(rows.flatMap(row => (row.board === undefined ? [] : [row.board])))].toSorted((a, b) =>
       a.localeCompare(b),
     ),
+    ...(rows.some(row => chatPlatformOf(row.session.branch) === 'discord') ? { discord: true } : {}),
     owners: [...owners.values()].toSorted((a, b) => a.userId.localeCompare(b.userId)),
   };
 }

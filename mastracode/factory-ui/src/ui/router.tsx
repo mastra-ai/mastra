@@ -117,7 +117,11 @@ const BoardConfigPage = lazyPage(
   <AppPageLoader />,
 );
 const SlackConnectionPage = lazyPage(
-  () => import('./pages/SlackConnectionPage').then(module => module.SlackConnectionPage),
+  () => import('./pages/ChatConnectionPage').then(module => module.SlackConnectionPage),
+  <AppPageLoader />,
+);
+const DiscordConnectionPage = lazyPage(
+  () => import('./pages/ChatConnectionPage').then(module => module.DiscordConnectionPage),
   <AppPageLoader />,
 );
 const RulesPage = lazyPage(() => import('./pages/RulesPage').then(module => module.RulesPage), <AppPageLoader />);
@@ -359,6 +363,7 @@ export function createAppRoutes(services?: RouteLoaderServices, holdsNavigation?
                           children: [
                             { index: true, element: <Navigate to="account" replace /> },
                             { path: 'connections/slack', ...lazyRoute(SlackConnectionPage) },
+                            { path: 'connections/discord', ...lazyRoute(DiscordConnectionPage) },
                             { path: 'board', element: <BoardSettingsRedirect /> },
                             { path: 'skills/:skillName', ...lazyRoute(FactorySkillPage) },
                             { path: NEW_SKILL_PAGE, ...lazyRoute(FactorySkillPage) },

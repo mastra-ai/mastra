@@ -35,11 +35,14 @@ const FACTORY_TRANSCRIPT_SLOTS: TranscriptSlots = {
   DataPart: { draws: drawsRoutingSwitch, Component: RoutingSwitchPart },
 };
 
-export function TranscriptEntries(props: ComponentProps<typeof HostTranscriptEntries>) {
+export function TranscriptEntries({
+  replyPlatform,
+  ...props
+}: ComponentProps<typeof HostTranscriptEntries> & Pick<TranscriptSlots, 'replyPlatform'>) {
   const HostSubmitPlan = useContext(SessionHostContext)?.slots?.SubmitPlan;
   const slots = useMemo(
-    () => (HostSubmitPlan ? { ...FACTORY_TRANSCRIPT_SLOTS, SubmitPlan: HostSubmitPlan } : FACTORY_TRANSCRIPT_SLOTS),
-    [HostSubmitPlan],
+    () => ({ ...FACTORY_TRANSCRIPT_SLOTS, ...(HostSubmitPlan ? { SubmitPlan: HostSubmitPlan } : {}), replyPlatform }),
+    [HostSubmitPlan, replyPlatform],
   );
   return (
     <TranscriptSlotsProvider slots={slots}>
@@ -51,7 +54,7 @@ export function TranscriptEntries(props: ComponentProps<typeof HostTranscriptEnt
 }
 
 export function Transcript({ tail }: { tail?: TranscriptTail }) {
-  const { sessionEnabled, owner } = useChatSessionContext();
+  const { sessionEnabled, owner, chatPlatform } = useChatSessionContext();
   const { transcript, resolvePrompt, busy, viewerId } = useChatTranscript();
   const { entries } = transcript;
   const { approveTool: approve, respondToSuspension: respond, replying } = useChatSessionActions();
@@ -93,6 +96,7 @@ export function Transcript({ tail }: { tail?: TranscriptTail }) {
         running={busy}
         viewerId={viewerId}
         owner={owner}
+        replyPlatform={chatPlatform}
         tail={tail}
       />
     </ArrivalScope>

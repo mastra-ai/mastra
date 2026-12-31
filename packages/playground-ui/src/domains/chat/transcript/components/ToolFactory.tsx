@@ -83,7 +83,7 @@ function ToolFactoryComponent({
   onRespond,
   fallback,
 }: ToolFactoryProps) {
-  const { SubmitPlan, ChannelReplyError } = useTranscriptSlots();
+  const { SubmitPlan, ChannelReplyError, replyPlatform } = useTranscriptSlots();
   if (toolName === 'ask_user') {
     const payload = askUserPayload(input);
     if (status === 'running' && (!payload || !onRespond)) return null;
@@ -113,6 +113,7 @@ function ToolFactoryComponent({
     if (text)
       return (
         <ChannelReplyMessage
+          platform={replyPlatform}
           text={text}
           status={replyStatus}
           footer={channelReplyFooter({

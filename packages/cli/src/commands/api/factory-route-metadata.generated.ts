@@ -6485,7 +6485,8 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
               "type": "string",
               "enum": [
                 "user",
-                "slack"
+                "slack",
+                "discord"
               ]
             },
             {
@@ -6691,6 +6692,10 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
           "items": {
             "type": "string"
           }
+        },
+        "discord": {
+          "type": "boolean",
+          "const": true
         },
         "owners": {
           "type": "array",

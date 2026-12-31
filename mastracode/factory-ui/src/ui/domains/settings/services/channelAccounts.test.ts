@@ -1,15 +1,19 @@
 import { describe, expect, it } from 'vitest';
 
-import { connectSlackUrl } from './channelAccounts';
+import { connectChatUrl } from './channelAccounts';
 
-describe('connectSlackUrl', () => {
+describe('connectChatUrl', () => {
   it('includes the initiating Factory in the Slack OIDC entry URL', () => {
-    expect(connectSlackUrl('http://localhost:4111', 'factory/one')).toBe(
+    expect(connectChatUrl('http://localhost:4111', 'slack', 'factory/one')).toBe(
       'http://localhost:4111/connect/slack/oidc/start?factoryId=factory%2Fone',
     );
   });
 
   it('keeps the Factory context optional for server-built entry points', () => {
-    expect(connectSlackUrl('http://localhost:4111')).toBe('http://localhost:4111/connect/slack/oidc/start');
+    expect(connectChatUrl('http://localhost:4111', 'slack')).toBe('http://localhost:4111/connect/slack/oidc/start');
+  });
+
+  it('starts the Discord sign-in for Discord', () => {
+    expect(connectChatUrl('http://localhost:4111', 'discord')).toBe('http://localhost:4111/connect/discord/oidc/start');
   });
 });

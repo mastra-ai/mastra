@@ -49,7 +49,8 @@ const SETTINGS_GROUPS: SettingsNavGroup[] = [
         id: 'connections',
         label: SETTINGS_SECTION_LABELS.connections,
         icon: Cable,
-        searchText: 'personal organization connections connected accounts slack integrations github gitlab tokens pat',
+        searchText:
+          'personal organization connections connected accounts slack discord integrations github gitlab tokens pat',
       },
     ],
   },
