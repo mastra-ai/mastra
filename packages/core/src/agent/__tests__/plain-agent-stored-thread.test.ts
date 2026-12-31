@@ -8,10 +8,21 @@ import { EventEmitterPubSub } from '../../events/event-emitter';
 import { MockMemory } from '../../memory/mock';
 import type { InputProcessor } from '../../processors';
 import { RequestContext } from '../../request-context';
+import { InMemoryStore } from '../../storage/mock';
 import { MastraLanguageModelV2Mock } from '../../test-utils/llm-mock';
 import { createTool } from '../../tools';
 import { Agent } from '../agent';
-import { askToPay, Conversation, instances, memory, readAll, SOON, stopServers, target } from './plain-conversation';
+import {
+  askToPay,
+  Conversation,
+  instances,
+  memory,
+  readAll,
+  slowStorage,
+  SOON,
+  stopServers,
+  target,
+} from './plain-conversation';
 
 afterEach(stopServers);
 
@@ -99,6 +110,43 @@ describe('replies of plain agents on several servers', () => {
     await expect.poll(() => chat.savedTexts(), SOON).toContain('reply to late');
     expect(chat.calls).toEqual(['A: first', 'B: late']);
   }, 20_000);
+
+  // #27999 as reported, in one process: the message went to the ended reply, and here ran as its sender.
+  it.each([
+    ['sendMessage', 'fast'],
+    ['sendMessage', 'slow'],
+    ['stream', 'fast'],
+    ['stream', 'slow'],
+  ] as const)(
+    'have a message sent right after they were read start a turn of its own, after %s on %s storage',
+    async (first, speed) => {
+      const chat = new Conversation(speed === 'slow' ? slowStorage() : new InMemoryStore());
+      const seen: unknown[] = [];
+      const instructions = ({ requestContext }: { requestContext: RequestContext }) => {
+        seen.push(requestContext.get('user'));
+        return 'Answer.';
+      };
+      const agent = chat.server('A', { instructions }, new EventEmitterPubSub());
+      const messages = ['m0', 'm1', 'm2', 'm3', 'm4'];
+      const outcomes: unknown[] = [];
+
+      for (const message of messages) {
+        const requestContext = new RequestContext([['user', message]]);
+        if (message === 'm0' && first === 'stream') {
+          outcomes.push(['wake', await readAll(await agent.stream(message, { memory, requestContext }))]);
+          continue;
+        }
+        const accepted = await agent.sendMessage(message, { ...target, ifIdle: { streamOptions: { requestContext } } })
+          .accepted;
+        outcomes.push([accepted.action, 'output' in accepted && (await readAll(accepted.output as never))]);
+      }
+
+      expect(outcomes).toEqual(messages.map(message => ['wake', `reply to ${message}`]));
+      expect(chat.calls).toEqual(messages.map(message => `A: ${message}`));
+      expect([...new Set(seen)]).toEqual(messages);
+    },
+    30_000,
+  );
 
   it('take stored messages only when some wait, since that is a write before each model call', async () => {
     const chat = new Conversation();

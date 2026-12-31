@@ -39,6 +39,25 @@ export function sharedStorage() {
   return storage;
 }
 
+/** In one process, but every call takes a few milliseconds, as with a database. */
+export function slowStorage() {
+  const storage = new InMemoryStore();
+  for (const store of [storage.stores.memory, storage.stores.workflows] as any[]) {
+    for (let proto = Object.getPrototypeOf(store); proto && proto !== Object.prototype; ) {
+      for (const name of Object.getOwnPropertyNames(proto)) {
+        const { value } = Object.getOwnPropertyDescriptor(proto, name)!;
+        if (value?.constructor?.name !== 'AsyncFunction' || Object.hasOwn(store, name)) continue;
+        store[name] = async (...args: unknown[]) => {
+          await new Promise(resolve => setTimeout(resolve, 4));
+          return value.apply(store, args);
+        };
+      }
+      proto = Object.getPrototypeOf(proto);
+    }
+  }
+  return storage;
+}
+
 /** One conversation. Every server started for it runs the same agent. */
 export class Conversation {
   /** Each model call, as "<server>: <what the user asked last>". */

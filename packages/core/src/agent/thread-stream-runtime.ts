@@ -12732,7 +12732,9 @@ export class AgentThreadStreamRuntime {
       if (activeRecord && !this.#isThreadBlockingRun(state, activeRecord)) {
         // A storage-backed run of this agent that finished here before this runtime handled its end. Usually it
         // is closed in the store already, but another process may have taken it over under the same run id.
-        if (this.#isStorageBacked(activeRecord) && activeRecord.agent.id === agent.id) {
+        // A plain run is over by now. The message starts its own turn, which waits for the row.
+        const mayStillWork = !activeRecord.threadRelease;
+        if (mayStillWork && this.#isStorageBacked(activeRecord) && activeRecord.agent.id === agent.id) {
           finishedStoredRecord = activeRecord;
         }
         state.activeThreadRunIds.delete(key);
