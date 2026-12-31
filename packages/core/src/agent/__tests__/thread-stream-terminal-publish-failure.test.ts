@@ -17,6 +17,7 @@ import { Mastra } from '../../mastra';
 import { MockMemory } from '../../memory/mock';
 import { createTool } from '../../tools';
 import { Agent } from '../agent';
+import { AgentThreadStreamRuntime } from '../thread-stream-runtime';
 
 const RESOURCE = 'terminal-publish-user';
 const FAILOVER = 'READONLY You cannot write against a read only replica.';
@@ -115,6 +116,22 @@ describe('a thread run whose end cannot be published (#32977)', () => {
 
     await vi.waitFor(() => expect(endWarnings(warn, output.runId)).toHaveLength(1));
     expect(endWarnings(warn, output.runId)[0]![1]).toMatchObject({ event: 'run-aborted', runId: output.runId });
+  });
+
+  // Driven through the runtime: the window between reserving the thread and registering the run is too short to abort
+  // in through `agent.stream`. These are the calls `agent.stream` makes in it.
+  it('logs a run aborted while it was prepared, before it registered, whose run-aborted the pubsub refused', async () => {
+    const { agent, warn } = setup(['run-aborted']);
+    const runtime = new AgentThreadStreamRuntime();
+    const pubsub = agent.getPubSub();
+    const options = { runId: 'prepared-run', memory: { thread: 'prepared-thread', resource: RESOURCE } };
+
+    expect(await runtime.waitForCrossAgentThreadRun(agent, options, pubsub)).toBe('reserved');
+    runtime.prepareRunOptions(options, pubsub, undefined, agent);
+    expect(runtime.abortRun(options.runId, pubsub)).toBe(true);
+
+    await vi.waitFor(() => expect(endWarnings(warn, options.runId)).toHaveLength(1));
+    expect(endWarnings(warn, options.runId)[0]![1]).toMatchObject({ event: 'run-aborted', runId: options.runId });
   });
 
   it('does not log a run whose end was published', async () => {

@@ -763,6 +763,8 @@ type ThreadControlSubscription = {
 
 type PreparedThreadRun = {
   threadKey?: string;
+  /** Logs for the run before it registers, such as a failed publish of its abort. */
+  agent?: Pick<Agent<any, any, any, any>, '__getLogger'>;
   abortController: AbortController;
   cleanup: () => void;
   cleanupAbortedRun?: () => Promise<boolean>;
@@ -5397,6 +5399,7 @@ export class AgentThreadStreamRuntime {
     options: AgentExecutionOptions<OUTPUT>,
     pubsub?: PubSub,
     cleanupAbortedRun?: () => Promise<boolean>,
+    agent?: Pick<Agent<any, any, any, any>, '__getLogger'>,
   ): AgentExecutionOptions<OUTPUT> {
     if (!options.runId) return options;
     const { threadId, resourceId } = this.#getThreadTarget(options);
@@ -5417,6 +5420,7 @@ export class AgentThreadStreamRuntime {
       abortController,
       cleanup: () => upstreamAbortSignal?.removeEventListener('abort', abort),
       cleanupAbortedRun,
+      ...(agent ? { agent } : {}),
     };
     state.preparedRunsById.set(options.runId, preparedRun);
     this.#preparedRunsByAbortSignal.set(abortController.signal, preparedRun);
@@ -5520,7 +5524,7 @@ export class AgentThreadStreamRuntime {
           streamId,
           superseded: record?.ownershipLost?.() || record?.lateRetakeHandoff,
         },
-        (run ?? record)?.agent,
+        (run ?? record)?.agent ?? preparedRun.agent,
       );
     }
 
