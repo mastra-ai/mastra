@@ -21,6 +21,7 @@ import type {
   SqliteResultSet as ResultSet,
   SqliteTransaction as Transaction,
 } from '../../db/client';
+import { setupIsCurrent } from '../../db/setup';
 import { withClientWriteLock } from '../../db/write-lock';
 import { KNOWLEDGE_IMPORTER_DDL, LibSQLKnowledgeImporters } from './importers';
 import {
@@ -43,7 +44,6 @@ import {
   upgradeKnowledgeSequenceItemColumns,
   upgradeKnowledgeSequenceItemCount,
 } from './sequences';
-import { setupIsCurrent } from './setup';
 
 interface Executor {
   execute(statement: string | { sql: string; args?: InValue[] }): Promise<ResultSet>;
