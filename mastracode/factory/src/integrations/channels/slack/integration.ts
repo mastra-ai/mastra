@@ -244,7 +244,7 @@ export class SlackIntegration implements FactoryIntegration {
       tenantStateSigner: ctx.stateSigner,
       signIn:
         clientId && clientSecret && oidcRedirectBaseUrl
-          ? { ...slackSignIn({ clientId, clientSecret }), redirectBaseUrl: oidcRedirectBaseUrl, uiOrigin }
+          ? slackSignIn({ clientId, clientSecret, redirectBaseUrl: oidcRedirectBaseUrl, uiOrigin })
           : undefined,
       projects: ctx.storage.projects,
       onAccountLinked: async (key, replay) => {

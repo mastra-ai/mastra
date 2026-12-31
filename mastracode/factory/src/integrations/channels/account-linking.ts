@@ -16,7 +16,7 @@ interface ConnectedChannelAccountPayload {
   platform: string;
   externalTeamId: string;
   externalUserId: string;
-  /** Display names captured at link time (OIDC profile claims); ids fall back. */
+  /** Display names captured at link time; ids fall back. */
   externalTeamName?: string;
   externalUserName?: string;
   /** Which Factory project this link's channel runs route to (unset = not picked yet). */
@@ -26,6 +26,10 @@ interface ConnectedChannelAccountPayload {
 
 /** How a platform signs a visitor in, which proves they control the account they link. */
 export interface ChannelSignIn {
+  /** Public origin of the redirect URL registered with the platform. */
+  redirectBaseUrl: string;
+  /** Browser-facing origin post-connect redirects land on (the SPA host). */
+  uiOrigin?: string;
   authorizeUrl(params: { state: string; redirectUri: string }): string;
   /** The account the platform confirmed. Null, or a throw, links nothing. */
   exchangeCode(params: { code: string; redirectUri: string }): Promise<{
@@ -78,12 +82,7 @@ export function createAccountLinkingRoutes(deps: {
    * Absent → the sign-in routes respond with an error redirect and the list
    * endpoint reports `canConnect: false` so the UI hides its Connect button.
    */
-  signIn?: ChannelSignIn & {
-    /** Public origin of the redirect URL registered with the platform. */
-    redirectBaseUrl: string;
-    /** Browser-facing origin post-connect redirects land on (the SPA host). */
-    uiOrigin?: string;
-  };
+  signIn?: ChannelSignIn;
   /**
    * Factory projects domain, for validating the per-link default factory and
    * for defaulting a new link to the org's only factory. Unset → the

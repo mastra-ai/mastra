@@ -1,20 +1,16 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { createStateSigner } from '../../state-signing.js';
+import { createStateSigner } from '../../../state-signing.js';
 
-import { createAccountLinkingRoutes } from './account-linking.js';
-import { slackSignIn } from './slack/sign-in.js';
+import { createAccountLinkingRoutes } from '../account-linking.js';
+import { slackSignIn } from './sign-in.js';
 
 type SlackRouteDeps = Omit<Parameters<typeof createAccountLinkingRoutes>[0], 'platformId' | 'signIn'> & {
-  oidc?: Parameters<typeof slackSignIn>[0] & { redirectBaseUrl: string; uiOrigin?: string };
+  oidc?: Parameters<typeof slackSignIn>[0];
 };
 
 function createSlackConnectRoutes({ oidc, ...deps }: SlackRouteDeps) {
-  return createAccountLinkingRoutes({
-    ...deps,
-    platformId: 'slack',
-    signIn: oidc && { ...slackSignIn(oidc), redirectBaseUrl: oidc.redirectBaseUrl, uiOrigin: oidc.uiOrigin },
-  });
+  return createAccountLinkingRoutes({ ...deps, platformId: 'slack', signIn: oidc && slackSignIn(oidc) });
 }
 
 function fakeAuth(tenant: { orgId?: string; userId: string } | undefined) {
@@ -514,6 +510,7 @@ describe('/connect/slack/oidc (Sign in with Slack)', () => {
     const replay = fakeCtx(state, undefined, { code: 'code-2' });
     await handler(replay);
 
+    expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(saveAccountLink).toHaveBeenCalledTimes(1);
     expect(replay.redirect).toHaveBeenCalledWith('http://localhost:5173/?slack=error');
   });
@@ -551,8 +548,12 @@ describe('/connect/slack/oidc (Sign in with Slack)', () => {
     expect(c.redirect).toHaveBeenCalledWith('http://localhost:5173/?slack=error');
   });
 
-  it.each(['team_id', 'user_id'])('callback links nothing when the id_token has no %s', async claim => {
-    const id_token = makeIdToken({ ...validClaims, [`https://slack.com/${claim}`]: undefined });
+  it.each([
+    ['has no team_id', { 'https://slack.com/team_id': undefined }],
+    ['has no user_id', { 'https://slack.com/user_id': undefined }],
+    ['comes from another issuer', { iss: 'https://issuer.example' }],
+  ])('callback links nothing when the id_token %s', async (_case, claims) => {
+    const id_token = makeIdToken({ ...validClaims, ...claims });
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ ok: true, id_token }) }));
     const { routes, saveAccountLink } = oidcRoutes();
     const c = fakeCtx(tenantSigner.sign('org-9', 'user-9'), undefined, { code: 'code-1' });
@@ -642,6 +643,28 @@ describe('/connect/slack/oidc (Sign in with Slack)', () => {
         { platform: 'slack', externalTeamId: 'T-77', externalUserId: 'U-77' },
         { threadId: 'slack:C-1:1797.1', messageId: '1797.2' },
       );
+    });
+
+    it('callback redirects without waiting for onAccountLinked, and logs when it fails', async () => {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn().mockResolvedValue({ ok: true, json: async () => ({ ok: true, id_token: makeIdToken(validClaims) }) }),
+      );
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      let fail!: (error: Error) => void;
+      const { routes } = oidcRoutes({ onAccountLinked: () => new Promise((_, reject) => (fail = reject)) });
+      const replay = JSON.stringify({ threadId: 'slack:C-1:1797.1', messageId: '1797.2' });
+      const c = fakeCtx(tenantSigner.sign('org-9', 'user-9', { replay }), undefined, { code: 'code-1' });
+
+      await getHandler(routes, 'GET', '/connect/slack/oidc/callback')(c);
+      expect(c.redirect).toHaveBeenCalledWith('http://localhost:5173/settings/connections?slack=connected');
+
+      const error = new Error('slack down');
+      fail(error);
+      await vi.waitFor(() =>
+        expect(warn).toHaveBeenCalledWith('[slack] Could not pick up the message sent before connecting:', error),
+      );
+      warn.mockRestore();
     });
 
     it('callback runs nothing when the flow did not start from a Connect card', async () => {

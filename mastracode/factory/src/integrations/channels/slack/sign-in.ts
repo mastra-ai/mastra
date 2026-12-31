@@ -22,8 +22,20 @@ function decodeJwtPayload(jwt: string): Record<string, unknown> | null {
 }
 
 /** "Sign in with Slack" (OIDC): Slack itself asserts the (team, user) pair in the id_token. */
-export function slackSignIn({ clientId, clientSecret }: { clientId: string; clientSecret: string }): ChannelSignIn {
+export function slackSignIn({
+  clientId,
+  clientSecret,
+  redirectBaseUrl,
+  uiOrigin,
+}: {
+  clientId: string;
+  clientSecret: string;
+  redirectBaseUrl: string;
+  uiOrigin?: string;
+}): ChannelSignIn {
   return {
+    redirectBaseUrl,
+    uiOrigin,
     authorizeUrl: ({ state, redirectUri }) => {
       const params = new URLSearchParams({
         response_type: 'code',
@@ -38,7 +50,7 @@ export function slackSignIn({ clientId, clientSecret }: { clientId: string; clie
     },
     exchangeCode: async ({ code, redirectUri }) => {
       // Bound the exchange: without a deadline a slow token endpoint parks the
-      // request until the platform's own timeout, and this route is reachable
+      // request until the host's own timeout, and this route is reachable
       // by anyone holding a signed state.
       const tokenRes = await fetch(SLACK_TOKEN_URL, {
         method: 'POST',
