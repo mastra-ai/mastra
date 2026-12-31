@@ -664,13 +664,6 @@ describe('a message that a plain reply read before it stopped at an approval', (
       const chat = new Conversation();
       const [a, b] = [chat.server('A'), chat.server('B')];
       const finish = chat.hold('first');
-      const twoSteps = createTool({
-        id: 'pay',
-        description: 'pay',
-        inputSchema: z.object({}),
-        execute: async () => ({}),
-      });
-      void twoSteps;
       const reply = await a.stream('first', { memory });
       const reading = readAll(reply);
       await chat.waitUntilAsked('A: first');
@@ -692,11 +685,40 @@ describe('a message that a plain reply read before it stopped at an approval', (
       const calls = { 'is approved': 1, 'loses its thread to the next reply': 1 }[outcome as string] ?? 0;
       expect(chat.calls.length - callsBefore).toBe(calls);
       if (outcome.startsWith('loses')) expect(chat.prompts.at(-1)).not.toContain('secret hint');
-      expect(await (await chat.storage.getStore('memory'))!.listPendingSignals({ threadId: memory.thread })).toEqual([]);
+      expect(await (await chat.storage.getStore('memory'))!.listPendingSignals({ threadId: memory.thread })).toEqual(
+        [],
+      );
     },
     30_000,
   );
 });
+
+// Each agent can have a bus of its own, and then only storage knows who started whom.
+it('a tool that calls another agent on the thread of its own reply is refused at once, also over another bus', async () => {
+  const chat = new Conversation();
+  let nested: { error: unknown; afterMs: number } | undefined;
+  const inner = chat.server('B');
+  const callsInner = createTool({
+    id: 'pay',
+    description: 'pay',
+    inputSchema: z.object({}),
+    execute: async () => {
+      const startedAt = Date.now();
+      const error = await inner.generate('inner', { memory }).then(
+        () => 'answered',
+        e => e,
+      );
+      nested = { error, afterMs: Date.now() - startedAt };
+      return {};
+    },
+  });
+  const outer = chat.server('A', { id: 'outer', tools: { pay: callsInner } }, new EventEmitterPubSub());
+
+  expect(await readAll(await outer.stream('pay', { memory }))).toBe('reply to pay');
+
+  expect(nested?.error).toMatchObject({ name: 'AgentThreadLeaseConflictError' });
+  expect(nested!.afterMs).toBeLessThan(3_000);
+}, 20_000);
 
 describe('a queued message on the thread of a plain agent', () => {
   it('that an input processor blocks is tried once', async () => {

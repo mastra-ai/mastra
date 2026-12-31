@@ -1,4 +1,6 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { PubSub } from '../../events/pubsub';
+import { currentRunGeneration } from '../../storage/run-fencing';
 import type { ExecutionFence } from '../durable/execution-fence';
 import { claimStoredSignals, CONSUMED_SIGNAL_IDS_KEY } from '../durable/stored-signal-drain';
 import type { EnteringRun, ThreadTurnMode } from '../durable/thread-hold/thread-turn';
@@ -17,6 +19,7 @@ export class StoredPlainRun {
   #stopSignal?: AbortSignal;
   #isReleased = false;
   #isShuttingDown = false;
+  readonly #inCallerContext = AsyncLocalStorage.snapshot();
   /** Why the run did not get its thread. The workflow step that asks for the thread loses the type of an error. */
   enterError: unknown;
 
@@ -78,7 +81,9 @@ export class StoredPlainRun {
   /** Resolves once the run has its thread, with whether another run had it first. */
   async enter(mode: ThreadTurnMode): Promise<boolean> {
     try {
-      this.#entry = await this.hold.entryFor(this.run, mode);
+      // The thread is taken inside this run's own fence, where the fence of a run that started it is out of sight.
+      const wasStartedBy = (runId: string) => this.#inCallerContext(() => currentRunGeneration(runId) !== undefined);
+      this.#entry = await this.hold.entryFor({ ...this.run, wasStartedBy }, mode);
       const hadToWait = (await this.#entry?.enter()) ?? false;
       this.#signalsStore = this.hold.signalsStore;
       return hadToWait;
@@ -89,7 +94,7 @@ export class StoredPlainRun {
   }
 
   get consumedSignalIds(): string[] {
-    return this.#consumedIds;
+    return [...this.#consumedIds];
   }
 
   /** The run already has these messages, so reading the stored ones must not return them. */

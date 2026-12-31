@@ -12,7 +12,7 @@ import { supportsRunFencing } from '../execution-fence';
 
 export type SignalRunAdmissionStore = MemoryStorage & Required<Pick<MemoryStorage, 'tryAdmitSignalRun'>>;
 
-/** `undefined` when the agent's runs use the thread lease. A promise until storage has answered. */
+/** `undefined` when storage can't hold the agent's threads. A promise until storage has answered. */
 export type AdmissionAnswer = SignalRunAdmissionStore | undefined | Promise<SignalRunAdmissionStore | undefined>;
 
 /**

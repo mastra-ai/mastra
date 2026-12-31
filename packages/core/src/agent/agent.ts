@@ -15867,7 +15867,7 @@ export class Agent<
     };
   }
 
-  /** Claims a new plain run when storage can hold its thread. Otherwise the run takes the thread lease. */
+  /** Claims a new plain run when storage can hold its thread. Otherwise the thread is held in memory. */
   async #claimStoredRun(
     { runId, requestContext, memory, ...thread }: PlainRunThread,
     start: { messages: MessageListInput; abortSignal?: AbortSignal; needsThread: boolean },
@@ -15935,7 +15935,7 @@ export class Agent<
       const hold = await this.#threadHold({ threadId, resourceId }, new CallMemory(this, requestContext, memory));
       return hold.signalsStore ? hold : undefined;
     } catch {
-      // Storage can't be asked, so the run goes on with the lease, as a message that wakes the agent does.
+      // Storage can't be asked, so the thread is held in memory, as for a message that wakes the agent.
       return undefined;
     }
   }

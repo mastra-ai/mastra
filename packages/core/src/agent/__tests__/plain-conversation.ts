@@ -43,7 +43,7 @@ export function sharedStorage() {
 export function slowStorage() {
   const storage = new InMemoryStore();
   for (const store of [storage.stores.memory, storage.stores.workflows] as any[]) {
-    for (let proto = Object.getPrototypeOf(store); proto && proto !== Object.prototype; ) {
+    for (let proto = Object.getPrototypeOf(store); proto && proto !== Object.prototype;) {
       for (const name of Object.getOwnPropertyNames(proto)) {
         const { value } = Object.getOwnPropertyDescriptor(proto, name)!;
         if (value?.constructor?.name !== 'AsyncFunction' || Object.hasOwn(store, name)) continue;

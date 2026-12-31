@@ -10114,8 +10114,7 @@ export class AgentThreadStreamRuntime {
     parked: AgentThreadRunRecord<any>,
     runId: string,
   ): boolean {
-    const isStillParked =
-      state.activeThreadRunIds.get(key) === parked.runId && !this.#isActivelyRunning(state, parked);
+    const isStillParked = state.activeThreadRunIds.get(key) === parked.runId && !this.#isActivelyRunning(state, parked);
     if (!isStillParked) return false;
 
     parked.gaveThreadTo = runId;

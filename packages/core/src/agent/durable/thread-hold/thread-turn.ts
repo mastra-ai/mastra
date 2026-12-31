@@ -35,6 +35,8 @@ export interface EnteringRun {
   storedInput?: StoredStartInput;
   /** The signal this run was woken for. */
   wakeSignal?: CreatedAgentSignal;
+  /** Whether `runId` made the call that started this run. For runs that ask for the thread inside their own fence. */
+  wasStartedBy?: (runId: string) => boolean;
 }
 
 export interface ThreadTurnOptions extends EnteringRun {
@@ -156,7 +158,7 @@ export class ThreadTurn {
     if (mode === 'recovery') throw this.#conflictWith(holderRunId, 'held-by-another-run');
 
     // A tool of the holder started this run. The holder waits for its tool, so waiting here would never end.
-    const startedByHolder = currentRunGeneration(holderRunId) !== undefined;
+    const startedByHolder = currentRunGeneration(holderRunId) !== undefined || this.options.wasStartedBy?.(holderRunId);
     if (startedByHolder) throw this.#conflictWith(holderRunId, 'nested');
 
     const holder = await loadThreadHolder(workflowsStore, holderRunId);
