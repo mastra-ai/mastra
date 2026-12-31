@@ -33,6 +33,8 @@ const savedCard = [
   },
 ];
 
+const LONG_ORDER = 'gift wrapped "spring sale" parcel for Ada Lovelace';
+
 /** A container with a code block, which the agent posts when asked for one. */
 const codeBlocks = [
   {
@@ -150,7 +152,12 @@ function scriptedModel() {
                     input: JSON.stringify({ blocks: codeBlocks, text: 'Refund result' }),
                   }
                 : ask.includes('refund')
-                  ? { type: 'tool-call', toolCallId: 'call-refund', toolName: 'refund', input: '{"order":"42"}' }
+                  ? {
+                      type: 'tool-call',
+                      toolCallId: 'call-refund',
+                      toolName: 'refund',
+                      input: JSON.stringify({ order: ask.includes('Lovelace') ? LONG_ORDER : '42' }),
+                    }
                   : {
                       type: 'tool-call',
                       toolCallId: 'call-card',
@@ -310,6 +317,24 @@ describe('Slack tool approval cards', () => {
         ],
       },
       { type: 'context', elements: [{ type: 'plain_text', text: 'refund: 42', emoji: false }] },
+    ]);
+  });
+
+  // Core shortens the buttons for Discord's limit. Slack's stay whole: the saved card reads the arguments from them.
+  it('keeps the arguments on the buttons and the saved card when they are long', async () => {
+    const argsSummary = `${LONG_ORDER.slice(0, 35)}…`;
+    const dm = await slackApp();
+    await dm('make approval cards lead with the money emoji', '100.1');
+    await vi.waitFor(() => expect(posted()).toHaveLength(1), { timeout: 5000 });
+
+    await dm(`please refund order ${LONG_ORDER}`, '300.1');
+    await vi.waitFor(() => expect(approvalPost()).toBeDefined(), { timeout: 5000 });
+
+    const value = JSON.stringify({ toolName: 'refund', argsSummary });
+    expect(approvalPost()).toMatchObject([
+      { type: 'section', text: { text: `:money_with_wings: *refund* wants to run: ${argsSummary}` } },
+      { type: 'actions', elements: [{ value }, { value }] },
+      { type: 'context', elements: [{ text: `refund: ${argsSummary}` }] },
     ]);
   });
 

@@ -178,13 +178,31 @@ export function postedApprovalTool(value: string | undefined): PostedApprovalToo
   }
 }
 
-/** Format a tool approval request message */
+/** Discord gets a button's id and value as one string, with a line break between them, and rejects longer ones. */
+const DISCORD_BUTTON_MAX_LENGTH = 100;
+
+/**
+ * Shorten what a card's buttons carry until Discord takes it: first without the arguments, then with a
+ * shorter tool name. `call` and the start of the name stay, because they stop a late click from approving
+ * a sub-agent's next call.
+ */
+function fitDiscordButton(posted: PostedApprovalTool, toolCallId: string): PostedApprovalTool {
+  const excess = (value: PostedApprovalTool) =>
+    `tool_approve:${toolCallId}\n${JSON.stringify(value)}`.length - DISCORD_BUTTON_MAX_LENGTH;
+
+  if (excess(posted) <= 0) return posted;
+  const short = { ...posted, argsSummary: undefined };
+  return excess(short) <= 0 ? short : { ...short, toolName: short.toolName.slice(0, -excess(short)) };
+}
+
+/** Format a tool approval request message. `platform` is the adapter's name. */
 export function formatToolApproval(
   toolName: string,
   argsSummary: string,
   toolCallId: string,
   useCards: boolean,
   delegatedToolCallId?: string,
+  platform?: string,
 ): PostableMessage {
   const header = formatToolHeader(toolName, argsSummary);
 
@@ -193,7 +211,7 @@ export function formatToolApproval(
     const posted: PostedApprovalTool = delegatedToolCallId
       ? { toolName, call: delegatedCallKey(delegatedToolCallId) }
       : { toolName, argsSummary };
-    const value = JSON.stringify(posted);
+    const value = JSON.stringify(platform === 'discord' ? fitDiscordButton(posted, toolCallId) : posted);
     return ui().Card({
       children: [
         ui().CardText(header),

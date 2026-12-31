@@ -105,13 +105,13 @@ export async function runStaticDriver({
       // an approval event falls back to the built-in card with Approve/Deny
       // buttons; other events remain opt-out via `undefined`.
       if (result == null) {
-        return toEveryone(event.kind === 'approval' ? renderBuiltInToolEvent(event, 'cards') : null);
+        return toEveryone(event.kind === 'approval' ? renderBuiltInToolEvent(event, 'cards', platform) : null);
       }
       if (result.kind === 'post') {
         // Skip blank posts so a fn that intentionally returns "" doesn't
         // post an empty message into the chat.
         const fallbackApproval = () =>
-          toEveryone(event.kind === 'approval' ? renderBuiltInToolEvent(event, 'cards') : null);
+          toEveryone(event.kind === 'approval' ? renderBuiltInToolEvent(event, 'cards', platform) : null);
         if (result.message == null) return fallbackApproval();
         if (typeof result.message === 'string' && result.message.trim().length === 0) return fallbackApproval();
         if (
@@ -125,14 +125,16 @@ export async function runStaticDriver({
       }
       if (result.kind === 'stream') {
         const message = chunkToFallbackMessage(result.chunk);
-        return toEveryone(message ?? (event.kind === 'approval' ? renderBuiltInToolEvent(event, 'cards') : null));
+        return toEveryone(
+          message ?? (event.kind === 'approval' ? renderBuiltInToolEvent(event, 'cards', platform) : null),
+        );
       }
       return null;
     }
     if (toolDisplay === 'hidden') {
-      return toEveryone(event.kind === 'approval' ? renderBuiltInToolEvent(event, 'cards') : null);
+      return toEveryone(event.kind === 'approval' ? renderBuiltInToolEvent(event, 'cards', platform) : null);
     }
-    return toEveryone(renderBuiltInToolEvent(event, toolDisplay));
+    return toEveryone(renderBuiltInToolEvent(event, toolDisplay, platform));
   };
 
   const tracker = new ToolTracker();

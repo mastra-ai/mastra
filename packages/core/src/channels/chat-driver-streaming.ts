@@ -908,6 +908,7 @@ export async function runStreamingDriver({
         enr.toolCallId,
         true,
         delegatedToolCallId,
+        platform,
       );
       let privateTo: string | undefined;
       if (toolDisplayFn) {
