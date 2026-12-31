@@ -1341,7 +1341,10 @@ export class Memory extends MastraMemory {
           validated &&
           message.threadId === validated.threadId &&
           message.resourceId === validated.resourceId &&
-          message.createdAt.getTime() === validated.createdAt.getTime()
+          // A message saved again keeps its stored date, which some stores return.
+          [validated, existingById.get(message.id)].some(
+            known => known?.createdAt.getTime() === message.createdAt.getTime(),
+          )
         );
       });
     if (canonicalMessagesAreValid) return;
@@ -2112,8 +2115,10 @@ export class Memory extends MastraMemory {
           typeof thread.metadata?.workingMemory === 'string' && thread.resourceId
             ? await memoryStore.getResourceById({ resourceId: thread.resourceId })
             : null;
+        // Outside the try: a refused save wrote nothing, so there is nothing to undo. Another process
+        // can have stored this thread since it was read above, and the cleanup would delete that one.
+        const savedThread = await memoryStore.saveThread({ thread: persistedThread });
         try {
-          const savedThread = await memoryStore.saveThread({ thread: persistedThread });
           if (typeof thread.metadata?.workingMemory === 'string' && thread.resourceId) {
             await this.handleWorkingMemoryFromMetadata({
               workingMemory: thread.metadata.workingMemory,
