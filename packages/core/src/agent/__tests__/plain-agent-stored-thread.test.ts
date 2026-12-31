@@ -938,6 +938,7 @@ describe('a server that shuts down', () => {
     const chat = new Conversation();
     let finishTool!: () => void;
     const toolWorks = new Promise<void>(resolve => (finishTool = resolve));
+    let isToolRunning = false;
     const store = (await chat.storage.getStore('memory'))!;
     let lateWrite: { error?: unknown } | undefined;
     // Ignores its abort signal.
@@ -946,6 +947,7 @@ describe('a server that shuts down', () => {
       description: 'pay',
       inputSchema: z.object({}),
       execute: async () => {
+        isToolRunning = true;
         await toolWorks;
         const content = { format: 2 as const, parts: [{ type: 'text' as const, text: 'written late' }] };
         const { thread: threadId, resource: resourceId } = memory;
@@ -968,8 +970,8 @@ describe('a server that shuts down', () => {
     const [a, b] = [chat.server('A', { tools: { pay } }), chat.server('B')];
     const reply = await a.stream('pay', { memory });
     void readAll(reply).catch(() => {});
-    await chat.waitUntilAsked('A: pay');
-    await expect.poll(() => chat.holder(), SOON).toBe(reply.runId);
+    await expect.poll(() => isToolRunning, SOON).toBe(true);
+    expect(await chat.holder()).toBe(reply.runId);
     const next = b.stream('next', { memory }).then(readAll);
 
     await instances[0]!.shutdown();
