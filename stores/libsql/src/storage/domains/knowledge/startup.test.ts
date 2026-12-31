@@ -4,11 +4,12 @@ import { join } from 'node:path';
 import { createClient } from '@libsql/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { resolveClient } from '../../db';
+import type { SqliteClient } from '../../db/client';
 import { KnowledgeLibSQL } from './index';
 
 let dir: string;
 let first: ReturnType<typeof createClient>;
-let second: ReturnType<typeof createClient>;
+let second: SqliteClient;
 
 beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), 'knowledge-open-'));
@@ -42,7 +43,7 @@ it.each(['pages', 'importers'])('only reads when reopening current %s', async do
   const transaction = vi.spyOn(second, 'transaction');
   const execute = vi.spyOn(second, 'execute');
   await (domain === 'pages' ? store : store.importers!).init();
-  expect(transaction).not.toHaveBeenCalledWith('write');
+  expect(transaction).not.toHaveBeenCalled();
   for (const [statement] of execute.mock.calls) {
     expect(typeof statement === 'string' ? statement : statement.sql).toMatch(/^\s*SELECT\b/i);
   }
