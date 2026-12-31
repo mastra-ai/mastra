@@ -9,6 +9,7 @@ import { EventEmitter } from 'node:events';
 import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-sdk-v5/test';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
+import { itOnLease } from '../../../agent/__tests__/on-thread-lease';
 import { EventEmitterPubSub } from '../../../events/event-emitter';
 import type { Event } from '../../../events/types';
 import { Mastra } from '../../../mastra';
@@ -22,7 +23,6 @@ import { createTool } from '../../../tools';
 import { Agent } from '../../agent';
 import { agentThreadStreamTopic } from '../../thread-stream-topic';
 import { createEventedAgent } from '../create-evented-agent';
-import { itOnLease } from '../../../agent/__tests__/on-thread-lease';
 
 function gate() {
   let release!: () => void;

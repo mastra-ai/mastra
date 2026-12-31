@@ -12,6 +12,7 @@ vi.hoisted(() => {
 });
 
 import { Agent } from '../agent';
+import { useThreadLease } from '../agent/__tests__/on-thread-lease';
 import { agentThreadStreamRuntime } from '../agent/thread-stream-runtime';
 import { EventEmitterPubSub } from '../events/event-emitter';
 import { MockMemory } from '../memory/mock';
@@ -20,7 +21,6 @@ import { createTool } from '../tools';
 import { AgentController } from './agent-controller';
 import { createMockWorkspace } from './test-utils';
 import type { AgentControllerEvent } from './types';
-import { useThreadLease } from '../agent/__tests__/on-thread-lease';
 
 useThreadLease();
 

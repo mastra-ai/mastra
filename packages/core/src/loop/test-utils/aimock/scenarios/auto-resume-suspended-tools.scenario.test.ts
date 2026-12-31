@@ -1826,13 +1826,14 @@ describeForAllEngines(
           replyFrom: 'other-runtime',
         });
 
-      const first = await firstMessage();
-      expect(first.chunks!.some(c => c.type === 'tool-call-suspended')).toBe(true);
-      await sendFollowUp();
+        const first = await firstMessage();
+        expect(first.chunks!.some(c => c.type === 'tool-call-suspended')).toBe(true);
+        await sendFollowUp();
 
-      await expectReplyHandledOnce();
-      expectWorkflowResumedOnce(seen);
-    });
+        await expectReplyHandledOnce();
+        expectWorkflowResumedOnce(seen);
+      },
+    );
 
     // #26673: the model re-calls a plain tool under a new id and names the original call via
     // `suspendedToolCallId`. The original suspension must be cleared so later turns stop asking

@@ -5,8 +5,8 @@ import { MockMemory } from '../../memory/mock';
 import { createTool } from '../../tools';
 import { Agent } from '../agent';
 import { agentThreadStreamRuntime } from '../thread-stream-runtime';
-import { ControlledLeasePubSub } from './signals-test-utils';
 import { useThreadLease } from './on-thread-lease';
+import { ControlledLeasePubSub } from './signals-test-utils';
 
 useThreadLease();
 

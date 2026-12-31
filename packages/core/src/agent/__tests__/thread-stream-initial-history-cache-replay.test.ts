@@ -14,8 +14,8 @@ import { InMemoryStore } from '../../storage';
 import { Agent } from '../agent';
 import { AgentThreadStreamRuntime } from '../thread-stream-runtime';
 import { MockLanguageModelV2 } from './mock-model';
-import { LeasePubSub } from './thread-stream-test-utils';
 import { itOnLease } from './on-thread-lease';
+import { LeasePubSub } from './thread-stream-test-utils';
 
 const thread = { threadId: 'cache-replay-thread', resourceId: 'cache-replay-user' };
 const usage = { inputTokens: 1, outputTokens: 1, totalTokens: 2 };

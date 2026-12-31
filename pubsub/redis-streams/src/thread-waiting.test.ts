@@ -97,19 +97,21 @@ describe.concurrent.each(WITH_PLAIN)('%s: turns on several servers', engine => {
       const { runId } = owner.all('started').at(-1)!;
       await until(() => waiter.all('sub').some(event => event.runId === runId), 'the client to see the turn');
 
-    const before = waiter.all('holder-read').length;
-    const done = waiter.next('done');
-    waiter.send({ cmd: 'stream', text: 'ask: what is my name?' });
-    // The waiter follows the thread, so it waits in its own runtime and reads the holder there; the replay of past
-    // events goes on meanwhile and is counted until the turn ends.
-    await until(() => waiter.all('holder-read').length > before, 'the turn to wait');
-    expect(d.events('model-open', 'second')).toEqual([]);
-    d.release('first');
-    expect(await done).toMatchObject({ reply: 'name-known:true' });
-    const reads = waiter.all('holder-read').length - before;
-    expect(reads).toBeGreaterThan(0);
-    expect(reads).toBeLessThanOrEqual(6);
-  }, 180_000);
+      const before = waiter.all('holder-read').length;
+      const done = waiter.next('done');
+      waiter.send({ cmd: 'stream', text: 'ask: what is my name?' });
+      // The waiter follows the thread, so it waits in its own runtime and reads the holder there; the replay of past
+      // events goes on meanwhile and is counted until the turn ends.
+      await until(() => waiter.all('holder-read').length > before, 'the turn to wait');
+      expect(d.events('model-open', 'second')).toEqual([]);
+      d.release('first');
+      expect(await done).toMatchObject({ reply: 'name-known:true' });
+      const reads = waiter.all('holder-read').length - before;
+      expect(reads).toBeGreaterThan(0);
+      expect(reads).toBeLessThanOrEqual(6);
+    },
+    180_000,
+  );
 
   // Mastra without `storage` keeps run claims in each server's own memory. A turn must not take the thread from a run
   // whose claim it can't see, so durable agents stay on the lease. That lets turns overlap on the default engine, as

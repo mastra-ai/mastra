@@ -8,6 +8,7 @@ import { EventEmitterPubSub } from '../../events/event-emitter';
 import { UnixSocketPubSub } from '../../events/unix-socket-pubsub';
 import { Agent } from '../agent';
 import { AgentThreadStreamRuntime, agentThreadStreamRuntime } from '../thread-stream-runtime';
+import { itOnLease } from './on-thread-lease';
 import {
   createTextStreamModel,
   nextTick,
@@ -17,7 +18,6 @@ import {
   waitForCondition,
   withTimeout,
 } from './signals-test-utils';
-import { itOnLease } from './on-thread-lease';
 
 describe('Agent signals: cross-runtime routing', () => {
   beforeEach(() => {

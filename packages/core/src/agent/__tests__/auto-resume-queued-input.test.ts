@@ -240,22 +240,24 @@ describeForAllEngines('auto-resume: a message queued on a thread whose run is pa
           await thread.waitForParked();
           if (when === 'after the run parked') await thread.queue(sender);
 
-        await vi.waitFor(
-          async () =>
-            expect(await thread.storedTexts()).toContainEqual({ role: 'assistant', text: 'FINAL_REPLY blue' }),
-          {
-            timeout: 10_000,
-          },
-        );
-        await thread.waitForIdle();
-        // The queued message ran one reply turn: the re-call that resumed the tool, then the final answer.
-        expect(thread.requestsWithQueued()).toHaveLength(2);
-        expect(thread.seen.resumes).toBe(1);
-        expect(thread.seen.resumedWith).toBe('blue');
-        const stored = await thread.storedTexts();
-        expect(stored.filter(message => message.text.includes(QUEUED))).toHaveLength(1);
-        expect(stored.filter(message => message.text === 'FINAL_REPLY blue')).toHaveLength(1);
-      }, 20_000);
+          await vi.waitFor(
+            async () =>
+              expect(await thread.storedTexts()).toContainEqual({ role: 'assistant', text: 'FINAL_REPLY blue' }),
+            {
+              timeout: 10_000,
+            },
+          );
+          await thread.waitForIdle();
+          // The queued message ran one reply turn: the re-call that resumed the tool, then the final answer.
+          expect(thread.requestsWithQueued()).toHaveLength(2);
+          expect(thread.seen.resumes).toBe(1);
+          expect(thread.seen.resumedWith).toBe('blue');
+          const stored = await thread.storedTexts();
+          expect(stored.filter(message => message.text.includes(QUEUED))).toHaveLength(1);
+          expect(stored.filter(message => message.text === 'FINAL_REPLY blue')).toHaveLength(1);
+        },
+        20_000,
+      );
     }
 
     // Technical: a run in flight is the case #32093 is about; the release only looks at parked runs. (#32093)
@@ -268,22 +270,24 @@ describeForAllEngines('auto-resume: a message queued on a thread whose run is pa
         expect(thread.requestsWithQueued()).toHaveLength(0);
         expect(thread.view.activeRunId()).toBe(thread.runId);
 
-      thread.releaseTool();
-      await vi.waitFor(() => expect(thread.requestsWithQueued().length).toBeGreaterThan(0), { timeout: 10_000 });
-      // The queued message started its own turn after the run's last model request.
-      const requests = thread.llm.getRequests();
-      const firstQueued = requests.findIndex(request => JSON.stringify(request.body.messages).includes(QUEUED));
-      expect(
-        requests
-          .slice(0, firstQueued)
-          .some(request =>
-            (request.body.messages as Array<{ role: string; tool_call_id?: string }>).some(
-              message => message.role === 'tool' && message.tool_call_id === 'call-1',
+        thread.releaseTool();
+        await vi.waitFor(() => expect(thread.requestsWithQueued().length).toBeGreaterThan(0), { timeout: 10_000 });
+        // The queued message started its own turn after the run's last model request.
+        const requests = thread.llm.getRequests();
+        const firstQueued = requests.findIndex(request => JSON.stringify(request.body.messages).includes(QUEUED));
+        expect(
+          requests
+            .slice(0, firstQueued)
+            .some(request =>
+              (request.body.messages as Array<{ role: string; tool_call_id?: string }>).some(
+                message => message.role === 'tool' && message.tool_call_id === 'call-1',
+              ),
             ),
-          ),
-      ).toBe(true);
-      await thread.expectQueuedTurnOnce();
-    }, 20_000);
+        ).toBe(true);
+        await thread.expectQueuedTurnOnce();
+      },
+      20_000,
+    );
 
     for (const when of ['while the tool runs', 'after the run parked'] as const) {
       // Technical: without auto-resume the parked run waits for an explicit resume, so queued input stays behind it
@@ -302,15 +306,17 @@ describeForAllEngines('auto-resume: a message queued on a thread whose run is pa
           expect(thread.requestsWithQueued()).toHaveLength(0);
           expect(thread.view.activeRunId()).toBe(thread.runId);
 
-        // The explicit resume ends the run, and then the queued message runs once.
-        const resumed = await thread.shared.agent.resumeStream(
-          { answer: 'green' },
-          { runId: thread.runId, toolCallId: 'call-1' },
-        );
-        for await (const _chunk of resumed.fullStream);
-        expect(thread.seen.resumedWith).toBe('green');
-        await thread.expectQueuedTurnOnce();
-      }, 20_000);
+          // The explicit resume ends the run, and then the queued message runs once.
+          const resumed = await thread.shared.agent.resumeStream(
+            { answer: 'green' },
+            { runId: thread.runId, toolCallId: 'call-1' },
+          );
+          for await (const _chunk of resumed.fullStream);
+          expect(thread.seen.resumedWith).toBe('green');
+          await thread.expectQueuedTurnOnce();
+        },
+        20_000,
+      );
     }
 
     // Technical: consent arrives through the approval APIs, so with auto-resume on an approval still holds queued
@@ -326,14 +332,16 @@ describeForAllEngines('auto-resume: a message queued on a thread whose run is pa
         expect(thread.requestsWithQueued()).toHaveLength(0);
         expect(thread.view.activeRunId()).toBe(thread.runId);
 
-      // The approval ends the run, and then the queued message runs once.
-      thread.releaseTool();
-      const approved = (await thread.shared.agent.approveToolCall({
-        runId: thread.runId,
-        toolCallId: 'call-1',
-      })) as unknown as { fullStream: AsyncIterable<unknown> };
-      for await (const _chunk of approved.fullStream);
-      await thread.expectQueuedTurnOnce();
-    }, 20_000);
+        // The approval ends the run, and then the queued message runs once.
+        thread.releaseTool();
+        const approved = (await thread.shared.agent.approveToolCall({
+          runId: thread.runId,
+          toolCallId: 'call-1',
+        })) as unknown as { fullStream: AsyncIterable<unknown> };
+        for await (const _chunk of approved.fullStream);
+        await thread.expectQueuedTurnOnce();
+      },
+      20_000,
+    );
   }
 });

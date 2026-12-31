@@ -7,6 +7,7 @@ import { AGENT_LEASE_RENEW_INTERVAL_MS } from '../run-ownership';
 import { createSignal } from '../signals';
 import { AgentThreadStreamRuntime, agentThreadStreamRuntime } from '../thread-stream-runtime';
 import { agentThreadStreamTopicForKey } from '../thread-stream-topic';
+import { itOnLease } from './on-thread-lease';
 import {
   createTextStreamModel,
   createBlockingFirstTextStreamModel,
@@ -14,7 +15,6 @@ import {
   ControlledLeasePubSub,
   createFakeThreadRun,
 } from './signals-test-utils';
-import { itOnLease } from './on-thread-lease';
 
 // Turn ordering here relies on message-history's 10ms pause after each save; keep real waits.
 beforeAll(() => {

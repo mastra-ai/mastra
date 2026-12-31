@@ -10,13 +10,13 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { EventEmitterPubSub } from '../../events/event-emitter';
 import { Agent } from '../agent';
 import { AgentThreadStreamRuntime, agentThreadStreamRuntime } from '../thread-stream-runtime';
+import { itOnLease } from './on-thread-lease';
 import {
   ControlledLeasePubSub,
   createTextStreamModel,
   readNextRunWithParts,
   waitForCondition,
 } from './signals-test-utils';
-import { itOnLease } from './on-thread-lease';
 
 const agentNamed = (id: string) =>
   new Agent({ id, name: id, instructions: 'Test', model: createTextStreamModel('response') });

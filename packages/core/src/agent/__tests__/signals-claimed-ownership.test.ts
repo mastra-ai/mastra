@@ -16,6 +16,7 @@ import { createTool } from '../../tools';
 import { Agent } from '../agent';
 import type { AgentExecutionOptions } from '../agent.types';
 import { AgentThreadStreamRuntime, agentThreadStreamRuntime } from '../thread-stream-runtime';
+import { itOnLease } from './on-thread-lease';
 import {
   createTextStreamModel,
   createBlockingFirstTextStreamModel,
@@ -28,7 +29,6 @@ import {
   waitForCondition,
   withTimeout,
 } from './signals-test-utils';
-import { itOnLease } from './on-thread-lease';
 
 describe('Agent signals: claimed thread ownership', () => {
   beforeEach(() => {
@@ -1134,33 +1134,34 @@ describe('Agent signals: claimed thread ownership', () => {
           pubsub,
         );
 
-    try {
-      const first = sendRemote('first input');
-      await waitForCondition(() => leaseRequested);
-      const second = sendRemote('second input');
-      await waitForCondition(() =>
-        pubsub.publishedData.some(
-          data => data?.type === 'idle-signal-enqueued' && data.signal?.contents === 'second input',
-        ),
-      );
-      await pubsub.flush();
-      releaseLease();
+      try {
+        const first = sendRemote('first input');
+        await waitForCondition(() => leaseRequested);
+        const second = sendRemote('second input');
+        await waitForCondition(() =>
+          pubsub.publishedData.some(
+            data => data?.type === 'idle-signal-enqueued' && data.signal?.contents === 'second input',
+          ),
+        );
+        await pubsub.flush();
+        releaseLease();
 
-      const firstAccepted = await first.accepted;
-      expect(firstAccepted).toMatchObject({ action: 'deliver' });
-      await expect(second.accepted).resolves.toEqual({ action: 'deliver', runId: firstAccepted.runId });
-      await expect(firstRun).resolves.toMatchObject({ value: { runId: firstAccepted.runId, text: 'answer 1. ' } });
-      await pubsub.flush();
+        const firstAccepted = await first.accepted;
+        expect(firstAccepted).toMatchObject({ action: 'deliver' });
+        await expect(second.accepted).resolves.toEqual({ action: 'deliver', runId: firstAccepted.runId });
+        await expect(firstRun).resolves.toMatchObject({ value: { runId: firstAccepted.runId, text: 'answer 1. ' } });
+        await pubsub.flush();
 
-      expect(prompts).toHaveLength(1);
-      expect(prompts[0]!.indexOf('second input')).toBeGreaterThan(prompts[0]!.indexOf('first input'));
-      expect(prompts[0]!.split('second input')).toHaveLength(2);
-    } finally {
-      releaseLease();
-      claim.unsubscribe();
-      subscription.unsubscribe();
-    }
-  });
+        expect(prompts).toHaveLength(1);
+        expect(prompts[0]!.indexOf('second input')).toBeGreaterThan(prompts[0]!.indexOf('first input'));
+        expect(prompts[0]!.split('second input')).toHaveLength(2);
+      } finally {
+        releaseLease();
+        claim.unsubscribe();
+        subscription.unsubscribe();
+      }
+    },
+  );
 
   itOnLease('ends remote claimed-owner input cancelled while it waits on a reserved owner run', async () => {
     const pubsub = new ControlledLeasePubSub();
@@ -3037,26 +3038,27 @@ describe('Agent signals: claimed thread ownership', () => {
       pubsub.denyLeaseAcquisition = true;
       const target = { resourceId: 'pinned-joiner-user', threadId: 'pinned-joiner-thread' };
 
-    const wake = runtime.sendSignal(
-      agent,
-      { type: 'user-message', contents: 'reserve a run' },
-      { ...target, ifIdle: { behavior: 'wake' as const, streamOptions: { runId: 'reserved-run' } } },
-      pubsub,
-    );
-    await acquireStarted;
-    const pinnedJoiner = runtime.sendSignal(
-      agent,
-      { type: 'user-message', contents: 'only for the reserved run' },
-      { ...target, runId: 'reserved-run', ifIdle: { behavior: 'wake' as const } },
-      pubsub,
-    );
-    releaseAcquire();
+      const wake = runtime.sendSignal(
+        agent,
+        { type: 'user-message', contents: 'reserve a run' },
+        { ...target, ifIdle: { behavior: 'wake' as const, streamOptions: { runId: 'reserved-run' } } },
+        pubsub,
+      );
+      await acquireStarted;
+      const pinnedJoiner = runtime.sendSignal(
+        agent,
+        { type: 'user-message', contents: 'only for the reserved run' },
+        { ...target, runId: 'reserved-run', ifIdle: { behavior: 'wake' as const } },
+        pubsub,
+      );
+      releaseAcquire();
 
-    await wake.accepted;
-    await expect(pinnedJoiner.accepted).resolves.toEqual({ action: 'discard' });
-    await pubsub.flush();
-    expect(JSON.stringify(pubsub.publishedData)).not.toContain('only for the reserved run');
-  });
+      await wake.accepted;
+      await expect(pinnedJoiner.accepted).resolves.toEqual({ action: 'discard' });
+      await pubsub.flush();
+      expect(JSON.stringify(pubsub.publishedData)).not.toContain('only for the reserved run');
+    },
+  );
 
   itOnLease('keeps a joined signal pinned to the run a legacy retake owner names (#33465)', async () => {
     const pubsub = new ControlledLeasePubSub();
@@ -3120,25 +3122,26 @@ describe('Agent signals: claimed thread ownership', () => {
       pubsub.denyLeaseAcquisition = true;
       pubsub.acquireLease = async () => ({ acquired: false, owner });
 
-    const pinned = runtime.sendSignal(
-      agent,
-      { type: 'user-message', contents: 'for the marker run' },
-      {
-        resourceId: 'pinned-marker-user',
-        threadId: 'pinned-marker-thread',
-        runId: pinnedRun,
-        ifIdle: { behavior: 'wake' },
-      },
-      pubsub,
-    );
-    await pinned.accepted.catch(() => {});
-    await pubsub.flush();
-    const forwarded = (pubsub.publishedData as any[]).filter(
-      d => d?.type === 'signal-enqueued' && JSON.stringify(d).includes('for the marker run'),
-    );
-    expect(forwarded.length).toBeGreaterThan(0);
-    expect(forwarded.every(d => d.runId !== pinnedRun)).toBe(true);
-  });
+      const pinned = runtime.sendSignal(
+        agent,
+        { type: 'user-message', contents: 'for the marker run' },
+        {
+          resourceId: 'pinned-marker-user',
+          threadId: 'pinned-marker-thread',
+          runId: pinnedRun,
+          ifIdle: { behavior: 'wake' },
+        },
+        pubsub,
+      );
+      await pinned.accepted.catch(() => {});
+      await pubsub.flush();
+      const forwarded = (pubsub.publishedData as any[]).filter(
+        d => d?.type === 'signal-enqueued' && JSON.stringify(d).includes('for the marker run'),
+      );
+      expect(forwarded.length).toBeGreaterThan(0);
+      expect(forwarded.every(d => d.runId !== pinnedRun)).toBe(true);
+    },
+  );
 
   itOnLease(
     'addresses a legacy-matched pinned signal to the pinned run, not the literal lease owner (#33465)',
@@ -3156,25 +3159,26 @@ describe('Agent signals: claimed thread ownership', () => {
       pubsub.denyLeaseAcquisition = true;
       pubsub.acquireLease = async () => ({ acquired: false, owner: literalOwner });
 
-    const pinned = runtime.sendSignal(
-      agent,
-      { type: 'user-message', contents: 'for winning-run only' },
-      {
-        resourceId: 'pinned-literal-user',
-        threadId: 'pinned-literal-thread',
-        runId: 'winning-run',
-        ifIdle: { behavior: 'wake' },
-      },
-      pubsub,
-    );
-    await pinned.accepted;
-    await pubsub.flush();
-    const forwarded = (pubsub.publishedData as any[]).filter(
-      d => d?.type === 'signal-enqueued' && JSON.stringify(d).includes('for winning-run only'),
-    );
-    expect(forwarded.length).toBeGreaterThan(0);
-    expect(forwarded.every(d => d.runId === 'winning-run')).toBe(true);
-  });
+      const pinned = runtime.sendSignal(
+        agent,
+        { type: 'user-message', contents: 'for winning-run only' },
+        {
+          resourceId: 'pinned-literal-user',
+          threadId: 'pinned-literal-thread',
+          runId: 'winning-run',
+          ifIdle: { behavior: 'wake' },
+        },
+        pubsub,
+      );
+      await pinned.accepted;
+      await pubsub.flush();
+      const forwarded = (pubsub.publishedData as any[]).filter(
+        d => d?.type === 'signal-enqueued' && JSON.stringify(d).includes('for winning-run only'),
+      );
+      expect(forwarded.length).toBeGreaterThan(0);
+      expect(forwarded.every(d => d.runId === 'winning-run')).toBe(true);
+    },
+  );
 
   it('matches a pinned signal against a legacy retake lease owner by its run (#33465)', async () => {
     const pubsub = new ControlledLeasePubSub();

@@ -6,13 +6,13 @@ import type { UserMessageCancelledChunk, UserMessagePendingChunk } from '../../s
 import { createTool } from '../../tools';
 import { Agent } from '../agent';
 import { AgentThreadStreamRuntime, agentThreadStreamRuntime } from '../thread-stream-runtime';
+import { itOnLease } from './on-thread-lease';
 import {
   ControlledLeasePubSub,
   createBlockingFirstTextStreamModel,
   waitForActiveRun,
   waitForCondition,
 } from './signals-test-utils';
-import { itOnLease } from './on-thread-lease';
 
 function collect(subscription: { stream: AsyncIterable<unknown> }) {
   const parts: unknown[] = [];

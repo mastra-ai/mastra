@@ -9,9 +9,9 @@ import type { EventCallback } from '../../events/types';
 import { MockMemory } from '../../memory/mock';
 import { Agent } from '../agent';
 import { AgentThreadStreamRuntime } from '../thread-stream-runtime';
+import { itOnLease } from './on-thread-lease';
 import { createBlockingFirstTextStreamModel, waitForCondition } from './signals-test-utils';
 import { LeasePubSub } from './thread-stream-test-utils';
-import { itOnLease } from './on-thread-lease';
 
 /**
  * Models Redis Streams readers: publish doesn't wait for them, each reads its entries in order, and a reader that

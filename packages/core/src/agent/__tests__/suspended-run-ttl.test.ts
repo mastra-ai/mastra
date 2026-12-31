@@ -30,8 +30,8 @@ import { UnixSocketPubSub } from '../../events/unix-socket-pubsub';
 import type { MastraModelOutput } from '../../stream/base/output';
 import { Agent } from '../agent';
 import { AgentThreadStreamRuntime, agentThreadStreamRuntime } from '../thread-stream-runtime';
-import { createTextStreamModel, readNextRunWithParts, withTimeout } from './signals-test-utils';
 import { itOnLease } from './on-thread-lease';
+import { createTextStreamModel, readNextRunWithParts, withTimeout } from './signals-test-utils';
 
 const { SUSPENDED_RUN_TTL_MS, LEASE_RENEW_INTERVAL_MS } = vi.hoisted(() => {
   const ttlMs = 60_000;
