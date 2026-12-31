@@ -14,6 +14,7 @@ export class StoredPlainRun {
   #signalsStore?: ThreadSignalsStore;
   #consumedIds: string[] = [];
   #claimLost = new AbortController();
+  #stopSignal?: AbortSignal;
   #isReleased = false;
   #isShuttingDown = false;
   /** Why the run did not get its thread. The workflow step that asks for the thread loses the type of an error. */
@@ -26,11 +27,20 @@ export class StoredPlainRun {
     /** `false` for a run that the run on the thread started itself. */
     readonly needsThread: boolean,
   ) {
-    this.fence.onLost(error => this.#claimLost.abort(error));
+    this.fence.onLost(error => {
+      const isStopped = this.#stopSignal?.aborted;
+      if (!isStopped) this.#claimLost.abort(error);
+    });
+  }
+
+  /** Aborts when the run loses its claim before anyone stopped it. */
+  get claimLost(): AbortSignal {
+    return this.#claimLost.signal;
   }
 
   /** `signal`, which now also stops the run when it loses its claim: another run may have its thread then. */
   abortSignalWith(signal: AbortSignal | undefined): AbortSignal {
+    this.#stopSignal = signal;
     return signal ? AbortSignal.any([signal, this.#claimLost.signal]) : this.#claimLost.signal;
   }
 

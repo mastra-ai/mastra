@@ -19,7 +19,7 @@ import { refreshStepToolsForCaller } from '../../utils';
 import { hydrateRunScopeFromInternal } from '../hydrate-run-scope';
 import { CONTINUATION_STOP_CAUSE_KEY, STEP_TOOLS_KEY } from '../run-scope-keys';
 import { TOOL_ABORT_GRACE_MS, TOOL_SETTLE_MARGIN_MS } from '../shared/tool-abort-grace';
-import { createTimeoutAbortSignal, isMastraTimeoutError, settledOrElapsed } from '../timeout';
+import { createTimeoutAbortSignal, isMastraTimeoutError, raceAgainstAbort, settledOrElapsed } from '../timeout';
 import type { LoopRun } from '../types';
 import { AGENTIC_EXECUTION_WORKFLOW_ID } from './agentic-execution';
 import { REQUIRE_TOOL_APPROVAL_FALLBACK_KEY } from './agentic-execution/tool-approval-verdict';
@@ -46,6 +46,7 @@ export function workflowLoopStream<Tools extends ToolSet = ToolSet, OUTPUT = und
   }: LoopRun<Tools, OUTPUT>,
   finalization?: { register: (cleanup: () => Promise<void>) => void },
 ) {
+  const claimLost = rest.options?.claimLost;
   let finishQueued = false;
   let terminalErrorReported = false;
   const reportTerminalTracingError = (error: unknown) => {
@@ -77,6 +78,8 @@ export function workflowLoopStream<Tools extends ToolSet = ToolSet, OUTPUT = und
           ) {
             return;
           }
+          // The same for a run that lost its claim.
+          if (chunk.type === 'abort' && claimLost?.aborted) return;
           if (getChunkProducedAt(chunk) === undefined) stampChunkProducedAt(chunk, Date.now());
           // Trace before enqueueing: on Node 22 and Node 24 before 24.15, a waiting pipeThrough reader
           // handles a tripwire inside enqueue() and ends the run's span tree, which would close the open
@@ -514,16 +517,18 @@ export function workflowLoopStream<Tools extends ToolSet = ToolSet, OUTPUT = und
 
         let executionResult: Awaited<typeof executionPromise>;
         try {
+          const untilClaimLost = raceAgainstAbort(executionPromise, claimLost);
           if (totalTimeoutPromise) {
             // The abort signal alone can't guarantee the run settles, so race the budget
             // and let the timeout win. The losing branch is never observed by callers.
-            executionPromise.catch(() => {});
-            executionResult = await Promise.race([executionPromise, totalTimeoutPromise]);
+            untilClaimLost.catch(() => {});
+            executionResult = await Promise.race([untilClaimLost, totalTimeoutPromise]);
           } else {
-            executionResult = await executionPromise;
+            executionResult = await untilClaimLost;
           }
         } catch (err) {
-          if (!isMastraTimeoutError(err)) throw err;
+          const hasLostClaim = claimLost?.aborted && err === claimLost.reason;
+          if (!isMastraTimeoutError(err) && !hasLostClaim) throw err;
 
           const error = getErrorFromUnknown(err, {
             fallbackMessage: 'Agent execution timed out',

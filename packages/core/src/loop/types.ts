@@ -241,6 +241,8 @@ export type LoopConfig<OUTPUT = undefined> = {
   releaseThread?: (outcome: 'ended' | 'parked') => Promise<void>;
   /** @internal The stored messages the run has read, kept with its state while it is parked. */
   consumedSignalIds?: () => string[];
+  /** @internal Aborts when another server may have the run's thread. The run then fails, unlike after a stop. */
+  claimLost?: AbortSignal;
 };
 
 /**

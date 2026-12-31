@@ -207,7 +207,8 @@ describe('replies of plain agents on several servers', () => {
     const chat = new Conversation();
     const a = chat.server('A');
     chat.hold('first');
-    const reply = await a.stream('first', { memory });
+    const [onError, onAbort] = [vi.fn(), vi.fn()];
+    const reply = await a.stream('first', { memory, onError, onAbort });
     await chat.waitUntilAsked('A: first');
 
     const { runId } = reply;
@@ -218,9 +219,55 @@ describe('replies of plain agents on several servers', () => {
     await store.raiseRunFence({ ...other, generation: claim.record!.generation });
 
     // Found out by the next renewal, after 5 s.
-    await expect(readAll(reply)).rejects.toThrow(`Rejected saveMessages for run ${runId}`);
+    await expectLostClaim(reply, { onError, onAbort });
     expect(await chat.savedTexts()).not.toContain('reply to first');
   }, 30_000);
+
+  /** The caller can tell it from a user's stop, as with a durable agent. */
+  async function expectLostClaim(
+    reply: Awaited<ReturnType<Agent['stream']>>,
+    { onError, onAbort }: Record<'onError' | 'onAbort', ReturnType<typeof vi.fn>>,
+  ) {
+    const parts: string[] = [];
+    for await (const { type } of reply.fullStream) parts.push(type);
+    expect(parts).toContain('error');
+    expect(parts).not.toContain('abort');
+    expect(reply.status).toBe('failed');
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(String(onError.mock.calls[0]![0].error)).toContain(`Run ${reply.runId}`);
+    expect(onAbort).not.toHaveBeenCalled();
+  }
+
+  it.each(['the model answers', 'a tool runs'] as const)(
+    'fail when storage cannot renew their claim for 15 s while %s',
+    async moment => {
+      const chat = new Conversation();
+      const finish = chat.hold('first');
+      const wait = createTool({
+        id: 'pay',
+        description: 'pay',
+        inputSchema: z.object({}),
+        execute: async () => {
+          await finish.opened;
+          return {};
+        },
+      });
+      const [a, b] = [chat.server('A', { tools: { pay: wait } }), chat.server('B')];
+      const [onError, onAbort] = [vi.fn(), vi.fn()];
+      const message = moment === 'a tool runs' ? 'pay' : 'first';
+      const reply = await a.stream(message, { memory, onError, onAbort });
+      await chat.waitUntilAsked(`A: ${message}`);
+      const workflows = (await chat.storage.getStore('workflows'))!;
+      const renew = vi.spyOn(workflows, 'renewRunOwnership').mockRejectedValue(new Error('storage is down'));
+
+      await expectLostClaim(reply, { onError, onAbort });
+
+      renew.mockRestore();
+      finish();
+      expect(await readAll(await b.stream('next', { memory }))).toBe('reply to next');
+    },
+    60_000,
+  );
 });
 
 // Suggestions and summaries are often made this way, and the ended reply may wait for the callback.

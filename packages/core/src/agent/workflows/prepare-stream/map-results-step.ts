@@ -573,7 +573,8 @@ export function createMapResultsStep<OUTPUT = undefined>({
             return;
           }
 
-          const aborted = payload.finishReason === 'aborted' || options.abortSignal?.aborted === true;
+          const isStopped = options.abortSignal?.aborted === true && !storedRun?.claimLost.aborted;
+          const aborted = payload.finishReason === 'aborted' || isStopped;
 
           if (aborted) {
             if (payload.finishReason === 'aborted') {
@@ -715,6 +716,8 @@ export function createMapResultsStep<OUTPUT = undefined>({
           await options.onError?.({ error });
         },
         onAbort: async (event: { steps: any[]; text?: string }) => {
+          // Nobody stopped the run, and onError reports it.
+          if (storedRun?.claimLost.aborted) return;
           // The loop also calls onAbort when the run's deadline passes; that run failed, and onError reports it.
           // The run's deadline still runs while onAbort does, so a slow hook must not hold the run up.
           if (options.abortSignal?.aborted) abortReport = reportAbort();
@@ -729,6 +732,7 @@ export function createMapResultsStep<OUTPUT = undefined>({
         ...(storedRun && {
           releaseThread: (outcome: 'ended' | 'parked') => storedRun.release(outcome),
           consumedSignalIds: () => storedRun.consumedSignalIds,
+          claimLost: storedRun.claimLost,
         }),
       },
       activeTools: options.activeTools,
