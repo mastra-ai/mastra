@@ -64,7 +64,7 @@ async function shutdownMastra(mastra: Mastra, drainTimeoutMs: number): Promise<v
  */
 export function handleShutdownSignals(
   mastra: Mastra,
-  { name, beforeShutdown }: { name: string; beforeShutdown: () => void | Promise<void> },
+  { name, beforeShutdown }: { name: string; beforeShutdown?: () => void | Promise<void> },
 ): void {
   if (mastra.getServer()?.handleShutdownSignals === false) return;
 
@@ -81,7 +81,7 @@ export function handleShutdownSignals(
     const logger = mastra.getLogger();
     logger.info(`Shutting down ${name}`, { signal });
     try {
-      await beforeShutdown();
+      await beforeShutdown?.();
     } catch (error) {
       logger.error(`Error while draining ${name}`, { error });
     }

@@ -425,7 +425,7 @@ On `SIGINT` or `SIGTERM`, a worker process runs [`mastra.shutdown()`](/docs/depl
 
 Workers follow the same `server` settings as the API process: `drainTimeout`, [`drain`](/reference/configuration#serverdrain), and [`handleShutdownSignals`](/reference/configuration#serverhandleshutdownsignals). Set your platform's termination grace period to at least `drainTimeout` plus 7 seconds for cleanup.
 
-With `handleShutdownSignals: false`, your config module must handle `SIGINT` and `SIGTERM` in workers too: call `mastra.shutdown()`, then exit the process. Without a handler, a worker that's a container's main process ignores `SIGTERM` until the platform kills it. In both cases `/health` keeps returning `200` during shutdown, because the worker doesn't know that it's stopping.
+With `handleShutdownSignals: false`, your config module must handle `SIGINT` and `SIGTERM` in workers too: call `mastra.shutdown()`, then exit the process. `/health` returns `503` once your handler calls `mastra.shutdown()`. Until then, or if the handler only calls `stopWorkers()`, it keeps returning `200`. Without a handler, a worker that's a container's main process ignores `SIGTERM` until the platform kills it.
 
 ### Crash recovery
 

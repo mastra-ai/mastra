@@ -10,7 +10,7 @@ export function getWorkerEntry(): string {
     import { handleShutdownSignals } from '#server/shutdown';
 
     const workerConfigToken = process.env.MASTRA_WORKER_CONFIG_TOKEN;
-    let status = 'starting';
+    let workersReady = false;
 
     const isWorkerConfigRequestAuthorized = request => {
       const authorization = request.headers.authorization;
@@ -40,18 +40,14 @@ export function getWorkerEntry(): string {
         return;
       }
 
+      const status = mastra.__shuttingDown ? 'stopping' : workersReady ? 'ready' : 'starting';
       response.statusCode = status === 'ready' ? 200 : 503;
       response.end(JSON.stringify({ status }));
     });
 
     // Registered before the workers start, so a signal during startup also shuts down cleanly.
-    handleShutdownSignals(mastra, {
-      name: 'Mastra worker',
-      beforeShutdown: () => {
-        // The health server stays open until the process exits, so probes get a 503 while runs drain.
-        status = 'stopping';
-      },
-    });
+    // The health server stays open until the process exits, so probes get a 503 while runs drain.
+    handleShutdownSignals(mastra, { name: 'Mastra worker' });
 
     const port = Number.parseInt(process.env.PORT ?? '4111', 10);
     await new Promise((resolve, reject) => {
@@ -65,12 +61,12 @@ export function getWorkerEntry(): string {
 
     try {
       await mastra.startWorkers();
-      if (status === 'starting') {
-        status = 'ready';
+      if (!mastra.__shuttingDown) {
+        workersReady = true;
         console.log('[mastra] Workers started');
       }
     } catch (error) {
-      if (status === 'starting') {
+      if (!mastra.__shuttingDown) {
         healthServer.close();
         throw error;
       }

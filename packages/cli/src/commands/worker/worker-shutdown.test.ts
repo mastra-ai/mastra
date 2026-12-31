@@ -18,9 +18,13 @@ const mastraSource = `
   const slowStart = process.env.SLOW_START === 'true';
   let finishRun;
   let failStart;
+  let shuttingDown = false;
   const run = new Promise(resolve => (finishRun = resolve));
 
   export const mastra = {
+    get __shuttingDown() {
+      return shuttingDown;
+    },
     getServer: () => settings,
     getLogger: () => ({ info() {}, warn: log, error: (message, { error }) => log(message + ': ' + error.message) }),
     async startWorkers() {
@@ -32,17 +36,17 @@ const mastraSource = `
       log('workers stopped');
     },
     async shutdown(options) {
+      shuttingDown = true;
       log('shutdown ' + JSON.stringify(options));
       // Like closing storage while startWorkers() still reads from it.
       failStart?.(new Error('storage closed'));
-      if (!slowStart) await run;
+      await run;
       log('shutdown finished');
     },
   };
 
   if (settings.handleShutdownSignals === false) {
     process.once('SIGTERM', async () => {
-      log('own handler');
       await mastra.shutdown({ drainTimeout: 1 });
       process.exit(0);
     });
@@ -121,15 +125,19 @@ describe('worker process on SIGTERM', () => {
     expect(output).toContain('shutdown finished');
   });
 
-  it('finishes shutting down when startup fails meanwhile, and logs why it failed', async () => {
-    const { worker, exit } = startWorker({}, { SLOW_START: 'true' });
+  it.each([
+    { handler: 'the built-in handler', settings: {} },
+    { handler: 'your own handler', settings: { handleShutdownSignals: false } },
+  ])('finishes shutting down with $handler when startup fails meanwhile, and logs why', async ({ settings }) => {
+    const { worker, exit } = startWorker(settings, { SLOW_START: 'true' });
     await waitForOutput('starting');
 
     sendSigterm(worker);
+    await waitForOutput('Workers failed to start: storage closed');
+    worker.stdin!.write('finish run');
 
     await expect(exit).resolves.toEqual([0, null]);
     expect(output).toContain('shutdown finished');
-    expect(output).toContain('Workers failed to start: storage closed');
     expect(output).not.toContain('[mastra] Workers started');
   });
 
@@ -138,7 +146,10 @@ describe('worker process on SIGTERM', () => {
     await waitForOutput('[mastra] Workers started');
 
     sendSigterm(worker);
-    await waitForOutput('own handler');
+    await waitForOutput('shutdown {"drainTimeout":1}');
+    const health = await fetch(`http://127.0.0.1:${port}/health`);
+    expect(health.status).toBe(503);
+    await expect(health.json()).resolves.toEqual({ status: 'stopping' });
     worker.stdin!.write('finish run');
 
     await expect(exit).resolves.toEqual([0, null]);
