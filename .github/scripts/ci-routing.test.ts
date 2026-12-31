@@ -396,6 +396,10 @@ describe('major version approval', () => {
     expect(jobs['check-major-bump'].if).toContain(gate);
   });
 
+  test('can react to pull request comments', () => {
+    expect(jobs['verify-approval'].permissions).toMatchObject({ issues: 'write', 'pull-requests': 'write' });
+  });
+
   test("accepts only the workflow's own reaction", async () => {
     expect(await check(bot)).not.toHaveBeenCalled();
     expect(await check({ type: 'User', login: 'someone' })).toHaveBeenCalledWith(
