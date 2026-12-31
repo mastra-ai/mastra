@@ -164,7 +164,7 @@ Shutdown then hands back the agent thread runs the process still holds:
 
 - A run still executing is aborted, so it starts no further steps. Clients watching the thread from other processes see it end, and its partial response isn't saved.
 - A run waiting on a tool approval or suspension stays suspended and can be resumed from another process. A tool call from the same step that's still executing is aborted first, like a run still executing.
-- The thread is given back right away, so another process can start a run on it. For [threads in shared storage](/docs/signals/running-across-processes#threads-in-shared-storage), the storage also rejects what an aborted run still tries to save, for example from a tool call that ignores the abort. A [thread lease](/docs/signals/running-across-processes#thread-ownership-and-leases) is kept until it expires when an aborted run doesn't stop in time, or when the lease backend doesn't answer or fails the release.
+- The thread is given back right away, so another process can start a run on it. A [thread lease](/docs/signals/running-across-processes#thread-ownership-and-leases) is kept until it expires when an aborted run doesn't stop in time, or when the lease backend doesn't answer or fails the release.
 
 Handing runs back can take up to about 1.5 seconds past the drain timeout.
 

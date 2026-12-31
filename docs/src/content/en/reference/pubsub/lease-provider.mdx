@@ -11,7 +11,7 @@ packages:
 
 [Durable agents](/docs/harness/durable-agents#run-ownership) also claim each run through a lease when the workflows store doesn't support run fencing, so crash recovery can tell whether another process still drives the run.
 
-Thread leases are legacy, because agents coordinate [threads in shared storage](/docs/signals/running-across-processes#threads-in-shared-storage) without them. Inngest agents, and durable agents on other storage, still take one. Other uses of `LeaseProvider`, such as the run claim above, aren't legacy.
+Thread leases are legacy. Only Inngest agents, and durable agents on storage that can't [share threads](/docs/signals/running-across-processes#threads-in-shared-storage), use them. Other uses of `LeaseProvider`, such as the run claim above, aren't legacy.
 
 Leasing is separate from pub/sub. A `LeaseProvider` implementation needs actual lock coordination, whether through an atomic Redis operation such as `SET` or Lua or through an in-memory map for a single process. For backends that omit leasing, the signals runtime preserves single-process behavior with a no-op provider.
 
