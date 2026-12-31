@@ -1,5 +1,6 @@
 import { PubSub, streamTopicIdleTtlMs } from '@mastra/core/events';
 import type { Event, EventCallback, LeaseProvider, PubSubDeliveryMode, SubscribeOptions } from '@mastra/core/events';
+import { TimeoutError } from '@valkey/valkey-glide';
 import { createClient, isLoadingError, isTransientError } from './client.js';
 import type { ValkeyClientOptions, ValkeyClientType } from './client.js';
 
@@ -19,6 +20,12 @@ const PUBLISH_RETRY_BUDGET_MS = 120_000;
 const PUBLISH_RETRY_DELAY_MS = 250;
 /** The longest delay a Node timer accepts. */
 const MAX_TIMER_MS = 2_147_483_647;
+/**
+ * How long close() waits for an unreachable server while it stops its readers
+ * and removes their private groups. Long enough for a client to reconnect
+ * after a short outage.
+ */
+const CLOSE_TIMEOUT_MS = 2_500;
 
 /**
  * Heartbeat: reset a pending entry's idle time only if this consumer still
@@ -179,6 +186,23 @@ const DESTROY_GROUP_AND_TRIM_SCRIPT = `${STREAM_LUA}
   local oldest = oldest_needed(KEYS[1], false)
   if not oldest then return 0 end
   return redis.call("XTRIM", KEYS[1], "MINID", oldest)
+`;
+
+/**
+ * Recreate a group whose stream or group was deleted, and refresh the TTL.
+ * A stream that is gone starts over, so every entry it gets is new: read it
+ * from the start. The last delivered id would skip an event published within
+ * the same millisecond, because the new stream can give it that id again.
+ * KEYS[1] stream, ARGV[1] group, ARGV[2] where to continue in a stream that
+ * still exists, ARGV[3] idle TTL ms (0 = none). A group a sibling already
+ * recreated is left as it is. Returns 1 if the stream was gone, else 0.
+ */
+const RECREATE_GROUP_SCRIPT = `
+  local gone = redis.call("EXISTS", KEYS[1]) == 0
+  local created = redis.pcall("XGROUP", "CREATE", KEYS[1], ARGV[1], gone and "0" or ARGV[2], "MKSTREAM")
+  if created.err and not string.find(created.err, "BUSYGROUP", 1, true) then return created end
+  if tonumber(ARGV[3]) > 0 then redis.call("PEXPIRE", KEYS[1], ARGV[3]) end
+  return gone and 1 or 0
 `;
 
 /**
@@ -494,6 +518,9 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
   #localCallbacks: Map<string, Map<EventCallback, Set<ReturnType<typeof setTimeout>>>> = new Map();
   #localRetryPolicies = new WeakMap<Set<ReturnType<typeof setTimeout>>, readonly string[]>();
   #closed = false;
+  #closeLimitPassed = false;
+  /** Called when the time limit of close() passes; see #withinCloseLimit. */
+  #closeLimitWaiters: Set<() => void> = new Set();
   /** Set once close() has drained publishes and is about to release the writer. */
   #writerReleased = false;
   #evictionPolicyChecked = false;
@@ -722,6 +749,26 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
       return this.#writeClient.xGroupDestroy(streamKey, group);
     }
     return this.#writeClient.eval(DESTROY_GROUP_AND_TRIM_SCRIPT, { keys: [streamKey], arguments: [group] });
+  }
+
+  /**
+   * Destroy a stopped reader's private group. GLIDE gives up on a command after
+   * `requestTimeout`, so while close() still waits it is sent again: destroying
+   * a group twice changes nothing.
+   */
+  async #removeFanoutGroup(sub: Subscription): Promise<void> {
+    const destroy = async () => {
+      for (;;) {
+        try {
+          return await this.#destroyFanoutGroup(sub.topic, sub.streamKey, sub.group);
+        } catch (err) {
+          const unanswered = isTransientError(err) || err instanceof TimeoutError;
+          if (!unanswered || !this.#closed || this.#closeLimitPassed) throw err;
+          await new Promise(resolve => setTimeout(resolve, 100));
+        }
+      }
+    };
+    await this.#withinCloseLimit(destroy());
   }
 
   async publish(
@@ -1051,7 +1098,7 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
     }
     // `skipThrough` stays set: the reader may still be dispatching a batch read
     // before this member joined (already replayed), or lagging behind a
-    // `latest` member's starting point. clearTopic resets it.
+    // `latest` member's starting point. resetPosition clears it.
     member.joining = undefined;
   }
 
@@ -1382,7 +1429,9 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
     // previous order) returns before the server releases the blocked read, which
     // can then observe the group vanish below and log NOGROUP
     // (mastra-ai/mastra#31465). Never issue commands on the blocked reader itself.
-    const unblocked = await this.#unblockReader(sub);
+    // From here on, close() stops waiting for a server that does not answer.
+    let unblocked = false;
+    await this.#withinCloseLimit(this.#unblockReader(sub).then(result => (unblocked = result)));
 
     // No-hang fallback: an unbounded read (blockMs: 0) never returns on its own,
     // and a missing/denied CLIENT ID or an UNBLOCK that reported "not blocked"
@@ -1397,7 +1446,7 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
 
     if (sub.loop) {
       try {
-        await sub.loop;
+        await this.#withinCloseLimit(sub.loop);
       } catch (err) {
         // loop exits naturally when the read is interrupted; surface only at debug.
         this.#logger?.debug?.('valkey-streams: read loop exited with error', {
@@ -1408,7 +1457,7 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
     }
 
     // Clearing the timer prevents future claims, but an issued claim still owns work.
-    await sub.reclaimLoop;
+    if (sub.reclaimLoop) await this.#withinCloseLimit(sub.reclaimLoop);
 
     // Close the reader (the fallback above may already have) before destroying
     // its private group, so no read is pending against a group we are deleting.
@@ -1417,7 +1466,7 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
     // For fan-out, drop the private group entirely so the stream can be reclaimed.
     if (!sub.isGrouped) {
       try {
-        await this.#destroyFanoutGroup(sub.topic, sub.streamKey, sub.group);
+        await this.#removeFanoutGroup(sub);
       } catch (err) {
         this.#logger?.debug?.('valkey-streams: xGroupDestroy failed', {
           topic: sub.topic,
@@ -1528,11 +1577,7 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
       // Attached subscribers therefore recover this known-new stream from its
       // beginning instead of anchoring past newly published entries.
       for (const sub of this.#subscriptions.values()) {
-        if (sub.topic === topic) {
-          sub.lastId = undefined;
-          sub.groupAnchor = '0';
-          for (const member of sub.members.values()) member.skipThrough = undefined;
-        }
+        if (sub.topic === topic) resetPosition(sub);
       }
     } catch (err) {
       // warn, not debug: a failed delete means the memory leak clearTopic
@@ -1718,6 +1763,27 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
     return isLoadingError(error);
   }
 
+  /** Let #withinCloseLimit give up CLOSE_TIMEOUT_MS from now. */
+  #startCloseLimit(): ReturnType<typeof setTimeout> {
+    return setTimeout(() => {
+      this.#closeLimitPassed = true;
+      for (const giveUp of this.#closeLimitWaiters) giveUp();
+    }, CLOSE_TIMEOUT_MS);
+  }
+
+  /** Wait for `work`, but not past the time limit of a close(). Returns whether it settled. */
+  async #withinCloseLimit(work: Promise<unknown>): Promise<boolean> {
+    let giveUp!: () => void;
+    const limit = new Promise<boolean>(resolve => (giveUp = () => resolve(false)));
+    if (this.#closeLimitPassed) giveUp();
+    this.#closeLimitWaiters.add(giveUp);
+    try {
+      return await Promise.race([work.then(() => true), limit]);
+    } finally {
+      this.#closeLimitWaiters.delete(giveUp);
+    }
+  }
+
   /**
    * Disconnect all clients and stop all subscription loops.
    */
@@ -1731,16 +1797,21 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
       }
     }
     this.#localCallbacks.clear();
+    const cleanupTimer = this.#startCloseLimit();
 
     // Let in-flight subscribes finish registering before the snapshot below,
     // so a subscription that lands mid-close is torn down rather than leaked.
     // Abandoned setups are in #teardowns and settle here too: a failed one adds
     // the teardown of its private group, which the wait below must see.
     if (this.#pendingSubscribes.size > 0 || this.#teardowns.size > 0) {
-      await Promise.allSettled([
+      const setups = Promise.allSettled([
         ...this.#pendingSubscribes.values(),
         ...[...this.#teardowns.values()].flatMap(teardowns => [...teardowns]),
       ]);
+      if (!(await this.#withinCloseLimit(setups))) {
+        // Too late to wait: whatever still finishes discards what it built.
+        for (const attempt of this.#pendingAttempts.values()) attempt.cancelled = true;
+      }
     }
 
     // Walk the actual subscriptions and pass the original topic through so
@@ -1751,10 +1822,12 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
     // An unsubscribe the caller did not await has already left #subscriptions,
     // but its teardown still needs the writer to unblock its reader and drop
     // its fan-out group.
-    await Promise.allSettled([...this.#teardowns.values()].flatMap(teardowns => [...teardowns]));
+    const teardowns = [...this.#teardowns.values()].flatMap(started => [...started]);
+    await this.#withinCloseLimit(Promise.allSettled(teardowns));
     if (this.#pendingRedeliveries.size > 0) {
-      await Promise.allSettled([...this.#pendingRedeliveries]);
+      await this.#withinCloseLimit(Promise.allSettled([...this.#pendingRedeliveries]));
     }
+    clearTimeout(cleanupTimer);
 
     // Let publishes that were accepted before close() reach the stream. A
     // workflow's terminal event is often the last thing written before
@@ -1764,12 +1837,16 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
 
     this.#writerReleased = true;
     if (this.#writeClient.isOpen) {
+      const quitTimer = this.#startCloseLimit();
       try {
-        await this.#writeClient.quit();
+        // A writer that is still connecting closes once it has connected.
+        await this.#withinCloseLimit(this.#writeClient.quit());
       } catch (err) {
         this.#logger?.debug?.('valkey-streams: writer quit failed', {
           err: err instanceof Error ? err.message : err,
         });
+      } finally {
+        clearTimeout(quitTimer);
       }
     }
   }
@@ -1794,36 +1871,24 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
           // Recreate the group after the last delivered stream entry so events
           // published during recovery remain visible. Before the first delivery,
           // preserve the subscription's original earliest/latest anchor.
-          const recoveryAnchor = sub.lastId ?? sub.groupAnchor;
-          const recoveryTtlMs = this.#idleTtlFor(sub.topic);
           try {
-            if (recoveryTtlMs > 0) {
-              // MKSTREAM recreates an (empty) stream key, so the TTL must be
-              // stamped in the same MULTI — a detached PEXPIRE that fails or is
-              // skipped would leave an abandoned-but-recreated topic lingering
-              // forever with no further write to self-heal it. Note that when
-              // the group already exists (a sibling won the race), exec()
-              // throws a MultiErrorReply whose message does NOT contain
-              // "BUSYGROUP" — it lives in err.replies — while the PEXPIRE in
-              // the same transaction still applies, so the TTL is refreshed
-              // even on that path.
-              await this.#writeClient
-                .multi()
-                .xGroupCreate(sub.streamKey, sub.group, recoveryAnchor, { MKSTREAM: true })
-                .pExpire(sub.streamKey, recoveryTtlMs)
-                .exec();
-            } else {
-              await this.#writeClient.xGroupCreate(sub.streamKey, sub.group, recoveryAnchor, { MKSTREAM: true });
-            }
+            // One script, because MKSTREAM recreates an (empty) stream key: a
+            // detached PEXPIRE that fails or is skipped would leave an
+            // abandoned topic lingering with no further write to self-heal it.
+            const streamWasGone = await this.#writeClient.eval(RECREATE_GROUP_SCRIPT, {
+              keys: [sub.streamKey],
+              arguments: [sub.group, sub.lastId ?? sub.groupAnchor, String(this.#idleTtlFor(sub.topic))],
+            });
+            if (streamWasGone === 1) resetPosition(sub);
             this.#logger?.debug?.('valkey-streams: recreated consumer group after NOGROUP', {
               topic: sub.topic,
               group: sub.group,
             });
           } catch (recreateErr) {
-            const rmsg = errorText(recreateErr);
-            if (!rmsg.includes('BUSYGROUP')) {
-              this.#logger?.debug?.('valkey-streams: consumer group re-create failed', { topic: sub.topic, err: rmsg });
-            }
+            this.#logger?.debug?.('valkey-streams: consumer group re-create failed', {
+              topic: sub.topic,
+              err: errorText(recreateErr),
+            });
           }
         } else {
           this.#logger?.debug?.('valkey-streams: xReadGroup failed', {
@@ -2344,4 +2409,11 @@ interface Subscription {
   // message whose original delivery is still in flight (self-redelivery).
   // `expire` is the timeout path's atomic nack-if-still-owned.
   inFlight: Map<string, { since: number; expire: () => Promise<void> }>;
+}
+
+/** The stream is gone: a new one can reuse old ids, so no earlier position holds for it. */
+function resetPosition(sub: Subscription): void {
+  sub.lastId = undefined;
+  sub.groupAnchor = '0';
+  for (const member of sub.members.values()) member.skipThrough = undefined;
 }
