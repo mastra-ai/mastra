@@ -1399,7 +1399,7 @@ describe('repo-backed thread sessions (resolveResourceId)', () => {
 
   const resolveArgs = (thread = { id: 'slack:C-1:1700.42' }) => ({
     platform: 'slack',
-    thread: { adapter: { name: 'slack' }, ...thread } as any,
+    thread: thread as any,
     message: makeMessage('T-1'),
     defaultResourceId: 'slack:U-sender',
   });
@@ -1473,18 +1473,6 @@ describe('repo-backed thread sessions (resolveResourceId)', () => {
       expect(deps.sourceControl.sessions.create).toHaveBeenCalledWith(expect.objectContaining({ branch }));
     },
   );
-
-  it.each(['slack:D-1', 'slack:C-1'])("keeps %s's slash commands off its top-level conversation's branch", async id => {
-    const branches = [];
-    for (const threadId of [`${id}:`, id]) {
-      const deps = makeResolverDeps();
-      const thread = { id: threadId, channelId: id };
-      await createChannelResourceIdResolver(deps, started)(resolveArgs(thread) as any);
-      branches.push(deps.sourceControl.sessions.create.mock.calls[0]![0].branch);
-    }
-    const channel = id.split(':')[1];
-    expect(branches).toEqual([`slack/${channel}`, `slack/command-${channel}`]);
-  });
 
   it.each([
     { whose: "the sender's organization", orgId: 'org-1', project: 'fp-alerts' },

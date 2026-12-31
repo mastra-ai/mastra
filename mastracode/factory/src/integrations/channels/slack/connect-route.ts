@@ -293,10 +293,9 @@ export function createSlackConnectRoutes(deps: {
 
         const replay = parseReplayState(tenant.replay);
         if (onAccountLinked && replay) {
-          void onAccountLinked(
-            { platform: 'slack', externalTeamId: teamId, externalUserId: slackUserId },
-            replay,
-          ).catch(error => console.warn('[slack] Could not pick up the message sent before connecting:', error));
+          void onAccountLinked({ platform: 'slack', externalTeamId: teamId, externalUserId: slackUserId }, replay).catch(
+            error => console.warn('[slack] Could not pick up the message sent before connecting:', error),
+          );
         }
 
         const successPath = tenant.factoryProjectId

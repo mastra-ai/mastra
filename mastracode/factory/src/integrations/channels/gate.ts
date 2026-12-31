@@ -12,20 +12,13 @@ import { prepareSessionRunContext } from '../subscription-session.js';
 
 import type {
   ChannelPlatform,
-  GateThread,
   HandlerMessage,
+  HandlerThread,
   MessageFactories,
   StoredThread,
   ThreadProject,
 } from './platform.js';
-import {
-  channelThreadSessionId,
-  configuredSourceControls,
-  findStoredThread,
-  restoreDmSession,
-  retireCommandThread,
-  UNCLAIMED_SESSION,
-} from './sessions.js';
+import { channelThreadSessionId, configuredSourceControls, findStoredThread, UNCLAIMED_SESSION } from './sessions.js';
 
 /**
  * Resolve the web-UI origin for links humans open in a browser (Connect card,
@@ -80,7 +73,7 @@ export async function resolveLinkedSender(
     addressed = true,
     retry,
   }: {
-    thread: GateThread;
+    thread: HandlerThread;
     message: HandlerMessage;
     /** Whether the sender addressed the agent (mention or DM). */
     addressed?: boolean;
@@ -120,7 +113,7 @@ export async function resolveLinkedSender(
   return { status: 'blocked' };
 }
 
-export const retryHint = (thread: Pick<GateThread, 'isDM'>) => (thread.isDM ? 'message me again' : 'mention me again');
+export const retryHint = (thread: HandlerThread) => (thread.isDM ? 'message me again' : 'mention me again');
 
 /**
  * The "connect your account" card. The link is deliberately identity-free:
@@ -130,7 +123,7 @@ export const retryHint = (thread: Pick<GateThread, 'isDM'>) => (thread.isDM ? 'm
 function buildConnectCard(
   publicUrl: string,
   platform: Pick<ChannelPlatform, 'id' | 'name'>,
-  thread: GateThread,
+  thread: HandlerThread,
   { mentionUserId, replay, retry = retryHint(thread) }: { mentionUserId?: string; replay?: ReplayRef; retry?: string },
 ) {
   const greeting = mentionUserId && !thread.isDM ? `${thread.mentionUser(mentionUserId)} ` : '';
@@ -180,7 +173,7 @@ export async function resolveFactoryForLink(
     key,
     retry = retryHint(thread),
   }: {
-    thread: GateThread;
+    thread: HandlerThread;
     link: ChannelAccountLink;
     key: ChannelAccountLinkKey;
     /** What the card tells them to do once they've picked; messaging again by default. */
@@ -240,23 +233,20 @@ type RunFactory = { kind: 'none' } | { kind: 'new-thread' } | { kind: 'session';
 type ExistingSessionOwnerContext =
   { status: 'ready'; runFactory: RunFactory } | { status: 'organization-mismatch' } | { status: 'access-denied' };
 
+/** Check a linked sender against the session their conversation already has, if any. */
 async function prepareExistingSessionOwnerContext(
   integration: IntegrationContext,
-  platform: Pick<ChannelPlatform, 'id' | 'name'>,
-  thread: GateThread,
+  platform: Pick<ChannelPlatform, 'name'>,
+  thread: HandlerThread,
   ctx: ChannelHandlerContext,
+  link: ChannelAccountLink,
   options: {
-    expectedOrgId?: string;
-    senderUserId?: string;
     requireStoredThread: boolean;
     /** Already looked up by the caller; `null` means it doesn't exist. */
     storedThread?: StoredThread | null;
-    /** How many stored threads without a session row may be retired to get to a usable one. */
-    retirable?: number;
   },
 ): Promise<ExistingSessionOwnerContext> {
   const sourceControls = configuredSourceControls(integration);
-  const workItems = integration.runtime?.workItems;
   if (sourceControls.length === 0 && !options.requireStoredThread) {
     return { status: 'ready', runFactory: { kind: 'none' } };
   }
@@ -272,7 +262,19 @@ async function prepareExistingSessionOwnerContext(
   if (sourceControls.length === 0 || storedThread.resourceId.startsWith('channel:')) {
     return { status: 'ready', runFactory: { kind: 'none' } };
   }
-  const sessions = createSourceControlSessionLookup(sourceControls);
+  return prepareRepoBackedSession(integration, platform, storedThread, ctx, link);
+}
+
+/** Check the sender against a repo-backed thread's session, and run as that session's owner. */
+async function prepareRepoBackedSession(
+  integration: IntegrationContext,
+  platform: Pick<ChannelPlatform, 'name'>,
+  storedThread: StoredThread,
+  ctx: ChannelHandlerContext,
+  link: ChannelAccountLink,
+): Promise<ExistingSessionOwnerContext> {
+  const workItems = integration.runtime?.workItems;
+  const sessions = createSourceControlSessionLookup(configuredSourceControls(integration));
   const memory = await ctx.mastra?.getStorage()?.getStore('memory');
   const resolved = await channelThreadSessionId(
     sessions,
@@ -282,41 +284,22 @@ async function prepareExistingSessionOwnerContext(
   );
   if (resolved === UNCLAIMED_SESSION) return { status: 'access-denied' };
   const sessionId = resolved ?? storedThread.resourceId;
-  let sessionRow = await sessions.getBySessionId(sessionId);
-  const { expectedOrgId, senderUserId } = options;
-  if (!sessionRow && expectedOrgId && senderUserId) {
-    const sender = { orgId: expectedOrgId, userId: senderUserId };
-    await restoreDmSession(integration, platform, thread, storedThread, sender);
-    sessionRow = await sessions.getBySessionId(sessionId);
-  }
-  if (
-    sessionRow &&
-    sessionRow.orgId === options.expectedOrgId &&
-    sessionRow.visibility === 'private' &&
-    sessionRow.userId !== options.senderUserId
-  ) {
+  const sessionRow = await sessions.getBySessionId(sessionId);
+  const { orgId, userId } = link;
+  if (sessionRow && sessionRow.orgId === orgId && sessionRow.visibility === 'private' && sessionRow.userId !== userId) {
     return { status: 'access-denied' };
   }
-  if (!expectedOrgId) {
+  if (!orgId) {
     throw new Error(
       `Could not authorize the owner of ${platform.name} Factory session ${sessionId}: the sender's account link has no organization.`,
     );
-  }
-  const { retirable = 0 } = options;
-  if (!sessionRow && retirable > 0 && (await retireCommandThread(integration, ctx.mastra, storedThread, sessions))) {
-    // Whatever thread is found next goes through every check above.
-    return prepareExistingSessionOwnerContext(integration, platform, thread, ctx, {
-      ...options,
-      storedThread: undefined,
-      retirable: retirable - 1,
-    });
   }
 
   const preparation = await prepareSessionRunContext(
     ctx.requestContext,
     sessionId,
     { sessions },
-    { expectedOrgId: options.expectedOrgId },
+    { expectedOrgId: orgId },
   );
   if (preparation === 'organization-mismatch') return { status: preparation };
   if (preparation !== 'prepared') {
@@ -330,7 +313,7 @@ async function prepareExistingSessionOwnerContext(
   if (!sessionFactoryId) return { status: 'ready', runFactory: { kind: 'none' } };
   const resolve = async () => {
     const binding = await threadRunBinding(workItems, {
-      orgId: expectedOrgId,
+      orgId,
       resourceId: storedThread.resourceId,
       sessionId,
       threadId: storedThread.id,
@@ -338,6 +321,60 @@ async function prepareExistingSessionOwnerContext(
     return binding?.factoryProjectId ?? sessionFactoryId;
   };
   return { status: 'ready', runFactory: { kind: 'session', resolve } };
+}
+
+/** The projects a linked sender's run concerns; `ungated` when Factory routing isn't configured. */
+type RunRoute =
+  { status: 'ungated' } | { status: 'blocked' } | { status: 'resolved'; runProjectId: string; homeProjectId?: string };
+
+/**
+ * A thread with a project of its own routes there, as the resource resolver
+ * does, without asking the sender for a default; other threads use the sender's default.
+ */
+async function routeRun(
+  integration: IntegrationContext,
+  platform: Pick<ChannelPlatform, 'name'>,
+  {
+    thread,
+    link,
+    key,
+    project,
+    retry,
+  }: {
+    thread: HandlerThread;
+    link: ChannelAccountLink;
+    key: ChannelAccountLinkKey;
+    project?: ThreadProject | null;
+    retry?: string;
+  },
+): Promise<RunRoute> {
+  const { projects } = integration.storage;
+  if (projects && project && project.orgId === link.orgId) {
+    const threadProject = await projects.get({ orgId: project.orgId, id: project.factoryProjectId });
+    if (threadProject) {
+      // The sender's own project stays their home, even when the thread's project routes the run.
+      return { status: 'resolved', runProjectId: threadProject.id, homeProjectId: link.defaultFactoryProjectId };
+    }
+  }
+  const route = await resolveFactoryForLink(integration, platform, { thread, link, key, retry });
+  if (route.status !== 'resolved') return route;
+  return { status: 'resolved', runProjectId: route.factoryProjectId, homeProjectId: route.factoryProjectId };
+}
+
+function messageFactories(
+  { storage: { projects } }: IntegrationContext,
+  link: ChannelAccountLink,
+  runFactory: RunFactory,
+  route: RunRoute,
+): MessageFactories {
+  if (!projects || route.status !== 'resolved') return {};
+  const { runProjectId, homeProjectId } = route;
+  const load = async (id: string) => (await projects.get({ orgId: link.orgId ?? '', id })) ?? undefined;
+  const factories: MessageFactories = {};
+  if (runFactory.kind === 'session') factories.run = async () => load(await runFactory.resolve());
+  if (runFactory.kind === 'new-thread') factories.run = () => load(runProjectId);
+  if (homeProjectId) factories.home = () => load(homeProjectId);
+  return factories;
 }
 
 /** A sender who may run: their link, unless account linking isn't configured, and the Factories involved. */
@@ -355,26 +392,24 @@ export interface GatedSender {
 export async function gateDispatch(
   integration: IntegrationContext,
   platform: Pick<ChannelPlatform, 'id' | 'name' | 'accountScope'>,
-  thread: GateThread,
+  thread: HandlerThread,
   message: HandlerMessage,
   ctx: ChannelHandlerContext,
   options: {
     requireStoredThread: boolean;
     storedThread?: StoredThread | null;
-    retirable?: number;
     addressed?: boolean;
     retry?: string;
     /** The project this thread belongs to; it routes the run for a same-org sender. */
     project?: ThreadProject | null;
   },
 ): Promise<GatedSender | null> {
-  const { projects } = integration.storage;
-  const { addressed, retry } = options;
+  const { addressed, retry, project } = options;
   const sender = await resolveLinkedSender(integration, platform, { thread, message, addressed, retry });
   if (sender.status === 'blocked') return null;
   if (sender.status === 'ungated') return { factories: {} };
   // Linked senders must also route to a Factory project before a run starts.
-  const { link } = sender;
+  const { link, key } = sender;
   // Stamp the tenant on the run's request context — the single seam
   // `resolveCredentialStore` reads to load this sender's model credentials.
   // This belongs to the link, not to the routing: a linked sender whose
@@ -382,13 +417,7 @@ export async function gateDispatch(
   // stamping only in the routed branch would silently run them on default
   // credentials.
   ctx.requestContext.set('user', { id: link.userId, organizationId: link.orgId });
-  const ownerContext = await prepareExistingSessionOwnerContext(integration, platform, thread, ctx, {
-    expectedOrgId: link.orgId,
-    senderUserId: link.userId,
-    requireStoredThread: options.requireStoredThread,
-    storedThread: options.storedThread,
-    retirable: options.retirable,
-  });
+  const ownerContext = await prepareExistingSessionOwnerContext(integration, platform, thread, ctx, link, options);
   if (ownerContext.status === 'access-denied') {
     await thread.post('This private Factory session belongs to another user.');
     return null;
@@ -403,15 +432,7 @@ export async function gateDispatch(
   // fails the run until that user happens to hit the web UI.
   await primeTenantCredentialsForRequestContext(ctx.requestContext);
 
-  // A thread with a project of its own routes there, as the resource resolver
-  // does, without asking the sender for a default; other threads use the sender's default.
-  const threadProject =
-    options.project && options.project.orgId === link.orgId && projects
-      ? await projects.get({ orgId: link.orgId, id: options.project.factoryProjectId })
-      : null;
-  const route: FactoryRouteResult = threadProject
-    ? { status: 'resolved', factoryProjectId: threadProject.id }
-    : await resolveFactoryForLink(integration, platform, { thread, link, key: sender.key, retry });
+  const route = await routeRun(integration, platform, { thread, link, key, project, retry });
   if (route.status === 'blocked') return null;
   if (route.status === 'resolved' && link.orgId) {
     // The model runs with the session owner's credentials, but Factory tools
@@ -419,27 +440,5 @@ export async function gateDispatch(
     ctx.requestContext.set(FACTORY_SLACK_SENDER_KEY, { userId: link.userId, orgId: link.orgId });
     ctx.requestContext.set(FACTORY_INTERACTIVE_KEY, true);
   }
-  const { runFactory } = ownerContext;
-  const factoryId =
-    runFactory.kind === 'session'
-      ? runFactory.resolve
-      : runFactory.kind === 'new-thread' && route.status === 'resolved'
-        ? async () => route.factoryProjectId
-        : undefined;
-  const orgId = link.orgId ?? '';
-  const loadFactory = (id: () => Promise<string>) =>
-    projects ? async () => (await projects.get({ orgId, id: await id() })) ?? undefined : undefined;
-  // The sender's own project stays their home, even when the thread's project routes the run.
-  const homeId = threadProject
-    ? link.defaultFactoryProjectId
-    : route.status === 'resolved'
-      ? route.factoryProjectId
-      : undefined;
-  return {
-    link,
-    factories: {
-      run: factoryId && loadFactory(factoryId),
-      home: homeId ? loadFactory(async () => homeId) : undefined,
-    },
-  };
+  return { link, factories: messageFactories(integration, link, ownerContext.runFactory, route) };
 }

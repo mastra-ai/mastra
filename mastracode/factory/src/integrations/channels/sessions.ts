@@ -20,10 +20,12 @@ import {
 import { readRequestContextOrgId, seedSessionOrg } from '../../session/org-seed.js';
 import { isRunBound, memoryResourceOf, sessionStampCounts, threadRunBinding } from '../../session/session-threads.js';
 import type { SessionRunBindings } from '../../session/session-threads.js';
+import type { ChannelAccountLink } from '../../storage/domains/channel-identity/base.js';
+import type { FactoryProjectsStorage } from '../../storage/domains/projects/base.js';
 import type { SourceControlStorageHandle } from '../../storage/domains/source-control/base.js';
 import type { IntegrationContext } from '../base.js';
 
-import type { ChannelPlatform, GateThread, StoredThread } from './platform.js';
+import type { ChannelPlatform, HandlerThread, StoredThread, ThreadProject } from './platform.js';
 
 /** Shared by every platform. `rules/public-failure-reason.ts` reads this class name, so it stays. */
 class SlackSessionStartError extends Error {}
@@ -44,7 +46,7 @@ export function configuredSourceControls({ storage }: IntegrationContext): reado
  */
 export async function findStoredThread(
   mastra: Mastra | undefined,
-  thread: Pick<GateThread, 'id' | 'channelId' | 'adapter'>,
+  thread: Pick<HandlerThread, 'id' | 'channelId' | 'adapter'>,
 ): Promise<StoredThread | null> {
   const store = await mastra?.getStorage()?.getStore('memory');
   const { threads } = (await store?.listThreads({
@@ -60,32 +62,6 @@ export async function findStoredThread(
   return threads[0] ?? null;
 }
 
-/** How many dead threads one command may retire. Two commands sent at once leave one behind. */
-export const MAX_RETIRED_THREADS = 5;
-
-/**
- * Take a command's conversation away from a stored thread that has no session row, so the command
- * can start over: a channel has a single command thread, and would refuse commands for good. The
- * thread and its messages stay stored, and no new session gets them. Returns whether it did.
- */
-export async function retireCommandThread(
-  { controller }: Pick<IntegrationContext, 'controller'>,
-  mastra: Mastra | undefined,
-  thread: StoredThread,
-  sessions: ReturnType<typeof createSourceControlSessionLookup>,
-): Promise<boolean> {
-  const { channel_ownerId: owner, factorySessionId: stamped } = thread.metadata ?? {};
-  // Another agent sharing this storage; core never runs our commands in its threads.
-  if (owner !== undefined && owner !== controller?.id) return false;
-  // Its session exists but doesn't claim it, for example while it changes visibility.
-  if (typeof stamped === 'string' && (await sessions.getBySessionId(stamped))) return false;
-  const store = await mastra?.getStorage()?.getStore('memory');
-  if (!store) return false;
-  // Storage merges metadata, so a key left out would stay. Core takes an empty id as no channel.
-  await store.patchThread({ id: thread.id, metadata: { channel_externalThreadId: '' } });
-  return true;
-}
-
 /**
  * Deterministic per-thread branch name: `{platform id}/{last thread id segment}`
  * with characters outside the sandbox git-ref allow-list (`[A-Za-z0-9_./-]`,
@@ -95,69 +71,59 @@ export async function retireCommandThread(
  * Top-level Slack conversations leave the threadTs empty, and a bare `slack/`
  * is not a valid git ref. Fall back to the last non-empty segment (the channel
  * id): one deterministic branch per top-level conversation.
- *
- * Core keeps a channel's slash commands in a thread of their own, whose id is the bare channel id.
- * They get a branch of their own too: sharing the top-level conversation's would give two threads
- * one session, and the second thread would be stored without any.
  */
-function threadBranch(platform: Pick<ChannelPlatform, 'id'>, thread: Pick<GateThread, 'id' | 'channelId'>): string {
-  const segments = thread.id.split(':');
-  const tail = segments.findLast(segment => segment.length > 0) ?? thread.id;
-  const command = thread.id === thread.channelId ? 'command-' : '';
-  return `${platform.id}/${command}${tail.replace(/[^A-Za-z0-9_/-]/g, '-')}`;
-}
-
-/** The SDK leaves `isDM` unset on a slash command's channel, so the adapter decides. */
-export function isDirectMessage(thread: Pick<GateThread, 'id' | 'adapter' | 'isDM'>): boolean {
-  return thread.adapter.isDM?.(thread.id) ?? thread.isDM;
+function threadBranch(platform: Pick<ChannelPlatform, 'id'>, threadId: string): string {
+  const segments = threadId.split(':');
+  const tail = segments.findLast(segment => segment.length > 0) ?? threadId;
+  return `${platform.id}/${tail.replace(/[^A-Za-z0-9_/-]/g, '-')}`;
 }
 
 /**
- * Whether a session on a DM's branch belongs to a command: commands used to share that branch, and
- * their sessions were visible to the organization. A DM's own session starts private and stays so.
+ * The project a new thread's session starts in. Same chain as `resolveFactoryForLink`, minus
+ * prompts/stamping: the dispatch gate has already run (and stamped a lone factory) by the
+ * time a new thread is created, so this is a read-only re-resolve.
  */
-function heldByOldCommand(session: { visibility?: string }): boolean {
-  return session.visibility === 'org';
+async function projectForNewThread(
+  projects: FactoryProjectsStorage,
+  link: ChannelAccountLink,
+  threadProject: ThreadProject | null | undefined,
+): Promise<string | undefined> {
+  const orgId = link.orgId ?? '';
+  if (threadProject && threadProject.orgId === orgId) return threadProject.factoryProjectId;
+  const defaultId = link.defaultFactoryProjectId;
+  if (defaultId && (await projects.get({ orgId, id: defaultId }))) return defaultId;
+  if (!orgId) return undefined;
+  const factories = await projects.list({ orgId });
+  return factories.length === 1 ? factories[0]!.id : undefined;
 }
 
-/** The branch of a DM whose first choice is held by an old command session. */
-const dmBranch = (branch: string) => `${branch}-dm`;
-
 /**
- * Give a DM's thread the session row it was stored without, because an old command session held its
- * branch. Only for a thread on the sender's own memory, which nobody else can write to, and only
- * while that command session is there to explain the missing row. It explains a deleted row just as
- * well: someone who deleted such a DM's session gets it back, with the same id and history, on their
- * next message.
+ * The project's source control and the repository its sessions start in. Throws an error meant for
+ * the sender when there is none: starting a thread anyway would answer in a project the sender
+ * never picked, on the SDK's built-in defaults.
  */
-export async function restoreDmSession(
-  ctx: IntegrationContext,
-  platform: Pick<ChannelPlatform, 'id'>,
-  thread: GateThread,
-  stored: StoredThread,
-  sender: { orgId: string; userId: string },
-): Promise<void> {
-  const { projects } = ctx.storage;
-  if (!projects || !isDirectMessage(thread) || stored.resourceId !== sender.userId) return;
-  const branch = threadBranch(platform, thread);
-  for (const { id: factoryProjectId } of await projects.list({ orgId: sender.orgId })) {
-    for (const { sessions } of configuredSourceControls(ctx)) {
-      const command = await sessions.getForBranch({ factoryProjectId, userId: sender.userId, branch });
-      if (!command?.projectRepositoryId || !heldByOldCommand(command)) continue;
-      await sessions.create({
-        sessionId: stored.id,
-        projectRepositoryId: command.projectRepositoryId,
-        factoryProjectId,
-        orgId: sender.orgId,
-        userId: sender.userId,
-        branch: dmBranch(branch),
-        baseBranch: command.baseBranch,
-        visibility: 'private',
-      });
-      return;
-    }
+async function repositoryForNewThread(
+  sourceControls: readonly SourceControlStorageHandle[],
+  project: { orgId: string; factoryProjectId: string },
+) {
+  const sourceControl = await resolveFactorySourceControl({ sourceControls, ...project });
+  if (!sourceControl) {
+    const connections = await Promise.all(sourceControls.map(({ connections }) => connections.list(project)));
+    throw new SlackSessionStartError(
+      connections.some(rows => rows.length > 0) ? LINK_REPOSITORY : CONNECT_SOURCE_CONTROL,
+    );
   }
+  // The session's link is the factory's position-1 environment
+  // repository (D1); the sandbox boots every environment repository.
+  const repo = await resolvePrimaryEnvironmentRepository({ sourceControl, ...project });
+  if (!repo.found) {
+    throw new SlackSessionStartError(repo.reason === 'connection' ? CONNECT_SOURCE_CONTROL : LINK_REPOSITORY);
+  }
+  return { sourceControl, repo };
 }
+
+const LINK_REPOSITORY = 'Could not start a session: link a repository to this Factory project.';
+const CONNECT_SOURCE_CONTROL = 'Could not start a session: connect source control to this Factory project.';
 
 /**
  * Session ids of repo-backed channel threads, keyed by the message that started
@@ -238,65 +204,27 @@ export function createChannelResourceIdResolver(
         );
       }
 
-      // Same chain as `resolveFactoryForLink`, minus prompts/stamping: the
-      // dispatch gate has already run (and stamped a lone factory) by the
-      // time a new thread is created, so this is a read-only re-resolve.
       const orgId = link.orgId ?? '';
-      let factoryProjectId: string | undefined;
       const threadProject = await channel.projectForThread?.({ accountScope: externalTeamId, threadId: thread.id });
-      if (threadProject && threadProject.orgId === orgId) {
-        factoryProjectId = threadProject.factoryProjectId;
-      } else if (link.defaultFactoryProjectId && (await projects.get({ orgId, id: link.defaultFactoryProjectId }))) {
-        factoryProjectId = link.defaultFactoryProjectId;
-      } else if (orgId) {
-        const factories = await projects.list({ orgId });
-        if (factories.length === 1) factoryProjectId = factories[0]!.id;
-      }
+      const factoryProjectId = await projectForNewThread(projects, link, threadProject);
       if (!factoryProjectId) {
         throw new ChannelSessionRejectedError(
           `Linked ${channel.name} sender ${message.author.userId} has no Factory project`,
         );
       }
 
-      // Linked and routed, so a repo-backed session is not a preference: with no
-      // repository to work in there is no thread to start, and starting one
-      // anyway would answer in a project the sender never picked, on the SDK's
-      // built-in defaults.
-      const sourceControl = await resolveFactorySourceControl({ sourceControls, orgId, factoryProjectId });
-      if (!sourceControl) {
-        const connections = await Promise.all(
-          sourceControls.map(sourceControl => sourceControl.connections.list({ orgId, factoryProjectId })),
-        );
-        throw new SlackSessionStartError(
-          connections.some(rows => rows.length > 0)
-            ? 'Could not start a session: link a repository to this Factory project.'
-            : 'Could not start a session: connect source control to this Factory project.',
-        );
-      }
-      // The session's link is the factory's position-1 environment
-      // repository (D1); the sandbox boots every environment repository.
-      const repo = await resolvePrimaryEnvironmentRepository({ sourceControl, orgId, factoryProjectId });
-      if (!repo.found) {
-        throw new SlackSessionStartError(
-          repo.reason === 'connection'
-            ? 'Could not start a session: connect source control to this Factory project.'
-            : 'Could not start a session: link a repository to this Factory project.',
-        );
-      }
-
-      const isDM = isDirectMessage(thread);
-      let branch = threadBranch(channel, thread);
-      const memoryResourceId = isDM ? link.userId : factoryProjectId;
+      const { sourceControl, repo } = await repositoryForNewThread(sourceControls, { orgId, factoryProjectId });
+      const branch = threadBranch(channel, thread.id);
+      const memoryResourceId = thread.isDM ? link.userId : factoryProjectId;
       // Attributed to the sender, not to whoever connected the repository:
       // unlike an autonomous rule run, a channel thread has a real interactive user.
       // Keyed by factory, not by link: the thread's session stays found when the
       // position-1 repository changes between two messages.
-      const findSession = () => sourceControl.sessions.getForBranch({ factoryProjectId, userId: link.userId, branch });
-      let existing = await findSession();
-      if (isDM && existing && heldByOldCommand(existing)) {
-        branch = dmBranch(branch);
-        existing = await findSession();
-      }
+      const existing = await sourceControl.sessions.getForBranch({
+        factoryProjectId,
+        userId: link.userId,
+        branch,
+      });
       if (existing) {
         startedSessions.set(message, existing.sessionId);
         return memoryResourceId;
@@ -310,7 +238,7 @@ export function createChannelResourceIdResolver(
         branch,
         baseBranch: repo.baseBranch,
         // DMs are the only private origin; channel threads are org-visible.
-        visibility: isDM ? 'private' : 'org',
+        visibility: thread.isDM ? 'private' : 'org',
       });
       startedSessions.set(message, session.sessionId);
       return memoryResourceId;
@@ -518,56 +446,71 @@ export function createChannelSessionStartHook(
     if (activeThreadId) {
       await session.thread.setSettingOn({ threadId: activeThreadId, key: 'factorySessionId', value: sessionId });
     }
-    const modeId = session.mode.get();
-    const persistedModelId = await migratePersistedModelSelection({
-      getMetadata: async () =>
-        activeThreadId
-          ? (((await session.thread.getById({ threadId: activeThreadId }))?.metadata as
-              Record<string, unknown> | undefined) ?? {})
-          : {},
-      modeId,
-      set: (key: string, value: unknown) =>
-        activeThreadId ? session.thread.setSettingOn({ threadId: activeThreadId, key, value }) : Promise.resolve(),
-      threadId: activeThreadId ?? undefined,
-    });
-    if (persistedModelId) {
-      // Subagent models live in session state only, so restore the ones this
-      // thread pinned at its first start instead of re-resolving them.
-      for (const agentType of SUBAGENT_TYPES) {
-        const modelId = await session.thread.getSetting({ key: pinnedSubagentModelKey(agentType) });
-        if (typeof modelId === 'string') await applySubagentModel(platform, session, agentType, modelId);
-      }
-    } else {
-      // `hydrateFactorySession` persists the scoped model, a connected provider's
-      // provider default, or the SDK mode default as this thread's model of record.
-      const selectedModelId =
-        (await hydrateFactorySession(session, {
-          orgId: owner.orgId,
-          modelScope: sessionModel.modelScope,
-          ownerUserId: owner.userId,
-          defaultModelId: sessionModel.modelId,
-        })) ?? session.model.get();
-
-      // Pin subagent models on the thread like the main model so a restart
-      // restores the selected scope's choice rather than re-resolving it.
-      for (const agentType of SUBAGENT_TYPES) {
-        if (!selectedModelId) continue;
-        if (await applySubagentModel(platform, session, agentType, selectedModelId)) {
-          await session.thread.setSetting({ key: pinnedSubagentModelKey(agentType), value: selectedModelId });
-        }
-      }
+    if (await persistedModel(session, activeThreadId)) {
+      await restoreSubagentModels(platform, session);
+      return;
     }
+    // `hydrateFactorySession` persists the scoped model, a connected provider's
+    // provider default, or the SDK mode default as this thread's model of record.
+    const selectedModelId =
+      (await hydrateFactorySession(session, {
+        orgId: owner.orgId,
+        modelScope: sessionModel.modelScope,
+        ownerUserId: owner.userId,
+        defaultModelId: sessionModel.modelId,
+      })) ?? session.model.get();
+    if (selectedModelId) await pinSubagentModels(platform, session, selectedModelId);
   };
+}
+
+type StartingSession = Parameters<ChannelSessionStart>[0]['session'];
+
+/** The model stored on the session's thread, if one was ever chosen. */
+function persistedModel(session: StartingSession, threadId: string | null | undefined) {
+  return migratePersistedModelSelection({
+    getMetadata: async () =>
+      threadId
+        ? (((await session.thread.getById({ threadId }))?.metadata as Record<string, unknown> | undefined) ?? {})
+        : {},
+    modeId: session.mode.get(),
+    set: (key: string, value: unknown) =>
+      threadId ? session.thread.setSettingOn({ threadId, key, value }) : Promise.resolve(),
+    threadId: threadId ?? undefined,
+  });
 }
 
 const SUBAGENT_TYPES = ['explore', 'plan', 'execute'] as const;
 /** Named after the first platform; stored on threads, so it stays. */
 const pinnedSubagentModelKey = (agentType: string) => `slackSubagentModelId_${agentType}`;
 
+/**
+ * Pin subagent models on the thread like the main model so a restart
+ * restores the selected scope's choice rather than re-resolving it.
+ */
+async function pinSubagentModels(
+  platform: Pick<ChannelPlatform, 'id'>,
+  session: StartingSession,
+  modelId: string,
+): Promise<void> {
+  for (const agentType of SUBAGENT_TYPES) {
+    if (await applySubagentModel(platform, session, agentType, modelId)) {
+      await session.thread.setSetting({ key: pinnedSubagentModelKey(agentType), value: modelId });
+    }
+  }
+}
+
+/** Subagent models live in session state only, so a restarted session needs its pinned ones again. */
+async function restoreSubagentModels(platform: Pick<ChannelPlatform, 'id'>, session: StartingSession): Promise<void> {
+  for (const agentType of SUBAGENT_TYPES) {
+    const modelId = await session.thread.getSetting({ key: pinnedSubagentModelKey(agentType) });
+    if (typeof modelId === 'string') await applySubagentModel(platform, session, agentType, modelId);
+  }
+}
+
 /** Best-effort: a subagent model that can't be applied must not fail the message. */
 async function applySubagentModel(
   platform: Pick<ChannelPlatform, 'id'>,
-  session: Parameters<ChannelSessionStart>[0]['session'],
+  session: StartingSession,
   agentType: (typeof SUBAGENT_TYPES)[number],
   modelId: string,
 ): Promise<boolean> {

@@ -11,11 +11,6 @@ import type { FactoryProject } from '../../storage/domains/projects/base.js';
 // keeps everything on one version.
 export type HandlerThread = Parameters<ChannelHandler>[0];
 export type HandlerMessage = Parameters<ChannelHandler>[1];
-/** What the gate needs of a conversation. A slash command has a channel but no thread. */
-export type GateThread = Pick<
-  HandlerThread,
-  'adapter' | 'channelId' | 'id' | 'isDM' | 'mentionUser' | 'post' | 'postEphemeral'
->;
 
 /** The Mastra thread stored for a conversation. */
 export interface StoredThread {
@@ -73,21 +68,21 @@ export interface ChannelPlatform<P extends ThreadProject = ThreadProject> {
    * The project a thread belongs to regardless of who writes in it. It routes the run only for a
    * sender in the same organization.
    *
-   * Called before the gate for mentions, follow-ups, approval clicks and slash commands, but not for
-   * DMs. Those calls pass the run's `requestContext`, which it may mark, even when it returns null.
-   * Called again without one when a new thread's session is created, DMs included.
+   * Called before the gate for mentions, follow-ups and approval clicks, but not for DMs. Those calls
+   * pass the run's `requestContext`, which it may mark, even when it returns null. Called again
+   * without one when a new thread's session is created, DMs included. It must handle its own
+   * failures: a throw for a mention or follow-up is not reported to the sender.
    */
   projectForThread?(thread: {
     accountScope: string | undefined;
-    /** The platform's thread id. For a slash command, the id of the channel it was sent in. */
+    /** The platform's thread id. */
     threadId: string;
     requestContext?: RequestContext;
   }): Promise<P | null>;
   /**
    * Runs for a message once its sender passed the gate and the typing status is up. It does not run
-   * for approval clicks, slash commands, or a mute or unmute. It may rewrite the message's text and
-   * attachments. Returns whether to dispatch the message; throwing refuses it and tells the sender it
-   * failed.
+   * for approval clicks, or a mute or unmute. It may rewrite the message's text and attachments.
+   * Returns whether to dispatch the message; throwing refuses it and tells the sender it failed.
    */
   prepareMessage?(message: GatedMessage<P>): Promise<boolean>;
 }

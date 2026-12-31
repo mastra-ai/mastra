@@ -254,8 +254,7 @@ export function voiceClipFailureCard({ failures, settingsFactoryId }: VoiceClipR
   const reasons = [...new Set(failures.map(failure => failure.reason))];
   const fixes = [...new Set(failures.map(failure => failure.fix))];
   const steps = fixes.flatMap(fix => nextStep(fix, retryHint) ?? []);
-  const settingsUrl =
-    fixes.includes('settings') && settingsFactoryId ? voiceSettingsLink(settingsFactoryId) : undefined;
+  const settingsUrl = fixes.includes('settings') && settingsFactoryId ? voiceSettingsLink(settingsFactoryId) : undefined;
   return Card({
     title: failures.length === 1 ? 'Voice clip not transcribed' : `${failures.length} voice clips not transcribed`,
     children: [
