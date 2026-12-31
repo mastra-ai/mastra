@@ -190,6 +190,27 @@ export class MemoryStorageD1 extends MemoryStorage {
         `Failed to create index ${index}. Message lookups will read more rows until it exists.`,
         error,
       );
+      return;
+    }
+
+    // With both indexes SQLite can pick the shorter one and sort the whole thread.
+    // Match only our exact definitions: SQLite omits IF NOT EXISTS in sqlite_master.
+    const previous = `${messages}_thread_createdat_idx`;
+    try {
+      const definitions = await this.#db.executeQuery({
+        sql: `SELECT sql FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND name IN (?, ?)`,
+        params: [messages, previous, index],
+      });
+      if (!isArrayOfRecords(definitions)) return;
+      const statements = definitions.map(row => row.sql);
+      if (
+        statements.includes(`CREATE INDEX ${previous} ON ${messages} (thread_id, createdAt)`) &&
+        statements.includes(`CREATE INDEX ${index} ON ${messages} (thread_id, createdAt, id)`)
+      ) {
+        await this.#db.executeQuery({ sql: `DROP INDEX IF EXISTS ${previous}` });
+      }
+    } catch (error) {
+      this.logger?.warn?.(`Could not retire index ${previous}. Message pages may read more rows.`, error);
     }
   }
 
