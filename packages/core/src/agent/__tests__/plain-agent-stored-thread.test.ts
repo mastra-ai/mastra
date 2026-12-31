@@ -976,6 +976,33 @@ describe('a stop of a plain reply', () => {
     expect(await approved).toBe('reply to pay');
   }, 40_000);
 
+  it.each(['fast', 'slow'] as const)(
+    'that waits for an approval lets a message sent in the same tick start its own turn, on %s storage',
+    async speed => {
+      const chat = new Conversation(speed === 'slow' ? slowStorage() : new InMemoryStore());
+      const seen: unknown[] = [];
+      const instructions = ({ requestContext }: { requestContext: RequestContext }) => {
+        seen.push(requestContext.get('user'));
+        return 'Answer.';
+      };
+      const agent = chat.server('A', { instructions }, new EventEmitterPubSub());
+      const approval = await agent.stream('pay', { memory, requestContext: new RequestContext([['user', 'Ann']]) });
+      await readAll(approval);
+      seen.length = 0;
+
+      agent.abortThreadStream(target);
+      const requestContext = new RequestContext([['user', 'Bob']]);
+      const sent = agent.sendMessage('instead', { ...target, ifIdle: { streamOptions: { requestContext } } });
+      const accepted = await sent.accepted;
+
+      expect(accepted.action).toBe('wake');
+      expect(await readAll((accepted as any).output)).toBe('reply to instead');
+      expect([...new Set(seen)]).toEqual(['Bob']);
+      expect(chat.calls).toEqual(['A: pay', 'A: instead']);
+    },
+    30_000,
+  );
+
   it('frees the thread when the save that starts after it hangs', async () => {
     const chat = new Conversation();
     let isSaving = false;

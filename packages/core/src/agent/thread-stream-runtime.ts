@@ -12637,7 +12637,10 @@ export class AgentThreadStreamRuntime {
     );
   }
 
-  /** Frees the thread here if its run waits for the next message in another process, which may be gone. */
+  /**
+   * Frees the thread here if its run waits for the next message in another process, which may be gone. Also waits for a
+   * stop of a parked plain run, so that the message doesn't join the stopped run.
+   */
   #freeThread(
     agent: Agent<any, any, any, any>,
     target: QueueAgentSignalOptions<any>,
@@ -12648,10 +12651,11 @@ export class AgentThreadStreamRuntime {
     const state = this.#getState(pubsub);
     const key = this.#threadKey(target.resourceId, target.threadId);
     const runId = state.activeThreadRunIds.get(key);
+    const record = runId ? state.threadRunsById.get(runId) : undefined;
+    if (record?.threadRelease && record.pendingStop) return record.pendingStop.then(() => {});
     if (!runId || !state.suspendedRunIds.has(runId)) return undefined;
     if (this.#isApprovalSuspendedRun(state, runId)) return undefined;
 
-    const record = state.threadRunsById.get(runId);
     const isLocal = record ? record.registeredElsewhere === undefined : state.threadKeysByRunId.get(runId) === key;
     if (isLocal) return undefined;
 
