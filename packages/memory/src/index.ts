@@ -1341,10 +1341,7 @@ export class Memory extends MastraMemory {
           validated &&
           message.threadId === validated.threadId &&
           message.resourceId === validated.resourceId &&
-          // A message saved again keeps its stored date, which some stores return.
-          [validated, existingById.get(message.id)].some(
-            known => known?.createdAt.getTime() === message.createdAt.getTime(),
-          )
+          message.createdAt.getTime() === validated.createdAt.getTime()
         );
       });
     if (canonicalMessagesAreValid) return;
@@ -3429,7 +3426,14 @@ ${workingMemory}`;
     return this.withValidatedMessageMutation(
       memoryStore,
       messages,
-      async (validatedMessages, existingById) => {
+      async (acceptedMessages, existingById) => {
+        // A message saved again keeps its first date. Most stores ignore a new one but return it, and
+        // the message's vector would get it.
+        const validatedMessages = acceptedMessages.map(message => {
+          const stored = existingById.get(message.id);
+          if (!stored || isOwnQueuedSignalRow(stored, message.threadId!)) return message;
+          return { ...message, createdAt: new Date(stored.createdAt) };
+        });
         const startedWrite = Date.now();
         writeStartedAt = startedWrite;
         phasesMs.mutationChecks = startedWrite - mutationStartedAt;
