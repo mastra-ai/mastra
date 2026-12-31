@@ -3,11 +3,11 @@ import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { MemoryRouter, Route, Routes } from 'react-router';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 
 import { server } from '../../../../../../e2e/ui/msw-server';
 import { TEST_BASE_URL, renderWithProviders, waitForMutationsIdle } from '../../../../../../e2e/ui/render';
-import { ChatSessionContext } from '../../../chat/context/ChatSessionContext';
+import { ChatSessionContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatSessionContext';
 import { stubSessionsFactory, testChatSession } from './fixtures/sessionsSection';
 import type { FactoryUserSession } from '../../services/user-sessions';
 import { SessionsSection } from '../SessionsSection';
@@ -65,7 +65,6 @@ function renderSection(defaultState: 'default' | 'collapsed' = 'default') {
 describe('Sessions sidebar owner filter', () => {
   beforeEach(() => {
     localStorage.removeItem('mastracode.pinnedSessions');
-    window.__MASTRACODE_CONFIG__ = { authEnabled: true };
     server.use(
       http.get(`${TEST_BASE_URL}/auth/me`, () =>
         HttpResponse.json({
@@ -75,10 +74,6 @@ describe('Sessions sidebar owner filter', () => {
         }),
       ),
     );
-  });
-
-  afterEach(() => {
-    delete window.__MASTRACODE_CONFIG__;
   });
 
   const mixedSessions = () => [
@@ -108,6 +103,25 @@ describe('Sessions sidebar owner filter', () => {
     expect(screen.queryByRole('link', { name: 'factory/issue-20003' })).not.toBeInTheDocument();
     expect(screen.queryByRole('link', { name: 'task-20005' })).not.toBeInTheDocument();
     expect(sessionPropertiesTrigger(2)).toBeInTheDocument();
+  });
+
+  it('keeps the owner filter after a reload', async () => {
+    stubSessions(mixedSessions());
+    const user = userEvent.setup();
+
+    const first = renderSection();
+    await waitForMutationsIdle(first.client);
+    await screen.findByRole('link', { name: 'factory/pr-20004' });
+    await pickSessionProperty(user, 'Owner', 'Mine');
+    await waitFor(() => expect(screen.queryByRole('link', { name: 'factory/pr-20004' })).not.toBeInTheDocument());
+
+    first.unmount();
+    const second = renderSection();
+    await waitForMutationsIdle(second.client);
+
+    await screen.findByRole('link', { name: 'factory/issue-20001' });
+    expect(screen.queryByRole('link', { name: 'factory/pr-20004' })).not.toBeInTheDocument();
+    expect(sessionPropertiesTrigger(1)).toBeInTheDocument();
   });
 
   it('keeps the Properties menu reachable when the sidebar is collapsed', async () => {

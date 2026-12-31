@@ -1,9 +1,9 @@
-import { Braces, CopyIcon, EyeIcon, EyeOffIcon } from 'lucide-react';
 import { useContext, useMemo, useState } from 'react';
 import { parse } from 'superjson';
 import { z } from 'zod';
 import { WorkflowRunContext } from '../context/workflow-run-context';
 import { WorkflowInputData } from './workflow-input-data';
+import { Card } from '@/ds/components/Card';
 import { CodeEditor } from '@/ds/components/CodeEditor';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/ds/components/Collapsible';
 import { DisclosureChevron } from '@/ds/components/DisclosureChevron';
@@ -11,6 +11,10 @@ import { Field, FieldError, FieldLabel } from '@/ds/components/Field';
 import { Notice } from '@/ds/components/Notice';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/ds/components/Tooltip';
 import { Txt } from '@/ds/components/Txt';
+import { IconCodeBrackets } from '@/ds/icons/central/IconCodeBrackets';
+import { IconEyeOpen } from '@/ds/icons/central/IconEyeOpen';
+import { IconEyeSlash } from '@/ds/icons/central/IconEyeSlash';
+import { IconSquareBehindSquare1 } from '@/ds/icons/central/IconSquareBehindSquare1';
 import { Icon } from '@/ds/icons/Icon';
 import { raisedSurfaceStyle } from '@/ds/primitives/raised-surface';
 import { quietTextHover } from '@/ds/primitives/typography';
@@ -97,7 +101,7 @@ const JsonField = ({
                   aria-label="Copy example JSON"
                 >
                   <Icon>
-                    <CopyIcon />
+                    <IconSquareBehindSquare1 />
                   </Icon>
                 </button>
               </TooltipTrigger>
@@ -115,7 +119,7 @@ const JsonField = ({
         </div>
       )}
       <Field invalid={Boolean(fieldError)}>
-        <Collapsible className={cn(raisedSurfaceStyle, 'rounded-lg')} open={isOpen} onOpenChange={setIsOpen}>
+        <Collapsible render={<Card />} open={isOpen} onOpenChange={setIsOpen}>
           <div className="flex w-full items-center justify-between px-3">
             <div>
               <FieldLabel size="bigger">{label}</FieldLabel>
@@ -130,7 +134,7 @@ const JsonField = ({
                 <TooltipTrigger asChild>
                   <button type="button" onClick={handleFormat} className={buttonClass} aria-label="Format JSON">
                     <Icon>
-                      <Braces />
+                      <IconCodeBrackets />
                     </Icon>
                   </button>
                 </TooltipTrigger>
@@ -140,7 +144,7 @@ const JsonField = ({
                 <TooltipTrigger asChild>
                   <button type="button" onClick={handleCopy} className={buttonClass} aria-label="Copy JSON">
                     <Icon>
-                      <CopyIcon />
+                      <IconSquareBehindSquare1 />
                     </Icon>
                   </button>
                 </TooltipTrigger>
@@ -155,7 +159,7 @@ const JsonField = ({
                       className={buttonClass}
                       aria-label={isExampleOpen ? `Hide example JSON` : `View example JSON`}
                     >
-                      <Icon>{isExampleOpen ? <EyeOffIcon /> : <EyeIcon />}</Icon>
+                      <Icon>{isExampleOpen ? <IconEyeSlash /> : <IconEyeOpen />}</Icon>
                     </button>
                   </TooltipTrigger>
                   <TooltipContent>View example JSON</TooltipContent>
@@ -175,10 +179,12 @@ const JsonField = ({
             </div>
           </div>
 
-          <CollapsibleContent className="space-y-2">
-            <CodeEditor value={value} onChange={onChange} language="json" showCopyButton={false} className="h-65" />
+          <CollapsibleContent>
+            <div className="flex flex-col gap-2">
+              <CodeEditor value={value} onChange={onChange} language="json" showCopyButton={false} className="h-65" />
 
-            <FieldError>{fieldError}</FieldError>
+              <FieldError>{fieldError}</FieldError>
+            </div>
           </CollapsibleContent>
         </Collapsible>
       </Field>

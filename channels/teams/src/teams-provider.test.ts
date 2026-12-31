@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MockAgent, setGlobalDispatcher } from 'undici';
+import { coreFeatures } from '@mastra/core/features';
 import { InMemoryChannelsStorage } from '@mastra/core/storage';
 import { isEncrypted } from './crypto';
 import {
@@ -10,7 +11,7 @@ import {
   resolveTeamsAdapterConfig,
 } from './index';
 import type { TeamsProviderConfig, TeamsTokenResolver } from './index';
-import { PLATFORM } from './install-store';
+import { PLATFORM, TeamsInstallStore } from './install-store';
 
 const GRAPH_ORIGIN = 'https://graph.microsoft.com';
 const DEV_PORTAL_ORIGIN = 'https://dev.teams.microsoft.com';
@@ -655,6 +656,61 @@ describe('TeamsProvider.disconnect', () => {
   });
 });
 
+describe('TeamsProvider — undecryptable installations (encryption key changed)', () => {
+  /** Seed storage with a record encrypted under a key the provider does not have. */
+  async function seedUnderOtherKey(storage: InMemoryChannelsStorage) {
+    const otherKeyStore = new TeamsInstallStore(storage, 'the-original-key-now-lost');
+    await otherKeyStore.save({
+      id: 'install-1',
+      agentId: 'agent-1',
+      webhookId: 'webhook-1',
+      status: 'active',
+      appId: APP_ID,
+      appPassword: 'secret-under-old-key',
+      installedAt: new Date(),
+    });
+  }
+
+  it('initialize() survives a record it cannot decrypt instead of crashing boot', async () => {
+    const { provider, storage } = makeProvider({ appId: APP_ID, appPassword: APP_PASSWORD, encryptionKey: ENC_KEY });
+    await seedUnderOtherKey(storage);
+
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await expect(provider.initialize()).resolves.toBeUndefined();
+      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('Cannot decrypt the stored bot secret'));
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('does not report configured when the only installation is unreadable', async () => {
+    const { provider, storage } = makeProvider({ appId: APP_ID, appPassword: APP_PASSWORD, encryptionKey: ENC_KEY });
+    await seedUnderOtherKey(storage);
+
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await provider.initialize();
+    } finally {
+      errorSpy.mockRestore();
+    }
+    expect(provider.isConfigured()).toBe(false);
+  });
+
+  it('disconnect() still deletes the stored record so the agent can reconnect', async () => {
+    const { provider, storage } = makeProvider({ appId: APP_ID, appPassword: APP_PASSWORD, encryptionKey: ENC_KEY });
+    await seedUnderOtherKey(storage);
+
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await provider.disconnect('agent-1');
+    } finally {
+      errorSpy.mockRestore();
+    }
+    expect(await storage.getInstallationByAgent(PLATFORM, 'agent-1')).toBeNull();
+  });
+});
+
 describe('TeamsProvider webhook route', () => {
   const stubMastra = {
     getAgentById: () => undefined,
@@ -736,5 +792,24 @@ describe('TeamsProviderConfig — credential mode exclusivity (compile-time)', (
     const ok1: TeamsProviderConfig = { appId: APP_ID, appPassword: APP_PASSWORD };
     const ok2: TeamsProviderConfig = { tokenResolver: makeTokenResolver() };
     expect([bad1, bad2, ok1, ok2]).toBeDefined();
+  });
+});
+
+describe('TeamsProvider — dispatchAgent on a core without support', () => {
+  afterEach(() => {
+    coreFeatures.add('channel-dispatch-agent');
+  });
+
+  it('throws instead of letting the core ignore the hook', () => {
+    coreFeatures.delete('channel-dispatch-agent');
+    expect(() => new TeamsProvider({ dispatchAgent: () => undefined })).toThrow(
+      'dispatchAgent requires a newer @mastra/core',
+    );
+  });
+
+  it('constructs when the core supports the hook, or when the hook is not set', () => {
+    expect(() => new TeamsProvider({ dispatchAgent: () => undefined })).not.toThrow();
+    coreFeatures.delete('channel-dispatch-agent');
+    expect(() => new TeamsProvider({})).not.toThrow();
   });
 });

@@ -3,7 +3,8 @@ import type { ButtonProps } from '@mastra/playground-ui/components/Button';
 import { Input } from '@mastra/playground-ui/components/Input';
 import { Popover, PopoverTrigger, PopoverContent } from '@mastra/playground-ui/components/Popover';
 import { Txt } from '@mastra/playground-ui/components/Txt';
-import { Tag, X } from 'lucide-react';
+import { IconCrossMedium } from '@mastra/playground-ui/icons/central/IconCrossMedium';
+import { IconTag } from '@mastra/playground-ui/icons/central/IconTag';
 import { useState } from 'react';
 
 export function BulkTagPicker({
@@ -30,11 +31,11 @@ export function BulkTagPicker({
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
-        <Button size={size} icon={<Tag />}>
+        <Button size={size} icon={<IconTag />}>
           Tag {selectedCount} items
         </Button>
       </PopoverTrigger>
-      <PopoverContent className="w-56 p-2" align="end">
+      <PopoverContent className="w-56" padding="menu" align="end">
         <Input
           value={search}
           onChange={e => setSearch(e.target.value)}
@@ -50,7 +51,8 @@ export function BulkTagPicker({
             }
           }}
           placeholder="Search or create tag"
-          className="mb-1 h-7 text-caption"
+          size="sm"
+          className="mb-1"
           autoFocus
         />
         <div className="max-h-40 space-y-0.5 overflow-y-auto">
@@ -64,9 +66,9 @@ export function BulkTagPicker({
               <button
                 type="button"
                 onClick={() => onRemoveTag(tag)}
-                className="ml-2 text-placeholder hover:text-destructive-foreground"
+                className="ml-2 text-subtle-foreground hover:text-destructive-foreground"
               >
-                <X className="h-3 w-3" />
+                <IconCrossMedium className="size-icon-xs" />
               </button>
             </div>
           ))}

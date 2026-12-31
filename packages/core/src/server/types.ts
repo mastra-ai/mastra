@@ -2,7 +2,6 @@ import type { IncomingMessage } from 'node:http';
 import type { MastraAuthConfig as InternalMastraAuthConfig } from '@internal/auth/types';
 import type { Handler, MiddlewareHandler, Context } from 'hono';
 import type { cors } from 'hono/cors';
-import type { DescribeRouteOptions } from 'hono-openapi';
 import type { ZodError } from 'zod/v4';
 import type { FGARouteConfig, IFGAProvider } from '../auth/ee/interfaces/fga';
 import type { MastraFGAPermissionInput } from '../auth/ee/interfaces/permissions.generated';
@@ -10,9 +9,10 @@ import type { IRBACProvider } from '../auth/ee/interfaces/rbac';
 import type { Mastra } from '../mastra';
 import type { RequestContext } from '../request-context';
 import type { IMastraAuthProvider } from './auth';
+import type { DescribeRouteOptions } from './openapi-types';
 
 export type { MiddlewareHandler, Handler, Context } from 'hono';
-export type { DescribeRouteOptions } from 'hono-openapi';
+export type { DescribeRouteOptions } from './openapi-types';
 
 type RouteFGAConfig = FGARouteConfig;
 
@@ -101,7 +101,20 @@ type SchemaApiRoute = ApiRouteBase & {
 
 export type ApiRoute = HonoApiRoute | SchemaApiRoute;
 
-export type Middleware = MiddlewareHandler | { path: string; handler: MiddlewareHandler };
+export type Middleware =
+  | MiddlewareHandler
+  | {
+      path: string;
+      handler: MiddlewareHandler;
+      /**
+       * Also run this middleware on matching routes declared public with
+       * `requiresAuth: false`, both custom and built-in. The built-in ones
+       * include the Studio sign-in routes, so a handler that rejects
+       * unauthenticated requests there blocks sign-in.
+       * @default false
+       */
+      runOnPublicRoutes?: boolean;
+    };
 
 export type CorsOptions = Parameters<typeof cors>[0];
 
@@ -185,6 +198,8 @@ export type A2AConfig = {
 export type ValidationErrorHook = (
   error: ZodError,
   context: ValidationErrorContext,
+  /** The raw value that failed validation (e.g. the request body), when available. */
+  input?: unknown,
 ) => ValidationErrorResponse | undefined | void;
 
 export type StoredResourceScopeConfig =
@@ -219,6 +234,144 @@ export type StoredResourcesConfig = {
    */
   scope?: StoredResourceScopeConfig;
 };
+
+/**
+ * Groups of tools served by the built-in MCP server. `memory`, `observability`, `observability_analytics`
+ * and `stored_agents` are only served when the server has memory, an observability store, or the editor.
+ */
+export type MastraMCPToolset =
+  | 'agents'
+  | 'workflows'
+  | 'tools'
+  | 'memory'
+  | 'observability'
+  | 'observability_analytics'
+  | 'stored_agents';
+
+/** Primitive ids (as registered on Mastra) selected per primitive type. */
+export type ServerMCPPrimitiveFilter = {
+  agents?: string[];
+  workflows?: string[];
+  tools?: string[];
+};
+
+export type ServerMCPConfig = {
+  /**
+   * `'dev'` serves the endpoint under `mastra dev`, and in production only when `server.auth` is configured.
+   * `true` always serves it (logs a warning when no auth is configured). `false` never serves it.
+   * @default 'dev'
+   */
+  enabled?: boolean | 'dev';
+  /**
+   * Path of the endpoint, mounted under the API prefix.
+   * @default '/mcp'
+   */
+  path?: string;
+  /**
+   * Toolsets to serve. Clients can narrow this per request with `?toolsets=` or `X-MCP-Toolsets`.
+   * @default ['agents', 'workflows', 'tools', 'memory', 'observability', 'observability_analytics', 'stored_agents']
+   */
+  toolsets?: MastraMCPToolset[];
+  /**
+   * Up to this many visible agents/workflows are listed as an enum on the operation tools' id argument,
+   * and up to this many registered tools are exposed as individual `tool_<id>` tools.
+   * @default 25
+   */
+  enumLimit?: number;
+  /** Agents and workflows that also get a dedicated `agent_<id>` / `workflow_<id>` tool. */
+  featured?: { agents?: string[]; workflows?: string[] };
+  /**
+   * Only serve tools whose backing route is a read operation.
+   * @default false
+   */
+  readOnly?: boolean;
+  /**
+   * @deprecated Has no effect: the built-in MCP server no longer serves MCP Apps.
+   */
+  apps?: boolean;
+  /**
+   * Serve the official Mastra Agent Skills (`skill://mastra/SKILL.md`, `skill://mastra-factory/SKILL.md`) to
+   * clients that support the MCP Skills extension. Needs a version of `@mastra/mcp` that serves skills.
+   * @default true
+   */
+  skills?: boolean;
+  /**
+   * @deprecated Has no effect: the built-in MCP server no longer serves MCP Apps, which used it for "Open in Studio" links.
+   */
+  studioUrl?: string | false;
+  /** When set for a primitive type, only these ids are exposed. */
+  include?: ServerMCPPrimitiveFilter;
+  /** Ids that are never exposed. Takes precedence over `include`. */
+  exclude?: ServerMCPPrimitiveFilter;
+  /** Server identity reported to MCP clients. */
+  serverInfo?: { name?: string; version?: string; title?: string; instructions?: string };
+  /**
+   * OAuth 2.0 Protected Resource Metadata (RFC 9728) for MCP clients. Served at
+   * `/.well-known/oauth-protected-resource` when `server.auth` is configured.
+   */
+  oauth?: ServerMCPOAuthConfig;
+  /**
+   * MCP Server Card (SEP-2127) served without auth at `<path>/server-card` while the endpoint is served: public
+   * metadata (name, version, description, endpoint URL, protocol versions) that lets clients and registries discover
+   * the server before connecting. Fields default to `serverInfo` and the endpoint; set them here to override.
+   * `false` stops serving it.
+   * @experimental The Server Card extension is experimental; its shape may change.
+   */
+  card?: ServerMCPCardConfig | false;
+};
+
+/** Overrides for the built-in MCP endpoint's Server Card. */
+export type ServerMCPCardConfig = {
+  /**
+   * Reverse-DNS name with exactly one slash. Defaults to the endpoint host in reverse-DNS order and `mastra`, such as
+   * `com.example.api/mastra` for `https://api.example.com/api/mcp`.
+   * @example 'com.example/assistant'
+   */
+  name?: string;
+  /** Display name, 1-100 characters. Defaults to `serverInfo.title`, then `serverInfo.name`. */
+  title?: string;
+  /** 1-100 characters. */
+  description?: string;
+  /** Homepage or documentation URL. */
+  websiteUrl?: string;
+  /** Where the server's source code lives. */
+  repository?: { url: string; source: string; subfolder?: string; id?: string };
+  /** Icons clients can show for the server. */
+  icons?: { src: string; mimeType?: string; sizes?: string[]; theme?: 'light' | 'dark' }[];
+  /**
+   * Public URL of the MCP endpoint, as an absolute http(s) URL (not a template). Defaults to `oauth.resource`, then
+   * to the URL the card was requested under.
+   * Set it behind a proxy so the card names the public URL and shared caches can store it.
+   * @example 'https://api.example.com/api/mcp'
+   */
+  url?: string;
+};
+
+export type ServerMCPOAuthConfig = {
+  /** Authorization servers that issue tokens for this endpoint. Defaults to the auth provider's `getOAuthMetadata()`. */
+  authorizationServers?: string[];
+  /** OAuth scopes advertised to clients. Defaults to the auth provider's `getOAuthMetadata()`. */
+  scopesSupported?: string[];
+} & (
+  | {
+      /**
+       * Canonical URL of the MCP endpoint, e.g. `https://api.example.com/api/mcp`. Defaults to the endpoint URL
+       * derived from the incoming request; set it when the server runs behind a proxy.
+       *
+       * When set, tokens whose audience (`aud`) does not include this value are rejected on the MCP endpoint,
+       * for auth providers that implement `verifyAudience`.
+       */
+      resource: string;
+      /**
+       * Reject MCP requests authenticated by a provider that can't check the token audience (it has no
+       * `verifyAudience`, including such providers inside `CompositeAuth`). By default those requests are
+       * accepted and a warning is logged. Requires `resource`.
+       * @default false
+       */
+      requireAudience?: boolean;
+    }
+  | { resource?: undefined; requireAudience?: false }
+);
 
 export type ServerConfig = {
   /**
@@ -277,14 +430,27 @@ export type ServerConfig = {
    */
   drainTimeout?: number;
   /**
-   * Whether the generated server installs its own SIGINT/SIGTERM handlers
-   * (drain in-flight requests + `mastra.shutdown()` + `process.exit`). Set
-   * false to manage signals yourself (e.g. a handler registered in your
-   * Mastra config module that calls `mastra.shutdown()`). Note: user code
+   * How Mastra shutdown drains evented workflow runs after SIGINT/SIGTERM.
+   * `'step'` stops taking workflow events once the HTTP drain is over,
+   * finishes the steps this process is executing, and leaves the next steps
+   * to another process on the same pubsub. It applies on a pubsub that
+   * redelivers unacknowledged events, such as Redis Streams. `'run'` keeps
+   * taking workflow events, and so starting further steps, until
+   * `drainTimeout` ends. Other pubsubs always behave like `'run'`.
+   * @default 'step'
+   */
+  drain?: 'run' | 'step';
+  /**
+   * Whether the generated server and `mastra worker` processes install their
+   * own SIGINT/SIGTERM handlers (drain in-flight requests on the server +
+   * `mastra.shutdown()` + `process.exit`). Set false to manage signals
+   * yourself: register a handler in your Mastra config module, which both
+   * load, that calls `mastra.shutdown()` and exits. Note: user code
    * has no access to the HTTP server handle in the generated entry, so HTTP
    * drain is unavailable with false — prefer `drainTimeout`, or a server
    * adapter for full custom lifecycle. With false and no user handler,
-   * Node's default signal behavior applies (immediate termination, no drain).
+   * nothing drains: the signal ends the process immediately, or is ignored
+   * when the process is a container's main process (PID 1).
    * @default true
    */
   handleShutdownSignals?: boolean;
@@ -298,7 +464,8 @@ export type ServerConfig = {
    * `@mastra/hono`, and adapters built on it such as `@mastra/next` and
    * `@mastra/tanstack-start`. Handlers are skipped for routes declared public
    * with `requiresAuth: false` (see `skipIfFrameworkPublic` in `@mastra/hono`),
-   * so they cannot block endpoints such as the Studio sign-in routes.
+   * so they cannot block endpoints such as the Studio sign-in routes. Set
+   * `runOnPublicRoutes: true` on a middleware entry to run it there too.
    * Non-Hono adapters (Express, Fastify, Koa) cannot run Hono handlers and log
    * a warning when this is set. Register middleware through the framework's
    * own API there instead.
@@ -306,6 +473,12 @@ export type ServerConfig = {
   middleware?: Middleware | Middleware[];
   /**
    * CORS configuration for the server.
+   *
+   * Without auth the default origin is `'*'`. With `auth` set, the request origin is
+   * reflected instead. `credentials` defaults to `false` unless `auth` is set and
+   * `origin` lists the allowed origins explicitly. An `origin` callback also counts
+   * as explicit, so a callback that returns every request origin lets any site make
+   * cookie-authenticated requests. Restrict the callback or set `credentials: false`.
    * @default { origin: '*', allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'], allowHeaders: ['Content-Type', 'Authorization', 'A2A-Version', 'x-mastra-client-type', 'x-mastra-dev-playground'], exposeHeaders: ['Content-Length', 'X-Requested-With'], credentials: false }
    */
   cors?: CorsOptions | false;
@@ -373,6 +546,13 @@ export type ServerConfig = {
      */
     setRequestAuth?: (req: IncomingMessage, requestContext: RequestContext) => void | Promise<void>;
   };
+
+  /**
+   * Built-in Mastra MCP server, served at `{apiPrefix}{path}` (default `/api/mcp`).
+   * It exposes your agents, workflows, and tools as MCP tools. Every call runs through the same
+   * authentication, permission, and ownership checks as the equivalent HTTP route.
+   */
+  mcp?: ServerMCPConfig;
 
   /**
    * A2A-specific server configuration.
@@ -516,6 +696,14 @@ export type ServerConfig = {
    * ```
    */
   onValidationError?: ValidationErrorHook;
+};
+
+/** A custom API route or a route factory's explicit list of routes. */
+export type ApiRouteInput = ApiRoute | ApiRoute[];
+
+/** Server configuration accepted during Mastra construction and updates. */
+export type ServerConfigInput = Omit<ServerConfig, 'apiRoutes'> & {
+  apiRoutes?: ApiRouteInput[];
 };
 
 /**

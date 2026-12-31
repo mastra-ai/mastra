@@ -12,7 +12,7 @@ import { MemoryDSQL } from './domains/memory';
 import { ScoresDSQL } from './domains/scores';
 import { WorkflowsDSQL } from './domains/workflows';
 import { dsqlTests, TEST_CONFIG, canRunDSQLTests, createTestPool } from './test-utils';
-import { DSQLStore } from '.';
+import { DSQLStore } from './index';
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 

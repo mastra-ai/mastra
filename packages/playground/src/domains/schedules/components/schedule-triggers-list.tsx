@@ -3,9 +3,9 @@ import { DataList, DataListSkeleton, useDataListKeyboard } from '@mastra/playgro
 import { RelativeTimestamp } from '@mastra/playground-ui/components/RelativeTimestamp';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@mastra/playground-ui/components/Tooltip';
 import { Txt } from '@mastra/playground-ui/components/Txt';
+import { IconExclamationTriangle } from '@mastra/playground-ui/icons/central/IconExclamationTriangle';
 import { useLinkComponent } from '@mastra/playground-ui/lib/framework';
 import { formatDuration } from '@mastra/playground-ui/utils/duration';
-import { AlertTriangleIcon } from 'lucide-react';
 import { WorkflowRunStatusInline } from './workflow-run-status-inline';
 
 export interface ScheduleTriggersListProps {
@@ -45,9 +45,11 @@ export function ScheduleTriggersList({
 
   if (triggers.length === 0) {
     return (
-      <Txt variant="body" tone="muted" className="p-4">
-        No trigger history yet.
-      </Txt>
+      <div className="p-4">
+        <Txt variant="body" tone="muted">
+          No trigger history yet.
+        </Txt>
+      </div>
     );
   }
 
@@ -73,7 +75,7 @@ export function ScheduleTriggersList({
         const isLinked = isTriggerLinked(t);
         if (isLinked) interactiveIndex += 1;
         const runIdLabel = (
-          <Txt as="span" variant="caption" font="mono" tone={isLinked ? 'ink' : 'muted'} className="whitespace-nowrap">
+          <Txt as="span" variant="caption" font="mono" tone={isLinked ? 'ink' : 'muted'} wrap="nowrap">
             {t.runId}
           </Txt>
         );
@@ -85,23 +87,16 @@ export function ScheduleTriggersList({
             <DataList.Cell>
               <span className="inline-flex items-center gap-2">
                 {isPublishFailure ? (
-                  <Txt
-                    as="span"
-                    variant="caption"
-                    className="inline-flex items-center gap-1.5 whitespace-nowrap text-destructive-foreground"
-                  >
-                    <AlertTriangleIcon size={14} />
-                    publish failed
-                  </Txt>
+                  <span className="inline-flex items-center gap-1.5">
+                    <IconExclamationTriangle tone="destructive" className="size-icon-sm" />
+                    <Txt as="span" variant="caption" tone="destructive" wrap="nowrap">
+                      publish failed
+                    </Txt>
+                  </span>
                 ) : t.run ? (
                   <WorkflowRunStatusInline status={t.run.status} />
                 ) : (
-                  <Txt
-                    as="span"
-                    variant="caption"
-                    tone="muted"
-                    className="inline-flex items-center gap-1.5 whitespace-nowrap"
-                  >
+                  <Txt as="span" variant="caption" tone="muted" wrap="nowrap">
                     pending
                   </Txt>
                 )}
@@ -109,7 +104,7 @@ export function ScheduleTriggersList({
                   <Tooltip>
                     <TooltipTrigger asChild>
                       <span className="inline-flex text-destructive-foreground">
-                        <AlertTriangleIcon size={14} />
+                        <IconExclamationTriangle className="size-icon-sm" />
                       </span>
                     </TooltipTrigger>
                     <TooltipContent>{errorMessage}</TooltipContent>
@@ -125,7 +120,7 @@ export function ScheduleTriggersList({
                   <Tooltip>
                     <TooltipTrigger asChild>
                       <span className="inline-flex text-info-indicator">
-                        <AlertTriangleIcon size={14} />
+                        <IconExclamationTriangle className="size-icon-sm" />
                       </span>
                     </TooltipTrigger>
                     <TooltipContent>Published {driftValue} after the scheduled fire time</TooltipContent>

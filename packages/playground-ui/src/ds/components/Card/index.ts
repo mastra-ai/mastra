@@ -1,10 +1,29 @@
-export { Card, CardLink, CardHeader, CardTitle, CardDescription, CardContent, CardFooter } from './Card';
+export {
+  Card,
+  CardLink,
+  CardHeader,
+  CardAction,
+  CardMedia,
+  CardTitle,
+  CardDescription,
+  CardLegend,
+  CardContent,
+  CardFooter,
+  CardIllustration,
+  CardInset,
+} from './Card';
 export type {
   CardProps,
   CardLinkProps,
   CardHeaderProps,
+  CardActionProps,
+  CardMediaProps,
   CardTitleProps,
   CardDescriptionProps,
+  CardLegendProps,
   CardContentProps,
   CardFooterProps,
+  CardIllustrationProps,
+  CardIllustrationTone,
+  CardInsetProps,
 } from './Card';

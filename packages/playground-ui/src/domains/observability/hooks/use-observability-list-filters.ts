@@ -12,21 +12,11 @@ import {
   writeObservabilityListSort,
 } from '../observability-list-url-state';
 import type { ObservabilityListDates, ObservabilityListSort } from '../observability-list-url-state';
-import { recoveryRefetchInterval } from '@/domains/observability/list-polling';
 import { resolveTracesDateWindow } from '@/domains/traces/components/traces-explorer/traces-explorer-actions';
 import { resolveTraceQueryTimeRange } from '@/domains/traces/trace-query-filters';
 import type { TraceFilterGroup, TraceFilterToken } from '@/domains/traces/trace-query-filters';
 import type { TraceDatePreset } from '@/domains/traces/types';
 import type { SetURLSearchParamsLike } from '@/lib/sort/use-url-sort';
-
-/**
- * Like the traces list with delta polling: a timer or a window focus would reload every loaded page
- * and reset the cursor chain, so an observability list only reloads to recover from a transient failure.
- */
-export const observabilityListQueryOptions = {
-  refetchInterval: ({ state }: { state: { error: unknown } }) => recoveryRefetchInterval(state.error),
-  refetchOnWindowFocus: false,
-};
 
 export type ObservabilityListUrlState = {
   searchParams: URLSearchParams;
@@ -54,8 +44,9 @@ export function useObservabilityListFilters<F extends string = 'startedAt'>(
   url?: ObservabilityListUrlState,
   {
     sortFields,
+    withTokenSearch = false,
     defaultDatePreset = OBSERVABILITY_LIST_DEFAULT_DATE_PRESET,
-  }: { sortFields?: readonly F[]; defaultDatePreset?: TraceDatePreset } = {},
+  }: { sortFields?: readonly F[]; withTokenSearch?: boolean; defaultDatePreset?: TraceDatePreset } = {},
 ) {
   const { searchParams, setSearchParams } = useListSearchParams(url);
 
@@ -68,9 +59,14 @@ export function useObservabilityListFilters<F extends string = 'startedAt'>(
     [datesKey],
   );
   const { tokens, groups } = useMemo(
-    () => readObservabilityListFilters(searchParams),
+    () => {
+      const filters = readObservabilityListFilters(searchParams);
+      return withTokenSearch
+        ? filters
+        : { ...filters, tokens: filters.tokens.filter(token => token.operatorId !== 'hasAllTokens') };
+    },
     // eslint-disable-next-line react-hooks/exhaustive-deps -- only re-read when the filter params change
-    [filtersKey],
+    [filtersKey, withTokenSearch],
   );
   const urlSort = readObservabilityListSort<F | 'startedAt'>(
     searchParams,
@@ -84,14 +80,17 @@ export function useObservabilityListFilters<F extends string = 'startedAt'>(
   const fromMs = dateFrom?.getTime();
   const toMs = dateTo?.getTime();
   // Rolling presets are resolved against "now" only when the range changes, so the query key
-  // (and the cursors issued for it) stays stable while the list scrolls.
+  // (and the cursors issued for it) stays stable while the list scrolls. Both ends share one `now`
+  // so a rolling preset spans exactly its length.
   const timeRange = useMemo(() => {
+    const now = new Date();
     const window = resolveTracesDateWindow(
       datePreset,
       fromMs === undefined ? undefined : new Date(fromMs),
       toMs === undefined ? undefined : new Date(toMs),
+      now,
     );
-    return resolveTraceQueryTimeRange(window.dateFrom, window.dateTo, new Date());
+    return resolveTraceQueryTimeRange(window.dateFrom, window.dateTo, now);
   }, [datePreset, fromMs, toMs]);
 
   // react-router resolves even a functional update against the params of the last render, so writes
@@ -175,3 +174,8 @@ export function useObservabilityListFilters<F extends string = 'startedAt'>(
     filtersApplied,
   };
 }
+
+/** The time range, filter and sort state of a spans or threads list, as `useObservabilityListFilters` keeps it. */
+export type ObservabilityListFilters<F extends string = 'startedAt'> = ReturnType<
+  typeof useObservabilityListFilters<F>
+>;

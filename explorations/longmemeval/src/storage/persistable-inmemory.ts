@@ -49,7 +49,7 @@ export class PersistableInMemoryMemory extends InMemoryMemory {
     }
 
     const content = await readFile(filePath, 'utf-8');
-    const data = JSON.parse(content);
+    const data = fromLegacySnapshot(JSON.parse(content));
 
     // Clear existing data first
     this._db.threads.clear();
@@ -130,4 +130,35 @@ export class PersistableInMemoryMemory extends InMemoryMemory {
       observationalMemoryRecords: this._db.observationalMemory.size,
     };
   }
+}
+
+type Entry = [string, any];
+
+/**
+ * Data prepared before February 2026 was written by the old BenchmarkStore: tables are keyed
+ * `mastra_threads`/`mastra_resources`/`mastra_messages` and messages are stored as Mastra messages
+ * rather than storage rows. Convert those snapshots so they can still be benchmarked.
+ */
+function fromLegacySnapshot(data: Record<string, any>): Record<string, any> {
+  if (!data.mastra_threads && !data.mastra_messages) return data;
+  return {
+    threads: data.mastra_threads ?? [],
+    resources: data.mastra_resources ?? [],
+    messages: (data.mastra_messages ?? []).map(([id, message]: Entry): Entry => [
+      id,
+      {
+        id: message.id,
+        thread_id: message.threadId ?? '',
+        content: JSON.stringify(
+          typeof message.content === 'string'
+            ? { format: 2, parts: [{ type: 'text', text: message.content }] }
+            : message.content,
+        ),
+        role: message.role ?? 'user',
+        type: message.type ?? 'text',
+        createdAt: message.createdAt,
+        resourceId: message.resourceId ?? null,
+      },
+    ]),
+  };
 }

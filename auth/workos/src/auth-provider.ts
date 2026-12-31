@@ -17,7 +17,6 @@ import type {
   SSOLoginConfig,
 } from '@internal/auth';
 import type { EEUser } from '@internal/auth/ee';
-import type { MastraAuthProviderOptions } from '@internal/auth/provider';
 import { MastraAuthProvider } from '@internal/auth/provider';
 import { verifyJwks } from '@mastra/auth';
 import type { JwtPayload } from '@mastra/auth';
@@ -155,7 +154,7 @@ export class MastraAuthWorkos
     });
 
     // Create WorkOS client
-    this.workos = new WorkOS(apiKey, { clientId });
+    this.workos = new WorkOS(apiKey, { ...options?.clientOptions, clientId });
 
     // Create AuthKit config
     this.config = {
@@ -172,11 +171,9 @@ export class MastraAuthWorkos
 
     // Create session storage and auth service
     const storage = new WebSessionStorage(this.config);
-    // Cast needed: @workos/authkit-session pins @workos-inc/node@8.0.0 but we use 8.8.0.
-    // The runtime API is compatible; only private HttpClient types differ.
-    this.authService = new AuthService(this.config, storage, this.workos as any, sessionEncryption);
+    this.authService = new AuthService(this.config, storage, this.workos, sessionEncryption);
 
-    this.registerOptions(options as MastraAuthProviderOptions<WorkOSUser>);
+    this.registerOptions(options);
 
     if (cookiePassword === DEV_COOKIE_PASSWORD) {
       console.warn(
@@ -339,10 +336,16 @@ export class MastraAuthWorkos
    */
   async getUser(userId: string): Promise<WorkOSUser | null> {
     try {
-      const user = await this.workos.userManagement.getUser(userId);
+      // Always with the memberships: without a session, only they tell which organizations the user belongs to.
+      const [user, memberships] = await Promise.all([
+        this.workos.userManagement.getUser(userId),
+        this.getMemberships(userId).catch(() => undefined),
+      ]);
       return {
         ...mapWorkOSUserToEEUser(user),
         workosId: user.id,
+        organizationId: this.getSingleMembershipOrganizationId(memberships),
+        memberships,
       };
     } catch {
       return null;
@@ -578,11 +581,21 @@ export class MastraAuthWorkos
       organizationId: authResponse.organizationId,
     };
 
-    // Create encrypted session cookie using AuthKit's encryption
+    // Create encrypted session cookie using AuthKit's encryption.
+    // AuthKit 0.9.x seals Date values itself (it passes `encode: JSON.stringify`),
+    // so the timestamps no longer have to be normalized for sealing. We still
+    // normalize them to ISO strings: the login-side fix shipped in 1.7.1 (#31652)
+    // and the sealed payload is a public boundary other code reads back, so its
+    // shape stays stable across the AuthKit upgrade.
     const sessionData = {
       accessToken: authResponse.accessToken,
       refreshToken: authResponse.refreshToken,
-      user: authResponse.user,
+      user: {
+        ...authResponse.user,
+        createdAt: authResponse.user.createdAt.toISOString(),
+        updatedAt: authResponse.user.updatedAt.toISOString(),
+        lastSignInAt: authResponse.user.lastSignInAt?.toISOString() ?? null,
+      },
       organizationId: authResponse.organizationId,
       impersonator: authResponse.impersonator,
     };
@@ -782,7 +795,7 @@ export class MastraAuthWorkos
       // Rebuild the session storage/auth service so they observe the resolved
       // redirect URI rather than the empty placeholder from construction.
       const storage = new WebSessionStorage(this.config);
-      this.authService = new AuthService(this.config, storage, this.workos as any, sessionEncryption);
+      this.authService = new AuthService(this.config, storage, this.workos, sessionEncryption);
     }
     if (!this.redirectUri) {
       throw new Error(

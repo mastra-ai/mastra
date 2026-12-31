@@ -1,41 +1,28 @@
-import { useSpanQueryAvailable } from '@mastra/playground-ui/domains/capabilities';
 import {
   ObservabilityCapabilityGate,
-  readSpanSelection,
-  spanTraceSearch,
-  withSpanSelection,
-} from '@mastra/playground-ui/domains/observability';
-import { SpansExplorerBody } from '@mastra/playground-ui/domains/spans/components/spans-explorer-body';
-import { useNavigate, useSearchParams } from 'react-router';
-import { SpanDetailSidePanel } from './span-detail-side-panel';
+  ObservabilityCapabilityGateError,
+  ObservabilityCapabilityGateSkeleton,
+} from '@mastra/playground-ui/domains/observability/components/observability-capability-gate';
+import { useObservabilityCapabilities } from '@mastra/react/hooks/capabilities';
+import { SpansExplorerPage } from './spans-explorer-page';
+import { predatesCapabilities } from '@/domains/observability/predates-capabilities';
 
 export default function SpansPage() {
-  const { enabled, isLoading } = useSpanQueryAvailable();
-  const navigate = useNavigate();
-  // The open span, time range, filters and sort live in the URL, so they survive a reload and can be shared.
-  const [searchParams, setSearchParams] = useSearchParams();
+  const { data: capabilities, isLoading, error, refetch } = useObservabilityCapabilities();
+  if (isLoading) return <ObservabilityCapabilityGateSkeleton heading="Spans" />;
+  // Capabilities that loaded once stay in use when a later refresh fails.
+  if (error && !capabilities && !predatesCapabilities(error)) {
+    return <ObservabilityCapabilityGateError heading="Spans" onRetry={() => void refetch()} />;
+  }
 
   return (
     <ObservabilityCapabilityGate
-      enabled={enabled}
-      isLoading={isLoading}
+      enabled={!!capabilities?.capabilities.spanQuery}
       heading="Spans"
       title="Query spans capability not activated"
       description="Your observability storage does not support span queries. Switch to a store that declares the span-query capability to list spans."
     >
-      <SpansExplorerBody
-        urlState={{ searchParams, setSearchParams }}
-        selection={readSpanSelection(searchParams)}
-        onSelectionChange={selection =>
-          setSearchParams(current => withSpanSelection(current, selection), { replace: true })
-        }
-        renderPanel={panel => (
-          <SpanDetailSidePanel
-            {...panel}
-            onShowTrace={selection => navigate(`/traces?${spanTraceSearch(selection)}`)}
-          />
-        )}
-      />
+      {capabilities && <SpansExplorerPage capabilities={capabilities} />}
     </ObservabilityCapabilityGate>
   );
 }

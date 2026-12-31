@@ -1,10 +1,9 @@
 import type { AgentControllerRequestContext } from '@mastra/core/agent-controller';
 import type { MastraCodeComposedState, MastraCodeState } from '../schema.js';
 import { detectCommonBinariesAsync } from '../utils/binaries.js';
-import { getCurrentGitBranchAsync } from '../utils/project.js';
 import { prepareProviderWebSearchRoute } from './model.js';
 import type { PromptContext, PromptSection } from './prompts/index.js';
-import { buildFullPromptSections, joinPromptSections } from './prompts/index.js';
+import { buildFullPromptSectionsAsync, joinPromptSections } from './prompts/index.js';
 
 export async function getDynamicInstructions({
   requestContext,
@@ -12,6 +11,7 @@ export async function getDynamicInstructions({
   coAuthor,
   hasSubagents,
   disabledBuiltinTools,
+  planApprovalStartsGoal,
   plansDir,
   disabledTools,
 }: {
@@ -20,6 +20,7 @@ export async function getDynamicInstructions({
   coAuthor?: { name?: string; email?: string };
   hasSubagents?: boolean;
   disabledBuiltinTools?: readonly string[];
+  planApprovalStartsGoal?: boolean;
   plansDir?: string;
   /** Agent tools removed via `disabledTools` (e.g. `web_search`); their prompt guidance is omitted. */
   disabledTools?: readonly string[];
@@ -31,6 +32,7 @@ export async function getDynamicInstructions({
       coAuthor,
       hasSubagents,
       disabledBuiltinTools,
+      planApprovalStartsGoal,
       plansDir,
       disabledTools,
     }),
@@ -48,6 +50,7 @@ export async function getDynamicInstructionSections({
   coAuthor,
   hasSubagents,
   disabledBuiltinTools,
+  planApprovalStartsGoal,
   plansDir,
   disabledTools,
 }: {
@@ -57,6 +60,8 @@ export async function getDynamicInstructionSections({
   hasSubagents?: boolean;
   /** Controller built-in tools removed via `disableBuiltinTools`; their prompt guidance is omitted. */
   disabledBuiltinTools?: readonly string[];
+  /** False when the host does not start a goal on plan approval; omits that promise from the prompt. */
+  planApprovalStartsGoal?: boolean;
   /** Host-configured workspace-relative plans directory; overrides the per-session default. */
   plansDir?: string;
   /** Agent tools removed via `disabledTools` (e.g. `web_search`); their prompt guidance is omitted. */
@@ -78,7 +83,9 @@ export async function getDynamicInstructionSections({
   const promptCtx: PromptContext = {
     projectPath,
     projectName: state?.projectName ?? '',
-    gitBranch: projectPath ? ((await getCurrentGitBranchAsync(projectPath)) ?? state?.gitBranch) : undefined,
+    // Left out for projects: the branch can change mid-session, and a changed system
+    // prompt misses the prompt cache and invalidates Anthropic's signed thinking blocks.
+    gitBranch: projectPath ? undefined : '',
     platform: process.platform,
     commonBinaries: await detectCommonBinariesAsync(),
     date: new Date().toISOString().split('T')[0]!,
@@ -94,12 +101,13 @@ export async function getDynamicInstructionSections({
     hostInstructions,
     hasSubagents,
     disabledBuiltinTools,
+    planApprovalStartsGoal,
     plansDir,
     disabledTools,
     requestContext,
   };
 
-  const promptSections = buildFullPromptSections(promptCtx);
+  const promptSections = await buildFullPromptSectionsAsync(promptCtx);
   const pluginInstructions: string[] =
     state?.pluginInstructions?.filter((instruction: string) => instruction.trim().length > 0) ?? [];
   if (pluginInstructions.length === 0) return promptSections;

@@ -3,13 +3,14 @@
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 
-/** Counts: 812, 1.25K, 34.5K, 1.2M, 13.0B. */
+/** Counts: 812, 0.85, 1.25K, 34.5K, 1.2M, 13.0B. */
 export function formatCount(value: number) {
   if (value >= 1_000_000_000) return `${(value / 1_000_000_000).toFixed(1)}B`;
   if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`;
   if (value >= 10_000) return `${(value / 1_000).toFixed(1)}K`;
   if (value >= 1_000) return `${(value / 1_000).toFixed(2)}K`;
-  return String(Math.round(value));
+  // An average or a score under a thousand keeps its decimals: 0.85, 12.5.
+  return String(+value.toFixed(2));
 }
 
 /** Durations: 84ms, 1.25s, 12.4s, 4.5m, 3.6h. */
@@ -40,7 +41,7 @@ export function formatAxisCount(value: number) {
   if (value >= 1_000_000_000) return `${+(value / 1_000_000_000).toFixed(1)}B`;
   if (value >= 1_000_000) return `${+(value / 1_000_000).toFixed(1)}M`;
   if (value >= 1_000) return `${+(value / 1_000).toFixed(1)}K`;
-  return String(Math.round(value));
+  return String(+value.toFixed(2));
 }
 
 /** Compact y-axis ticks for dollars, without trailing zeros: $0, $0.25, $2.5, $5, $1.5K. */

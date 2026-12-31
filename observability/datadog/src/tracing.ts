@@ -17,8 +17,8 @@ import type {
   AnyExportedSpan,
   ModelGenerationAttributes,
   ModelInferenceAttributes,
-  ModelStepAttributes,
   ScoreEvent,
+  FeedbackEvent,
 } from '@mastra/core/observability';
 import { SpanType } from '@mastra/core/observability';
 import { omitKeys } from '@mastra/core/utils';
@@ -27,7 +27,20 @@ import type { BaseExporterConfig } from '@mastra/observability';
 import tracer from 'dd-trace';
 import { isModelInferenceEnabled } from './features';
 import { formatUsageMetrics } from './metrics';
-import { ensureTracer, kindFor, toDate, formatInput, formatOutput, toDatadogLinks } from './utils';
+import {
+  ensureTracer,
+  kindFor,
+  toDate,
+  formatInput,
+  formatOutput,
+  toDatadogLinks,
+  toLlmObsTraceId,
+  toLlmObsTraceIdTag,
+  toFeedbackOptions,
+  toDatadogSpanId,
+  LLMOBS_TRACE_ID_TAG,
+  LLMOBS_PARENT_ID_TAG,
+} from './utils';
 import type { DatadogSpanKind } from './utils';
 
 /**
@@ -46,6 +59,8 @@ interface LLMObsSpanOptions {
   startTime?: Date;
   /** Links to spans in other traces, forwarded by llmobs.trace() to the APM span. */
   links?: { context: any }[];
+  /** APM parent context, forwarded by llmobs.trace() to the APM span. */
+  childOf?: unknown;
 }
 
 /**
@@ -61,6 +76,10 @@ type TraceState = {
   contexts: Map<string, { ddSpan: any; exported?: { traceId: string; spanId: string } }>;
   rootEnded: boolean;
   treeEmitted: boolean; // Whether the initial span tree has been emitted
+  /** Spans that started in this process and have not ended. */
+  open: Set<string>;
+  /** Spans rebuilt from a snapshot that another process started, and emits. */
+  remoteParents: Set<string>;
   createdAt: number;
   cleanupTimer?: ReturnType<typeof setTimeout>;
   maxLifetimeTimer?: ReturnType<typeof setTimeout>;
@@ -85,6 +104,72 @@ const MAX_TRACE_LIFETIME_MS = 30 * 60 * 1000;
  * Regular cleanup interval for trace state entries (1 minute).
  */
 const REGULAR_CLEANUP_INTERVAL_MS = 1 * 60 * 1000;
+
+/**
+ * Runs `emit` so dd-trace gives new spans the Mastra trace ID as their LLM
+ * Observability trace ID. dd-trace reads it from the `_dd.p.llmobs_trace_id` tag
+ * of the APM trace a span joins. Under a parent span the tag is set on the
+ * parent's trace for the synchronous emit only, and an upstream value is kept.
+ * Without a parent, `emit` gets a context that starts a trace with the tag.
+ * `remoteParentId` is a Mastra span that another process emits: the context then
+ * names it as the parent, in APM and in LLM Observability.
+ */
+function emitWithLlmObsTraceId(
+  traceId: string,
+  parent: any,
+  emit: (childOf?: unknown) => void,
+  remoteParentId?: string,
+): void {
+  const llmObsTraceId = toLlmObsTraceId(traceId);
+  if (!llmObsTraceId) return emit();
+
+  if (!parent) {
+    // The `log` format does not depend on the propagation styles that the app
+    // extracts. The Datadog agent drops a span whose 64-bit trace ID is 0.
+    const apmTraceId = llmObsTraceId.replace(/0{16}$/, '0000000000000001');
+    const parentSpanId = remoteParentId ? toDatadogSpanId(remoteParentId) : '0';
+    const childOf: any = tracer.extract('log', { dd: { trace_id: apmTraceId, span_id: parentSpanId } });
+    if (childOf) {
+      // dd-trace discards a remote parent when DD_TRACE_PROPAGATION_BEHAVIOR_EXTRACT
+      // is `restart` or `ignore`. This context is not from a remote service.
+      childOf._isRemote = false;
+      childOf._trace.tags[LLMOBS_TRACE_ID_TAG] = toLlmObsTraceIdTag(llmObsTraceId);
+      if (remoteParentId) childOf._trace.tags[LLMOBS_PARENT_ID_TAG] = parentSpanId;
+    }
+    return emit(childOf ?? undefined);
+  }
+
+  const traceTags = parent.context?.()?._trace?.tags;
+  if (!traceTags || traceTags[LLMOBS_TRACE_ID_TAG]) return emit();
+  traceTags[LLMOBS_TRACE_ID_TAG] = toLlmObsTraceIdTag(llmObsTraceId);
+  try {
+    emit();
+  } finally {
+    delete traceTags[LLMOBS_TRACE_ID_TAG];
+  }
+}
+
+/** Mastra span IDs that can be Datadog span IDs: 16 hex characters, not 0. */
+const MASTRA_SPAN_ID = /^(?!0{16})[0-9a-f]{16}$/i;
+
+/**
+ * Gives a new dd-trace span the Mastra span ID, so a score that arrives after
+ * the run can target the span by its Mastra IDs. dd-trace has no option to
+ * choose a span ID, so the ID is written to the span context. The `log` format
+ * builds the ID object.
+ */
+function useMastraSpanId(ddSpan: any, spanId: string): void {
+  if (!MASTRA_SPAN_ID.test(spanId)) return;
+  const context = ddSpan.context?.();
+  const ddSpanId = (tracer.extract('log', { dd: { trace_id: '1', span_id: toDatadogSpanId(spanId) } }) as any)?._spanId;
+  if (!context || !ddSpanId) return;
+  const generatedSpanId = context.toSpanId();
+  context._spanId = ddSpanId;
+  // dd-trace saves the first LLM span ID of a trace in this tag. Datadog uses it
+  // to join OpenTelemetry `gen_ai` spans to the LLM Observability trace.
+  const traceTags = context._trace?.tags;
+  if (traceTags?.llmobs_parent_id === generatedSpanId) traceTags.llmobs_parent_id = context.toSpanId();
+}
 
 /**
  * Configuration options for the Datadog LLM Observability exporter.
@@ -249,6 +334,7 @@ export class DatadogExporter extends BaseExporter {
       switch (event.type) {
         case 'span_started':
           this.captureTraceContext(span);
+          this.getOrCreateTraceState(span.traceId).open.add(span.id);
           break;
 
         case 'span_updated':
@@ -267,6 +353,20 @@ export class DatadogExporter extends BaseExporter {
         spanName: event.exportedSpan?.name,
       });
     }
+  }
+
+  /**
+   * A span rebuilt from a snapshot. When another process started it, that process emits it and
+   * the root never ends here, so the spans that end under it are emitted with it as their parent.
+   */
+  onSpanRebuilt(span: AnyExportedSpan): void {
+    if (this.isDisabled || !(tracer as any).llmobs || !MASTRA_SPAN_ID.test(span.id)) return;
+    const state = this.getOrCreateTraceState(span.traceId);
+    if (!state.open.has(span.id) && !state.buffer.has(span.id) && !state.contexts.has(span.id)) {
+      state.remoteParents.add(span.id);
+    }
+    // Schedules the cleanup again, which getOrCreateTraceState cancelled.
+    this.tryEmitReadySpans(span.traceId);
   }
 
   /**
@@ -290,6 +390,7 @@ export class DatadogExporter extends BaseExporter {
       state.rootEnded = true;
     }
 
+    state.open.delete(span.id);
     state.buffer.set(span.id, span);
     this.tryEmitReadySpans(span.traceId);
   }
@@ -329,8 +430,8 @@ export class DatadogExporter extends BaseExporter {
     // is still the API call.
     const usageSpanType = isModelInferenceEnabled() ? SpanType.MODEL_INFERENCE : SpanType.MODEL_STEP;
     if (span.type === usageSpanType) {
-      const usage = (span.attributes as ModelStepAttributes | ModelInferenceAttributes | undefined)?.usage;
-      const metrics = formatUsageMetrics(usage);
+      const attrs = span.attributes as ModelInferenceAttributes | undefined;
+      const metrics = formatUsageMetrics(attrs?.usage, attrs?.costContext);
       if (metrics) {
         annotations.metrics = metrics;
       }
@@ -441,10 +542,11 @@ export class DatadogExporter extends BaseExporter {
    * On Mastra's normal scoring path this is always true — scorer hooks fire after the
    * scored entity completes, so the root span has ended by the time `onScoreEvent` runs.
    *
-   * If a score arrives for an unexported span (either before `SPAN_ENDED` or after the
-   * `traceState` entry has been cleaned up), the event is dropped and a warning is logged
-   * so the misuse is observable. Scores must therefore only be submitted for spans whose
-   * lifecycle has completed.
+   * If a score arrives for a span of a trace that is still in `traceState` but not yet
+   * emitted, the event is dropped and a warning is logged so the misuse is observable.
+   * A score for a trace that is no longer in `traceState` (cleaned up, or emitted by
+   * another process) targets the Datadog IDs made from its Mastra IDs, because emitted
+   * spans use the Mastra trace and span IDs.
    */
   async onScoreEvent(event: ScoreEvent): Promise<void> {
     if (this.isDisabled || !(tracer as any).llmobs?.submitEvaluation) return;
@@ -457,8 +559,13 @@ export class DatadogExporter extends BaseExporter {
       return;
     }
 
-    const ctx = this.traceState.get(score.traceId)?.contexts.get(score.spanId);
-    const exported = ctx?.exported;
+    const state = this.traceState.get(score.traceId);
+    const lateTraceId = state ? undefined : toLlmObsTraceId(score.traceId);
+    const exported =
+      state?.contexts.get(score.spanId)?.exported ??
+      (lateTraceId && MASTRA_SPAN_ID.test(score.spanId)
+        ? { traceId: lateTraceId, spanId: toDatadogSpanId(score.spanId) }
+        : undefined);
     if (!exported) {
       this.logger.warn(
         'Datadog exporter: dropping score for span that has not been emitted to dd-trace yet ' +
@@ -492,6 +599,41 @@ export class DatadogExporter extends BaseExporter {
         traceId: score.traceId,
         spanId: score.spanId,
         scorerId: score.scorerId,
+      });
+    }
+  }
+
+  /** Submit feedback recorded with `addFeedback()` to Datadog LLM Observability. */
+  async onFeedbackEvent(event: FeedbackEvent): Promise<void> {
+    if (this.isDisabled || !(tracer as any).llmobs?.submitFeedback) return;
+
+    const { feedback } = event;
+    const traceId = feedback.traceId ? toLlmObsTraceId(feedback.traceId) : undefined;
+    if (!traceId) {
+      this.logger.debug('Datadog exporter: dropping feedback with no traceId', { feedbackId: feedback.feedbackId });
+      return;
+    }
+
+    const span = feedback.spanId
+      ? this.traceState.get(feedback.traceId!)?.contexts.get(feedback.spanId)?.exported
+      : undefined;
+    // Late feedback targets the span by its Mastra span ID, which is also its Datadog span ID.
+    const target = span
+      ? { span }
+      : feedback.spanId && MASTRA_SPAN_ID.test(feedback.spanId)
+        ? { spanId: toDatadogSpanId(feedback.spanId) }
+        : { traceId };
+    try {
+      this.pendingSend = true;
+      tracer.llmobs.submitFeedback({
+        ...target,
+        ...toFeedbackOptions(feedback, this.config.mlApp),
+      });
+    } catch (err) {
+      this.logger.error('Datadog exporter: Failed to submit feedback', {
+        error: err,
+        traceId: feedback.traceId,
+        feedbackId: feedback.feedbackId,
       });
     }
   }
@@ -594,6 +736,8 @@ export class DatadogExporter extends BaseExporter {
       contexts: new Map<string, { ddSpan: any; exported?: { traceId: string; spanId: string } }>(),
       rootEnded: false,
       treeEmitted: false,
+      open: new Set<string>(),
+      remoteParents: new Set<string>(),
       createdAt: Date.now(),
       cleanupTimer: undefined,
       maxLifetimeTimer: undefined,
@@ -642,22 +786,23 @@ export class DatadogExporter extends BaseExporter {
     if (!state) return;
 
     // If tree hasn't been emitted yet, wait for root and emit as tree
-    if (!state.treeEmitted) {
-      // Wait until the root span has ended before emitting any spans
-      if (!state.rootEnded) return;
-
+    if (!state.treeEmitted && state.rootEnded) {
       // Build tree and emit recursively
       const tree = this.buildSpanTree(state.buffer);
       if (tree) {
-        this.emitSpanTree(tree, state);
+        emitWithLlmObsTraceId(traceId, tracer.scope().active(), childOf =>
+          this.emitSpanTree(tree, state, undefined, childOf),
+        );
       }
 
       // Clear the buffer and mark tree as emitted
       state.buffer.clear();
       state.treeEmitted = true;
-    } else {
+    } else if (state.treeEmitted || state.remoteParents.size > 0) {
       // Tree already emitted - handle late-arriving spans (e.g. fire-and-forget
-      // work like memory title generation that outlives the root span).
+      // work like memory title generation that outlives the root span). Spans
+      // under a parent that another process emits take the same path: their
+      // root does not end here, so each chain is emitted when its local root ends.
       // dd-trace derives LLMObs parent linkage only from an enclosing
       // llmobs.trace() callback - scope().activate() does not link LLMObs
       // parents - so emitting these spans one at a time flattens every chain
@@ -673,7 +818,9 @@ export class DatadogExporter extends BaseExporter {
           }
 
           const parentCtx = span.parentSpanId ? state.contexts.get(span.parentSpanId) : undefined;
-          if (span.parentSpanId && !parentCtx) {
+          const remoteParentId =
+            span.parentSpanId && state.remoteParents.has(span.parentSpanId) ? span.parentSpanId : undefined;
+          if (span.parentSpanId && !parentCtx && !remoteParentId) {
             continue;
           }
 
@@ -681,9 +828,18 @@ export class DatadogExporter extends BaseExporter {
           if (parentCtx) {
             // Activating the parent keeps APM trace continuity even though
             // LLMObs cannot re-parent onto an already-emitted span
-            tracer.scope().activate(parentCtx.ddSpan, () => this.emitSpanTree(subTree, state));
+            tracer
+              .scope()
+              .activate(parentCtx.ddSpan, () =>
+                emitWithLlmObsTraceId(traceId, parentCtx.ddSpan, () => this.emitSpanTree(subTree, state)),
+              );
           } else {
-            this.emitSpanTree(subTree, state);
+            emitWithLlmObsTraceId(
+              traceId,
+              remoteParentId ? undefined : tracer.scope().active(),
+              childOf => this.emitSpanTree(subTree, state, undefined, childOf),
+              remoteParentId,
+            );
           }
           emitted = true;
           break;
@@ -691,8 +847,10 @@ export class DatadogExporter extends BaseExporter {
       }
     }
 
-    // Schedule cleanup if root has ended and buffer is empty
-    if (state.rootEnded && state.buffer.size === 0 && !state.cleanupTimer) {
+    // Schedule cleanup if root has ended and buffer is empty. A root that another
+    // process holds does not end here: clean up when no span of the trace is open.
+    const done = state.rootEnded || (state.remoteParents.size > 0 && state.open.size === 0);
+    if (done && state.buffer.size === 0 && !state.cleanupTimer) {
       const timer = setTimeout(() => {
         const currentState = this.traceState.get(traceId);
         if (currentState) {
@@ -844,9 +1002,11 @@ export class DatadogExporter extends BaseExporter {
     node: SpanNode,
     state: TraceState,
     inheritedModelAttrs?: { model?: string; provider?: string },
+    childOf?: unknown,
   ): void {
     const span = node.span;
     const { traceOptions, endTimeMs } = this.buildSpanOptions(span, inheritedModelAttrs);
+    if (childOf) traceOptions.childOf = childOf;
 
     // If this is a MODEL_GENERATION, propagate its model/provider to MODEL_STEP descendants
     // so the LLM-kind step spans in Datadog have a model name attached.
@@ -862,6 +1022,8 @@ export class DatadogExporter extends BaseExporter {
     // This ensures the Datadog SDK automatically establishes parent-child relationships
     this.pendingSend = true;
     tracer.llmobs.trace(traceOptions as any, (ddSpan: any) => {
+      useMastraSpanId(ddSpan, span.id);
+
       // Annotate this span (must happen before finish — annotate throws on finished spans)
       const annotations = this.buildAnnotations(span);
       if (Object.keys(annotations).length > 0) {

@@ -1,3 +1,5 @@
+/** Docs for this @mastra/core version are bundled at node_modules/@mastra/core/dist/docs/SKILL.md. Read it before guessing APIs from these types. */
+
 import type { WritableStream } from 'node:stream/web';
 import type {
   Tool,
@@ -17,6 +19,7 @@ import type { Mastra } from '../mastra';
 import type { ObservabilityContext } from '../observability';
 import type { RequestContext } from '../request-context';
 import type { PublicSchema } from '../schema';
+import type { VaultClient } from '../vault/ee';
 import type { SuspendOptions, OutputWriter } from '../workflows';
 import type { Workspace } from '../workspace/workspace';
 import type { ElicitRequest, ElicitResult, ServerContext } from './mcp-types';
@@ -253,6 +256,8 @@ export interface AgentToolExecutionContext<TSuspend, TResume> {
   // Optional - memory identifiers
   threadId?: string;
   resourceId?: string;
+  /** The id of the agent run that called the tool: the `runId` the run stamps on its output. */
+  runId?: string;
 
   // Optional - only present if tool was previously suspended
   resumeData?: TResume;
@@ -284,7 +289,11 @@ export interface WorkflowToolExecutionContext<TSuspend, TResume> {
   runId: string;
   workflowId: string;
   state: any;
+  /** Resolves to the run's state, or only its named top-level keys. Use it instead of `state` on storage v2 runs. */
+  getState: (keys?: readonly string[]) => Promise<any>;
   setState: (state: any) => void;
+  /** Merges the given top-level keys into the run's state and validates the merged state. */
+  updateState: (state: any) => void;
   suspend: (suspendPayload: TSuspend, suspendOptions?: SuspendOptions) => Promise<void>;
   // Optional - only present if workflow step was previously suspended
   resumeData?: TResume;
@@ -370,6 +379,8 @@ export type MastraToolInvocationOptions = ToolInvocationOptions &
     resumeData?: any;
     /** Framework-resolved delegated run ID recovered from persisted suspension state. */
     suspendedToolRunId?: string;
+    /** The agent run executing this tool call; becomes `context.agent.runId`. */
+    runId?: string;
     /** The payload the tool previously suspended with, when resuming. */
     suspendPayload?: any;
     outputWriter?: OutputWriter;
@@ -655,6 +666,13 @@ export interface ToolExecutionContext<
   workspace?: Workspace;
 
   /**
+   * Vault-backed `fetch` for this tool call, set when `Mastra` has a `vault`.
+   * Vault attaches the credential for the request host; the tool never sees it.
+   * Throws `VaultUnavailableError` when the call has no authenticated user or agent.
+   */
+  vault?: VaultClient;
+
+  /**
    * Browser available for tool execution. When provided, tools can access
    * browser capabilities for web automation, screenshots, and data extraction.
    *
@@ -733,7 +751,33 @@ export type ToolExecuteContext<TContext, TRequestContext extends Record<string, 
   requestContext: RequestContext<TRequestContext>;
 };
 
-/** The `execute` callback signature used by `createTool` and `new Tool(...)`. */
+/**
+ * The `execute` callback of `createTool({ execute })` / `new Tool(...)`: called as
+ * `execute(inputData, context)`.
+ *
+ * - `inputData`: the tool input, already validated against `inputSchema` (the callback is not
+ *   called when validation fails; the caller gets a `ValidationError` instead). It is the
+ *   input object itself, not wrapped in `{ context }`.
+ * - `context`: runtime context — `requestContext` (always present), `mastra`, `abortSignal`,
+ *   `writer` (stream custom data), `workspace`, `observe`, and `agent` (`toolCallId`,
+ *   `threadId`, `resourceId`, `suspend`, `resumeData`) when an agent runs the tool, or
+ *   `workflow` when a workflow step does.
+ * - Return the tool output (validated against `outputSchema` when set).
+ *
+ * @example
+ * ```ts
+ * createTool({
+ *   id: 'get-weather',
+ *   description: 'Get the weather for a city',
+ *   inputSchema: z.object({ city: z.string() }),
+ *   execute: async ({ city }, { requestContext, abortSignal }) => {
+ *     return { city, temperature: 21 };
+ *   },
+ * });
+ * ```
+ *
+ * @see [createTool() reference](https://mastra.ai/reference/tools/create-tool)
+ */
 export type ToolExecuteFunction<
   TSchemaIn,
   TSchemaOut,
@@ -830,6 +874,11 @@ export interface ToolAction<
    * Enables strict tool input generation for providers that support it.
    * When enabled, supported providers will attempt to generate arguments
    * that exactly match the tool schema.
+   * AI SDK v5 OpenAI uses one strict setting for all function tools. Mastra infers strict mode from
+   * tools only when every function tool sets `strict: true`. Native OpenAI structured output also
+   * enables strict mode for the whole request, even with mixed tools, when you use a fixed object schema
+   * without JSON prompt injection. An explicit `providerOptions.openai.strictJsonSchema` setting takes
+   * precedence.
    */
   strict?: boolean;
   /**

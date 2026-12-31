@@ -22,25 +22,25 @@ await memory?.deleteMessages([{ id: '671ae63f-3a91-4082-a907-fe7de78e10ec' }])
 
 <PropertiesTable
   content={[
-  {
-    name: 'messageIds',
-    type: 'string[] | { id: string }[]',
-    description: 'Array of message IDs, or message objects with an `id` property, to delete',
-    isOptional: false,
-  },
-]}
+    {
+      name: 'messageIds',
+      type: 'string[] | { id: string }[]',
+      description: 'Array of message IDs, or message objects with an `id` property, to delete',
+      isOptional: false,
+    },
+  ]}
 />
 
 ## Returns
 
 <PropertiesTable
   content={[
-  {
-    name: 'void',
-    type: 'Promise<void>',
-    description: 'A promise that resolves when all messages are deleted',
-  },
-]}
+    {
+      name: 'void',
+      type: 'Promise<void>',
+      description: 'A promise that resolves when all messages are deleted',
+    },
+  ]}
 />
 
 ## Extended usage example

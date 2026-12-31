@@ -19,12 +19,18 @@
  * boundary exactly. Virtual time is advanced around the sweeping registration the same
  * way `runscope-leak.test.ts` advances past the internal-workflow TTL.
  */
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EventEmitterPubSub } from '../../events/event-emitter';
+import type { PubSub } from '../../events/pubsub';
 import type { Event } from '../../events/types';
+import { UnixSocketPubSub } from '../../events/unix-socket-pubsub';
 import type { MastraModelOutput } from '../../stream/base/output';
-import type { Agent } from '../agent';
-import { AgentThreadStreamRuntime } from '../thread-stream-runtime';
+import { Agent } from '../agent';
+import { AgentThreadStreamRuntime, agentThreadStreamRuntime } from '../thread-stream-runtime';
+import { createTextStreamModel, readNextRunWithParts, withTimeout } from './signals-test-utils';
 
 const { SUSPENDED_RUN_TTL_MS, LEASE_RENEW_INTERVAL_MS } = vi.hoisted(() => {
   const ttlMs = 60_000;
@@ -107,7 +113,7 @@ function createFakeRun(runId: string) {
 type FakeRun = ReturnType<typeof createFakeRun>;
 
 /** Records everything the runtime publishes for one thread, for event assertions. */
-async function watchThread(pubsub: EventEmitterPubSub, threadId: string) {
+async function watchThread(pubsub: PubSub, threadId: string) {
   const events: Event[] = [];
   await pubsub.subscribe(threadTopic(RESOURCE_ID, threadId), event => {
     events.push(event);
@@ -145,9 +151,14 @@ describe('suspended run in-memory TTL', () => {
   });
 
   /** Start a run on `threadId` and drive it to a suspended, thread-blocking record. */
-  async function registerSuspendedRun(runId: string, threadId: string, watcher: ThreadWatcher) {
+  async function registerSuspendedRun(
+    runId: string,
+    threadId: string,
+    watcher: ThreadWatcher,
+    target: PubSub = pubsub,
+  ) {
     const run = createFakeRun(runId);
-    await runtime.registerRun(fakeAgent, run.output, { memory: { thread: threadId, resource: RESOURCE_ID } }, pubsub, {
+    await runtime.registerRun(fakeAgent, run.output, { memory: { thread: threadId, resource: RESOURCE_ID } }, target, {
       continuation: 'across-suspension',
     });
 
@@ -159,7 +170,7 @@ describe('suspended run in-memory TTL', () => {
     run.settle('suspended');
     await watcher.waitFor('run-suspended', runId);
 
-    expect(runtime.getResumableThreadRun({ threadId, resourceId: RESOURCE_ID, runId }, pubsub)).toEqual({
+    expect(runtime.getResumableThreadRun({ threadId, resourceId: RESOURCE_ID, runId }, target)).toEqual({
       runId,
       toolCallId: `${runId}-call`,
     });
@@ -172,12 +183,16 @@ describe('suspended run in-memory TTL', () => {
    * timers are restored before the assertions so the runtime's own async plumbing
    * (and `vi.waitFor`) runs unfaked.
    */
-  async function sweepAfter(elapsedMs: number, threadId = 'sweep-trigger-thread'): Promise<FakeRun> {
+  async function sweepAfter(
+    elapsedMs: number,
+    threadId = 'sweep-trigger-thread',
+    target: PubSub = pubsub,
+  ): Promise<FakeRun> {
     vi.useFakeTimers({ shouldAdvanceTime: true, now: Date.now() });
     vi.setSystemTime(Date.now() + elapsedMs);
     try {
       const run = createFakeRun(`sweeper-${threadId}`);
-      await runtime.registerRun(fakeAgent, run.output, { memory: { thread: threadId, resource: RESOURCE_ID } }, pubsub);
+      await runtime.registerRun(fakeAgent, run.output, { memory: { thread: threadId, resource: RESOURCE_ID } }, target);
       return run;
     } finally {
       vi.useRealTimers();
@@ -314,6 +329,126 @@ describe('suspended run in-memory TTL', () => {
       }
     });
 
+    // The sender is a separate runtime on its own `UnixSocketPubSub` client, so the
+    // claimed owner's verdict reaches it only as an `idle-signal-rejected` reply
+    // encoded over the socket, and both instances read the thread lease from the
+    // socket's shared lease files.
+    describe.runIf(process.platform !== 'win32')('from a sender on another instance over UnixSocketPubSub', () => {
+      let tempDir: string;
+      let ownerPubSub: UnixSocketPubSub;
+      let senderPubSub: UnixSocketPubSub;
+      let senderRuntime: AgentThreadStreamRuntime;
+
+      beforeEach(async () => {
+        tempDir = await mkdtemp(join(tmpdir(), 'mastra-swept-run-send-'));
+        const socketPath = join(tempDir, 'signals.sock');
+        ownerPubSub = new UnixSocketPubSub(socketPath);
+        senderPubSub = new UnixSocketPubSub(socketPath);
+        senderRuntime = new AgentThreadStreamRuntime();
+      });
+
+      afterEach(async () => {
+        await Promise.allSettled([ownerPubSub.close(), senderPubSub.close()]);
+        await rm(tempDir, { recursive: true, force: true });
+      });
+
+      const sendFromSender = (agent: Agent<any, any, any, any>, attributes?: Record<string, string>) =>
+        senderRuntime.sendSignal(
+          agent,
+          { type: 'user-message', contents: 'hello from another instance', attributes },
+          { resourceId: RESOURCE_ID, threadId: 'thread-1', ifIdle: { behavior: 'wake', requireClaimedOwner: true } },
+          senderPubSub,
+        ).accepted;
+
+      it('reports blocked when the claimed owner loses the lease to the swept run', async () => {
+        const watcher = await watchThread(ownerPubSub, 'thread-1');
+        await registerSuspendedRun('run-1', 'thread-1', watcher, ownerPubSub);
+        const sweeper = await sweepAfter(SUSPENDED_RUN_TTL_MS + 1, undefined, ownerPubSub);
+        const owner = createWakeableAgent('run-2');
+        const claim = await runtime.claimThreadOwnership(
+          owner.agent,
+          { resourceId: RESOURCE_ID, threadId: 'thread-1' },
+          ownerPubSub,
+        );
+        expect(claim.claimed).toBe(true);
+        const sender = createWakeableAgent('run-3');
+
+        try {
+          await expect(sendFromSender(sender.agent)).resolves.toEqual({
+            action: 'blocked',
+            reason: 'thread-blocked',
+            runId: 'run-1',
+          });
+          await flushPublishes();
+          expect(watcher.has('signal-enqueued', 'run-1')).toBe(false);
+          expect(owner.stream).not.toHaveBeenCalled();
+          expect(sender.stream).not.toHaveBeenCalled();
+        } finally {
+          claim.unsubscribe();
+          sweeper.settle('success');
+        }
+      });
+
+      it('reports blocked to a duplicate that waits on the first attempt', async () => {
+        const watcher = await watchThread(ownerPubSub, 'thread-1');
+        await registerSuspendedRun('run-1', 'thread-1', watcher, ownerPubSub);
+        const sweeper = await sweepAfter(SUSPENDED_RUN_TTL_MS + 1, undefined, ownerPubSub);
+        const owner = createWakeableAgent('run-2');
+        const claim = await runtime.claimThreadOwnership(
+          owner.agent,
+          { resourceId: RESOURCE_ID, threadId: 'thread-1' },
+          ownerPubSub,
+        );
+        expect(claim.claimed).toBe(true);
+        const sender = createWakeableAgent('run-3');
+        const attributes = { messageId: 'message-1', sourcePeerId: 'peer-1' };
+        const blocked = { action: 'blocked', reason: 'thread-blocked', runId: 'run-1' };
+
+        // Hold the first attempt's lease check until the duplicate has reached the owner.
+        const acquireLease = ownerPubSub.acquireLease.bind(ownerPubSub);
+        let releaseLease!: () => void;
+        const leaseHeld = new Promise<void>(resolve => (releaseLease = resolve));
+        const lease = vi.spyOn(ownerPubSub, 'acquireLease').mockImplementation(async (...args) => {
+          await leaseHeld;
+          return acquireLease(...args);
+        });
+
+        try {
+          const first = sendFromSender(sender.agent, attributes);
+          await vi.waitFor(() => expect(lease).toHaveBeenCalled());
+          const duplicate = sendFromSender(sender.agent, attributes);
+          await new Promise(resolve => setTimeout(resolve, 200));
+          releaseLease();
+          await expect(Promise.all([first, duplicate])).resolves.toEqual([blocked, blocked]);
+          expect(owner.stream).not.toHaveBeenCalled();
+        } finally {
+          releaseLease();
+          claim.unsubscribe();
+          sweeper.settle('success');
+        }
+      });
+
+      it('still delivers through the claimed owner when no swept run holds the lease', async () => {
+        const owner = createWakeableAgent('run-2');
+        const claim = await runtime.claimThreadOwnership(
+          owner.agent,
+          { resourceId: RESOURCE_ID, threadId: 'thread-1' },
+          ownerPubSub,
+        );
+        expect(claim.claimed).toBe(true);
+        const sender = createWakeableAgent('run-3');
+
+        try {
+          await expect(sendFromSender(sender.agent)).resolves.toMatchObject({ action: 'deliver' });
+          expect(owner.stream).toHaveBeenCalledTimes(1);
+          expect(sender.stream).not.toHaveBeenCalled();
+        } finally {
+          claim.unsubscribe();
+          owner.run.settle('success');
+        }
+      });
+    });
+
     it('wakes a new run once the abandoned lease is gone', async () => {
       const watcher = await watchThread(pubsub, 'thread-1');
       await registerSuspendedRun('run-1', 'thread-1', watcher);
@@ -327,6 +462,53 @@ describe('suspended run in-memory TTL', () => {
       expect(accepted).toMatchObject({ action: 'wake' });
       expect(stream).toHaveBeenCalledTimes(1);
       run.settle('success');
+    });
+
+    it('reports a finished background task once the swept lease clears, instead of dropping it', async () => {
+      // The finish report is the one sender that can't ask again: nothing retries it later.
+      // While the swept run still holds the lease, both the wake and the queued fallback come
+      // back blocked; the report has to wait for the lease to clear and then wake the thread.
+      runtime = agentThreadStreamRuntime;
+      runtime.resetForTests();
+      try {
+        const watcher = await watchThread(pubsub, 'thread-1');
+        await registerSuspendedRun('run-1', 'thread-1', watcher);
+        await sweepAfter(SUSPENDED_RUN_TTL_MS + 1);
+        const agent = new Agent({
+          id: 'ttl-report-agent',
+          name: 'TTL Report Agent',
+          instructions: 'Test',
+          model: createTextStreamModel('the task finished'),
+          pubsub,
+        });
+        const subscription = await agent.subscribeToThread({ resourceId: RESOURCE_ID, threadId: 'thread-1' });
+        const nextRun = readNextRunWithParts(subscription.stream[Symbol.asyncIterator]());
+        const acquireLease = vi.spyOn(pubsub, 'acquireLease');
+        try {
+          const report = agent.__notifyBackgroundTaskFinished({
+            resourceId: RESOURCE_ID,
+            threadId: 'thread-1',
+            taskId: 'task-1',
+            toolCallId: 'call-1',
+            toolName: 'research',
+            status: 'completed',
+          });
+          // The wake and at least one queued attempt lost the lease to the swept run.
+          await vi.waitFor(() => expect(acquireLease.mock.calls.length).toBeGreaterThanOrEqual(2));
+          // Stand-in for the abandoned lease expiring on its own.
+          await pubsub.releaseLease(threadKey(RESOURCE_ID, 'thread-1'), 'run-1');
+          await report;
+
+          const woken = await withTimeout(nextRun, 'Timed out waiting for the background-task report run');
+          expect(woken.value.text).toBe('the task finished');
+          const notice = woken.value.parts.find((part: any) => part.type === 'data-signal');
+          expect(notice?.data).toMatchObject({ attributes: { taskId: 'task-1', status: 'completed' } });
+        } finally {
+          subscription.unsubscribe();
+        }
+      } finally {
+        runtime.resetForTests();
+      }
     });
 
     it('reports blocked when the swept run’s registration is redelivered to a thread subscriber', async () => {
@@ -936,5 +1118,45 @@ describe('suspended run in-memory TTL', () => {
     resumed.settle('success');
     await watcher.waitFor('run-completed', 'run-1');
     expect(runtime.getThreadState({ threadId: 'thread-1', resourceId: RESOURCE_ID }, pubsub)).toBe('idle');
+  });
+
+  it('does not replay the suspended half of a run that resumed and finished', async () => {
+    const watcher = await watchThread(pubsub, 'thread-1');
+    await registerSuspendedRun('run-1', 'thread-1', watcher);
+    const suspendedRegistration = watcher.find('run-registered', 'run-1')!;
+
+    const resumed = createFakeRun('run-1');
+    await runtime.registerRun(
+      fakeAgent,
+      resumed.output,
+      { memory: { thread: 'thread-1', resource: RESOURCE_ID } },
+      pubsub,
+    );
+    resumed.emitFinishPart();
+    resumed.settle('success');
+    await watcher.waitFor('run-completed', 'run-1');
+
+    const subscription = await runtime.subscribeToThread(
+      fakeAgent,
+      { resourceId: RESOURCE_ID, threadId: 'thread-1' },
+      pubsub,
+    );
+    try {
+      // A retained backend redelivers the suspended half's registration to a new
+      // subscriber. Its messages are saved, so it must not be streamed again.
+      await pubsub.publish(threadTopic(RESOURCE_ID, 'thread-1'), {
+        type: suspendedRegistration.type,
+        runId: suspendedRegistration.runId,
+        data: suspendedRegistration.data,
+      });
+      const iterator = subscription.stream[Symbol.asyncIterator]();
+      const next = await Promise.race([
+        iterator.next(),
+        new Promise(resolve => setTimeout(() => resolve('nothing'), 100)),
+      ]);
+      expect(next).toBe('nothing');
+    } finally {
+      subscription.unsubscribe();
+    }
   });
 });

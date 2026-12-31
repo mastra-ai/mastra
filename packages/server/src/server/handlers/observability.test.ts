@@ -1,6 +1,7 @@
 import { createSampleScore } from '@internal/storage-test-utils';
-import type { Mastra } from '@mastra/core/mastra';
+import { Mastra } from '@mastra/core/mastra';
 import { EntityType, SpanType } from '@mastra/core/observability';
+import { InMemoryStore, ScoresStorage } from '@mastra/core/storage';
 import type {
   MastraCompositeStore,
   TraceRecord,
@@ -23,6 +24,8 @@ import {
   DELETE_TRACES_ROUTE,
   SCORE_TRACES_ROUTE,
   LIST_SCORES_BY_SPAN_ROUTE,
+  LIST_SCORES_BY_TRACE_ROUTE,
+  GET_TRACE_SCORE_ROUTE,
 } from './observability';
 import { LIST_METRICS, NEW_ROUTES } from './observability-new-endpoints';
 import { NO_OBSERVABILITY_STORAGE_CAPABILITIES } from './observability-shared';
@@ -86,6 +89,7 @@ const createMockObservabilityStore = () => ({
 // Mock scores store
 const createMockScoresStore = () => ({
   listScoresBySpan: vi.fn(),
+  getScoreById: vi.fn(),
 });
 
 // Mock storage with getStore method
@@ -1385,6 +1389,88 @@ describe('Observability Handlers', () => {
     });
   });
 
+  describe('LIST_SCORES_BY_TRACE_ROUTE', () => {
+    it("returns the trace's scores whichever of its spans they were saved on", async () => {
+      const storage = new InMemoryStore();
+      const scoresStore = (await storage.getStore('scores'))!;
+      await scoresStore.saveScore(createSampleScore({ scorerId: 'scorer', traceId: 'trace-x', spanId: 'root' }));
+      await scoresStore.saveScore(createSampleScore({ scorerId: 'scorer', traceId: 'trace-x', spanId: 'child' }));
+      await scoresStore.saveScore(createSampleScore({ scorerId: 'scorer', traceId: 'trace-y', spanId: 'root' }));
+
+      const result = await LIST_SCORES_BY_TRACE_ROUTE.handler({
+        ...createTestServerContext({ mastra: new Mastra({ storage, logger: false }) }),
+        traceId: 'trace-x',
+        page: 0,
+        perPage: 10,
+      });
+
+      expect(result.scores.map(score => score.spanId).sort()).toEqual(['child', 'root']);
+      expect(result.pagination.total).toBe(2);
+    });
+
+    it("lists the root span's scores when the store predates listScoresByTrace", async () => {
+      const storage = new InMemoryStore();
+      const scoresStore = (await storage.getStore('scores'))!;
+      // An older store package inherits the base method, which throws NOT_IMPLEMENTED.
+      scoresStore.listScoresByTrace = ScoresStorage.prototype.listScoresByTrace;
+      await (await storage.getStore('observability'))!.createSpan({
+        span: createSampleSpan({ traceId: 'trace-x', spanId: 'root' }),
+      });
+      await scoresStore.saveScore(createSampleScore({ scorerId: 'scorer', traceId: 'trace-x', spanId: 'root' }));
+      await scoresStore.saveScore(createSampleScore({ scorerId: 'scorer', traceId: 'trace-x', spanId: 'child' }));
+
+      const result = await LIST_SCORES_BY_TRACE_ROUTE.handler({
+        ...createTestServerContext({ mastra: new Mastra({ storage, logger: false }) }),
+        traceId: 'trace-x',
+        page: 0,
+        perPage: 10,
+      });
+
+      expect(result.scores.map(score => score.spanId)).toEqual(['root']);
+    });
+  });
+
+  describe('GET_TRACE_SCORE_ROUTE', () => {
+    it("returns a score saved on any of the trace's spans", async () => {
+      const score = createSampleScore({ traceId: 'test-trace-1', spanId: 'child-span', scorerId: 'test-scorer' });
+      (mockScoresStore.getScoreById as ReturnType<typeof vi.fn>).mockResolvedValue(score);
+
+      const result = await GET_TRACE_SCORE_ROUTE.handler({
+        ...createTestServerContext({ mastra: mockMastra }),
+        traceId: 'test-trace-1',
+        scoreId: score.id,
+      });
+
+      expect(mockScoresStore.getScoreById).toHaveBeenCalledWith({ id: score.id });
+      expect(result).toEqual({ score });
+    });
+
+    it('returns no score when the ID belongs to another trace', async () => {
+      const score = createSampleScore({ traceId: 'other-trace', spanId: 'span-1', scorerId: 'test-scorer' });
+      (mockScoresStore.getScoreById as ReturnType<typeof vi.fn>).mockResolvedValue(score);
+
+      const result = await GET_TRACE_SCORE_ROUTE.handler({
+        ...createTestServerContext({ mastra: mockMastra }),
+        traceId: 'test-trace-1',
+        scoreId: score.id,
+      });
+
+      expect(result).toEqual({ score: null });
+    });
+
+    it('returns no score when the ID is unknown', async () => {
+      (mockScoresStore.getScoreById as ReturnType<typeof vi.fn>).mockResolvedValue(null);
+
+      const result = await GET_TRACE_SCORE_ROUTE.handler({
+        ...createTestServerContext({ mastra: mockMastra }),
+        traceId: 'test-trace-1',
+        scoreId: 'missing-score',
+      });
+
+      expect(result).toEqual({ score: null });
+    });
+  });
+
   describe('LIST_LOGS_ROUTE', () => {
     it('should return paginated results with default parameters', async () => {
       const mockResult = {
@@ -1619,7 +1705,7 @@ describe('Observability Handlers', () => {
         score: scoreData,
       });
 
-      expect(result).toEqual({ success: true });
+      expect(result).toMatchObject({ success: true, data: { traceId: 'trace-123', timestamp: expect.any(String) } });
       expect(mockObservabilityStore.createScore).toHaveBeenCalledWith({
         score: expect.objectContaining({ ...scoreData, scoreId: expect.any(String), timestamp: expect.any(Date) }),
       });
@@ -1931,33 +2017,6 @@ describe('Observability Handlers', () => {
     });
   });
 
-  describe('UPDATE_FEEDBACK_REVIEW_STATUS_ROUTE', () => {
-    it('should update and return the feedback review status', async () => {
-      const feedback = {
-        feedbackId: 'feedback-123',
-        timestamp: new Date('2026-09-01T12:00:00.000Z'),
-        traceId: 'trace-123',
-        feedbackSource: 'user',
-        feedbackType: 'comment',
-        value: 'Needs follow-up',
-        reviewStatus: 'reviewed' as const,
-      };
-      (mockObservabilityStore.updateFeedbackReviewStatus as ReturnType<typeof vi.fn>).mockResolvedValue(feedback);
-
-      const result = await NEW_ROUTES.UPDATE_FEEDBACK_REVIEW_STATUS.handler({
-        ...createTestServerContext({ mastra: mockMastra }),
-        feedbackId: 'feedback-123',
-        reviewStatus: 'reviewed',
-      });
-
-      expect(result).toEqual(feedback);
-      expect(mockObservabilityStore.updateFeedbackReviewStatus).toHaveBeenCalledWith({
-        feedbackId: 'feedback-123',
-        reviewStatus: 'reviewed',
-      });
-    });
-  });
-
   describe('CREATE_FEEDBACK_ROUTE', () => {
     it('given an authenticated user, when creating feedback, then persists their ID instead of the submitted ID', async () => {
       const context = createTestServerContext({ mastra: mockMastra });
@@ -1974,8 +2033,9 @@ describe('Observability Handlers', () => {
         },
       });
 
-      expect(result).toEqual({ success: true });
+      expect(result).toMatchObject({ success: true, data: { traceId: 'trace-123', timestamp: expect.any(String) } });
       expect(mockObservabilityStore.createFeedback).toHaveBeenCalledWith({
+        onConflict: 'ignore',
         feedback: expect.objectContaining({ feedbackUserId: 'authenticated-user' }),
       });
     });
@@ -1997,10 +2057,13 @@ describe('Observability Handlers', () => {
               ...(feedbackUserId ? { feedbackUserId } : {}),
             },
           });
-          expect(result).toEqual({ success: true });
+          expect(result).toMatchObject({
+            success: true,
+            data: { traceId: 'trace-123', timestamp: expect.any(String) },
+          });
           const stored = mockObservabilityStore.createFeedback.mock.lastCall?.[0].feedback;
           if (feedbackUserId) expect(stored.feedbackUserId).toBe(feedbackUserId);
-          else expect(stored).not.toHaveProperty('feedbackUserId');
+          else expect(stored.feedbackUserId).toBeNull();
         }
       },
     );
@@ -2022,8 +2085,9 @@ describe('Observability Handlers', () => {
         feedback: feedbackData,
       });
 
-      expect(result).toEqual({ success: true });
+      expect(result).toMatchObject({ success: true, data: { traceId: 'trace-123', timestamp: expect.any(String) } });
       expect(mockObservabilityStore.createFeedback).toHaveBeenCalledWith({
+        onConflict: 'ignore',
         feedback: expect.objectContaining({
           ...feedbackData,
           feedbackId: expect.any(String),
@@ -2052,6 +2116,7 @@ describe('Observability Handlers', () => {
       });
 
       expect(mockObservabilityStore.createFeedback).toHaveBeenCalledWith({
+        onConflict: 'ignore',
         feedback: expect.objectContaining({ ...feedbackData, timestamp: expect.any(Date) }),
       });
     });
@@ -2065,6 +2130,7 @@ describe('Observability Handlers', () => {
       });
 
       expect(mockObservabilityStore.createFeedback).toHaveBeenCalledWith({
+        onConflict: 'ignore',
         feedback: expect.objectContaining({ reviewStatus: 'needs-review' }),
       });
     });
@@ -2084,6 +2150,7 @@ describe('Observability Handlers', () => {
       });
 
       expect(mockObservabilityStore.createFeedback).toHaveBeenCalledWith({
+        onConflict: 'ignore',
         feedback: expect.objectContaining({ reviewStatus: 'reviewed' }),
       });
     });

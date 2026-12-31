@@ -25,7 +25,7 @@
     "@mastra/observability": "latest",
     "@mastra/pg": "latest",
     "@mastra/platform-workspace": "latest",
-    "zod": "^4.3.6"
+    "zod": "^4.5.0"
   },
   "devDependencies": {
     "@types/node": "^24.10.9",

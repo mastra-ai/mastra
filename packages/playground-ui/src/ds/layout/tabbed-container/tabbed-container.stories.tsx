@@ -6,7 +6,7 @@ import type { DataListSort } from '@/ds/components/DataList/data-list';
 import { cn } from '@/lib/utils';
 
 const meta: Meta<typeof TabbedContainer> = {
-  title: 'Layout/TabbedContainer',
+  title: 'Design System/Layout/TabbedContainer',
   component: TabbedContainer,
   parameters: {
     layout: 'padded',
@@ -253,7 +253,12 @@ export const SearchPerTab: Story = {
             label="Runs"
             columns="auto minmax(0,1fr) auto"
             fit="container"
-            search={{ label: 'Search runs', placeholder: 'Search runs', value: runSearch, onSearch: setRunSearch }}
+            search={{
+              label: 'Search runs',
+              placeholder: 'Search runs',
+              value: runSearch,
+              onSearch: setRunSearch,
+            }}
           >
             <DataList.Top>
               <DataList.TopCell>ID</DataList.TopCell>

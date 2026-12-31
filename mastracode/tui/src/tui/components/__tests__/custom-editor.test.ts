@@ -52,9 +52,20 @@ vi.mock('@earendil-works/pi-tui', () => {
     isShowingAutocomplete(): boolean {
       return false;
     }
+
+    getPaddingX(): number {
+      return 0;
+    }
+
+    protected scrollOffset = 0;
+    protected lastWidth = 80;
+    protected buildVisualLineMap(): Array<{ logicalLine: number; startCol: number; length: number }> {
+      return this.state.lines.map((line, logicalLine) => ({ logicalLine, startCol: 0, length: line.length }));
+    }
   }
 
   return {
+    CURSOR_MARKER: '\x1b_pi:c\x07',
     Editor: MockEditor,
     matchesKey: mocks.matchesKey,
     visibleWidth: (value: string) => value.replace(/\x1b\[[0-9;]*m/g, '').length,
@@ -137,6 +148,22 @@ describe('CustomEditor image paste handling', () => {
 
     expect(mocks.superHandleInput).toHaveBeenCalledWith('\t');
     expect(mocks.editorSetText).toHaveBeenCalledWith('/goal/pr-triage ');
+    expect(followUp).toHaveBeenCalledTimes(1);
+  });
+
+  it('submits an answer to a question as typed, without applying a highlighted suggestion', () => {
+    mocks.matchesKey.mockImplementation((_data: string, key: string) => key === 'enter');
+
+    const editor = new CustomEditor({} as any, {} as any);
+    const followUp = vi.fn(() => true);
+    editor.onAction('followUp', followUp);
+    editor.answersQuestion = () => true;
+    editor.getText = vi.fn(() => '/m');
+    editor.isShowingAutocomplete = vi.fn(() => true);
+
+    editor.handleInput('\r');
+
+    expect(mocks.superHandleInput).not.toHaveBeenCalledWith('\t');
     expect(followUp).toHaveBeenCalledTimes(1);
   });
 

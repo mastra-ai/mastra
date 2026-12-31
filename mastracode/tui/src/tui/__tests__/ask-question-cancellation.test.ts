@@ -36,7 +36,9 @@ function createMockState(): { state: TUIState; emitSessionEvent: (event: any) =>
     controller: { session },
     session,
     chatContainer,
-    ui: { requestRender: vi.fn() },
+    ui: { requestRender: vi.fn(), showOverlay: vi.fn(() => ({ hide: vi.fn() })) },
+    editor: { handleInput: vi.fn() },
+    inlinePromptChoices: new Map(),
     activeInlineQuestion: undefined,
     activeInlinePlanApproval: undefined,
     pendingInlineQuestions: [],
@@ -108,9 +110,29 @@ describe('ask_user prompt retraction on tool_suspension_cancelled', () => {
     expect(state.session.respondToToolSuspension).not.toHaveBeenCalled();
 
     // Late input on the dismissed component must not submit an answer.
-    component.handleInput('y');
-    component.handleInput('\r');
+    component.submitTypedAnswer('y');
     expect(state.session.respondToToolSuspension).not.toHaveBeenCalled();
+  });
+
+  it('reports the retracted question as a dismissed PermissionResult', async () => {
+    const runPermissionResult = vi.fn().mockResolvedValue(undefined);
+    (state as any).hookManager = { runPermissionResult };
+    const promise = handleAskQuestion(ctx, 'q1', 'Your name?');
+
+    emitSessionEvent({
+      type: 'tool_suspension_cancelled',
+      toolCallId: 'q1',
+      toolName: 'ask_user',
+      reason: 'Invalid string length',
+    });
+    await promise;
+
+    expect(runPermissionResult).toHaveBeenCalledTimes(1);
+    expect(runPermissionResult).toHaveBeenCalledWith('ask_question', 'q1', 'ask_user', 'dismissed', {
+      question: 'Your name?',
+      options: undefined,
+      selectionMode: undefined,
+    });
   });
 
   it('ignores cancellations for other toolCallIds', async () => {
@@ -126,8 +148,7 @@ describe('ask_user prompt retraction on tool_suspension_cancelled', () => {
 
     expect(state.activeInlineQuestion).toBe(component);
 
-    component.handleInput('A');
-    component.handleInput('\r');
+    component.submitTypedAnswer('A');
     await promise;
     expect(state.session.respondToToolSuspension).toHaveBeenCalledWith({ toolCallId: 'q1', resumeData: 'A' });
   });
@@ -149,8 +170,7 @@ describe('ask_user prompt retraction on tool_suspension_cancelled', () => {
     await p2;
 
     // Answering the first question must not activate the cancelled second one.
-    firstComponent.handleInput('A');
-    firstComponent.handleInput('\r');
+    firstComponent.submitTypedAnswer('A');
     await p1;
 
     expect(state.activeInlineQuestion).toBeUndefined();

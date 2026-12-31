@@ -658,6 +658,9 @@ describe('MCPClient', () => {
           'firecrawl-mcp': {
             command: 'npx',
             args: ['-y', 'tsx@latest', path.join(__dirname, '..', '__fixtures__/fire-crawl-complex-schema.ts')],
+            // Stdio servers inherit only a curated env; forward NODE_OPTIONS so the fixture resolves
+            // workspace packages like this test does.
+            env: { NODE_OPTIONS: process.env.NODE_OPTIONS ?? '' },
             logger: mockLogHandler,
           },
         },

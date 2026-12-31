@@ -35,13 +35,20 @@ function AlertDialogContent({ size = 'sm', ...props }: AlertDialogContentProps) 
   );
 }
 
-function AlertDialogAction({ children, ...props }: React.ComponentProps<typeof DialogClose>) {
+type AlertDialogActionProps = React.ComponentProps<typeof DialogClose> & {
+  loading?: boolean;
+  /** `destructive` when the action deletes or removes something. */
+  variant?: 'primary' | 'destructive';
+};
+
+function AlertDialogAction({ children, loading, variant = 'primary', ...props }: AlertDialogActionProps) {
   return (
     <DialogClose
       render={
         <Button
-          variant="primary"
+          variant={variant}
           size="md"
+          loading={loading}
           className={cn(dialogActionLayoutClasses, dialogActionSizeClasses.md)}
           children={children}
         />

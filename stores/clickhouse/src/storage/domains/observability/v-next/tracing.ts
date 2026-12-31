@@ -178,7 +178,8 @@ export async function getTraceLight(
       SELECT traceId, spanId, parentSpanId, name,
         entityType, entityId, entityName,
         spanType, error, isEvent,
-        startedAt, endedAt
+        startedAt, endedAt,
+        outcome, stopReason, stopReasonContext
       FROM (
         SELECT *
         FROM ${TABLE_SPAN_EVENTS}

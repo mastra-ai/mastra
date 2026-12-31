@@ -1,11 +1,12 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { MessageList } from '../../agent';
 import { MemoryRunState } from '../../memory';
-import type { MastraDBMessage } from '../../memory';
+import type { MastraDBMessage, MemoryConfigInternal } from '../../memory';
+import { MockMemory } from '../../memory/mock';
 import { RequestContext } from '../../request-context';
 import type { MemoryStorage } from '../../storage';
 
-import type { WorkingMemoryTemplate } from './working-memory';
+import type { WorkingMemoryInstructionArgs, WorkingMemoryTemplate } from './working-memory';
 import { WorkingMemory } from './working-memory';
 
 describe('WorkingMemory', () => {
@@ -731,6 +732,54 @@ describe('WorkingMemory', () => {
       expect(resultMessages[0].content).not.toContain('updateWorkingMemory');
     });
 
+    it.each(
+      (['thread', 'resource'] as const).flatMap(scope =>
+        [
+          { configured: false, override: undefined, appManaged: true },
+          { configured: true, override: false, appManaged: true },
+          { configured: false, override: true, appManaged: false },
+          { configured: undefined, override: undefined, appManaged: false },
+        ].map(config => ({ scope, ...config })),
+      ),
+    )(
+      'uses agentManaged=$configured with override=$override for $scope-scoped memory',
+      async ({ scope, configured, override, appManaged }) => {
+        const memory = new MockMemory({
+          options: { workingMemory: { enabled: true, scope, agentManaged: configured } },
+        });
+        const threadId = 'thread-123';
+        const resourceId = 'resource-1';
+        const workingMemoryData = '# User Info\n- Name: Jane';
+        const thread = await memory.createThread({
+          threadId,
+          resourceId,
+          metadata: { workingMemory: workingMemoryData },
+        });
+        await memory.updateWorkingMemory({ threadId, resourceId, workingMemory: workingMemoryData });
+        requestContext.set('MastraMemory', {
+          thread,
+          resourceId,
+          ...(override === undefined ? {} : { memoryConfig: { workingMemory: { agentManaged: override } } }),
+        });
+        const processors = await memory.getInputProcessors([], requestContext);
+        const processor = processors.find(p => p instanceof WorkingMemory) as WorkingMemory;
+        expect(processor).toBeInstanceOf(WorkingMemory);
+        const messageList = new MessageList();
+        await processor.processInput({ messages: [], messageList, abort: vi.fn(), requestContext });
+
+        const prompt = messageList.get.all.aiV5.prompt();
+        expect(prompt).toHaveLength(1);
+        expect(prompt[0].content).toContain(workingMemoryData);
+        if (appManaged) {
+          expect(prompt[0].content).toContain('WORKING_MEMORY_SYSTEM_INSTRUCTION (AUTO-UPDATED)');
+          expect(prompt[0].content).not.toContain('updateWorkingMemory');
+        } else {
+          expect(prompt[0].content).toContain('updateWorkingMemory');
+          expect(prompt[0].content).not.toContain('WORKING_MEMORY_SYSTEM_INSTRUCTION (AUTO-UPDATED)');
+        }
+      },
+    );
+
     it('should use auto-updated instruction format when workingMemory.agentManaged is false (#25896, #28367)', async () => {
       const processor = new WorkingMemory({
         storage: mockStorage,
@@ -1081,5 +1130,97 @@ describe('WorkingMemory', () => {
         expect(resultMessages[0].content).not.toContain('<working_memory_data>\nnull');
       },
     );
+  });
+
+  // A Memory subclass customizes the instruction through the instruction provider. (#29752)
+  describe('instruction provider', () => {
+    const run = async (
+      options: Partial<ConstructorParameters<typeof WorkingMemory>[0]>,
+      memoryConfig?: MemoryConfigInternal,
+    ) => {
+      vi.mocked(mockStorage.getResourceById).mockResolvedValue({
+        id: 'resource-1',
+        workingMemory: '# Stored',
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+      requestContext.set('MastraMemory', { resourceId: 'resource-1', memoryConfig });
+      const messageList = new MessageList();
+      await new WorkingMemory({ storage: mockStorage, ...options }).processInput({
+        messages: [],
+        messageList,
+        abort: () => {
+          throw new Error('Aborted');
+        },
+        requestContext,
+      });
+      return messageList
+        .getSystemMessages('memory')
+        .map(message => String(message.content))
+        .join('\n');
+    };
+
+    it.each([
+      [{}, undefined, { kind: 'tool' }],
+      [{ useVNext: true }, undefined, { kind: 'vnext' }],
+      [{ readOnly: true }, undefined, { kind: 'read-only', autoUpdated: false }],
+      [{}, { workingMemory: { enabled: true, agentManaged: false } }, { kind: 'read-only', autoUpdated: true }],
+    ] as const)(
+      'sends the instruction the provider returns (%o, config %o)',
+      async (options, memoryConfig, expected) => {
+        const calls: WorkingMemoryInstructionArgs[] = [];
+        const text = await run(
+          {
+            ...options,
+            instructionProvider: {
+              getWorkingMemoryInstruction: args => {
+                calls.push(args);
+                return `CUSTOM ${args.kind}: ${args.data}`;
+              },
+            },
+          },
+          memoryConfig,
+        );
+
+        expect(text).toBe(`CUSTOM ${expected.kind}: # Stored`);
+        expect(calls).toHaveLength(1);
+        expect(calls[0]).toMatchObject({ ...expected, data: '# Stored', template: { format: 'markdown' } });
+      },
+    );
+
+    it('passes the template from the template provider to the instruction provider', async () => {
+      const calls: WorkingMemoryInstructionArgs[] = [];
+      const resolved = {
+        format: 'json' as const,
+        content: '{"type":"object","properties":{"city":{"type":"string"}}}',
+      };
+      await run({
+        template: { format: 'markdown', content: '# Fallback' },
+        templateProvider: { getWorkingMemoryTemplate: async () => resolved },
+        instructionProvider: {
+          getWorkingMemoryInstruction: args => {
+            calls.push(args);
+            return 'CUSTOM';
+          },
+        },
+      });
+
+      expect(calls).toHaveLength(1);
+      expect(calls[0]!.template).toEqual(resolved);
+    });
+
+    it('adds no instruction when the provider returns an empty string', async () => {
+      const text = await run({ instructionProvider: { getWorkingMemoryInstruction: () => '' } });
+
+      expect(text).toBe('');
+    });
+
+    it('falls back to the built-in instruction when the provider returns undefined', async () => {
+      const withProvider = await run({ instructionProvider: { getWorkingMemoryInstruction: () => undefined } });
+      const builtIn = await run({});
+
+      expect(builtIn).toContain('WORKING_MEMORY_SYSTEM_INSTRUCTION');
+      expect(withProvider).toBe(builtIn);
+    });
   });
 });

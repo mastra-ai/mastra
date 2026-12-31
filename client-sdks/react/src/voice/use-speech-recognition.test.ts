@@ -1,30 +1,23 @@
 // @vitest-environment jsdom
+import { RequestContext } from '@mastra/client-js';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-// client-js Agent voice spies, surfaced through the mocked MastraClient.getAgent().
-const getSpeakersMock = vi.fn(async () => [{ voiceId: 'voice-1' }]);
-const listenMock = vi.fn(async () => ({ text: 'mastra transcript' }));
-const lastGetAgentArgs: string[] = [];
+const listenerEndpoint = vi.fn(async (_url: URL) => Response.json({ enabled: true }));
+const listenMock = vi.fn(async (_body: FormData, _url: URL) => ({ text: 'mastra transcript' }));
+let speakers: { voiceId: string }[];
 
-// Tests run with isolate: false, so reset modules before installing this file's client mock.
-vi.resetModules();
-vi.mock('@mastra/client-js', () => ({
-  MastraClient: class MockMastraClient {
-    constructor(public options: any) {}
-    getAgent(agentId: string) {
-      lastGetAgentArgs.push(agentId);
-      return {
-        voice: {
-          getSpeakers: getSpeakersMock,
-          listen: listenMock,
-        },
-      };
-    }
-  },
-}));
+const customFetch: typeof fetch = async (input, init) => {
+  const url = new URL(String(input));
+  if (url.pathname.endsWith('/voice/listener')) return listenerEndpoint(url);
+  if (url.pathname.endsWith('/voice/speakers')) return Response.json(speakers);
+  if (url.pathname.endsWith('/voice/listen') && init?.body instanceof FormData) {
+    return Response.json(await listenMock(init.body, url));
+  }
+  return new Response(null, { status: 404 });
+};
 
 // recordMicrophoneToFile is the mic capture helper; stub it so we control onFinish.
 let onFinishCapture: ((file: File) => void) | null = null;
@@ -51,7 +44,7 @@ const { useSpeechRecognition } = await import('./use-speech-recognition');
 const { MastraClientProvider } = await import('../mastra-client-context');
 
 const wrapper = ({ children }: { children: ReactNode }) =>
-  createElement(MastraClientProvider, { baseUrl: 'http://localhost:4111', children });
+  createElement(MastraClientProvider, { baseUrl: 'http://localhost:4111', customFetch, children });
 
 // Controllable browser SpeechRecognition stub.
 let lastRecognition: {
@@ -84,13 +77,13 @@ const installSpeechRecognition = () => {
 };
 
 beforeEach(() => {
-  getSpeakersMock.mockClear();
-  getSpeakersMock.mockResolvedValue([{ voiceId: 'voice-1' }]);
-  listenMock.mockClear();
+  listenerEndpoint.mockReset();
+  listenerEndpoint.mockImplementation(async () => Response.json({ enabled: true }));
+  speakers = [{ voiceId: 'voice-1' }];
+  listenMock.mockReset();
   recordMicrophoneToFileMock.mockClear();
   recorderStartMock.mockClear();
   recorderStopMock.mockClear();
-  lastGetAgentArgs.length = 0;
   onFinishCapture = null;
   deferredResolve = null;
   deferRecorder = false;
@@ -170,6 +163,29 @@ describe('useSpeechRecognition (browser path)', () => {
       });
       await waitFor(() => expect(result.current.transcript).toBe('again. again. '));
     });
+
+    it('passes the session transcript to the callback given to start after each phrase', async () => {
+      installSpeechRecognition();
+      const onTranscript = vi.fn();
+      const { result } = renderHook(() => useSpeechRecognition({}), { wrapper });
+      act(() => result.current.start(onTranscript));
+
+      const first = { 0: { transcript: 'Accept the newer address.' }, isFinal: true };
+      act(() => {
+        lastRecognition.onresult?.({ resultIndex: 0, results: [first] });
+      });
+      act(() => {
+        lastRecognition.onresult?.({
+          resultIndex: 1,
+          results: [first, { 0: { transcript: 'And note that Sentinel confirmed it.' }, isFinal: true }],
+        });
+      });
+
+      expect(onTranscript.mock.calls).toEqual([
+        ['Accept the newer address. '],
+        ['Accept the newer address. And note that Sentinel confirmed it. '],
+      ]);
+    });
   });
 
   describe('when a new dictation session starts', () => {
@@ -218,7 +234,8 @@ describe('useSpeechRecognition (browser path)', () => {
 
   it('stops recognition and clears handlers on unmount', async () => {
     installSpeechRecognition();
-    const { unmount } = renderHook(() => useSpeechRecognition({}), { wrapper });
+    const { result, unmount } = renderHook(() => useSpeechRecognition({}), { wrapper });
+    act(() => result.current.start());
 
     const recognition = lastRecognition;
     expect(recognition.onresult).not.toBeNull();
@@ -234,10 +251,11 @@ describe('useSpeechRecognition (browser path)', () => {
 
   it('stops the previous recognition when language changes', async () => {
     installSpeechRecognition();
-    const { rerender } = renderHook(({ language }) => useSpeechRecognition({ language }), {
+    const { result, rerender } = renderHook(({ language }) => useSpeechRecognition({ language }), {
       initialProps: { language: 'en-US' },
       wrapper,
     });
+    act(() => result.current.start());
 
     const first = lastRecognition;
     rerender({ language: 'fr-FR' });
@@ -250,12 +268,10 @@ describe('useSpeechRecognition (browser path)', () => {
 });
 
 describe('useSpeechRecognition (mastra path)', () => {
-  it('switches to the mastra agent when speakers are available', async () => {
+  it('transcribes on the server for a listening-only agent (#32979)', async () => {
+    speakers = [];
     installSpeechRecognition();
     const { result } = renderHook(() => useSpeechRecognition({ agentId: 'agent-1' }), { wrapper });
-
-    await waitFor(() => expect(getSpeakersMock).toHaveBeenCalled());
-    expect(lastGetAgentArgs).toContain('agent-1');
 
     await waitFor(() => {
       act(() => result.current.start());
@@ -274,28 +290,101 @@ describe('useSpeechRecognition (mastra path)', () => {
     await waitFor(() => expect(result.current.isListening).toBe(false));
   });
 
-  it('forwards requestContext to getSpeakers and language to listen', async () => {
+  const contextInputs = [
+    { name: 'plain record', makeContext: (entries: Record<string, unknown>) => entries },
+    {
+      name: 'RequestContext',
+      makeContext: (entries: Record<string, unknown>) => new RequestContext<unknown>(Object.entries(entries)),
+    },
+  ];
+
+  it.each(contextInputs)(
+    'transcribes with a context-selected provider using a $name (#32979)',
+    async ({ makeContext }) => {
+      installSpeechRecognition();
+      speakers = [];
+      // The SDK preserves this own entry even though RequestContext.toJSON() drops it.
+      const entries = { ['__proto__']: 'provider-1', user: 'u1' };
+      const matchesContext = (url: URL) =>
+        atob(url.searchParams.get('requestContext') ?? '') === JSON.stringify(entries);
+      listenerEndpoint.mockImplementationOnce(async url => Response.json({ enabled: matchesContext(url) }));
+      listenMock.mockImplementationOnce(async (_form, url) => {
+        if (!matchesContext(url)) throw new Error('No transcription provider for this request context');
+        return { text: 'context-selected transcript' };
+      });
+      const { result } = renderHook(
+        () => useSpeechRecognition({ agentId: 'agent-1', requestContext: makeContext(entries), language: 'fr-FR' }),
+        {
+          wrapper,
+        },
+      );
+
+      await waitFor(() => {
+        const url = listenerEndpoint.mock.calls.at(0)?.[0];
+        expect(url?.pathname).toBe('/api/agents/agent-1/voice/listener');
+        expect(atob(url?.searchParams.get('requestContext') ?? '')).toBe(JSON.stringify(entries));
+      });
+
+      await waitFor(() => {
+        act(() => result.current.start());
+        expect(recordMicrophoneToFileMock).toHaveBeenCalled();
+      });
+
+      await act(async () => {
+        onFinishCapture?.(new File(['audio'], 'rec.webm', { type: 'audio/webm' }));
+      });
+
+      await waitFor(() => {
+        const form = listenMock.mock.calls.at(0)?.[0];
+        expect(form?.get('audio')).toBeInstanceOf(File);
+        expect(form?.get('options')).toBe(JSON.stringify({ language: 'fr-FR' }));
+        expect(result.current.transcript).toBe('context-selected transcript');
+      });
+    },
+  );
+
+  it.each(contextInputs)('keeps server dictation with an equivalent $name', async ({ makeContext }) => {
     installSpeechRecognition();
-    const requestContext = { user: 'u1' } as any;
-    const { result } = renderHook(
-      () => useSpeechRecognition({ agentId: 'agent-1', requestContext, language: 'fr-FR' }),
-      {
-        wrapper,
-      },
+    listenerEndpoint.mockImplementationOnce(async () => Response.json({ enabled: true }));
+    listenerEndpoint.mockImplementation(() => new Promise(() => {}));
+    const { result, rerender } = renderHook(
+      ({ reverse }) =>
+        useSpeechRecognition({
+          agentId: 'agent-1',
+          requestContext: makeContext(
+            reverse ? { nested: { b: 2, a: 1 }, user: 'u1' } : { user: 'u1', nested: { a: 1, b: 2 } },
+          ),
+        }),
+      { initialProps: { reverse: false }, wrapper },
     );
+    await act(async () => {});
 
-    await waitFor(() => expect(getSpeakersMock).toHaveBeenCalledWith(requestContext));
+    rerender({ reverse: true });
+    act(() => result.current.start());
 
-    await waitFor(() => {
-      act(() => result.current.start());
-      expect(recordMicrophoneToFileMock).toHaveBeenCalled();
-    });
+    expect(recordMicrophoneToFileMock).toHaveBeenCalledTimes(1);
+    expect(lastRecognition.start).not.toHaveBeenCalled();
+    expect(listenerEndpoint).toHaveBeenCalledTimes(1);
+  });
 
-    await act(async () => {
-      onFinishCapture?.(new File(['audio'], 'rec.webm', { type: 'audio/webm' }));
-    });
+  it.each(contextInputs)('uses browser dictation while checking a changed $name', async ({ makeContext }) => {
+    installSpeechRecognition();
+    const { result, rerender } = renderHook(
+      ({ requestContext }) => useSpeechRecognition({ agentId: 'agent-1', requestContext: makeContext(requestContext) }),
+      { initialProps: { requestContext: { user: 'u1' } }, wrapper },
+    );
+    await act(async () => {});
+    act(() => result.current.start());
+    expect(recordMicrophoneToFileMock).toHaveBeenCalledTimes(1);
 
-    await waitFor(() => expect(listenMock).toHaveBeenCalledWith(expect.any(File), { language: 'fr-FR' }));
+    listenerEndpoint.mockImplementationOnce(() => new Promise(() => {}));
+    rerender({ requestContext: { user: 'u2' } });
+    act(() => result.current.start());
+
+    expect(lastRecognition.start).toHaveBeenCalledTimes(1);
+    expect(recordMicrophoneToFileMock).toHaveBeenCalledTimes(1);
+    const nextUrl = listenerEndpoint.mock.calls.at(1)?.[0];
+    expect(atob(nextUrl?.searchParams.get('requestContext') ?? '')).toBe(JSON.stringify({ user: 'u2' }));
   });
 
   it('resets to the browser path when agentId is removed', async () => {
@@ -305,7 +394,7 @@ describe('useSpeechRecognition (mastra path)', () => {
       wrapper,
     });
 
-    await waitFor(() => expect(getSpeakersMock).toHaveBeenCalled());
+    await waitFor(() => expect(listenerEndpoint).toHaveBeenCalled());
 
     await waitFor(() => {
       act(() => result.current.start());
@@ -319,12 +408,33 @@ describe('useSpeechRecognition (mastra path)', () => {
     expect(recordMicrophoneToFileMock).toHaveBeenCalledTimes(1);
   });
 
+  describe('when agentId switches to an agent whose voice is still being checked', () => {
+    it('dictates through the browser instead of the previous agent', async () => {
+      installSpeechRecognition();
+      const { result, rerender } = renderHook(({ agentId }) => useSpeechRecognition({ agentId }), {
+        initialProps: { agentId: 'agent-1' },
+        wrapper,
+      });
+      await waitFor(() => {
+        act(() => result.current.start());
+        expect(recordMicrophoneToFileMock).toHaveBeenCalledTimes(1);
+      });
+      lastRecognition.start.mockClear();
+      listenerEndpoint.mockImplementationOnce(() => new Promise(() => {}));
+
+      rerender({ agentId: 'agent-2' });
+      act(() => result.current.start());
+
+      expect(lastRecognition.start).toHaveBeenCalled();
+    });
+  });
+
   it('surfaces Mastra listen errors and clears listening state', async () => {
     installSpeechRecognition();
     listenMock.mockRejectedValueOnce(new Error('listen failed'));
     const { result } = renderHook(() => useSpeechRecognition({ agentId: 'agent-1' }), { wrapper });
 
-    await waitFor(() => expect(getSpeakersMock).toHaveBeenCalled());
+    await waitFor(() => expect(listenerEndpoint).toHaveBeenCalled());
 
     await waitFor(() => {
       act(() => result.current.start());
@@ -340,23 +450,23 @@ describe('useSpeechRecognition (mastra path)', () => {
     await waitFor(() => expect(result.current.error).toBe('listen failed'));
   });
 
-  it('stays on the browser path when there are no speakers', async () => {
+  it('stays on the browser path for a speech-only agent', async () => {
     installSpeechRecognition();
-    getSpeakersMock.mockResolvedValueOnce([]);
+    listenerEndpoint.mockResolvedValueOnce(Response.json({ enabled: false }));
     const { result } = renderHook(() => useSpeechRecognition({ agentId: 'agent-1' }), { wrapper });
 
-    await waitFor(() => expect(getSpeakersMock).toHaveBeenCalled());
+    await act(async () => {});
     act(() => result.current.start());
     expect(lastRecognition.start).toHaveBeenCalled();
     expect(recordMicrophoneToFileMock).not.toHaveBeenCalled();
   });
 
-  it('stays on the browser path when getSpeakers throws', async () => {
+  it('stays on the browser path when listener discovery fails', async () => {
     installSpeechRecognition();
-    getSpeakersMock.mockRejectedValueOnce(new Error('no voice'));
+    listenerEndpoint.mockResolvedValueOnce(new Response(null, { status: 404 }));
     const { result } = renderHook(() => useSpeechRecognition({ agentId: 'agent-1' }), { wrapper });
 
-    await waitFor(() => expect(getSpeakersMock).toHaveBeenCalled());
+    await act(async () => {});
     act(() => result.current.start());
     expect(lastRecognition.start).toHaveBeenCalled();
     expect(recordMicrophoneToFileMock).not.toHaveBeenCalled();
@@ -367,9 +477,9 @@ describe('useSpeechRecognition (mastra path)', () => {
     deferRecorder = true;
     const { result } = renderHook(() => useSpeechRecognition({ agentId: 'agent-1' }), { wrapper });
 
-    await waitFor(() => expect(getSpeakersMock).toHaveBeenCalled());
+    await waitFor(() => expect(listenerEndpoint).toHaveBeenCalled());
 
-    // Retry start() until the hook has switched to the mastra path (getSpeakers
+    // Retry start() until the hook has switched to the mastra path (getListener
     // resolving into state is async); the in-flight guard makes extra calls no-ops.
     await waitFor(() => {
       act(() => result.current.start());
@@ -398,9 +508,9 @@ describe('useSpeechRecognition (mastra path)', () => {
     deferRecorder = true;
     const { result } = renderHook(() => useSpeechRecognition({ agentId: 'agent-1' }), { wrapper });
 
-    await waitFor(() => expect(getSpeakersMock).toHaveBeenCalled());
+    await waitFor(() => expect(listenerEndpoint).toHaveBeenCalled());
 
-    // Retry start() until the hook has switched to the mastra path (getSpeakers
+    // Retry start() until the hook has switched to the mastra path (getListener
     // resolving into state is async); the in-flight guard makes extra calls no-ops.
     await waitFor(() => {
       act(() => result.current.start());
@@ -430,7 +540,7 @@ describe('useSpeechRecognition (mastra path)', () => {
     installSpeechRecognition();
     const { result } = renderHook(() => useSpeechRecognition({ agentId: 'agent-1' }), { wrapper });
 
-    await waitFor(() => expect(getSpeakersMock).toHaveBeenCalled());
+    await waitFor(() => expect(listenerEndpoint).toHaveBeenCalled());
 
     await waitFor(() => {
       act(() => result.current.start());
@@ -467,7 +577,7 @@ describe('useSpeechRecognition (mastra path)', () => {
     );
     const { result } = renderHook(() => useSpeechRecognition({ agentId: 'agent-1' }), { wrapper });
 
-    await waitFor(() => expect(getSpeakersMock).toHaveBeenCalled());
+    await waitFor(() => expect(listenerEndpoint).toHaveBeenCalled());
 
     await waitFor(() => {
       act(() => result.current.start());
@@ -490,5 +600,64 @@ describe('useSpeechRecognition (mastra path)', () => {
       resolveListen?.({ text: 'mastra transcript' });
     });
     await waitFor(() => expect(result.current.transcript).toBe('mastra transcript'));
+  });
+
+  describe('when a callback is passed to start', () => {
+    it('receives the transcription text', async () => {
+      installSpeechRecognition();
+      const onTranscript = vi.fn();
+      const { result } = renderHook(() => useSpeechRecognition({ agentId: 'agent-1' }), { wrapper });
+
+      await waitFor(() => expect(listenerEndpoint).toHaveBeenCalled());
+
+      await waitFor(() => {
+        act(() => result.current.start(onTranscript));
+        expect(recordMicrophoneToFileMock).toHaveBeenCalledTimes(1);
+      });
+      await waitFor(() => expect(result.current.isListening).toBe(true));
+
+      act(() => result.current.stop());
+      await act(async () => {
+        onFinishCapture?.(new File(['audio'], 'rec.webm', { type: 'audio/webm' }));
+      });
+
+      await waitFor(() => expect(onTranscript).toHaveBeenCalledWith('mastra transcript'));
+    });
+
+    it('delivers only the newer session transcript when a new start supersedes an in-flight transcription', async () => {
+      installSpeechRecognition();
+      const firstListen = Promise.withResolvers<{ text: string }>();
+      listenMock.mockImplementationOnce(() => firstListen.promise);
+      listenMock.mockResolvedValueOnce({ text: 'newer transcript' });
+      const delivered: string[][] = [];
+      const { result } = renderHook(() => useSpeechRecognition({ agentId: 'agent-1' }), { wrapper });
+
+      await waitFor(() => expect(listenerEndpoint).toHaveBeenCalled());
+
+      await waitFor(() => {
+        act(() => result.current.start(text => delivered.push(['older', text])));
+        expect(recordMicrophoneToFileMock).toHaveBeenCalledTimes(1);
+      });
+      await waitFor(() => expect(result.current.isListening).toBe(true));
+      act(() => result.current.stop());
+      await act(async () => {
+        onFinishCapture?.(new File(['audio'], 'older.webm', { type: 'audio/webm' }));
+      });
+      await waitFor(() => expect(listenMock).toHaveBeenCalledTimes(1));
+
+      act(() => result.current.start(text => delivered.push(['newer', text])));
+      await waitFor(() => expect(result.current.isListening).toBe(true));
+      act(() => result.current.stop());
+      await act(async () => {
+        onFinishCapture?.(new File(['audio'], 'newer.webm', { type: 'audio/webm' }));
+      });
+      await waitFor(() => expect(listenMock).toHaveBeenCalledTimes(2));
+
+      await act(async () => {
+        firstListen.resolve({ text: 'older transcript' });
+      });
+
+      expect(delivered).toEqual([['newer', 'newer transcript']]);
+    });
   });
 });

@@ -21,9 +21,12 @@ export HUGGINGFACE_TOKEN=your_token_here
 ### 3. Install dependencies and download
 
 ```bash
+# From explorations/longmemeval
 pnpm install
-pnpm download:hf
+pnpm download
 ```
+
+The files are saved to `data/`.
 
 ## Option 2: Git LFS
 
@@ -43,9 +46,13 @@ git lfs install
 ### 2. Clone with Git LFS
 
 ```bash
-git clone https://huggingface.co/datasets/xiaowu0162/longmemeval
-cd longmemeval
-cp *.json ../data/
+# From explorations/longmemeval
+git clone https://huggingface.co/datasets/xiaowu0162/longmemeval .temp-longmemeval
+mkdir -p data
+# The upstream files have no extension; the loader expects <name>.json
+for name in longmemeval_s longmemeval_m longmemeval_oracle; do
+  cp ".temp-longmemeval/$name" "data/$name.json"
+done
 ```
 
 ## Option 3: Manual Download from Google Drive
@@ -57,14 +64,15 @@ Go to: https://drive.google.com/file/d/1zJgtYRFhOh5zDQzzatiddfjYhFSnyQ80/view
 ### 2. Extract the files
 
 ```bash
-cd packages/longmemeval/data
-tar -xzvf ~/Downloads/longmemeval_data.tar.gz
+# From explorations/longmemeval
+mkdir -p data
+tar -xzvf ~/Downloads/longmemeval_data.tar.gz -C data
 ```
 
 ### 3. Verify the files
 
 ```bash
-ls -lh *.json
+ls -lh data/*.json
 # You should see:
 # - longmemeval_s.json (~40MB)
 # - longmemeval_m.json (~200MB)
@@ -77,8 +85,8 @@ If you have a HuggingFace account:
 
 1. Go to https://huggingface.co/datasets/xiaowu0162/longmemeval
 2. Click on "Files and versions"
-3. Download each JSON file directly
-4. Move them to `packages/longmemeval/data/`
+3. Download `longmemeval_s`, `longmemeval_m`, and `longmemeval_oracle`
+4. Save each one with a `.json` extension (for example `longmemeval_s.json`) in the `data/` folder inside `explorations/longmemeval`. The upstream files have no extension, and the loader only looks for `<name>.json`
 
 ## Troubleshooting
 

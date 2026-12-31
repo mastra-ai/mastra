@@ -4,7 +4,7 @@ import { Txt } from '../Txt';
 import { Entry } from './entry';
 
 const meta: Meta<typeof Entry> = {
-  title: 'DataDisplay/Entry',
+  title: 'Design System/DataDisplay/Entry',
   component: Entry,
   parameters: {
     layout: 'centered',

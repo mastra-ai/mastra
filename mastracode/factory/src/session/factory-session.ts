@@ -1,19 +1,26 @@
+import { legacyGithubWorkItemBranch } from '@internal/factory-contract';
+import { MastraCodeGateway } from '@mastra/code-sdk/agents/mastracode-gateway';
+import { MASTRA_GATEWAY_PREFIX } from '@mastra/code-sdk/providers/model-ids';
 import type { MastraCodeState } from '@mastra/code-sdk/schema';
-import type { AgentController } from '@mastra/core/agent-controller';
 
-import { resolveTenantProviderDefaultModel } from '../routes/tenant-credentials.js';
+import type { AgentController } from '@mastra/core/agent-controller';
+import { customEndpointUrlProblem } from '../routes/custom-endpoint-url.js';
+import { resolveTenantProviderDefaultModel, tenantCanUseModel } from '../routes/tenant-credentials.js';
+import { FactoryDispatchError } from '../rules/dispatch-errors.js';
+import type { ModelCredentialsStorage } from '../storage/domains/credentials/base.js';
+import type { CustomProvidersStorage } from '../storage/domains/custom-providers/base.js';
 import type { ModelDefaultsStorage } from '../storage/domains/model-defaults/base.js';
-import { effectiveModelScope } from '../storage/domains/projects/base.js';
-import type { EffectiveModelScope, FactoryProjectsStorage } from '../storage/domains/projects/base.js';
+import { effectiveModelScope, factoryPrincipalId, isFactoryPrincipalId } from '../storage/domains/projects/base.js';
+import type { EffectiveModelScope, FactoryProject, FactoryProjectsStorage } from '../storage/domains/projects/base.js';
 import { SourceControlConnectionNotFoundError } from '../storage/domains/source-control/base.js';
 import type {
   SourceControlSession,
   SourceControlSessionVisibility,
   SourceControlStorageHandle,
 } from '../storage/domains/source-control/base.js';
-import { legacyGithubWorkItemBranch } from '../work-item-branch.js';
 import { resolveEnvironmentRepositories } from './environment-repositories.js';
 import { seedSessionOrg } from './org-seed.js';
+import { markModelUnchosen } from './unchosen-model.js';
 
 type FactorySession = Awaited<ReturnType<AgentController<MastraCodeState>['createSession']>>;
 
@@ -268,10 +275,9 @@ export async function resolvePrimaryEnvironmentRepository(args: {
  * repository's pinned or default branch as the base. The sandbox itself boots
  * every environment repository.
  *
- * The run is attributed to `attributeToUserId` when the caller has an
- * interactive user (e.g. the approver of a proposed run), and otherwise falls
- * back to whoever connected the repository (`connection.createdByUserId`),
- * because a genuinely autonomous run has no interactive user of its own.
+ * The run is attributed to `attributeToUserId` when the caller names a person
+ * for it, and only otherwise falls back to whoever connected the repository
+ * (`connection.createdByUserId`).
  */
 export async function ensureFactorySourceSession(
   args: EnsureFactorySourceSessionArgs,
@@ -326,6 +332,25 @@ export interface HydrateFactorySessionArgs {
   defaultModelId?: string;
 }
 
+function missingModelError({ modelScope, ownerUserId }: HydrateFactorySessionArgs): FactoryDispatchError {
+  if (modelScope === 'factory') {
+    return new FactoryDispatchError(
+      'run_model_missing',
+      'No model is set for this Factory. Choose a default model or add an organization key under Settings → Models, then retry.',
+    );
+  }
+  if (isFactoryPrincipalId(ownerUserId)) {
+    return new FactoryDispatchError(
+      'run_model_missing',
+      'This card runs as the Factory, but model routing is set to Personal, and the Factory has no personal model. Switch model routing to Hybrid or Factory under Settings → Models, then retry.',
+    );
+  }
+  return new FactoryDispatchError(
+    'run_model_missing',
+    "No model is set for this session's owner. Choose a personal default model or connect a provider under Settings → Models, then retry.",
+  );
+}
+
 /**
  * Apply a factory project's main model to a session on every run.
  *
@@ -347,17 +372,18 @@ export async function hydrateFactorySession(
 
   let selectedModelId = args.defaultModelId;
   if (!selectedModelId) {
+    const tenant = { orgId: args.orgId, userId: args.ownerUserId, credentialScope: args.modelScope };
     const modeModelId = session.mode.resolve().defaultModelId;
-    const providerModelId = await resolveTenantProviderDefaultModel(
-      { orgId: args.orgId, userId: args.ownerUserId, credentialScope: args.modelScope },
-      modeModelId,
-    ).catch(error => {
-      console.warn('[Factory Start] Failed to resolve a provider default model', {
-        error: error instanceof Error ? error.message : String(error),
-      });
-      return undefined;
-    });
-    selectedModelId = providerModelId ?? modeModelId;
+    selectedModelId = await resolveTenantProviderDefaultModel(tenant, modeModelId);
+    if (!selectedModelId && modeModelId) {
+      // The built-in default is a model nobody chose, so it only runs on a provider the session can use.
+      if (!(await tenantCanUseModel(tenant, modeModelId))) {
+        // A channel still answers after this error, on the built-in model, so its reply can say why.
+        await markModelUnchosen(session, modeModelId);
+        throw missingModelError(args);
+      }
+      selectedModelId = modeModelId;
+    }
   }
   if (!selectedModelId) return undefined;
 
@@ -387,4 +413,32 @@ export async function hydrateFactorySession(
   }
   // Callers pin this id to the thread, so only report a model the session actually runs on.
   return switched ? selectedModelId : undefined;
+}
+
+/** Where a Factory-owned run can find a model to call. */
+export interface OrganizationModelSources {
+  modelCredentials?: Pick<ModelCredentialsStorage, 'listCredentials'>;
+  /** OpenAI-compatible providers the organization configured, each with its own key. */
+  customProviders?: Pick<CustomProvidersStorage, 'ensureReady' | 'list'>;
+  /** Providers that run on the server process's own credentials, so need no stored key. */
+  deploymentModelProviders?: ReadonlySet<string>;
+}
+
+export async function requireOrganizationModelKey(
+  sources: OrganizationModelSources | undefined,
+  project: Pick<FactoryProject, 'id' | 'orgId' | 'defaultModelId'>,
+): Promise<void> {
+  if (!sources?.modelCredentials || sources.deploymentModelProviders?.size) return;
+  if (project.defaultModelId?.startsWith(MASTRA_GATEWAY_PREFIX) && MastraCodeGateway.getMastraGatewayApiKey()) return;
+  const credentials = await sources.modelCredentials.listCredentials(project.orgId, factoryPrincipalId(project.id));
+  if (credentials.some(credential => credential.scope === 'org')) return;
+  if (sources.customProviders) {
+    await sources.customProviders.ensureReady();
+    const organizationProviders = await sources.customProviders.list({ orgId: project.orgId });
+    if (organizationProviders.some(provider => !customEndpointUrlProblem(provider.url))) return;
+  }
+  throw new FactoryDispatchError(
+    'factory_org_key_missing',
+    "This Factory runs its cards on the organization's model keys, and none is set. Add an organization key or provider under Settings → Models, then retry.",
+  );
 }

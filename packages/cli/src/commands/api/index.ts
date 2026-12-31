@@ -3,6 +3,7 @@ import { getAnalytics } from '../../analytics/index.js';
 import { requestApi } from './client.js';
 import { ApiCliError, errorEnvelope, toApiCliError } from './errors.js';
 import { FACTORY_API_ROUTE_CATALOG, FACTORY_API_ROUTE_METADATA } from './factory-route-metadata.generated.js';
+import { isFeedbackScoreWrite, prepareFeedbackScoreInput, requestFeedbackScoreWrite } from './feedback-score-writes.js';
 import { parseInput, resolvePathParams, stripPathParamsFromInput } from './input.js';
 import { LEARNING_ROUTE_METADATA } from './learning-route-metadata.js';
 import { normalizeData } from './normalizers.js';
@@ -10,8 +11,8 @@ import { normalizeSuccess, writeJson } from './output.js';
 import { normalizeResponse } from './response-normalizer.js';
 import { API_ROUTE_METADATA } from './route-metadata.generated.js';
 import { buildCommandExamples, getCommandSchema } from './schema.js';
-import { resolveTarget } from './target.js';
-import type { ApiGlobalOptions } from './target.js';
+import { hostedObservabilityAuthHint, resolveTarget } from './target.js';
+import type { ApiGlobalOptions, ResolvedTarget } from './target.js';
 import type { ApiCommandActionOptions, ApiCommandDescriptor, HttpMethod } from './types.js';
 
 const API_ANALYTICS_SHUTDOWN_TIMEOUT_MS = 1000;
@@ -43,7 +44,16 @@ export function registerApiCommand(program: CommanderCommand): void {
     )
     .option('--header <header>', 'custom HTTP header (repeatable)', collect, [])
     .option('--timeout <ms>', 'client-side request timeout')
-    .option('--pretty', 'pretty-print JSON output', false);
+    .option('--pretty', 'pretty-print JSON output', false)
+    .addHelpText(
+      'after',
+      `
+Target:
+  Without --url, runtime commands use a local mastra dev server at http://localhost:4111 when it is reachable.
+  Observability commands (trace, span, log, score, metric, feedback) also use it, unless hosted configuration
+  is present: a linked project (.mastra-project.json), MASTRA_PROJECT_ID, MASTRA_PLATFORM_ACCESS_TOKEN or
+  MASTRA_PLATFORM_OBSERVABILITY_ENDPOINT in the environment or .env, or an X-Mastra-Project-Id header.`,
+    );
 
   const agent = api.command('agent').description('List, inspect, and run agents');
   addAction(agent, 'list', 'GET /agents', { description: 'List available agents', list: true });
@@ -270,6 +280,11 @@ export function registerApiCommand(program: CommanderCommand): void {
         description: 'Query traces containing failed tool calls',
         command: `mastra api trace query '{"timeRange":{"from":"2026-08-01T00:00:00.000Z","to":"2026-08-08T00:00:00.000Z"},"where":{"spans":{"some":{"op":"and","args":[{"op":"eq","left":{"path":"spanType"},"right":{"literal":"tool_call"}},{"op":"exists","path":"error"}]}}}}'`,
       },
+      {
+        description: 'Find traces with a span whose content contains every word (Mastra Platform only)',
+        note: 'Word search (hasAllTokens) works only on Mastra Platform; self-hosted servers reject it.',
+        command: `mastra api trace query '{"timeRange":{"from":"2026-08-07T00:00:00.000Z","to":"2026-08-08T00:00:00.000Z"},"where":{"spans":{"some":{"op":"hasAllTokens","left":{"path":"all"},"right":{"literal":"refund order"}}}}}'`,
+      },
     ],
   });
   addAction(trace, 'aggregate', 'POST /observability/traces/aggregate', {
@@ -307,6 +322,11 @@ export function registerApiCommand(program: CommanderCommand): void {
       {
         description: 'Fetch the next page by passing data.page.next as page.after',
         command: `mastra api span query '{"timeRange":{"from":"2026-08-01T00:00:00.000Z","to":"2026-08-08T00:00:00.000Z"},"where":{"op":"and","args":[{"op":"eq","left":{"path":"spanType"},"right":{"literal":"agent_run"}},{"op":"eq","left":{"path":"entityName"},"right":{"literal":"weather-agent"}}]},"page":{"limit":50,"after":"NEXT_CURSOR"}}'`,
+      },
+      {
+        description: 'Find spans whose error contains every word (Mastra Platform only)',
+        note: 'Word search (hasAllTokens) works only on Mastra Platform; self-hosted servers reject it.',
+        command: `mastra api span query '{"timeRange":{"from":"2026-08-07T00:00:00.000Z","to":"2026-08-08T00:00:00.000Z"},"where":{"op":"hasAllTokens","left":{"path":"error"},"right":{"literal":"connection refused"}}}'`,
       },
     ],
   });
@@ -425,7 +445,7 @@ export function registerApiCommand(program: CommanderCommand): void {
     examples: [
       {
         description: 'Create an observability score',
-        command: `mastra api score create '{"score":{"scoreId":"score_123","scorerId":"quality","score":0.95,"runId":"run_123","entityType":"agent","entityId":"weather-agent"}}'`,
+        command: `mastra api score create '{"score":{"traceId":"trace_123","scorerId":"quality","score":0.95}}'`,
       },
     ],
   });
@@ -459,7 +479,51 @@ export function registerApiCommand(program: CommanderCommand): void {
     ],
   });
 
-  const feedback = api.command('feedback').description('Delete observability feedback');
+  const feedback = api.command('feedback').description('Create, inspect, replace, review, and delete feedback');
+  addAction(feedback, 'create', 'POST /observability/feedback', {
+    description: 'Create feedback on a trace or span',
+    input: 'required',
+    examples: [
+      {
+        description: 'Add textual feedback to a stored trace',
+        command: `mastra api feedback create '{"contextMode":"resolve","feedback":{"traceId":"trace_123","feedbackType":"comment","feedbackSource":"user","value":"actionable","feedbackUserId":"reviewer_123"}}'`,
+      },
+    ],
+  });
+  addAction(feedback, 'list', 'GET /observability/feedback', {
+    description: 'List feedback with filters and pagination',
+    list: true,
+    examples: [
+      {
+        description: 'List feedback for a trace',
+        command: `mastra api feedback list '{"traceId":"trace_123","page":0,"perPage":50}'`,
+      },
+    ],
+  });
+  addAction(feedback, 'get', 'GET /observability/feedback/:feedbackId', {
+    description: 'Get feedback by ID, or null when missing',
+    examples: [{ description: 'Get feedback by ID', command: 'mastra api feedback get feedback_123' }],
+  });
+  addAction(feedback, 'replace', 'PUT /observability/feedback/:feedbackId', {
+    description: 'Replace the full feedback record, retaining its original ID, trace ID, and timestamp',
+    input: 'required',
+    examples: [
+      {
+        description: 'Replace feedback using its original identity and timestamp',
+        command: `mastra api feedback replace feedback_123 '{"feedback":{"feedbackId":"feedback_123","traceId":"trace_123","timestamp":"2026-11-11T10:00:00.123Z","feedbackType":"comment","feedbackSource":"user","value":"corrected"}}'`,
+      },
+    ],
+  });
+  addAction(feedback, 'review-status', 'PATCH /observability/feedback/:feedbackId/review-status', {
+    description: 'Set feedback review status to needs-review or reviewed',
+    input: 'required',
+    examples: [
+      {
+        description: 'Mark existing feedback as reviewed',
+        command: `mastra api feedback review-status feedback_123 '{"reviewStatus":"reviewed"}'`,
+      },
+    ],
+  });
   addAction(feedback, 'delete', 'DELETE /observability/feedback', {
     description: 'Delete feedback by ID',
     input: 'required',
@@ -470,6 +534,29 @@ export function registerApiCommand(program: CommanderCommand): void {
       },
     ],
   });
+
+  for (const [group, kind, selector] of [
+    [score, 'scores', { scorerId: 'quality' }],
+    [feedback, 'feedback', { feedbackType: 'rating' }],
+  ] as const) {
+    for (const [operation, description, args] of [
+      ['aggregate', 'Aggregate numeric values', { aggregation: 'avg' }],
+      ['breakdown', 'Group numeric values by dimension', { aggregation: 'avg', groupBy: ['entityName'] }],
+      ['timeseries', 'Bucket numeric values over time', { aggregation: 'avg', interval: '1d' }],
+      ['percentiles', 'Calculate numeric percentiles over time', { percentiles: [0.5, 0.95], interval: '1d' }],
+    ] as const) {
+      addAction(group, operation, `POST /observability/${kind}/${operation}`, {
+        description,
+        input: 'required',
+        examples: [
+          {
+            description,
+            command: `mastra api ${group.name()} ${operation} '${JSON.stringify({ ...selector, ...args })}'`,
+          },
+        ],
+      });
+    }
+  }
 
   const dataset = api.command('dataset').description('Create, list, and inspect datasets');
   addAction(dataset, 'list', 'GET /datasets', { description: 'List datasets', list: true });
@@ -531,10 +618,6 @@ export function registerApiCommand(program: CommanderCommand): void {
     input: 'required',
     routePlacement: 'origin',
   });
-  addAction(factoryProject, 'apply-default-model', FACTORY_API_ROUTE_CATALOG.projectApplyDefaultModel, {
-    description: 'Apply the project default model to running sessions',
-    routePlacement: 'origin',
-  });
   addAction(factoryProject, 'delete', FACTORY_API_ROUTE_CATALOG.projectDelete, {
     description: 'Delete a Factory project',
     routePlacement: 'origin',
@@ -588,10 +671,63 @@ export function registerApiCommand(program: CommanderCommand): void {
       },
     ],
   });
+  const factoryEnvironmentVariables = factoryEnvironment
+    .command('variables')
+    .description('Manage the sandbox environment variables of a Factory project; values are never returned');
+  addAction(factoryEnvironmentVariables, 'list', FACTORY_API_ROUTE_CATALOG.projectSandboxEnvsList, {
+    description: 'List the sandbox environment variables of a Factory project: names and where they apply',
+    routePlacement: 'origin',
+  });
+  addAction(factoryEnvironmentVariables, 'set', FACTORY_API_ROUTE_CATALOG.projectSandboxEnvSet, {
+    description: 'Add a sandbox environment variable or replace its value; it applies to build, runtime or both',
+    input: 'required',
+    routePlacement: 'origin',
+    examples: [
+      {
+        description: 'Give every command in the sandbox a token',
+        command: `mastra api factory project environment variables set <project-id> NPM_TOKEN '{"value":"<token>","appliesTo":"runtime"}'`,
+      },
+    ],
+  });
+  addAction(factoryEnvironmentVariables, 'update', FACTORY_API_ROUTE_CATALOG.projectSandboxEnvUpdate, {
+    description: 'Change where a sandbox environment variable applies without changing its value',
+    input: 'required',
+    routePlacement: 'origin',
+  });
+  addAction(factoryEnvironmentVariables, 'delete', FACTORY_API_ROUTE_CATALOG.projectSandboxEnvDelete, {
+    description: 'Delete a sandbox environment variable',
+    routePlacement: 'origin',
+  });
 
   const factoryWorkItem = factory.command('work-item').description('Manage Factory work items');
   addAction(factoryWorkItem, 'list', FACTORY_API_ROUTE_CATALOG.workItemList, {
     description: 'List Factory work items and running sessions',
+    input: 'optional',
+    routePlacement: 'origin',
+    examples: [
+      {
+        description: 'Find work items nobody has started by title, key, number or source id',
+        command: `mastra api factory work-item list <project-id> '{"started":"false","q":"login flow","limit":10}'`,
+      },
+    ],
+  });
+  addAction(factoryWorkItem, 'starters', FACTORY_API_ROUTE_CATALOG.workItemStarters, {
+    description: 'Count the cards behind each new-session starter',
+    routePlacement: 'origin',
+  });
+  addAction(factoryWorkItem, 'activity', FACTORY_API_ROUTE_CATALOG.workItemActivity, {
+    description: 'List when Factory work items were created and completed since an instant',
+    input: 'required',
+    routePlacement: 'origin',
+    examples: [
+      {
+        description: 'Activity since the start of June',
+        command: `mastra api factory work-item activity <project-id> '{"since":"2026-06-01T00:00:00.000Z"}'`,
+      },
+    ],
+  });
+  addAction(factoryWorkItem, 'filter-options', FACTORY_API_ROUTE_CATALOG.workItemFilterOptions, {
+    description: 'List the labels and people a Factory board can be filtered by',
     routePlacement: 'origin',
   });
   addAction(factoryWorkItem, 'create', FACTORY_API_ROUTE_CATALOG.workItemCreate, {
@@ -625,6 +761,25 @@ export function registerApiCommand(program: CommanderCommand): void {
       },
     ],
   });
+  addAction(factoryWorkItem, 'run-state', FACTORY_API_ROUTE_CATALOG.workItemRunState, {
+    description: "Show what a card's board run records it doing, and why it needs attention when it does",
+    routePlacement: 'origin',
+  });
+  addAction(factoryWorkItem, 'session-repository', FACTORY_API_ROUTE_CATALOG.workItemSessionRepository, {
+    description: "Show which repository a card's session starts in, or why none can",
+    routePlacement: 'origin',
+  });
+  addAction(factoryWorkItem, 'working-pull-request', FACTORY_API_ROUTE_CATALOG.workItemWorkingPullRequest, {
+    description: "Make one of a card's linked pull requests the one its sessions work on",
+    input: 'required',
+    routePlacement: 'origin',
+    examples: [
+      {
+        description: 'Work on pull request 42',
+        command: `mastra api factory work-item working-pull-request <project-id> <work-item-id> '{"pullRequest":42,"expectedRevision":3}'`,
+      },
+    ],
+  });
   addAction(factoryWorkItem, 'start', FACTORY_API_ROUTE_CATALOG.workItemStart, {
     description: 'Explicitly start a Factory work-item run',
     input: 'required',
@@ -642,6 +797,84 @@ export function registerApiCommand(program: CommanderCommand): void {
     ],
   });
 
+  const factorySession = factory.command('session').description("Inspect and manage a Factory project's sessions");
+  addAction(factorySession, 'rows', FACTORY_API_ROUTE_CATALOG.sessionRows, {
+    description: "List the sidebar's session rows of a view, grouped and in order, with how many match",
+    input: 'optional',
+    routePlacement: 'origin',
+    examples: [
+      {
+        description: 'My sessions grouped by board, listing 25 rows of the Work board',
+        command: `mastra api factory session rows <project-id> '{"owner":"mine","groupBy":"board","window":["board:work:25"]}'`,
+      },
+    ],
+  });
+  addAction(factorySession, 'activity', FACTORY_API_ROUTE_CATALOG.sessionActivity, {
+    description: "List which of a project's sessions are running, waiting on a person or coming up",
+    routePlacement: 'origin',
+  });
+  addAction(factorySession, 'list', FACTORY_API_ROUTE_CATALOG.sessionList, {
+    description: "List a project's sessions you can see, with the cards each one follows",
+    routePlacement: 'origin',
+  });
+  addAction(factorySession, 'get', FACTORY_API_ROUTE_CATALOG.sessionGet, {
+    description: 'Show a session you can see and what you may do with it',
+    routePlacement: 'origin',
+  });
+  addAction(factorySession, 'rename', FACTORY_API_ROUTE_CATALOG.sessionTitleUpdate, {
+    description: 'Rename a session you own',
+    input: 'required',
+    routePlacement: 'origin',
+    examples: [
+      {
+        description: 'Rename a session',
+        command: `mastra api factory session rename <session-id> '{"title":"Fix the login redirect"}'`,
+      },
+    ],
+  });
+  addAction(factorySession, 'generate-title', FACTORY_API_ROUTE_CATALOG.sessionTitleGenerate, {
+    description: 'Have a model name a session you own from its conversation',
+    routePlacement: 'origin',
+  });
+  addAction(factorySession, 'visibility', FACTORY_API_ROUTE_CATALOG.sessionVisibilityUpdate, {
+    description: 'Share a session you own with the Factory, or make it yours alone',
+    input: 'required',
+    routePlacement: 'origin',
+    examples: [
+      {
+        description: 'Make a session private',
+        command: `mastra api factory session visibility <session-id> '{"visibility":"private"}'`,
+      },
+    ],
+  });
+  addAction(factorySession, 'delete', FACTORY_API_ROUTE_CATALOG.sessionDelete, {
+    description: 'Delete a session you own and its sandbox. Its stored conversation is kept',
+    routePlacement: 'origin',
+  });
+  addAction(factorySession, 'sandbox-start', FACTORY_API_ROUTE_CATALOG.sessionSandboxStart, {
+    description: "Start a session's sandbox without sending it a message",
+    routePlacement: 'origin',
+  });
+  addAction(factorySession, 'sandbox-restart', FACTORY_API_ROUTE_CATALOG.sessionSandboxRestart, {
+    description: "Reboot a session's sandbox, keeping its files; stops any run first",
+    routePlacement: 'origin',
+  });
+  addAction(factorySession, 'sandbox-recreate', FACTORY_API_ROUTE_CATALOG.sessionSandboxRecreate, {
+    description: "Replace a session's sandbox with a fresh one, losing its files; stops any run first",
+    routePlacement: 'origin',
+  });
+  addAction(factorySession, 'answer-approval', FACTORY_API_ROUTE_CATALOG.sessionApprovalAnswer, {
+    description: 'Approve or decline the tool call a session waits on',
+    input: 'required',
+    routePlacement: 'origin',
+    examples: [
+      {
+        description: 'Decline with a reason the session sees',
+        command: `mastra api factory session answer-approval <session-id> '{"decision":"decline","reason":"Not on main"}'`,
+      },
+    ],
+  });
+
   addAction(factory, 'boards', FACTORY_API_ROUTE_CATALOG.boardCatalog, {
     description: 'List the boards installed on a Factory project with their phases and transitions',
     routePlacement: 'origin',
@@ -649,10 +882,21 @@ export function registerApiCommand(program: CommanderCommand): void {
 
   const factoryBoard = factory
     .command('board')
-    .description("Manage a Factory project's boards; built-in and app boards are read-only");
+    .description("Manage a Factory project's boards; the built-in Work board and app boards are edited per project");
   addAction(factoryBoard, 'get', FACTORY_API_ROUTE_CATALOG.boardGet, {
-    description: "Get a board's definition and, for a board the project stored, its revision",
+    description: "Get a board's definition and, except for the legacy Review board, its revision",
     routePlacement: 'origin',
+  });
+  addAction(factoryBoard, 'phases', FACTORY_API_ROUTE_CATALOG.boardPhases, {
+    description: 'List the first cards under each phase of a Factory board, with how many each phase holds',
+    input: 'optional',
+    routePlacement: 'origin',
+    examples: [
+      {
+        description: 'The ten latest bugs under each phase of the Work board, with the card bodies',
+        command: `mastra api factory board phases <project-id> work '{"label":["bug"],"limit":10,"cards":"true"}'`,
+      },
+    ],
   });
   addAction(factoryBoard, 'create', FACTORY_API_ROUTE_CATALOG.boardCreate, {
     description: 'Create a board on a Factory project',
@@ -666,18 +910,31 @@ export function registerApiCommand(program: CommanderCommand): void {
     ],
   });
   addAction(factoryBoard, 'update', FACTORY_API_ROUTE_CATALOG.boardReplace, {
-    description: "Replace a stored board's definition using its expected revision",
+    description:
+      "Replace a board's definition, including the project's Work and app boards, using its expected revision",
     input: 'required',
     routePlacement: 'origin',
   });
   addAction(factoryBoard, 'delete', FACTORY_API_ROUTE_CATALOG.boardDelete, {
-    description: 'Delete a stored board that has no cards, using its expected revision',
+    description: 'Delete a board that has no cards (not the Work board), using its expected revision',
     input: 'required',
     routePlacement: 'origin',
     examples: [
       {
         description: 'Delete a board at revision 2',
         command: `mastra api factory board delete <project-id> bugs '{"expectedRevision":2}'`,
+      },
+    ],
+  });
+  addAction(factoryBoard, 'reset', FACTORY_API_ROUTE_CATALOG.boardReset, {
+    description:
+      "Rewrite a project's Work or app board to Factory's current definition at the next revision, using its expected revision",
+    input: 'required',
+    routePlacement: 'origin',
+    examples: [
+      {
+        description: 'Reset the Work board at revision 3',
+        command: `mastra api factory board reset <project-id> work '{"expectedRevision":3}'`,
       },
     ],
   });
@@ -694,11 +951,28 @@ export function registerApiCommand(program: CommanderCommand): void {
     ],
   });
 
+  addAction(factory, 'tools', FACTORY_API_ROUTE_CATALOG.toolCatalog, {
+    description: 'List the tools Factory sessions get, with the ids board phases use to grant them',
+    routePlacement: 'origin',
+  });
+
   const factorySkill = factory
     .command('skill')
-    .description("Edit a Factory project's skills; organization admins only");
+    .description("Create and edit a Factory project's skills; organization admins only");
+  addAction(factorySkill, 'create', FACTORY_API_ROUTE_CATALOG.skillCreate, {
+    description: 'Create a skill for one Factory project; the frontmatter name must match the skill name',
+    input: 'required',
+    routePlacement: 'origin',
+    examples: [
+      {
+        description: 'Create a release-notes skill for one project',
+        command: `mastra api factory skill create <project-id> '{"name":"release-notes","content":"---\\nname: release-notes\\ndescription: Write release notes for a merged change\\n---\\n\\n# Release notes\\n"}'`,
+      },
+    ],
+  });
   addAction(factorySkill, 'update', FACTORY_API_ROUTE_CATALOG.skillOverrideSave, {
-    description: 'Save an edited SKILL.md for one Factory project; the frontmatter name must match the skill name',
+    description:
+      'Save a SKILL.md for one Factory project: an edit of an app skill, or a skill the project created; the frontmatter name must match the skill name',
     input: 'required',
     routePlacement: 'origin',
     examples: [
@@ -709,15 +983,118 @@ export function registerApiCommand(program: CommanderCommand): void {
     ],
   });
   addAction(factorySkill, 'revert', FACTORY_API_ROUTE_CATALOG.skillOverrideRevert, {
-    description: "Revert a Factory project's edit so the skill uses its original SKILL.md",
+    description:
+      "Revert a Factory project's edit so the skill uses its original SKILL.md, or delete a skill the project created",
     routePlacement: 'origin',
+  });
+
+  addAction(factory, 'models', FACTORY_API_ROUTE_CATALOG.modelList, {
+    description: "List the models you can run; pass a factoryId to list what a Factory project's sessions can run",
+    input: 'optional',
+    routePlacement: 'origin',
+    examples: [
+      {
+        description: "List the models a Factory project's sessions can run",
+        command: `mastra api factory models '{"factoryId":"<project-id>"}'`,
+      },
+    ],
+  });
+
+  addAction(factory, 'providers', FACTORY_API_ROUTE_CATALOG.providerList, {
+    description: 'List model providers and which credential each one runs on for you',
+    routePlacement: 'origin',
+  });
+
+  const factoryMemory = factory
+    .command('memory')
+    .description(
+      "Read or change memory settings: yours, or the Factory's shared ones when factoryId names the project (admins only to change)",
+    );
+  addAction(factoryMemory, 'get', FACTORY_API_ROUTE_CATALOG.memorySettingsGet, {
+    description: "Show your memory settings, or the Factory's with a factoryId",
+    input: 'optional',
+    routePlacement: 'origin',
+    examples: [
+      {
+        description: "Show the Factory's shared memory settings",
+        command: `mastra api factory memory get '{"factoryId":"<project-id>"}'`,
+      },
+    ],
+  });
+  addAction(factoryMemory, 'model', FACTORY_API_ROUTE_CATALOG.memoryModelUpdate, {
+    description: "Set the observer or reflector model, or 'auto' to follow the session's model",
+    input: 'required',
+    routePlacement: 'origin',
+    examples: [
+      {
+        description: 'Let your observer follow the session model',
+        command: `mastra api factory memory model observer '{"modelId":"auto"}'`,
+      },
+    ],
+  });
+  addAction(factoryMemory, 'thresholds', FACTORY_API_ROUTE_CATALOG.memoryThresholdsUpdate, {
+    description: 'Set how many tokens of conversation memory observes and reflects after',
+    input: 'required',
+    routePlacement: 'origin',
+    examples: [
+      {
+        description: 'Observe after 30,000 tokens',
+        command: `mastra api factory memory thresholds '{"observationThreshold":30000}'`,
+      },
+    ],
+  });
+  addAction(factoryMemory, 'attachments', FACTORY_API_ROUTE_CATALOG.memoryAttachmentsUpdate, {
+    description: "Set whether memory reads files and images: 'auto', true or false",
+    input: 'required',
+    routePlacement: 'origin',
+    examples: [
+      {
+        description: 'Stop memory from reading attachments',
+        command: `mastra api factory memory attachments '{"value":false}'`,
+      },
+    ],
+  });
+
+  const factoryDefaultModel = factory
+    .command('default-model')
+    .description('Read or set your own default model and model packs, which your new sessions start on');
+  addAction(factoryDefaultModel, 'get', FACTORY_API_ROUTE_CATALOG.defaultModelGet, {
+    description: 'Show your default model and your model packs',
+    routePlacement: 'origin',
+  });
+  addAction(factoryDefaultModel, 'update', FACTORY_API_ROUTE_CATALOG.defaultModelUpdate, {
+    description: 'Set the model your own new sessions start on',
+    input: 'required',
+    routePlacement: 'origin',
+    examples: [
+      {
+        description: 'Start your new sessions on one model',
+        command: `mastra api factory default-model update '{"modelId":"openai/gpt-6.2-sol"}'`,
+      },
+    ],
+  });
+
+  const factoryModelPacks = factory
+    .command('model-packs')
+    .description('Manage your own model packs: models a session falls back through, in order');
+  addAction(factoryModelPacks, 'update', FACTORY_API_ROUTE_CATALOG.modelPacksUpdate, {
+    description: 'Replace your model packs and pick which one your new sessions start on',
+    input: 'required',
+    routePlacement: 'origin',
+    examples: [
+      {
+        description: 'Keep one pack and start new sessions on it',
+        command: `mastra api factory model-packs update '{"modelPacks":[{"id":"quick","name":"Quick","models":[{"modelId":"openai/gpt-6-luna","thinkingLevel":"low"}]}],"defaultModelPackId":"quick"}'`,
+      },
+    ],
   });
 
   const factoryIntakeRoute = factory
     .command('intake-route')
     .description("Manage a Factory project's intake routes: where new cards land and which wait for a person");
   addAction(factoryIntakeRoute, 'list', FACTORY_API_ROUTE_CATALOG.intakeRouteList, {
-    description: "List a project's intake routes in order, and what applies when none matches",
+    description: "List a project's intake routes in order, or one board's with boardKey",
+    input: 'optional',
     routePlacement: 'origin',
   });
   addAction(factoryIntakeRoute, 'get', FACTORY_API_ROUTE_CATALOG.intakeRouteGet, {
@@ -750,6 +1127,141 @@ export function registerApiCommand(program: CommanderCommand): void {
     input: 'required',
     routePlacement: 'origin',
   });
+  addAction(factoryIntakeRoute, 'reroute-preview', FACTORY_API_ROUTE_CATALOG.intakeRouteReroutePreview, {
+    description: "List untouched cards the project's intake routes would now file on a different board",
+    routePlacement: 'origin',
+  });
+  addAction(factoryIntakeRoute, 'reroute', FACTORY_API_ROUTE_CATALOG.intakeRouteRerouteApply, {
+    description: 'Move untouched cards to the board the intake routes now file them on',
+    routePlacement: 'origin',
+    defaultTimeoutMs: 120_000,
+  });
+  const factoryIntakeOrder = factory
+    .command('intake-order')
+    .description("Read or set the order in which a Factory project's boards are asked to take a new item");
+  addAction(factoryIntakeOrder, 'get', FACTORY_API_ROUTE_CATALOG.intakeOrderGet, {
+    description: 'Get the intake order, and whether it was saved or worked out from the order of the rules',
+    routePlacement: 'origin',
+  });
+  addAction(factoryIntakeOrder, 'set', FACTORY_API_ROUTE_CATALOG.intakeOrderUpdate, {
+    description: 'Set the intake order, naming every board once',
+    input: 'required',
+    routePlacement: 'origin',
+    examples: [
+      {
+        description: 'Ask the docs board before Work',
+        command: `mastra api factory intake-order set <project-id> '{"boardKeys":["docs","work"]}'`,
+      },
+    ],
+  });
+  const factoryNotRouted = factory
+    .command('not-routed')
+    .description("List and route again the items no board's intake rules took");
+  addAction(factoryNotRouted, 'list', FACTORY_API_ROUTE_CATALOG.intakeNotRoutedList, {
+    description: 'List items no board took, oldest first; pass nextCursor back as cursor for more',
+    input: 'optional',
+    routePlacement: 'origin',
+  });
+  addAction(factoryNotRouted, 'route-again', FACTORY_API_ROUTE_CATALOG.intakeRouteAgain, {
+    description: 'Run intake again for an item no board took, filing it where the rules now say',
+    routePlacement: 'origin',
+  });
+  const factoryIntake = factory
+    .command('intake')
+    .description(
+      'Set up intake: which sources sync and which Factory project each feeds (admins only to change), and check the rules against real items',
+    );
+  addAction(factoryIntake, 'sources', FACTORY_API_ROUTE_CATALOG.intakeSourceList, {
+    description: 'List the sources each connected service offers, by the id intake config and bindings take',
+    input: 'optional',
+    routePlacement: 'origin',
+    examples: [
+      {
+        description: 'List Linear teams and projects',
+        command: `mastra api factory intake sources '{"integrationId":"linear"}'`,
+      },
+    ],
+  });
+  addAction(factoryIntake, 'items', FACTORY_API_ROUTE_CATALOG.intakeItemList, {
+    description: 'List the issues in the synced sources, a page at a time',
+    input: 'optional',
+    routePlacement: 'origin',
+  });
+  const factoryIntakeConfig = factory
+    .command('intake-config')
+    .description('Read or change which sources each service syncs');
+  addAction(factoryIntakeConfig, 'get', FACTORY_API_ROUTE_CATALOG.intakeConfigGet, {
+    description: 'Show which sources each service syncs',
+    routePlacement: 'origin',
+  });
+  addAction(factoryIntakeConfig, 'set', FACTORY_API_ROUTE_CATALOG.intakeConfigUpdate, {
+    description: 'Choose the sources a service syncs; services you leave out keep theirs',
+    input: 'required',
+    routePlacement: 'origin',
+    examples: [
+      {
+        description: 'Sync one Linear team',
+        command: `mastra api factory intake-config set '{"linear":{"enabled":true,"sourceIds":["<team-id>"]}}'`,
+      },
+    ],
+  });
+  const factoryIntakeBinding = factory
+    .command('intake-binding')
+    .description('Read or change which Factory project each synced source feeds');
+  addAction(factoryIntakeBinding, 'list', FACTORY_API_ROUTE_CATALOG.intakeBindingList, {
+    description: 'List which Factory project each source feeds',
+    routePlacement: 'origin',
+  });
+  addAction(factoryIntakeBinding, 'set', FACTORY_API_ROUTE_CATALOG.intakeBindingSet, {
+    description:
+      'Make a source feed a Factory project, or stop it with factoryProjectId null (for Jira and Mastra Alerts, use intake-binding delete)',
+    input: 'required',
+    routePlacement: 'origin',
+    examples: [
+      {
+        description: 'Feed a Linear team into a Factory',
+        command: `mastra api factory intake-binding set '{"integrationId":"linear","sourceId":"<team-id>","factoryProjectId":"<project-id>"}'`,
+      },
+    ],
+  });
+  addAction(factoryIntakeBinding, 'delete', FACTORY_API_ROUTE_CATALOG.intakeBindingDelete, {
+    description: "Stop a source feeding one Factory project, keeping its other Factories' bindings",
+    input: 'required',
+    routePlacement: 'origin',
+    examples: [
+      {
+        description: 'Stop a Jira project feeding one Factory',
+        command: `mastra api factory intake-binding delete '{"integrationId":"jira","sourceId":"<jira-project-id>","factoryProjectId":"<project-id>"}'`,
+      },
+    ],
+  });
+  addAction(factoryIntake, 'dry-run', FACTORY_API_ROUTE_CATALOG.intakeDryRun, {
+    description: 'Run the saved, or unsaved, intake rules and order over the newest 200 items',
+    input: 'optional',
+    routePlacement: 'origin',
+    examples: [
+      {
+        description: 'Preview asking the docs board before Work',
+        command: `mastra api factory intake dry-run <project-id> '{"order":["docs","work"]}'`,
+      },
+    ],
+  });
+  addAction(factoryIntake, 'skipped', FACTORY_API_ROUTE_CATALOG.intakeSkippedList, {
+    description:
+      "How often each card-move rule was skipped in the last 30 days because its target couldn't take the card, with the newest skip",
+    routePlacement: 'origin',
+  });
+  addAction(factoryIntake, 'test', FACTORY_API_ROUTE_CATALOG.intakeTest, {
+    description: 'Show where intake would file one item, by URL or item id, and what every rule answered',
+    input: 'required',
+    routePlacement: 'origin',
+    examples: [
+      {
+        description: 'Test an issue from a linked repository',
+        command: `mastra api factory intake test <project-id> '{"url":"https://github.com/acme/app/issues/12"}'`,
+      },
+    ],
+  });
 
   addAction(factory, 'metrics', FACTORY_API_ROUTE_CATALOG.metricsGet, {
     description: 'Get Factory project metrics',
@@ -767,6 +1279,10 @@ export function registerApiCommand(program: CommanderCommand): void {
   addAction(factoryDecision, 'list', FACTORY_API_ROUTE_CATALOG.decisionList, {
     description: 'List Factory decisions',
     input: 'optional',
+    routePlacement: 'origin',
+  });
+  addAction(factoryDecision, 'queue', FACTORY_API_ROUTE_CATALOG.runQueue, {
+    description: 'List automated runs waiting for a run slot and the runs holding one',
     routePlacement: 'origin',
   });
   addAction(factoryDecision, 'approve', FACTORY_API_ROUTE_CATALOG.decisionApprove, {
@@ -957,7 +1473,12 @@ function addAction(
   const examples = buildCommandExamples(descriptor);
 
   if (examples.length > 0) {
-    command.addHelpText('after', `\nExamples:\n${examples.map(example => `  ${example.command}`).join('\n')}`);
+    command.addHelpText(
+      'after',
+      `\nExamples:\n${examples
+        .map(example => (example.note ? `  # ${example.note}\n  ${example.command}` : `  ${example.command}`))
+        .join('\n')}`,
+    );
   }
 
   if (descriptor.acceptsInput) {
@@ -1150,10 +1671,11 @@ export async function executeDescriptor(
   inputText: string | undefined,
   options: ApiGlobalOptions & { verbose?: boolean },
 ): Promise<void> {
+  let target: ResolvedTarget | undefined;
   try {
     const requestDescriptor =
       options.verbose && descriptor.verbose ? { ...descriptor, ...descriptor.verbose } : descriptor;
-    const target = await resolveTarget(options, fetch, requestDescriptor.path);
+    target = await resolveTarget(options, fetch, requestDescriptor.path);
 
     if (options.schema) {
       // Schema output is a discovery path, so it intentionally skips required argument validation.
@@ -1164,7 +1686,11 @@ export async function executeDescriptor(
     const input = parseInput(requestDescriptor, inputText);
     const pathParams = resolvePathParams(requestDescriptor, positionalValues, input);
     // Do not send IDs twice when a route path param was supplied through JSON input.
-    const requestInput = stripPathParamsFromInput(input, pathParams);
+    const requestInput = prepareFeedbackScoreInput(
+      requestDescriptor,
+      stripPathParamsFromInput(input, pathParams),
+      pathParams,
+    );
 
     const requestOptions = {
       baseUrl: target.baseUrl,
@@ -1179,9 +1705,11 @@ export async function executeDescriptor(
     let response: unknown;
     let effectiveDescriptor = requestDescriptor;
     try {
-      response = await requestApi(requestOptions);
+      response = isFeedbackScoreWrite(requestDescriptor)
+        ? await requestFeedbackScoreWrite(requestOptions, target.fallbackHeaders)
+        : await requestApi(requestOptions);
     } catch (error) {
-      if (target.fallbackHeaders && isUnauthorizedError(error)) {
+      if (!isFeedbackScoreWrite(requestDescriptor) && target.fallbackHeaders && isUnauthorizedError(error)) {
         response = await requestApi({ ...requestOptions, headers: target.fallbackHeaders });
       } else if (!options.verbose && descriptor.verbose && isNotFoundError(error)) {
         // The default route is unavailable on this server (e.g. a new CLI
@@ -1204,12 +1732,34 @@ export async function executeDescriptor(
       }
     }
     const normalized = normalizeData(effectiveDescriptor, normalizeResponse(response));
-    writeJson(
-      normalizeSuccess(normalized, effectiveDescriptor.list, effectiveDescriptor.responseShape),
-      options.pretty,
-    );
+    const output = normalizeSuccess(normalized, effectiveDescriptor.list, effectiveDescriptor.responseShape);
+    if (
+      ['scoreList', 'feedbackList'].includes(effectiveDescriptor.key) &&
+      normalized &&
+      typeof normalized === 'object'
+    ) {
+      // Keep continuation cursors alongside the CLI's usual data/page envelope.
+      for (const key of ['delta', 'deltaCursor'] as const) {
+        if (key in normalized) Object.assign(output, { [key]: normalized[key as keyof typeof normalized] });
+      }
+    }
+    writeJson(output, options.pretty);
   } catch (error) {
     const apiError = error instanceof ApiCliError ? error : toApiCliError(error);
+    if (
+      (descriptor.key.startsWith('feedback') || descriptor.key.startsWith('score')) &&
+      apiError.code === 'HTTP_ERROR' &&
+      (apiError.details.status === 405 || apiError.details.status === 501)
+    ) {
+      apiError.message = `Target server does not support ${descriptor.name}; check its version and enabled endpoints`;
+    }
+    const hint =
+      target && apiError.code === 'HTTP_ERROR'
+        ? hostedObservabilityAuthHint(target.baseUrl, apiError.details.status)
+        : undefined;
+    if (hint) {
+      apiError.details.hint = hint;
+    }
     writeJson(errorEnvelope(apiError), options.pretty, process.stderr);
     process.exitCode = 1;
   }

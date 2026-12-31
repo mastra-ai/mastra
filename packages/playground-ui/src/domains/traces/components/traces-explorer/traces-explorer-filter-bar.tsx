@@ -3,6 +3,7 @@ import { TRACE_FILTER_BAR_OPERATORS } from '../../trace-filters';
 import type { TraceDatePreset } from '../../types';
 import { DEFAULT_TRACES_FILTERS } from './traces-explorer-actions';
 import { useTracesConfig, useTracesFilters, useTracesList } from './traces-explorer-context';
+import type { TracesExplorerFilterSuggestions } from './traces-explorer-data';
 import { useTracesFilterBar, useTracesFilterBarFields } from './use-traces-filter-bar';
 import { FilterBar } from '@/ds/components/FilterBar';
 import type { FilterBarItem } from '@/ds/components/FilterBar';
@@ -23,6 +24,11 @@ const TIME_RANGE_PRESETS: readonly TraceDatePreset[] = [
 const createItemId = (fieldId: string) => fieldId;
 
 export type TracesExplorerFilterBarProps = {
+  /**
+   * The values the fields suggest (`useTraceFilterSuggestions` from `@mastra/react/hooks/traces`, with
+   * `useTracesFilterSuggestionsRequest(…)`). Without them, the fields take free text.
+   */
+  suggestions?: TracesExplorerFilterSuggestions;
   /** Replaces the default chips and input, e.g. to pass a configured `TracesExplorer.TimeRangeChip`. */
   children?: ReactNode;
 };
@@ -32,9 +38,9 @@ export type TracesExplorerFilterBarProps = {
  * fields or items (e.g. their own scope pickers) can render the design-system `FilterBar`
  * themselves from `useTracesFilterBarFields()` / `useTracesFilterBar()` and reuse `FilterChips`.
  */
-export function TracesExplorerFilterBar({ children }: TracesExplorerFilterBarProps) {
+export function TracesExplorerFilterBar({ suggestions, children }: TracesExplorerFilterBarProps) {
   const { withQueryTrace } = useTracesConfig();
-  const filterBarFields = useTracesFilterBarFields();
+  const filterBarFields = useTracesFilterBarFields(suggestions);
   const { filterBarValue, flatFilterBarValue, onFilterBarChange, onFlatFilterBarChange } = useTracesFilterBar();
 
   return (
@@ -87,14 +93,15 @@ export type TracesExplorerTimeRangeChipProps = Partial<
   Pick<FilterBarTimeRangeProps, 'presets' | 'minDate' | 'maxRangeMs'>
 >;
 
-/** Its own component so a list loading flip only re-renders the chip, not the whole bar. */
+/** The time range chip of the explorer's filter bar, with its zoom memory. */
 export function TracesExplorerTimeRangeChip({
   presets = TIME_RANGE_PRESETS,
   minDate,
   maxRangeMs,
 }: TracesExplorerTimeRangeChipProps) {
   const { filters, dateFrom, dateTo, setDatePreset, setDate, setDateRange, resetDateRange } = useTracesFilters();
-  const { isLoading } = useTracesList();
+  // The host hands no rows until the first page lands: the window waits for it.
+  const { rows } = useTracesList();
 
   return (
     <FilterBar.TimeRange
@@ -104,7 +111,7 @@ export function TracesExplorerTimeRangeChip({
       dateTo={dateTo}
       onDateChange={setDate}
       onDateRangeChange={setDateRange}
-      disabled={isLoading}
+      disabled={rows === undefined}
       presets={presets}
       defaultPreset={DEFAULT_TRACES_FILTERS.datePreset}
       onReset={() => resetDateRange(DEFAULT_TRACES_FILTERS.datePreset)}

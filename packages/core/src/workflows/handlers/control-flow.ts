@@ -11,7 +11,9 @@ import { selectFields } from '../../utils';
 import { PUBSUB_SYMBOL, STREAM_FORMAT_SYMBOL, WORKFLOW_CANCELLED_SYMBOL } from '../constants';
 import type { DefaultExecutionEngine } from '../default';
 import { workflowChildTermination as workflowTermination } from '../execution-outcome';
+import { isFrameworkCondition } from '../framework-condition';
 import { buildStepResultAccessors } from '../run-journal';
+import { isOwnRunFenceConflict } from '../run-ownership';
 import type { ConditionFunction, InnerOutput, LoopConditionFunction } from '../step';
 import { getEntryId } from '../step-entry';
 import type {
@@ -32,15 +34,18 @@ import type {
 import {
   createDeprecationProxy,
   defineLazyWriter,
+  defineStateAccessors,
   runCountDeprecationMessage,
   getResumeLabelsByStepId,
   getSingleStepEntryId,
   omitPriorCompletionFields,
+  assertForeachInput,
   resolveForeachConcurrency,
 } from '../utils';
 import { isWorkflowRunCanceled } from './entry';
 import { getForeachProgress, omitForeachProgress } from './foreach-progress';
 import type { ForeachProgress } from './foreach-progress';
+import { emitStepResultEvents } from './step';
 import type { ExecuteStepParams } from './step';
 
 /**
@@ -455,27 +460,31 @@ export async function executeConditional(
         const conditionCallId = globalThis.crypto.randomUUID();
         const context = createDeprecationProxy(
           defineLazyWriter(
-            {
-              runId,
-              workflowId,
-              mastra: engine.mastra!,
-              requestContext,
-              actor,
-              inputData: prevOutput,
-              state: executionContext.state,
-              retryCount: -1,
-              ...createObservabilityContext({ currentSpan: evalSpan }),
-              getInitData: () => stepResults?.input as any,
-              ...buildStepResultAccessors(engine, runId, stepResults),
-              bail: (() => {}) as () => InnerOutput,
-              abort: () => {
-                abortController?.abort(WORKFLOW_CANCELLED_SYMBOL);
+            defineStateAccessors(
+              {
+                runId,
+                workflowId,
+                mastra: engine.mastra!,
+                requestContext,
+                actor,
+                inputData: prevOutput,
+                state: executionContext.state,
+                retryCount: -1,
+                ...createObservabilityContext({ currentSpan: evalSpan }),
+                getInitData: () => stepResults?.input as any,
+                ...buildStepResultAccessors(engine, runId, stepResults),
+                bail: (() => {}) as () => InnerOutput,
+                abort: (): InnerOutput => {
+                  abortController?.abort(WORKFLOW_CANCELLED_SYMBOL);
+                },
+                [PUBSUB_SYMBOL]: pubsub,
+                [STREAM_FORMAT_SYMBOL]: executionContext.format,
+                engine: engine.getEngineContext(),
+                abortSignal: abortController?.signal,
               },
-              [PUBSUB_SYMBOL]: pubsub,
-              [STREAM_FORMAT_SYMBOL]: executionContext.format,
-              engine: engine.getEngineContext(),
-              abortSignal: abortController?.signal,
-            },
+              () => executionContext.state,
+              !!engine.getRunJournal(runId),
+            ),
             () =>
               new ToolStream(
                 {
@@ -579,6 +588,15 @@ export async function executeConditional(
     });
   }
 
+  // Consume the arm index from the time-travel path once the conditional has selected and
+  // reconciled its arm, mirroring `executeParallel`. Without this the same `timeTravel` object
+  // reaches the following entries with a stale, non-empty `executionPath`; they then believe they
+  // are still the travel target, break early and return `{}` instead of running. Must come after
+  // the `stepsToRun` filter and the skipped-arm reconciliation above, which both read the path.
+  if (timeTravel && timeTravel.executionPath.length > 0) {
+    timeTravel.executionPath.shift();
+  }
+
   // Update conditional span with evaluation results
   conditionalSpan?.update({
     attributes: {
@@ -592,12 +610,6 @@ export async function executeConditional(
       const stepId = getSingleStepEntryId(step);
       const currStepResult = stepResults[stepId];
       const isRestartStep = restart ? !!restart.activeStepsPath[stepId] : undefined;
-
-      if (currStepResult && timeTravel && timeTravel.executionPath.length > 0) {
-        if (timeTravel.steps[0] !== stepId) {
-          return currStepResult;
-        }
-      }
 
       if (currStepResult && ['success', 'failed'].includes(currStepResult.status) && isRestartStep === undefined) {
         return currStepResult;
@@ -899,28 +911,32 @@ export async function executeLoop(
       isTrue = await condition(
         createDeprecationProxy(
           defineLazyWriter(
-            {
-              workflowId,
-              runId,
-              mastra: engine.mastra!,
-              requestContext,
-              actor,
-              inputData: result.output,
-              state: executionContext.state,
-              retryCount: -1,
-              ...createObservabilityContext({ currentSpan: evalSpan }),
-              iterationCount: iteration + 1,
-              getInitData: () => stepResults?.input as any,
-              ...buildStepResultAccessors(engine, runId, stepResults),
-              bail: (() => {}) as () => InnerOutput,
-              abort: () => {
-                abortController?.abort(WORKFLOW_CANCELLED_SYMBOL);
+            defineStateAccessors(
+              {
+                workflowId,
+                runId,
+                mastra: engine.mastra!,
+                requestContext,
+                actor,
+                inputData: result.output,
+                state: executionContext.state,
+                retryCount: -1,
+                ...createObservabilityContext({ currentSpan: evalSpan }),
+                iterationCount: iteration + 1,
+                getInitData: () => stepResults?.input as any,
+                ...buildStepResultAccessors(engine, runId, stepResults),
+                bail: (() => {}) as () => InnerOutput,
+                abort: (): InnerOutput => {
+                  abortController?.abort(WORKFLOW_CANCELLED_SYMBOL);
+                },
+                [PUBSUB_SYMBOL]: pubsub,
+                [STREAM_FORMAT_SYMBOL]: executionContext.format,
+                engine: engine.getEngineContext(),
+                abortSignal: abortController?.signal,
               },
-              [PUBSUB_SYMBOL]: pubsub,
-              [STREAM_FORMAT_SYMBOL]: executionContext.format,
-              engine: engine.getEngineContext(),
-              abortSignal: abortController?.signal,
-            },
+              () => executionContext.state,
+              !!engine.getRunJournal(runId),
+            ),
             () =>
               new ToolStream(
                 {
@@ -952,7 +968,30 @@ export async function executeLoop(
         operationId: `workflow.${workflowId}.run.${runId}.loop.${executionContext.executionPath.join('-')}.span.error`,
         errorOptions: { ...termination, error: errorInstance },
       });
-      throw error;
+      if (isFrameworkCondition(condition)) throw error;
+      // End the loop step as failed, like a failed body: a throw would reject run.start()
+      // and leave the run recorded as running.
+      const body = result as Extract<typeof result, { status: 'success' }>;
+      const failed: StepResult<any, any, any, any> = {
+        status: 'failed',
+        error: errorInstance,
+        payload: body.payload,
+        startedAt: body.startedAt,
+        endedAt: Date.now(),
+        nonRetryable: true,
+        metadata: body.metadata,
+      };
+      // The body already reported this iteration as a success, and already sent its step finish.
+      await engine.wrapDurableOperation(
+        `workflow.${workflowId}.run.${runId}.loop.${executionContext.executionPath.join('-')}.eval.${iteration}.emit_failure`,
+        () =>
+          publishStepEvent(engine, pubsub, `workflow.events.v2.${runId}`, {
+            type: 'watch',
+            runId,
+            data: { type: 'workflow-step-result', payload: { id: stepId, ...failed } },
+          }),
+      );
+      return failed;
     }
     await engine.endChildSpan({
       span: evalSpan,
@@ -1068,10 +1107,41 @@ export async function executeForeach(
   const { step, opts } = entry;
   const stepId = getEntryId(step);
   const results: any[] = [];
-  const concurrency = resolveForeachConcurrency(opts, {
-    inputData: prevOutput,
-    getInitData: () => stepResults?.input,
-  });
+  let concurrency: number;
+  try {
+    assertForeachInput(prevOutput);
+    concurrency = resolveForeachConcurrency(opts, {
+      inputData: prevOutput,
+      getInitData: () => stepResults?.input,
+    });
+  } catch (error) {
+    // Fail the foreach step: a throw would reject run.start() and leave the run recorded as running.
+    const failed: StepResult<any, any, any, any> = {
+      status: 'failed',
+      error: getErrorFromUnknown(error, { serializeStack: false }),
+      payload: prevOutput,
+      startedAt: Date.now(),
+      endedAt: Date.now(),
+      nonRetryable: true,
+    };
+    if (engine.options.emitStepEvents !== false) {
+      await engine.wrapDurableOperation(
+        `workflow.${workflowId}.run.${runId}.foreach.${executionContext.executionPath.join('-')}.concurrency_failure`,
+        async () => {
+          await publishStepEvent(engine, pubsub, `workflow.events.v2.${runId}`, {
+            type: 'watch',
+            runId,
+            data: {
+              type: 'workflow-step-start',
+              payload: { id: stepId, payload: prevOutput, startedAt: failed.startedAt, status: 'running' },
+            },
+          });
+          await emitStepResultEvents({ stepId, execResults: failed, pubsub, runId });
+        },
+      );
+    }
+    return failed;
+  }
   const startTime = resume?.steps[0] === stepId ? undefined : Date.now();
   const resumeTime = resume?.steps[0] === stepId ? Date.now() : undefined;
 
@@ -1204,7 +1274,16 @@ export async function executeForeach(
           });
         } catch (err) {
           checkpointError = err instanceof Error ? err : new Error(String(err));
-          engine.getLogger()?.error('Failed to checkpoint foreach progress', { stepId, runId, error: checkpointError });
+          // A refused checkpoint means another process took the run over; its claim logged that.
+          if (isOwnRunFenceConflict(err)) {
+            // Start no more items: their results can never be stored, and the new owner runs them.
+            killQueue();
+            if (inFlight === 0) resolveCompletion?.();
+          } else {
+            engine
+              .getLogger()
+              ?.error('Failed to checkpoint foreach progress', { stepId, runId, error: checkpointError });
+          }
           checkpointClosed = true;
         }
       }

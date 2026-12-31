@@ -3,6 +3,8 @@ import { link, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import net from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -800,6 +802,9 @@ describe('UnixSocketPubSub', () => {
         const bytes = Buffer.from(frame, 'utf8');
         expect(bytes.length).toBeLessThanOrEqual(limit);
 
+        // Collect before both samples: the loop below leaves several MiB of short-lived garbage, and
+        // whether a GC has run by the second sample would otherwise decide the result.
+        collectGarbage();
         const heapBefore = process.memoryUsage().heapUsed;
         for (let i = 0; i < bytes.length - 1; i++) {
           // Flush each byte and yield so the broker observes a separate `data` event per byte.
@@ -807,6 +812,7 @@ describe('UnixSocketPubSub', () => {
           await new Promise(resolve => setImmediate(resolve));
         }
         // With the frame still unterminated, retained memory must stay near the payload size.
+        collectGarbage();
         expect(process.memoryUsage().heapUsed - heapBefore).toBeLessThan(16 * 1024 * 1024);
 
         await write(raw.socket, bytes.subarray(bytes.length - 1));
@@ -1616,6 +1622,22 @@ describe('UnixSocketPubSub', () => {
       expect(release).toMatchObject({ status: 'rejected', reason: new Error('UnixSocketPubSub is closed') });
     });
 
+    it('keeps a live lease after a temp cleaner deletes the process marker', async () => {
+      const pubsub = new UnixSocketPubSub(await socketPath('first.sock'));
+      pubsubs.push(pubsub);
+      await pubsub.acquireLease('thread-key', 'owner', 10_000);
+
+      // macOS removes /tmp files left unmodified for days, under a process that has run that long.
+      const processDirectory = join(tempDir!, 'leases', 'processes');
+      await rm(processDirectory, { recursive: true });
+
+      await expect(pubsub.renewLease('thread-key', 'owner', 10_000)).resolves.toBe(true);
+      await expect(pubsub.getLeaseOwner('thread-key')).resolves.toBe('owner');
+      await expect(readFile(join(processDirectory, `${process.pid}.json`), 'utf8')).resolves.toContain(
+        `"pid":${process.pid}`,
+      );
+    });
+
     it('renews, transfers, and owner-guards release without an unowned gap', async () => {
       const first = new UnixSocketPubSub(await socketPath('first.sock'));
       const second = new UnixSocketPubSub(await socketPath('second.sock'));
@@ -1737,3 +1759,9 @@ describe('UnixSocketPubSub', () => {
     });
   });
 });
+
+function collectGarbage() {
+  const gc =
+    (globalThis as { gc?: () => void }).gc ?? (setFlagsFromString('--expose-gc'), runInNewContext('gc') as () => void);
+  gc();
+}

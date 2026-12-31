@@ -2,7 +2,6 @@
 title: "Reference: Scorer utils | Evals"
 description: "Mastra provides utility functions to help extract and process data from scorer run inputs and outputs. These utilities are particularly useful in the preprocess step of custom scorers."
 packages:
-  - "@mastra/core"
   - "@mastra/evals"
 ---
 
@@ -60,13 +59,13 @@ const scorer = createScorer({
 
 <PropertiesTable
   content={[
-  {
-    name: 'output',
-    type: 'ScorerRunOutputForAgent',
-    isOptional: true,
-    description: 'The scorer run output (array of MastraDBMessage)',
-  },
-]}
+    {
+      name: 'output',
+      type: 'ScorerRunOutputForAgent',
+      isOptional: true,
+      description: 'The scorer run output (array of MastraDBMessage)',
+    },
+  ]}
 />
 
 **Returns:** `string | undefined` - The assistant message text, or undefined if no assistant message is found.
@@ -84,13 +83,13 @@ Extracts the text content from the first user message in the run input.
 
 <PropertiesTable
   content={[
-  {
-    name: 'input',
-    type: 'ScorerRunInputForAgent',
-    isOptional: true,
-    description: 'The scorer run input containing input messages',
-  },
-]}
+    {
+      name: 'input',
+      type: 'ScorerRunInputForAgent',
+      isOptional: true,
+      description: 'The scorer run input containing input messages',
+    },
+  ]}
 />
 
 **Returns:** `string | undefined` - The user message text, or undefined if no user message is found.
@@ -174,13 +173,13 @@ const reasoningQualityScorer = createScorer({
 
 <PropertiesTable
   content={[
-  {
-    name: 'output',
-    type: 'ScorerRunOutputForAgent',
-    isOptional: true,
-    description: 'The scorer run output (array of MastraDBMessage)',
-  },
-]}
+    {
+      name: 'output',
+      type: 'ScorerRunOutputForAgent',
+      isOptional: true,
+      description: 'The scorer run output (array of MastraDBMessage)',
+    },
+  ]}
 />
 
 **Returns:** `string | undefined` - The reasoning text, or undefined if no reasoning is present.
@@ -220,7 +219,7 @@ Combines all system messages into a single prompt string, joined with double new
 
 ### `extractToolCalls`
 
-Extracts information about all tool calls from the run output, including tool names, call IDs, and their positions in the message array.
+Extracts information about tool calls from the run output, excluding partial calls (`partial-call` state), including tool names, call IDs, and their positions in the message array.
 
 ```typescript
 const toolUsageScorer = createScorer({

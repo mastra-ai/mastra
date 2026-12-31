@@ -1,7 +1,7 @@
 import { lookup as defaultLookup } from 'node:dns/promises';
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
-import { isIP } from 'node:net';
+import { BlockList, isIP } from 'node:net';
 import type { Task } from '@mastra/core/a2a';
 import type { IMastraLogger } from '@mastra/core/logger';
 import type { InMemoryPushNotificationStore } from './push-notification-store';
@@ -20,43 +20,78 @@ function isDisallowedHostname(hostname: string) {
   );
 }
 
-function isDisallowedIpv4(address: string) {
-  const [first = -1, second = -1] = address.split('.').map(Number);
-
-  return (
-    first === 10 ||
-    first === 127 ||
-    (first === 169 && second === 254) ||
-    (first === 172 && second >= 16 && second <= 31) ||
-    (first === 192 && second === 168)
-  );
+const DISALLOWED_ADDRESSES = new BlockList();
+for (const [network, prefix] of [
+  ['0.0.0.0', 8],
+  ['10.0.0.0', 8],
+  ['100.64.0.0', 10],
+  ['127.0.0.0', 8],
+  ['169.254.0.0', 16],
+  ['172.16.0.0', 12],
+  ['192.0.0.0', 24],
+  ['192.168.0.0', 16],
+  ['198.18.0.0', 15],
+  ['224.0.0.0', 4],
+  ['240.0.0.0', 4],
+] as const) {
+  DISALLOWED_ADDRESSES.addSubnet(network, prefix, 'ipv4');
 }
-
-function isDisallowedIpv6(address: string) {
-  const normalized = address.toLowerCase();
-
-  return (
-    normalized === '::1' ||
-    normalized.startsWith('fe8') ||
-    normalized.startsWith('fe9') ||
-    normalized.startsWith('fea') ||
-    normalized.startsWith('feb') ||
-    normalized.startsWith('fc') ||
-    normalized.startsWith('fd')
-  );
+for (const [network, prefix] of [
+  // Unspecified, loopback and the deprecated IPv4-compatible range.
+  ['::', 96],
+  ['fc00::', 7],
+  ['fe80::', 10],
+  // Local-use NAT64 prefix (RFC 8215).
+  ['64:ff9b:1::', 48],
+  // Deprecated site-local.
+  ['fec0::', 10],
+  ['ff00::', 8],
+] as const) {
+  DISALLOWED_ADDRESSES.addSubnet(network, prefix, 'ipv6');
 }
 
 function isDisallowedIpAddress(address: string) {
   const version = isIP(address);
   if (version === 4) {
-    return isDisallowedIpv4(address);
+    return DISALLOWED_ADDRESSES.check(address, 'ipv4');
   }
 
   if (version === 6) {
-    return isDisallowedIpv6(address);
+    // BlockList also matches IPv4-mapped IPv6 addresses against the IPv4 ranges.
+    if (DISALLOWED_ADDRESSES.check(address, 'ipv6')) {
+      return true;
+    }
+    const embedded = embeddedIPv4(address);
+    return embedded !== undefined && DISALLOWED_ADDRESSES.check(embedded, 'ipv4');
   }
 
   return false;
+}
+
+function ipv6Groups(address: string): number[] {
+  // WHATWG URL serializes IPv6 in canonical hex form, converting any dotted IPv4 tail.
+  const canonical = new URL(`http://[${address}]`).hostname.slice(1, -1);
+  const [head = '', tail] = canonical.split('::');
+  const headGroups = head ? head.split(':') : [];
+  const tailGroups = tail ? tail.split(':') : [];
+  const fill = tail === undefined ? [] : Array<string>(8 - headGroups.length - tailGroups.length).fill('0');
+  return [...headGroups, ...fill, ...tailGroups].map(group => parseInt(group, 16));
+}
+
+function groupsToIPv4(high: number, low: number) {
+  return [high >> 8, high & 0xff, low >> 8, low & 0xff].join('.');
+}
+
+/** The IPv4 address carried by a NAT64 (64:ff9b::/96) or 6to4 (2002::/16) address. */
+function embeddedIPv4(address: string): string | undefined {
+  const groups = ipv6Groups(address);
+  if (groups[0] === 0x64 && groups[1] === 0xff9b && groups.slice(2, 6).every(group => group === 0)) {
+    return groupsToIPv4(groups[6]!, groups[7]!);
+  }
+  if (groups[0] === 0x2002) {
+    return groupsToIPv4(groups[1]!, groups[2]!);
+  }
+  return undefined;
 }
 
 export class DefaultPushNotificationSender {
@@ -105,7 +140,8 @@ export class DefaultPushNotificationSender {
     }
 
     const requestUrl = new URL(url.toString());
-    requestUrl.hostname = resolvedAddresses[0]!.address;
+    const pinnedAddress = resolvedAddresses[0]!.address;
+    requestUrl.hostname = isIP(pinnedAddress) === 6 ? `[${pinnedAddress}]` : pinnedAddress;
 
     return {
       originalUrl: url,
@@ -148,7 +184,7 @@ export class DefaultPushNotificationSender {
       const request = transport(
         {
           protocol: requestUrl.protocol,
-          hostname: requestUrl.hostname,
+          hostname: requestUrl.hostname.replace(/^\[(.*)\]$/, '$1'),
           port: requestUrl.port || undefined,
           path: `${requestUrl.pathname}${requestUrl.search}`,
           method: 'POST',

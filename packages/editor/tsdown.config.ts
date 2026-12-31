@@ -10,9 +10,10 @@ export default defineConfig({
   format: ['cjs', 'esm'],
   fixedExtension: false,
   nodeProtocol: 'strip',
-  dts: true,
+  dts: { sourcemap: false },
   clean: true,
-  sourcemap: true,
+  // A private workspace package, so its code has to ship inside this one.
+  deps: { alwaysBundle: ['@internal/core'] },
   onSuccess: async () => {
     await cp(join('src', 'ee', 'workspace'), join('dist', 'ee', 'workspace'), { recursive: true });
   },

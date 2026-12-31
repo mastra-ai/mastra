@@ -490,6 +490,9 @@ describe('GitHub Copilot device login step primitives', () => {
       if (url.endsWith('/copilot_internal/v2/token')) {
         return jsonResponse({ token: 'copilot-bearer', expires_at: 9999999999 });
       }
+      if (url === 'https://api.github.com/user') {
+        return jsonResponse({ login: 'octocat' });
+      }
       throw new Error(`Unexpected fetch URL: ${url}`);
     });
     vi.stubGlobal('fetch', fetchMock);
@@ -499,7 +502,11 @@ describe('GitHub Copilot device login step primitives', () => {
     expect(result.status === 'complete' && result.credentials).toMatchObject({
       refresh: 'ghu_user_token',
       access: 'copilot-bearer',
+      login: 'octocat',
     });
+    expect(result.status === 'complete' && githubCopilotOAuthProvider.getAccountOwner?.(result.credentials)).toBe(
+      'octocat',
+    );
   });
 
   it('pollGitHubCopilotDeviceLogin fails past the deadline without polling upstream', async () => {
@@ -738,9 +745,40 @@ describe('githubCopilotOAuthProvider', () => {
     expect(next.access).toBe('new-bearer');
     expect(next.refresh).toBe('ghu_x');
   });
+
+  it('keeps the GitHub login across a refresh', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => jsonResponse({ token: 'new-bearer', expires_at: 9999999999 })),
+    );
+
+    const next = await githubCopilotOAuthProvider.refreshToken({
+      access: 'old-bearer',
+      refresh: 'ghu_x',
+      expires: 0,
+      login: 'octocat',
+    });
+
+    expect(githubCopilotOAuthProvider.getAccountOwner?.(next)).toBe('octocat');
+  });
 });
 
 describe('githubCopilotOAuthProvider.getAccountLabel', () => {
+  it('reads the login kept at sign-in without calling GitHub', async () => {
+    const fetchMock = vi.fn<typeof fetch>();
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(
+      githubCopilotOAuthProvider.getAccountLabel?.({
+        access: 'bearer',
+        refresh: 'ghu_x',
+        expires: 0,
+        login: 'octocat',
+      }),
+    ).resolves.toBe('octocat');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it('resolves the GitHub login from api.github.com/user with the long-lived token', async () => {
     const fetchMock = vi.fn<typeof fetch>();
     fetchMock.mockResolvedValueOnce(jsonResponse({ login: 'octocat' }));

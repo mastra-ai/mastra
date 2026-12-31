@@ -43,7 +43,7 @@ import { PgDB, resolvePgConfig, generateTableSQL } from '../../db';
 import type { DbClient, PgDomainConfig } from '../../db';
 import { toPgJson } from '../../db/sanitize-json';
 import { cutoffFor, runBatchedDelete } from '../../retention';
-import { getTableName, getSchemaName, tenancyWhere } from '../utils';
+import { getTableName, getSchemaName, tenancyWhere, parseJsonResilient } from '../utils';
 
 const DEFAULT_PRUNE_BATCH_SIZE = 1000;
 
@@ -128,6 +128,7 @@ export class ExperimentsPG extends ExperimentsStorage {
         'variantId',
         'trialIndex',
         'scorerIds',
+        'scorerVersions',
       ],
     });
     // Tables created before targetType/targetId became nullable keep NOT NULL,
@@ -320,6 +321,7 @@ export class ExperimentsPG extends ExperimentsStorage {
       targetType: (row.targetType as Experiment['targetType']) ?? null,
       targetId: (row.targetId as string | null) ?? null,
       scorerIds: row.scorerIds ? safelyParseJSON(row.scorerIds) : null,
+      scorerVersions: row.scorerVersions ? safelyParseJSON(row.scorerVersions) : null,
       status: row.status as Experiment['status'],
       totalItems: row.totalItems as number,
       succeededCount: row.succeededCount as number,
@@ -340,9 +342,9 @@ export class ExperimentsPG extends ExperimentsStorage {
       itemDatasetVersion: row.itemDatasetVersion != null ? (row.itemDatasetVersion as number) : null,
       organizationId: (row.organizationId as string | null) ?? null,
       projectId: (row.projectId as string | null) ?? null,
-      input: row.input === null ? null : safelyParseJSON(row.input),
-      output: row.output ? safelyParseJSON(row.output) : null,
-      groundTruth: row.groundTruth ? safelyParseJSON(row.groundTruth) : null,
+      input: row.input == null ? null : parseJsonResilient(row.input),
+      output: row.output == null ? null : parseJsonResilient(row.output),
+      groundTruth: row.groundTruth == null ? null : parseJsonResilient(row.groundTruth),
       metadata: row.metadata ? safelyParseJSON(row.metadata) : null,
       error: row.error ? safelyParseJSON(row.error) : null,
       startedAt: ensureDate(row.startedAtZ || row.startedAt)!,
@@ -387,6 +389,7 @@ export class ExperimentsPG extends ExperimentsStorage {
           targetType: input.targetType ?? null,
           targetId: input.targetId ?? null,
           scorerIds: input.scorerIds ?? null,
+          scorerVersions: input.scorerVersions ?? null,
           status: 'pending',
           totalItems: input.totalItems,
           succeededCount: 0,
@@ -422,6 +425,7 @@ export class ExperimentsPG extends ExperimentsStorage {
         targetType: input.targetType ?? null,
         targetId: input.targetId ?? null,
         scorerIds: input.scorerIds ?? null,
+        scorerVersions: input.scorerVersions ?? null,
         status: 'pending',
         totalItems: input.totalItems,
         succeededCount: 0,

@@ -79,9 +79,13 @@ export type AgentSignalInput =
       /**
        * Whether this signal is transient. Defaults to `false`.
        *
-       * A transient signal is delivered to the model for the current call (it appears in the prompt
-       * for this turn), but it is not retained as part of the conversation: it is not written to
-       * storage and never re-enters the prompt on later turns. Re-send it each turn from a processor
+       * A transient signal is delivered to the model for the current call, but it is never saved as a
+       * message of the conversation, so later turns don't find it in the history. When the run keeps
+       * its signals in memory storage, the signal waits there as a row that no read by thread or resource
+       * returns, and the row is deleted when the run that took it ends. One no run took waits for the
+       * thread's next turn. A run whose failure carries no saved progress, such as a step that runs out of
+       * deliveries with `storageVersion: 2`, gives back the signals it took, and the thread's next turn
+       * receives them again, so a transient signal can be seen twice. Re-send it each turn from a processor
        * to keep a single fresh copy near the latest message instead of an accumulating history.
        *
        * Transient takes precedence over `persist` delivery behaviors: combining them means the
@@ -114,6 +118,8 @@ type CreatedAgentSignalBase = Omit<AgentSignalInputBase, 'id' | 'createdAt' | 'a
   id: string;
   createdAt: Date;
   acceptedAt?: Date;
+  /** The run that answers a queued signal. Saved with it, so that a sender who retries is told the same run. */
+  queuedRunId?: string;
   toDBMessage: (options?: { threadId?: string; resourceId?: string }) => MastraDBMessage;
   toLLMMessage: () => UserModelMessage;
   toDataPart: () => AgentSignalDataPart;
@@ -580,6 +586,7 @@ function signalToDBMessage(
           ...(signal.metadata ? { metadata: signal.metadata } : {}),
           ...(signal.author ? { author: signal.author } : {}),
           ...(signal.transient ? { transient: true } : {}),
+          ...('queuedRunId' in signal && signal.queuedRunId ? { queuedRunId: signal.queuedRunId } : {}),
         },
       },
     },
@@ -650,6 +657,11 @@ export function createSignal(input: AgentSignalInput): CreatedAgentSignal {
   }
 
   return { ...created, type: created.type };
+}
+
+export function withQueuedRunId(signal: CreatedAgentSignal, queuedRunId: string | undefined): CreatedAgentSignal {
+  const input: AgentSignalInput & { queuedRunId?: string } = { ...signal, queuedRunId };
+  return createSignal(input);
 }
 
 /**
@@ -723,6 +735,7 @@ export function mastraDBMessageToSignal(message: MastraDBMessage): CreatedAgentS
       providerMetadata && typeof providerMetadata === 'object' && !Array.isArray(providerMetadata)
         ? (providerMetadata as MastraProviderMetadata)
         : undefined,
+    ...(typeof signalMetadata?.queuedRunId === 'string' ? { queuedRunId: signalMetadata.queuedRunId } : {}),
   };
 
   if (type === 'state' && signalMetadata?.transient !== undefined) {

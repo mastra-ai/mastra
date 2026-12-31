@@ -17,7 +17,7 @@ The Datadog exporter sends your traces to Datadog's LLM Observability product, p
 ### Installation
 
 ```bash npm2yarn
-npm install @mastra/datadog@latest
+npm install @mastra/datadog@latest @mastra/observability@latest
 ```
 
 ### Configuration
@@ -35,7 +35,7 @@ DD_SITE=datadoghq.com  # Optional: defaults to datadoghq.com
 DD_ENV=production      # Optional: environment name
 ```
 
-#### Zero-Config Setup
+#### Zero-config setup
 
 With environment variables set, use the exporter with no configuration:
 
@@ -56,7 +56,7 @@ export const mastra = new Mastra({
 })
 ```
 
-#### Explicit Configuration
+#### Explicit configuration
 
 You can also pass credentials directly (takes precedence over environment variables):
 
@@ -82,62 +82,21 @@ export const mastra = new Mastra({
 })
 ```
 
-### Configuration options
+### Verify the exporter
 
-#### Complete Configuration
+1. Start the Mastra development server:
 
-```typescript
-new DatadogExporter({
-  // Required settings
-  mlApp: process.env.DD_LLMOBS_ML_APP!, // Groups traces under this ML app name
-  apiKey: process.env.DD_API_KEY!, // Required for agentless mode (default)
+   ```bash npm2yarn
+   npm run dev
+   ```
 
-  // Optional settings
-  site: 'datadoghq.com', // Datadog site (datadoghq.eu, us3.datadoghq.com, etc.)
-  service: 'my-service', // Service name (defaults to mlApp)
-  env: 'production', // Environment name
-  agentless: true, // true = direct HTTPS, false = local Datadog Agent
+1. Open [Studio](http://localhost:4111), choose an agent, and send it a message.
 
-  // Advanced settings
-  integrationsEnabled: false, // Enable dd-trace auto-instrumentation
+1. Open LLM Observability in Datadog and confirm a trace for the agent run is listed under the `mlApp` name you configured.
 
-  // Diagnostic logging
-  logLevel: 'info', // debug | info | warn | error
-})
-```
+Exporters send spans in batches, so a trace can take a few seconds to arrive. In a short-lived script or serverless function, call `await mastra.observability.flush()` before the process exits so buffered spans are sent.
 
-#### With Local Datadog Agent
-
-If you have a Datadog Agent running locally, you can route traces through it instead of direct HTTPS:
-
-```typescript
-new DatadogExporter({
-  mlApp: process.env.DD_LLMOBS_ML_APP!,
-  agentless: false, // Use local Datadog Agent
-  env: 'production',
-})
-```
-
-Note: When using agent mode, the API key is read from the local agent's configuration.
-
-### Span type mapping
-
-Mastra span types are automatically mapped to Datadog LLM Observability span kinds:
-
-| Mastra SpanType | Datadog Kind |
-| - | - |
-| `AGENT_RUN` | `agent` |
-| `MODEL_GENERATION` | `workflow` |
-| `MODEL_STEP` | `llm` |
-| `TOOL_CALL` | `tool` |
-| `MCP_TOOL_CALL` | `tool` |
-| `WORKFLOW_RUN` | `workflow` |
-| Other workflow types | `task` |
-| `GENERIC` | `task` |
-
-Other/future Mastra span types will default to 'task' when mapped unless specified.
-
-### Application Performance Monitoring
+### Application performance monitoring
 
 The sections above cover Mastra's [LLM Observability](https://docs.datadoghq.com/llm_observability/) integration. To trace your Mastra HTTP server routes (request latency, error tracking, service maps), use `dd-trace` directly for Datadog Application Performance Monitoring (APM).
 
@@ -149,6 +108,8 @@ The sections above cover Mastra's [LLM Observability](https://docs.datadoghq.com
    ```bash npm2yarn
    npm install dd-trace
    ```
+
+   `@mastra/datadog` works with `dd-trace` `^5.140.0` or `^6.29.0`: version 5 from 5.140.0, or version 6 from 6.29.0. If you use an earlier release of either version, upgrade it first. `dd-trace` keeps one tracer per process, so your project should resolve to a single copy. Run `npm ls dd-trace` to check. If an existing lockfile still holds a second copy for `@mastra/datadog`, run `npm dedupe` (or your package manager's equivalent).
 
 :::note
 APM traces always route through the Datadog Agent. This is different from LLM Observability, which supports agentless mode (direct HTTPS to Datadog).
@@ -192,7 +153,7 @@ DD_VERSION=1.0.0
 
 `dd-trace` auto-instruments popular HTTP frameworks, including those supported by Mastra's [server adapters](/docs/server/server-adapters). Inbound requests, outbound HTTP calls, and database queries appear as APM traces in Datadog.
 
-#### APM and LLM Observability
+#### APM and LLM observability
 
 Import and initialize `dd-trace` before creating the Mastra instance. The `DatadogExporter` detects the existing tracer and skips re-initialization, adding LLM Observability on top of your APM setup:
 
@@ -246,8 +207,66 @@ DD_LLMOBS_ML_APP=my-llm-app
 Server routes appear as APM traces and LLM calls appear as LLM Observability spans, all under the same service in Datadog.
 
 :::note
-Import and initialize `dd-trace` before all other modules. This allows its auto-instrumentation to patch HTTP, database, and framework libraries at load time.
+Import and initialize `dd-trace` before all other modules so its auto-instrumentation can patch HTTP, database, and framework libraries at load time.
 :::
+
+### Configuration options
+
+#### Complete configuration
+
+```typescript
+new DatadogExporter({
+  // Required settings
+  mlApp: process.env.DD_LLMOBS_ML_APP!, // Groups traces under this ML app name
+  apiKey: process.env.DD_API_KEY!, // Required for agentless mode (default)
+
+  // Optional settings
+  site: 'datadoghq.com', // Datadog site (datadoghq.eu, us3.datadoghq.com, etc.)
+  service: 'my-service', // Service name (defaults to mlApp)
+  env: 'production', // Environment name
+  agentless: true, // true = direct HTTPS, false = local Datadog Agent
+
+  // Advanced settings
+  integrationsEnabled: false, // Enable dd-trace auto-instrumentation
+
+  // Diagnostic logging
+  logLevel: 'info', // debug | info | warn | error
+})
+```
+
+#### With local Datadog agent
+
+If you have a Datadog Agent running locally, you can route traces through it instead of direct HTTPS:
+
+```typescript
+new DatadogExporter({
+  mlApp: process.env.DD_LLMOBS_ML_APP!,
+  agentless: false, // Use local Datadog Agent
+  env: 'production',
+})
+```
+
+Note: When using agent mode, the API key is read from the local agent's configuration.
+
+### Span type mapping
+
+Mastra span types are automatically mapped to Datadog LLM Observability span kinds:
+
+| Mastra SpanType | Datadog Kind |
+| - | - |
+| `AGENT_RUN` | `agent` |
+| `MODEL_GENERATION` | `workflow` |
+| `MODEL_STEP` | `llm` (`workflow` when `MODEL_INFERENCE` spans are emitted) |
+| `MODEL_INFERENCE` | `llm` |
+| `TOOL_CALL` | `tool` |
+| `MCP_TOOL_CALL` | `tool` |
+| `WORKFLOW_RUN` | `workflow` |
+| Other workflow types | `task` |
+| `GENERIC` | `task` |
+
+Other/future Mastra span types will default to 'task' when mapped unless specified.
+
+When your installed `@mastra/core` and `@mastra/observability` versions emit `MODEL_INFERENCE` spans, the LLM call is reported as the `MODEL_INFERENCE` span (`llm`), and `MODEL_STEP` becomes a `workflow` span that wraps it. With older versions, `MODEL_STEP` is reported as `llm`.
 
 ### Troubleshooting
 
@@ -255,7 +274,7 @@ Import and initialize `dd-trace` before all other modules. This allows its auto-
 
 If you see errors like:
 
-```
+```text
 Error: No native build was found for runtime=node abi=137 platform=linuxglibc arch=x64
 ```
 
@@ -338,7 +357,7 @@ The bridge fixes this by creating real `dd-trace` spans up front, so the scope i
 ### Installation
 
 ```bash npm2yarn
-npm install @mastra/datadog dd-trace
+npm install @mastra/datadog dd-trace @mastra/observability@latest
 ```
 
 The bridge requires `dd-trace` to be installed and a local Datadog Agent (or compatible OTLP receiver) to receive APM data. See the [APM prerequisites](#apm-prerequisites) for agent setup details.
@@ -371,10 +390,10 @@ import { DatadogBridge } from '@mastra/datadog'
 ```
 
 :::note
-Import and initialize `dd-trace` at the very top of your application's entry file, before any other imports.
+Import and initialize `dd-trace` at the top of your application's entry file, before any other imports.
 :::
 
-#### Step 2: Mastra Configuration
+#### Step 2: Mastra configuration
 
 Add the `DatadogBridge` to your Mastra observability config:
 
@@ -438,7 +457,7 @@ For most bridge users, agent mode is the right choice. APM data can't be sent in
 
 With the `DatadogBridge`, your traces maintain proper hierarchy across `dd-trace` and Mastra boundaries. Service calls made by tools and processors appear under the correct Mastra span:
 
-```
+```text
 HTTP POST /api/chat (from web framework instrumentation)
 └── agent.orchestrator (from Mastra via DatadogBridge)
     ├── chat gpt-5.4 (LLM call)
@@ -491,6 +510,20 @@ If APM spans aren't connecting to Mastra spans as expected:
 - Confirm you haven't also added the `DatadogExporter` to `exporters`: using both will double-emit LLM Observability data
 
 For native-module compatibility issues with `dd-trace` and bundler externals, see the [Datadog exporter troubleshooting](#troubleshooting) section.
+
+### Verify the bridge
+
+1. Start the Mastra development server:
+
+   ```bash npm2yarn
+   npm run dev
+   ```
+
+1. Open [Studio](http://localhost:4111), choose an agent, and send it a message.
+
+1. Open APM in Datadog and confirm the Mastra spans for the agent run are part of the same trace as your instrumented HTTP or database spans.
+
+Exporters send spans in batches, so a trace can take a few seconds to arrive. In a short-lived script or serverless function, call `await mastra.observability.flush()` before the process exits so buffered spans are sent.
 
 ### Related
 

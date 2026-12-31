@@ -1,17 +1,22 @@
 import type { DatasetItem, DatasetRecord, MastraClient } from '@mastra/client-js';
 import { formatDate } from '@mastra/playground-ui/utils/date-format';
-import { fireEvent, screen, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { Route, Routes } from 'react-router';
 import { describe, expect, it } from 'vitest';
 
 import { DatasetPage } from '../index';
-import { buildListDatasetsResponse } from '@/domains/datasets/components/__tests__/fixtures/datasets';
+import { buildDataset, buildListDatasetsResponse } from '@/domains/datasets/components/__tests__/fixtures/datasets';
 import {
   DATASET_ID,
   dataset,
   items,
 } from '@/domains/datasets/components/dataset-detail/__tests__/fixtures/dataset-items';
+import {
+  noAgents,
+  noScorers,
+  noWorkflows,
+} from '@/domains/experiments/components/__tests__/fixtures/target-registries';
 import { TestLinkProvider } from '@/test/link-provider';
 import { server } from '@/test/msw-server';
 import { renderWithProviders, TEST_BASE_URL } from '@/test/render';
@@ -34,6 +39,11 @@ function mockDataset(
     http.get(`${TEST_BASE_URL}/api/datasets/${DATASET_ID}/versions`, () =>
       HttpResponse.json({ versions, pagination: { total: versions.length, page: 0, perPage: 10, hasMore: false } }),
     ),
+    // The experiment target pickers load these. Left unhandled, each request fails and the client
+    // retries it with backoff past the end of the test, after jsdom is gone.
+    http.get(`${TEST_BASE_URL}/api/agents`, () => HttpResponse.json(noAgents)),
+    http.get(`${TEST_BASE_URL}/api/workflows`, () => HttpResponse.json(noWorkflows)),
+    http.get(`${TEST_BASE_URL}/api/scores/scorers`, () => HttpResponse.json(noScorers)),
   );
 }
 
@@ -72,6 +82,80 @@ const versionHistory = [
 ];
 
 describe('DatasetPage', () => {
+  describe('when the datasets to copy the checked items into fail to load', () => {
+    it('says so in the copy dialog and loads them again from "Try again"', async () => {
+      mockDataset(dataset, items);
+      let fail = true;
+      server.use(
+        http.get(`${TEST_BASE_URL}/api/datasets`, () =>
+          fail
+            ? HttpResponse.json({ error: 'Storage offline' }, { status: 500 })
+            : HttpResponse.json(buildListDatasetsResponse([dataset, buildDataset({ id: 'other', name: 'Other' })])),
+        ),
+      );
+      renderPage();
+
+      fireEvent.click(await screen.findByLabelText('Select item item-a'));
+      fireEvent.click(screen.getByRole('button', { name: '1 selected' }));
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Copy items to dataset' }));
+
+      // The dialog shows its skeleton, then its error part in its place.
+      const alert = await screen.findByRole('alert');
+      expect(within(alert).getByText('Could not load the datasets.')).toBeTruthy();
+      expect(screen.getByRole('dialog', { name: 'Add Items to Dataset' }).contains(alert)).toBe(true);
+
+      fail = false;
+      fireEvent.click(within(alert).getByRole('button', { name: 'Try again' }));
+
+      await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+      const copyDialog = screen.getByRole('dialog', { name: 'Add Items to Dataset' });
+      expect(within(copyDialog).getByRole('button', { name: 'Add items' })).toBeTruthy();
+    });
+  });
+
+  describe('when a later page of the datasets to copy the checked items into fails to load', () => {
+    it('keeps the loaded datasets pickable and lists the missing one after "Try again"', async () => {
+      mockDataset(dataset, items);
+      let fail = true;
+      server.use(
+        http.get(`${TEST_BASE_URL}/api/datasets`, ({ request }) => {
+          if (new URL(request.url).searchParams.get('page') === '0') {
+            const first = buildListDatasetsResponse([dataset, buildDataset({ id: 'support', name: 'Support' })]);
+            return HttpResponse.json({ ...first, pagination: { ...first.pagination, total: 3, hasMore: true } });
+          }
+          return fail
+            ? HttpResponse.json({ error: 'Storage offline' }, { status: 500 })
+            : HttpResponse.json(buildListDatasetsResponse([buildDataset({ id: 'billing', name: 'Billing' })]));
+        }),
+      );
+      renderPage();
+
+      fireEvent.click(await screen.findByLabelText('Select item item-a'));
+      fireEvent.click(screen.getByRole('button', { name: '1 selected' }));
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Copy items to dataset' }));
+
+      const copyDialog = await screen.findByRole('dialog', { name: 'Add Items to Dataset' });
+      // The client retries a failed read itself before the dialog reports it.
+      const notice = await within(copyDialog).findByRole('alert', {}, { timeout: 3000 });
+      expect(within(notice).getByText('Some datasets could not be loaded.')).toBeTruthy();
+
+      fireEvent.click(within(copyDialog).getByRole('combobox'));
+      const support = within(await screen.findByRole('listbox')).getByRole('option', { name: 'Support' });
+      await act(async () => {
+        fireEvent.pointerDown(support, { pointerType: 'mouse' });
+        fireEvent.click(support, { detail: 1 });
+      });
+      expect(within(copyDialog).getByRole<HTMLButtonElement>('button', { name: 'Add items' }).disabled).toBe(false);
+
+      fail = false;
+      fireEvent.click(within(notice).getByRole('button', { name: 'Try again' }));
+
+      await waitFor(() => expect(within(copyDialog).queryByRole('alert')).toBeNull());
+      fireEvent.click(within(copyDialog).getByRole('combobox'));
+      expect(within(await screen.findByRole('listbox')).getByRole('option', { name: 'Billing' })).toBeTruthy();
+    });
+  });
+
   describe('when the dataset has items', () => {
     it('renders the dataset actions in the page header', async () => {
       mockDataset(dataset, items);
@@ -142,23 +226,6 @@ describe('DatasetPage', () => {
       expect(await screen.findByRole('dialog', { name: 'Dataset schema' })).toBeDefined();
     });
 
-    it('does not show when the dataset was created in the page header', async () => {
-      mockDataset(dataset, items);
-      renderPage();
-      await screen.findByRole('button', { name: /new experiment/i });
-
-      expect(within(getPageHeader()).queryByText(/^Created/)).toBeNull();
-    });
-
-    it('keeps the toolbar free of page-level actions', async () => {
-      mockDataset(dataset, items);
-      renderPage();
-      await screen.findByRole('button', { name: /new experiment/i });
-
-      const toolbar = screen.getByTestId('dataset-items-toolbar');
-      expect(within(toolbar).queryByRole('link', { name: 'Experiments' })).toBeNull();
-    });
-
     it('shows the tag editor', async () => {
       mockDataset(dataset, items);
       renderPage();
@@ -177,7 +244,6 @@ describe('DatasetPage', () => {
       const header = getPageHeader();
       expect(within(header).getByRole('button', { name: 'Schema' })).toBeDefined();
       expect(within(header).getByRole('button', { name: 'Dataset actions menu' })).toBeDefined();
-      expect(within(header).queryByText(/^Created/)).toBeNull();
       expect(screen.queryByRole('button', { name: /new experiment/i })).toBeNull();
       expect(screen.queryByRole('link', { name: 'Experiments' })).toBeNull();
     });

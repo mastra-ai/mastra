@@ -1,15 +1,21 @@
 import { useMetrics } from '../hooks/use-metrics';
-import { useTraceRetentionMinDate } from '../hooks/use-trace-retention-min-date';
 import { fromPickerPreset, METRICS_PICKER_PRESETS, toPickerPreset } from '../metrics-date-presets';
 import { FilterBarTimeRange } from '@/ds/components/FilterBar/filter-bar-time-range';
+
+export type MetricsTimeRangeChipProps = {
+  /**
+   * The first day a custom range may start on, e.g. the trace store's retention
+   * (`traceRetentionMinDate` of the server's capabilities). Without it, any day.
+   */
+  minDate?: Date;
+};
 
 /**
  * The dashboard's date range as the filter bar's time range, the same control the Traces page shows.
  * Render it from `FilterBar.Chips` for `FILTER_BAR_TIME_RANGE_ITEM`, inside a `MetricsProvider`.
  */
-export function MetricsTimeRangeChip() {
+export function MetricsTimeRangeChip({ minDate }: MetricsTimeRangeChipProps) {
   const { datePreset, setDatePreset, customRange, setCustomRange } = useMetrics();
-  const minDate = useTraceRetentionMinDate();
 
   return (
     <FilterBarTimeRange

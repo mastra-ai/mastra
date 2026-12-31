@@ -32,7 +32,9 @@ reviews:
   auto_assign_reviewers: false
   in_progress_fortune: true
   poem: false
-  path_filters: []
+  path_filters:
+    # Synced from mastra-ai/skills by packages/server/scripts/sync-mastra-skills.ts; review changes upstream.
+    - '!packages/core/skills/**'
   path_instructions:
     - path: '.changeset/*.md'
       instructions: |

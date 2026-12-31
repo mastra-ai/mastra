@@ -6,7 +6,7 @@ import { formatDuration } from '@/utils/duration';
 export type TokenUsageRow = {
   label: 'Input' | 'Output';
   total: number;
-  /** Non-zero breakdown, e.g. `5,632 cached · 974 text`. */
+  /** Non-zero breakdown, e.g. `5,632 cached, 974 text`. */
   breakdown: string | undefined;
 };
 
@@ -25,7 +25,7 @@ function formatBreakdown(details: object | undefined): string | undefined {
     const value: unknown = (details as Record<string, unknown>)[key];
     return typeof value === 'number' && value > 0 ? [`${value.toLocaleString()} ${label}`] : [];
   });
-  return parts.length > 0 ? parts.join(' · ') : undefined;
+  return parts.length > 0 ? parts.join(', ') : undefined;
 }
 
 /** One row per direction that reports a token count; null when neither does. */
@@ -45,7 +45,7 @@ export type ModelFacts = {
   model?: string;
   provider?: string;
   finishReason?: string;
-  firstToken?: string;
+  firstChunk?: string;
   speed?: string;
 };
 
@@ -65,7 +65,7 @@ const MODEL_SPAN_TYPES: ReadonlySet<string> = new Set([
 const asString = (value: unknown) => (typeof value === 'string' && value !== '' ? value : undefined);
 
 /**
- * Model, finish reason, time to first token and output speed of a model span.
+ * Model, finish reason, time to first chunk and output speed of a model span.
  * Other spans get none; each fact is left out when the span doesn't record what it needs.
  */
 export function getModelFacts(span: ModelSpan): ModelFacts {
@@ -77,7 +77,7 @@ export function getModelFacts(span: ModelSpan): ModelFacts {
       : asString(attributes.completionStartTime);
   const usage = attributes.usage as UsageStats | undefined;
 
-  const firstTokenMs = getSpanDurationMs(span.startedAt, completionStartTime);
+  const firstChunkMs = getSpanDurationMs(span.startedAt, completionStartTime);
   const streamingMs = getSpanDurationMs(completionStartTime, span.endedAt);
   const outputTokens = usage?.outputTokens;
   const tokensPerSecond =
@@ -89,7 +89,7 @@ export function getModelFacts(span: ModelSpan): ModelFacts {
     model: asString(attributes.model),
     provider: asString(attributes.provider),
     finishReason: asString(attributes.finishReason),
-    firstToken: completionStartTime ? formatDuration(firstTokenMs) : undefined,
+    firstChunk: completionStartTime ? formatDuration(firstChunkMs) : undefined,
     speed: tokensPerSecond === undefined ? undefined : `${Math.round(tokensPerSecond).toLocaleString()} tok/s`,
   };
 }

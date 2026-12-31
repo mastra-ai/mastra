@@ -210,10 +210,15 @@ Span interface, used internally for tracing.
 
 ```typescript
 interface Span<TType extends SpanType> {
-  readonly id: string
-  readonly traceId: string
-  readonly type: TType
-  readonly name: string
+  id: string
+  traceId: string
+  type: TType
+  name: string
+
+  /** Entity that created the span */
+  entityType?: EntityType
+  entityId?: string
+  entityName?: string
 
   /** Is an internal span? (spans internal to the operation of mastra) */
   isInternal: boolean
@@ -293,6 +298,9 @@ interface ObservabilityExporter {
   /** Handle exporter pipeline droppedEvent */
   onDroppedEvent?(event: ObservabilityDropEvent): void | Promise<void>
 
+  /** Close a span whose start was exported and whose end was dropped */
+  onSpanFilteredEvent?(event: SpanFilteredEvent): void | Promise<void>
+
   /** Export tracing events */
   exportTracingEvent(event: TracingEvent): Promise<void>
 
@@ -351,19 +359,19 @@ interface ScoreEvent {
 
 <PropertiesTable
   props={[
-  {
-    name: 'type',
-    type: "'score'",
-    description: 'Identifies this observability bus event as a score signal.',
-    required: true,
-  },
-  {
-    name: 'score',
-    type: 'ExportedScore',
-    description: 'The score payload received by exporters.',
-    required: true,
-  },
-]}
+    {
+      name: 'type',
+      type: "'score'",
+      description: 'Identifies this observability bus event as a score signal.',
+      required: true,
+    },
+    {
+      name: 'score',
+      type: 'ExportedScore',
+      description: 'The score payload received by exporters.',
+      required: true,
+    },
+  ]}
 />
 
 ### `ExportedScore`
@@ -395,94 +403,94 @@ interface ExportedScore {
 
 <PropertiesTable
   props={[
-  {
-    name: 'scoreId',
-    type: 'string',
-    description: 'Unique identifier for this score event, generated at emission time.',
-    required: true,
-  },
-  {
-    name: 'timestamp',
-    type: 'Date',
-    description:
-      'When the score was recorded. Exporters receive a Date object, which serializes to an ISO 8601 string through JSON.',
-    required: true,
-  },
-  {
-    name: 'traceId',
-    type: 'string',
-    description: 'Trace that anchors the scored target when available.',
-  },
-  {
-    name: 'spanId',
-    type: 'string',
-    description: 'Span anchor when the score is about a specific span.',
-  },
-  {
-    name: 'scorerId',
-    type: 'string',
-    description: 'Stable scorer identifier, such as a slug or registry key.',
-    required: true,
-  },
-  {
-    name: 'scorerName',
-    type: 'string',
-    description: 'Human-readable display name of the scorer.',
-  },
-  {
-    name: 'scorerVersion',
-    type: 'string',
-    description: 'Free-form scorer version string.',
-  },
-  {
-    name: 'source',
-    type: 'string',
-    description: 'Deprecated compatibility field. Use scoreSource for new exporters.',
-  },
-  {
-    name: 'scoreSource',
-    type: 'string',
-    description:
-      'Free-form string identifier for how the score was produced. Common values include manual, automated, and experiment.',
-  },
-  {
-    name: 'score',
-    type: 'number',
-    description: 'Numeric score value. Range depends on the scorer.',
-    required: true,
-  },
-  {
-    name: 'reason',
-    type: 'string',
-    description: 'Human-readable explanation of the score.',
-  },
-  {
-    name: 'experimentId',
-    type: 'string',
-    description: 'Deprecated compatibility field. Use correlationContext.experimentId when present.',
-  },
-  {
-    name: 'scoreTraceId',
-    type: 'string',
-    description: 'Trace ID of the scoring run itself, useful for debugging score generation.',
-  },
-  {
-    name: 'targetEntityType',
-    type: 'EntityType',
-    description: 'Mastra observability entity type the scorer evaluated when known.',
-  },
-  {
-    name: 'correlationContext',
-    type: 'CorrelationContext',
-    description: 'Canonical correlation context for entity hierarchy, execution, deployment, and experiment metadata.',
-  },
-  {
-    name: 'metadata',
-    type: 'Record<string, unknown>',
-    description:
-      'User-defined metadata inherited from the scored span or trace and merged with score-specific metadata. Score-specific keys override inherited keys on collision.',
-  },
-]}
+    {
+      name: 'scoreId',
+      type: 'string',
+      description: 'Unique identifier for this score event, generated at emission time.',
+      required: true,
+    },
+    {
+      name: 'timestamp',
+      type: 'Date',
+      description:
+        'When the score was recorded. Exporters receive a Date object, which serializes to an ISO 8601 string through JSON.',
+      required: true,
+    },
+    {
+      name: 'traceId',
+      type: 'string',
+      description: 'Trace that anchors the scored target when available.',
+    },
+    {
+      name: 'spanId',
+      type: 'string',
+      description: 'Span anchor when the score is about a specific span.',
+    },
+    {
+      name: 'scorerId',
+      type: 'string',
+      description: 'Stable scorer identifier, such as a slug or registry key.',
+      required: true,
+    },
+    {
+      name: 'scorerName',
+      type: 'string',
+      description: 'Human-readable display name of the scorer.',
+    },
+    {
+      name: 'scorerVersion',
+      type: 'string',
+      description: 'Free-form scorer version string.',
+    },
+    {
+      name: 'source',
+      type: 'string',
+      description: 'Deprecated compatibility field. Use scoreSource for new exporters.',
+    },
+    {
+      name: 'scoreSource',
+      type: 'string',
+      description:
+        'Free-form string identifier for how the score was produced. Common values include manual, automated, and experiment.',
+    },
+    {
+      name: 'score',
+      type: 'number',
+      description: 'Numeric score value. Range depends on the scorer.',
+      required: true,
+    },
+    {
+      name: 'reason',
+      type: 'string',
+      description: 'Human-readable explanation of the score.',
+    },
+    {
+      name: 'experimentId',
+      type: 'string',
+      description: 'Deprecated compatibility field. Use correlationContext.experimentId when present.',
+    },
+    {
+      name: 'scoreTraceId',
+      type: 'string',
+      description: 'Trace ID of the scoring run itself, useful for debugging score generation.',
+    },
+    {
+      name: 'targetEntityType',
+      type: 'EntityType',
+      description: 'Mastra observability entity type the scorer evaluated when known.',
+    },
+    {
+      name: 'correlationContext',
+      type: 'CorrelationContext',
+      description: 'Canonical correlation context for entity hierarchy, execution, deployment, and experiment metadata.',
+    },
+    {
+      name: 'metadata',
+      type: 'Record<string, unknown>',
+      description:
+        'User-defined metadata inherited from the scored span or trace and merged with score-specific metadata. Score-specific keys override inherited keys on collision.',
+    },
+  ]}
 />
 
 `traceId` and `spanId` identify the trace or span being scored. `scoreTraceId`
@@ -528,6 +536,22 @@ interface ObservabilityDropEvent {
 ```
 
 Use `onDroppedEvent` on a custom exporter or bridge to forward these events to external metrics or alerting systems.
+
+### `SpanFilteredEvent`
+
+Mastra sends this event when a span ends and its end isn't exported, after its start was exported. This happens when `spanFilter` or a span output processor drops only the end. The event has no span data.
+
+```typescript
+interface SpanFilteredEvent {
+  type: 'span_filtered'
+  traceId: string
+  spanId: string
+  /** When the span ended */
+  endTime: Date
+}
+```
+
+Use `onSpanFilteredEvent` on a custom exporter that opens a span on its start event to close that span. An exporter that only writes a span when it ends doesn't need it. Mastra doesn't call it on bridges, which get `releaseSpan`.
 
 ### `SpanOutputProcessor`
 
@@ -675,8 +699,8 @@ Agent Run attributes.
 
 ```typescript
 interface AgentRunAttributes {
-  /** Agent identifier */
-  agentId: string
+  /** Conversation/thread/session identifier for multi-turn interactions */
+  conversationId?: string
 
   /** Agent Instructions */
   instructions?: string
@@ -729,16 +753,15 @@ interface ModelGenerationAttributes {
   tools?: ModelToolDefinition[]
 
   /** Type of result/output this model call produced */
-  resultType?: 'tool_selection' | 'response_generation' | 'reasoning' | 'planning'
+  resultType?:
+    | 'tool_selection'
+    | 'response_generation'
+    | 'reasoning'
+    | 'planning'
+    | 'title_generation'
 
   /** Token usage statistics */
-  usage?: {
-    promptTokens?: number
-    completionTokens?: number
-    totalTokens?: number
-    promptCacheHitTokens?: number
-    promptCacheMissTokens?: number
-  }
+  usage?: UsageStats
 
   /** Model parameters */
   parameters?: {
@@ -910,7 +933,6 @@ Tool Call attributes.
 
 ```typescript
 interface ToolCallAttributes {
-  toolId?: string
   toolType?: string
   toolDescription?: string
   toolCallId?: string
@@ -1026,9 +1048,6 @@ Workflow Run attributes.
 
 ```typescript
 interface WorkflowRunAttributes {
-  /** Workflow identifier */
-  workflowId: string
-
   /** Workflow status */
   status?: WorkflowRunStatus
 }
@@ -1040,11 +1059,49 @@ Workflow Step attributes.
 
 ```typescript
 interface WorkflowStepAttributes {
-  /** Step identifier */
-  stepId: string
-
   /** Step status */
   status?: WorkflowStepStatus
+
+  /** Authored graph entry description */
+  entryDescription?: string
+
+  /** Authored graph entry metadata */
+  entryMetadata?: Record<string, any>
+}
+```
+
+`AgentRunAttributes`, `WorkflowRunAttributes`, and `WorkflowStepAttributes` don't include agent or workflow identifiers. Read them from the span's `entityType`, `entityId`, and `entityName` fields. On a `WORKFLOW_STEP` span, `entityId` is the step ID, and `entityName` is inherited from the enclosing workflow. To get the workflow ID, read `entityId` from the enclosing `WORKFLOW_RUN` span. If `excludeSpanTypes` excludes `WORKFLOW_RUN` spans, the step inherits `entityName` from the nearest ancestor that isn’t excluded instead. That ancestor can be an agent span, or there can be none, so `entityName` doesn’t reliably name the workflow in that case.
+
+### `UsageStats`
+
+Token usage recorded on model spans.
+
+```typescript
+interface UsageStats {
+  /** Total input tokens (sum of all input details) */
+  inputTokens?: number
+
+  /** Total output tokens (sum of all output details) */
+  outputTokens?: number
+
+  /** Detailed breakdown of input token usage */
+  inputDetails?: {
+    text?: number
+    cacheRead?: number
+    cacheWrite?: number
+    cacheWrite5m?: number
+    cacheWrite1h?: number
+    audio?: number
+    image?: number
+  }
+
+  /** Detailed breakdown of output token usage */
+  outputDetails?: {
+    text?: number
+    reasoning?: number
+    audio?: number
+    image?: number
+  }
 }
 ```
 
@@ -1146,6 +1203,10 @@ type ModelStepOutput = ModelStepResult | InterruptedSpanOutput
 interface ModelStepResult {
   text?: string
   toolCalls?: unknown[]
+  /** On `MODEL_INFERENCE` spans: the reasoning text of the model call */
+  reasoningText?: string
+  /** On `MODEL_INFERENCE` spans: results of provider-executed tools the model returned */
+  toolResults?: unknown[]
   steps?: unknown[]
   object?: unknown
 }
@@ -1153,11 +1214,11 @@ interface ModelStepResult {
 
 ### `InterruptedSpanOutput`
 
-Output recorded on `AGENT_RUN`, `MODEL_GENERATION` and `MODEL_STEP` spans when the run stops before the span's own result exists: a durable run suspended, or the caller aborted. `MODEL_INFERENCE` spans never carry it.
+Output recorded on `AGENT_RUN`, `MODEL_GENERATION` and `MODEL_STEP` spans when the run stops before the span's own result exists: a durable run suspended, the caller aborted, or the process running a durable run stopped and the run was recovered elsewhere. `MODEL_INFERENCE` spans never carry it.
 
 ```typescript
 interface InterruptedSpanOutput {
-  status: 'suspended' | 'aborted'
+  status: 'suspended' | 'aborted' | 'interrupted'
   /** Why the run stopped */
   reason?: string
   /** Tool that suspended the run */
@@ -1407,6 +1468,8 @@ interface ObservabilityInstanceConfig {
   requestContextKeys?: string[]
 }
 ```
+
+The `@mastra/observability` implementation also supports `retainStorageExporterOnPlatform`. See the [configuration reference](/reference/observability/tracing/configuration#observabilityinstanceconfig) for this implementation-specific option.
 
 ### `ObservabilityRegistryConfig`
 

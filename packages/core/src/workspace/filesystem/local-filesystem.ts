@@ -123,6 +123,12 @@ export interface LocalMountConfig extends FilesystemMountConfig {
   basePath: string;
 }
 
+/** Normalized form of a path for comparing it with a root. Windows paths ignore case. */
+function rootKey(path: string): string {
+  const resolved = nodePath.resolve(path);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
 /**
  * Stores workspace files in a folder on the host machine for development
  * and persistent local storage.
@@ -155,6 +161,8 @@ export class LocalFilesystem extends MastraFilesystem {
   private readonly _basePath: string;
   private readonly _contained: boolean;
   private _allowedPaths: string[];
+  /** basePath and allowedPaths by `rootKey`, so the roots above a path are found without scanning them all. */
+  private _rootsByKey: Map<string, string>;
   private readonly _instructionsOverride?: InstructionsOption;
 
   /**
@@ -204,6 +212,7 @@ export class LocalFilesystem extends MastraFilesystem {
   setAllowedPaths(pathsOrUpdater: string[] | ((current: readonly string[]) => string[])): void {
     const newPaths = typeof pathsOrUpdater === 'function' ? pathsOrUpdater(this._allowedPaths) : pathsOrUpdater;
     this._allowedPaths = newPaths.map(p => resolveToBasePath(this._basePath, p));
+    this._rootsByKey = this._indexRoots();
   }
 
   constructor(options: LocalFilesystemOptions) {
@@ -213,6 +222,7 @@ export class LocalFilesystem extends MastraFilesystem {
     this._contained = options.contained ?? true;
     this.readOnly = options.readOnly;
     this._allowedPaths = (options.allowedPaths ?? []).map(p => resolveToBasePath(this._basePath, p));
+    this._rootsByKey = this._indexRoots();
     this._instructionsOverride = options.instructions;
   }
 
@@ -290,17 +300,42 @@ export class LocalFilesystem extends MastraFilesystem {
     return currentPath;
   }
 
+  private _indexRoots(): Map<string, string> {
+    return new Map([this._basePath, ...this._allowedPaths].map(root => [rootKey(root), root]));
+  }
+
+  /**
+   * The roots that lexically hold `absolutePath`, nearest first. Containment
+   * still resolves each root it checks; trying these first lets most checks
+   * stop before the other roots.
+   */
+  private _lexicalRoots(absolutePath: string): string[] {
+    const roots: string[] = [];
+    let current = rootKey(absolutePath);
+    while (true) {
+      const root = this._rootsByKey.get(current);
+      if (root !== undefined) roots.push(root);
+      const parent = nodePath.dirname(current);
+      if (parent === current) return roots;
+      current = parent;
+    }
+  }
+
   private _isWithinAnyRoot(absolutePath: string): boolean {
-    const roots = [this._basePath, ...this._allowedPaths];
     const resolvedPath = this._resolvePathForContainment(absolutePath);
     if (!resolvedPath) {
       return false;
     }
 
-    return roots.some(root => {
+    const holdsPath = (root: string) => {
       const resolvedRoot = this._resolvePathForContainment(root);
       return resolvedRoot ? this._isWithinRoot(resolvedPath, resolvedRoot) : false;
-    });
+    };
+    const lexical = this._lexicalRoots(absolutePath);
+    return (
+      lexical.some(holdsPath) ||
+      [this._basePath, ...this._allowedPaths].some(root => !lexical.includes(root) && holdsPath(root))
+    );
   }
 
   private toBuffer(content: FileContent): Buffer {
@@ -389,16 +424,43 @@ export class LocalFilesystem extends MastraFilesystem {
     }
   }
 
-  private async containedRoots(): Promise<string[]> {
-    const roots: string[] = [];
-    for (const root of [this._basePath, ...this._allowedPaths]) {
-      try {
-        roots.push(await fs.realpath(root));
-      } catch (error) {
-        if (!isEnoentError(error)) throw error;
+  private async realpathRoot(root: string): Promise<string | undefined> {
+    try {
+      return await fs.realpath(root);
+    } catch (error) {
+      if (!isEnoentError(error)) throw error;
+      return undefined;
+    }
+  }
+
+  /**
+   * Resolve the roots to check `absolutePath` against, then its canonical path.
+   * Roots that lexically hold the path are tried first. When none contains it,
+   * every root and the path are resolved again from scratch, and a lexical root
+   * that now resolves differently than it did on the first try fails the operation.
+   */
+  private async containedRoots(absolutePath: string): Promise<{ roots: string[]; canonicalPath: string }> {
+    const lexicalRoots = new Map<string, string | undefined>();
+    for (const root of this._lexicalRoots(absolutePath)) {
+      lexicalRoots.set(root, await this.realpathRoot(root));
+    }
+    const resolvedLexicalRoots = [...lexicalRoots.values()].filter(root => root !== undefined);
+    if (resolvedLexicalRoots.length > 0) {
+      const canonicalPath = await fs.realpath(absolutePath);
+      if (resolvedLexicalRoots.some(root => this._isWithinRoot(canonicalPath, root))) {
+        return { roots: resolvedLexicalRoots, canonicalPath };
       }
     }
-    return roots;
+
+    const roots: string[] = [];
+    for (const root of [this._basePath, ...this._allowedPaths]) {
+      const resolvedRoot = await this.realpathRoot(root);
+      if (lexicalRoots.has(root) && lexicalRoots.get(root) !== resolvedRoot) {
+        throw new PermissionError(absolutePath, 'access');
+      }
+      if (resolvedRoot !== undefined) roots.push(resolvedRoot);
+    }
+    return { roots, canonicalPath: await fs.realpath(absolutePath) };
   }
 
   private assertCanonicalPathContained(canonicalPath: string, absolutePath: string, roots: string[]): void {
@@ -411,8 +473,7 @@ export class LocalFilesystem extends MastraFilesystem {
     absolutePath: string,
     metadataOnly = false,
   ): Promise<{ handle: FileHandle; canonicalPath: string }> {
-    const roots = await this.containedRoots();
-    const checkedPath = await fs.realpath(absolutePath);
+    const { roots, canonicalPath: checkedPath } = await this.containedRoots(absolutePath);
     this.assertCanonicalPathContained(checkedPath, absolutePath, roots);
     // O_PATH opens a metadata-only descriptor without requiring file read permission on Linux.
     const flags = metadataOnly
@@ -635,6 +696,16 @@ export class LocalFilesystem extends MastraFilesystem {
     }
   }
 
+  private async pathExists(absolutePath: string): Promise<boolean> {
+    try {
+      await fs.lstat(absolutePath);
+      return true;
+    } catch (error: unknown) {
+      if (isEnoentError(error)) return false;
+      throw error;
+    }
+  }
+
   async moveFile(src: string, dest: string, options?: CopyOptions): Promise<void> {
     this.logger.debug('Moving file', { src, dest, overwrite: options?.overwrite });
     await this.ensureReady();
@@ -647,12 +718,19 @@ export class LocalFilesystem extends MastraFilesystem {
     try {
       await fs.mkdir(nodePath.dirname(destPath), { recursive: true });
 
-      // When overwrite: false, use copy+delete to avoid TOCTOU race condition.
-      // copyFile uses COPYFILE_EXCL which atomically checks and writes.
       if (options?.overwrite === false) {
-        await this.copyFile(src, dest, { ...options, overwrite: false });
-        await fs.rm(srcPath, { recursive: true, force: true });
-        return;
+        if ((await fs.stat(srcPath)).isDirectory()) {
+          if (!options.recursive) throw new IsDirectoryError(src);
+          // A recursive copy skips files that already exist, so copy+delete would
+          // lose them. Require a free destination and rename instead.
+          if (await this.pathExists(destPath)) throw new FileExistsError(dest);
+        } else {
+          // Use copy+delete to avoid TOCTOU race condition.
+          // copyFile uses COPYFILE_EXCL which atomically checks and writes.
+          await this.copyFile(src, dest, options);
+          await fs.rm(srcPath, { force: true });
+          return;
+        }
       }
 
       try {
@@ -667,7 +745,7 @@ export class LocalFilesystem extends MastraFilesystem {
         await fs.rm(srcPath, { recursive: true, force: true });
       }
     } catch (error: unknown) {
-      if (error instanceof FileExistsError) throw error;
+      if (error instanceof IsDirectoryError || error instanceof FileExistsError) throw error;
       if (isEnoentError(error)) {
         throw new FileNotFoundError(src);
       }
@@ -879,8 +957,7 @@ export class LocalFilesystem extends MastraFilesystem {
       }
     } catch (error) {
       if (!(error instanceof Error) || !('code' in error) || error.code !== 'EACCES') throw error;
-      const roots = await this.containedRoots();
-      const before = await fs.realpath(absolutePath);
+      const { roots, canonicalPath: before } = await this.containedRoots(absolutePath);
       this.assertCanonicalPathContained(before, absolutePath, roots);
       const stats = await fs.stat(absolutePath);
       const after = await fs.realpath(absolutePath);

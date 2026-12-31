@@ -1,0 +1,65 @@
+---
+title: Custom skills | Configuration
+description: Add a custom skill that Factory loads alongside its built-in skills.
+---
+
+# Custom skills
+
+Custom skills give Factory additional instructions for specific tasks. Use them to encode your team's conventions, such as review checklists or release steps, without repeating the guidance in each session. Factory loads them alongside its built-in skills.
+
+Organization administrators can create and edit skills in the Factory UI. A skill can also live in the Factory Server project as a file.
+
+## Create a skill in the UI
+
+1. Open a board and select **Configure board**.
+1. In the settings sidebar, select **Skills**.
+1. Select **New skill** and fill in the form:
+   - **Name**: Lowercase letters, digits, and single hyphens, such as `release-notes`.
+   - **Description**: When the agent should use the skill.
+   - **Instructions**: What the agent should do.
+1. Save the skill.
+
+**Skills** lists each available skill with the instructions it gives the agent, except for skills that a board phase runs. Those are listed on the phase's page.
+
+Saved skills belong to the Factory project. They apply on the next scan, so you don't need to restart the server. A skill that fails validation shows **Failed to load** with the reason, and agents skip it until you fix it.
+
+Editing a built-in skill stores an override for this Factory project. Revert it to go back to the original instructions. A skill the project created can be deleted.
+
+## Add files to a skill
+
+A skill can bundle text files that agents read when they use the skill, such as checklists, scripts, or templates. Open the skill's page and select **Add file** under **Files**. Each path starts with the folder the file belongs in:
+
+- `references/`: Supporting documentation, such as `references/checklist.md`.
+- `scripts/`: Scripts the agent can read and run, such as `scripts/tag-release.sh`.
+- `assets/`: Templates and other files, such as `assets/release-notes.md`.
+
+Use `/` for nested folders, such as `references/languages/typescript.md`. A skill holds up to 50 files and 1,000,000 characters across them. Files are saved with the skill's instructions.
+
+The **Files** section lists every skill's files, including built-in skills and skills from files. Some files are listed with only their size: binary files such as images, files outside `references/`, `scripts/`, and `assets/` (such as a `LICENSE` file), and files over 200,000 characters. Agents can read them, but you can't edit them in the UI.
+
+Editing only the instructions of a built-in skill or a skill from files keeps its original files. Once you save a change to its files, the project keeps its own copy of them, and the skill's page says so. Changes to the original's files then don't reach the project until you select **Revert to original**, which also reverts the instructions. Files you can't edit keep coming from the original.
+
+## Add a skill file
+
+`npm create factory` doesn't create the custom skills directory. Create a directory for the skill and add a `SKILL.md` file at:
+
+```text
+src/mastra/public/factory-skills/<skill-name>/SKILL.md
+```
+
+The skill directory name must match the `name` in the `SKILL.md` frontmatter. For example, create this file at `src/mastra/public/factory-skills/security-review/SKILL.md`:
+
+```md title="src/mastra/public/factory-skills/security-review/SKILL.md"
+---
+name: security-review
+description: Review changes for security risks.
+---
+
+# Security review
+
+Review the change for authentication, authorization, secret handling, and injection risks.
+```
+
+Restart the Factory Server after creating the directory, so Factory finds it. After that, skills added to the directory are read on the next scan.
+
+Factory reads a skill from the first place it finds it. The `skills` option on `MastraFactory` takes precedence over the `factory-skills` directory, and both take precedence over the built-in skills. A skill edited in the UI keeps its other files and replaces the `SKILL.md` instructions for this Factory project.

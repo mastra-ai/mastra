@@ -1,6 +1,13 @@
 import { describe, it, expect } from 'vitest';
 import { normalizeQueryParams } from '../server-adapter/index';
-import { awaitBufferStatusResponseSchema, listMessagesQuerySchema, listThreadsQuerySchema } from './memory';
+import {
+  awaitBufferStatusResponseSchema,
+  branchThreadBodySchema,
+  cloneThreadBodySchema,
+  listMessagesQuerySchema,
+  listThreadBranchesQuerySchema,
+  listThreadsQuerySchema,
+} from './memory';
 
 /**
  * Regression tests for GitHub Issue #11761
@@ -49,8 +56,11 @@ describe('Memory Schema Query Parsing', () => {
        *
        * Example URL: /memory/threads/abc/messages?orderBy={"field":"createdAt","direction":"ASC"}
        */
-      it('should parse orderBy when passed as a JSON string (from URL query params)', () => {
-        const jsonString = JSON.stringify({ field: 'createdAt', direction: 'ASC' });
+      it.each([
+        ['should parse orderBy when passed as a JSON string (from URL query params)', 'ASC'],
+        ['should handle createdAt field in orderBy as JSON string (messages only support createdAt)', 'DESC'],
+      ] as const)('%s', (_title, direction) => {
+        const jsonString = JSON.stringify({ field: 'createdAt', direction });
 
         const result = listMessagesQuerySchema.safeParse({
           threadId: 'test-thread',
@@ -61,23 +71,7 @@ describe('Memory Schema Query Parsing', () => {
 
         expect(result.success).toBe(true);
         if (result.success) {
-          expect(result.data.orderBy).toEqual({ field: 'createdAt', direction: 'ASC' });
-        }
-      });
-
-      it('should handle createdAt field in orderBy as JSON string (messages only support createdAt)', () => {
-        const jsonString = JSON.stringify({ field: 'createdAt', direction: 'DESC' });
-
-        const result = listMessagesQuerySchema.safeParse({
-          threadId: 'test-thread',
-          page: 0,
-          perPage: 100,
-          orderBy: jsonString,
-        });
-
-        expect(result.success).toBe(true);
-        if (result.success) {
-          expect(result.data.orderBy).toEqual({ field: 'createdAt', direction: 'DESC' });
+          expect(result.data.orderBy).toEqual({ field: 'createdAt', direction });
         }
       });
     });
@@ -180,37 +174,17 @@ describe('Memory Schema Query Parsing', () => {
         expect(listMessagesQuerySchema.safeParse({ filter: filterObj }).success).toBe(false);
       });
 
-      it('should reject malformed JSON in include parameter', () => {
+      it.each([
+        ['should reject malformed JSON in include parameter', '{invalid}'],
+        ['should reject incomplete JSON in include parameter', '[incomplete'],
+        ['should reject empty string in include parameter', ''],
+      ] as const)('%s', (_title, include) => {
         const result = listMessagesQuerySchema.safeParse({
           threadId: 'test-thread',
           resourceId: 'test-resource',
           page: 0,
           perPage: 10,
-          include: '{invalid}',
-        });
-
-        expect(result.success).toBe(false);
-      });
-
-      it('should reject incomplete JSON in include parameter', () => {
-        const result = listMessagesQuerySchema.safeParse({
-          threadId: 'test-thread',
-          resourceId: 'test-resource',
-          page: 0,
-          perPage: 10,
-          include: '[incomplete',
-        });
-
-        expect(result.success).toBe(false);
-      });
-
-      it('should reject empty string in include parameter', () => {
-        const result = listMessagesQuerySchema.safeParse({
-          threadId: 'test-thread',
-          resourceId: 'test-resource',
-          page: 0,
-          perPage: 10,
-          include: '',
+          include,
         });
 
         expect(result.success).toBe(false);
@@ -310,8 +284,11 @@ describe('Memory Schema Query Parsing', () => {
       /**
        * Regression test: Same as listMessagesQuerySchema - orderBy JSON strings must be parsed.
        */
-      it('should parse orderBy when passed as a JSON string (from URL query params)', () => {
-        const jsonString = JSON.stringify({ field: 'updatedAt', direction: 'DESC' });
+      it.each([
+        ['should parse orderBy when passed as a JSON string (from URL query params)', 'updatedAt', 'DESC'],
+        ['should handle createdAt field in orderBy as JSON string', 'createdAt', 'ASC'],
+      ] as const)('%s', (_title, field, direction) => {
+        const jsonString = JSON.stringify({ field, direction });
 
         const result = listThreadsQuerySchema.safeParse({
           resourceId: 'test-resource',
@@ -322,23 +299,7 @@ describe('Memory Schema Query Parsing', () => {
 
         expect(result.success).toBe(true);
         if (result.success) {
-          expect(result.data.orderBy).toEqual({ field: 'updatedAt', direction: 'DESC' });
-        }
-      });
-
-      it('should handle createdAt field in orderBy as JSON string', () => {
-        const jsonString = JSON.stringify({ field: 'createdAt', direction: 'ASC' });
-
-        const result = listThreadsQuerySchema.safeParse({
-          resourceId: 'test-resource',
-          page: 0,
-          perPage: 100,
-          orderBy: jsonString,
-        });
-
-        expect(result.success).toBe(true);
-        if (result.success) {
-          expect(result.data.orderBy).toEqual({ field: 'createdAt', direction: 'ASC' });
+          expect(result.data.orderBy).toEqual({ field, direction });
         }
       });
     });
@@ -416,31 +377,15 @@ describe('Memory Schema Query Parsing', () => {
     });
 
     describe('metadata parameter parsing (negative cases)', () => {
-      it('should reject malformed JSON in metadata parameter', () => {
+      it.each([
+        ['should reject malformed JSON in metadata parameter', '{invalid}'],
+        ['should reject incomplete JSON in metadata parameter', '{"key":incomplete'],
+        ['should reject empty string in metadata parameter', ''],
+      ] as const)('%s', (_title, metadata) => {
         const result = listThreadsQuerySchema.safeParse({
           page: 0,
           perPage: 100,
-          metadata: '{invalid}',
-        });
-
-        expect(result.success).toBe(false);
-      });
-
-      it('should reject incomplete JSON in metadata parameter', () => {
-        const result = listThreadsQuerySchema.safeParse({
-          page: 0,
-          perPage: 100,
-          metadata: '{"key":incomplete',
-        });
-
-        expect(result.success).toBe(false);
-      });
-
-      it('should reject empty string in metadata parameter', () => {
-        const result = listThreadsQuerySchema.safeParse({
-          page: 0,
-          perPage: 100,
-          metadata: '',
+          metadata,
         });
 
         expect(result.success).toBe(false);
@@ -600,6 +545,38 @@ describe('Memory Schema Query Parsing', () => {
   });
 });
 
+describe('Thread branch schemas', () => {
+  it('accepts only the public branch creation fields', () => {
+    expect(
+      branchThreadBodySchema.safeParse({
+        branchPointMessageId: 'message-1',
+        title: 'Alternative',
+        metadata: { mode: 'edited' },
+      }).success,
+    ).toBe(true);
+    expect(
+      branchThreadBodySchema.safeParse({ branchPointMessageId: 'message-1', resourceId: 'resource-1' }).success,
+    ).toBe(false);
+  });
+
+  it.each(['workingMemory', '__mastra_thread_branch', '__mastra_thread_branch_parent', '__mastra_thread_branch_state'])(
+    'rejects reserved metadata key %s',
+    key => {
+      expect(
+        branchThreadBodySchema.safeParse({ branchPointMessageId: 'message-1', metadata: { [key]: {} } }).success,
+      ).toBe(false);
+    },
+  );
+
+  it('parses unlimited direct-child pagination', () => {
+    expect(listThreadBranchesQuerySchema.parse({ agentId: 'agent-1', perPage: 'false' })).toEqual({
+      agentId: 'agent-1',
+      page: 0,
+      perPage: false,
+    });
+  });
+});
+
 describe('Observational Memory buffer status schema', () => {
   it('preserves buffered observation chunks with extraction fields', () => {
     const result = awaitBufferStatusResponseSchema.safeParse({
@@ -645,5 +622,39 @@ describe('Observational Memory buffer status schema', () => {
         { slug: 'status', error: 'missing value' },
       ]);
     }
+  });
+});
+
+describe('cloneThreadBodySchema', () => {
+  it('keeps contextWindowOnly so a client can ask for the context window only', () => {
+    const result = cloneThreadBodySchema.parse({ options: { contextWindowOnly: true } });
+
+    expect(result.options).toEqual({ contextWindowOnly: true });
+  });
+
+  it('rejects a contextWindowOnly that is not a boolean', () => {
+    expect(cloneThreadBodySchema.safeParse({ options: { contextWindowOnly: 'yes' } }).success).toBe(false);
+  });
+
+  it.each([
+    ['an empty filter', { messageFilter: {} }],
+    ['a date filter', { messageFilter: { startDate: '2026-01-01T00:00:00.000Z' } }],
+    ['a limit', { messageLimit: 1 }],
+    ['a zero limit', { messageLimit: 0 }],
+  ])('rejects contextWindowOnly together with %s, on options.contextWindowOnly', (_, selection) => {
+    const result = cloneThreadBodySchema.safeParse({ options: { contextWindowOnly: true, ...selection } });
+
+    expect(result.success).toBe(false);
+    expect(result.error?.issues.map(issue => issue.path.join('.'))).toEqual(['options.contextWindowOnly']);
+  });
+
+  it.each([
+    ['contextWindowOnly alone', { contextWindowOnly: true }],
+    ['contextWindowOnly false with a filter', { contextWindowOnly: false, messageFilter: { messageIds: ['m1'] } }],
+    ['contextWindowOnly false with a limit', { contextWindowOnly: false, messageLimit: 1 }],
+    ['a filter and a limit', { messageFilter: {}, messageLimit: 2 }],
+    ['no selection', {}],
+  ])('accepts %s', (_, options) => {
+    expect(cloneThreadBodySchema.safeParse({ options }).success).toBe(true);
   });
 });

@@ -2,15 +2,16 @@ import type { StoredSkillResponse } from '@mastra/client-js';
 import { ActionRow } from '@mastra/playground-ui/components/ActionRow';
 import { Button } from '@mastra/playground-ui/components/Button';
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
-import { ListSearch } from '@mastra/playground-ui/components/ListSearch';
 import { PageHeader } from '@mastra/playground-ui/components/PageHeader';
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
+import { SearchInput, listSearchProps } from '@mastra/playground-ui/components/SearchInput';
 import { PermissionDenied } from '@mastra/playground-ui/domains/auth/components/permission-denied';
-import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
+import { IconArrowInbox } from '@mastra/playground-ui/icons/central/IconArrowInbox';
+import { IconPlusMedium } from '@mastra/playground-ui/icons/central/IconPlusMedium';
+import { IconSparklesTwo } from '@mastra/playground-ui/icons/central/IconSparklesTwo';
 import { is401UnauthorizedError, is403ForbiddenError } from '@mastra/playground-ui/utils/errors';
 import { useStoredSkills } from '@mastra/react/hooks/agents';
 import { useCurrentUser } from '@mastra/react/hooks/auth';
-import { DownloadIcon, PlusIcon, SparklesIcon } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { toast } from 'sonner';
@@ -20,6 +21,7 @@ import {
   SkillBuilderListSkeleton,
 } from '@/domains/agent-builder/components/skill-list/skill-builder-list';
 import { useBuilderRegistries } from '@/domains/agent-builder/hooks/use-builder-registries';
+import { StudioSessionExpired } from '@/domains/auth/components/studio-session-expired';
 import { usePermissions } from '@/domains/auth/hooks/use-permissions';
 
 export default function AgentBuilderSkillsPage() {
@@ -56,24 +58,12 @@ export default function AgentBuilderSkillsPage() {
 
     if (error) {
       if (is401UnauthorizedError(error)) {
-        return (
-          <div className="flex items-center justify-center pt-10">
-            <SessionExpired />
-          </div>
-        );
+        return <StudioSessionExpired />;
       }
       if (is403ForbiddenError(error)) {
-        return (
-          <div className="flex items-center justify-center pt-10">
-            <PermissionDenied resource="skills" />
-          </div>
-        );
+        return <PermissionDenied resource="skills" />;
       }
-      return (
-        <div className="flex items-center justify-center pt-10">
-          <EmptyState tone="error" titleSlot="Failed to load skills" descriptionSlot={error.message} />
-        </div>
-      );
+      return <EmptyState tone="error" titleSlot="Failed to load skills" descriptionSlot={error.message} />;
     }
 
     if (skills.length === 0) {
@@ -85,14 +75,14 @@ export default function AgentBuilderSkillsPage() {
             actionSlot={
               canWriteSkills ? (
                 <div className="flex items-center gap-2">
-                  <Button variant="primary" onClick={goToCreate} icon={<PlusIcon />}>
+                  <Button variant="primary" onClick={goToCreate} icon={<IconPlusMedium />}>
                     New skill
                   </Button>
                   {enabledRegistry && (
                     <Button
                       variant="default"
                       onClick={() => setRegistryDialog({ id: enabledRegistry.id, label: enabledRegistry.label })}
-                      icon={<DownloadIcon />}
+                      icon={<IconArrowInbox />}
                     >
                       Browse registry
                     </Button>
@@ -111,13 +101,14 @@ export default function AgentBuilderSkillsPage() {
   return (
     <>
       <PageLayout
+        variant="page"
         actionRow={
           <>
-            <ActionRow className="items-start">
+            <ActionRow align="start">
               <ActionRow.Start>
                 <PageHeader>
                   <PageHeader.Title>
-                    <SparklesIcon /> My skills
+                    <IconSparklesTwo /> My skills
                   </PageHeader.Title>
                   <PageHeader.Description>Skills you've created.</PageHeader.Description>
                 </PageHeader>
@@ -128,12 +119,12 @@ export default function AgentBuilderSkillsPage() {
                     <Button
                       variant="default"
                       onClick={() => setRegistryDialog({ id: enabledRegistry.id, label: enabledRegistry.label })}
-                      icon={<DownloadIcon />}
+                      icon={<IconArrowInbox />}
                     >
                       Browse registry
                     </Button>
                   )}
-                  <Button variant="primary" onClick={goToCreate} icon={<PlusIcon />}>
+                  <Button variant="primary" onClick={goToCreate} icon={<IconPlusMedium />}>
                     New skill
                   </Button>
                 </ActionRow.End>
@@ -142,7 +133,12 @@ export default function AgentBuilderSkillsPage() {
             <ActionRow>
               <ActionRow.Start>
                 <div className="max-w-120 flex-1">
-                  <ListSearch onSearch={setSearch} label="Filter skills" placeholder="Filter by name or description" />
+                  <SearchInput
+                    {...listSearchProps}
+                    onValueChange={setSearch}
+                    label="Search skills"
+                    placeholder="Search by name or description"
+                  />
                 </div>
               </ActionRow.Start>
             </ActionRow>

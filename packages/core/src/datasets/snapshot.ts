@@ -78,7 +78,7 @@ const configurationSchema = z.strictObject({
   groundTruthSchema: jsonObjectSchema.nullable().optional(),
   requestContextSchema: jsonObjectSchema.nullable().optional(),
   tags: z.array(z.string()).nullable().optional(),
-  targetType: z.enum(['agent', 'workflow', 'scorer', 'processor']).nullable().optional(),
+  targetType: z.enum(['agent', 'agent-controller', 'workflow', 'scorer', 'processor']).nullable().optional(),
   targetIds: z.array(referenceSchema).nullable().optional(),
   scorerIds: z.array(referenceSchema).nullable().optional(),
 });

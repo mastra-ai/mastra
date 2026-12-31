@@ -1,9 +1,8 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { ActivityIcon, CircleAlertIcon, SnowflakeIcon, TimerIcon } from 'lucide-react';
 import { useState } from 'react';
 import type { ReactNode } from 'react';
+import { KpiCard, KpiCardChange } from '../KpiCard';
 import { MetricsCardGroup } from '../MetricsCardGroup';
-import { MetricsKpiCard } from '../MetricsKpiCard';
 import { MetricsLineChart } from '../MetricsLineChart';
 import { MetricsStackedBarChart } from '../MetricsStackedBarChart';
 import { MetricsTable } from '../MetricsTable';
@@ -22,6 +21,10 @@ import {
   routeStats,
 } from './metrics-story-data';
 import type { RouteStat } from './metrics-story-data';
+import { IconElectrocardiogram } from '@/ds/icons/central/IconElectrocardiogram';
+import { IconExclamationCircle } from '@/ds/icons/central/IconExclamationCircle';
+import { IconSnowFlakes } from '@/ds/icons/central/IconSnowFlakes';
+import { IconStopwatch } from '@/ds/icons/central/IconStopwatch';
 
 const meta: Meta = {
   title: 'Metrics/Examples/Requests Overview',
@@ -47,37 +50,33 @@ const totals = {
 const kpis = [
   {
     label: 'Requests',
-    icon: <ActivityIcon />,
+    icon: <IconElectrocardiogram />,
     value: count(totals.requests),
     changePct: change(totals.requests, totals.prevRequests),
-    detail: `${(totals.requests / (24 * 60)).toFixed(1)} per minute`,
     prev: count(totals.prevRequests),
   },
   {
     label: 'Error rate',
-    icon: <CircleAlertIcon />,
+    icon: <IconExclamationCircle />,
     value: percent(totals.errorRate),
     changePct: 364,
     lowerIsBetter: true,
-    detail: `${count(totals.errors5xx)} server errors`,
     prev: '0.44%',
   },
   {
     label: 'P95 latency',
-    icon: <TimerIcon />,
+    icon: <IconStopwatch />,
     value: ms(mean('p95')),
     changePct: 8.1,
     lowerIsBetter: true,
-    detail: `P50 ${ms(mean('p50'))}`,
     prev: '2.4s',
   },
   {
     label: 'Cold starts',
-    icon: <SnowflakeIcon />,
+    icon: <IconSnowFlakes />,
     value: String(totals.coldStarts),
     changePct: -13,
     lowerIsBetter: true,
-    detail: `Avg wake ${ms(mean('wakeMs'))}`,
     prev: '199',
   },
 ];
@@ -86,14 +85,14 @@ function Kpis({ isLoading }: { isLoading: boolean }) {
   return (
     <MetricsCardGroup>
       {kpis.map(kpi => (
-        <MetricsKpiCard key={kpi.label}>
-          <MetricsKpiCard.Label icon={kpi.icon}>{kpi.label}</MetricsKpiCard.Label>
-          <MetricsKpiCard.ValueRow className="mt-1" isLoading={isLoading}>
-            <MetricsKpiCard.Value>{kpi.value}</MetricsKpiCard.Value>
-            <MetricsKpiCard.Change changePct={kpi.changePct} prevValue={kpi.prev} lowerIsBetter={kpi.lowerIsBetter} />
-          </MetricsKpiCard.ValueRow>
-          <MetricsKpiCard.Footer detail={kpi.detail} prevValue={kpi.prev} isLoading={isLoading} />
-        </MetricsKpiCard>
+        <KpiCard
+          key={kpi.label}
+          label={kpi.label}
+          icon={kpi.icon}
+          value={kpi.value}
+          isLoading={isLoading}
+          change={<KpiCardChange changePct={kpi.changePct} previous={kpi.prev} lowerIsBetter={kpi.lowerIsBetter} />}
+        />
       ))}
     </MetricsCardGroup>
   );
@@ -117,12 +116,14 @@ function Card({
   children: ReactNode;
 }) {
   return (
-    <MetricsCard className="min-h-0! min-w-0!">
+    <MetricsCard fill>
       <MetricsCard.TopBar>
         {typeof title === 'string' ? <MetricsCard.Title>{title}</MetricsCard.Title> : title}
         <MetricsCard.Total value={total} isLoading={isLoading} />
       </MetricsCard.TopBar>
-      <MetricsCard.Content className="flex h-full flex-col gap-4 overflow-visible">{children}</MetricsCard.Content>
+      <MetricsCard.Content variant="chart" className="h-full">
+        {children}
+      </MetricsCard.Content>
     </MetricsCard>
   );
 }
@@ -181,7 +182,7 @@ function RouteName({ route }: { route: RouteStat }) {
       <Txt as="span" variant="body-sm" font="mono" tone="faint" className="w-14 shrink-0">
         {route.method}
       </Txt>
-      <Txt as="span" variant="body-sm" font="mono" tone="ink" className="truncate">
+      <Txt as="span" variant="body-sm" font="mono" tone="ink" truncate>
         {route.path}
       </Txt>
     </span>

@@ -1,7 +1,5 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { EyeIcon, LogsIcon } from 'lucide-react';
 import { useState } from 'react';
-import { Button } from '../Button/Button';
 import { MetricsLineChart } from '../MetricsLineChart';
 import { MetricsStackedBarChart } from '../MetricsStackedBarChart';
 import { ShareBar } from '../ShareBar';
@@ -10,6 +8,10 @@ import { Txt } from '../Txt';
 import { MetricsCard } from './metrics-card';
 import { count, ms, percent, percentileSeries, requestsByHour, routeStats, statusSeries } from './metrics-story-data';
 import type { RouteStat } from './metrics-story-data';
+import { onCardHover } from './on-card-hover';
+import { IconEyeOpen } from '@/ds/icons/central/IconEyeOpen';
+import { IconStar } from '@/ds/icons/central/IconStar';
+import { LogsIcon } from '@/ds/icons/LogsIcon';
 
 const meta: Meta<typeof MetricsCard> = {
   title: 'Metrics/MetricsCard',
@@ -187,7 +189,7 @@ function RoutesCard() {
           <Txt as="span" variant="body-sm" font="mono" tone="faint" className="w-14 shrink-0">
             {r.method}
           </Txt>
-          <Txt as="span" variant="body-sm" font="mono" tone="ink" className="truncate">
+          <Txt as="span" variant="body-sm" font="mono" tone="ink" truncate>
             {r.path}
           </Txt>
         </span>
@@ -203,7 +205,7 @@ function RoutesCard() {
         <MetricsCard.TitleMenu<Lens> title={spec.title} value={lens} onValueChange={setLens} options={LENS_OPTIONS} />
         <MetricsCard.Total value={String(routeStats.length)} />
       </MetricsCard.TopBar>
-      <MetricsCard.Content className="flex flex-col gap-4 overflow-visible">
+      <MetricsCard.Content variant="chart">
         <ShareBar
           key={lens}
           rows={rows}
@@ -232,22 +234,35 @@ export const TitleMenu: Story = {
 };
 
 /**
- * `MetricsCard.Actions reveal="hover"`: the buttons appear while the card is hovered or one of
- * them has focus, so a page of cards doesn't read as a page of buttons. Hover the card.
+ * The card is a `group/metrics-card`, so a `MetricsCard.Action` with `className={onCardHover}` appears while
+ * the card is hovered or holds focus, so a page of cards doesn't read as a page of buttons. One that shows a state, like the
+ * star here, stays in view. Hover the card.
  */
 export const ActionsOnHover: Story = {
-  render: () => (
+  render: () => <ActionsOnHoverCard />,
+};
+
+function ActionsOnHoverCard() {
+  const [starred, setStarred] = useState(true);
+  return (
     <div style={{ width: '32rem' }}>
       <MetricsCard>
         <MetricsCard.TopBar>
           <MetricsCard.Title>Latency</MetricsCard.Title>
-          <MetricsCard.Actions reveal="hover">
-            <Button variant="ghost" size="icon-md" tooltip="View in traces">
-              <EyeIcon />
-            </Button>
-            <Button variant="ghost" size="icon-md" tooltip="View errors in logs">
+          <MetricsCard.Actions>
+            <MetricsCard.Action label="View in traces" className={onCardHover}>
+              <IconEyeOpen />
+            </MetricsCard.Action>
+            <MetricsCard.Action label="View errors in logs" className={onCardHover}>
               <LogsIcon />
-            </Button>
+            </MetricsCard.Action>
+            <MetricsCard.Action
+              label={starred ? 'Unstar Latency' : 'Star Latency'}
+              className={starred ? undefined : onCardHover}
+              onClick={() => setStarred(!starred)}
+            >
+              <IconStar filled={starred} />
+            </MetricsCard.Action>
           </MetricsCard.Actions>
           <MetricsCard.Total value="2.6s" />
         </MetricsCard.TopBar>
@@ -262,8 +277,8 @@ export const ActionsOnHover: Story = {
         </MetricsCard.Content>
       </MetricsCard>
     </div>
-  ),
-};
+  );
+}
 
 /**
  * `MetricsCard.Total isLoading`: a skeleton in the value's line box, so the top bar keeps its
@@ -281,6 +296,32 @@ export const LoadingTotal: Story = {
           <MetricsLineChart data={requestsByHour} series={percentileSeries} height={200} showYAxis={false} isLoading />
         </MetricsCard.Content>
       </MetricsCard>
+    </div>
+  ),
+};
+
+/**
+ * `stale` on the card: a new range is loading, so the data on show is out of date. The total and
+ * the chart in `MetricsCard.Body` dim until it lands; the title stays. Shown next to a fresh card.
+ */
+export const Stale: Story = {
+  render: () => (
+    <div className="flex flex-wrap gap-4">
+      {[true, false].map(stale => (
+        <div key={String(stale)} style={{ width: '32rem' }}>
+          <MetricsCard stale={stale}>
+            <MetricsCard.TopBar>
+              <MetricsCard.Title>Latency</MetricsCard.Title>
+              <MetricsCard.Total value="2.6s" />
+            </MetricsCard.TopBar>
+            <MetricsCard.Content variant="chart">
+              <MetricsCard.Body>
+                <MetricsLineChart data={requestsByHour} series={percentileSeries} valueFormatter={ms} height={200} />
+              </MetricsCard.Body>
+            </MetricsCard.Content>
+          </MetricsCard>
+        </div>
+      ))}
     </div>
   ),
 };

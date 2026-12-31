@@ -1,5 +1,37 @@
 # @mastra/voice-cloudflare
 
+## 0.13.6
+
+### Patch Changes
+
+- `CloudflareVoice.listen()` now uses the `listeningModel` passed to the constructor. Previously it ignored that model and account ID and always called `@cf/openai/whisper-large-v3-turbo` unless the call itself passed `options.model`. A per-call `options.model` or `options.account_id` still overrides the constructor, and `CLOUDFLARE_ACCOUNT_ID` is still the last fallback. ([#33209](https://github.com/mastra-ai/mastra/pull/33209))
+
+  A REST `listen()` call with no account ID from any of those sources now throws a clear error instead of sending a request with an undefined account ID.
+
+## 0.13.6-alpha.0
+
+### Patch Changes
+
+- `CloudflareVoice.listen()` now uses the `listeningModel` passed to the constructor. Previously it ignored that model and account ID and always called `@cf/openai/whisper-large-v3-turbo` unless the call itself passed `options.model`. A per-call `options.model` or `options.account_id` still overrides the constructor, and `CLOUDFLARE_ACCOUNT_ID` is still the last fallback. ([#33209](https://github.com/mastra-ai/mastra/pull/33209))
+
+  A REST `listen()` call with no account ID from any of those sources now throws a clear error instead of sending a request with an undefined account ID.
+
+## 0.13.5
+
+### Patch Changes
+
+- Stopped publishing JavaScript source maps (`.js.map` and `.cjs.map` files) and their `//# sourceMappingURL=` comments. They made up more than half of the installed size of some packages and pointed at `src/*.ts` files that are not included in the package. ([#31176](https://github.com/mastra-ai/mastra/pull/31176))
+
+- Stopped publishing TypeScript declaration map files (`.d.ts.map`). They pointed at source files that are not included in the package, so they could not be used after install. Installs are smaller (about 1,050 fewer files and 2 MB less for `@mastra/core`), and go to definition and type checking work exactly as before. ([#31173](https://github.com/mastra-ai/mastra/pull/31173))
+
+## 0.13.5-alpha.0
+
+### Patch Changes
+
+- Stopped publishing JavaScript source maps (`.js.map` and `.cjs.map` files) and their `//# sourceMappingURL=` comments. They made up more than half of the installed size of some packages and pointed at `src/*.ts` files that are not included in the package. ([#31176](https://github.com/mastra-ai/mastra/pull/31176))
+
+- Stopped publishing TypeScript declaration map files (`.d.ts.map`). They pointed at source files that are not included in the package, so they could not be used after install. Installs are smaller (about 1,050 fewer files and 2 MB less for `@mastra/core`), and go to definition and type checking work exactly as before. ([#31173](https://github.com/mastra-ai/mastra/pull/31173))
+
 ## 0.13.4
 
 ### Patch Changes

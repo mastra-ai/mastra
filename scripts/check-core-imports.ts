@@ -101,7 +101,9 @@ function getPackageInfo(packageRoot: string): PackageInfo | undefined {
   };
 
   try {
-    const coreFloorVersion = semver.minVersion(resolveCoreSemverRange(coreRange), { includePrerelease: true })?.version;
+    // minVersion forwards its options to Range, so includePrerelease applies even though @types/semver types it as Options.
+    const rangeOptions: semver.RangeOptions = { includePrerelease: true };
+    const coreFloorVersion = semver.minVersion(resolveCoreSemverRange(coreRange), rangeOptions)?.version;
     const corePackVersion = coreFloorVersion?.endsWith('-0') ? coreFloorVersion.slice(0, -2) : coreFloorVersion;
 
     if (!coreFloorVersion || !corePackVersion) {
@@ -143,7 +145,11 @@ function getPackagesToCheck() {
   }
 
   const packages: PackageInfo[] = [];
-  const defaultPackageRoots = [join(repoRoot, 'packages', 'server'), ...findPackageRoots(join(repoRoot, 'stores'))];
+  const defaultPackageRoots = [
+    join(repoRoot, 'packages', 'server'),
+    ...findPackageRoots(join(repoRoot, 'stores')),
+    ...findPackageRoots(join(repoRoot, 'pubsub')),
+  ];
 
   for (const packageRoot of defaultPackageRoots) {
     const packageInfo = getPackageInfo(packageRoot);
@@ -225,13 +231,18 @@ function extractTarball(tarball: string, tempDir: string) {
   return join(tempDir, 'package');
 }
 
-function packLocalCore(version: string, tempDir: string) {
-  if (corePackageJson.version !== version) {
+function packLocalCore(version: string, coreRange: string, tempDir: string) {
+  const localVersion = corePackageJson.version;
+  // Until the floor is released, the local prerelease of that same version is the closest to it.
+  const isPrereleaseOfFloor =
+    localVersion.startsWith(`${version}-`) && semver.satisfies(localVersion, resolveCoreSemverRange(coreRange));
+
+  if (localVersion !== version && !isPrereleaseOfFloor) {
     return undefined;
   }
 
   console.info(
-    `@mastra/core@${version} is not available from npm; packing local ${relative(repoRoot, corePackageRoot)} because its version matches`,
+    `@mastra/core@${version} is not available from npm; packing local ${relative(repoRoot, corePackageRoot)} (${localVersion}) because its version matches`,
   );
 
   if (!existsSync(join(corePackageRoot, 'dist'))) {
@@ -259,27 +270,53 @@ function packLocalCore(version: string, tempDir: string) {
   return extractTarball(tarball, tempDir);
 }
 
-function extractCorePackage(packVersion: string, tempDir: string) {
-  const pack = runCommand(
-    'npm',
-    ['pack', `@mastra/core@${packVersion}`, '--pack-destination', tempDir, '--silent'],
-    repoRoot,
-  );
+function findPublishedFloorVersion(coreRange: string) {
+  const view = runCommand('npm', ['view', '@mastra/core', 'versions', '--json'], repoRoot);
+
+  if (view.status !== 0) {
+    return undefined;
+  }
+
+  const versions = JSON.parse(view.stdout) as string[];
+  return semver.minSatisfying(versions, resolveCoreSemverRange(coreRange)) ?? undefined;
+}
+
+function packPublishedCore(version: string, tempDir: string) {
+  return runCommand('npm', ['pack', `@mastra/core@${version}`, '--pack-destination', tempDir, '--silent'], repoRoot);
+}
+
+function extractCorePackage(packVersion: string, coreRange: string, tempDir: string) {
+  let pack = packPublishedCore(packVersion, tempDir);
+  let packedVersion = packVersion;
+
+  if (pack.status !== 0) {
+    const localCoreRoot = packLocalCore(packVersion, coreRange, tempDir);
+
+    if (localCoreRoot) {
+      return localCoreRoot;
+    }
+
+    // The floor can be a stable version that is only published as a prerelease so far (e.g. >=1.85.1-0 before 1.85.1 ships).
+    // Only fall back to an older version, so imports added after the floor can't pass.
+    const publishedFloor = findPublishedFloorVersion(coreRange);
+
+    if (publishedFloor && semver.lt(publishedFloor, packVersion)) {
+      console.info(
+        `@mastra/core@${packVersion} is not on npm; using the lowest published version in range, ${publishedFloor}`,
+      );
+      pack = packPublishedCore(publishedFloor, tempDir);
+      packedVersion = publishedFloor;
+    }
+  }
 
   if (pack.status === 0) {
     const tarball = pack.stdout.trim().split('\n').at(-1);
 
     if (!tarball) {
-      throw new Error(`npm pack did not return a tarball for @mastra/core@${packVersion}`);
+      throw new Error(`npm pack did not return a tarball for @mastra/core@${packedVersion}`);
     }
 
     return extractTarball(tarball, tempDir);
-  }
-
-  const localCoreRoot = packLocalCore(packVersion, tempDir);
-
-  if (localCoreRoot) {
-    return localCoreRoot;
   }
 
   throw new Error(`Failed to download @mastra/core@${packVersion}${formatCommandFailure(pack)}`);
@@ -445,7 +482,8 @@ function checkPackage(packageInfo: PackageInfo, floorCoreRoot: string, tempRoot:
   } else {
     console.error(`✗ ${packageInfo.name} @mastra/core value imports are not compatible with the peer dependency floor`);
     console.error(
-      `  Either avoid newer @mastra/core value imports or bump the peer dependency floor in ${relative(repoRoot, packageInfo.packageJsonPath)}`,
+      `  Either avoid newer @mastra/core value imports or bump the peer dependency floor in ${relative(repoRoot, packageInfo.packageJsonPath)}\n` +
+        '  The floor must be a stable version written like ">=1.92.0-0 <2.0.0-0", never an alpha',
     );
   }
 
@@ -476,12 +514,14 @@ try {
     }
 
     try {
-      let floorCoreRoot = floorCoreRoots.get(corePackVersion);
+      // The fallback version depends on the declared range, so cache per version and range.
+      const floorCoreKey = `${corePackVersion}\0${packageInfo.coreRange}`;
+      let floorCoreRoot = floorCoreRoots.get(floorCoreKey);
 
       if (!floorCoreRoot) {
         const versionTempDir = mkdtempSync(join(tempRoot, `core-${corePackVersion.replace(/[^0-9A-Za-z.-]/g, '-')}-`));
-        floorCoreRoot = extractCorePackage(corePackVersion, versionTempDir);
-        floorCoreRoots.set(corePackVersion, floorCoreRoot);
+        floorCoreRoot = extractCorePackage(corePackVersion, packageInfo.coreRange, versionTempDir);
+        floorCoreRoots.set(floorCoreKey, floorCoreRoot);
       }
 
       if (checkPackage(packageInfo, floorCoreRoot, tempRoot) !== 0) {

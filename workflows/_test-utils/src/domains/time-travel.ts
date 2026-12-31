@@ -2,11 +2,12 @@
  * Time travel tests for workflows (sleep steps and timeTravel API)
  */
 
+import { randomUUID } from 'node:crypto';
 import { describe, it, expect, vi } from 'vitest';
 import { z } from 'zod';
-import type { WorkflowTestContext, WorkflowRegistry, WorkflowCreatorContext } from '../types';
 import { MockRegistry } from '../mock-registry';
 import { seedWorkflowRun } from '../seed-run';
+import type { WorkflowTestContext, WorkflowRegistry, WorkflowCreatorContext } from '../types';
 
 /**
  * Create all workflows needed for time travel tests.
@@ -849,6 +850,146 @@ export function createTimeTravelWorkflows(ctx: WorkflowCreatorContext) {
     };
   }
 
+  // Test: time travel to a failed or suspended loop iteration continues the loop's iterationCount
+  for (const [interrupt, loopType, position] of (['fail', 'suspend'] as const).flatMap(interrupt =>
+    (
+      [
+        ['dountil', 'first'],
+        ['dowhile', 'first'],
+        ['dountil', 'after-step'],
+        ['dowhile', 'after-step'],
+      ] as const
+    ).map(([loopType, position]) => [interrupt, loopType, position] as const),
+  )) {
+    const inputs: number[] = [];
+    const counts: number[] = [];
+    let failures = 0;
+
+    const call = createStep({
+      id: 'call',
+      inputSchema: z.object({ n: z.number() }),
+      outputSchema: z.object({ n: z.number() }),
+      resumeSchema: z.object({ approved: z.boolean() }),
+      execute: async ({ inputData, resumeData, suspend }) => {
+        inputs.push(inputData.n);
+        if (interrupt === 'suspend' && inputData.n === 1 && !resumeData) {
+          return suspend({});
+        }
+        if (interrupt === 'fail' && inputData.n === 1 && failures++ === 0) {
+          throw new Error('transient failure');
+        }
+        return { n: inputData.n + 1 };
+      },
+    });
+
+    const prep = createStep({
+      id: 'prep',
+      inputSchema: z.object({ n: z.number() }),
+      outputSchema: z.object({ n: z.number() }),
+      execute: async ({ inputData }) => inputData,
+    });
+
+    const id =
+      interrupt === 'fail'
+        ? `timetravel-loop-iteration-${loopType}-${position}-workflow`
+        : `timetravel-loop-suspend-${loopType}-${position}-workflow`;
+    const workflow = createWorkflow({
+      id,
+      inputSchema: z.object({ n: z.number() }),
+      outputSchema: z.object({ n: z.number() }),
+      steps: position === 'first' ? [call] : [prep, call],
+    });
+    const loopParent = position === 'first' ? workflow : workflow.then(prep);
+
+    if (loopType === 'dountil') {
+      loopParent
+        .dountil(call, async ({ iterationCount }) => {
+          counts.push(iterationCount);
+          return iterationCount >= 3;
+        })
+        .commit();
+    } else {
+      loopParent
+        .dowhile(call, async ({ iterationCount }) => {
+          counts.push(iterationCount);
+          return iterationCount < 3;
+        })
+        .commit();
+    }
+
+    workflows[id] = {
+      workflow,
+      call,
+      mocks: {},
+      resetMocks: () => {
+        inputs.length = 0;
+        counts.length = 0;
+        failures = 0;
+      },
+      getInputs: () => [...inputs],
+      getCounts: () => [...counts],
+    };
+  }
+
+  // Test: the same, when the loop body is a nested workflow
+  for (const loopType of ['dountil', 'dowhile'] as const) {
+    const inputs: number[] = [];
+    const counts: number[] = [];
+    let failures = 0;
+
+    const call = createStep({
+      id: 'call',
+      inputSchema: z.object({ n: z.number() }),
+      outputSchema: z.object({ n: z.number() }),
+      execute: async ({ inputData }) => {
+        inputs.push(inputData.n);
+        if (inputData.n === 1 && failures++ === 0) {
+          throw new Error('transient failure');
+        }
+        return { n: inputData.n + 1 };
+      },
+    });
+
+    const bodyId = `timetravel-loop-nested-${loopType}-body`;
+    const body = createWorkflow({
+      id: bodyId,
+      inputSchema: z.object({ n: z.number() }),
+      outputSchema: z.object({ n: z.number() }),
+      steps: [call],
+    })
+      .then(call)
+      .commit();
+
+    const id = `timetravel-loop-nested-${loopType}-workflow`;
+    const workflow = createWorkflow({
+      id,
+      inputSchema: z.object({ n: z.number() }),
+      outputSchema: z.object({ n: z.number() }),
+      steps: [body],
+    });
+    const condition = async ({ iterationCount }: { iterationCount: number }) => {
+      counts.push(iterationCount);
+      return loopType === 'dountil' ? iterationCount >= 3 : iterationCount < 3;
+    };
+    if (loopType === 'dountil') {
+      workflow.dountil(body, condition).commit();
+    } else {
+      workflow.dowhile(body, condition).commit();
+    }
+
+    workflows[id] = {
+      workflow,
+      mocks: {},
+      resetMocks: () => {
+        inputs.length = 0;
+        counts.length = 0;
+        failures = 0;
+      },
+      getInputs: () => [...inputs],
+      getCounts: () => [...counts],
+    };
+  }
+
   // Test: should throw error if trying to timetravel a workflow execution that is still running
   {
     mockRegistry.register('timetravel-error-running:step1', () => vi.fn().mockResolvedValue({ step1Result: 2 }));
@@ -1093,6 +1234,314 @@ export function createTimeTravelWorkflows(ctx: WorkflowCreatorContext) {
         },
       },
       resetMocks: () => mockRegistry.reset(),
+    };
+  }
+
+  // #29424: a run started with null or omitted input. Time travel replays the first step with
+  // the input it originally received, so the step must get that same null or undefined again.
+  {
+    const createReplayInputWorkflow = (id: string, schema: z.ZodType) => {
+      const observeInput = vi.fn();
+      const step = createStep({
+        id: 'observe',
+        inputSchema: schema,
+        outputSchema: z.object({ received: schema }),
+        execute: async ({ inputData }) => {
+          observeInput(inputData);
+          return { received: inputData };
+        },
+      });
+
+      const workflow = createWorkflow({
+        id,
+        inputSchema: schema,
+        outputSchema: z.object({ received: schema }),
+        steps: [step],
+      });
+      workflow.then(step).commit();
+
+      workflows[id] = { workflow, mocks: { observeInput }, resetMocks: () => observeInput.mockClear() };
+    };
+
+    createReplayInputWorkflow('tt-replay-nullable-input', z.string().nullable());
+    createReplayInputWorkflow('tt-replay-optional-input', z.string().optional());
+
+    // The same replay one level down: the parent's first step is a nested workflow, and time
+    // travel targets the nested workflow's first step, which receives the parent's input.
+    const createNestedReplayInputWorkflow = (id: string, schema: z.ZodType) => {
+      const observeInput = vi.fn();
+      const step = createStep({
+        id: 'observe',
+        inputSchema: schema,
+        outputSchema: z.object({ received: schema }),
+        execute: async ({ inputData }) => {
+          observeInput(inputData);
+          return { received: inputData };
+        },
+      });
+
+      const child = createWorkflow({
+        id: `${id}-child`,
+        inputSchema: schema,
+        outputSchema: z.object({ received: schema }),
+        steps: [step],
+      });
+      child.then(step).commit();
+
+      const workflow = createWorkflow({
+        id,
+        inputSchema: schema,
+        outputSchema: z.object({ received: schema }),
+        steps: [child],
+      });
+      workflow.then(child).commit();
+
+      workflows[id] = { workflow, mocks: { observeInput }, resetMocks: () => observeInput.mockClear() };
+    };
+
+    createNestedReplayInputWorkflow('tt-replay-nested-object-input', z.object({}));
+    createNestedReplayInputWorkflow('tt-replay-nested-nullable-input', z.string().nullable());
+    createNestedReplayInputWorkflow('tt-replay-nested-optional-input', z.string().optional());
+
+    // A parent whose first entry is a nested workflow, followed by a parent step that reads the
+    // parent's own input. inputData passed to time travel belongs to the nested step, not the parent.
+    {
+      const observeInput = vi.fn();
+      const observeInitData = vi.fn();
+      const schema = z.string().nullable();
+      const inner = createStep({
+        id: 'observe',
+        inputSchema: schema,
+        outputSchema: z.object({ received: schema }),
+        execute: async ({ inputData }) => {
+          observeInput(inputData);
+          return { received: inputData };
+        },
+      });
+      const child = createWorkflow({
+        id: 'tt-replay-nested-parent-input-child',
+        inputSchema: schema,
+        outputSchema: z.object({ received: schema }),
+        steps: [inner],
+      });
+      child.then(inner).commit();
+      const readInit = createStep({
+        id: 'read-init',
+        inputSchema: z.object({ received: schema }),
+        outputSchema: z.object({ init: schema }),
+        execute: async ({ getInitData }) => {
+          const init = getInitData<string | null>();
+          observeInitData(init);
+          return { init };
+        },
+      });
+      const workflow = createWorkflow({
+        id: 'tt-replay-nested-parent-input',
+        inputSchema: schema,
+        outputSchema: z.object({ init: schema }),
+        steps: [child, readInit],
+      });
+      workflow.then(child).then(readInit).commit();
+      workflows['tt-replay-nested-parent-input'] = {
+        workflow,
+        mocks: { observeInput, observeInitData },
+        resetMocks: () => {
+          observeInput.mockClear();
+          observeInitData.mockClear();
+        },
+      };
+    }
+  }
+
+  // Test: timeTravel delivers schema-valid falsy resumeData (#29390)
+  {
+    const createFalsyResumeWorkflow = (id: string, resumeSchema: z.ZodTypeAny) => {
+      mockRegistry.register(`${id}:ask`, () =>
+        vi.fn().mockImplementation(async ({ resumeData, suspend }) => {
+          if (resumeData === undefined) {
+            return suspend({ reason: 'answer required' });
+          }
+          return { answer: resumeData };
+        }),
+      );
+
+      const prep = createStep({
+        id: 'prep',
+        execute: async () => ({}),
+        inputSchema: z.object({}),
+        outputSchema: z.object({}),
+      });
+
+      const ask = createStep({
+        id: 'ask',
+        execute: async ctx => mockRegistry.get(`${id}:ask`)(ctx),
+        inputSchema: z.object({}),
+        outputSchema: z.object({ answer: z.unknown() }),
+        resumeSchema,
+      });
+
+      const workflow = createWorkflow({
+        id,
+        inputSchema: z.object({}),
+        outputSchema: z.object({ answer: z.unknown() }),
+        steps: [prep, ask],
+      });
+
+      workflow.then(prep).then(ask).commit();
+
+      workflows[id] = {
+        workflow,
+        mocks: {
+          get ask() {
+            return mockRegistry.get(`${id}:ask`);
+          },
+        },
+        resetMocks: () => mockRegistry.reset(),
+      };
+    };
+
+    createFalsyResumeWorkflow(
+      'tt-falsy-resume-workflow',
+      z.union([z.literal(false), z.literal(0), z.literal(''), z.null()]),
+    );
+    createFalsyResumeWorkflow('tt-boolean-resume-workflow', z.boolean());
+  }
+
+  // Test: timeTravel keeps the state earlier steps set (#30022)
+  // One workflow per retry outcome: the replayed charge either succeeds or fails again.
+  const createStateFromEarlierStepsWorkflow = (id: string, retrySucceeds: boolean) => {
+    const stateSchema = z.object({ order: z.number().optional() });
+    const chargeSawOrder = vi.fn();
+    const receiptSawOrder = vi.fn();
+    let chargeAttempts = 0;
+
+    const save = createStep({
+      id: 'save',
+      inputSchema: z.object({}),
+      outputSchema: z.object({}),
+      stateSchema,
+      execute: async ({ setState }) => {
+        await setState({ order: 42 });
+        return {};
+      },
+    });
+    const charge = createStep({
+      id: 'charge',
+      inputSchema: z.object({}),
+      outputSchema: z.object({}),
+      stateSchema,
+      // Storage v2 rejects the sync `state` field, so read state the way every engine supports.
+      execute: async ({ getState }) => {
+        chargeSawOrder((await getState()).order);
+        const attempt = chargeAttempts++;
+        if (attempt === 0 || !retrySucceeds) {
+          throw new Error('card declined');
+        }
+        return {};
+      },
+    });
+    const receipt = createStep({
+      id: 'receipt',
+      inputSchema: z.object({}),
+      outputSchema: z.object({ order: z.number().optional() }),
+      stateSchema,
+      execute: async ({ getState }) => {
+        const { order } = await getState();
+        receiptSawOrder(order);
+        return { order };
+      },
+    });
+
+    const workflow = createWorkflow({
+      id,
+      inputSchema: z.object({}),
+      outputSchema: z.object({ order: z.number().optional() }),
+      stateSchema,
+      steps: [save, charge, receipt],
+    });
+    workflow.then(save).then(charge).then(receipt).commit();
+
+    workflows[id] = {
+      workflow,
+      mocks: { chargeSawOrder, receiptSawOrder },
+      resetMocks: () => {
+        chargeSawOrder.mockClear();
+        receiptSawOrder.mockClear();
+        chargeAttempts = 0;
+      },
+    };
+  };
+  createStateFromEarlierStepsWorkflow('tt-state-from-earlier-steps-retry-succeeds', true);
+  createStateFromEarlierStepsWorkflow('tt-state-from-earlier-steps-retry-fails', false);
+
+  // Test: timeTravel into a nested workflow keeps the state the parent's earlier steps set (#30022)
+  {
+    const stateSchema = z.object({ order: z.number().optional() });
+    const chargeSawOrder = vi.fn();
+    const receiptSawOrder = vi.fn();
+    let chargeAttempts = 0;
+
+    const save = createStep({
+      id: 'save',
+      inputSchema: z.object({}),
+      outputSchema: z.object({}),
+      stateSchema,
+      execute: async ({ setState }) => {
+        await setState({ order: 42 });
+        return {};
+      },
+    });
+    const charge = createStep({
+      id: 'charge',
+      inputSchema: z.object({}),
+      outputSchema: z.object({}),
+      stateSchema,
+      // Storage v2 rejects the sync `state` field, so read state the way every engine supports.
+      execute: async ({ getState }) => {
+        chargeSawOrder((await getState()).order);
+        if (chargeAttempts++ === 0) {
+          throw new Error('card declined');
+        }
+        return {};
+      },
+    });
+    const payment = createWorkflow({
+      id: 'tt-state-nested-payment',
+      inputSchema: z.object({}),
+      outputSchema: z.object({}),
+      stateSchema,
+      steps: [charge],
+    });
+    payment.then(charge).commit();
+    const receipt = createStep({
+      id: 'receipt',
+      inputSchema: z.object({}),
+      outputSchema: z.object({ order: z.number().optional() }),
+      stateSchema,
+      execute: async ({ getState }) => {
+        const { order } = await getState();
+        receiptSawOrder(order);
+        return { order };
+      },
+    });
+
+    const workflow = createWorkflow({
+      id: 'tt-state-nested-checkout',
+      inputSchema: z.object({}),
+      outputSchema: z.object({ order: z.number().optional() }),
+      stateSchema,
+      steps: [save, payment, receipt],
+    });
+    workflow.then(save).then(payment).then(receipt).commit();
+
+    workflows['tt-state-nested-checkout'] = {
+      workflow,
+      mocks: { chargeSawOrder, receiptSawOrder },
+      resetMocks: () => {
+        chargeSawOrder.mockClear();
+        receiptSawOrder.mockClear();
+        chargeAttempts = 0;
+      },
     };
   }
 
@@ -1486,6 +1935,177 @@ export function createTimeTravelTests(ctx: WorkflowTestContext, registry?: Workf
       },
     );
 
+    it.skipIf(skipTests.timeTravelLoopIterationCount || !timeTravel).each([
+      ['dountil', 'first'],
+      ['dowhile', 'first'],
+      ['dountil', 'after-step'],
+      ['dowhile', 'after-step'],
+    ] as const)(
+      'should continue a %s loop (%s) iterationCount when time travelling to a failed iteration',
+      async (loopType, position) => {
+        const entry = registry![`timetravel-loop-iteration-${loopType}-${position}-workflow`]!;
+        entry.resetMocks?.();
+        const runId = randomUUID();
+
+        const failed = await execute(entry.workflow, { n: 0 }, { runId });
+        expect(failed.status).toBe('failed');
+
+        const recovered = await timeTravel!(entry.workflow, { step: 'call', runId });
+
+        expect(recovered.status).toBe('success');
+        expect(recovered.result).toEqual({ n: 3 });
+        expect(entry.getInputs()).toEqual([0, 1, 1, 2]);
+        expect(entry.getCounts()).toEqual([1, 2, 3]);
+      },
+    );
+
+    it.skipIf(skipTests.timeTravelLoopIterationCount || !timeTravel).each([
+      ['dountil', 'first'],
+      ['dowhile', 'first'],
+      ['dountil', 'after-step'],
+      ['dowhile', 'after-step'],
+    ] as const)(
+      'should continue a %s loop (%s) iterationCount when time travelling to a suspended iteration with resumeData',
+      async (loopType, position) => {
+        const entry = registry![`timetravel-loop-suspend-${loopType}-${position}-workflow`]!;
+        entry.resetMocks?.();
+        const runId = randomUUID();
+
+        const suspended = await execute(entry.workflow, { n: 0 }, { runId });
+        expect(suspended.status).toBe('suspended');
+
+        const resumed = await timeTravel!(entry.workflow, { step: 'call', runId, resumeData: { approved: true } });
+
+        expect(resumed.status).toBe('success');
+        expect(resumed.result).toEqual({ n: 3 });
+        expect(entry.getInputs()).toEqual([0, 1, 1, 2]);
+        expect(entry.getCounts()).toEqual([1, 2, 3]);
+      },
+    );
+
+    it.skipIf(skipTests.timeTravelLoopIterationCount || !timeTravel).each(['dountil', 'dowhile'] as const)(
+      'should continue a %s loop iterationCount when time travelling into a failed nested workflow iteration',
+      async loopType => {
+        const entry = registry![`timetravel-loop-nested-${loopType}-workflow`]!;
+        entry.resetMocks?.();
+        const runId = randomUUID();
+
+        const failed = await execute(entry.workflow, { n: 0 }, { runId });
+        expect(failed.status).toBe('failed');
+
+        const recovered = await timeTravel!(entry.workflow, {
+          step: [`timetravel-loop-nested-${loopType}-body`, 'call'],
+          runId,
+        });
+
+        expect(recovered.status).toBe('success');
+        expect(recovered.result).toEqual({ n: 3 });
+        expect(entry.getInputs()).toEqual([0, 1, 1, 2]);
+        expect(entry.getCounts()).toEqual([1, 2, 3]);
+      },
+    );
+
+    it.skipIf(skipTests.timeTravelLoopIterationCount || !timeTravel).each(['dountil', 'dowhile'] as const)(
+      'should feed a %s loop the caller-supplied previous step output when time travelling to a failed iteration',
+      async loopType => {
+        const entry = registry![`timetravel-loop-iteration-${loopType}-after-step-workflow`]!;
+        entry.resetMocks?.();
+        const runId = randomUUID();
+
+        const failed = await execute(entry.workflow, { n: 0 }, { runId });
+        expect(failed.status).toBe('failed');
+
+        const recovered = await timeTravel!(entry.workflow, {
+          step: 'call',
+          runId,
+          context: {
+            prep: {
+              payload: { n: 0 },
+              startedAt: Date.now(),
+              status: 'success',
+              output: { n: 10 },
+              endedAt: Date.now(),
+            },
+          },
+        });
+
+        expect(recovered.status).toBe('success');
+        expect(recovered.result).toEqual({ n: 12 });
+        expect(entry.getInputs()).toEqual([0, 1, 10, 11]);
+        expect(entry.getCounts()).toEqual([1, 2, 3]);
+      },
+    );
+
+    it.skipIf(skipTests.timeTravelLoopIterationCount || !timeTravel).each(['dountil', 'dowhile'] as const)(
+      'should replay a whole %s loop when time travelling to the body of a completed loop',
+      async loopType => {
+        const entry = registry![`timetravel-loop-iteration-${loopType}-after-step-workflow`]!;
+        entry.resetMocks?.();
+        const runId = randomUUID();
+
+        const completed = await execute(entry.workflow, { n: 5 }, { runId });
+        expect(completed.status).toBe('success');
+        expect(completed.result).toEqual({ n: 8 });
+
+        entry.resetMocks?.();
+        const replayed = await timeTravel!(entry.workflow, { step: 'call', runId, inputData: { n: 100 } });
+
+        expect(replayed.status).toBe('success');
+        expect(replayed.result).toEqual({ n: 103 });
+        expect(entry.getInputs()).toEqual([100, 101, 102]);
+        expect(entry.getCounts()).toEqual([1, 2, 3]);
+      },
+    );
+
+    it.skipIf(skipTests.timeTravelLoopIterationCount || !timeTravel).each(['dountil', 'dowhile'] as const)(
+      'should replay a whole %s loop when time travelling to a step before a suspended loop',
+      async loopType => {
+        const entry = registry![`timetravel-loop-suspend-${loopType}-after-step-workflow`]!;
+        entry.resetMocks?.();
+        const runId = randomUUID();
+
+        const suspended = await execute(entry.workflow, { n: 0 }, { runId });
+        expect(suspended.status).toBe('suspended');
+
+        entry.resetMocks?.();
+        // The loop restarts from its first iteration, so it suspends again at n = 1 on iteration 2.
+        const replayed = await timeTravel!(entry.workflow, { step: 'prep', runId });
+
+        expect(replayed.status).toBe('suspended');
+        expect(entry.getInputs()).toEqual([0, 1]);
+        expect(entry.getCounts()).toEqual([1]);
+      },
+    );
+
+    it.skipIf(skipTests.timeTravelLoopIterationCount || !timeTravel).each([0, -20, 1.5])(
+      'should reject a caller-supplied loop iterationCount of %s',
+      async iterationCount => {
+        const entry = registry!['timetravel-loop-iteration-dountil-after-step-workflow']!;
+        entry.resetMocks?.();
+        const runId = randomUUID();
+
+        const failed = await execute(entry.workflow, { n: 0 }, { runId });
+        expect(failed.status).toBe('failed');
+
+        await expect(
+          timeTravel!(entry.workflow, {
+            step: 'call',
+            runId,
+            context: {
+              call: {
+                payload: { n: 1 },
+                startedAt: Date.now(),
+                status: 'failed',
+                error: 'transient failure',
+                endedAt: Date.now(),
+                metadata: { iterationCount },
+              } as any,
+            },
+          }),
+        ).rejects.toThrow(/iterationCount/);
+      },
+    );
+
     it.skipIf(skipTests.timeTravelPreviousRunPerStep || !timeTravel)(
       'should timeTravel previously ran workflow with perStep',
       async () => {
@@ -1739,5 +2359,282 @@ export function createTimeTravelTests(ctx: WorkflowTestContext, registry?: Workf
         expect(mocks.promptAgent).toHaveBeenCalledTimes(2);
       },
     );
+
+    // #29424: the evented engine replayed a stored null or undefined step input as {}, so the
+    // step's inputSchema rejected it on time travel even though the original run accepted it.
+    describe.skipIf(skipTests.timeTravelPreviousRun || !timeTravel)(
+      'time travel replays a null or omitted workflow input (#29424)',
+      () => {
+        const uniqueRunId = (prefix: string) => `${prefix}-${Date.now()}-${Math.random().toString(36).substring(7)}`;
+
+        it('replays explicit null input under a nullable inputSchema', async () => {
+          const { workflow, mocks, resetMocks } = registry!['tt-replay-nullable-input']!;
+          resetMocks?.();
+          const runId = uniqueRunId('tt-replay-null');
+
+          const started = await execute(workflow, null, { runId });
+          expect(started.status).toBe('success');
+
+          const replayed = await timeTravel!(workflow, { step: 'observe', runId });
+
+          expect(replayed.status).toBe('success');
+          expect(replayed.result).toEqual({ received: null });
+          expect(mocks.observeInput.mock.calls).toEqual([[null], [null]]);
+        });
+
+        it('replays omitted input under an optional inputSchema', async () => {
+          const { workflow, mocks, resetMocks } = registry!['tt-replay-optional-input']!;
+          resetMocks?.();
+          const runId = uniqueRunId('tt-replay-omitted');
+
+          const started = await execute(workflow, undefined, { runId });
+          expect(started.status).toBe('success');
+
+          const replayed = await timeTravel!(workflow, { step: 'observe', runId });
+
+          expect(replayed.status).toBe('success');
+          expect(mocks.observeInput.mock.calls).toEqual([[undefined], [undefined]]);
+        });
+
+        it('uses new inputData passed to time travel over the stored null input', async () => {
+          const { workflow, mocks, resetMocks } = registry!['tt-replay-nullable-input']!;
+          resetMocks?.();
+          const runId = uniqueRunId('tt-replay-override');
+
+          const started = await execute(workflow, null, { runId });
+          expect(started.status).toBe('success');
+
+          const replayed = await timeTravel!(workflow, { step: 'observe', runId, inputData: 'replayed' });
+
+          expect(replayed.status).toBe('success');
+          expect(replayed.result).toEqual({ received: 'replayed' });
+          expect(mocks.observeInput.mock.calls).toEqual([[null], ['replayed']]);
+        });
+
+        it('uses an explicit null inputData passed to time travel over a stored value', async () => {
+          const { workflow, mocks, resetMocks } = registry!['tt-replay-nullable-input']!;
+          resetMocks?.();
+          const runId = uniqueRunId('tt-replay-null-override');
+
+          const started = await execute(workflow, 'stored', { runId });
+          expect(started.status).toBe('success');
+
+          const replayed = await timeTravel!(workflow, { step: 'observe', runId, inputData: null });
+
+          expect(replayed.status).toBe('success');
+          expect(replayed.result).toEqual({ received: null });
+          expect(mocks.observeInput.mock.calls).toEqual([['stored'], [null]]);
+        });
+
+        it.each([{ override: 'new' }, { override: null }])(
+          'keeps the parent input when inputData $override targets a nested first step',
+          async ({ override }) => {
+            const { workflow, mocks, resetMocks } = registry!['tt-replay-nested-parent-input']!;
+            resetMocks?.();
+            const runId = uniqueRunId('tt-replay-nested-parent');
+
+            const started = await execute(workflow, 'stored', { runId });
+            expect(started.status).toBe('success');
+
+            const replayed = await timeTravel!(workflow, {
+              step: 'tt-replay-nested-parent-input-child.observe',
+              runId,
+              inputData: override,
+            });
+
+            expect(replayed.status).toBe('success');
+            expect(mocks.observeInput.mock.calls).toEqual([['stored'], [override]]);
+            expect(mocks.observeInitData.mock.calls).toEqual([['stored'], ['stored']]);
+          },
+        );
+
+        it.each([
+          { id: 'tt-replay-nested-object-input', input: {} },
+          { id: 'tt-replay-nested-nullable-input', input: null },
+          { id: 'tt-replay-nested-optional-input', input: undefined },
+        ])('replays $input into the first step of a nested workflow ($id)', async ({ id, input }) => {
+          const { workflow, mocks, resetMocks } = registry![id]!;
+          resetMocks?.();
+          const runId = uniqueRunId(id);
+
+          const started = await execute(workflow, input, { runId });
+          expect(started.status).toBe('success');
+
+          const replayed = await timeTravel!(workflow, { step: `${id}-child.observe`, runId });
+
+          expect(replayed.status).toBe('success');
+          expect(mocks.observeInput.mock.calls).toEqual([[input], [input]]);
+        });
+      },
+    );
+
+    // A checkout saves the order in workflow state, then the charge fails. Recovering with timeTravel to the
+    // charge must replay it with the saved order, not the run's initialState, whether the retried charge
+    // succeeds or is declined again, and the run's returned state must keep the saved order. The evented
+    // engine records mid-run state in the snapshot's `context.__state` and leaves `value` at the start state,
+    // and time travel only read `value`. (#30022)
+    it.skipIf(skipTests.timeTravelPreviousRun || !timeTravel).each([
+      { retry: 'succeeds', status: 'success', receiptCalls: [[42]] },
+      { retry: 'fails', status: 'failed', receiptCalls: [] },
+    ] as const)(
+      'replays a failed step with the state the earlier steps set when the retry $retry (#30022)',
+      async ({ retry, status, receiptCalls }) => {
+        const { workflow, mocks, resetMocks } = registry![`tt-state-from-earlier-steps-retry-${retry}`]!;
+        resetMocks?.();
+        const runId = `tt-state-from-earlier-steps-${retry}-${Date.now()}-${Math.random().toString(36).substring(7)}`;
+
+        const started = await execute(workflow, {}, { runId, initialState: { order: 7 } });
+        expect(started.status).toBe('failed');
+        expect(mocks.chargeSawOrder.mock.calls).toEqual([[42]]);
+
+        const replayed = await timeTravel!(workflow, {
+          step: 'charge',
+          runId,
+          outputOptions: { includeState: true },
+        });
+
+        expect(replayed.status).toBe(status);
+        expect(mocks.chargeSawOrder.mock.calls).toEqual([[42], [42]]);
+        expect(mocks.receiptSawOrder.mock.calls).toEqual(receiptCalls);
+        expect(replayed.state).toEqual({ order: 42 });
+        if (replayed.status === 'success') {
+          expect(replayed.result).toEqual({ order: 42 });
+        } else {
+          // A second recovery reads the snapshot the first time-travel run wrote.
+          const replayedAgain = await timeTravel!(workflow, {
+            step: 'charge',
+            runId,
+            outputOptions: { includeState: true },
+          });
+          expect(replayedAgain.status).toBe('failed');
+          expect(mocks.chargeSawOrder.mock.calls).toEqual([[42], [42], [42]]);
+          expect(mocks.receiptSawOrder).not.toHaveBeenCalled();
+          expect(replayedAgain.state).toEqual({ order: 42 });
+        }
+      },
+    );
+
+    // An explicit initialState passed to timeTravel still overrides the state the earlier steps saved,
+    // which is the workaround the #30022 report names. (#30022)
+    it.skipIf(skipTests.timeTravelPreviousRun || !timeTravel)(
+      'replays a failed step with an explicit initialState when one is passed (#30022)',
+      async () => {
+        const { workflow, mocks, resetMocks } = registry!['tt-state-from-earlier-steps-retry-succeeds']!;
+        resetMocks?.();
+        const runId = `tt-state-explicit-initial-${Date.now()}-${Math.random().toString(36).substring(7)}`;
+
+        const started = await execute(workflow, {}, { runId, initialState: { order: 7 } });
+        expect(started.status).toBe('failed');
+
+        const replayed = await timeTravel!(workflow, {
+          step: 'charge',
+          runId,
+          initialState: { order: 99 },
+          outputOptions: { includeState: true },
+        });
+
+        expect(replayed.status).toBe('success');
+        expect(mocks.chargeSawOrder.mock.calls).toEqual([[42], [99]]);
+        expect(mocks.receiptSawOrder.mock.calls).toEqual([[99]]);
+        expect(replayed.state).toEqual({ order: 99 });
+      },
+    );
+
+    // The same checkout with the charge inside a nested payment workflow. Recovering with timeTravel to the
+    // nested charge must replay it with the order the parent's earlier step saved, and the parent's returned
+    // state must keep it. The evented engine seeds the child replay from the parent's replay state, which
+    // comes from the same snapshot read as the top-level case. (#30022)
+    it.skipIf(skipTests.timeTravelPreviousRun || skipTests.timeTravelNested || !timeTravel)(
+      'replays a failed nested step with the state the parent steps set (#30022)',
+      async () => {
+        const { workflow, mocks, resetMocks } = registry!['tt-state-nested-checkout']!;
+        resetMocks?.();
+        const runId = `tt-state-nested-${Date.now()}-${Math.random().toString(36).substring(7)}`;
+
+        const started = await execute(workflow, {}, { runId, initialState: { order: 7 } });
+        expect(started.status).toBe('failed');
+        expect(mocks.chargeSawOrder.mock.calls).toEqual([[42]]);
+
+        const replayed = await timeTravel!(workflow, {
+          step: 'tt-state-nested-payment.charge',
+          runId,
+          outputOptions: { includeState: true },
+        });
+
+        expect(replayed.status).toBe('success');
+        expect(mocks.chargeSawOrder.mock.calls).toEqual([[42], [42]]);
+        expect(mocks.receiptSawOrder.mock.calls).toEqual([[42]]);
+        expect(replayed.state).toEqual({ order: 42 });
+        if (replayed.status === 'success') {
+          expect(replayed.result).toEqual({ order: 42 });
+        }
+      },
+    );
+
+    // A user answers a suspended step with a value that is valid for its
+    // resumeSchema but falsy. timeTravel used to drop these because resume data
+    // was checked by truthiness instead of presence. (#29390)
+    describe('timeTravel with falsy resumeData (#29390)', () => {
+      const startSuspendedRun = async (workflowId: string) => {
+        const { workflow, mocks, resetMocks } = registry![workflowId]!;
+        resetMocks?.();
+        const runId = `${workflowId}-${Date.now()}-${Math.random().toString(36).substring(7)}`;
+
+        const started = await execute(workflow, {}, { runId });
+        expect(started.steps['ask']?.status).toBe('suspended');
+        resetMocks?.();
+
+        const resumeDataSeenByAsk = () => mocks.ask.mock.calls.map(([stepContext]: any[]) => stepContext.resumeData);
+        return { workflow, runId, resumeDataSeenByAsk };
+      };
+
+      const falsyAnswers = [
+        { label: 'false', value: false },
+        { label: '0', value: 0 },
+        { label: "''", value: '' },
+        { label: 'null', value: null },
+      ];
+
+      for (const { label, value } of falsyAnswers) {
+        for (const step of ['ask', 'prep']) {
+          it.skipIf(skipTests.timeTravelSuspended || !timeTravel)(
+            `should deliver ${label} to the suspended step when time traveling from ${step}`,
+            async () => {
+              const { workflow, runId, resumeDataSeenByAsk } = await startSuspendedRun('tt-falsy-resume-workflow');
+
+              const result = await timeTravel!(workflow, { step, runId, resumeData: value });
+
+              expect(resumeDataSeenByAsk()).toEqual([value]);
+              expect(result.status).toBe('success');
+              expect(result.result).toEqual({ answer: value });
+            },
+          );
+        }
+      }
+
+      it.skipIf(skipTests.timeTravelSuspended || !timeTravel)(
+        'should leave the step suspended when time travel omits resumeData',
+        async () => {
+          const { workflow, runId, resumeDataSeenByAsk } = await startSuspendedRun('tt-boolean-resume-workflow');
+
+          const result = await timeTravel!(workflow, { step: 'ask', runId });
+
+          expect(resumeDataSeenByAsk()).toEqual([undefined]);
+          expect(['paused', 'suspended']).toContain(result.status);
+        },
+      );
+
+      it.skipIf(skipTests.timeTravelSuspended || !timeTravel)(
+        'should not deliver a falsy value that fails the resumeSchema',
+        async () => {
+          const { workflow, runId, resumeDataSeenByAsk } = await startSuspendedRun('tt-boolean-resume-workflow');
+
+          const result = await timeTravel!(workflow, { step: 'ask', runId, resumeData: 0 });
+
+          expect(resumeDataSeenByAsk()).toEqual([undefined]);
+          expect(['paused', 'suspended']).toContain(result.status);
+        },
+      );
+    });
   });
 }

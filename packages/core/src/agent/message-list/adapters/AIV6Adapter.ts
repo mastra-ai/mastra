@@ -13,8 +13,8 @@ import type {
 import type { AIV5Type, AIV6Type, MessageSource } from '../types';
 import {
   getResponseResultProviderMetadata,
-  omitResponseResultItemIds,
-  preserveResponseItemIdsOnMerge,
+  omitResultSideMetadata,
+  mergeToolResultProviderMetadata,
 } from '../utils/response-item-metadata';
 import { sanitizeToolName } from '../utils/tool-name';
 import { unwrapLegacyToolOutput } from '../utils/unwrap-legacy-tool-output';
@@ -101,18 +101,8 @@ function mergeToolUIPartProviderMetadata(
 
   // Merge per provider namespace so a result that only sets `mastra.modelOutput` keeps
   // the call-time keys sitting beside it.
-  const merged: AIV6Type.ProviderMetadata = { ...callMetadata };
-  for (const [providerKey, resultValue] of Object.entries(resultMetadata)) {
-    const callValue = merged[providerKey];
-    merged[providerKey] = callValue ? { ...callValue, ...resultValue } : resultValue;
-  }
-
   return toMastraProviderMetadata(
-    preserveResponseItemIdsOnMerge(
-      callMetadata as Record<string, unknown>,
-      resultMetadata as Record<string, unknown>,
-      merged as Record<string, unknown>,
-    ) as AIV6Type.ProviderMetadata,
+    mergeToolResultProviderMetadata(callMetadata, resultMetadata) as AIV6Type.ProviderMetadata,
   );
 }
 
@@ -175,6 +165,15 @@ function normalizeV6PartForV5Bridge(part: AIV6Type.UIMessage['parts'][number]): 
   }
 
   return part as unknown as AIV5Type.UIMessage['parts'][number];
+}
+
+/** Part types `fromUIMessage` maps: its own tool and source-document handling plus what the v5 bridge keeps. */
+function isMappedV6UIPart(part: { type: string }): boolean {
+  return (
+    AIV6.isToolUIPart(part as AIV6Type.UIMessage['parts'][number]) ||
+    part.type.startsWith('data-') ||
+    ['text', 'reasoning', 'file', 'source-url', 'source-document', 'step-start', 'error'].includes(part.type)
+  );
 }
 
 function getSuspendedToolCallId(part: { type: string }): string | undefined {
@@ -451,11 +450,17 @@ export class AIV6Adapter {
   }
 
   static fromUIMessage(uiMsg: AIV6Type.UIMessage): MastraDBMessage {
-    const compatibleParts = uiMsg.parts.filter(part => {
-      if (part.type === 'source-document') return false;
-      if (AIV6.isToolUIPart(part)) return false;
-      return true;
-    });
+    // Parts are paired with the v5 bridge output by index below, so drop the ones the bridge would drop
+    // first: part types it doesn't map (e.g. `steering-message` from a newer `ai`, #29575) and, like its
+    // filterEmptyTextParts, empty text unless nothing else is left. Otherwise every later part shifts.
+    const isBridgePart = (part: AIV6Type.UIMessage['parts'][number]) =>
+      part.type !== 'source-document' && !AIV6.isToolUIPart(part);
+    const isEmptyText = (part: AIV6Type.UIMessage['parts'][number]) => part.type === 'text' && part.text === '';
+    const mappedParts = uiMsg.parts.filter(isMappedV6UIPart);
+    const dropEmptyText = mappedParts.some(part => isBridgePart(part) && !isEmptyText(part));
+    uiMsg = { ...uiMsg, parts: dropEmptyText ? mappedParts.filter(part => !isEmptyText(part)) : mappedParts };
+
+    const compatibleParts = uiMsg.parts.filter(isBridgePart);
 
     const baseDb = AIV5Adapter.fromUIMessage({
       ...uiMsg,
@@ -624,7 +629,7 @@ export class AIV6Adapter {
           // below), so the internal key must not ride along on the public call
           // metadata — v6's own convertToModelMessages would forward it to the
           // provider as `providerOptions.openai.resultItemId`.
-          callProviderMetadata: omitResponseResultItemIds(
+          callProviderMetadata: omitResultSideMetadata(
             part.providerMetadata as Record<string, unknown> | undefined,
           ) as typeof part.providerMetadata,
           title: part.title,

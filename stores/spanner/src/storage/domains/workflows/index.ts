@@ -1,4 +1,5 @@
 import type { Database, Transaction } from '@google-cloud/spanner';
+import { restoreToolArgsOrder, saveToolArgsOrder } from '@internal/core/tool-args-order';
 import { ErrorCategory, ErrorDomain, MastraError } from '@mastra/core/error';
 import {
   createStorageErrorId,
@@ -14,6 +15,7 @@ import {
   executeRetentionPrune,
   resolveRetentionTargets,
   retentionCutoffMs,
+  mergeWorkflowStepResult,
 } from '@mastra/core/storage';
 import type {
   ClaimRunOwnershipInput,
@@ -45,6 +47,50 @@ const RUN_ID = quoteIdent('runId', 'column name');
 const OWNER_ID = quoteIdent('ownerId', 'column name');
 const LEASE_EXPIRES_AT = quoteIdent('leaseExpiresAt', 'column name');
 const UPDATED_AT = quoteIdent('updatedAt', 'column name');
+
+const SNAPSHOT = quoteIdent('snapshot', 'column name');
+
+/**
+ * Columns of a `listWorkflowRuns({ summary: true })` row: the snapshot fields a summary returns
+ * are read in SQL, so the snapshot itself is never sent.
+ */
+const WORKFLOW_SUMMARY_COLUMNS = [
+  quoteIdent('workflow_name', 'column name'),
+  quoteIdent('run_id', 'column name'),
+  quoteIdent('resourceId', 'column name'),
+  quoteIdent('createdAt', 'column name'),
+  quoteIdent('updatedAt', 'column name'),
+  `JSON_VALUE(${SNAPSHOT}, '$.status') AS summaryStatus`,
+  `JSON_VALUE(${SNAPSHOT}, '$.timestamp') AS summaryTimestamp`,
+  `JSON_VALUE(${SNAPSHOT}, '$.parentWorkflow.workflowId') AS summaryParentWorkflowId`,
+  `JSON_VALUE(${SNAPSHOT}, '$.parentWorkflow.runId') AS summaryParentRunId`,
+].join(', ');
+
+/** Spanner's JSON type sorts keys, so tool call arguments are saved with their key order. */
+const toSnapshotJson = (snapshot: WorkflowRunState) => JSON.stringify(snapshot, saveToolArgsOrder);
+
+/**
+ * The reduced snapshot of a summary row: `status` and `timestamp` when set, and `parentWorkflow`
+ * only when both of its IDs are non-empty strings.
+ */
+function summarySnapshot(row: Record<string, any>): WorkflowRunState {
+  const snapshot: Record<string, unknown> = {};
+
+  if (row.summaryStatus !== null && row.summaryStatus !== undefined) {
+    snapshot.status = row.summaryStatus;
+  }
+
+  if (row.summaryTimestamp !== null && row.summaryTimestamp !== undefined) {
+    snapshot.timestamp = Number(row.summaryTimestamp);
+  }
+
+  const { summaryParentWorkflowId: workflowId, summaryParentRunId: runId } = row;
+  if (typeof workflowId === 'string' && workflowId !== '' && typeof runId === 'string' && runId !== '') {
+    snapshot.parentWorkflow = { workflowId, runId };
+  }
+
+  return snapshot as unknown as WorkflowRunState;
+}
 
 type RunOwnerRow = {
   generation: number | string;
@@ -367,10 +413,13 @@ export class WorkflowsSpanner extends WorkflowsStorage {
     }
   }
 
-  /** Decodes a raw Spanner snapshot row into the public `WorkflowRun` shape. */
-  private parseWorkflowRun(row: Record<string, any>): WorkflowRun {
+  /**
+   * Decodes a raw Spanner snapshot row into the public `WorkflowRun` shape. With `summary`, the
+   * row has the `WORKFLOW_SUMMARY_COLUMNS` columns instead of the snapshot.
+   */
+  private parseWorkflowRun(row: Record<string, any>, { summary }: { summary?: boolean } = {}): WorkflowRun {
     const transformed = transformFromSpannerRow<Record<string, any>>({ tableName: TABLE_WORKFLOW_SNAPSHOT, row });
-    let snapshot: WorkflowRunState | string = transformed.snapshot;
+    let snapshot: WorkflowRunState | string = summary ? summarySnapshot(transformed) : transformed.snapshot;
     if (typeof snapshot === 'string') {
       try {
         snapshot = JSON.parse(snapshot) as WorkflowRunState;
@@ -381,7 +430,7 @@ export class WorkflowsSpanner extends WorkflowsStorage {
     return {
       workflowName: transformed.workflow_name,
       runId: transformed.run_id,
-      snapshot,
+      snapshot: restoreToolArgsOrder(snapshot),
       createdAt: transformed.createdAt,
       updatedAt: transformed.updatedAt,
       resourceId: transformed.resourceId,
@@ -434,7 +483,7 @@ export class WorkflowsSpanner extends WorkflowsStorage {
                 workflow_name: workflowName,
                 run_id: runId,
                 resourceId: resolvedResourceId,
-                snapshot,
+                snapshot: toSnapshotJson(snapshot),
                 createdAt: resolvedCreatedAt,
                 updatedAt: updatedAt ?? now,
               },
@@ -477,7 +526,7 @@ export class WorkflowsSpanner extends WorkflowsStorage {
         keys: { workflow_name: workflowName, run_id: runId },
       });
       if (!result) return null;
-      return result.snapshot as WorkflowRunState;
+      return restoreToolArgsOrder(result.snapshot as WorkflowRunState);
     } catch (error) {
       throw new MastraError(
         {
@@ -546,13 +595,11 @@ export class WorkflowsSpanner extends WorkflowsStorage {
               } as WorkflowRunState;
             } else {
               const raw = existing.snapshot;
-              snapshot = (typeof raw === 'string' ? JSON.parse(raw) : raw) as WorkflowRunState;
+              snapshot = restoreToolArgsOrder((typeof raw === 'string' ? JSON.parse(raw) : raw) as WorkflowRunState);
             }
-            snapshot.context[stepId] = result;
-            if (state !== undefined) {
-              (snapshot.context as Record<string, unknown>).__state = state;
-            }
-            snapshot.requestContext = { ...snapshot.requestContext, ...requestContext };
+            // Concurrent foreach items each write the whole output array with only their own item set,
+            // so merge into the stored result instead of replacing it.
+            mergeWorkflowStepResult({ snapshot, stepId, result, requestContext, state });
             const now = new Date();
             const resolvedCreatedAt = existing?.createdAt
               ? new Date(existing.createdAt instanceof Date ? existing.createdAt.getTime() : existing.createdAt)
@@ -562,7 +609,7 @@ export class WorkflowsSpanner extends WorkflowsStorage {
               record: {
                 workflow_name: workflowName,
                 run_id: runId,
-                snapshot,
+                snapshot: toSnapshotJson(snapshot),
                 createdAt: resolvedCreatedAt,
                 updatedAt: now,
               },
@@ -628,7 +675,9 @@ export class WorkflowsSpanner extends WorkflowsStorage {
               return;
             }
             const raw = existing.snapshot;
-            const snapshot = (typeof raw === 'string' ? JSON.parse(raw) : raw) as WorkflowRunState;
+            const snapshot = restoreToolArgsOrder(
+              (typeof raw === 'string' ? JSON.parse(raw) : raw) as WorkflowRunState,
+            );
             if (!snapshot || !snapshot.context) {
               await tx.commit();
               throw new MastraError(
@@ -651,7 +700,7 @@ export class WorkflowsSpanner extends WorkflowsStorage {
             await this.db.update({
               tableName: TABLE_WORKFLOW_SNAPSHOT,
               keys: { workflow_name: workflowName, run_id: runId },
-              data: { snapshot: updated, updatedAt: new Date() },
+              data: { snapshot: toSnapshotJson(updated), updatedAt: new Date() },
               transaction: tx,
             });
             await tx.commit();
@@ -762,7 +811,10 @@ export class WorkflowsSpanner extends WorkflowsStorage {
     }
   }
 
-  /** Paginated listing with optional workflowName, status, resourceId, and date-range filters. */
+  /**
+   * Paginated listing with optional workflowName, status, resourceId, and date-range filters.
+   * With `summary`, each run's snapshot holds only `status`, `timestamp` and `parentWorkflow`.
+   */
   async listWorkflowRuns({
     workflowName,
     fromDate,
@@ -771,6 +823,7 @@ export class WorkflowsSpanner extends WorkflowsStorage {
     perPage,
     resourceId,
     status,
+    summary,
   }: StorageListWorkflowRunsInput = {}): Promise<WorkflowRuns> {
     try {
       const conditions: string[] = [];
@@ -833,7 +886,7 @@ export class WorkflowsSpanner extends WorkflowsStorage {
         total = Number((countRows as Array<{ count: number | string }>)[0]?.count ?? 0);
       }
 
-      let sql = `SELECT * FROM ${tableName} ${whereSql} ORDER BY ${quoteIdent('createdAt', 'column name')} DESC, ${quoteIdent('run_id', 'column name')} DESC`;
+      let sql = `SELECT ${summary ? WORKFLOW_SUMMARY_COLUMNS : '*'} FROM ${tableName} ${whereSql} ORDER BY ${quoteIdent('createdAt', 'column name')} DESC, ${quoteIdent('run_id', 'column name')} DESC`;
       if (usePagination) {
         const normalized = normalizePerPage(perPage, Number.MAX_SAFE_INTEGER);
         const offset = page! * normalized;
@@ -842,7 +895,7 @@ export class WorkflowsSpanner extends WorkflowsStorage {
         params.offset = offset;
       }
       const [rows] = await this.database.run({ sql, params, types, json: true });
-      const runs = (rows as Array<Record<string, any>>).map(r => this.parseWorkflowRun(r));
+      const runs = (rows as Array<Record<string, any>>).map(r => this.parseWorkflowRun(r, { summary }));
       return { runs, total: total || runs.length };
     } catch (error) {
       throw new MastraError(

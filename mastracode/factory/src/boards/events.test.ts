@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { composeEventRule, recordExplicitRuleOverrides, selectEventRule } from '../rules/event-rules.js';
+import { composeEventRule, selectEventRule } from '../rules/event-rules.js';
 import { BoardDefinitionError, defineBoard } from './define-board.js';
 import { createBoardRegistry } from './registry.js';
 import { boardEventHandlers, eventBoardId, rulePhaseContext } from './semantics.js';
@@ -45,22 +45,14 @@ describe('selectEventRule', () => {
   const base = vi.fn(() => ({ type: 'notify', idempotencyKey: 'base' }) as never);
 
   it('uses the default when the board says nothing', () => {
-    const rules = recordExplicitRuleOverrides(Object.freeze({ issueClosed: base }), undefined);
+    const rules = Object.freeze({ issueClosed: base });
     expect(selectEventRule(rules, undefined, 'issueClosed')).toBe(base);
     expect(selectEventRule(rules, {}, 'issueClosed')).toBe(base);
   });
 
   it('switches the default off for a board that declares null', () => {
-    const rules = recordExplicitRuleOverrides(Object.freeze({ issueClosed: base }), undefined);
+    const rules = Object.freeze({ issueClosed: base });
     expect(selectEventRule(rules, { issueClosed: null }, 'issueClosed')).toBeNull();
-  });
-
-  it('keeps a handler the deployment set explicitly on the integration ahead of the board', () => {
-    const explicit = () => undefined;
-    const rules = recordExplicitRuleOverrides(Object.freeze({ issueClosed: explicit }), { issueClosed: explicit });
-    expect(selectEventRule(rules, { issueClosed: null }, 'issueClosed')).toBe(explicit);
-    const disabled = recordExplicitRuleOverrides(Object.freeze({ issueClosed: null }), { issueClosed: null });
-    expect(selectEventRule(disabled, { issueClosed: () => undefined }, 'issueClosed')).toBeNull();
   });
 
   it('falls through to the default when the board handler returns no decision', async () => {
@@ -113,7 +105,6 @@ describe('rulePhaseContext', () => {
       id: 'queued',
       kind: 'resting',
       nextPhases: ['shipping', 'shipped'],
-      outcomes: ['ship', 'skip'],
     });
     expect(rulePhaseContext(boards, item(['shipping']))).toEqual({
       id: 'shipping',
@@ -121,15 +112,13 @@ describe('rulePhaseContext', () => {
       context: 'release',
       role: 'release',
       nextPhases: ['shipped'],
-      outcomes: [],
     });
-    // Work declares nextPhases and no outcome names, so rules test the targets through nextPhases.
+    // Phases carry no outcome names, so rules test the targets through nextPhases.
     expect(rulePhaseContext(boards, item(['execute'], null))).toMatchObject({
       kind: 'working',
       context: 'work',
       role: 'work',
-      outcomes: [],
-      nextPhases: expect.arrayContaining(['review', 'done', 'canceled']),
+      nextPhases: expect.arrayContaining(['pr-review', 'done', 'canceled']),
     });
   });
 

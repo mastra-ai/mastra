@@ -1,15 +1,19 @@
 import type { MessageMetadata, SuspendedToolMetadata, ToolApprovalMetadata } from '../messages/message-metadata';
 import type { ToolPartFields } from '../messages/renderers/tool-part';
 import { isRecord } from '../messages/signal-data';
-import { KNOWLEDGE_TOOLS, knowledgeCard } from './badges/knowledge-tool-badge';
+import { knowledgeCard } from './badges/knowledge-card';
+import { KNOWLEDGE_TOOLS } from './badges/knowledge-card-data';
+import { sandboxExit } from './badges/workspace-data-parts';
 import { getCodeModeCall } from './code-mode';
 import { CONNECT_PROMPT_TOOL_NAME } from './connect-prompt-tool-id';
+import { credentialAnswerText, credentialRequest, REQUEST_CREDENTIAL_TOOL_NAME } from './credential-request';
 import { suspendedMcpInputRequest } from './mcp-input-request';
 import { SUBMIT_PLAN_TOOL_ID } from './submit-plan-tool-id';
+import type { DataMessagePart } from './tool-card';
 import { WORKSPACE_TOOLS } from './workspace-tool-constants';
 import { isConnectPromptPayload } from '@/domains/connect/types';
 import type { ActivityStatus } from '@/ds/components/ai/activity';
-import { isTaskTool } from '@/ds/components/ai/tool-call';
+import { exitedWithFailure, isTaskTool } from '@/ds/components/ai/tool-call';
 
 /** Which card draws a call. Decided once, shared by the dispatcher and the fold. */
 export type ToolCardKind =
@@ -17,6 +21,8 @@ export type ToolCardKind =
   | 'observation'
   | 'ask_user'
   | 'connect_prompt'
+  | 'credential_request'
+  | 'credential_answer'
   | 'submit_plan'
   | 'mcp_input_request'
   | 'background'
@@ -63,15 +69,43 @@ export const isSettledState = (state: string | undefined): boolean =>
 export const isDeferredCall = (backgroundTaskId: string | undefined, backgroundTaskStatus: string | undefined) =>
   backgroundTaskId !== undefined && backgroundTaskStatus !== 'completed' && backgroundTaskStatus !== 'failed';
 
-/** A call neither settled nor carried by a live run reads as idle, so stale history never shimmers. */
-export function badgeStatus(state: string | undefined, chatRunning: boolean): ActivityStatus {
-  if (state === 'output-error') return 'error';
-  if (isSettledState(state) || !chatRunning) return 'idle';
+interface StatusCall {
+  toolName: string;
+  toolCallId: string;
+  state?: string;
+}
+
+/**
+ * A call that threw, or a command that exited non-zero, failed. A call neither settled nor carried by a
+ * live run reads as idle, so stale history never shimmers.
+ */
+export function badgeStatus(
+  call: StatusCall,
+  dataParts: ReadonlyArray<DataMessagePart> | undefined,
+  chatRunning: boolean,
+): ActivityStatus {
+  if (call.state === 'output-error') return 'error';
+  if (exitedWithFailure(call.toolName, sandboxExit(dataParts, call.toolCallId)?.exitCode)) return 'error';
+  if (isSettledState(call.state) || !chatRunning) return 'idle';
   return 'running';
 }
 
-export const codeModeCall = (input: unknown, output: unknown) =>
-  isRecord(input) || typeof input === 'string' ? getCodeModeCall(input, output) : null;
+export const codeModeCall = (input: unknown, output: unknown) => getCodeModeCall(input, output);
+
+/** The suspend payload of this call; a suspension saved under its tool name may belong to another call of that tool. */
+export function ownSuspendPayload(suspended: SuspendedToolMetadata | undefined, toolCallId: string): unknown {
+  return ownSuspension(suspended, toolCallId)?.suspendPayload;
+}
+
+/** This call's suspension record, with its payload and (once stored) the resume schema. */
+export function ownSuspension(
+  suspended: SuspendedToolMetadata | undefined,
+  toolCallId: string,
+): SuspendedToolMetadata | undefined {
+  if (!suspended) return undefined;
+  if (typeof suspended.toolCallId === 'string' && suspended.toolCallId !== toolCallId) return undefined;
+  return suspended;
+}
 
 /** Approval and suspension land keyed by tool name on older runs and by call id on newer ones. */
 export function toolInteraction(
@@ -116,6 +150,16 @@ export function toolCardKind(
     (isConnectPromptPayload(output) || isConnectPromptPayload(suspended?.suspendPayload))
   ) {
     return 'connect_prompt';
+  }
+  if (toolName === REQUEST_CREDENTIAL_TOOL_NAME && isSettledState(state) && credentialAnswerText(input, output)) {
+    return 'credential_answer';
+  }
+  if (
+    toolName === REQUEST_CREDENTIAL_TOOL_NAME &&
+    !isSettledState(state) &&
+    credentialRequest(ownSuspendPayload(suspended, toolCallId))
+  ) {
+    return 'credential_request';
   }
   if (
     toolName === SUBMIT_PLAN_TOOL_ID ||

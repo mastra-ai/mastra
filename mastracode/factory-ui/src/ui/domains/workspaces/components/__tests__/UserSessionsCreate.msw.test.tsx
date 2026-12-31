@@ -10,7 +10,7 @@ import { server } from '../../../../../../e2e/ui/msw-server';
 import { TEST_BASE_URL, renderWithProviders, waitForMutationsIdle } from '../../../../../../e2e/ui/render';
 import { queryKeys } from '../../../../../api/keys';
 import type { FactoryUserSession } from '../../services/user-sessions';
-import { ChatSessionContext } from '../../../chat/context/ChatSessionContext';
+import { ChatSessionContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatSessionContext';
 import { SessionsSection } from '../SessionsSection';
 import { SidebarNewSessionButton } from '../SidebarNewSessionButton';
 import { testChatSession } from './fixtures/sessionsSection';
@@ -48,7 +48,6 @@ function stubFactoryWithRepository(sessions: FactoryUserSession[] = []) {
             repositories: [
               listedRepository(projectRepositoryId, 'octo/hello', {
                 branch: 'main',
-                sandboxWorkdir: '/workspace/hello',
               }),
             ],
           },
@@ -140,10 +139,6 @@ describe('User sessions creation', () => {
     expect(sessionPosts).toBe(0);
     expect(controller).toEqual({ createSession: 0, renameThread: 0 });
     expect(sessions).toEqual([]);
-    expect(client.getQueryData(queryKeys.sessions('fp-1'))).toEqual({
-      workspaces: [],
-      userSessions: [],
-    });
   });
 
   it('opens a new session draft from the + next to Sessions', async () => {

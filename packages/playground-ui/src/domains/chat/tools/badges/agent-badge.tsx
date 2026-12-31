@@ -1,10 +1,11 @@
 import React from 'react';
-import Markdown from 'react-markdown';
-import { ToolCard } from '../tool-card';
+import type { ReactNode } from 'react';
+import type { ToolCardProps } from '../tool-card';
 import { BackgroundTaskMetadataDialogTrigger } from './background-task-metadata-dialog';
 import type { MessageMetadata } from '@/domains/chat';
 import { NetworkChoiceMetadataDialogTrigger } from '@/domains/chat/components/network-choice-metadata-dialog';
 import { SectionLabel } from '@/domains/chat/components/section-label';
+import { MessageProse } from '@/domains/chat/messages/renderers/message-prose';
 import { awaitsToolApproval } from '@/domains/chat/tools/badges/awaits-tool-approval';
 import type { ToolApprovalRequest } from '@/domains/chat/tools/badges/tool-approval-badge';
 import { ToolApprovalBadge } from '@/domains/chat/tools/badges/tool-approval-badge';
@@ -32,6 +33,14 @@ export type AgentMessage = TextMessage | ToolMessage;
 
 const DelegationIcon = agentGlyph('delegating');
 
+/** Only the last message grows, and only while the call runs: a chat waiting for its user counts as running too. */
+function messageBeingWritten(
+  messages: AgentMessage[],
+  { status, waitsForUser }: { status: ActivityStatus; waitsForUser: boolean },
+): AgentMessage | undefined {
+  return status === 'running' && !waitsForUser ? messages.at(-1) : undefined;
+}
+
 export interface AgentBadgeProps extends Omit<ToolApprovalRequest, 'toolCalled'> {
   agentId: string;
   messages: AgentMessage[];
@@ -44,6 +53,11 @@ export interface AgentBadgeProps extends Omit<ToolApprovalRequest, 'toolCalled'>
   errorText?: string;
   onLoadPrevious?: () => void;
   isLoadingPrevious?: boolean;
+  /**
+   * Draws each tool call the sub-agent made. Required so this badge never imports the live
+   * `ToolCard` itself: a recorded card can draw it without pulling in the live chat.
+   */
+  renderToolCard: (props: ToolCardProps) => ReactNode;
 }
 
 export const AgentBadge = ({
@@ -62,6 +76,7 @@ export const AgentBadge = ({
   errorText,
   onLoadPrevious,
   isLoadingPrevious = false,
+  renderToolCard,
 }: AgentBadgeProps) => {
   const routingDecision = metadata?.mode === 'network' ? metadata.routingDecision : undefined;
   const selectionReason =
@@ -96,18 +111,13 @@ export const AgentBadge = ({
   const isError = status === 'error';
   const shouldCollapseContent = isComplete && !isError && !toolApprovalMetadata && !keepOpenForStreamingChildMessages;
   const shownError = isError ? errorText : undefined;
-  const hasBody =
-    Boolean(onLoadPrevious) ||
-    messages.length > 0 ||
-    Boolean(shownError) ||
-    Boolean(suspendPayload) ||
-    awaitsToolApproval({ toolApprovalMetadata, toolCalled });
+  const waitsForUser = Boolean(suspendPayload) || awaitsToolApproval({ toolApprovalMetadata, toolCalled });
+  const hasBody = Boolean(onLoadPrevious) || messages.length > 0 || Boolean(shownError) || waitsForUser;
+  const writing = messageBeingWritten(messages, { status, waitsForUser });
 
   let suspendPayloadSlot =
     typeof suspendPayload === 'string' ? (
-      <ToolCallMono copyText={suspendPayload} className="text-muted-foreground">
-        {suspendPayload}
-      </ToolCallMono>
+      <ToolCallMono copyText={suspendPayload}>{suspendPayload}</ToolCallMono>
     ) : (
       <CodeEditor data={suspendPayload} data-testid="tool-suspend-payload" />
     );
@@ -145,16 +155,16 @@ export const AgentBadge = ({
               variant="ghost"
               size="sm"
               onClick={onLoadPrevious}
-              disabled={isLoadingPrevious}
               data-testid="agent-badge-load-previous"
+              loading={isLoadingPrevious}
             >
-              {isLoadingPrevious ? 'Loading earlier messages…' : 'Load earlier messages'}
+              Load earlier messages
             </Button>
           )}
 
           {messages.map((message, index) => {
             if (message.type === 'text') {
-              return <Markdown key={index}>{message.content}</Markdown>;
+              return <MessageProse key={index} text={message.content} size="caption" streaming={message === writing} />;
             }
 
             let result;
@@ -167,24 +177,24 @@ export const AgentBadge = ({
 
             return (
               <React.Fragment key={index}>
-                <ToolCard
-                  toolName={message.toolName}
-                  input={message.args}
-                  output={result}
-                  state="output-available"
-                  toolCallId={message.toolCallId}
-                  metadata={{
+                {renderToolCard({
+                  toolName: message.toolName,
+                  input: message.args,
+                  output: result,
+                  state: 'output-available',
+                  toolCallId: message.toolCallId,
+                  metadata: {
                     mode: 'stream',
                     requireApprovalMetadata: isNetwork ? metadata?.requireApprovalMetadata : undefined,
                     suspendedTools: parentSuspendedTools,
-                  }}
-                />
+                  },
+                })}
               </React.Fragment>
             );
           })}
 
           {shownError && (
-            <ToolCallMono copyText={shownError} data-testid="agent-error" className="text-destructive-foreground">
+            <ToolCallMono copyText={shownError} data-testid="agent-error" tone="destructive">
               {shownError}
             </ToolCallMono>
           )}

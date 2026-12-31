@@ -2,13 +2,14 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { discoverPackages, findPackagesMissingDocs } from './check-package-readmes.mjs';
-import { describe, expect, test } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
+import { parse } from 'yaml';
 import routing from './ci-routing.cjs';
 
 const { discoverWorkspacePackages, qualityAssuranceInputs, selectWorkspacePackages, validateWorkspacePackages } =
   routing;
 const majorVersionWorkflow = readFileSync(new URL('../workflows/major-version-check.yml', import.meta.url), 'utf8');
-const prebuildWorkflow = readFileSync(new URL('../workflows/prebuild.yml', import.meta.url), 'utf8');
+const affectedTestSelection = readFileSync(new URL('./select-affected-tests.cjs', import.meta.url), 'utf8');
 const workspaceCloudWorkflow = readFileSync(
   new URL('../workflows/secrets.test-workspaces.yml', import.meta.url),
   'utf8',
@@ -84,6 +85,7 @@ describe('workspace CI routing', () => {
   test.each([
     ['workspaces/_test-utils/src/index.ts'],
     ['.github/scripts/ci-routing.cjs'],
+    ['.github/scripts/select-affected-tests.cjs'],
     ['.github/workflows/prebuild.yml'],
     ['.github/workflows/test-workspaces.yml'],
     ['.github/workflows/secrets.test-workspaces.yml'],
@@ -143,7 +145,7 @@ describe('workspace CI routing', () => {
       workspacePackages: {},
     });
     expect(invalidObjectSelection).toEqual({ all: true, packages: discoveredPackages, reason: 'invalid-input' });
-    expect(prebuildWorkflow).toContain('const workspacesChanged = workspaceSelection.packages.length > 0;');
+    expect(affectedTestSelection).toContain('workspaces_changed: workspaceSelection.packages.length > 0,');
     expect(invalidObjectSelection.packages.length > 0).toBe(true);
 
     expect(
@@ -248,6 +250,173 @@ describe('major version workflow routing', () => {
   });
 });
 
+describe('major version approval', () => {
+  const { jobs } = parse(majorVersionWorkflow);
+  const script = (job: string, step: string) =>
+    jobs[job].steps
+      .find(({ name }: { name: string }) => name === step)
+      .with.script.replace('${{ steps.check_major.outputs.head_sha }}', 'abc');
+  const run = (source: string, args: Record<string, unknown>) =>
+    new (Object.getPrototypeOf(async () => {}).constructor)(...Object.keys(args), source)(...Object.values(args));
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  });
+
+  const bot = { type: 'Bot', login: 'github-actions[bot]' };
+
+  // Each login maps to what the membership lookup answers. `reactions` maps
+  // comment ids to the users who left a rocket.
+  function verify(
+    comments: { id: number; login: string; body?: string }[],
+    statuses: Record<string, number>,
+    reactions: Record<number, { type: string; login: string }> = {},
+  ) {
+    const listComments = Symbol('comments');
+    const createForIssueComment = vi.fn();
+    const fetch = vi.fn(async (url: string) => ({ status: statuses[url.split('/').pop()!] }));
+    vi.stubGlobal('fetch', fetch);
+    vi.stubEnv('GH_HOST', 'vault.test');
+    vi.stubEnv('VAULT_TOKEN', 'session');
+    const done = run(script('verify-approval', 'Record an approval by an org member'), {
+      context: { repo: { owner: 'mastra-ai', repo: 'mastra' }, payload: { issue: { number: 1 } } },
+      github: {
+        rest: {
+          issues: { listComments },
+          reactions: { createForIssueComment, listForIssueComment: Symbol('reactions') },
+        },
+        paginate: async (route: symbol, params: { comment_id: number }) =>
+          route === listComments
+            ? comments.map(({ id, login, body = '!allow-major' }) => ({ id, body, user: { login } }))
+            : reactions[params.comment_id]
+              ? [{ user: reactions[params.comment_id] }]
+              : [],
+      },
+      console: { log: () => {} },
+    });
+    const approved = () => createForIssueComment.mock.calls.map(([{ comment_id }]) => comment_id);
+    return { done, approved, createForIssueComment, fetch };
+  }
+
+  async function check(reactionUser: { type: string; login: string } | null, verifyResult = 'skipped') {
+    const listComments = Symbol('comments');
+    const setFailed = vi.fn();
+    vi.stubEnv('VERIFY_RESULT', verifyResult);
+    await run(script('check-major-bump', 'Check if major version bump is allowed'), {
+      context: {
+        repo: { owner: 'mastra-ai', repo: 'mastra' },
+        eventName: 'pull_request',
+        payload: { pull_request: { number: 1 } },
+      },
+      github: {
+        rest: { issues: { listComments }, reactions: { listForIssueComment: Symbol('reactions') } },
+        paginate: async (route: symbol) =>
+          route === listComments
+            ? [{ id: 7, body: '!allow-major', user: { login: 'someone' } }]
+            : reactionUser
+              ? [{ user: reactionUser }]
+              : [],
+      },
+      core: { setFailed },
+      console: { log: () => {} },
+    });
+    return setFailed;
+  }
+
+  test('records an approval only for a verified org member', async () => {
+    const member = verify([{ id: 7, login: 'member' }], { member: 204 });
+    await member.done;
+    expect(member.createForIssueComment).toHaveBeenCalledWith(
+      expect.objectContaining({ comment_id: 7, content: 'rocket' }),
+    );
+    expect(member.fetch).toHaveBeenCalledWith(
+      'https://vault.test/api/v3/orgs/mastra-ai/members/member',
+      expect.objectContaining({ redirect: 'manual' }),
+    );
+
+    const outsider = verify([{ id: 7, login: 'outsider' }], { outsider: 404 });
+    await outsider.done;
+    expect(outsider.approved()).toEqual([]);
+
+    const chatter = verify([{ id: 7, login: 'member', body: 'please !allow-major' }], { member: 204 });
+    await chatter.done;
+    expect(chatter.fetch).not.toHaveBeenCalled();
+    expect(chatter.approved()).toEqual([]);
+  });
+
+  test("recovers a member's earlier approval when a later comment replaced its run", async () => {
+    const { done, approved } = verify(
+      [
+        { id: 7, login: 'member' },
+        { id: 8, login: 'outsider' },
+      ],
+      { member: 204, outsider: 404 },
+    );
+    await done;
+    expect(approved()).toEqual([7]);
+  });
+
+  test("a failed lookup does not hide another member's approval", async () => {
+    const { done, approved } = verify(
+      [
+        { id: 7, login: 'unknown' },
+        { id: 8, login: 'member' },
+      ],
+      { unknown: 500, member: 204 },
+    );
+    await done;
+    expect(approved()).toEqual([8]);
+  });
+
+  test("skips the lookup only when the workflow's own reaction is already there", async () => {
+    const recorded = verify([{ id: 7, login: 'member' }], { member: 204 }, { 7: bot });
+    await recorded.done;
+    expect(recorded.fetch).not.toHaveBeenCalled();
+
+    const forged = verify(
+      [{ id: 7, login: 'outsider' }],
+      { outsider: 404 },
+      { 7: { type: 'User', login: 'outsider' } },
+    );
+    await forged.done;
+    expect(forged.fetch).toHaveBeenCalledTimes(1);
+    expect(forged.approved()).toEqual([]);
+  });
+
+  test.each([302, 403, 500])('fails without approving when membership answers %i', async status => {
+    const { done, approved } = verify([{ id: 7, login: 'someone' }], { someone: status });
+    await expect(done).rejects.toThrow(`HTTP ${status}`);
+    expect(approved()).toEqual([]);
+  });
+
+  test('verifies on every comment event the check runs on', () => {
+    const gate = "(github.event.comment.body == '!allow-major' || github.event.changes.body.from == '!allow-major')";
+    expect(jobs['verify-approval'].if).toContain(gate);
+    expect(jobs['check-major-bump'].if).toContain(gate);
+  });
+
+  test('can react to pull request comments', () => {
+    expect(jobs['verify-approval'].permissions).toMatchObject({ issues: 'write', 'pull-requests': 'write' });
+  });
+
+  test("accepts only the workflow's own reaction", async () => {
+    expect(await check(bot)).not.toHaveBeenCalled();
+    expect(await check({ type: 'User', login: 'someone' })).toHaveBeenCalledWith(
+      expect.stringContaining('requires approval'),
+    );
+    expect(await check(null)).toHaveBeenCalledWith(expect.stringContaining('requires approval'));
+    expect(await check(null, 'failure')).toHaveBeenCalledWith(expect.stringContaining('Could not check'));
+  });
+
+  test('gives no credential to pull request runs', () => {
+    expect(jobs['verify-approval'].if).toContain("github.event_name == 'issue_comment'");
+    expect(jobs['verify-approval'].if).not.toContain("pull_request'");
+    expect(jobs['check-major-bump'].permissions).toBeUndefined();
+    expect(JSON.stringify(jobs['check-major-bump'])).not.toMatch(/vault-github|secrets\./);
+  });
+});
+
 describe('workspace cloud workflow routing', () => {
   test('uses event-derived SHAs when artifact validation falls back', () => {
     expect(workspaceCloudWorkflow).toContain('DIFF_RANGE="$EXPECTED_BASE_SHA...$HEAD_SHA"');
@@ -328,7 +497,9 @@ describe('quality assurance CI routing', () => {
     expect(workflow).toContain('discoverPackages(process.cwd())');
     expect(workflow).toContain('findPackagesMissingDocs(process.cwd())');
     expect(workflow).toContain('has_readme_inputs: ${{ steps.filter.outputs.has_readme_inputs }}');
-    expect(workflow).toContain("if: needs.changes.outputs.has_readme_inputs == 'true'");
+    expect(workflow).toMatch(
+      /- name: Run README validator\n\s+if: \$\{\{[^\n]*needs\.changes\.outputs\.has_readme_inputs == 'true'/,
+    );
     expect(workflow).toContain('run: node .github/scripts/check-package-readmes.mjs');
   });
 

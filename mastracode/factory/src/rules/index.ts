@@ -1,30 +1,31 @@
-export { resolveFactoryStageRules } from './resolve.js';
-export type { ResolvedFactoryStageRule } from './resolve.js';
 export {
+  FACTORY_DEPENDABOT_EVENTS,
   FACTORY_GITHUB_EVENTS,
   FACTORY_INCIDENTIO_EVENTS,
   FACTORY_JIRA_EVENTS,
   FACTORY_LINEAR_EVENTS,
-  FACTORY_RULE_BOARDS,
+  FACTORY_PLATFORM_ALERT_EVENTS,
   FACTORY_RULE_SOURCES,
-  FACTORY_RULE_STAGES,
+  FACTORY_VANTA_EVENTS,
   factoryRuleSourceForWorkItem,
-  isFactoryRuleStage,
-} from './types.js';
+} from '@internal/factory-contract';
 export type {
-  FactoryBoardRuleLeaf,
   FactoryBoundRuleContext,
   FactoryCommitDecision,
+  FactoryDependabotEventName,
+  FactoryDependabotRuleContext,
   FactoryGithubEventName,
   FactoryGithubRuleContext,
   FactoryIncidentioEventName,
   FactoryIncidentioRuleContext,
+  FactoryInvokeSkillDecision,
   FactoryJiraEventName,
   FactoryJiraRuleContext,
   FactoryLinearEventName,
   FactoryLinearRuleContext,
-  FactoryInvokeSkillDecision,
   FactoryNotifyDecision,
+  FactoryPlatformAlertEventName,
+  FactoryPlatformAlertRuleContext,
   FactoryRuleActor,
   FactoryRuleBoard,
   FactoryRuleCausalEntry,
@@ -34,8 +35,8 @@ export type {
   FactoryRuleIngressIdentity,
   FactoryRuleItemContext,
   FactoryRuleJsonValue,
-  FactoryRuleRejectionCode,
   FactoryRuleRejectDecision,
+  FactoryRuleRejectionCode,
   FactoryRuleSource,
   FactoryRuleStage,
   FactorySendMessageDecision,
@@ -46,7 +47,9 @@ export type {
   FactoryTransitionResultAccepted,
   FactoryTransitionResultRejected,
   FactoryUpsertLinkedWorkItemDecision,
-} from './types.js';
+  FactoryVantaEventName,
+  FactoryVantaRuleContext,
+} from '@internal/factory-contract';
 export {
   assertFactoryConfigVersion,
   DEFAULT_FACTORY_CONFIG_VERSION,

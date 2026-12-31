@@ -17,6 +17,13 @@ const tokenBreakdown: GetMetricBreakdownResponse = {
   groups: [
     { dimensions: { experimentId: 'exp-a', name: INPUT }, value: 1200, estimatedCost: 0.012, costUnit: 'usd' },
     { dimensions: { experimentId: 'exp-a', name: OUTPUT }, value: 300, estimatedCost: 0.006, costUnit: 'usd' },
+    // An LLM judge's calls run in their own scorer trace and stay out of the experiment totals.
+    {
+      dimensions: { experimentId: 'exp-a', name: INPUT, rootEntityType: 'scorer' },
+      value: 5000,
+      estimatedCost: 0.05,
+      costUnit: 'usd',
+    },
     { dimensions: { experimentId: 'exp-b', name: INPUT }, value: 50, estimatedCost: 0.001, costUnit: 'usd' },
     { dimensions: { experimentId: 'exp-b', name: OUTPUT }, value: 10, estimatedCost: 0.002, costUnit: 'eur' },
     // A store that ignores the experimentIds filter can return other experiments.
@@ -27,6 +34,7 @@ const tokenBreakdown: GetMetricBreakdownResponse = {
 const durationBreakdown: GetMetricBreakdownResponse = {
   groups: [
     { dimensions: { experimentId: 'exp-a' }, value: 850 },
+    { dimensions: { experimentId: 'exp-a', rootEntityType: 'scorer' }, value: 9999 },
     { dimensions: { experimentId: 'exp-c' }, value: 2400 },
     { dimensions: { experimentId: 'exp-unrequested' }, value: 1 },
   ],
@@ -72,16 +80,16 @@ describe('useExperimentsListMetrics', () => {
           expect.objectContaining({
             name: [INPUT, OUTPUT],
             aggregation: 'sum',
-            groupBy: ['experimentId', 'name'],
+            groupBy: ['experimentId', 'name', 'rootEntityType'],
             filters: { experimentIds: ['exp-a', 'exp-b', 'exp-c'] },
-            limit: 6,
+            limit: 12,
           }),
           expect.objectContaining({
             name: [DURATION],
             aggregation: 'avg',
-            groupBy: ['experimentId'],
+            groupBy: ['experimentId', 'rootEntityType'],
             filters: { experimentIds: ['exp-a', 'exp-b', 'exp-c'] },
-            limit: 3,
+            limit: 6,
           }),
         ]),
       );
@@ -129,9 +137,9 @@ describe('useExperimentsListMetrics', () => {
       expect(result.current.data?.get('exp-a')).toEqual({ avgDurationMs: 850 });
     });
 
-    it('splits more than 500 experiments into several requests', async () => {
+    it('splits more than 250 experiments into several requests', async () => {
       useBreakdownHandler();
-      const ids = Array.from({ length: 501 }, (_, index) => `exp-${String(index).padStart(3, '0')}`);
+      const ids = Array.from({ length: 251 }, (_, index) => `exp-${String(index).padStart(3, '0')}`);
 
       const { wrapper } = makeWrapper();
       const { result } = renderHook(
@@ -141,7 +149,7 @@ describe('useExperimentsListMetrics', () => {
 
       await waitFor(() => expect(result.current.isSuccess).toBe(true));
       const batchSizes = requests.map(request => request.filters?.experimentIds?.length);
-      expect(batchSizes.toSorted((a = 0, b = 0) => b - a)).toEqual([500, 500, 1, 1]);
+      expect(batchSizes.toSorted((a = 0, b = 0) => b - a)).toEqual([250, 250, 1, 1]);
     });
   });
 

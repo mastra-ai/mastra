@@ -20,6 +20,7 @@ vi.mock('../../onboarding/settings.js', async importOriginal => ({
 
 vi.mock('../prompts/agent-instructions.js', () => ({
   loadSessionInstructions: vi.fn(() => []),
+  loadSessionInstructionsAsync: vi.fn(async () => []),
   formatAgentInstructions: vi.fn(() => ''),
 }));
 
@@ -70,10 +71,30 @@ describe('getDynamicInstructions', () => {
       },
     });
 
-    expect(prompt).toContain('Git branch: feature/from-git');
     expect(prompt).toContain(
       'Include `Co-Authored-By: mastra-platform[bot] <284800079+mastra-platform[bot]@users.noreply.github.com>` in the message body.',
     );
+  });
+
+  it('stays the same when the checkout appears or changes branch mid-session (#29427)', async () => {
+    const { getCurrentGitBranchAsync } = await import('../../utils/project.js');
+    const requestContext = {
+      get: (key: string) =>
+        key === 'controller'
+          ? {
+              getState: () => ({ projectPath: '/tmp/project', projectName: 'test-project' }),
+              session: { modeId: 'build' },
+            }
+          : undefined,
+    };
+
+    vi.mocked(getCurrentGitBranchAsync).mockResolvedValueOnce(undefined);
+    const beforeClone = await getDynamicInstructions({ requestContext });
+    const afterClone = await getDynamicInstructions({ requestContext });
+
+    expect(afterClone).toBe(beforeClone);
+    expect(beforeClone).not.toContain('Not a git repository');
+    expect(beforeClone).not.toContain('Git branch:');
   });
 
   it('uses a configured co-author identity', async () => {
@@ -96,9 +117,9 @@ describe('getDynamicInstructions', () => {
 
   it('never leaks the host cwd, branch, or instruction files into a session without a project', async () => {
     const { getCurrentGitBranchAsync } = await import('../../utils/project.js');
-    const { loadSessionInstructions } = await import('../prompts/agent-instructions.js');
+    const { loadSessionInstructionsAsync } = await import('../prompts/agent-instructions.js');
     vi.mocked(getCurrentGitBranchAsync).mockClear();
-    vi.mocked(loadSessionInstructions).mockClear();
+    vi.mocked(loadSessionInstructionsAsync).mockClear();
 
     const prompt = await getDynamicInstructions({
       requestContext: {
@@ -124,7 +145,7 @@ describe('getDynamicInstructions', () => {
     // locations would resolve against the server cwd, globals against the
     // server homedir).
     expect(getCurrentGitBranchAsync).not.toHaveBeenCalled();
-    expect(loadSessionInstructions).not.toHaveBeenCalled();
+    expect(loadSessionInstructionsAsync).not.toHaveBeenCalled();
   });
 
   it('appends active plugin instructions to the base prompt', async () => {

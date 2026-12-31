@@ -90,7 +90,8 @@ export const mastraMessagesTable = defineTable(buildTableFromSchema(TABLE_SCHEMA
   .index('by_record_id', ['id'])
   .index('by_thread', ['thread_id'])
   .index('by_thread_created', ['thread_id', 'createdAt'])
-  .index('by_resource', ['resourceId']);
+  .index('by_resource', ['resourceId'])
+  .index('by_resource_created', ['resourceId', 'createdAt']);
 
 /**
  * Resources table - stores resource/user working memory
@@ -159,6 +160,8 @@ export const mastraSchedulesTable = defineTable({
   metadata: v.optional(v.union(v.string(), v.null())),
   owner_type: v.optional(v.union(v.string(), v.null())),
   owner_id: v.optional(v.union(v.string(), v.null())),
+  run_at: v.optional(v.union(v.number(), v.null())),
+  end_at: v.optional(v.union(v.number(), v.null())),
   workflow_id: v.optional(v.union(v.string(), v.null())),
 })
   .index('by_record_id', ['id'])

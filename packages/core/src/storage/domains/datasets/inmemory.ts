@@ -284,6 +284,10 @@ export class DatasetsInMemory extends DatasetsStorage {
     return toDatasetItem(row);
   }
 
+  protected override supportsItemVersionCheck(): boolean {
+    return true;
+  }
+
   protected async _doUpdateItem(args: UpdateDatasetItemInput): Promise<DatasetItem> {
     const rows = this.db.datasetItems.get(args.id);
     if (!rows || rows.length === 0) {
@@ -305,6 +309,8 @@ export class DatasetsInMemory extends DatasetsStorage {
     if (!dataset) {
       throw new Error(`Dataset not found: ${args.datasetId}`);
     }
+
+    this.assertItemVersion(args, currentRow.datasetVersion);
 
     // Bump version (T3.26)
     const newVersion = dataset.version + 1;
@@ -533,11 +539,18 @@ export class DatasetsInMemory extends DatasetsStorage {
       field: 'createdAt',
       direction: 'DESC',
     });
-    items.sort(compareByField(orderBy.field, orderBy.direction));
-
     const { page, perPage: perPageInput } = args.pagination;
     const perPage = normalizePerPage(perPageInput, 100);
     const { offset: start, perPage: perPageForResponse } = calculatePagination(page, perPageInput, perPage);
+
+    if (perPage === 0) {
+      return {
+        items: [],
+        pagination: { total: items.length, page, perPage: perPageForResponse, hasMore: items.length > 0 },
+      };
+    }
+
+    items.sort(compareByField(orderBy.field, orderBy.direction));
     const end = perPageInput === false ? items.length : start + perPage;
 
     return {

@@ -1,5 +1,49 @@
 # Changelog
 
+## 0.13.6
+
+### Patch Changes
+
+- DeepgramVoice now honors the constructor request options it previously dropped. `listen()` sends `listeningModel.language` and `listeningModel.properties` (such as `smart_format`, `punctuate`, `diarize`), and `speak()` sends `speechModel.properties` (such as `encoding`, `sample_rate`, `bit_rate`). Language is read only from `listeningModel`; `speechModel.language` is not applied. Per-call options still take precedence over the constructor values. ([#32079](https://github.com/mastra-ai/mastra/pull/32079))
+
+  Fixes #31868.
+
+## 0.13.6-alpha.0
+
+### Patch Changes
+
+- DeepgramVoice now honors the constructor request options it previously dropped. `listen()` sends `listeningModel.language` and `listeningModel.properties` (such as `smart_format`, `punctuate`, `diarize`), and `speak()` sends `speechModel.properties` (such as `encoding`, `sample_rate`, `bit_rate`). Language is read only from `listeningModel`; `speechModel.language` is not applied. Per-call options still take precedence over the constructor values. ([#32079](https://github.com/mastra-ai/mastra/pull/32079))
+
+  Fixes #31868.
+
+## 0.13.5
+
+### Patch Changes
+
+- Stopped publishing JavaScript source maps (`.js.map` and `.cjs.map` files) and their `//# sourceMappingURL=` comments. They made up more than half of the installed size of some packages and pointed at `src/*.ts` files that are not included in the package. ([#31176](https://github.com/mastra-ai/mastra/pull/31176))
+
+- Stopped publishing TypeScript declaration map files (`.d.ts.map`). They pointed at source files that are not included in the package, so they could not be used after install. Installs are smaller (about 1,050 fewer files and 2 MB less for `@mastra/core`), and go to definition and type checking work exactly as before. ([#31173](https://github.com/mastra-ai/mastra/pull/31173))
+
+## 0.13.5-alpha.0
+
+### Patch Changes
+
+- Stopped publishing JavaScript source maps (`.js.map` and `.cjs.map` files) and their `//# sourceMappingURL=` comments. They made up more than half of the installed size of some packages and pointed at `src/*.ts` files that are not included in the package. ([#31176](https://github.com/mastra-ai/mastra/pull/31176))
+
+- Stopped publishing TypeScript declaration map files (`.d.ts.map`). They pointed at source files that are not included in the package, so they could not be used after install. Installs are smaller (about 1,050 fewer files and 2 MB less for `@mastra/core`), and go to definition and type checking work exactly as before. ([#31173](https://github.com/mastra-ai/mastra/pull/31173))
+
+## 0.13.4
+
+### Patch Changes
+
+- Fixed `listen` sending unset options such as `diarize=undefined` to Deepgram, which made transcription requests fail. ([#29573](https://github.com/mastra-ai/mastra/pull/29573))
+
+## 0.13.4-alpha.0
+
+### Patch Changes
+
+- Fixed `listen` sending unset options such as `diarize=undefined` to Deepgram, which made transcription requests fail. ([#29573](https://github.com/mastra-ai/mastra/pull/29573))
+
 ## 0.13.3
 
 ### Patch Changes

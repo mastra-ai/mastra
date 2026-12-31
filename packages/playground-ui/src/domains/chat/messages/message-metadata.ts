@@ -27,6 +27,8 @@ export interface ToolApprovalMetadata {
   toolName: string;
   args: Record<string, any>;
   runId?: string;
+  /** The suspended tool call's own name, when the approval is for a call it made (persisted records only). */
+  parentToolName?: string;
 }
 
 export interface SuspendedToolMetadata {
@@ -38,6 +40,8 @@ export interface SuspendedToolMetadata {
 export interface MessageMetadata {
   mode?: MessageMode;
   status?: 'warning' | 'error' | 'tripwire' | 'pending';
+  /** Why a run failed, when the transcript explains it its own way, e.g. `gateway_credits`. */
+  errorKind?: string;
   tripwire?: TripwireMetadata;
   custom?: {
     modelMetadata?: {

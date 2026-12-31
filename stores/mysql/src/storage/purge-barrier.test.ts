@@ -1,15 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { MySQLStore } from './index';
-import type { MySQLStoreConfig } from './index';
-
-const TEST_CONFIG: MySQLStoreConfig = {
-  host: process.env.MYSQL_HOST || 'localhost',
-  port: Number(process.env.MYSQL_PORT) || 3306,
-  user: process.env.MYSQL_USER || 'mastra',
-  password: process.env.MYSQL_PASSWORD || 'mastra',
-  database: process.env.MYSQL_DB || 'mastra',
-  max: 10,
-};
+import { useStoreDatabase } from './test-utils';
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
@@ -46,11 +36,14 @@ async function pauseAfterSnapshotRead(experiments: unknown) {
   return { snapshotTaken, release, restore: () => spy.mockRestore() };
 }
 
-describe('purge barrier snapshot', () => {
+describe('purge barrier snapshot', async () => {
+  // Other test files clear datasets and experiments in the shared database while this one runs.
+  const { open } = await useStoreDatabase('purge_barrier');
+
   it.each(['addExperimentResult', 'upsertExperimentResult'] as const)(
     '%s keeps a purged item redacted when the purge commits after the writer took its snapshot',
     async method => {
-      const store = new MySQLStore({ ...TEST_CONFIG, id: `mysql-purge-barrier-${method}` });
+      const store = open(`mysql-purge-barrier-${method}`);
       try {
         await store.init();
         const datasets = store.stores.datasets!;

@@ -199,6 +199,28 @@ export function isAppendOnly(storedObservations: string, snapshotObservations: s
   return stored === snapshot || stored.startsWith(snapshot);
 }
 
+type BufferedReflectionFields = {
+  bufferedReflection?: string | null;
+  reflectedObservationLineCount?: number | null;
+};
+
+/**
+ * Whether the stored buffered reflection and reflected line count are still the snapshot's, so
+ * a swap activates exactly the buffer the caller read. Mirrors core's
+ * `isBufferedReflectionUnchangedSince`. A snapshot without a buffered reflection is not checked.
+ */
+export function isBufferedReflectionUnchanged(
+  stored: BufferedReflectionFields,
+  snapshot: BufferedReflectionFields,
+): boolean {
+  if (snapshot.bufferedReflection === undefined || snapshot.bufferedReflection === null) return true;
+  if ((stored.bufferedReflection ?? '') !== snapshot.bufferedReflection) return false;
+  if (snapshot.reflectedObservationLineCount === undefined || snapshot.reflectedObservationLineCount === null) {
+    return true;
+  }
+  return Number(stored.reflectedObservationLineCount ?? 0) === snapshot.reflectedObservationLineCount;
+}
+
 type OMDoc = Record<string, any> & { _id: any };
 
 /** Canonical head order: generationCount DESC, createdAt ASC, id ASC. */
@@ -259,13 +281,21 @@ async function resolveWriteTarget(ctx: MutationCtx<any>, convexTable: string, id
 /**
  * Create the next generation from the stored (live) record and retire it in the same mutation.
  * Buffered chunks move to the new generation; the cursor, buffering markers, flags, and
- * counters carry over; buffered reflection state does not.
+ * counters carry over; buffered reflection state does not. `snapshotMetadata` is merged over
+ * the stored metadata.
  */
 async function rollOver(
   ctx: MutationCtx<any>,
   convexTable: string,
   stored: OMDoc,
-  args: { newId: string; observations: string; tokenCount: number; now: string; clearBufferedReflection: boolean },
+  args: {
+    newId: string;
+    observations: string;
+    tokenCount: number;
+    now: string;
+    clearBufferedReflection: boolean;
+    snapshotMetadata?: string | null;
+  },
 ): Promise<Record<string, unknown>> {
   const newRecord = {
     id: args.newId,
@@ -293,7 +323,9 @@ async function rollOver(
     lastBufferedAtTokens: Number(stored.lastBufferedAtTokens || 0),
     lastBufferedAtTime: stored.lastBufferedAtTime ?? null,
     observedTimezone: stored.observedTimezone ?? null,
-    metadata: stored.metadata ?? null,
+    metadata: args.snapshotMetadata
+      ? JSON.stringify({ ...parseJsonObject(stored.metadata), ...parseJsonObject(args.snapshotMetadata) })
+      : (stored.metadata ?? null),
     supersededBy: null,
     createdAt: args.now,
     updatedAt: args.now,
@@ -415,6 +447,7 @@ export async function handleObservationalMemoryOperation(
         tokenCount: plan.tokenCount,
         now,
         clearBufferedReflection: false,
+        snapshotMetadata: currentRecord.metadata,
       });
       return { ok: true, result: newRecord };
     }
@@ -659,6 +692,15 @@ export async function handleObservationalMemoryOperation(
       if (!isAppendOnly(storedObservations, currentRecord.activeObservations ?? '')) {
         return { ok: true, result: stored };
       }
+      // The swap must consume the buffer and reflected line count the caller read; another
+      // writer may have extended both since, which the activated text alone cannot reveal.
+      const storedBufferedReflection = {
+        bufferedReflection: stored.bufferedReflection,
+        reflectedObservationLineCount: stored.reflectedObservationLineCount,
+      };
+      if (!isBufferedReflectionUnchanged(storedBufferedReflection, currentRecord)) {
+        return { ok: true, result: stored };
+      }
 
       const newObservations = mergeReflectionWithUnreflected(
         storedObservations,
@@ -677,7 +719,10 @@ export async function handleObservationalMemoryOperation(
         now,
         clearBufferedReflection: true,
       });
-      return { ok: true, result: newRecord };
+      // Tell the caller this generation consumed exactly the buffer it read; the flag is only on
+      // the returned record, never stored.
+      const verified = currentRecord.bufferedReflection !== undefined && currentRecord.bufferedReflection !== null;
+      return { ok: true, result: verified ? { ...newRecord, bufferedReflectionVerified: true } : newRecord };
     }
 
     case 'omUpdateConfig': {

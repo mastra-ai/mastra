@@ -6,10 +6,21 @@ import type {
   CreateStoredPromptBlockParams,
   UpdateStoredPromptBlockParams,
 } from '@mastra/client-js';
-import type { UseQueryResult } from '@tanstack/react-query';
+import type { QueryKey, UseQueryOptions, UseQueryResult } from '@tanstack/react-query';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useMastraClient } from '../../mastra-client-context';
 import type { MastraMutationOptions, MastraQueryOptions } from '../shared/query-options';
+import { promptBlockWriteKey } from './use-prompt-block-write-pending';
+
+/** The read behind `useStoredPromptBlocks`, also used to load a list ahead of its page. */
+export const storedPromptBlocksQueryOptions = (
+  client: MastraClient,
+  params: ListStoredPromptBlocksParams = {},
+  requestContext?: Record<string, any>,
+): UseQueryOptions<ListStoredPromptBlocksResponse, Error, ListStoredPromptBlocksResponse, QueryKey> => ({
+  queryKey: ['stored-prompt-blocks', params, requestContext],
+  queryFn: () => client.listStoredPromptBlocks(params),
+});
 
 export const useStoredPromptBlocks = <TData = ListStoredPromptBlocksResponse>({
   requestContext,
@@ -19,11 +30,11 @@ export const useStoredPromptBlocks = <TData = ListStoredPromptBlocksResponse>({
   requestContext?: Record<string, any>;
   queryOptions?: MastraQueryOptions<ListStoredPromptBlocksResponse, TData>;
 } = {}): UseQueryResult<TData, Error> => {
-  const client = useMastraClient();
+  const { queryKey, queryFn } = storedPromptBlocksQueryOptions(useMastraClient(), params, requestContext);
 
   return useQuery<ListStoredPromptBlocksResponse, Error, TData>({
-    queryKey: ['stored-prompt-blocks', params, requestContext],
-    queryFn: () => client.listStoredPromptBlocks(params),
+    queryKey,
+    queryFn,
     placeholderData: (previousData: ListStoredPromptBlocksResponse | undefined) => previousData,
     ...queryOptions,
   });
@@ -79,6 +90,7 @@ export const useStoredPromptBlockMutations = ({
   });
 
   const updateMutation = useMutation({
+    mutationKey: promptBlockWriteKey(blockId),
     mutationFn: (params: UpdateStoredPromptBlockParams) => {
       if (!blockId) throw new Error('blockId is required for update');
       return client.getStoredPromptBlock(blockId).update(params, requestContext);

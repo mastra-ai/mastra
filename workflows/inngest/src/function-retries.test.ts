@@ -13,7 +13,9 @@ import type { ServerType } from '@hono/node-server';
 import { serve as nodeServe } from '@hono/node-server';
 import { MastraNonRetryableError } from '@mastra/core/error';
 import { Mastra } from '@mastra/core/mastra';
+import { SpanType } from '@mastra/core/observability';
 import { DefaultStorage } from '@mastra/libsql';
+import { Observability, TestExporter } from '@mastra/observability';
 import { execa } from 'execa';
 import type { ResultPromise } from 'execa';
 import { Hono } from 'hono';
@@ -48,7 +50,7 @@ async function waitFor(check: () => Promise<boolean>, message: string) {
   throw new Error(message);
 }
 
-async function setup(build: (helpers: ReturnType<typeof init>) => any) {
+async function setup(build: (helpers: ReturnType<typeof init>) => any, observability?: Observability) {
   inngestPort = await getFreePort();
   handlerPort = await getFreePort();
   const inngest = new Inngest({ id: 'function-retries-test', baseUrl: `http://localhost:${inngestPort}` });
@@ -57,6 +59,7 @@ async function setup(build: (helpers: ReturnType<typeof init>) => any) {
     logger: false,
     storage: new DefaultStorage({ id: 'function-retries-storage', url: ':memory:' }),
     workflows: { [workflow.id]: workflow },
+    observability,
   });
 
   const app = new Hono();
@@ -86,7 +89,7 @@ async function setup(build: (helpers: ReturnType<typeof init>) => any) {
   }, 'workflow function was not registered');
 
   // Wrapped because a workflow has a `.then()` step builder, so awaiting it directly never settles.
-  return { workflow };
+  return { workflow, mastra };
 }
 
 async function waitForRunStatus(): Promise<string> {
@@ -264,5 +267,139 @@ describe('Inngest function-level retries', () => {
     expect(await waitForRunStatus()).toBe('COMPLETED');
     expect(firstExecutions).toBe(1);
     expect(secondExecutions).toBe(2);
+  });
+
+  it('marks the snapshot failed when Inngest gives up on a run before it can finalize', async () => {
+    const { workflow, mastra } = await setup(({ createWorkflow, createStep }) => {
+      const dropped = createStep({
+        id: 'dropped',
+        inputSchema: z.object({}),
+        outputSchema: z.object({}),
+        execute: async () => {
+          // Every attempt dies with its request, as a worker crash would, so the
+          // handler never reaches the finalize step that writes the terminal row.
+          handlerServer!.closeAllConnections();
+          await new Promise(resolve => setTimeout(resolve, 1500));
+          return {};
+        },
+      });
+      return createWorkflow({
+        id: 'retries-exhausted',
+        inputSchema: z.object({}),
+        outputSchema: z.object({}),
+        retries: 1,
+      })
+        .then(dropped)
+        .commit();
+    });
+
+    const run = await workflow.createRun();
+    await run.startAsync({ inputData: {} });
+
+    const store = await mastra.getStorage()!.getStore('workflows');
+    let snapshot: any;
+    await waitFor(async () => {
+      snapshot = await store!.loadWorkflowSnapshot({ workflowName: workflow.id, runId: run.runId });
+      return snapshot?.status === 'failed';
+    }, 'snapshot was not marked failed');
+    expect(snapshot.error).toBeDefined();
+  });
+
+  it('keeps the snapshot finalize wrote when the run fails in its own code', async () => {
+    const { workflow, mastra } = await setup(({ createWorkflow, createStep }) => {
+      const failing = createStep({
+        id: 'failing',
+        inputSchema: z.object({}),
+        outputSchema: z.object({}),
+        execute: async () => {
+          throw new Error('step code failed');
+        },
+      });
+      return createWorkflow({
+        id: 'retries-finalized-failure',
+        inputSchema: z.object({}),
+        outputSchema: z.object({}),
+      })
+        .then(failing)
+        .commit();
+    });
+
+    const run = await workflow.createRun();
+    const result = await run.start({ inputData: {} });
+    expect(result.status).toBe('failed');
+    // Give the failure handler time to run, so a rewrite would be visible.
+    await new Promise(resolve => setTimeout(resolve, 3000));
+
+    const store = await mastra.getStorage()!.getStore('workflows');
+    const snapshot: any = await store!.loadWorkflowSnapshot({ workflowName: workflow.id, runId: run.runId });
+    expect(snapshot.status).toBe('failed');
+    expect(snapshot.context.failing.status).toBe('failed');
+    expect(snapshot.error.message).toContain('step code failed');
+  });
+});
+
+describe('Inngest step retries', () => {
+  it('passes the current retryCount to each attempt', async () => {
+    const seen: number[] = [];
+    const { workflow } = await setup(({ createWorkflow, createStep }) => {
+      const flaky = createStep({
+        id: 'flaky',
+        inputSchema: z.object({}),
+        outputSchema: z.object({ retryCount: z.number() }),
+        retries: 2,
+        execute: async ({ retryCount }) => {
+          seen.push(retryCount);
+          if (seen.length < 3) throw new Error('not yet');
+          return { retryCount };
+        },
+      });
+      return createWorkflow({
+        id: 'step-retry-count',
+        inputSchema: z.object({}),
+        outputSchema: z.object({ retryCount: z.number() }),
+      })
+        .then(flaky)
+        .commit();
+    });
+
+    const run = await workflow.createRun();
+    const result = await run.start({ inputData: {} });
+
+    expect(seen).toEqual([0, 1, 2]);
+    expect(result).toMatchObject({ status: 'success', result: { retryCount: 2 } });
+  });
+
+  it('counts the error of every attempt when attempts throw the same Error object', async () => {
+    const exporter = new TestExporter();
+    const observability = new Observability({
+      configs: { test: { serviceName: 'step-retries', exporters: [exporter] } },
+    });
+    const sharedError = new Error('still unavailable');
+    const { workflow } = await setup(({ createWorkflow, createStep }) => {
+      const failing = createStep({
+        id: 'failing',
+        inputSchema: z.object({}),
+        outputSchema: z.object({}),
+        retries: 1,
+        execute: async ({ tracingContext }) => {
+          const span = tracingContext?.currentSpan?.createChildSpan({ type: SpanType.GENERIC, name: 'call' });
+          span?.error({ error: sharedError });
+          throw sharedError;
+        },
+      });
+      return createWorkflow({
+        id: 'step-retry-error-count',
+        inputSchema: z.object({}),
+        outputSchema: z.object({}),
+      })
+        .then(failing)
+        .commit();
+    }, observability);
+
+    const run = await workflow.createRun();
+    expect((await run.start({ inputData: {} })).status).toBe('failed');
+
+    const calls = exporter.getCompletedSpans().filter(span => span.name === 'call');
+    expect(calls.map(span => span.errorCount)).toEqual([1, 1]);
   });
 });

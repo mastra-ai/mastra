@@ -1,10 +1,11 @@
-import type { SingleStepEntry, StepFlowEntry } from '../..';
 import { RequestContext } from '../../../di';
 import type { PubSub } from '../../../events';
+import type { SingleStepEntry, StepFlowEntry } from '../../index';
 import { getSingleStepEntryId } from '../../utils';
 import { resolveCurrentState } from '../helpers';
 import type { StepExecutor } from '../step-executor';
-import type { ProcessorArgs } from '.';
+import { BRANCH_SETTLED_STATUSES } from './finished-occurrence';
+import type { ProcessorArgs } from './index';
 
 export async function processWorkflowParallel(
   {
@@ -24,6 +25,7 @@ export async function processWorkflowParallel(
     perStep,
     state,
     outputOptions,
+    guardedOnlySnapshotId,
   }: ProcessorArgs,
   {
     pubsub,
@@ -84,6 +86,7 @@ export async function processWorkflowParallel(
           perStep,
           state: currentState,
           outputOptions,
+          guardedOnlySnapshotId,
         },
       });
     }),
@@ -108,6 +111,7 @@ export async function processWorkflowConditional(
     perStep,
     state,
     outputOptions,
+    guardedOnlySnapshotId,
   }: ProcessorArgs,
   {
     pubsub,
@@ -152,6 +156,18 @@ export async function processWorkflowConditional(
     truthyIdxs[idxs[i]!] = true;
   }
 
+  // A restart of this entry dispatches only the branches that have not settled: a suspended branch
+  // dispatched again runs until it suspends again, which can suspend the run after it was resumed.
+  // When all settled, one delivery still has to aggregate the entry: a finished or skipped branch,
+  // else the first suspended one.
+  let dispatchIdxs = idxs;
+  if (isRestartedEntry && restart && !perStep) {
+    const status = (idx: number) => restart.stepResults?.[getSingleStepEntryId(step.steps[idx]!)]?.status as string;
+    const unsettled = idxs.filter(idx => !BRANCH_SETTLED_STATUSES.has(status(idx)));
+    const finished = idxs.find(idx => status(idx) !== 'suspended');
+    dispatchIdxs = unsettled.length || !idxs.length ? unsettled : [finished ?? idxs[0]!];
+  }
+
   let onlyStepToRun: SingleStepEntry | undefined;
 
   if (perStep) {
@@ -183,6 +199,7 @@ export async function processWorkflowConditional(
         perStep,
         state: currentState,
         outputOptions,
+        guardedOnlySnapshotId,
       },
     });
   } else {
@@ -191,6 +208,9 @@ export async function processWorkflowConditional(
         if (truthyIdxs[idx]) {
           if (child) {
             activeStepsPath[getSingleStepEntryId(child)] = branchPath(idx);
+          }
+          if (!dispatchIdxs.includes(idx)) {
+            return;
           }
           return pubsub.publish('workflows', {
             type: 'workflow.step.run',
@@ -212,6 +232,7 @@ export async function processWorkflowConditional(
               perStep,
               state: currentState,
               outputOptions,
+              guardedOnlySnapshotId,
             },
           });
         }
@@ -233,6 +254,7 @@ export async function processWorkflowConditional(
             perStep,
             state: currentState,
             outputOptions,
+            guardedOnlySnapshotId,
           },
         });
       }),

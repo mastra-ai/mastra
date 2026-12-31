@@ -26,22 +26,21 @@ const rewriteRelativeSpecifiersPlugin = {
  * the @mastra/code-sdk build setup.
  */
 export default defineConfig({
-  entry: ['src/**/*.ts', '!src/**/*.test.ts', '!src/**/test-utils.ts', '!src/**/__tests__/**'],
+  entry: ['src/**/*.ts', '!src/**/*.test.ts', '!src/**/*.test-d.ts', '!src/**/test-utils.ts', '!src/**/__tests__/**'],
   format: ['esm'],
   fixedExtension: false,
   nodeProtocol: 'strip',
   unbundle: true,
   clean: true,
   dts: false,
-  sourcemap: true,
   deps: {
-    alwaysBundle: ['@mastra/libsql', '@internal/workspace'],
+    alwaysBundle: ['@mastra/libsql', '@internal/workspace', '@internal/factory-contract', '@internal/icons'],
     neverBundle: [/^@mastra\//, '@octokit/auth-app', '@octokit/rest', 'chat', 'hono', /^hono\//, 'zod'],
   },
   inputOptions: {
     plugins: [rewriteRelativeSpecifiersPlugin],
   },
   onSuccess: async () => {
-    await generateTypes(process.cwd());
+    await generateTypes(process.cwd(), new Set(['@internal/factory-contract', '@internal/icons']));
   },
 });

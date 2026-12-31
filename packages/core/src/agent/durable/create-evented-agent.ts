@@ -7,25 +7,6 @@
  *
  * The returned agent must be registered on a `Mastra` instance (with storage)
  * before use; calling it unregistered fails with a clear `MastraError`.
- *
- * @example
- * ```typescript
- * import { Agent } from '@mastra/core/agent';
- * import { createEventedAgent } from '@mastra/core/agent/durable';
- *
- * const agent = new Agent({
- *   id: 'my-agent',
- *   name: 'My Agent',
- *   instructions: 'You are a helpful assistant',
- *   model: openai('gpt-4'),
- * });
- *
- * const eventedAgent = createEventedAgent({ agent });
- *
- * const mastra = new Mastra({
- *   agents: { myAgent: eventedAgent },
- * });
- * ```
  */
 
 import type { MastraServerCache } from '../../cache/base';
@@ -87,6 +68,15 @@ export interface CreateEventedAgentOptions<
    * multi-worker coordination build on.
    */
   shouldPersistSnapshot?: ShouldPersistSnapshotFn;
+
+  /**
+   * How the agent's new runs are stored (`1` or `2`). See
+   * {@link DurableAgentConfig.storageVersion}.
+   *
+   * @default Mastra's `durable.storageVersion`, else 2
+   * @experimental
+   */
+  storageVersion?: 1 | 2;
 }
 
 /**
@@ -97,21 +87,32 @@ export interface CreateEventedAgentOptions<
  * death: over the same storage, a fresh process can resume in-flight runs via
  * `recover(runId)` / `recoverActiveRuns()`.
  *
+ * In one process it runs on any pubsub, including the default one. Running its
+ * steps on several processes needs a pubsub that redelivers unacknowledged
+ * events, a workflows store with step guards, and a server cache (`cache` on
+ * `Mastra`) that every process shares.
+ *
+ * @see https://mastra.ai/docs/server/pubsub#evented-workflows-and-agents
+ *
  * @param options - Configuration options
  * @returns An EventedAgent instance (register it on a `Mastra` host before use)
+ *
+ * @deprecated Use `new Agent({ ..., durable: { executionEngine: 'evented' } })`. The `durable`
+ * option also takes `pubsub`, `cache`, `maxSteps`, `shouldCache` and `storageVersion`.
  *
  * @example
  * ```typescript
  * const agent = new Agent({
  *   id: 'my-agent',
+ *   name: 'My Agent',
  *   instructions: 'You are helpful',
- *   model: openai('gpt-4'),
+ *   model: 'openai/gpt-6.2-sol',
+ *   durable: { executionEngine: 'evented' },
  * });
  *
- * const eventedAgent = createEventedAgent({ agent });
- *
  * const mastra = new Mastra({
- *   agents: { myAgent: eventedAgent },
+ *   agents: { myAgent: agent },
+ *   storage: new LibSQLStore({ id: 'mastra-storage', url: 'file:./mastra.db' }),
  * });
  * ```
  */
@@ -120,7 +121,7 @@ export function createEventedAgent<
   TTools extends Record<string, any> = Record<string, any>,
   TOutput = undefined,
 >(options: CreateEventedAgentOptions<TAgentId, TTools, TOutput>): EventedAgent<TAgentId, TTools, TOutput> {
-  const { agent, pubsub, cache, maxSteps, shouldCache, shouldPersistSnapshot } = options;
+  const { agent, pubsub, cache, maxSteps, shouldCache, shouldPersistSnapshot, storageVersion } = options;
 
   return new EventedAgent({
     agent,
@@ -129,6 +130,7 @@ export function createEventedAgent<
     maxSteps,
     shouldCache,
     shouldPersistSnapshot,
+    storageVersion,
   } as EventedAgentConfig<TAgentId, TTools, TOutput>);
 }
 

@@ -11,8 +11,8 @@ import type {
 } from '@internal/auth';
 import { getRequestHeader } from '@internal/auth';
 import type { EEUser } from '@internal/auth/ee';
-import type { MastraAuthProviderOptions } from '@internal/auth/provider';
-import { MastraAuthProvider } from '@internal/auth/provider';
+import type { MastraAuthOAuthMetadata, MastraAuthProviderOptions } from '@internal/auth/provider';
+import { MastraAuthProvider, withSubjectAsId } from '@internal/auth/provider';
 import { verifyJwks } from '@mastra/auth';
 import type { JwtPayload } from '@mastra/auth';
 
@@ -91,6 +91,8 @@ interface StatePayload {
   r: string;
   /** Expiry timestamp */
   e: number;
+  /** Per-login nonce, including when callers reuse their state */
+  n: string;
 }
 
 /**
@@ -137,6 +139,7 @@ async function createStateToken(originalState: string, redirectUri: string, secr
     s: originalState,
     r: redirectUri,
     e: Date.now() + STATE_TOKEN_EXPIRY_MS,
+    n: crypto.randomUUID(),
   };
   const payloadB64 = btoa(JSON.stringify(payload));
   const signature = await hmacSign(payloadB64, secret);
@@ -380,7 +383,7 @@ export class MastraAuthClerk extends MastraAuthProvider<ClerkUser> implements IU
     // that only carry a session cookie.
     if (this.ssoEnabled && request) {
       const sessionUser = await this.getUserFromSessionCookie(request);
-      if (sessionUser) return sessionUser as unknown as ClerkUser;
+      if (sessionUser) return sessionUser;
     }
 
     // Fall back to JWT verification from Authorization header
@@ -390,10 +393,15 @@ export class MastraAuthClerk extends MastraAuthProvider<ClerkUser> implements IU
 
     try {
       const user = await verifyJwks(token, this.jwksUri);
-      return user;
+      return user && withSubjectAsId(user);
     } catch {
       return null;
     }
+  }
+
+  /** The Clerk Frontend API is the authorization server for MCP clients. */
+  getOAuthMetadata(): MastraAuthOAuthMetadata {
+    return { authorizationServers: [this.fapiUrl] };
   }
 
   async authorizeUser(user: ClerkUser) {
@@ -419,8 +427,8 @@ export class MastraAuthClerk extends MastraAuthProvider<ClerkUser> implements IU
    * is denied.
    */
   protected async isUserInOrganization(userId: string, claims?: ClerkUser): Promise<boolean> {
-    const claimOrgId = (claims as Record<string, unknown> | undefined)?.org_id as string | undefined;
-    const claimOrgSlug = (claims as Record<string, unknown> | undefined)?.org_slug as string | undefined;
+    const claimOrgId = claims?.org_id as string | undefined;
+    const claimOrgSlug = claims?.org_slug as string | undefined;
 
     if (
       (this.organizationId && claimOrgId === this.organizationId) ||
@@ -501,7 +509,7 @@ export class MastraAuthClerk extends MastraAuthProvider<ClerkUser> implements IU
           email: clerkUser.emailAddresses?.[0]?.emailAddress,
           name: [clerkUser.firstName, clerkUser.lastName].filter(Boolean).join(' ') || undefined,
           avatarUrl: clerkUser.imageUrl,
-          metadata: clerkUser.publicMetadata as Record<string, unknown> | undefined,
+          metadata: clerkUser.publicMetadata,
         };
       } catch {
         // Fall back to JWT claims if Clerk API call fails
@@ -524,7 +532,7 @@ export class MastraAuthClerk extends MastraAuthProvider<ClerkUser> implements IU
         email: clerkUser.emailAddresses?.[0]?.emailAddress,
         name: [clerkUser.firstName, clerkUser.lastName].filter(Boolean).join(' ') || undefined,
         avatarUrl: clerkUser.imageUrl,
-        metadata: clerkUser.publicMetadata as Record<string, unknown> | undefined,
+        metadata: clerkUser.publicMetadata,
       };
     } catch {
       return null;
@@ -610,6 +618,13 @@ export class MastraAuthClerk extends MastraAuthProvider<ClerkUser> implements IU
       }
 
       const signedState = await createStateToken(state, actualRedirectUri, self.cookiePassword);
+      // Derive a confidential verifier without shared mutable state or exposing it in the URL.
+      const verifier = await hmacSign(`clerk-pkce:${signedState}`, self.cookiePassword);
+      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
+      const challenge = btoa(String.fromCharCode(...new Uint8Array(digest)))
+        .replace(/\+/g, '-')
+        .replace(/\//g, '_')
+        .replace(/=/g, '');
 
       const params = new URLSearchParams({
         client_id: self.oauthClientId!,
@@ -617,6 +632,8 @@ export class MastraAuthClerk extends MastraAuthProvider<ClerkUser> implements IU
         scope: self.scopes.join(' '),
         redirect_uri: actualRedirectUri,
         state: signedState,
+        code_challenge: challenge,
+        code_challenge_method: 'S256',
       });
 
       return `${self.fapiUrl}/oauth/authorize?${params.toString()}`;
@@ -640,6 +657,7 @@ export class MastraAuthClerk extends MastraAuthProvider<ClerkUser> implements IU
           grant_type: 'authorization_code',
           code,
           redirect_uri: redirectUri,
+          code_verifier: await hmacSign(`clerk-pkce:${stateToken}`, self.cookiePassword),
         }),
         signal: AbortSignal.timeout(10_000), // 10 second timeout
       });

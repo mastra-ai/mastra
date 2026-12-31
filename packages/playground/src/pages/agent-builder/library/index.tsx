@@ -1,18 +1,17 @@
 import type { ListStoredAgentsParams } from '@mastra/client-js';
 import { ActionRow } from '@mastra/playground-ui/components/ActionRow';
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
-import { ListSearch } from '@mastra/playground-ui/components/ListSearch';
 import { PageHeader } from '@mastra/playground-ui/components/PageHeader';
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
+import { SearchInput, listSearchProps } from '@mastra/playground-ui/components/SearchInput';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { PermissionDenied } from '@mastra/playground-ui/domains/auth/components/permission-denied';
-import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
+import { IconLibrary } from '@mastra/playground-ui/icons/central/IconLibrary';
 import { controlStateColorTransition } from '@mastra/playground-ui/primitives/transitions';
 import { quietTextHover } from '@mastra/playground-ui/primitives/typography';
 import { cn } from '@mastra/playground-ui/utils/cn';
 import { is401UnauthorizedError, is403ForbiddenError } from '@mastra/playground-ui/utils/errors';
 import { useStoredAgents, useStoredSkills } from '@mastra/react/hooks/agents';
-import { LibraryIcon } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router';
 import {
@@ -25,6 +24,7 @@ import {
 } from '@/domains/agent-builder/components/skill-list/skill-builder-list';
 import { useBuilderAgentAccess } from '@/domains/agent-builder/hooks/use-builder-agent-access';
 import { useBuilderAgentFeatures } from '@/domains/agent-builder/hooks/use-builder-agent-features';
+import { StudioSessionExpired } from '@/domains/auth/components/studio-session-expired';
 
 type Tab = 'agents' | 'skills';
 
@@ -49,24 +49,12 @@ export default function AgentBuilderLibraryPage() {
 
   const renderError = (error: Error) => {
     if (is401UnauthorizedError(error)) {
-      return (
-        <div className="flex items-center justify-center pt-10">
-          <SessionExpired />
-        </div>
-      );
+      return <StudioSessionExpired />;
     }
     if (is403ForbiddenError(error)) {
-      return (
-        <div className="flex items-center justify-center pt-10">
-          <PermissionDenied resource={tab} />
-        </div>
-      );
+      return <PermissionDenied resource={tab} />;
     }
-    return (
-      <div className="flex items-center justify-center pt-10">
-        <EmptyState tone="error" titleSlot="Failed to load the library" descriptionSlot={error.message} />
-      </div>
-    );
+    return <EmptyState tone="error" titleSlot="Failed to load the library" descriptionSlot={error.message} />;
   };
 
   const body = (() => {
@@ -119,13 +107,14 @@ export default function AgentBuilderLibraryPage() {
   return (
     <>
       <PageLayout
+        variant="page"
         actionRow={
           <>
-            <ActionRow className="items-start">
+            <ActionRow align="start">
               <ActionRow.Start>
                 <PageHeader>
                   <PageHeader.Title>
-                    <LibraryIcon /> Library
+                    <IconLibrary /> Library
                   </PageHeader.Title>
                   <PageHeader.Description>
                     {tab === 'agents' ? 'Agents shared with the team library.' : 'Skills shared with the team library.'}
@@ -166,7 +155,12 @@ export default function AgentBuilderLibraryPage() {
                   </div>
                 )}
                 <div className="max-w-120 flex-1">
-                  <ListSearch onSearch={setSearch} label="Filter library" placeholder="Filter by name or description" />
+                  <SearchInput
+                    {...listSearchProps}
+                    onValueChange={setSearch}
+                    label="Search library"
+                    placeholder="Search by name or description"
+                  />
                 </div>
               </ActionRow.Start>
             </ActionRow>

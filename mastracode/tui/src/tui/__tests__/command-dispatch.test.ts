@@ -1,4 +1,8 @@
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
 import { Container } from '@earendil-works/pi-tui';
+import { getAppDataDir } from '@mastra/code-sdk/utils/project';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.hoisted(() => vi.resetModules());
@@ -92,7 +96,8 @@ vi.mock('../commands/goal.js', () => ({
   startGoalWithDefaults: mocks.startGoalWithDefaults,
 }));
 
-import { dispatchSlashCommand } from '../command-dispatch.js';
+import { askWorkspaceTrust } from '../../workspace-trust.js';
+import { dispatchSlashCommand, menuCommandName } from '../command-dispatch.js';
 import { isChatBoundarySpacer } from '../components/chat-boundary-spacer.js';
 import { SlashCommandComponent } from '../components/slash-command.js';
 import { GOAL_JUDGE_INPUT_LOCK_MESSAGE } from '../goal-input-lock.js';
@@ -785,5 +790,79 @@ describe('dispatchSlashCommand routing', () => {
     expect(handled).toBe(true);
     expect(mocks.processSlashCommand).toHaveBeenCalledTimes(1);
     expect(mocks.processSlashCommand).toHaveBeenCalledWith(state.customSlashCommands[0], [], process.cwd());
+  });
+});
+
+describe('menuCommandName', () => {
+  it.each(['/model', '/models', '/threads', '/api-keys'])('%s shows a loading row while its menu loads', input => {
+    expect(menuCommandName(input)).toBe(input.slice(1));
+  });
+
+  it('is undefined for a command with arguments, or one that opens no menu', () => {
+    expect(menuCommandName('/model openai/gpt-5.4')).toBeUndefined();
+    expect(menuCommandName('/new')).toBeUndefined();
+  });
+});
+
+describe('/trust', () => {
+  async function open(keys: string[][], withHooks = true) {
+    const projectRoot = mkdtempSync(join(getAppDataDir(), 'trust-'));
+    if (withHooks) {
+      mkdirSync(join(projectRoot, '.mastracode'));
+      writeFileSync(
+        join(projectRoot, '.mastracode/hooks.json'),
+        JSON.stringify({ SessionStart: [{ type: 'command', command: 'echo hello' }] }),
+      );
+    }
+    const sources = withHooks ? ['hooks'] : [];
+    await askWorkspaceTrust(projectRoot, sources, { prompt: async () => true });
+    const sequence: string[] = [];
+    const screens: string[] = [];
+    const setTrusted = vi.fn(async (value: boolean) => {
+      sequence.push(String(value));
+    });
+    const ui = {
+      terminal: { rows: 35 },
+      hideOverlay: vi.fn(),
+      promptSlot: {
+        open(prompt: { render(width: number): string[]; handleInput(key: string): void }) {
+          sequence.push('dialog');
+          screens.push(stripVTControlCharacters(prompt.render(90).join('\n')));
+          for (const key of keys.shift() ?? ['\x1b']) prompt.handleInput(key);
+        },
+      },
+    };
+    const state = createMockState({
+      extra: {
+        ui,
+        projectInfo: { rootPath: projectRoot },
+        workspaceTrust: { projectRoot, trusted: true, sources, setTrusted },
+      },
+    });
+    state.session.run.isRunning.mockReturnValue(true);
+    await dispatchSlashCommand('/trust', state as any, () => ({}) as any);
+    return { screens, sequence, projectRoot, abort: state.session.abort };
+  }
+  it.each(['\r', '\x1b'])('opens the current choice and leaves it intact on cancel %s', async key => {
+    const { screens, sequence, projectRoot, abort } = await open([[key]]);
+    expect(abort).not.toHaveBeenCalled();
+    expect(sequence).toEqual(['dialog']);
+    expect(screens[0]).toContain('Trusted');
+    expect(screens[0]).toContain('Remove trust');
+    expect(screens[0]).toContain('Cancel');
+    expect(screens[0]).toContain('echo hello');
+    expect(await askWorkspaceTrust(projectRoot, ['hooks'], { prompt: async () => false })).toBe(true);
+  });
+  it('unloads before asking again when workspace entries exist', async () => {
+    const { screens, sequence, projectRoot, abort } = await open([['\x1b[A', '\r'], ['\x1b']]);
+    expect(abort).toHaveBeenCalledOnce();
+    expect(sequence).toEqual(['dialog', 'false', 'dialog']);
+    expect(screens[1]).toContain("Don't trust (skip these)");
+    const prompt = vi.fn(async () => undefined);
+    await askWorkspaceTrust(projectRoot, ['hooks'], { prompt });
+    expect(prompt).toHaveBeenCalledOnce();
+  });
+  it('removes trust without a second dialog for an empty folder', async () => {
+    expect((await open([['\x1b[A', '\r']], false)).sequence).toEqual(['dialog', 'false']);
   });
 });

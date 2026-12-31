@@ -7,8 +7,7 @@ import { useState } from 'react';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { SpanRecord, SpanTab } from '../../../types';
-import { SpanDataPanelView } from '../../span-data-panel-view';
-import { SpanDetailsView } from '../../span-details-view';
+import { ComposedSpanPanel } from '../../__tests__/composed-span-panel';
 import {
   noToolCallsGenerationSpan,
   TOOL_CALLS_TRACE_ID,
@@ -26,27 +25,17 @@ beforeAll(() => vi.stubGlobal('PointerEvent', MouseEvent));
 afterAll(() => vi.unstubAllGlobals());
 
 beforeEach(() => {
-  server.use(
-    http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId`, () => HttpResponse.json(toolCallsTrace)),
-    http.get(`${TEST_BASE_URL}/api/mcp/v0/servers`, () => HttpResponse.json({ servers: [], totalCount: 0 })),
-    http.get(`${TEST_BASE_URL}/api/tools`, () => HttpResponse.json(registeredTools)),
-  );
+  server.use(http.get(`${TEST_BASE_URL}/api/mcp/v0/servers`, () => HttpResponse.json({ servers: [], totalCount: 0 })));
 });
-
-const payloadSectionStartingWith = (label: string) => () => {
-  const found = [...document.querySelectorAll('[data-slot="span-payload-section"]')].find(section =>
-    section.textContent?.startsWith(label),
-  );
-  if (!(found instanceof HTMLElement)) throw new Error(`Missing ${label} section`);
-  return found;
-};
 
 // Opens on the Output tab, where the calls the span produced sit, and still lets the user switch tabs.
 function DataPanelOnOutput({ span }: { span: SpanRecord }) {
   const [tab, setTab] = useState<SpanTab>('output');
   return (
-    <SpanDataPanelView
+    <ComposedSpanPanel
       traceId={TOOL_CALLS_TRACE_ID}
+      traceSpans={toolCallsTrace.spans}
+      registeredTools={registeredTools}
       spanId={span.spanId}
       span={span}
       activeTab={tab}
@@ -62,26 +51,13 @@ const LAYOUTS = [
     renderSpan: (span: SpanRecord) => <DataPanelOnOutput span={span} />,
     toolCallsSection: () => screen.getByRole('region', { name: 'Tool calls' }),
     showOfferedTools: () => fireEvent.click(screen.getByRole('tab', { name: /input/i })),
-    offeredToolsHeading: (count: number) => `Available tools · ${count}`,
+    offeredToolsHeading: (count: number) => {
+      const tools = screen.getByRole('region', { name: 'Available tools' });
+      const heading = within(tools).getByText('Available tools');
+      return within(heading).getByText(String(count));
+    },
     outputSection: () => screen.getByRole('group', { name: 'Output' }),
     viewToggle: (output: HTMLElement) => within(output).queryByRole('button', { name: /^Show output/ }),
-  },
-  {
-    layout: 'details',
-    renderSpan: (span: SpanRecord) => (
-      <SpanDetailsView traceId={TOOL_CALLS_TRACE_ID} spanId={span.spanId} span={span} />
-    ),
-    toolCallsSection: () => {
-      const found = document
-        .querySelector('[data-slot="span-tool-calls"]')
-        ?.closest('[data-slot="span-payload-section"]');
-      if (!(found instanceof HTMLElement)) throw new Error('Missing Tool calls section');
-      return found;
-    },
-    showOfferedTools: () => {},
-    offeredToolsHeading: (count: number) => `Available tools (${count})`,
-    outputSection: payloadSectionStartingWith('Output'),
-    viewToggle: (output: HTMLElement) => output.querySelector('[data-slot="span-payload-view-toggle"]'),
   },
 ] as const;
 
@@ -89,8 +65,10 @@ describe('Tool calls in the data panel', () => {
   it('sit in the Output tab, in a section counting only the calls the chat draws', async () => {
     const { queryClient } = renderWithProviders(
       <TestLinkProvider>
-        <SpanDataPanelView
+        <ComposedSpanPanel
           traceId={TOOL_CALLS_TRACE_ID}
+          traceSpans={toolCallsTrace.spans}
+          registeredTools={registeredTools}
           spanId="generation"
           span={toolCallsGenerationSpan}
           activeTab="output"
@@ -100,21 +78,9 @@ describe('Tool calls in the data panel', () => {
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
 
     const section = screen.getByRole('region', { name: 'Tool calls' });
-    expect(section.textContent).toContain('Tool calls · 3');
+    const heading = within(section).getByText('Tool calls');
+    expect(within(heading).getByText('3')).toBeTruthy();
     expect(document.querySelectorAll('[data-slot="span-tool-calls"]')).toHaveLength(1);
-  });
-});
-
-describe('Tool calls in the details layout', () => {
-  it('keep their own section, counting only the calls the chat draws', async () => {
-    const { queryClient } = renderWithProviders(
-      <TestLinkProvider>
-        <SpanDetailsView traceId={TOOL_CALLS_TRACE_ID} spanId="generation" span={toolCallsGenerationSpan} />
-      </TestLinkProvider>,
-    );
-    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
-
-    expect(within(LAYOUTS[1].toolCallsSection()).getByText('Tool calls (3)')).toBeTruthy();
   });
 });
 
@@ -131,7 +97,7 @@ describe.each(LAYOUTS)(
         // task_write is a task tool the chat never draws, so it is not listed.
         expect(within(toolCallsSection()).getAllByTestId('tool-badge')).toHaveLength(3);
         showOfferedTools();
-        expect(document.body.textContent).toContain(offeredToolsHeading(2));
+        expect(offeredToolsHeading(2)).toBeTruthy();
       });
 
       it('opens a call on its input and the result its tool span recorded', async () => {
@@ -170,7 +136,7 @@ describe.each(LAYOUTS)(
 
         expect(screen.queryByText(/^Tool calls/)).toBeNull();
         showOfferedTools();
-        expect(document.body.textContent).toContain(offeredToolsHeading(1));
+        expect(offeredToolsHeading(1)).toBeTruthy();
       });
     });
   },

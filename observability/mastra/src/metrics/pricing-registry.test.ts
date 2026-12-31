@@ -24,6 +24,24 @@ describe('PricingRegistry bundled snapshot', () => {
     expect(pickModelsDevCosts(costs)).toEqual(costs);
     expect(modelsDevToPricingModels(costs).size).toBeGreaterThanOrEqual(MIN_PRICED_MODELS);
   });
+
+  // A bundled app, such as a Cloudflare Worker, has no package files on disk.
+  it('prices a model when the package files are not on disk', async () => {
+    const costs = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, 'pricing-data.json'), 'utf-8'));
+    const [model] = Object.keys(costs.openai.models);
+    vi.spyOn(fs, 'readFileSync').mockImplementation(() => {
+      throw new Error('ENOENT');
+    });
+
+    try {
+      vi.resetModules();
+      const { PricingRegistry: Registry } = await import('./pricing-registry');
+
+      expect(Registry.getGlobal().get({ provider: 'openai', model: model! })?.id).toBe(`openai/${model}`);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
 });
 
 describe('PricingRegistry.getGlobal refresh', () => {
@@ -36,7 +54,7 @@ describe('PricingRegistry.getGlobal refresh', () => {
     return (await import('./pricing-registry')).PricingRegistry;
   }
 
-  function writeCache(costs: unknown, etag: string, ageMs: number, version = 1): void {
+  function writeCache(costs: unknown, etag: string, ageMs: number, version = 2): void {
     fs.mkdirSync(path.dirname(cacheFile()), { recursive: true });
     fs.writeFileSync(cacheFile(), JSON.stringify({ version, etag, costs }));
     const mtime = new Date(Date.now() - ageMs);
@@ -70,12 +88,12 @@ describe('PricingRegistry.getGlobal refresh', () => {
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     await vi.waitFor(() =>
-      expect(JSON.parse(fs.readFileSync(cacheFile(), 'utf-8'))).toMatchObject({ version: 1, etag: 'W/"v2"' }),
+      expect(JSON.parse(fs.readFileSync(cacheFile(), 'utf-8'))).toMatchObject({ version: 2, etag: 'W/"v2"' }),
     );
   });
 
   it('ignores a cache file written in another format', async () => {
-    writeCache(catalog(9), 'W/"v1"', 0, 2);
+    writeCache(catalog(9), 'W/"v1"', 0, 1);
     const Registry = await loadRegistry();
 
     expect(Registry.getGlobal()?.get(NEW_MODEL)).toBeNull();

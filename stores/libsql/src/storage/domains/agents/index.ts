@@ -35,7 +35,12 @@ export class AgentsLibSQL extends AgentsStorage {
     super();
     const client = resolveClient(config);
     this.#client = client;
-    this.#db = new LibSQLDB({ client, maxRetries: config.maxRetries, initialBackoffMs: config.initialBackoffMs });
+    this.#db = new LibSQLDB({
+      client,
+      maxRetries: config.maxRetries,
+      initialBackoffMs: config.initialBackoffMs,
+      getLogger: () => this.logger,
+    });
   }
 
   async init(): Promise<void> {
@@ -772,6 +777,50 @@ export class AgentsLibSQL extends AgentsStorage {
           domain: ErrorDomain.STORAGE,
           category: ErrorCategory.THIRD_PARTY,
           details: { count: ids.length },
+        },
+        error,
+      );
+    }
+  }
+
+  /**
+   * One read of the latest version of every listed agent, keyed by agent id.
+   * `getVersions` batches by version id; this batches by agent, which is what a list of agents
+   * needs: one query for all the agents' versions instead of one `getLatestVersion` per agent.
+   * SQLite has no `DISTINCT ON`, so the rows arrive newest-first and the first seen for an agent
+   * is kept.
+   */
+  async getLatestVersions(agentIds: string[]): Promise<Map<string, AgentVersion>> {
+    const latestVersions = new Map<string, AgentVersion>();
+    const uniqueIds = [...new Set(agentIds)];
+    if (uniqueIds.length === 0) {
+      return latestVersions;
+    }
+    try {
+      const rows = await this.#db.selectMany<Record<string, any>>({
+        tableName: TABLE_AGENT_VERSIONS,
+        whereClause: {
+          sql: `WHERE agentId IN (${uniqueIds.map(() => '?').join(', ')})`,
+          args: uniqueIds,
+        },
+        orderBy: 'versionNumber DESC',
+      });
+
+      for (const row of rows ?? []) {
+        const version = this.parseVersionRow(row);
+        if (!latestVersions.has(version.agentId)) {
+          latestVersions.set(version.agentId, version);
+        }
+      }
+      return latestVersions;
+    } catch (error) {
+      if (error instanceof MastraError) throw error;
+      throw new MastraError(
+        {
+          id: createStorageErrorId('LIBSQL', 'GET_LATEST_VERSIONS', 'FAILED'),
+          domain: ErrorDomain.STORAGE,
+          category: ErrorCategory.THIRD_PARTY,
+          details: { count: uniqueIds.length },
         },
         error,
       );

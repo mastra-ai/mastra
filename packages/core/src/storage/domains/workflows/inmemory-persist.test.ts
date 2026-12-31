@@ -43,6 +43,28 @@ describe('WorkflowsInMemory persistWorkflowSnapshot', () => {
   });
 });
 
+describe('WorkflowsInMemory updateWorkflowResults', () => {
+  it('returns a context that does not share objects with the stored run', async () => {
+    const workflows = (await new InMemoryStore().getStore('workflows'))!;
+    const run = { workflowName: 'wf', runId: 'run-results' };
+    await workflows.persistWorkflowSnapshot({ ...run, snapshot: makeSnapshot(run.runId, 'running') });
+
+    const context = await workflows.updateWorkflowResults({
+      ...run,
+      stepId: 'step',
+      result: { status: 'success', output: { n: 1 }, payload: {}, startedAt: 1, endedAt: 2 },
+      requestContext: {},
+      state: { count: 1 },
+    });
+    context.step!.output.n = 2;
+    (context.__state as any).count = 2;
+
+    const stored = await workflows.loadWorkflowSnapshot(run);
+    expect(stored?.context.step?.output).toEqual({ n: 1 });
+    expect(stored?.context.__state).toEqual({ count: 1 });
+  });
+});
+
 describe('WorkflowsInMemory guarded snapshot writes', () => {
   it('rejects a write whose expectedStatus does not match the persisted status', async () => {
     const workflows = (await new InMemoryStore().getStore('workflows'))!;

@@ -12,12 +12,17 @@ import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { MessageRow } from '../message-row';
+import { MessageRowView } from '../message-row-view';
+import type { MessageRowViewProps } from '../message-row-view';
 import { ChatRunningContext } from '@/domains/chat/context/chat-context';
 import { ToolCallProvider } from '@/domains/chat/context/tool-call-context';
 import { buildGlobalOmPartsByCycleId, convertOmPartsInMastraMessage } from '@/domains/chat/om/om-parts-converter';
+import { ToolCard } from '@/domains/chat/tools/tool-card';
 import { ArrivalScope } from '@/ds/components/Arrival';
 import { ARRIVING_CLASS } from '@/ds/tokens';
 import { server } from '@/test/msw-server';
+import { recordRequests } from '@/test/record-requests';
+import { toUntrustedAppContext } from '@/utils/mcp-app-context';
 
 const BASE_URL = 'http://localhost:4111';
 
@@ -96,6 +101,27 @@ describe('MessageRow', () => {
       renderRow(baseMessage({ role: 'user', content: { format: 2, parts: [{ type: 'text', text: 'Hello there' }] } }));
       expect(screen.getByText('Hello there')).toBeTruthy();
       expect(screen.queryByLabelText(/^Skill:/)).toBeNull();
+    });
+  });
+
+  describe('when a user message carries MCP App context', () => {
+    const appContextMessage = () =>
+      baseMessage({
+        role: 'user',
+        content: {
+          format: 2,
+          parts: [
+            { type: 'text', text: 'Show me the traces for the selection I drilled into.' },
+            { type: 'text', text: toUntrustedAppContext(['{"page":"traces","filters":[]}']) },
+          ],
+        },
+      });
+
+    it('shows only the text the user typed', () => {
+      const { container } = renderRow(appContextMessage());
+      expect(screen.getByText('Show me the traces for the selection I drilled into.')).toBeTruthy();
+      expect(container.textContent).not.toContain('mcp-app-context');
+      expect(container.textContent).not.toContain('"page":"traces"');
     });
   });
 
@@ -257,16 +283,6 @@ describe('MessageRow', () => {
     });
   });
 
-  it('renders user text', () => {
-    renderRow(
-      baseMessage({
-        role: 'user',
-        content: { format: 2, parts: [{ type: 'text', text: 'a user line' }] },
-      }),
-    );
-    expect(screen.getByText('a user line')).toBeTruthy();
-  });
-
   it('drops messages with no displayable role', () => {
     const { container } = renderRow(
       baseMessage({
@@ -292,7 +308,7 @@ describe('MessageRow', () => {
         },
       }),
     );
-    expect(screen.getByText('cart')).toBeTruthy();
+    expect(screen.getByText('Cart')).toBeTruthy();
   });
 
   // Regression: a persisted reactive (non-user) `signal` row must render a
@@ -311,7 +327,7 @@ describe('MessageRow', () => {
         } as never,
       }),
     );
-    expect(container.textContent).toContain('system-reminder');
+    expect(container.textContent).toContain('System reminder');
     expect(container.textContent).toContain('reactive signal body');
   });
 
@@ -367,6 +383,113 @@ describe('MessageRow', () => {
       }),
     );
     expect(document.querySelector('[data-testid="tool-badge"]')).toBeTruthy();
+  });
+
+  describe('when a record is read back with the host’s tool card', () => {
+    const recordedCall = () =>
+      baseMessage({
+        role: 'assistant',
+        content: {
+          format: 2,
+          metadata: { mode: 'stream' },
+          parts: [
+            {
+              type: 'tool-invocation',
+              toolInvocation: { toolName: 'searchHotels', toolCallId: 'call-1', state: 'result', args: {}, result: {} },
+            } as never,
+          ],
+        },
+      });
+    // No Mastra client, no React Query: the row takes its data and its cards from the host.
+    const renderReadBack = (props: Partial<MessageRowViewProps> = {}) =>
+      render(
+        <MessageRowView
+          message={recordedCall()}
+          readOnly
+          renderToolCard={call => <p>{`${call.toolName} drawn by the host`}</p>}
+          {...props}
+        />,
+      );
+
+    it('draws each call with the card the host passed', () => {
+      renderReadBack();
+
+      expect(screen.getByText('searchHotels drawn by the host')).toBeTruthy();
+    });
+
+    describe('when the host passes its MCP app tools', () => {
+      const threeCalls = () =>
+        baseMessage({
+          role: 'assistant',
+          content: {
+            format: 2,
+            metadata: { mode: 'stream' },
+            parts: ['call-1', 'call-2', 'call-3'].map(
+              toolCallId =>
+                ({
+                  type: 'tool-invocation',
+                  toolInvocation: { toolName: 'searchHotels', toolCallId, state: 'result', args: {}, result: {} },
+                }) as never,
+            ),
+          },
+        });
+      const hotelsApp = {
+        serverId: 'travel',
+        toolId: 'searchHotels',
+        toolName: 'searchHotels',
+        resourceUri: 'ui://hotels',
+      };
+
+      it('folds back-to-back plain calls into one group', () => {
+        renderReadBack({ message: threeCalls() });
+
+        expect(screen.getByRole('group', { name: 'Tool group: 3 steps' })).toBeTruthy();
+      });
+
+      it('draws each call of an MCP app on its own, as an app', () => {
+        renderReadBack({ message: threeCalls(), mcpAppTools: { searchHotels: hotelsApp } });
+
+        expect(screen.queryByRole('group', { name: /Tool group/ })).toBeNull();
+        expect(screen.getAllByText('searchHotels drawn by the host')).toHaveLength(3);
+      });
+    });
+
+    it('asks the network for nothing', () => {
+      const requests = recordRequests();
+      renderReadBack();
+
+      expect(requests).toEqual([]);
+    });
+  });
+
+  describe('when a command exits non-zero, as the stream saves its exit', () => {
+    it('marks the call failed and says how it exited', () => {
+      renderRow(
+        baseMessage({
+          content: {
+            format: 2,
+            metadata: { mode: 'stream' },
+            parts: [
+              {
+                type: 'tool-invocation',
+                toolInvocation: {
+                  toolName: 'mastra_workspace_execute_command',
+                  toolCallId: 'call-1',
+                  state: 'result',
+                  args: { command: 'grep -rl DashboardQuery src/schema' },
+                  result: 'Exit code: 1',
+                },
+              },
+              { type: 'data-sandbox-exit', data: { exitCode: 1, success: false, toolCallId: 'call-1' } },
+            ],
+          },
+        }),
+      );
+      const line = screen.getByTestId('sandbox-execution-badge');
+
+      expect(within(line).getByRole('img', { name: 'Failed' })).toBeTruthy();
+      expect(within(line).getByText('exit 1')).toBeTruthy();
+    });
   });
 
   describe('when a completed tool result has image model output', () => {
@@ -474,7 +597,8 @@ describe('MessageRow', () => {
           toolCall('call-3'),
         ]),
       );
-      expect(screen.getByText('2 OK · 1 failed')).toBeTruthy();
+      expect(screen.getByText('2 OK')).toBeTruthy();
+      expect(screen.getByText('1 failed')).toBeTruthy();
     });
 
     it('does not count recorded legacy tool errors as successful results', () => {
@@ -495,7 +619,8 @@ describe('MessageRow', () => {
           toolCall('three'),
         ]),
       );
-      expect(screen.getByText('2 OK · 1 failed')).toBeTruthy();
+      expect(screen.getByText('2 OK')).toBeTruthy();
+      expect(screen.getByText('1 failed')).toBeTruthy();
     });
 
     it('does not count unfinished calls in stopped history as successful', () => {
@@ -506,7 +631,8 @@ describe('MessageRow', () => {
           toolCall('call-3', 'genericTool', 'call'),
         ]),
       );
-      expect(screen.getByText('1 OK · 2 incomplete')).toBeTruthy();
+      expect(screen.getByText('1 OK')).toBeTruthy();
+      expect(screen.getByText('2 incomplete')).toBeTruthy();
     });
 
     it('identifies only unfinished calls inside the expanded group', () => {
@@ -549,7 +675,8 @@ describe('MessageRow', () => {
       );
       const stored = messages.get.all.db();
       renderRow(stored[0]);
-      expect(screen.getByText('2 OK · 1 incomplete')).toBeTruthy();
+      expect(screen.getByText('2 OK')).toBeTruthy();
+      expect(screen.getByText('1 incomplete')).toBeTruthy();
     });
 
     it('preserves incomplete counts when a live row stops and is remounted as history', () => {
@@ -573,13 +700,15 @@ describe('MessageRow', () => {
       const pendingCall = within(screen.getAllByRole('group', { name: 'genericTool' })[1]).getByRole('button');
       fireEvent.click(pendingCall);
       rerender(row(false));
-      expect(screen.getByText('1 OK · 2 incomplete')).toBeTruthy();
+      expect(screen.getByText('1 OK')).toBeTruthy();
+      expect(screen.getByText('2 incomplete')).toBeTruthy();
       expect(screen.getAllByText('Incomplete')).toHaveLength(2);
       expect(pendingCall.getAttribute('aria-expanded')).toBe('true');
       expect(pendingCall.isConnected).toBe(true);
       unmount();
       renderRow(structuredClone(message));
-      expect(screen.getByText('1 OK · 2 incomplete')).toBeTruthy();
+      expect(screen.getByText('1 OK')).toBeTruthy();
+      expect(screen.getByText('2 incomplete')).toBeTruthy();
       fireEvent.click(within(screen.getByRole('group', { name: 'Tool group: 3 steps' })).getByRole('button'));
       expect(screen.getAllByText('Incomplete')).toHaveLength(2);
     });
@@ -614,8 +743,9 @@ describe('MessageRow', () => {
     // a question, so it breaks the run rather than folding away with the calls around it.
     it('keeps a question out of the fold even where nothing is left to answer', () => {
       const { container } = render(
-        <MessageRow
+        <MessageRowView
           readOnly
+          renderToolCard={props => <ToolCard {...props} />}
           message={withCalls([
             toolCall('call-1'),
             toolCall('ask-1', 'ask_user'),
@@ -879,6 +1009,51 @@ describe('MessageRow', () => {
     });
   });
 
+  describe('when a stored signal row carries a task list update', () => {
+    it('draws no bubble and no copy action', () => {
+      const tasks = [{ id: 't1', content: 'Count', status: 'in_progress', activeForm: 'Counting' }];
+      const { container } = renderRow(
+        baseMessage({
+          role: 'signal',
+          content: {
+            format: 2,
+            parts: [{ type: 'text', text: '+ {id: t1} [in_progress] Count' }],
+            metadata: {
+              signal: {
+                type: 'state',
+                tagName: 'task-list-update',
+                metadata: { value: { tasks }, delta: { ops: [] } },
+              },
+            },
+          },
+        }),
+      );
+      expect(container.querySelector('[data-slot="message"]')).toBeNull();
+      expect(screen.queryByLabelText('Copy message')).toBeNull();
+    });
+  });
+
+  describe('when an assistant reply holds only task tool calls', () => {
+    it('draws no bubble', () => {
+      const { container } = renderRow(
+        baseMessage({
+          role: 'assistant',
+          content: {
+            format: 2,
+            parts: [
+              {
+                type: 'tool-invocation',
+                toolInvocation: { state: 'result', toolCallId: 'c1', toolName: 'task_complete', args: {}, result: {} },
+              },
+              { type: 'step-start' },
+            ],
+          },
+        }),
+      );
+      expect(container.querySelector('[data-slot="message"]')).toBeNull();
+    });
+  });
+
   describe('when a task signal carries an item with an invalid status', () => {
     it('rejects the task shape and falls back to the generic state badge', () => {
       renderRow(
@@ -904,7 +1079,7 @@ describe('MessageRow', () => {
           },
         }),
       );
-      expect(screen.getByText('current-task-list')).toBeTruthy();
+      expect(screen.getByText('Current task list')).toBeTruthy();
     });
   });
 });

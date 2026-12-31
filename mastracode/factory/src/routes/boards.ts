@@ -1,31 +1,24 @@
 /**
  * Mastra `apiRoutes` for managing a project's stored boards.
  *
- * Reads need project membership; writes need an organization admin in tenant mode. Built-in and
- * app boards are defined in code and read-only here. Every write to a stored board is checked
- * against the rules `defineBoard()` enforces and the cards sitting on it, then invalidates the
- * project's board cache.
+ * Reads need project membership; writes need an organization admin in tenant mode. Factory stores
+ * the built-in Work board and app boards in each project once, and they are edited under their own
+ * key; their code behaviour stays attached, so an edit it can't honour is refused
+ * (`code_behaviour`), and reset rewrites Factory's current definition at the next revision. They
+ * can't be created over, and Work can't be deleted. The writes themselves are `BoardWrites`.
  */
 
 import type { ApiRoute } from '@mastra/core/server';
-import { registerApiRoute } from '@mastra/core/server';
-import type { Context } from 'hono';
-import type { z } from 'zod';
 
-import type { ProjectBoardCache } from '../boards/project-boards.js';
-import { createBoardRegistry } from '../boards/registry.js';
-import { boardForWorkItem } from '../boards/semantics.js';
-import { boardDefinitionOf, compileStoredBoard, storedBoardInputSchema } from '../boards/stored-board.js';
-import { findBoardSkillProblems } from '../skills/app-skills.js';
+import { operationRoute } from '../api/http.js';
+import { defineOperation, json, empty, OperationError, requireAdmin, canAdminister } from '../api/operation.js';
+import type { FactoryOperation, OperationContext, OperationInput, OperationResult } from '../api/operation.js';
+import { requireProject } from '../api/project.js';
+import { BoardWriteError, BoardWrites, issueMessage } from '../boards/board-writes.js';
+import type { BoardWriter, BoardWritesDeps } from '../boards/board-writes.js';
+import { codeBehaviourOf, grantedTools } from '../boards/stored-board.js';
 import type { AuditEmitter } from '../storage/domains/audit/domain.js';
-import { StoredBoardError } from '../storage/domains/boards/base.js';
-import type {
-  StoredBoardInput,
-  StoredBoardRecord,
-  StoredBoardScope,
-  StoredBoardsStorage,
-  StoredPhaseInput,
-} from '../storage/domains/boards/base.js';
+import type { StoredBoardScope, StoredBoardsStorage } from '../storage/domains/boards/base.js';
 import type { FactoryProjectsStorage } from '../storage/domains/projects/base.js';
 import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { FACTORY_ROUTE_CONTRACTS } from './contracts.js';
@@ -34,288 +27,194 @@ import { Route } from './route.js';
 
 export interface BoardRoutesDeps extends RouteDependencies {
   audit: AuditEmitter;
-  projects: FactoryProjectsStorage;
+  projects: Pick<FactoryProjectsStorage, 'ensureReady' | 'get'>;
   /** Read to refuse edits that would strand cards. */
-  workItems: Pick<WorkItemsStorage, 'list'>;
+  workItems: Pick<WorkItemsStorage, 'listShared' | 'releaseReviewCards'>;
   storage: StoredBoardsStorage;
-  /** The per-project boards: the read-only code boards, skills, and the cache to invalidate. */
-  boards: Pick<ProjectBoardCache, 'describe' | 'invalidate' | 'codeRegistry' | 'codeSkills'>;
+  /** The per-project boards: the code boards and their seeds, skills, agents, and the cache to invalidate. */
+  boards: BoardWritesDeps['boards'];
 }
 
 type Resolved = StoredBoardScope & { userId: string };
 
-/** A response the handler returns as is: a refusal or an error. */
-class Refusal {
-  constructor(
-    readonly status: 400 | 401 | 403 | 404 | 409 | 422,
-    readonly body: Record<string, unknown>,
-  ) {}
-}
-
-function loose(context: unknown): Context {
-  return context as Context;
-}
-
-function issueMessage(issues: readonly z.core.$ZodIssue[]): string {
-  return issues
-    .map(issue => (issue.path.length > 0 ? `${issue.path.join('.')}: ${issue.message}` : issue.message))
-    .join('; ');
-}
-
-const UNKNOWN_SKILL = 'but no such skill exists';
+const ADMIN_REQUIRED = {
+  error: 'organization_admin_required',
+  message: 'Organization administrator access is required to change boards.',
+};
 
 export class BoardRoutes extends Route<BoardRoutesDeps> {
-  async #resolve(c: Context): Promise<Resolved> {
-    const { auth, projects } = this.deps;
-    await auth.ensureUser(c);
-    const tenant = auth.tenant(c);
-    if (!tenant) throw new Refusal(401, { error: 'unauthorized' });
-    if (!tenant.orgId) {
-      throw new Refusal(403, { error: 'organization_required', message: 'Boards belong to an organization.' });
-    }
-    const parsed = FACTORY_ROUTE_CONTRACTS.boardCatalog.pathSchema.safeParse({ id: c.req.param('id') });
-    if (!parsed.success) throw new Refusal(404, { error: 'Project not found' });
-    await projects.ensureReady();
-    if (!(await projects.get({ orgId: tenant.orgId, id: parsed.data.id }))) {
-      throw new Refusal(404, { error: 'Project not found' });
-    }
-    return { orgId: tenant.orgId, userId: tenant.userId, factoryProjectId: parsed.data.id };
+  readonly #writes = new BoardWrites(this.deps);
+
+  async #resolve(input: OperationInput, ctx: OperationContext): Promise<Resolved> {
+    const { orgId, userId, factoryProjectId } = await requireProject(
+      this.deps.projects,
+      input,
+      ctx,
+      'Boards belong to an organization.',
+    );
+    return { orgId, userId, factoryProjectId };
   }
 
-  async #requireAdmin(c: Context, scope: Resolved): Promise<void> {
-    const { auth } = this.deps;
-    if (auth.enabled() && !(await auth.isOrganizationAdmin(c, scope.orgId))) {
-      throw new Refusal(403, {
-        error: 'organization_admin_required',
-        message: 'Organization administrator access is required to change boards.',
-      });
-    }
-  }
-
-  async #body(c: Context): Promise<unknown> {
+  async #body(input: OperationInput): Promise<unknown> {
     try {
-      return await c.req.json();
+      return await input.json();
     } catch {
-      throw new Refusal(400, { error: 'invalid_request', message: 'Invalid JSON body.' });
+      throw new OperationError(400, { error: 'invalid_request', message: 'Invalid JSON body.' });
     }
   }
 
-  #boardKey(c: Context): string {
+  #boardKey(input: OperationInput): string {
     const parsed = FACTORY_ROUTE_CONTRACTS.boardGet.pathSchema.safeParse({
-      id: c.req.param('id'),
-      boardKey: c.req.param('boardKey'),
+      id: input.param('id'),
+      boardKey: input.param('boardKey'),
     });
-    if (!parsed.success) throw new Refusal(404, { error: 'board_not_found' });
+    if (!parsed.success) throw new OperationError(404, { error: 'board_not_found' });
     return parsed.data.boardKey;
   }
 
-  /** Built-in and app boards come from code; they can't be created over, edited or deleted here. */
-  #refuseCodeBoard(key: string): void {
-    if (!this.deps.boards.codeRegistry.has(key)) return;
-    throw new Refusal(409, {
-      error: 'code_board',
-      message: `Board "${key}" is defined in code and can't be edited here.`,
-    });
-  }
-
-  async #existing(scope: Resolved, key: string) {
-    const row = await this.deps.storage.get(scope, key);
-    if (!row) throw new Refusal(404, { error: 'board_not_found', message: `Board "${key}" does not exist.` });
-    return row;
-  }
-
-  /** Validates a definition the way `defineBoard()` does, plus the skills its runners name. */
-  #validate(input: unknown): StoredBoardInput {
-    const parsed = storedBoardInputSchema.safeParse(input);
-    if (!parsed.success) {
-      throw new Refusal(422, { error: 'invalid_board', message: issueMessage(parsed.error.issues) });
-    }
-    const board = compileStoredBoard(parsed.data);
-    const problems = findBoardSkillProblems(
-      createBoardRegistry({ boards: [board], includeDefaultBoards: false }),
-      this.deps.boards.codeSkills,
-    );
-    const unknown = problems.filter(problem => problem.includes(UNKNOWN_SKILL));
-    if (unknown.length > 0) throw new Refusal(422, { error: 'unknown_skill', message: unknown.join(' ') });
-    return parsed.data;
-  }
-
-  /** The cards on a board, and how many sit in each phase. */
-  async #occupancy(scope: Resolved, key: string): Promise<{ cards: number; phases: Map<string, number> }> {
-    const phases = new Map<string, number>();
-    let cards = 0;
-    for (const item of await this.deps.workItems.list(scope)) {
-      if (boardForWorkItem(item) !== key) continue;
-      cards++;
-      for (const stage of new Set(item.stages)) phases.set(stage, (phases.get(stage) ?? 0) + 1);
-    }
-    return { cards, phases };
-  }
-
-  /** Refuses a change that removes, or changes the kind of, a phase cards sit in. */
-  async #checkPhasesFree(scope: Resolved, row: StoredBoardRecord, next: readonly StoredPhaseInput[]): Promise<void> {
-    const kinds = new Map(next.map(phase => [phase.key, phase.kind]));
-    const changed = row.phases.filter(phase => kinds.get(phase.key) !== phase.kind).map(phase => phase.key);
-    if (changed.length === 0) return;
-    const occupancy = (await this.#occupancy(scope, row.key)).phases;
-    const inUse = Object.fromEntries(changed.flatMap(key => (occupancy.get(key) ? [[key, occupancy.get(key)!]] : [])));
-    if (Object.keys(inUse).length === 0) return;
-    throw new Refusal(409, {
-      error: 'phase_in_use',
-      message: `Cards sit in ${Object.entries(inUse)
-        .map(([key, count]) => `"${key}" (${count})`)
-        .join(', ')}; move them before removing those phases or changing their kind.`,
-      phases: inUse,
-    });
-  }
-
-  async #respond(c: Context, scope: Resolved, key: string, status: 200 | 201 = 200) {
+  async #respond(ctx: OperationContext, scope: Resolved, key: string, status: 200 | 201 = 200) {
+    const canEdit = await canAdminister(ctx, scope.orgId);
     const project = await this.deps.boards.describe(scope);
     const details = project.details.get(key);
     const code = this.deps.boards.codeRegistry.get(key);
-    if (code) {
-      const { description, ...definition } = boardDefinitionOf(code);
-      return c.json(
-        {
-          board: {
-            ...definition,
-            description: description ?? null,
-            revision: null,
-            source: details?.source ?? 'app',
-            editable: false,
-            problems: details?.problems ?? [],
-          },
-        },
-        status,
-      );
-    }
     const row = await this.deps.storage.get(scope, key);
-    if (!row) return c.json({ error: 'board_not_found', message: `Board "${key}" does not exist.` }, 404);
-    // A board that failed to load is missing from the details; its error is a project problem.
-    const loadProblems = project.problems.filter(problem => problem.startsWith(`Board '${key}' could not be loaded:`));
-    return c.json(
+    if (!row) return json({ error: 'board_not_found', message: `Board "${key}" does not exist.` }, 404);
+    // A board that failed to load, or a stored row its code board hides, is a project problem.
+    const rowProblems = project.problems.filter(
+      problem =>
+        problem.startsWith(`Board '${key}' could not be loaded:`) || problem.startsWith(`Stored board "${key}" `),
+    );
+    return json(
       {
         board: {
           key: row.key,
           name: row.name,
           description: row.description,
-          phases: row.phases.map(({ position: _position, ...phase }) => phase),
+          icon: row.icon,
+          // Retired phase tools stay on the stored row for board migrations only.
+          phases: row.phases.map(({ position: _position, tools, ...phase }) => {
+            const granted = grantedTools(tools);
+            return granted ? { ...phase, tools: granted } : phase;
+          }),
           revision: row.revision,
-          source: 'stored',
+          source: details?.source ?? 'stored',
           editable: true,
-          problems: [...(details?.problems ?? []), ...loadProblems],
+          codeBehaviour: code ? codeBehaviourOf(code) : null,
+          problems: [...(details?.problems ?? []), ...rowProblems.filter(p => !details?.problems.includes(p))],
         },
+        canEdit,
       },
       status,
     );
   }
 
-  async #audit(
-    c: Context,
-    scope: Resolved,
-    action: 'created' | 'updated' | 'deleted',
-    board: { key: string; name: string },
-  ) {
-    await this.deps.audit.emit({
-      context: c,
-      input: {
-        action: `factory.board.${action}`,
-        factoryProjectId: scope.factoryProjectId,
-        targets: [{ type: 'board', id: board.key, name: board.name }],
-      },
-    });
+  /** The caller, as the board's author and the audit event's actor. */
+  #writer(ctx: OperationContext, scope: Resolved): BoardWriter {
+    return { id: scope.userId, audit: input => ctx.audit(this.deps.audit, input) };
   }
 
-  #route(
-    contract: { path: string; method: 'GET' | 'POST' | 'PATCH' | 'DELETE' },
-    handle: (c: Context) => Promise<Response>,
-  ): ApiRoute {
-    return registerApiRoute(contract.path, {
-      method: contract.method,
-      requiresAuth: false,
-      handler: async c => {
-        const context = loose(c);
+  operations(): FactoryOperation[] {
+    const contracts = FACTORY_ROUTE_CONTRACTS;
+    const writes = this.#writes;
+    // A refused board write answers as the route always has.
+    const writing =
+      (handle: (input: OperationInput, ctx: OperationContext) => Promise<OperationResult>) =>
+      async (input: OperationInput, ctx: OperationContext) => {
         try {
-          return await handle(context);
+          return await handle(input, ctx);
         } catch (error) {
-          if (error instanceof Refusal) return context.json(error.body, error.status);
-          if (error instanceof StoredBoardError) {
-            return context.json(
-              { error: error.code, message: error.message },
-              error.code === 'board_not_found' ? 404 : 409,
-            );
-          }
+          if (error instanceof BoardWriteError) throw new OperationError(error.status, error.body);
           throw error;
         }
-      },
-    });
+      };
+    return [
+      defineOperation('boardGet', {
+        access: 'read',
+        effect: 'read',
+        handle: async (input, ctx) => {
+          const scope = await this.#resolve(input, ctx);
+          return this.#respond(ctx, scope, this.#boardKey(input));
+        },
+      }),
+
+      defineOperation('boardCreate', {
+        access: 'admin',
+        effect: 'change',
+        adminRefusal: ADMIN_REQUIRED,
+        handle: writing(async (input, ctx) => {
+          const scope = await this.#resolve(input, ctx);
+          await requireAdmin(ctx, scope.orgId, ADMIN_REQUIRED);
+          const row = await writes.create(scope, await this.#body(input), this.#writer(ctx, scope));
+          return this.#respond(ctx, scope, row.key, 201);
+        }),
+      }),
+
+      defineOperation('boardReplace', {
+        access: 'admin',
+        // A replace can drop phases along with their agent and skill settings.
+        effect: 'destructive',
+        adminRefusal: ADMIN_REQUIRED,
+        handle: writing(async (input, ctx) => {
+          const scope = await this.#resolve(input, ctx);
+          const key = this.#boardKey(input);
+          await requireAdmin(ctx, scope.orgId, ADMIN_REQUIRED);
+          writes.refuseCodeBoard(key, 'edit');
+          const parsed = contracts.boardReplace.bodySchema.safeParse(await this.#body(input));
+          if (!parsed.success) {
+            throw new OperationError(422, { error: 'invalid_board', message: issueMessage(parsed.error.issues) });
+          }
+          const { expectedRevision, ...definition } = parsed.data;
+          await writes.replace(scope, key, definition, { expectedRevision, writer: this.#writer(ctx, scope) });
+          return this.#respond(ctx, scope, key);
+        }),
+      }),
+
+      defineOperation('boardDelete', {
+        access: 'admin',
+        effect: 'destructive',
+        adminRefusal: ADMIN_REQUIRED,
+        handle: writing(async (input, ctx) => {
+          const scope = await this.#resolve(input, ctx);
+          const key = this.#boardKey(input);
+          await requireAdmin(ctx, scope.orgId, ADMIN_REQUIRED);
+          writes.refuseCodeBoard(key, 'delete');
+          const parsed = contracts.boardDelete.querySchema.safeParse({
+            expectedRevision: input.query('expectedRevision'),
+          });
+          if (!parsed.success) {
+            throw new OperationError(422, { error: 'invalid_request', message: issueMessage(parsed.error.issues) });
+          }
+          await writes.remove(scope, key, {
+            expectedRevision: parsed.data.expectedRevision,
+            writer: this.#writer(ctx, scope),
+          });
+          return empty(204);
+        }),
+      }),
+
+      defineOperation('boardReset', {
+        access: 'admin',
+        effect: 'destructive',
+        adminRefusal: ADMIN_REQUIRED,
+        handle: writing(async (input, ctx) => {
+          const scope = await this.#resolve(input, ctx);
+          const key = this.#boardKey(input);
+          await requireAdmin(ctx, scope.orgId, ADMIN_REQUIRED);
+          const parsed = contracts.boardReset.bodySchema.safeParse(await this.#body(input));
+          if (!parsed.success) {
+            throw new OperationError(422, { error: 'invalid_request', message: issueMessage(parsed.error.issues) });
+          }
+          await writes.reset(scope, key, {
+            expectedRevision: parsed.data.expectedRevision,
+            writer: this.#writer(ctx, scope),
+          });
+          return this.#respond(ctx, scope, key);
+        }),
+      }),
+    ];
   }
 
   routes(): ApiRoute[] {
-    const { storage, boards } = this.deps;
-    const contracts = FACTORY_ROUTE_CONTRACTS;
-    return [
-      this.#route(contracts.boardGet, async c => {
-        const scope = await this.#resolve(c);
-        return this.#respond(c, scope, this.#boardKey(c));
-      }),
-
-      this.#route(contracts.boardCreate, async c => {
-        const scope = await this.#resolve(c);
-        await this.#requireAdmin(c, scope);
-        const input = this.#validate(await this.#body(c));
-        this.#refuseCodeBoard(input.key);
-        await storage.create(scope, input, scope.userId);
-        boards.invalidate(scope);
-        await this.#audit(c, scope, 'created', input);
-        return this.#respond(c, scope, input.key, 201);
-      }),
-
-      this.#route(contracts.boardReplace, async c => {
-        const scope = await this.#resolve(c);
-        const key = this.#boardKey(c);
-        await this.#requireAdmin(c, scope);
-        this.#refuseCodeBoard(key);
-        const parsed = contracts.boardReplace.bodySchema.safeParse(await this.#body(c));
-        if (!parsed.success) {
-          throw new Refusal(422, { error: 'invalid_board', message: issueMessage(parsed.error.issues) });
-        }
-        const { expectedRevision, ...definition } = parsed.data;
-        const row = await this.#existing(scope, key);
-        const input = this.#validate({ key, ...definition });
-        await this.#checkPhasesFree(scope, row, input.phases);
-        const { key: _key, ...replacement } = input;
-        await storage.replace(scope, key, replacement, { expectedRevision, actor: scope.userId });
-        boards.invalidate(scope);
-        await this.#audit(c, scope, 'updated', input);
-        return this.#respond(c, scope, key);
-      }),
-
-      this.#route(contracts.boardDelete, async c => {
-        const scope = await this.#resolve(c);
-        const key = this.#boardKey(c);
-        await this.#requireAdmin(c, scope);
-        this.#refuseCodeBoard(key);
-        const parsed = contracts.boardDelete.querySchema.safeParse({
-          expectedRevision: c.req.query('expectedRevision'),
-        });
-        if (!parsed.success) {
-          throw new Refusal(422, { error: 'invalid_request', message: issueMessage(parsed.error.issues) });
-        }
-        const row = await this.#existing(scope, key);
-        const { cards } = await this.#occupancy(scope, key);
-        if (cards > 0) {
-          throw new Refusal(409, {
-            error: 'board_in_use',
-            message: `Board "${key}" still has cards; move or delete them first.`,
-            cards,
-          });
-        }
-        await storage.delete(scope, key, { expectedRevision: parsed.data.expectedRevision });
-        boards.invalidate(scope);
-        await this.#audit(c, scope, 'deleted', row);
-        return c.body(null, 204);
-      }),
-    ];
+    return this.operations().map(operation => operationRoute(operation, this.deps));
   }
 }

@@ -6,7 +6,7 @@ import { MongoDBStore } from './index';
 
 const TEST_CONFIG = {
   id: 'mongodb-migration-test-store',
-  url: process.env.MONGODB_URL || 'mongodb://localhost:27017',
+  uri: process.env.MONGODB_URL || 'mongodb://localhost:27017',
   dbName: process.env.MONGODB_DB_NAME || 'mastra-migration-test-db',
 };
 
@@ -25,7 +25,7 @@ describe('MongoDB Spans Schema Compatibility', () => {
 
   beforeAll(async () => {
     // Connect directly to insert old-format documents
-    client = new MongoClient(TEST_CONFIG.url);
+    client = new MongoClient(TEST_CONFIG.uri);
     await client.connect();
 
     // Create store but don't init yet
@@ -383,7 +383,7 @@ describe('MongoDB Duplicate Spans Handling', () => {
   let client: MongoClient;
 
   beforeAll(async () => {
-    client = new MongoClient(TEST_CONFIG.url);
+    client = new MongoClient(TEST_CONFIG.uri);
     await client.connect();
   });
 
@@ -552,7 +552,7 @@ describe('MongoDB Duplicate Spans Handling', () => {
 
       const store = new MongoDBStore({
         id: `dup-dedup-store-${Date.now()}`,
-        url: TEST_CONFIG.url,
+        uri: TEST_CONFIG.uri,
         dbName: testDbName,
       });
 
@@ -613,7 +613,7 @@ describe('MongoDB Duplicate Spans Handling', () => {
 
       const store = new MongoDBStore({
         id: `dup-updated-store-${Date.now()}`,
-        url: TEST_CONFIG.url,
+        uri: TEST_CONFIG.uri,
         dbName: testDbName,
       });
 
@@ -663,7 +663,7 @@ describe('MongoDB Duplicate Spans Handling', () => {
 
       const store = new MongoDBStore({
         id: `dup-created-store-${Date.now()}`,
-        url: TEST_CONFIG.url,
+        uri: TEST_CONFIG.uri,
         dbName: testDbName,
       });
 
@@ -694,7 +694,7 @@ describe('MongoDB Migration Required Error', () => {
   let client: MongoClient;
 
   beforeAll(async () => {
-    client = new MongoClient(TEST_CONFIG.url);
+    client = new MongoClient(TEST_CONFIG.uri);
     await client.connect();
   });
 
@@ -789,7 +789,7 @@ describe('MongoDB Migration Required Error', () => {
       // Create store and try to init - should throw MastraError
       const store = new MongoDBStore({
         id: `throw-test-store-${Date.now()}`,
-        url: TEST_CONFIG.url,
+        uri: TEST_CONFIG.uri,
         dbName: testDbName,
       });
 
@@ -840,7 +840,7 @@ describe('MongoDB Migration Required Error', () => {
       // Create store and init - should NOT throw (auto-migration succeeds)
       const store = new MongoDBStore({
         id: `auto-migrate-test-store-${Date.now()}`,
-        url: TEST_CONFIG.url,
+        uri: TEST_CONFIG.uri,
         dbName: testDbName,
       });
 
@@ -868,7 +868,7 @@ describe('MongoDB Migration Required Error', () => {
       // Create store and init - should create collection with unique index (fresh install)
       const store = new MongoDBStore({
         id: `fresh-install-test-store-${Date.now()}`,
-        url: TEST_CONFIG.url,
+        uri: TEST_CONFIG.uri,
         dbName: testDbName,
       });
 

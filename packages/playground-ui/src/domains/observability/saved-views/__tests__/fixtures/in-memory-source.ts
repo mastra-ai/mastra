@@ -1,6 +1,6 @@
 import type { SavedViewPage, SavedViewState } from '@mastra/core/storage';
-import { SavedViewNameTakenError } from '../../saved-views-source';
-import type { SavedViewRecord, SavedViewsSource } from '../../saved-views-source';
+import { SavedViewNameTakenError } from '@mastra/react/hooks/observability';
+import type { SavedViewRecord, SavedViewsSource } from '@mastra/react/hooks/observability';
 
 export type InMemorySavedViewsSource = SavedViewsSource & {
   /** Every request the views sent, in order. */

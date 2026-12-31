@@ -1,0 +1,8 @@
+{
+  "temperature": [
+    "google/gemma-4-12b-it",
+    "meta-llama/llama-3.1-8b-instruct",
+    "mistralai/ministral-8b-2512",
+    "mistralai/mistral-nemo-instruct-2407"
+  ]
+}

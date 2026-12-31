@@ -1,0 +1,74 @@
+/*
+ * Mastra's product fonts, for apps built on this design system: Mona Sans for
+ * display and body text, Commit Mono for code. Opt in with one import next to
+ * the package's other stylesheets:
+ *
+ *   @import '@mastra/playground-ui/fonts.css';
+ *
+ * Both faces are SIL OFL (see fonts/OFL-MonaSans.txt and fonts/OFL-CommitMono.txt)
+ * and ship inside this package as woff2.
+ *
+ * Mona Sans comes from GitHub's v2.0.27 release (github/mona-sans), since
+ * Fontsource is still on 2.000. Each file is upstream's own woff2 from
+ * fonts/webfonts/variable, byte for byte: the license reserves the name
+ * "Mona", and a subset counts as a modified font that may not keep it.
+ *
+ * Mona Sans uses its default letterforms; no stylistic sets are switched on.
+ * At 17px and smaller, its optical-size axis swaps in a double-storey "a",
+ * "J" and "Q". The font does that, not this stylesheet.
+ *
+ * Commit Mono comes from Fontsource 5.3.0, Latin only.
+ */
+
+/* Upstream MonaSansVF[opsz,wght]. */
+@font-face {
+  font-family: 'Mona Sans Variable';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 200 900;
+  src: url('./fonts/mona-sans-normal.woff2') format('woff2-variations');
+}
+
+/* Upstream MonaSansVF-Italic[wdth,opsz,wght]. The release's smaller
+   MonaSansVF-Italic[opsz,wght] pins its optical size and has no weight
+   mapping, so its letters and weights would not match the upright. */
+@font-face {
+  font-family: 'Mona Sans Variable';
+  font-style: italic;
+  font-display: swap;
+  font-weight: 200 900;
+  src: url('./fonts/mona-sans-italic.woff2') format('woff2-variations');
+}
+
+/* commit-mono-latin-400-normal */
+@font-face {
+  font-family: 'Commit Mono';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 400;
+  src: url('./fonts/commit-mono-latin-400-normal.woff2') format('woff2');
+}
+
+/* commit-mono-latin-700-normal */
+@font-face {
+  font-family: 'Commit Mono';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 700;
+  src: url('./fonts/commit-mono-latin-700-normal.woff2') format('woff2');
+}
+
+/* Unlayered, so these win over the system-stack defaults in theme/typography.css. */
+:root {
+  --font-display:
+    'Mona Sans Variable', system-ui, ui-sans-serif, sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji',
+    'Segoe UI Symbol', 'Noto Color Emoji';
+  --font-body: var(--font-display);
+  --font-mono:
+    'Commit Mono', ui-monospace, sfmono-regular, menlo, monaco, consolas, 'Liberation Mono', 'Courier New', monospace;
+  /* Commit Mono's lowercase is taller than Mona Sans's; scale mono text to Mona Sans's x-height. */
+  --font-mono-size-adjust: ex-height 0.508;
+  /* Mona Sans joins "tt", "ti" and "ff" only where letter-spacing is 0, so the same word looked different from one
+     text role to the next. Not `none`, which would also turn off Commit Mono's contextual spacing. */
+  font-variant-ligatures: no-common-ligatures;
+}

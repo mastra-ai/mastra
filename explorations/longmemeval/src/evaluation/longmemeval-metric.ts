@@ -229,7 +229,7 @@ export class LongMemEvalMetric {
     });
 
     return {
-      score: result.score,
+      score: result.score === 1 ? 1 : 0,
       info: {
         questionType: this.questionType,
         isAbstention: this.isAbstention,

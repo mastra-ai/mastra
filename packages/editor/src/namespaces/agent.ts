@@ -1,3 +1,4 @@
+import { alignStoredAgentModelList } from '@internal/core/stored-agents';
 import { Memory } from '@mastra/memory';
 import { Agent } from '@mastra/core/agent';
 import type { AgentInstructions, ToolsInput } from '@mastra/core/agent';
@@ -25,6 +26,7 @@ import type {
   StorageConditionalField,
   StorageDefaultOptions,
   StorageModelConfig,
+  StorageModelListEntry,
   AgentInstructionBlock,
   StoredProcessorGraph,
   StorageWorkspaceRef,
@@ -48,6 +50,21 @@ import type { StorageAdapter } from './base';
 import { EditorMCPNamespace } from './mcp';
 import { createVersionFromSnapshotUpdate, getProvidedSnapshotFields } from './versioned-update';
 import { computeInlineWorkspaceIdentity } from './workspace-identity';
+
+/** What a stored agent runs: its saved `model` first, then the other models of its saved list, in order. */
+function modelThenSavedList(model: StorageModelConfig, modelList: StorageModelListEntry[]) {
+  const primary = `${model.provider}/${model.name}`;
+  const saved = modelList.map(({ id, provider, modelId, enabled, maxRetries }) => ({
+    id,
+    model: `${provider}/${modelId}`,
+    enabled,
+    maxRetries,
+  }));
+  return [
+    { ...saved.find(entry => entry.model === primary), model: primary, enabled: true },
+    ...saved.filter(entry => entry.model !== primary),
+  ];
+}
 
 type AgentEditorConfig =
   | false
@@ -292,6 +309,7 @@ export class EditorAgentNamespace extends CrudEditorNamespace<
         parentIdField: 'agentId',
         snapshotFields: AGENT_SNAPSHOT_CONFIG_FIELDS,
         providedConfig,
+        resolveConfig: this.getCodeDefinedAgent(input.id) ? undefined : alignStoredAgentModelList,
       });
     }
 
@@ -349,7 +367,7 @@ export class EditorAgentNamespace extends CrudEditorNamespace<
       return existingCodeAgent;
     }
 
-    return super.create(finalInput);
+    return super.create({ ...finalInput, ...alignStoredAgentModelList(finalInput, {}) });
   }
 
   /**
@@ -1142,6 +1160,11 @@ export class EditorAgentNamespace extends CrudEditorNamespace<
       }
       model = `${staticModelConfig.provider}/${staticModelConfig.name}`;
     }
+    // A function, so Studio shows the list as read-only: an edit there would change the live agent without being saved.
+    const runList =
+      staticModelConfig && storedAgent.modelList?.length
+        ? modelThenSavedList(staticModelConfig, storedAgent.modelList)
+        : undefined;
 
     // Default options (object): accumulate by merging from all matching variants.
     // When the model is conditional, defaultOptions must also be dynamic so that
@@ -1233,10 +1256,8 @@ export class EditorAgentNamespace extends CrudEditorNamespace<
 
     const skillsFormat = storedAgent.skillsFormat;
 
-    // Durable opt-in is persisted as a serializable subset (boolean or
-    // { maxSteps, cleanupTimeoutMs }). `cache`/`pubsub` are inherited from the
-    // Mastra instance by `createDurableAgent`, which `addAgent` invokes below
-    // whenever `agent.durable` is truthy.
+    // Stored durable options configure resumable streams on the plain Agent.
+    // Runtime cache and pubsub are inherited from Mastra when the stream bus is used.
     const durable = storedAgent.durable;
 
     // Cast to `any` to avoid TS2589 "excessively deep" errors caused by the
@@ -1248,7 +1269,7 @@ export class EditorAgentNamespace extends CrudEditorNamespace<
       description: storedAgent.description,
       metadata: storedAgent.metadata,
       instructions: instructions ?? '',
-      model,
+      model: runList ? () => runList : model,
       memory,
       tools,
       workflows,
@@ -1271,8 +1292,13 @@ export class EditorAgentNamespace extends CrudEditorNamespace<
     // duplicate entry under a different key (agent.id vs config key), causing the list
     // endpoint to show the agent as "stored" instead of "code".
     if (!this.getCodeDefinedAgent(storedAgent.id)) {
-      this.mastra?.addAgent(agent, storedAgent.id, { source: 'stored' });
-      this._registeredStoredAgentIds.add(storedAgent.id);
+      // A concurrent or versioned load of an already registered stored agent skips addAgent, which would leave
+      // `source` at its 'code' default. Callers rely on `source` to apply stored-agent visibility, so set it here.
+      agent.source = 'stored';
+      if (this.mastra?.listAgents()[storedAgent.id]?.source !== 'stored') {
+        this.mastra?.addAgent(agent, storedAgent.id, { source: 'stored' });
+        this._registeredStoredAgentIds.add(storedAgent.id);
+      }
     }
     this.logger?.debug(`[createAgentFromStoredConfig] Successfully created agent "${storedAgent.id}"`);
 
@@ -1295,7 +1321,10 @@ export class EditorAgentNamespace extends CrudEditorNamespace<
       const promptBlocksStore = await storage.getStore('promptBlocks');
       if (!promptBlocksStore) throw new Error('Prompt blocks storage domain is not available');
       const context = requestContext.toJSON();
-      return resolveInstructionBlocks(blocks, context, { promptBlocksStorage: promptBlocksStore });
+      return resolveInstructionBlocks(blocks, context, {
+        promptBlocksStorage: promptBlocksStore,
+        includePromptBlockLabels: true,
+      });
     };
   }
 
@@ -1361,11 +1390,11 @@ export class EditorAgentNamespace extends CrudEditorNamespace<
     // Dynamic code instructions: resolve the original at request time (same
     // pattern as the tools merge above) and re-attach whatever envelope it produced.
     const getOriginal = agent.getInstructions.bind(agent);
-    return async ({ requestContext, mastra }) => {
-      const text = typeof stored === 'string' ? stored : await stored({ requestContext, mastra });
+    return async args => {
+      const text = typeof stored === 'string' ? stored : await stored(args);
       let original: unknown;
       try {
-        original = await getOriginal({ requestContext });
+        original = await getOriginal({ requestContext: args.requestContext });
       } catch {
         // Dynamic instructions may require context this request can't provide;
         // fall back to the stored text rather than failing the run.

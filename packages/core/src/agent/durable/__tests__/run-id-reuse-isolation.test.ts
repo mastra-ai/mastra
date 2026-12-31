@@ -11,7 +11,7 @@ import { Agent } from '../../agent';
 import { ensureRemoteAbortListener } from '../abort-transport';
 import { createDurableAgent } from '../create-durable-agent';
 import { createEventedAgent } from '../create-evented-agent';
-import { getRunRegistryEntry, globalRunRegistry, setRunRegistryEntry } from '../run-registry';
+import { deleteRunRegistryEntry, getRunRegistryEntry, globalRunRegistry, setRunRegistryEntry } from '../run-registry';
 import type { RunRegistryEntry } from '../types';
 
 function model(prompts: string[]) {
@@ -116,11 +116,20 @@ describe('ownerless registry entries', () => {
   it('a rehydrated entry is owned by the instance that published it', () => {
     const runId = 'rehydrated-run';
     const rebuilt = { isPlaceholder: false, tools: {} } as unknown as RunRegistryEntry;
-    expect(setRunRegistryEntry(runId, rebuilt, alice)).toBe(true);
+    setRunRegistryEntry(runId, rebuilt, alice);
 
     expect(getRunRegistryEntry(runId, alice)).toBe(rebuilt);
     expect(getRunRegistryEntry(runId, bob)).toBeUndefined();
-    expect(setRunRegistryEntry(runId, { tools: {} } as unknown as RunRegistryEntry, bob)).toBe(false);
+
+    // Bob rebuilding the same run keeps his own entry; Alice's stays hers.
+    const bobs = { tools: {} } as unknown as RunRegistryEntry;
+    setRunRegistryEntry(runId, bobs, bob);
+    expect(getRunRegistryEntry(runId, bob)).toBe(bobs);
+    expect(getRunRegistryEntry(runId, alice)).toBe(rebuilt);
+
+    deleteRunRegistryEntry(runId, bob);
+    expect(getRunRegistryEntry(runId, bob)).toBeUndefined();
+    expect(getRunRegistryEntry(runId, alice)).toBe(rebuilt);
     globalRunRegistry.delete(runId);
   });
 
@@ -142,8 +151,12 @@ describe('ownerless registry entries', () => {
 
     expect(getRunRegistryEntry(runId, bob)).toBeUndefined();
     await ensureRemoteAbortListener(pubsub, runId, bob);
-    expect(globalRunRegistry.get(runId)?.abortController).toBe(aliceController);
-    globalRunRegistry.delete(runId);
+    expect(getRunRegistryEntry(runId, alice)?.abortController).toBe(aliceController);
+    const bobController = getRunRegistryEntry(runId, bob)?.abortController;
+    expect(bobController).toBeDefined();
+    expect(bobController).not.toBe(aliceController);
+    deleteRunRegistryEntry(runId, bob);
+    deleteRunRegistryEntry(runId, alice);
   });
 
   it("observe().abort() from another app never aborts this app's run", async () => {

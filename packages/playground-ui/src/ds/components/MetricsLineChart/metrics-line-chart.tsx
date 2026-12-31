@@ -1,3 +1,4 @@
+import { useContext } from 'react';
 import { Area, CartesianGrid, ComposedChart, Line, ReferenceLine, Tooltip } from 'recharts';
 import { MetricsLineChartLegend } from './metrics-line-chart-legend';
 import { MetricsLineChartTooltip } from './metrics-line-chart-tooltip';
@@ -6,9 +7,11 @@ import { CHART_CURSOR_PROPS, CHART_GRID_PROPS, CHART_TOOLTIP_PROPS, useChartSize
 import type { ChartXLabels } from '@/ds/primitives/chart-axes';
 import { Y_AXIS_WIDTH, compactNumber, dataMax, isWholeData, timeXAxis, valueYAxis } from '@/ds/primitives/chart-frame';
 import type { ChartHeight } from '@/ds/primitives/chart-frame';
-import { CHART_MARGIN } from '@/ds/primitives/chart-layout';
+import { CHART_MARGIN, ChartHideYAxis } from '@/ds/primitives/chart-layout';
 import { ChartPlot } from '@/ds/primitives/chart-plot';
 import { ChartTooltipPosition } from '@/ds/primitives/chart-tooltip-position';
+import { DragSelectionBand, useDragSelection } from '@/ds/primitives/charts/drag-selection';
+import type { DragSelectionRange } from '@/ds/primitives/charts/drag-selection';
 import { useChartDefsId } from '@/ds/primitives/use-chart-defs-id';
 import { cn } from '@/lib/utils';
 
@@ -69,6 +72,11 @@ export type MetricsLineChartProps = {
   onPointClick?: MetricsLineChartPointClickHandler;
   /** Click anywhere on a bucket (e.g. to open its traces); the plot shows a pointer cursor. */
   onBucketClick?: (row: Record<string, unknown>, index: number) => void;
+  /**
+   * Drag across two or more points to select them (e.g. to zoom into that time span); reports the
+   * first and last selected row indices. A press and release on one point stays a click.
+   */
+  onZoom?: (range: DragSelectionRange) => void;
   /** Row field printed under the x-axis. */
   xKey?: string;
   /** Row field with the bucket's start time (ms), which places labels on round clock times. */
@@ -107,6 +115,11 @@ export type MetricsLineChartProps = {
   className?: string;
 };
 
+function labelSide(data: Record<string, unknown>[], xKey: string, x: string) {
+  const index = data.findIndex(row => String(row[xKey]) === x);
+  return index > (data.length - 1) / 2 ? 'insideTopRight' : 'insideTopLeft';
+}
+
 export function MetricsLineChart(props: MetricsLineChartProps) {
   const { data, series, height = 210, showLegend = true, isLoading = false, className } = props;
   const root = cn(height === 'fill' && 'flex min-h-0 flex-1 flex-col', className);
@@ -127,6 +140,7 @@ function LinePlot({
   yDomain,
   onPointClick,
   onBucketClick,
+  onZoom,
   xKey = 'time',
   timestampKey = 'tsMs',
   xLabels = 'auto',
@@ -141,10 +155,13 @@ function LinePlot({
 }: MetricsLineChartProps) {
   const id = useChartDefsId();
   const { size, onResize, ref } = useChartSize();
+  const selection = useDragSelection({ onSelect: onZoom });
 
   const format = valueFormatter ?? compactNumber.format;
   const isSparse = (key: string) => data.filter(row => typeof row[key] === 'number').length <= SPARSE_POINTS;
-  const plotWidth = size.width - (showYAxis ? Y_AXIS_WIDTH : 0);
+  const hideYAxis = useContext(ChartHideYAxis);
+  const withYAxis = showYAxis && !hideYAxis;
+  const plotWidth = size.width - (withYAxis ? Y_AXIS_WIDTH : 0);
   const line = LINE_STYLES[lineStyle];
   const restDot = (s: MetricsLineChartSeries) =>
     dots === 'auto' && (showDots || isSparse(s.dataKey)) ? { r: 3, fill: s.color, strokeWidth: 0 } : false;
@@ -167,13 +184,18 @@ function LinePlot({
       height={height}
       plotRef={ref}
       onResize={onResize}
-      clickable={!!onBucketClick}
-      className={cn(lineStyle === 'thin' && THIN_FILL_FADE)}
+      clickable={!!onBucketClick && !selection.enabled}
+      className={cn(lineStyle === 'thin' && THIN_FILL_FADE, selection.className)}
     >
       <ComposedChart
         data={data}
         margin={CHART_MARGIN}
+        throttledEvents={selection.throttledEvents}
+        onMouseDown={selection.onMouseDown}
+        onMouseMove={selection.onMouseMove}
         onClick={state => {
+          // The click that ends a drag doesn't also click the bucket under the pointer.
+          if (selection.consumeReleaseClick()) return;
           const i = state?.activeTooltipIndex;
           const row = i === undefined || i === null ? undefined : data[Number(i)];
           if (onBucketClick && row) onBucketClick(row, Number(i));
@@ -188,9 +210,10 @@ function LinePlot({
           ))}
         </defs>
         <CartesianGrid {...CHART_GRID_PROPS} />
+        {selection.enabled && <DragSelectionBand selection={selection} count={data.length} layout="point" />}
         {timeXAxis({ data, xKey, timestampKey, xLabels, plotWidth })}
         {valueYAxis({
-          show: showYAxis,
+          show: withYAxis,
           size,
           formatter: axisFormatter ?? format,
           domain: yDomain,
@@ -211,7 +234,12 @@ function LinePlot({
             strokeDasharray="3 3"
             label={
               m.label
-                ? { value: m.label, position: 'insideTopLeft', fill: 'var(--muted-foreground)', fontSize: 11 }
+                ? {
+                    value: m.label,
+                    position: labelSide(data, xKey, m.x),
+                    fill: 'var(--muted-foreground)',
+                    fontSize: 11,
+                  }
                 : undefined
             }
           />

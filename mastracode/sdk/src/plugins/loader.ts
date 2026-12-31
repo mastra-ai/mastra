@@ -19,7 +19,7 @@ import type {
 } from '../plugin.js';
 import { getPluginRoot } from './paths.js';
 import type { PluginPathOptions } from './paths.js';
-import { loadPluginRegistry, mergePluginRegistries } from './registry.js';
+import { EMPTY_PLUGIN_REGISTRY, loadPluginRegistry, mergePluginRegistries } from './registry.js';
 import type { LoadedPlugin, LoadedPluginProcessors, PluginRegistry, ScopedInstalledPluginRecord } from './types.js';
 
 export type LoadPluginRecordOptions = PluginPathOptions & {
@@ -28,15 +28,25 @@ export type LoadPluginRecordOptions = PluginPathOptions & {
 };
 
 export type LoadPluginsOptions = LoadPluginRecordOptions & {
+  trustWorkspace?: boolean;
   globalRegistry?: PluginRegistry;
   projectRegistry?: PluginRegistry;
+  /**
+   * The plugins as currently loaded. A plugin that was active here and now fails
+   * to load keeps this load (see {@link LoadedPlugin.reloadError}), so a broken
+   * update leaves the working version running instead of removing the plugin.
+   */
+  previous?: LoadedPlugin[];
 };
 
 export async function loadPlugins(options: LoadPluginsOptions): Promise<LoadedPlugin[]> {
   const globalRegistry =
     options.globalRegistry ?? loadPluginRegistry(path.join(getPluginRoot('global', options), 'plugins.json'));
   const projectRegistry =
-    options.projectRegistry ?? loadPluginRegistry(path.join(getPluginRoot('project', options), 'plugins.json'));
+    options.projectRegistry ??
+    (options.trustWorkspace === true
+      ? loadPluginRegistry(path.join(getPluginRoot('project', options), 'plugins.json'))
+      : EMPTY_PLUGIN_REGISTRY);
   const records = mergePluginRegistries(globalRegistry, projectRegistry);
   const loaded: LoadedPlugin[] = [];
 
@@ -50,7 +60,14 @@ export async function loadPlugins(options: LoadPluginsOptions): Promise<LoadedPl
       continue;
     }
 
-    loaded.push(await loadPluginRecord(record, options));
+    const plugin = await loadPluginRecord(record, options);
+    const lastGood =
+      plugin.status === 'load failed'
+        ? options.previous?.find(
+            previous => previous.id === plugin.id && previous.scope === plugin.scope && previous.status === 'active',
+          )
+        : undefined;
+    loaded.push(lastGood ? { ...lastGood, reloadError: plugin.error } : plugin);
   }
 
   return markToolConflicts(loaded);

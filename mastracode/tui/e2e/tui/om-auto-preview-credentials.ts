@@ -61,7 +61,7 @@ export const omAutoPreviewGoogleApiKeyScenario: McE2eScenario = {
   enableObservationalMemory: true,
   env: () => ({ ...noGoogleEnv, GOOGLE_API_KEY: 'mc-om-auto-preview-google' }),
   prepare: context => prepareAnthropicMain(context),
-  run: expectAutoPreview('gemini-3.5-flash'),
+  run: expectAutoPreview('gemini-3.8-flash'),
 };
 
 export const omAutoPreviewStoredGoogleKeyScenario: McE2eScenario = {
@@ -71,7 +71,7 @@ export const omAutoPreviewStoredGoogleKeyScenario: McE2eScenario = {
   enableObservationalMemory: true,
   env: () => noGoogleEnv,
   prepare: context => prepareAnthropicMain(context, 'mc-om-auto-preview-stored-google'),
-  run: expectAutoPreview('gemini-3.5-flash'),
+  run: expectAutoPreview('gemini-3.8-flash'),
 };
 
 export const omAutoPreviewAnthropicOnlyScenario: McE2eScenario = {
@@ -81,5 +81,5 @@ export const omAutoPreviewAnthropicOnlyScenario: McE2eScenario = {
   enableObservationalMemory: true,
   env: () => noGoogleEnv,
   prepare: context => prepareAnthropicMain(context),
-  run: expectAutoPreview('claude-haiku-4-5'),
+  run: expectAutoPreview('claude-haiku-5-5'),
 };

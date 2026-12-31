@@ -3,7 +3,7 @@ import type { ActorSignal, MastraFGAPermissionInput } from '../../../auth/ee';
 import type { BackgroundTaskManager } from '../../../background-tasks';
 import type { AgentBackgroundConfig } from '../../../background-tasks/types';
 import type { SystemMessage } from '../../../llm';
-import { hydrateSuspendedStreamState } from '../../../loop/suspended-stream-state';
+import { findSuspendedStreamState, hydrateSuspendedStreamState } from '../../../loop/suspended-stream-state';
 import type { AgentLoopResumeClaim, ToolCallConcurrency } from '../../../loop/types';
 import { createRunScope } from '../../../mastra/run-scope';
 import type { MastraMemory } from '../../../memory/memory';
@@ -17,8 +17,10 @@ import type { RequireToolApproval, ToolPayloadTransformPolicy } from '../../../t
 import { createWorkflow } from '../../../workflows/create';
 import type { Workspace } from '../../../workspace/workspace';
 import type { InnerAgentExecutionOptions } from '../../agent.types';
+import { resumedRunHookUsage } from '../../run-hooks';
 import type { SaveQueueManager } from '../../save-queue';
 import type { PendingSignalListener, CreatedAgentSignal } from '../../signals';
+import type { AgentStreamPublisher } from '../../streams/publisher';
 import type { AgentMethodType } from '../../types';
 import { createMapResultsStep } from './map-results-step';
 import { createPrepareMemoryStep } from './prepare-memory-step';
@@ -45,6 +47,7 @@ interface CreatePrepareStreamWorkflowOptions<OUTPUT = undefined> {
   requireToolApproval?: RequireToolApproval;
   toolCallConcurrency?: ToolCallConcurrency;
   eagerToolExecution?: boolean;
+  streamPublisher?: AgentStreamPublisher;
   resumeContext?: {
     resumeData: any;
     snapshot: any;
@@ -60,6 +63,7 @@ interface CreatePrepareStreamWorkflowOptions<OUTPUT = undefined> {
   backgroundTaskManager?: BackgroundTaskManager;
   agentBackgroundConfig?: AgentBackgroundConfig;
   toolPayloadTransform?: ToolPayloadTransformPolicy;
+  toolSchemaCompat?: boolean;
   /**
    * When true, the in-loop `backgroundTaskCheckStep` skips its wait for
    * running tasks. Used when an outer caller (e.g. `agent.streamUntilIdle`)
@@ -88,6 +92,7 @@ export function createPrepareStreamWorkflow<OUTPUT = undefined>({
   requireToolApproval,
   toolCallConcurrency,
   eagerToolExecution,
+  streamPublisher,
   resumeContext,
   agentId,
   actor,
@@ -99,6 +104,7 @@ export function createPrepareStreamWorkflow<OUTPUT = undefined>({
   backgroundTaskManager,
   agentBackgroundConfig,
   toolPayloadTransform,
+  toolSchemaCompat,
   skipBgTaskWait,
   drainPendingSignals,
   subscribePendingSignals,
@@ -116,9 +122,11 @@ export function createPrepareStreamWorkflow<OUTPUT = undefined>({
   // workflow registers. Prepare-stream and the agentic loop deliberately do
   // not share runtime state — each owns its own per-run scratch space.
   const runScope = createRunScope();
-  const memoryAuthorizationChecks = new Map<MastraFGAPermissionInput, Promise<void>>();
+  // Keyed by permission and thread: approval for one thread must not cover another.
+  const memoryAuthorizationChecks = new Map<string, Promise<void>>();
   const authorizeMemory = (permission: MastraFGAPermissionInput, threadId: string) => {
-    const existingCheck = memoryAuthorizationChecks.get(permission);
+    const key = JSON.stringify([permission, threadId]);
+    const existingCheck = memoryAuthorizationChecks.get(key);
     if (existingCheck) return existingCheck;
 
     const check = checkThreadFGA({
@@ -131,10 +139,10 @@ export function createPrepareStreamWorkflow<OUTPUT = undefined>({
       permission,
       actor,
     }).catch(error => {
-      memoryAuthorizationChecks.delete(permission);
+      memoryAuthorizationChecks.delete(key);
       throw error;
     });
-    memoryAuthorizationChecks.set(permission, check);
+    memoryAuthorizationChecks.set(key, check);
     return check;
   };
 
@@ -188,6 +196,7 @@ export function createPrepareStreamWorkflow<OUTPUT = undefined>({
     requireToolApproval,
     toolCallConcurrency,
     eagerToolExecution,
+    streamPublisher,
     resumeContext,
     getResumeSnapshot,
     agentId,
@@ -205,6 +214,7 @@ export function createPrepareStreamWorkflow<OUTPUT = undefined>({
     backgroundTaskManager,
     agentBackgroundConfig,
     toolPayloadTransform,
+    toolSchemaCompat,
     skipBgTaskWait,
     drainPendingSignals,
     subscribePendingSignals,
@@ -228,6 +238,7 @@ export function createPrepareStreamWorkflow<OUTPUT = undefined>({
     saveQueueManager,
     authorizeMemory,
     runScope,
+    resumedUsage: resumedRunHookUsage(findSuspendedStreamState(resumeContext?.snapshot)?.streamState),
   });
 
   return createWorkflow({
@@ -243,6 +254,8 @@ export function createPrepareStreamWorkflow<OUTPUT = undefined>({
       // It must never write snapshot rows to the user's storage. Registering Mastra (done by
       // the agent) lets it read storage to suppress noise, while this keeps writes off.
       shouldPersistSnapshot: () => false,
+      // Never stored, so only the agent call that owns it can cancel it.
+      localCancellationOnly: true,
       validateInputs: false,
     },
   })

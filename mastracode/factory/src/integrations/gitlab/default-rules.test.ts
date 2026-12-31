@@ -1,5 +1,5 @@
+import type { FactoryGitLabRuleContext } from '@internal/factory-contract';
 import { describe, expect, it } from 'vitest';
-import type { FactoryGitLabRuleContext } from '../../rules/types.js';
 import { defaultGitLabRules } from './default-rules.js';
 
 describe('GitLab issue re-triage', () => {
@@ -35,5 +35,29 @@ describe('GitLab issue re-triage', () => {
     it('ignores factory-authored activity', () => {
       expect(rule?.(context(event, ['triage'], { factoryAuthored: true }))).toBeUndefined();
     });
+  });
+});
+
+describe('GitLab merge request feedback', () => {
+  const comment = (pullRequestLoop: FactoryGitLabRuleContext['pullRequestLoop']) =>
+    ({
+      event: 'mergeRequestCommented',
+      board: 'delivery',
+      ingress: { id: 'ingress-1' },
+      actor: { type: 'gitlab', username: 'someone', trusted: true, factoryAuthored: false },
+      item: { source: 'gitlab-issue', url: 'https://gitlab.com/acme/app/-/issues/1', stages: ['make'], metadata: {} },
+      mergeRequest: { number: 4, url: 'https://gitlab.com/acme/app/-/merge_requests/4', state: 'open', merged: false },
+      note: { author: 'someone', url: 'https://gitlab.com/acme/app/-/merge_requests/4#note_1' },
+      pullRequestLoop,
+    }) as unknown as FactoryGitLabRuleContext;
+
+  it('wakes the session that authored the merge request, in whatever context it ran', () => {
+    expect(
+      defaultGitLabRules.mergeRequestCommented?.(comment({ pullRequestReview: 'qa', authorContext: 'dev' })),
+    ).toMatchObject({ type: 'sendMessage', role: 'dev', priority: 'high' });
+  });
+
+  it('wakes nobody when no session outside review worked the card', () => {
+    expect(defaultGitLabRules.mergeRequestCommented?.(comment({ pullRequestReview: 'qa' }))).toBeUndefined();
   });
 });

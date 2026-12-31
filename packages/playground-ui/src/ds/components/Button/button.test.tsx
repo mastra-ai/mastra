@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import * as React from 'react';
+import { compile } from 'tailwindcss';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { DropdownMenu } from '../DropdownMenu';
 import { Form } from '../Form';
 import { TooltipProvider } from '../Tooltip';
 import { Button, buttonVariants } from './Button';
@@ -26,6 +28,37 @@ describe('Button', () => {
     expect(baseClasses).not.toContain('transition-all');
   });
 
+  it('switches a toggle in one step and keeps the color fade on a plain button', async () => {
+    render(
+      <>
+        <Button aria-pressed={false}>Unpressed</Button>
+        <Button aria-pressed>Pressed</Button>
+        <Button role="radio" aria-checked={false}>
+          Unchecked
+        </Button>
+        <Button role="radio" aria-checked>
+          Checked
+        </Button>
+        <Button>Plain</Button>
+      </>,
+    );
+    const buttons = [...document.querySelectorAll('button')];
+    const tailwind = await compile('@tailwind utilities;', { base: process.cwd() });
+    const style = document.createElement('style');
+    style.textContent = tailwind.build(buttons.flatMap(button => [...button.classList]));
+    document.head.append(style);
+
+    for (const name of ['Unpressed', 'Pressed']) {
+      expect(getComputedStyle(screen.getByRole('button', { name })).transitionProperty).toBe('none');
+    }
+    for (const name of ['Unchecked', 'Checked']) {
+      expect(getComputedStyle(screen.getByRole('radio', { name })).transitionProperty).toBe('none');
+    }
+    expect(getComputedStyle(screen.getByRole('button', { name: 'Plain' })).transitionProperty).toBe('color');
+
+    style.remove();
+  });
+
   // A filled variant covers what is behind it — card text, a list row, the pill it is
   // stacked over. Answering a state by dropping its own alpha (`bg-foreground/75`) turns
   // the button into a window exactly when the pointer arrives, so every state resolves to
@@ -37,14 +70,6 @@ describe('Button', () => {
       .filter(className => /(^|:)bg-[\w-]+\/\d+$/.test(className));
 
     expect(alphaModified).toEqual([]);
-  });
-
-  // Base UI renders `type="button"` when the prop is absent. Keeping the attribute off
-  // preserves the native `submit` default, so a form button that never set a type keeps
-  // submitting instead of silently going inert.
-  it('leaves type off so a form button keeps the native submit default', () => {
-    render(<Button>Save</Button>);
-    expect(screen.getByRole('button', { name: 'Save' }).hasAttribute('type')).toBe(false);
   });
 
   it('preserves an explicit submit type', () => {
@@ -74,12 +99,6 @@ describe('Button', () => {
     );
 
     expect(screen.getByRole('link', { name: 'Agents' }).getAttribute('href')).toBe('/new');
-  });
-
-  it('composes with links through render', () => {
-    render(<Button render={<a href="/docs" />}>Read docs</Button>);
-    const link = screen.getByRole('link', { name: 'Read docs' });
-    expect(link.getAttribute('href')).toBe('/docs');
   });
 
   // One icon step per control step. Before this, the same nominal size rendered a
@@ -256,6 +275,17 @@ describe('Button', () => {
       );
       expect(screen.getByRole('button', { name: 'Save' })).toBeTruthy();
     });
+
+    it('keeps the visible label as the name when the label sits inside an element', () => {
+      render(
+        <TooltipProvider>
+          <Button tooltip="Clear selection">
+            <span>3 selected</span>
+          </Button>
+        </TooltipProvider>,
+      );
+      expect(screen.getByRole('button', { name: '3 selected' })).toBeTruthy();
+    });
   });
 
   // Stand-in for react-router's Link: navigates from `to`, not `href`.
@@ -389,6 +419,187 @@ describe('Button', () => {
     it('still routes a real button through Base UI', () => {
       render(<Button render={<button type="submit" />}>Save</Button>);
       expect(screen.getByRole('button', { name: 'Save' }).getAttribute('type')).toBe('submit');
+    });
+  });
+
+  describe('loading', () => {
+    it('blocks the click for itself and for a clickable row behind it', () => {
+      const onClick = vi.fn();
+      const onRowClick = vi.fn();
+      render(
+        <div onClick={onRowClick}>
+          <Button loading onClick={onClick}>
+            Save
+          </Button>
+        </div>,
+      );
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      expect(onClick).not.toHaveBeenCalled();
+      expect(onRowClick).not.toHaveBeenCalled();
+    });
+
+    it('does not submit its form a second time', () => {
+      const onSubmit = vi.fn((event: React.FormEvent) => event.preventDefault());
+      render(
+        <form onSubmit={onSubmit}>
+          <Button type="submit" loading>
+            Save
+          </Button>
+        </form>,
+      );
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      expect(onSubmit).not.toHaveBeenCalled();
+    });
+
+    it('keeps focus when the click that started it also disables the button', () => {
+      const { rerender } = render(<Button>Save</Button>);
+      const button = screen.getByRole<HTMLButtonElement>('button', { name: 'Save' });
+      button.focus();
+      rerender(
+        <Button loading disabled>
+          Save
+        </Button>,
+      );
+      expect(screen.getByRole('button', { name: 'Save' })).toBe(button);
+      expect(button.disabled).toBe(false);
+      expect(document.activeElement).toBe(button);
+    });
+
+    it('does not open the menu it triggers', () => {
+      render(
+        <DropdownMenu>
+          <DropdownMenu.Trigger render={<Button loading>More</Button>} />
+          <DropdownMenu.Content>
+            <DropdownMenu.Item>Archive</DropdownMenu.Item>
+          </DropdownMenu.Content>
+        </DropdownMenu>,
+      );
+      const button = screen.getByRole('button', { name: 'More' });
+      fireEvent.mouseDown(button);
+      fireEvent.click(button);
+      fireEvent.keyDown(button, { key: 'ArrowDown' });
+      expect(screen.queryByRole('menuitem')).toBeNull();
+    });
+
+    it('does not run the key handlers of its caller', () => {
+      const onKey = vi.fn();
+      render(
+        <Button loading onKeyDown={onKey} onKeyUp={onKey}>
+          Save
+        </Button>,
+      );
+      fireEvent.keyDown(screen.getByRole('button'), { key: 'Enter' });
+      fireEvent.keyUp(screen.getByRole('button'), { key: 'Enter' });
+      expect(onKey).not.toHaveBeenCalled();
+    });
+
+    it.each(['click', 'pointerDown', 'mouseDown', 'keyDown', 'keyUp'] as const)(
+      'does not run the %s handler of its render element',
+      name => {
+        const handler = vi.fn();
+        render(
+          <Button
+            loading
+            render={
+              <button
+                onClick={handler}
+                onPointerDown={handler}
+                onMouseDown={handler}
+                onKeyDown={handler}
+                onKeyUp={handler}
+              />
+            }
+          >
+            Save
+          </Button>,
+        );
+        fireEvent[name](screen.getByRole('button', { name: 'Save' }), { key: 'Enter' });
+        expect(handler).not.toHaveBeenCalled();
+      },
+    );
+
+    it('does not run the handlers of an element its render function returns', () => {
+      const handler = vi.fn();
+      render(
+        <Button
+          loading
+          render={props => <button {...props} onClick={handler} onPointerDown={handler} onMouseDown={handler} />}
+        >
+          Save
+        </Button>,
+      );
+      const button = screen.getByRole('button', { name: 'Save', busy: true });
+      fireEvent.pointerDown(button);
+      fireEvent.mouseDown(button);
+      fireEvent.click(button);
+      expect(handler).not.toHaveBeenCalled();
+    });
+
+    it('leaves browser and app shortcuts alone while focused', () => {
+      render(<Button loading>Save</Button>);
+      expect(fireEvent.keyDown(screen.getByRole('button'), { key: 'r', metaKey: true })).toBe(true);
+      expect(fireEvent.keyDown(screen.getByRole('button'), { key: 'Escape' })).toBe(true);
+      expect(fireEvent.keyDown(screen.getByRole('button'), { key: 'ArrowDown' })).toBe(true);
+    });
+
+    it('is busy and unavailable to assistive technology under its own name', () => {
+      render(
+        <Button loading icon={<svg />}>
+          Save
+        </Button>,
+      );
+      const button = screen.getByRole('button', { name: 'Save' });
+      expect(button.getAttribute('aria-busy')).toBe('true');
+      expect(button.getAttribute('aria-disabled')).toBe('true');
+      expect(screen.queryByRole('status')).toBeNull();
+    });
+
+    it('names an icon-only button from its tooltip', () => {
+      render(
+        <TooltipProvider>
+          <Button loading size="icon-md" tooltip="Refresh">
+            <svg />
+          </Button>
+        </TooltipProvider>,
+      );
+      expect(screen.getByRole('button', { name: 'Refresh' }).querySelector('.spinner')).not.toBeNull();
+    });
+
+    it.each([
+      ['the leading icon', { icon: <svg data-testid="icon" /> }, 'button-icon'],
+      ['the trailing icon', { iconEnd: <svg data-testid="icon" /> }, 'button-icon-end'],
+      ['the leading icon when there are two', { icon: <svg data-testid="icon" />, iconEnd: <svg /> }, 'button-icon'],
+    ])('puts the loader in place of %s', (_name, icons, slot) => {
+      const { container } = render(
+        <Button loading {...icons}>
+          Save
+        </Button>,
+      );
+      const loaders = container.querySelectorAll('.spinner');
+      expect(loaders).toHaveLength(1);
+      expect(loaders[0].parentElement?.getAttribute('data-slot')).toBe(slot);
+      expect(loaders[0].parentElement).toBe(screen.getByTestId('icon').parentElement);
+    });
+
+    it('adds the loader before the label of a button without an icon', () => {
+      render(<Button loading>Save</Button>);
+      const button = screen.getByRole('button', { name: 'Save' });
+      expect(button.firstElementChild?.querySelector('.spinner')).not.toBeNull();
+      expect(button.textContent).toBe('Save');
+    });
+
+    it('keeps a loading link a link and stops it from navigating', () => {
+      const onClick = vi.fn();
+      render(
+        <Button loading onClick={onClick} render={<RouterLink to="/agents" />}>
+          Agents
+        </Button>,
+      );
+      const link = screen.getByRole('link', { name: 'Agents' });
+      expect(link.getAttribute('href')).toBe('/agents');
+      expect(link.getAttribute('aria-busy')).toBe('true');
+      expect(fireEvent.click(link)).toBe(false);
+      expect(onClick).not.toHaveBeenCalled();
     });
   });
 

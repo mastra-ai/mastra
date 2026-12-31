@@ -9,9 +9,10 @@ import { getInputOptions as getBundlerInputOptions } from './bundler';
 import { aliasHono } from './plugins/hono-alias';
 import { nodeModulesExtensionResolver } from './plugins/node-modules-extension-resolver';
 import { tsConfigPaths } from './plugins/tsconfig-paths';
+import { aliasValidationRuntime } from './plugins/validation-runtime-alias';
 import { workspaceDepsWatcher } from './plugins/workspace-deps-watcher';
 import type { BundlerOptions } from './types';
-import { getPackageName, slash } from './utils';
+import { getPackageName, isDependencyPartOfPackage, slash } from './utils';
 import type { BundlerPlatform } from './utils';
 
 export async function getInputOptions(
@@ -20,7 +21,8 @@ export async function getInputOptions(
   env?: Record<string, string>,
   {
     sourcemap = false,
-    bundlerOptions = {
+    transpilePackages: transpilePackagesOption,
+    bundlerOptions: bundlerOptionsInput = {
       enableSourcemap: false,
       // `mastra dev` never minifies — readable output matters more than size here.
       enableMinify: false,
@@ -29,8 +31,20 @@ export async function getInputOptions(
     },
     analysisEntries = [entryFile],
     outputDir: outputDirOption,
-  }: { sourcemap?: boolean; bundlerOptions?: BundlerOptions; analysisEntries?: string[]; outputDir?: string } = {},
+    configEntryFile,
+  }: {
+    sourcemap?: boolean;
+    /** User `bundler.transpilePackages`: non-workspace packages to transpile instead of leaving external */
+    transpilePackages?: string[];
+    bundlerOptions?: BundlerOptions;
+    analysisEntries?: string[];
+    outputDir?: string;
+    /** File holding `new Mastra({...})`, when `entryFile` is a generated wrapper that imports it */
+    configEntryFile?: string;
+  } = {},
 ) {
+  const transpilePackages = transpilePackagesOption ?? bundlerOptionsInput.transpilePackages ?? [];
+  const bundlerOptions: BundlerOptions = { ...bundlerOptionsInput, transpilePackages };
   const closestPkgJson = pkg.up({ cwd: dirname(entryFile) });
   const projectRoot = closestPkgJson ? dirname(slash(closestPkgJson)) : slash(process.cwd());
   const { workspaceMap, workspaceRoot } = await getWorkspaceInformation({ mastraEntryFile: entryFile });
@@ -47,6 +61,7 @@ export async function getInputOptions(
       isDev: true,
       bundlerOptions,
       env,
+      configEntryFile,
     },
     noopLogger,
   );
@@ -54,7 +69,7 @@ export async function getInputOptions(
   const deps = /* @__PURE__ */ new Map();
   for (const [dep, metadata] of analyzeEntryResult.dependencies.entries()) {
     const pkgName = getPackageName(dep);
-    if (pkgName && workspaceMap.has(pkgName)) {
+    if (pkgName && (workspaceMap.has(pkgName) || transpilePackages.some(p => isDependencyPartOfPackage(dep, p)))) {
       deps.set(dep, metadata);
     }
   }
@@ -68,7 +83,14 @@ export async function getInputOptions(
     },
     platform,
     env,
-    { sourcemap, isDev: true, workspaceRoot, projectRoot, externalsPreset: bundlerOptions?.externals === true },
+    {
+      sourcemap,
+      isDev: true,
+      workspaceRoot,
+      projectRoot,
+      externalsPreset: bundlerOptions?.externals === true,
+      configEntryFile,
+    },
   );
 
   if (Array.isArray(inputOptions.plugins)) {
@@ -94,6 +116,7 @@ export async function getInputOptions(
 
     inputOptions.plugins = plugins;
     inputOptions.plugins.push(aliasHono());
+    inputOptions.plugins.push(aliasValidationRuntime());
     // fixes imports like lodash/fp/get
     inputOptions.plugins.push(nodeModulesExtensionResolver());
 

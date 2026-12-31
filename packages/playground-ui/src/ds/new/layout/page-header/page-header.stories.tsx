@@ -1,12 +1,12 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { ArrowLeftIcon, BotIcon } from 'lucide-react';
-
 import { PageHeader } from './page-header';
 import { Badge } from '@/ds/components/Badge';
 import { Button } from '@/ds/components/Button';
+import { IconArrowLeft } from '@/ds/icons/central/IconArrowLeft';
+import { IconRobot } from '@/ds/icons/central/IconRobot';
 
 function StoryFrame({ children }: { children: React.ReactNode }) {
-  return <div className="w-[min(42rem,calc(100vw-7rem))] py-10">{children}</div>;
+  return <div className="w-[min(42rem,calc(100vw-7rem))] py-8">{children}</div>;
 }
 
 type PageHeaderStoryProps = {
@@ -37,7 +37,7 @@ function PageHeaderStory({
       <PageHeader>
         {showIcon && (
           <PageHeader.Icon>
-            <BotIcon strokeWidth={2.5} />
+            <IconRobot />
           </PageHeader.Icon>
         )}
         {showTitle && <PageHeader.Title isLoading={isLoading}>{title}</PageHeader.Title>}
@@ -59,7 +59,7 @@ function PageHeaderStory({
 }
 
 const meta = {
-  title: 'Layout/PageHeader',
+  title: 'Design System/Layout/PageHeader',
   component: PageHeaderStory,
   tags: ['autodocs'],
   parameters: {
@@ -135,7 +135,7 @@ export const MetaBesideLargeIcon: Story = {
       <PageHeader>
         <PageHeader.Icon>
           <span className="grid size-8 place-items-center">
-            <BotIcon />
+            <IconRobot />
           </span>
         </PageHeader.Icon>
         <PageHeader.Title>Frontend Notion</PageHeader.Title>
@@ -155,7 +155,7 @@ export const EyebrowBackLink: Story = {
       <PageHeader>
         <PageHeader.Eyebrow>
           <a href="#alerts">
-            <ArrowLeftIcon aria-hidden />
+            <IconArrowLeft aria-hidden />
             Back to alerts
           </a>
         </PageHeader.Eyebrow>
@@ -170,16 +170,16 @@ export const EyebrowBackLink: Story = {
 
 export const EverySlotWrapping: Story = {
   render: () => (
-    <div className="w-80 py-10">
+    <div className="w-80 py-8">
       <PageHeader>
         <PageHeader.Eyebrow>
           <a href="#agents">
-            <ArrowLeftIcon aria-hidden />
+            <IconArrowLeft aria-hidden />
             Back to agents
           </a>
         </PageHeader.Eyebrow>
         <PageHeader.Icon>
-          <BotIcon strokeWidth={2.5} />
+          <IconRobot />
         </PageHeader.Icon>
         <PageHeader.Title>Customer support escalation agent</PageHeader.Title>
         <PageHeader.Meta beside>
@@ -230,7 +230,7 @@ export const IconOnly: Story = {
     <StoryFrame>
       <PageHeader>
         <PageHeader.Icon>
-          <BotIcon strokeWidth={2.5} />
+          <IconRobot />
         </PageHeader.Icon>
       </PageHeader>
     </StoryFrame>
@@ -298,7 +298,7 @@ export const LargeAction: Story = {
 
 export const TallAction: Story = {
   render: () => (
-    <div className="grid w-[min(42rem,calc(100vw-7rem))] gap-6 py-10">
+    <div className="grid w-[min(42rem,calc(100vw-7rem))] gap-6 py-8">
       <PageHeader>
         <PageHeader.Title>Environment variables</PageHeader.Title>
       </PageHeader>
@@ -318,7 +318,7 @@ export const TallAction: Story = {
 export const Loading: Story = {
   render: () => (
     <StoryFrame>
-      <PageHeader className="overflow-x-auto">
+      <PageHeader>
         <PageHeader.Title isLoading />
         <PageHeader.Description isLoading />
       </PageHeader>

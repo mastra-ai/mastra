@@ -1,3 +1,4 @@
+import { checkKnowledgeRecordUpgrade } from '@internal/storage-test-utils';
 import { createClient } from '@libsql/client';
 import { describe, expect, it } from 'vitest';
 import { KnowledgeLibSQL } from './index';
@@ -11,6 +12,35 @@ async function makeStore() {
 }
 
 describe('KnowledgeLibSQL schema 4 wiring', () => {
+  it('adds nullable record columns without changing existing pages or notes', async () => {
+    const client = createClient({ url: ':memory:' });
+    const records = [
+      ['pages', 'pageRecord'],
+      ['notes', 'noteRecord'],
+    ];
+    try {
+      await checkKnowledgeRecordUpgrade(
+        () => new KnowledgeLibSQL({ client }),
+        async () => {
+          for (const [table, column] of records) {
+            const { rows } = await client.execute(`PRAGMA table_info(mastra_knowledge_${table})`);
+            expect(rows.find(row => row.name === column)).toMatchObject({ type: 'TEXT', notnull: 0, dflt_value: null });
+          }
+        },
+        async () => {
+          for (const [table, column] of records)
+            await client.execute(`ALTER TABLE mastra_knowledge_${table} DROP COLUMN ${column}`);
+        },
+      );
+      for (const [table, column] of records)
+        expect(
+          (await client.execute(`SELECT 1 FROM mastra_knowledge_${table} WHERE ${column} IS NOT NULL`)).rows,
+        ).toEqual([]);
+    } finally {
+      client.close();
+    }
+  });
+
   it('keeps pins from before pin kinds as page pins and then takes a list pin on the same page', async () => {
     const client = createClient({ url: ':memory:' });
     const store = new KnowledgeLibSQL({ client });
@@ -47,6 +77,37 @@ describe('KnowledgeLibSQL schema 4 wiring', () => {
       ['list', 2],
       ['page', undefined],
     ]);
+  });
+
+  it('adds the item target column to link tables from before it, keeping their rows', async () => {
+    const client = createClient({ url: ':memory:' });
+    await new KnowledgeLibSQL({ client }).init();
+    const tables = ['mastra_knowledge_page_links', 'mastra_knowledge_sequence_item_links'];
+    // The link tables as they shipped before item targets.
+    await client.execute(`DROP INDEX "idx_mastra_knowledge_sequence_item_links_to_page"`);
+    for (const table of tables) {
+      await client.execute(`DROP INDEX "idx_${table}_to_item"`);
+      await client.execute(`ALTER TABLE ${table} DROP COLUMN toItemId`);
+    }
+    await client.execute(`INSERT INTO mastra_knowledge_page_links VALUES ('from', 'runbook', 'to', 1)`);
+    await client.execute(`INSERT INTO mastra_knowledge_sequence_item_links VALUES ('seq', 'item', 'runbook', 'to', 1)`);
+
+    const upgraded = new KnowledgeLibSQL({ client });
+    await upgraded.init();
+    await upgraded.init();
+    for (const table of tables) {
+      const rows = (await client.execute(`SELECT toItemId FROM ${table}`)).rows;
+      expect(rows.map(row => row.toItemId)).toEqual([null]);
+      const index = await client.execute({
+        sql: `SELECT name FROM sqlite_master WHERE type = 'index' AND name = ?`,
+        args: [`idx_${table}_to_item`],
+      });
+      expect(index.rows).toHaveLength(1);
+    }
+    const toPage = await client.execute(
+      `SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_mastra_knowledge_sequence_item_links_to_page'`,
+    );
+    expect(toPage.rows).toHaveLength(1);
   });
 
   it('inits, serves pages, and resets', async () => {

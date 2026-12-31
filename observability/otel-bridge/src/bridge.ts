@@ -17,15 +17,15 @@ import type {
   TracingEvent,
   LogEvent,
   CreateSpanOptions,
-  SpanType,
   SpanIds,
   InitExporterOptions,
   SpanLink,
 } from '@mastra/core/observability';
-import { TracingEventType } from '@mastra/core/observability';
+import { SpanType, TracingEventType } from '@mastra/core/observability';
 import { BaseExporter, getExternalParentId } from '@mastra/observability';
 import type { BaseExporterConfig } from '@mastra/observability';
 import { SpanConverter, convertLog, getSpanKind } from '@mastra/otel-exporter';
+import * as otelApi from '@opentelemetry/api';
 import { trace as otelTrace, context as otelContext, isSpanContextValid, TraceFlags } from '@opentelemetry/api';
 import type { Span as OtelSpan, Context as OtelContext, Link, TracerProvider, Tracer } from '@opentelemetry/api';
 import { logs as otelLogs } from '@opentelemetry/api-logs';
@@ -41,6 +41,47 @@ function toOtelLinks(links: SpanLink[]): Link[] {
     .map(link => ({ traceId: link.traceId, spanId: link.spanId, traceFlags: TraceFlags.SAMPLED, isRemote: true }))
     .filter(context => isSpanContextValid(context))
     .map(context => ({ context }));
+}
+
+/** The span a scorer run scored, which core records in the scorer run's metadata. */
+function scoredSpanLink(metadata: Record<string, any> | undefined): SpanLink[] {
+  const { targetTraceId: traceId, targetSpanId: spanId } = metadata ?? {};
+  return typeof traceId === 'string' && typeof spanId === 'string' ? [{ traceId, spanId }] : [];
+}
+
+type LogsApi = { getLoggerProvider(): LoggerProvider };
+
+/**
+ * The global logs registries an app can register its LoggerProvider with.
+ *
+ * OpenTelemetry JS SDK 3 registers through `logs` from `@opentelemetry/api`
+ * (1.10 and later). SDK 2 registers through `logs` from `@opentelemetry/api-logs`.
+ * The two registries do not see each other, so the bridge has to look at both.
+ *
+ * `logs` is read off the namespace because `@opentelemetry/api` below 1.10 does
+ * not export it, and a named import would fail to link there.
+ */
+function globalLogsApis(): LogsApi[] {
+  const coreLogs = (otelApi as { logs?: LogsApi }).logs;
+  return coreLogs ? [coreLogs, otelLogs] : [otelLogs];
+}
+
+/** With no provider registered, both logs APIs return their own proxy, which drops every record. */
+function isUnregisteredProxy(provider: LoggerProvider): boolean {
+  return typeof (provider as { _setDelegate?: unknown })._setDelegate === 'function';
+}
+
+/**
+ * The LoggerProvider the app registered globally, from whichever registry holds one.
+ * `registered` is false when neither does, and `provider` is then a no-op proxy.
+ */
+function getGlobalLoggerProvider(): { provider: LoggerProvider; registered: boolean } {
+  const apis = globalLogsApis();
+  for (const api of apis) {
+    const provider = api.getLoggerProvider();
+    if (!isUnregisteredProxy(provider)) return { provider, registered: true };
+  }
+  return { provider: apis[0]!.getLoggerProvider(), registered: false };
 }
 
 const SETUP_DOCS_URL = 'https://mastra.ai/reference/observability/tracing/bridges/otel#setup-requirements';
@@ -77,6 +118,7 @@ export type OtelBridgeConfig = BaseExporterConfig & {
 export class OtelBridge extends BaseExporter implements ObservabilityBridge {
   name = 'otel';
   private tracerProvider: TracerProvider;
+  /** The provider passed in config, or the global one the current `otelLogger` came from. */
   private loggerProvider: LoggerProvider;
   private otelTracer: Tracer;
   private otelLogger: OtelLogger;
@@ -86,6 +128,7 @@ export class OtelBridge extends BaseExporter implements ObservabilityBridge {
   private hasCustomTracerProvider: boolean;
   private hasCustomLoggerProvider: boolean;
   private warnedNoTracerProvider = false;
+  private notedNoLoggerProvider = false;
 
   constructor(config: OtelBridgeConfig = {}) {
     super(config);
@@ -93,8 +136,35 @@ export class OtelBridge extends BaseExporter implements ObservabilityBridge {
     this.hasCustomLoggerProvider = config.loggerProvider !== undefined;
     this.tracerProvider = config.tracerProvider ?? otelTrace.getTracerProvider();
     this.otelTracer = this.tracerProvider.getTracer('@mastra/otel-bridge', '1.0.0');
-    this.loggerProvider = config.loggerProvider ?? otelLogs.getLoggerProvider();
+    this.loggerProvider = config.loggerProvider ?? getGlobalLoggerProvider().provider;
     this.otelLogger = this.loggerProvider.getLogger('@mastra/otel-bridge', '1.0.0');
+  }
+
+  /**
+   * The logger to emit through.
+   *
+   * Without a `loggerProvider` in config, the global provider is looked up on
+   * every call: the OTEL SDK is often registered after the bridge is constructed,
+   * and which registry it lands in depends on the SDK line the app is on.
+   */
+  private resolveLogger(): OtelLogger {
+    if (this.hasCustomLoggerProvider) return this.otelLogger;
+
+    const { provider, registered } = getGlobalLoggerProvider();
+    if (provider !== this.loggerProvider) {
+      this.loggerProvider = provider;
+      this.otelLogger = provider.getLogger('@mastra/otel-bridge', '1.0.0');
+    }
+    if (!registered && !this.notedNoLoggerProvider) {
+      this.notedNoLoggerProvider = true;
+      this.logger.debug(
+        '[OtelBridge] No OpenTelemetry logger provider is registered globally, so Mastra logs will not be ' +
+          'exported through OpenTelemetry. Register one (for example with `logRecordProcessors` on `NodeSDK`, or ' +
+          '`logs.setGlobalLoggerProvider(provider)`), or pass it directly with `new OtelBridge({ loggerProvider })`. ' +
+          `See ${SETUP_DOCS_URL}`,
+      );
+    }
+    return this.otelLogger;
   }
 
   /**
@@ -116,7 +186,7 @@ export class OtelBridge extends BaseExporter implements ObservabilityBridge {
    *
    * If the user has not registered a LoggerProvider (e.g. via @opentelemetry/sdk-logs
    * or NodeSDK's logRecordProcessor option), the API returns a no-op logger and
-   * emit() is a silent no-op — the bridge degrades gracefully.
+   * emit() is a no-op — the bridge degrades gracefully, with one debug line.
    *
    * Trace correlation:
    * - If the log carries a spanId we have an OTEL span for, emit under that span's
@@ -137,7 +207,7 @@ export class OtelBridge extends BaseExporter implements ObservabilityBridge {
 
       const logContext = this.resolveLogContext(params.traceId, params.spanId);
 
-      this.otelLogger.emit({
+      this.resolveLogger().emit({
         timestamp: params.timestamp,
         severityNumber: params.severityNumber,
         severityText: params.severityText,
@@ -186,7 +256,7 @@ export class OtelBridge extends BaseExporter implements ObservabilityBridge {
     this.spanConverter = new SpanConverter({
       packageName: '@mastra/otel-bridge',
       serviceName: options.config?.serviceName,
-      format: 'GenAI_v1_38_0',
+      format: 'GenAI_v1_41_0',
     });
   }
 
@@ -199,35 +269,42 @@ export class OtelBridge extends BaseExporter implements ObservabilityBridge {
    */
   createSpan(options: CreateSpanOptions<SpanType>): SpanIds | undefined {
     try {
+      // A scorer run with no Mastra parent is its own trace. A live scorer starts after the
+      // scored run, still inside that run's async context, so the ambient context would put
+      // it in the scored run's trace as a second root span. It links to the scored span instead.
+      const startsOwnTrace = options.type === SpanType.SCORER_RUN && !options.parent;
+      const links = [...(options.links ?? []), ...(startsOwnTrace ? scoredSpanLink(options.metadata) : [])];
+
       // Determine parent context
-      let parentOtelContext = otelContext.active();
+      let parentOtelContext = startsOwnTrace ? otelTrace.deleteSpan(otelContext.active()) : otelContext.active();
       let usedPersistedParent = false;
 
       // Get external parent ID (walks up chain to find non-internal parent)
       const externalParentId = getExternalParentId(options);
-      if (externalParentId) {
-        // Look up external parent's OTEL span from map
-        const parentEntry = this.otelSpanMap.get(externalParentId);
-        if (parentEntry) {
-          parentOtelContext = parentEntry.otelContext;
-        }
-      } else if (options.traceId && options.parentSpanId) {
-        // Root spans restored from persisted state (e.g. workflow suspend/resume)
-        // carry the original trace ID and parent span ID, but the parent OTEL span
-        // is no longer alive — it ended when the run suspended, possibly in another
-        // process. Parent under a remote span context built from the persisted IDs
-        // so the span continues the original trace instead of joining whatever
-        // context happens to be active. Skip malformed IDs; injecting them would
-        // surface as garbage trace links downstream.
-        const candidate = {
-          traceId: options.traceId,
-          spanId: options.parentSpanId,
-          traceFlags: TraceFlags.SAMPLED,
-          isRemote: true,
-        };
-        if (isSpanContextValid(candidate)) {
-          parentOtelContext = otelTrace.setSpanContext(parentOtelContext, candidate);
-          usedPersistedParent = true;
+      // Look up external parent's OTEL span from map
+      const parentEntry = externalParentId ? this.otelSpanMap.get(externalParentId) : undefined;
+      if (parentEntry) {
+        parentOtelContext = parentEntry.otelContext;
+      } else {
+        // The parent OTEL span is not alive here. A root restored from persisted state
+        // (e.g. workflow suspend/resume) carries the original trace ID and parent span
+        // ID; a child of a span rebuilt from a snapshot has a Mastra parent that
+        // started in another process. Either way the parent ended or lives elsewhere,
+        // so parent under a remote span context built from the known IDs so the span
+        // continues the original trace instead of joining whatever context happens to
+        // be active. Skip malformed IDs; injecting them would surface as garbage trace
+        // links downstream.
+        const persisted = externalParentId
+          ? { traceId: options.parent!.traceId, spanId: externalParentId }
+          : options.traceId && options.parentSpanId
+            ? { traceId: options.traceId, spanId: options.parentSpanId }
+            : undefined;
+        if (persisted) {
+          const candidate = { ...persisted, traceFlags: TraceFlags.SAMPLED, isRemote: true };
+          if (isSpanContextValid(candidate)) {
+            parentOtelContext = otelTrace.setSpanContext(parentOtelContext, candidate);
+            usedPersistedParent = true;
+          }
         }
       }
 
@@ -237,7 +314,7 @@ export class OtelBridge extends BaseExporter implements ObservabilityBridge {
         {
           kind: getSpanKind(options.type),
           ...(options.startTime ? { startTime: options.startTime } : {}),
-          ...(options.links?.length ? { links: toOtelLinks(options.links) } : {}),
+          ...(links.length ? { links: toOtelLinks(links) } : {}),
         },
         parentOtelContext,
       );
@@ -275,7 +352,7 @@ export class OtelBridge extends BaseExporter implements ObservabilityBridge {
       this.otelSpanMap.set(spanId, {
         otelSpan,
         otelContext: spanContext,
-        ...(options.links?.length ? { startLinks: new Set(options.links.map(linkKey)) } : {}),
+        ...(links.length ? { startLinks: new Set(links.map(linkKey)) } : {}),
       });
 
       // Get parentSpanId from parent context if available
@@ -361,14 +438,14 @@ export class OtelBridge extends BaseExporter implements ObservabilityBridge {
       this.logger.debug(`[OtelBridge] Ending OTEL span [mastraId=${mastraSpan.id}] [name=${mastraSpan.name}]`);
 
       // Use SpanConverter to get consistent span formatting with otel-exporter
-      const readableSpan = await this.spanConverter!.convertSpan(mastraSpan);
+      const readableSpan = await this.spanConverter.convertSpan(mastraSpan);
 
       // Update span name to match the converter's formatting
       otelSpan.updateName(readableSpan.name);
 
       // Set all attributes from the converter (includes OTEL semantic conventions)
       for (const [key, value] of Object.entries(readableSpan.attributes)) {
-        if (value !== undefined && value !== null && typeof value !== 'object') {
+        if (value !== undefined && value !== null && (typeof value !== 'object' || Array.isArray(value))) {
           otelSpan.setAttribute(key, value);
         }
       }
@@ -475,10 +552,10 @@ export class OtelBridge extends BaseExporter implements ObservabilityBridge {
    */
   async flush(): Promise<void> {
     // Re-resolve the global providers on every flush: the OTEL SDK is often
-    // registered after the bridge is constructed, and `otelLogs.getLoggerProvider()`
-    // only returns the real provider once one has been registered.
+    // registered after the bridge is constructed, and the logs API only returns
+    // the real provider once one has been registered.
     const tracerProvider = this.hasCustomTracerProvider ? this.tracerProvider : otelTrace.getTracerProvider();
-    const loggerProvider = this.hasCustomLoggerProvider ? this.loggerProvider : otelLogs.getLoggerProvider();
+    const loggerProvider = this.hasCustomLoggerProvider ? this.loggerProvider : getGlobalLoggerProvider().provider;
     await this.flushProvider(tracerProvider, 'tracer');
     await this.flushProvider(loggerProvider, 'logger');
   }
@@ -492,7 +569,7 @@ export class OtelBridge extends BaseExporter implements ObservabilityBridge {
         provider &&
         typeof provider === 'object' &&
         'getDelegate' in provider &&
-        typeof (provider as { getDelegate: unknown }).getDelegate === 'function'
+        typeof provider.getDelegate === 'function'
       ) {
         provider = (provider as { getDelegate: () => unknown }).getDelegate();
       }
@@ -500,7 +577,7 @@ export class OtelBridge extends BaseExporter implements ObservabilityBridge {
         provider &&
         typeof provider === 'object' &&
         'forceFlush' in provider &&
-        typeof (provider as { forceFlush: unknown }).forceFlush === 'function'
+        typeof provider.forceFlush === 'function'
       ) {
         await (provider as { forceFlush: () => Promise<void> }).forceFlush();
         this.logger.debug(`[OtelBridge] Flushed ${label} provider`);

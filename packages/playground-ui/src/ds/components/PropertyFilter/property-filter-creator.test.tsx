@@ -233,13 +233,13 @@ describe('PropertyFilterCreator — choosing a multi-select value', () => {
     openMenu();
     fireEvent.click(screen.getByRole('menuitem', { name: /Tags/i }));
 
-    expect(screen.getByText('Tags · is')).toBeTruthy();
+    expect(screen.getByText('Tags is')).toBeTruthy();
     expect(screen.queryByRole('menuitem')).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'Back to properties' }));
 
     expect(screen.getByRole('menuitem', { name: /Tags/i })).toBeTruthy();
-    expect(screen.queryByText('Tags · is')).toBeNull();
+    expect(screen.queryByText('Tags is')).toBeNull();
   });
 
   it('invites a choice in its own words', async () => {
@@ -299,7 +299,7 @@ describe('PropertyFilterCreator — choosing a multi-select value', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: /Tags/i }));
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
 
-    await waitFor(() => expect(screen.queryByText('Tags · is')).toBeNull());
+    await waitFor(() => expect(screen.queryByText('Tags is')).toBeNull());
     expect(onTokensChange).not.toHaveBeenCalled();
   });
 
@@ -315,7 +315,7 @@ describe('PropertyFilterCreator — choosing a multi-select value', () => {
     commitFilter();
 
     expect(onTokensChange).toHaveBeenCalledWith([{ fieldId: 'tags', value: ['prod'] }]);
-    await waitFor(() => expect(screen.queryByText('Tags · is')).toBeNull());
+    await waitFor(() => expect(screen.queryByText('Tags is')).toBeNull());
   });
 
   it('forgets an earlier complaint as soon as a value is chosen', async () => {
@@ -381,7 +381,7 @@ describe('PropertyFilterCreator — choosing a multi-select value', () => {
     expect(screen.getByText('Choose at least one tags value.')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
-    await waitFor(() => expect(screen.queryByText('Tags · is')).toBeNull());
+    await waitFor(() => expect(screen.queryByText('Tags is')).toBeNull());
 
     openMenu();
 
@@ -408,19 +408,19 @@ describe('PropertyFilterCreator — a pick-multi property', () => {
     await waitFor(() => expect(screen.queryByRole('radio', { name: /Agent/i })).toBeNull());
   });
 
-  it('turns its chevron to the front while the panel is open', async () => {
+  it('keeps its chevron after the label while the panel is open', async () => {
     render(<PropertyFilterCreator fields={FIELDS} tokens={[]} onTokensChange={vi.fn()} />);
     openMenu();
 
     const item = screen.getByRole('menuitem', { name: /Primitive Type/i });
-    // Closed, the chevron trails the label as an invitation to open it.
+    expect(item.firstElementChild?.textContent).toBe('Primitive Type');
     expect(item.lastElementChild?.querySelector('svg')).toBeTruthy();
-    expect(item.firstElementChild?.tagName).toBe('SPAN');
 
     fireEvent.click(item);
     await screen.findByRole('radio', { name: /Agent/i });
 
-    expect(item.firstElementChild?.tagName).toBe('svg');
+    expect(item.firstElementChild?.textContent).toBe('Primitive Type');
+    expect(item.lastElementChild?.querySelector('svg')).toBeTruthy();
   });
 
   it('adds the value that was chosen', async () => {
@@ -608,18 +608,6 @@ describe('PropertyFilterCreator — moving through the property list', () => {
     expect(focusedRow()).toContain('Tags');
 
     fireEvent.keyDown(menu, { key: 'ArrowUp' });
-    expect(focusedRow()).toContain('Primitive ID');
-  });
-
-  it('jumps to either end', () => {
-    render(<PropertyFilterCreator fields={MULTI_FIELDS} tokens={[]} onTokensChange={vi.fn()} />);
-    openMenu();
-    const menu = screen.getByRole('menu');
-
-    fireEvent.keyDown(menu, { key: 'End' });
-    expect(focusedRow()).toContain('Tags');
-
-    fireEvent.keyDown(menu, { key: 'Home' });
     expect(focusedRow()).toContain('Primitive ID');
   });
 

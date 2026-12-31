@@ -3,7 +3,7 @@ import { Button } from '../Button';
 import { AlertDialog } from './alert-dialog';
 
 const meta: Meta<typeof AlertDialog> = {
-  title: 'Feedback/AlertDialog',
+  title: 'Design System/Feedback/AlertDialog',
   component: AlertDialog,
   parameters: {
     layout: 'centered',

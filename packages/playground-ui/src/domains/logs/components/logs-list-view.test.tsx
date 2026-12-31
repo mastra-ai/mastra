@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import type { ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { LogRecord } from '../types';
 import { LogsListView } from './logs-list-view';
@@ -25,10 +26,10 @@ const makeLog = (i: number): LogRecord => ({
   message: `log message ${i}`,
 });
 
-const renderList = () => {
+const renderList = (footer?: ReactNode) => {
   const logs = [makeLog(0), makeLog(1), makeLog(2)];
   const logIdMap = new Map(logs.map(log => [log, log.logId ?? '']));
-  render(<LogsListView logs={logs} logIdMap={logIdMap} onLogClick={vi.fn()} />);
+  render(<LogsListView logs={logs} logIdMap={logIdMap} onLogClick={vi.fn()} footer={footer} />);
 };
 
 const row = (i: number) => screen.getByRole('button', { name: new RegExp(`log message ${i}`) });
@@ -70,6 +71,33 @@ describe('LogsListView fit', () => {
       expect(grid?.className).toContain('w-full');
       expect(grid?.className).toContain('max-w-full');
       expect(grid?.className).not.toContain('w-max');
+    });
+  });
+});
+
+describe('LogsListView paging footer', () => {
+  describe('when the host has another page', () => {
+    it('hands the host the end of the list to observe', () => {
+      const setEndOfListElement = vi.fn();
+
+      renderList(<LogsListView.NextPage setEndOfListElement={setEndOfListElement} />);
+
+      expect(setEndOfListElement).toHaveBeenCalledWith(expect.any(HTMLDivElement));
+    });
+
+    it('shows no loading line', () => {
+      renderList(<LogsListView.NextPage setEndOfListElement={vi.fn()} />);
+
+      expect(screen.queryByText('Loading more data...')).toBeNull();
+    });
+  });
+
+  describe('when the host loads the next page', () => {
+    it('shows that more logs are loading under the rows', () => {
+      renderList(<LogsListView.LoadingMore setEndOfListElement={vi.fn()} />);
+
+      const loading = screen.getByText('Loading more data...');
+      expect(row(2).compareDocumentPosition(loading)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     });
   });
 });

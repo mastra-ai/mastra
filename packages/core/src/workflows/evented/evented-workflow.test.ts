@@ -2,21 +2,12 @@
  * Evented engine workflow tests.
  *
  * This file contains:
- * 1. The shared test suite bootstrap (via createWorkflowTestSuite)
+ * 1. The shared test suite bootstrap (via createEventedEngineTestSuite)
  * 2. Evented-engine-specific tests that cannot be shared across engines
  */
 
 import { EventEmitter } from 'node:events';
 import { MockLanguageModelV2 } from '@internal/ai-sdk-v5/test';
-import { createWorkflowTestSuite } from '@internal/workflow-test-utils';
-import type {
-  WorkflowResult,
-  ResumeWorkflowOptions,
-  TimeTravelWorkflowOptions,
-  StreamWorkflowResult,
-  StreamEvent,
-  WorkflowRegistry,
-} from '@internal/workflow-test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod/v4';
 import { Agent } from '../../agent';
@@ -24,303 +15,24 @@ import type { FGACheckParams } from '../../auth/ee';
 import { MastraNonRetryableError } from '../../error';
 import type { Event } from '../../events';
 import { EventEmitterPubSub } from '../../events/event-emitter';
+import { noopLogger } from '../../logger/noop-logger';
 import { Mastra } from '../../mastra';
 import type { Processor } from '../../processors';
+import { PROCESSOR_ABORT_SIGNAL } from '../../processors/abort-signal-scope';
+import { ProcessorRunner } from '../../processors/runner';
 import { ProcessorStepSchema } from '../../processors/step-schema';
 import { RequestContext } from '../../request-context';
 import { MockStore } from '../../storage/mock';
-import { createTool } from '../../tools/tool';
+import { ChunkFrom } from '../../stream/types';
+import { createEventedEngineTestSuite } from '../test-utils/evented-engine-suite';
 import { WorkflowEventProcessor } from './workflow-event-processor';
-import { createStep, createWorkflow } from '.';
+import { createStep, createWorkflow } from './index';
 
 // ============================================================================
 // Shared Test Suite (Evented Engine)
 // ============================================================================
 
-// Shared storage instance
-const sharedStorage = new MockStore();
-
-// Long-lived Mastra instance with every test workflow registered + workers running.
-// Most tests use their own per-run Mastra (created in the helpers below), but a few
-// shared tests call `workflow.createRun()` directly and therefore need the workflow to
-// be bound to a Mastra whose event workers are running. After each test we re-bind all
-// registry workflows back to this instance (the per-test Mastras re-bind them to
-// short-lived, stopped instances).
-let registeredMastra: Mastra | undefined;
-let registeredRegistry: WorkflowRegistry | undefined;
-
-const rebindRegistryWorkflows = () => {
-  if (!registeredMastra || !registeredRegistry) {
-    return;
-  }
-  for (const entry of Object.values(registeredRegistry)) {
-    (entry.workflow as any).__registerMastra?.(registeredMastra);
-  }
-};
-
-// @ts-expect-error - TS2589: EventedWorkflow types cause excessively deep type instantiation
-createWorkflowTestSuite({
-  name: 'Workflow (Evented Engine)',
-
-  getWorkflowFactory: () => ({
-    createWorkflow: createWorkflow as any,
-    createStep,
-    createTool,
-    Agent,
-  }),
-
-  skip: {
-    // All domains should work on Evented Engine
-    restart: false, // Evented engine supports restart
-  },
-
-  // Provide access to storage for tests that need to spy on storage operations
-  getStorage: () => sharedStorage,
-
-  // The evented processor deletes snapshot rows for non-paused terminal
-  // statuses the workflow declined to persist (#22209).
-  deletesDeclinedTerminalSnapshots: true,
-
-  // Register every test workflow with a single long-lived Mastra (with its event
-  // workers running) so tests that call `workflow.createRun()` directly work.
-  registerWorkflows: async registry => {
-    registeredRegistry = registry;
-    const workflows: Record<string, any> = {};
-    const agents: Record<string, any> = {};
-    const tools: Record<string, any> = {};
-    for (const [id, entry] of Object.entries(registry)) {
-      workflows[id] = entry.workflow;
-      if (entry.mastraAgents) Object.assign(agents, entry.mastraAgents);
-      if (entry.mastraTools) Object.assign(tools, entry.mastraTools);
-    }
-    registeredMastra = new Mastra({
-      logger: false,
-      storage: sharedStorage,
-      workflows,
-      agents: Object.keys(agents).length ? agents : undefined,
-      tools: Object.keys(tools).length ? tools : undefined,
-      pubsub: new EventEmitterPubSub(),
-    });
-    await registeredMastra.startWorkers();
-  },
-
-  beforeAll: async () => {
-    vi.spyOn(globalThis.crypto, 'randomUUID').mockRestore();
-  },
-
-  afterAll: async () => {
-    await registeredMastra?.stopWorkers();
-  },
-
-  beforeEach: async () => {
-    // Don't reset mocks - they're created at describe time and need to persist
-    // vi.resetAllMocks();
-    const workflowsStore = await sharedStorage.getStore('workflows');
-    await workflowsStore?.dangerouslyClearAll();
-  },
-
-  afterEach: async () => {
-    // Per-test helpers create their own Mastra (which re-binds the workflow it runs to
-    // that short-lived, now-stopped instance). Re-bind everything to the long-lived
-    // Mastra so the next test still has a running engine if it uses createRun() directly.
-    rebindRegistryWorkflows();
-  },
-
-  skipTests: {
-    // Enable all tests - Default Engine is the reference implementation
-    // Enable opt-in tests that require storage
-    errorStorageRoundtrip: false,
-    //persistWorkflowSnapshot error-handling tests are skipped because it's not used in evented-engine
-    errorPersistWithoutStack: true,
-    errorPersistMastraError: true,
-  },
-
-  executeWorkflow: async (workflow, inputData, options = {}): Promise<WorkflowResult> => {
-    // Create a fresh Mastra instance for each test execution
-    // This ensures proper isolation between tests.
-    // Carry through any mastraAgents/mastraTools declared for this workflow in the
-    // shared harness registry so declarative `.agent('id')` / `.tool('id')` builder
-    // calls can resolve their string references at execution time.
-    const registryEntry = registeredRegistry?.[workflow.id];
-    const mastra = new Mastra({
-      workflows: { [workflow.id]: workflow },
-      agents: registryEntry?.mastraAgents,
-      tools: registryEntry?.mastraTools,
-      storage: sharedStorage,
-      pubsub: new EventEmitterPubSub(),
-    });
-
-    try {
-      // Start the event engine
-      await mastra.startWorkers();
-
-      // Create the run and execute using streaming API
-      const run = await workflow.createRun({ runId: options.runId, resourceId: options.resourceId });
-      const streamResult = run.stream({
-        inputData,
-        initialState: options.initialState,
-        perStep: options.perStep,
-        requestContext: options.requestContext as any,
-        outputOptions: options.outputOptions,
-      });
-
-      // Consume the stream to ensure it completes
-      for await (const _event of streamResult.fullStream) {
-        // Discard events - we only care about the result
-      }
-
-      const result = await streamResult.result;
-
-      return result as WorkflowResult;
-    } finally {
-      // Always stop the event engine
-      await mastra.stopWorkers();
-    }
-  },
-
-  resumeWorkflow: async (workflow, options: ResumeWorkflowOptions): Promise<WorkflowResult> => {
-    // Create a fresh Mastra instance with the same storage
-    // This allows us to resume workflows from persisted state
-    const mastra = new Mastra({
-      workflows: { [workflow.id]: workflow },
-      storage: sharedStorage,
-      pubsub: new EventEmitterPubSub(),
-    });
-
-    try {
-      // Start the event engine
-      await mastra.startWorkers();
-
-      // Get the workflow run by ID
-      const run = await workflow.createRun({ runId: options.runId });
-
-      // Resume with the provided options
-      const result = await run.resume({
-        resumeData: options.resumeData,
-        step: options.step,
-        label: options.label,
-        forEachIndex: options.forEachIndex,
-      } as any);
-
-      return result as WorkflowResult;
-    } finally {
-      // Always stop the event engine
-      await mastra.stopWorkers();
-    }
-  },
-
-  timetravelWorkflow: async (workflow, options: TimeTravelWorkflowOptions): Promise<WorkflowResult> => {
-    // Create a fresh Mastra instance with the same storage
-    const mastra = new Mastra({
-      workflows: { [workflow.id]: workflow },
-      storage: sharedStorage,
-      pubsub: new EventEmitterPubSub(),
-    });
-
-    try {
-      // Start the event engine
-      await mastra.startWorkers();
-
-      // Create a run and use timeTravel API
-      const run = await workflow.createRun({ runId: options.runId });
-
-      const result = await run.timeTravel({
-        step: options.step as any,
-        context: options.context as any,
-        perStep: options.perStep,
-        inputData: options.inputData as any,
-        nestedStepsContext: options.nestedStepsContext as any,
-        resumeData: options.resumeData as any,
-      });
-
-      return result as WorkflowResult;
-    } finally {
-      // Always stop the event engine
-      await mastra.stopWorkers();
-    }
-  },
-
-  streamWorkflow: async (workflow, inputData, options = {}, api = 'stream'): Promise<StreamWorkflowResult> => {
-    const mastra = new Mastra({
-      workflows: { [workflow.id]: workflow },
-      storage: sharedStorage,
-      pubsub: new EventEmitterPubSub(),
-    });
-
-    try {
-      await mastra.startWorkers();
-
-      const run = await workflow.createRun({
-        runId: options.runId,
-        resourceId: options.resourceId,
-      });
-
-      const events: StreamEvent[] = [];
-
-      if (api === 'streamLegacy') {
-        const { stream, getWorkflowState } = run.streamLegacy({
-          inputData,
-          initialState: options.initialState as any,
-          perStep: options.perStep,
-          requestContext: options.requestContext as any,
-        } as any);
-
-        for await (const event of stream) {
-          events.push(JSON.parse(JSON.stringify(event)));
-        }
-
-        const result = await getWorkflowState();
-        return { events, result: result as WorkflowResult };
-      }
-      const streamResult = run.stream({
-        inputData,
-        initialState: options.initialState,
-        perStep: options.perStep,
-        requestContext: options.requestContext as any,
-        closeOnSuspend: options.closeOnSuspend,
-      });
-
-      for await (const event of streamResult.fullStream) {
-        events.push(JSON.parse(JSON.stringify(event)));
-      }
-
-      const result = await streamResult.result;
-      return { events, result: result as WorkflowResult };
-    } finally {
-      await mastra.stopWorkers();
-    }
-  },
-
-  streamResumeWorkflow: async (workflow, options: ResumeWorkflowOptions): Promise<StreamWorkflowResult> => {
-    const mastra = new Mastra({
-      workflows: { [workflow.id]: workflow },
-      storage: sharedStorage,
-      pubsub: new EventEmitterPubSub(),
-    });
-
-    try {
-      await mastra.startWorkers();
-
-      const run = await workflow.createRun({ runId: options.runId });
-
-      const events: StreamEvent[] = [];
-      const streamResult = run.resumeStream({
-        resumeData: options.resumeData,
-        step: options.step,
-        label: options.label,
-      } as any);
-
-      for await (const event of streamResult.fullStream) {
-        events.push(JSON.parse(JSON.stringify(event)));
-      }
-
-      const result = await streamResult.result;
-      return { events, result: result as WorkflowResult };
-    } finally {
-      await mastra.stopWorkers();
-    }
-  },
-});
+createEventedEngineTestSuite({ name: 'Workflow (Evented Engine)', storage: new MockStore() });
 
 // ============================================================================
 // Evented Engine-Specific Tests
@@ -330,7 +42,7 @@ const testStorage = new MockStore();
 
 describe('Workflow (Evented Engine Specific)', () => {
   beforeEach(async () => {
-    vi.resetAllMocks();
+    vi.restoreAllMocks();
     const workflowsStore = await testStorage.getStore('workflows');
     await workflowsStore?.dangerouslyClearAll();
   });
@@ -473,6 +185,236 @@ describe('Workflow (Evented Engine Specific)', () => {
       const result = await runWorkflow(workflow, id);
       expect(result.status).toBe('success');
       expect((result as any).state).toEqual({ first: 1, second: 1 });
+    });
+
+    describe('when a branch spreads the state into setState (#34091)', () => {
+      const looseState = z.record(z.string(), z.any());
+      const branch = (id: string, delayMs: number, execute: (context: any) => Promise<unknown>) =>
+        createStep({
+          id,
+          inputSchema: z.any(),
+          outputSchema: z.any(),
+          stateSchema: looseState,
+          execute: async context => {
+            await new Promise(resolve => setTimeout(resolve, delayMs));
+            return execute(context);
+          },
+        });
+      const flagger = (delayMs: number) =>
+        branch('flagger', delayMs, async ({ state, setState }) => {
+          await setState({ ...state, flagged: true });
+          return {};
+        });
+      const runBranches = async (
+        id: string,
+        branches: any[],
+        initialState: Record<string, unknown>,
+        resume?: { step: string },
+      ) => {
+        const workflow = createWorkflow({
+          id,
+          inputSchema: z.any(),
+          outputSchema: z.any(),
+          stateSchema: looseState,
+        });
+        (workflow as any).parallel(branches).commit();
+        const mastra = new Mastra({
+          workflows: { [id]: workflow },
+          storage: testStorage,
+          pubsub: new EventEmitterPubSub(),
+          logger: false,
+        });
+        await mastra.startWorkers();
+        try {
+          const run = await workflow.createRun();
+          const outputOptions = { includeState: true };
+          let result: any = await run.start({ inputData: {}, initialState, outputOptions });
+          if (resume) {
+            expect(result.status).toBe('suspended');
+            result = await run.resume({ step: resume.step, resumeData: { ok: true }, outputOptions } as any);
+          }
+          expect(result.status).toBe('success');
+          return result.state;
+        } finally {
+          await mastra.stopWorkers();
+        }
+      };
+
+      it.for([
+        ['spreading branch last', 5, 40],
+        ['spreading branch first', 40, 5],
+      ] as const)("keeps a sibling's changes (%s)", async ([name, counterDelay, flaggerDelay]) => {
+        const counter = branch('counter', counterDelay, async ({ state, setState }) => {
+          await setState({ ...state, count: state.count + 1, tags: [...state.tags, 'counted'] });
+          return {};
+        });
+        const state = await runBranches(`spread-${name.replaceAll(' ', '-')}`, [counter, flagger(flaggerDelay)], {
+          count: 0,
+          tags: [],
+        });
+        expect(state).toEqual({ count: 1, tags: ['counted'], flagged: true });
+      });
+
+      it('keeps a value the branch changed in place', async () => {
+        const mutator = branch('mutator', 5, async ({ state, setState }) => {
+          state.nested.items.push('added');
+          await setState({ ...state });
+          return {};
+        });
+        const other = branch('other', 40, async ({ setState }) => {
+          await setState({ flagged: true });
+          return {};
+        });
+        const state = await runBranches('spread-in-place', [mutator, other], { nested: { items: [] } });
+        expect(state).toEqual({ nested: { items: ['added'] }, flagged: true });
+      });
+
+      it('keeps a value the branch changed and then set back', async () => {
+        const setter = branch('setter', 40, async ({ state, setState }) => {
+          await setState({ ...state, count: 5 });
+          await setState({ ...state, count: 0 });
+          return {};
+        });
+        const state = await runBranches('spread-set-back', [setter, flagger(5)], { count: 0 });
+        expect(state).toEqual({ count: 0, flagged: true });
+      });
+
+      it('keeps what the branch set before it suspended', async () => {
+        const approver = branch('approver', 5, async ({ state, setState, resumeData, suspend }) => {
+          if (!resumeData) {
+            await setState({ ...state, asked: true });
+            return suspend({});
+          }
+          await setState({ ...state, approved: true });
+          return {};
+        });
+        const state = await runBranches('spread-resume', [approver, flagger(20)], { count: 0 }, { step: 'approver' });
+        expect(state).toEqual({ count: 0, asked: true, approved: true, flagged: true });
+      });
+    });
+
+    describe.each([1, 2] as const)('when a branch is a nested workflow, on storage v%i (#29732)', storageVersion => {
+      const looseState = z.record(z.string(), z.any());
+      const io = { inputSchema: z.any(), outputSchema: z.any(), stateSchema: looseState };
+      const step = (id: string, delayMs: number, execute: (context: any) => Promise<unknown>) =>
+        createStep({
+          id,
+          ...io,
+          execute: async context => {
+            await new Promise(resolve => setTimeout(resolve, delayMs));
+            return execute(context);
+          },
+        });
+      const setter = (id: string, delayMs: number, update: Record<string, unknown>) =>
+        step(id, delayMs, async ({ setState }) => {
+          await setState(update);
+          return {};
+        });
+      const nest = (id: string, inner: any) =>
+        createWorkflow({ id, ...io })
+          .then(inner)
+          .commit();
+      const run = async (id: string, build: (workflow: any) => any, initialState: Record<string, unknown>) => {
+        const workflow = build(createWorkflow({ id, ...io, options: { storageVersion } })).commit();
+        const mastra = new Mastra({
+          workflows: { [id]: workflow },
+          storage: testStorage,
+          pubsub: new EventEmitterPubSub(),
+          logger: false,
+        });
+        await mastra.startWorkers();
+        try {
+          const outputOptions = { includeState: true };
+          const workflowRun = await workflow.createRun();
+          let result: any = await workflowRun.start({ inputData: {}, initialState, outputOptions });
+          if (result.status === 'suspended') {
+            result = await workflowRun.resume({ step: result.suspended[0], resumeData: { ok: true }, outputOptions });
+          }
+          expect(result.status).toBe('success');
+          expect(JSON.stringify(result)).not.toContain('__stateDelta');
+          return result.state;
+        } finally {
+          await mastra.stopWorkers();
+        }
+      };
+
+      it.for([
+        ['nested-first', 5, 60],
+        ['nested-last', 60, 5],
+      ] as const)("keeps both branches' updates (%s)", async ([name, nestedDelay, siblingDelay]) => {
+        const nested = nest('nested', setter('write', nestedDelay, { approved: true }));
+        const state = await run(
+          `nested-parallel-${name}`,
+          workflow => workflow.parallel([nested, setter('sibling', siblingDelay, { count: 1 })]),
+          { count: 0, kept: 'yes' },
+        );
+        expect(state).toEqual({ approved: true, count: 1, kept: 'yes' });
+      });
+
+      it('does not overwrite a sibling with state the nested workflow only read', async () => {
+        const nested = nest('nested', setter('write', 60, { approved: true }));
+        const state = await run(
+          'nested-parallel-after-sibling',
+          workflow => workflow.parallel([setter('sibling', 5, { count: 1 }), nested]),
+          { count: 0 },
+        );
+        expect(state).toEqual({ approved: true, count: 1 });
+      });
+
+      it('keeps a list the nested workflow changed in place', async () => {
+        const push = step('push', 5, async ({ getState, setState }) => {
+          const state = await getState();
+          state.items.push('added');
+          await setState({ items: state.items });
+          return {};
+        });
+        const state = await run(
+          'nested-parallel-in-place',
+          workflow => workflow.parallel([nest('nested', push), setter('sibling', 60, { count: 1 })]),
+          { items: [], count: 0 },
+        );
+        expect(state).toEqual({ items: ['added'], count: 1 });
+      });
+
+      it('keeps an update from a workflow nested two levels down', async () => {
+        const nested = nest('outer', nest('inner', setter('write', 5, { approved: true })));
+        const state = await run(
+          'nested-parallel-deep',
+          workflow => workflow.parallel([nested, step('sibling', 60, async () => ({}))]),
+          {},
+        );
+        expect(state).toEqual({ approved: true });
+      });
+
+      it('keeps updates from nested workflows in a multi-match branch', async () => {
+        const state = await run(
+          'nested-branch',
+          workflow =>
+            workflow.branch([
+              [async () => true, nest('nested-a', setter('write-a', 5, { a: 1 }))],
+              [async () => true, nest('nested-b', setter('write-b', 60, { b: 1 }))],
+            ]),
+          { a: 0, b: 0 },
+        );
+        expect(state).toEqual({ a: 1, b: 1 });
+      });
+
+      it('keeps updates made before and after the nested workflow suspends', async () => {
+        const approve = step('approve', 5, async ({ setState, resumeData, suspend }) => {
+          if (!resumeData) {
+            await setState({ asked: true });
+            return suspend({});
+          }
+          await setState({ approved: true });
+          return {};
+        });
+        const state = await run(
+          'nested-parallel-suspend',
+          workflow => workflow.parallel([nest('nested', approve), setter('sibling', 60, { count: 1 })]),
+          { count: 0 },
+        );
+        expect(state).toEqual({ asked: true, approved: true, count: 1 });
+      });
     });
 
     it('merges setState updates from multiple executed conditional branches', async () => {
@@ -807,6 +749,144 @@ describe('Workflow (Evented Engine Specific)', () => {
     } finally {
       await mastra.stopWorkers();
     }
+  });
+
+  describe('processor chain abort signal (#29208)', () => {
+    // Real brokers JSON round-trip events, which turns an AbortSignal into `{}`.
+    // The outputStream phase is used because a MessageList does not survive that round trip either.
+    class SerializingPubSub extends EventEmitterPubSub {
+      async publish(topic: string, event: any) {
+        return super.publish(topic, JSON.parse(JSON.stringify(event)));
+      }
+    }
+
+    const setup = (
+      id: string,
+      onSecond?: () => Promise<void>,
+      pubsub: EventEmitterPubSub = new SerializingPubSub(),
+    ) => {
+      const received: Array<AbortSignal | undefined> = [];
+      const recorder = (stepId: string, wait?: () => Promise<void>): Processor => ({
+        id: stepId,
+        processOutputStream: async ({ part, abortSignal }) => {
+          received.push(abortSignal);
+          await wait?.();
+          return part;
+        },
+      });
+      const workflow = createWorkflow({
+        id,
+        inputSchema: ProcessorStepSchema,
+        outputSchema: ProcessorStepSchema,
+        type: 'processor',
+        options: { validateInputs: false },
+      })
+        .then(createStep(recorder('first')))
+        .then(createStep(recorder('second', onSecond)))
+        .commit();
+      const mastra = new Mastra({
+        workflows: { [id]: workflow },
+        storage: testStorage,
+        pubsub,
+      });
+      return { received, workflow, mastra };
+    };
+    const inputData = (signal?: AbortSignal) =>
+      ({
+        phase: 'outputStream',
+        part: { type: 'text-delta', payload: { id: '1', text: 'hi' } },
+        streamParts: [],
+        abortSignal: signal,
+      }) as any;
+
+    it("passes the caller's live signal to every processor run by the processor runner", async () => {
+      // The runner's payload also carries a processorStates Map, which a serializing pubsub
+      // breaks before any processor runs, so this covers the runner wiring in-process.
+      const { received, workflow, mastra } = setup(
+        'evented-processor-abort-signal-chain',
+        undefined,
+        new EventEmitterPubSub(),
+      );
+      await mastra.startWorkers();
+      try {
+        const controller = new AbortController();
+        const runner = new ProcessorRunner({ logger: noopLogger, agentName: 'agent', outputProcessors: [workflow] });
+        const result = await runner.processPart(
+          { type: 'text-delta', runId: 'run', from: ChunkFrom.AGENT, payload: { id: '1', text: 'hi' } },
+          new Map(),
+          undefined,
+          undefined,
+          undefined,
+          0,
+          undefined,
+          controller.signal,
+        );
+
+        expect(result.blocked).toBe(false);
+        expect(received).toHaveLength(2);
+        expect(received.map(s => s?.aborted)).toEqual([false, false]);
+        controller.abort();
+        expect(received.map(s => s?.aborted)).toEqual([true, true]);
+      } finally {
+        await mastra.stopWorkers();
+      }
+    });
+
+    it('aborts the processor signal when the run is cancelled while a caller signal is set', async () => {
+      let secondStarted!: () => void;
+      const started = new Promise<void>(resolve => (secondStarted = resolve));
+      let secondSignal: AbortSignal | undefined;
+      const { received, workflow, mastra } = setup(
+        'evented-processor-abort-signal-caller-and-cancel',
+        async () => {
+          secondSignal = received[1];
+          secondStarted();
+          await new Promise<void>(resolve => secondSignal!.addEventListener('abort', () => resolve(), { once: true }));
+        },
+        new EventEmitterPubSub(),
+      );
+      await mastra.startWorkers();
+      try {
+        const caller = new AbortController();
+        const run = await workflow.createRun();
+        mastra.__createRunScope(run.runId).set(PROCESSOR_ABORT_SIGNAL, caller.signal);
+        const result = run.start({ inputData: inputData(caller.signal) });
+        await started;
+
+        expect(secondSignal!.aborted).toBe(false);
+        await run.cancel();
+        expect(secondSignal!.aborted).toBe(true);
+        expect(caller.signal.aborted).toBe(false);
+        await result;
+      } finally {
+        await mastra.stopWorkers();
+      }
+    });
+
+    it('gives the next processor a signal that aborts when the run is cancelled', async () => {
+      let secondStarted!: () => void;
+      const started = new Promise<void>(resolve => (secondStarted = resolve));
+      let secondSignal: AbortSignal | undefined;
+      const { received, workflow, mastra } = setup('evented-processor-abort-signal-cancel', async () => {
+        secondSignal = received[1];
+        secondStarted();
+        await new Promise<void>(resolve => secondSignal!.addEventListener('abort', () => resolve(), { once: true }));
+      });
+      await mastra.startWorkers();
+      try {
+        const run = await workflow.createRun();
+        const result = run.start({ inputData: inputData(new AbortController().signal) });
+        await started;
+
+        expect(secondSignal).toBeInstanceOf(AbortSignal);
+        expect(secondSignal!.aborted).toBe(false);
+        await run.cancel();
+        expect(secondSignal!.aborted).toBe(true);
+        await result;
+      } finally {
+        await mastra.stopWorkers();
+      }
+    });
   });
 
   // Note: Streaming Legacy tests removed - they duplicated Streaming tests.
@@ -1297,6 +1377,98 @@ describe('Workflow (Evented Engine Specific)', () => {
     });
   });
 
+  // Runs whose concurrent foreach suspended on an earlier version stored the suspended record without
+  // `__workflow_meta.foreachOutput`. A resumed item must still get its own suspend payload: for an
+  // agent tool call, missing suspend data makes the call look fresh and can run a declined tool.
+  describe('foreach suspended before per-item records were kept in the suspended record', () => {
+    const approve = createStep({
+      id: 'upgrade-approve',
+      inputSchema: z.object({ item: z.number() }),
+      resumeSchema: z.object({ approved: z.boolean() }),
+      outputSchema: z.object({ item: z.number() }),
+      execute: async ({ inputData, suspendData, resumeData, suspend }) => {
+        if (!resumeData) {
+          return suspend({ item: inputData.item });
+        }
+        seen.push({ item: inputData.item, suspendData });
+        return { item: inputData.item };
+      },
+    });
+    let seen: { item: number; suspendData: unknown }[] = [];
+
+    const workflow = createWorkflow({
+      id: 'evented-foreach-upgrade',
+      inputSchema: z.array(z.object({ item: z.number() })),
+      outputSchema: z.array(z.object({ item: z.number() })),
+    });
+    workflow.foreach(approve, { concurrency: 3 }).commit();
+
+    const own = (...items: number[]) => items.map(item => ({ item, suspendData: { item } }));
+    const cases: {
+      name: string;
+      items: number[];
+      forEachIndex?: number;
+      clearSlot?: number;
+      expected: { item: number; suspendData: unknown }[];
+    }[] = [
+      { name: 'gives the only item its own suspend data', items: [0], forEachIndex: 0, expected: own(0) },
+      { name: 'gives item 1 of three its own suspend data', items: [0, 1, 2], forEachIndex: 1, expected: own(1) },
+      {
+        name: 'gives every item of three its own suspend data',
+        items: [0, 1, 2],
+        forEachIndex: undefined,
+        expected: own(0, 1, 2),
+      },
+      // With no record of its own, an item must not fall back to another item's payload.
+      {
+        name: 'gives an item with no stored record no suspend data',
+        items: [0, 1, 2],
+        forEachIndex: 1,
+        clearSlot: 1,
+        expected: [{ item: 1, suspendData: undefined }],
+      },
+    ];
+    it.each(cases.map(c => [c.name, c] as const))('%s on resume', async (_name, c) => {
+      const { items, forEachIndex, clearSlot, expected } = c;
+      seen = [];
+      const mastra = new Mastra({
+        logger: false,
+        storage: testStorage,
+        pubsub: new EventEmitterPubSub(),
+        workflows: { 'evented-foreach-upgrade': workflow },
+      });
+      await mastra.startWorkers();
+
+      try {
+        const run = await workflow.createRun();
+        const started = await run.start({ inputData: items.map(item => ({ item })) });
+        expect(started.status).toBe('suspended');
+
+        const workflowsStore = (await testStorage.getStore('workflows'))!;
+        const snapshot = (await workflowsStore.loadWorkflowSnapshot({
+          workflowName: 'evented-foreach-upgrade',
+          runId: run.runId,
+        }))!;
+        const record = snapshot.context['upgrade-approve'] as any;
+        const meta = record.suspendPayload.__workflow_meta;
+        expect(meta.foreachOutput).toHaveLength(items.length);
+        delete meta.foreachOutput;
+        if (clearSlot !== undefined) record.output[clearSlot] = null;
+        await workflowsStore.persistWorkflowSnapshot({
+          workflowName: 'evented-foreach-upgrade',
+          runId: run.runId,
+          snapshot,
+        });
+
+        await run.resume({ step: 'upgrade-approve', forEachIndex, resumeData: { approved: true } });
+
+        expect(seen.sort((a, b) => a.item - b.item)).toEqual(expected);
+      } finally {
+        await mastra.stopWorkers();
+      }
+    });
+  });
+
   describe('foreach iteration records (issue #24943)', () => {
     it('does not copy the foreach input array into each iteration record', async () => {
       const items = Array.from({ length: 5 }, (_, i) => i);
@@ -1592,7 +1764,6 @@ describe('Workflow (Evented Engine Specific)', () => {
         expect(result.type).toBe('return');
         await expect(result.value).resolves.toMatchObject(expected);
       };
-      const leases = vi.spyOn(pubsub, 'acquireLease');
       const publish = vi.spyOn(pubsub, 'publish');
       const mastra = new Mastra({
         logger: false,
@@ -1619,7 +1790,6 @@ describe('Workflow (Evented Engine Specific)', () => {
         requestContext,
         emitter,
         deliveries,
-        leases,
         pubsub,
         waitForDelivery,
         effects: () => effects,
@@ -1715,10 +1885,6 @@ describe('Workflow (Evented Engine Specific)', () => {
           const delivery = fixture.deliveries.find(event => event.data.executionPath?.length === 2)!;
           await fixture.waitForDelivery(delivery, 1);
           fixture.policy.allowed = false;
-          const lease = fixture.leases.mock.calls.find(
-            ([key]) => key === `workflow-step-run:${delivery.runId}:${delivery.id}`,
-          )!;
-          await fixture.pubsub.releaseLease(lease[0], lease[1]);
           fixture.emitter.emit('workflows', delivery);
           await fixture.waitForDelivery(delivery, 2);
           const snapshot = await store.loadWorkflowSnapshot({
@@ -1742,7 +1908,7 @@ describe('Workflow (Evented Engine Specific)', () => {
       15000,
     );
 
-    it('does not fail an authorized foreach child after lease expiry', async () => {
+    it('does not fail an authorized foreach child when its step is redelivered', async () => {
       const effect = Promise.withResolvers<void>();
       const entered = Promise.withResolvers<void>();
       const fixture = await setup({
@@ -1760,10 +1926,6 @@ describe('Workflow (Evented Engine Specific)', () => {
         await entered.promise;
         fixture.policy.allowed = false;
         const delivery = fixture.deliveries.find(event => event.data.executionPath?.length === 2)!;
-        const lease = fixture.leases.mock.calls.find(
-          ([key]) => key === `workflow-step-run:${delivery.runId}:${delivery.id}`,
-        )!;
-        await fixture.pubsub.releaseLease(lease[0], lease[1]);
         fixture.emitter.emit('workflows', delivery);
         await fixture.waitForDelivery(delivery, 2);
         const store = (await fixture.storage.getStore('workflows'))!;
@@ -1887,11 +2049,6 @@ describe('Workflow (Evented Engine Specific)', () => {
           fixture.policy.allowed = false;
           fixture.fga.require.mockClear();
           fixture.publish.mockClear();
-          // Model redelivery after the transport's execution lease expires.
-          const lease = fixture.leases.mock.calls.find(
-            ([key]) => key === `workflow-step-run:${delivery!.runId}:${delivery!.id}`,
-          )!;
-          await fixture.pubsub.releaseLease(lease[0], lease[1]);
           fixture.emitter.emit('workflows', delivery);
           await fixture.waitForDelivery(delivery!, 2);
           expect(fixture.fga.require).not.toHaveBeenCalled();
@@ -1921,11 +2078,6 @@ describe('Workflow (Evented Engine Specific)', () => {
             throw new Error('Access revoked during concurrent delivery');
           });
           const delivery = fixture.deliveries.find(event => event.data.workflowId === fixture.parent.id)!;
-          // Model redelivery after the transport's execution lease expires.
-          const lease = fixture.leases.mock.calls.find(
-            ([key]) => key === `workflow-step-run:${delivery!.runId}:${delivery!.id}`,
-          )!;
-          await fixture.pubsub.releaseLease(lease[0], lease[1]);
           fixture.emitter.emit('workflows', delivery);
           await vi.waitFor(() => expect(fixture.fga.require).toHaveBeenCalledTimes(2));
           effect.resolve();
@@ -1951,7 +2103,7 @@ describe('Workflow (Evented Engine Specific)', () => {
       15000,
     );
 
-    it('does not fail an authorized child that is still running after lease expiry', async () => {
+    it('does not fail an authorized child that is still running when its step is redelivered', async () => {
       const effect = Promise.withResolvers<void>();
       const entered = Promise.withResolvers<void>();
       const fixture = await setup({
@@ -1965,10 +2117,6 @@ describe('Workflow (Evented Engine Specific)', () => {
         await entered.promise;
         fixture.policy.allowed = false;
         const delivery = fixture.deliveries.find(event => event.data.workflowId === fixture.parent.id)!;
-        const lease = fixture.leases.mock.calls.find(
-          ([key]) => key === `workflow-step-run:${delivery.runId}:${delivery.id}`,
-        )!;
-        await fixture.pubsub.releaseLease(lease[0], lease[1]);
         fixture.emitter.emit('workflows', delivery);
         await vi.waitFor(() => expect(fixture.fga.require).toHaveBeenCalledTimes(2));
         await fixture.waitForDelivery(delivery, 2);
@@ -1999,10 +2147,6 @@ describe('Workflow (Evented Engine Specific)', () => {
         await vi.waitFor(() => expect(fixture.fga.require).toHaveBeenCalledTimes(1));
         fixture.policy.allowed = false;
         const delivery = fixture.deliveries.find(event => event.data.workflowId === fixture.parent.id)!;
-        const lease = fixture.leases.mock.calls.find(
-          ([key]) => key === `workflow-step-run:${delivery.runId}:${delivery.id}`,
-        )!;
-        await fixture.pubsub.releaseLease(lease[0], lease[1]);
         fixture.emitter.emit('workflows', delivery);
         await expect(starting).resolves.toMatchObject({ status: 'failed' });
         authorization.resolve();
@@ -2132,10 +2276,6 @@ describe('Workflow (Evented Engine Specific)', () => {
           await entered.promise;
           fixture.policy.allowed = false;
           const delivery = fixture.deliveries.find(event => event.data.workflowId === fixture.parent.id)!;
-          const lease = fixture.leases.mock.calls.find(
-            ([key]) => key === `workflow-step-run:${delivery.runId}:${delivery.id}`,
-          )!;
-          await fixture.pubsub.releaseLease(lease[0], lease[1]);
           fixture.emitter.emit('workflows', delivery);
           await fixture.waitForDelivery(delivery, 2);
           const snapshot = await store.loadWorkflowSnapshot({

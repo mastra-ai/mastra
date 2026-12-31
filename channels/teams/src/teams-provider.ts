@@ -8,6 +8,7 @@ import type {
   ChannelProvider,
   StreamingConfig,
 } from '@mastra/core/channels';
+import { coreFeatures } from '@mastra/core/features';
 import type { Agent } from '@mastra/core/agent';
 import type { Mastra } from '@mastra/core/mastra';
 import type { ApiRoute, ApiRouteHandler } from '@mastra/core/server';
@@ -80,6 +81,11 @@ export class TeamsProvider implements ChannelProvider {
   #initPromise: Promise<void> | null = null;
 
   constructor(config: TeamsProviderConfig = {}) {
+    // The peer range admits cores that accept dispatchAgent and ignore it, which would
+    // silently run every thread on the default agent.
+    if (config.dispatchAgent && !coreFeatures.has('channel-dispatch-agent')) {
+      throw new Error('dispatchAgent requires a newer @mastra/core. Upgrade @mastra/core alongside @mastra/teams.');
+    }
     this.#config = config;
   }
 
@@ -174,8 +180,12 @@ export class TeamsProvider implements ChannelProvider {
   async #doInitialize(): Promise<void> {
     const store = await this.#getStore();
     const active = (await store.list()).filter(i => i.status === 'active');
-    this.#configured = active.length > 0;
+    // Only installations with a readable secret can actually be activated.
+    this.#configured = active.some(i => !i.secretUnreadable);
     for (const installation of active) {
+      // The store already logged the actionable error; the adapter can't
+      // authenticate without the secret.
+      if (installation.secretUnreadable) continue;
       try {
         await this.#activateInstallation(installation);
       } catch (err) {
@@ -489,7 +499,7 @@ export class TeamsProvider implements ChannelProvider {
     }
     this.#adapters.delete(existing.id);
     await store.deleteByAgent(agentId);
-    this.#configured = (await store.list()).some(i => i.status === 'active');
+    this.#configured = (await store.list()).some(i => i.status === 'active' && !i.secretUnreadable);
   }
 
   /** List installations (public info only — no secrets). */
@@ -535,7 +545,7 @@ export class TeamsProvider implements ChannelProvider {
 
     const store = await this.#getStore();
     const installation = await store.getByWebhookId(webhookId);
-    if (!installation || installation.status !== 'active') {
+    if (!installation || installation.status !== 'active' || installation.secretUnreadable) {
       return c.json({ ok: false, error: 'Unknown webhook' }, 404);
     }
 
@@ -623,6 +633,7 @@ export class TeamsProvider implements ChannelProvider {
       chatOptions: cfg.chatOptions ?? existingConfig?.chatOptions,
       tools: cfg.tools ?? existingConfig?.tools,
       resolveResourceId: cfg.resolveResourceId ?? existingConfig?.resolveResourceId,
+      dispatchAgent: cfg.dispatchAgent ?? existingConfig?.dispatchAgent,
       waitUntil: cfg.waitUntil ?? existingConfig?.waitUntil,
       resolveWaitUntil: cfg.resolveWaitUntil ?? existingConfig?.resolveWaitUntil,
     });

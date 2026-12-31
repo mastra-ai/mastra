@@ -1,8 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod/v4';
 import { Mastra } from '../mastra';
 import { MockStore } from '../storage/mock';
 import { createWorkflow } from './create';
+import { DefaultExecutionEngine } from './default';
 import { createStep } from './workflow';
 
 /**
@@ -168,5 +169,94 @@ describe('foreach: suspendPayload preservation across resumes', () => {
         ],
       });
     }
+  });
+});
+
+/**
+ * A resumed foreach iteration must not checkpoint its own start.
+ *
+ * On an engine that replays durable operations (where a foreach item writes its
+ * own start snapshot instead of letting the foreach checkpoint progress), recording
+ * the resumed iteration's `running` start replaced the suspended step record before
+ * the iteration returned. On legacy storage that write is a full snapshot replace, so
+ * a crash right after it restored a `running` step with the sibling iterations still
+ * suspended. The start write is only meant for a directly resumed step, never a
+ * foreach iteration.
+ */
+class DurableContextEngine extends DefaultExecutionEngine {
+  requiresDurableContextSerialization(): boolean {
+    return true;
+  }
+}
+
+describe.each([1, 2] as const)('foreach resume on a durable engine (storage v%s)', storageVersion => {
+  it('does not overwrite the suspended step record when an iteration resumes with data', async () => {
+    const approvalStep = createStep({
+      id: 'approval-step',
+      inputSchema: z.object({ name: z.string() }),
+      outputSchema: z.object({ name: z.string(), approved: z.boolean() }),
+      suspendSchema: z.object({ streamState: z.object({ name: z.string(), token: z.string() }) }),
+      resumeSchema: z.object({ approved: z.boolean() }),
+      execute: async ({ inputData, resumeData, suspend }) => {
+        if (!resumeData) {
+          await suspend({ streamState: { name: inputData.name, token: `tok-${inputData.name}` } });
+        }
+        return { name: inputData.name, approved: Boolean(resumeData?.approved) };
+      },
+    });
+
+    const storage = new MockStore();
+    const engine = new DurableContextEngine({
+      mastra: undefined,
+      options: { validateInputs: false, storageVersion, shouldPersistSnapshot: () => true },
+    });
+    const workflow = createWorkflow({
+      id: 'foreach-durable-resume-workflow',
+      inputSchema: z.array(z.object({ name: z.string() })),
+      outputSchema: z.array(z.object({ name: z.string(), approved: z.boolean() })),
+      executionEngine: engine,
+      options: { storageVersion, validateInputs: false },
+    })
+      .foreach(approvalStep, { concurrency: 3 })
+      .commit();
+
+    new Mastra({ logger: false, storage, workflows: { 'foreach-durable-resume-workflow': workflow } });
+    const run = await workflow.createRun();
+    expect((await run.start({ inputData: [{ name: 'alpha' }, { name: 'beta' }] })).status).toBe('suspended');
+
+    // Record the step record each write leaves behind while one iteration resumes with data.
+    const store: any = (await storage.getStore('workflows'))!;
+    const load = store.loadWorkflowSnapshot.bind(store);
+    const stepStatuses: Array<string | undefined> = [];
+    const spies: Array<{ mockRestore: () => void }> = [];
+    let afterFirstResume;
+    try {
+      for (const method of ['persistWorkflowSnapshot', 'writeWorkflowRunCheckpoint'] as const) {
+        const write = store[method].bind(store);
+        spies.push(
+          vi.spyOn(store, method).mockImplementation(async (args: any) => {
+            const result = await write(args);
+            const snapshot = await load({ workflowName: 'foreach-durable-resume-workflow', runId: run.runId });
+            stepStatuses.push((snapshot?.context?.['approval-step'] as { status?: string } | undefined)?.status);
+            return result;
+          }),
+        );
+      }
+      afterFirstResume = await run.resume({ forEachIndex: 0, resumeData: { approved: true } });
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
+
+    expect(afterFirstResume.status).toBe('suspended');
+
+    // The resumed iteration never wrote a `running` step record; the record stays suspended
+    // because the sibling iteration is still suspended.
+    expect(stepStatuses, 'a resumed foreach iteration checkpointed its own start').not.toContain('running');
+
+    const snapshot = await load({ workflowName: 'foreach-durable-resume-workflow', runId: run.runId });
+    const foreachOutput =
+      (snapshot?.context?.['approval-step'] as any)?.suspendPayload?.__workflow_meta?.foreachOutput ?? [];
+    expect(foreachOutput[1]?.status).toBe('suspended');
+    expect(foreachOutput[1]?.suspendPayload?.streamState).toEqual({ name: 'beta', token: 'tok-beta' });
   });
 });

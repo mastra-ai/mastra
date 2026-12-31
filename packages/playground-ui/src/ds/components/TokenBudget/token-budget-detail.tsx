@@ -13,8 +13,6 @@ export interface TokenBudgetDetailProps {
   label: string;
   tokens: number;
   threshold: number;
-  /** Tokens a pending pass will free, hatched at the end of the fill. */
-  projected?: number;
   /** What filling it up sets off, in a few words. */
   description?: string;
   tone?: TokenBudgetTone;
@@ -27,20 +25,18 @@ export function TokenBudgetDetail({
   label,
   tokens,
   threshold,
-  projected = 0,
   description,
   tone = 'messages',
   icon,
 }: TokenBudgetDetailProps) {
   const used = threshold > 0 ? Math.min(100, (tokens / threshold) * 100) : 0;
-  const freed = Math.min(used, threshold > 0 ? (projected / threshold) * 100 : 0);
 
   return (
     <div className={cn('flex flex-col gap-1.5', toneClass[tone])}>
       <div className="flex items-center justify-between gap-3">
         <span className="inline-flex items-center gap-1.5">
           {icon && (
-            <span aria-hidden className="[&_svg]:size-3.5">
+            <span aria-hidden className="[&_svg]:size-icon-sm">
               {icon}
             </span>
           )}
@@ -50,13 +46,11 @@ export function TokenBudgetDetail({
         </span>
         <Txt as="span" variant="meta" tone="muted" className="tabular-nums">
           {formatCompactTokens(tokens)}
-          <span className="text-placeholder">/{formatCompactTokens(threshold)}k</span>
-          {projected > 0 && <span className="text-placeholder"> −{formatCompactTokens(projected)}k</span>}
+          <span className="text-subtle-foreground">/{formatCompactTokens(threshold)}k</span>
         </Txt>
       </div>
       <div className="flex h-1.5 overflow-hidden rounded-full bg-current/15">
-        <div className="bg-current" style={{ width: `${used - freed}%` }} />
-        <div className="token-budget-hatch" style={{ width: `${freed}%` }} />
+        <div className="bg-current" style={{ width: `${used}%` }} />
       </div>
       {description && (
         <Txt variant="meta" tone="faint">

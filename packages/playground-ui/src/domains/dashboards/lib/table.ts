@@ -3,6 +3,7 @@ import { z } from 'zod/v4';
 import type { DrilldownScope } from '../../metrics/drilldown';
 import { formatCount, formatDuration, formatPercent, formatUsd } from '../../metrics/lib/chart-format';
 import { groupsOf, measureOf, rowsOf } from './answers';
+import { FORMATTERS } from './format';
 import type { DashboardAnswer } from './requests';
 import { answersById, evaluate, exprRefs, queryRefSchema, unknownQueryIssues, valueExprSchema } from './values';
 import type { ValueRef } from './values';
@@ -55,7 +56,7 @@ const dimensionColumnSchema = z.strictObject({
   ...shared,
 });
 
-export const TABLE_VALUE_FORMATS = ['count', 'usd', 'duration', 'percent'] as const;
+export const TABLE_VALUE_FORMATS = ['count', 'usd', 'duration', 'percent', 'score'] as const;
 
 const valueColumnSchema = z.strictObject({
   type: z.literal('value'),
@@ -127,7 +128,8 @@ export const tableOptionsSchema = z.strictObject({
   defaultSort: z.strictObject({ column: z.string().min(1), direction: z.enum(['asc', 'desc']) }),
   /** Rows per page. Without it every row shows. */
   pageSize: z.number().int().min(1).optional(),
-  emptyMessage: z.string(),
+  /** Shown when no row comes back; defaults to "No data". */
+  emptyMessage: z.string().optional(),
   ariaLabel: z.string().optional(),
   /** Leaves out rows without a name. */
   hideUnnamed: z.boolean().optional(),
@@ -475,6 +477,8 @@ export function formatValue(column: ValueColumn, value: number, unit: string | u
       return formatDuration(value);
     case 'percent':
       return formatPercent(value);
+    case 'score':
+      return FORMATTERS.score.value(value);
     default:
       return formatCount(value);
   }

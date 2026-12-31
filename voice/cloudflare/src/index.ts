@@ -1,9 +1,4 @@
-import type {
-  Ai,
-  Ai_Cf_Openai_Whisper_Large_V3_Turbo_Output,
-  Ai_Cf_Openai_Whisper_Output,
-  Ai_Cf_Openai_Whisper_Tiny_En_Output,
-} from '@cloudflare/workers-types';
+import type { Ai } from '@cloudflare/workers-types';
 import { MastraVoice } from '@internal/voice';
 import Cloudflare from 'cloudflare';
 
@@ -13,21 +8,17 @@ interface CloudflareListenOptions {
   account_id?: string;
 }
 
-type CloudflareListenOutput =
-  | Ai_Cf_Openai_Whisper_Tiny_En_Output
-  | Ai_Cf_Openai_Whisper_Large_V3_Turbo_Output
-  | Ai_Cf_Openai_Whisper_Output;
-
 const defaultListeningModel = {
   model: '@cf/openai/whisper-large-v3-turbo' as const,
   apiKey: process.env.CLOUDFLARE_AI_API_KEY,
-  account_id: process.env.CLOUDFLARE_ACCOUNT_ID!,
+  account_id: process.env.CLOUDFLARE_ACCOUNT_ID,
 };
 
 export class CloudflareVoice extends MastraVoice {
   private apiToken?: string;
   private client: Cloudflare | null = null;
   private binding?: Ai;
+  private accountId?: string;
 
   constructor({
     listeningModel,
@@ -42,6 +33,9 @@ export class CloudflareVoice extends MastraVoice {
         apiKey: listeningModel?.apiKey ?? defaultListeningModel.apiKey,
       },
     });
+
+    // Stored separately from the base voice config, which only keeps the model name.
+    this.accountId = listeningModel?.account_id ?? defaultListeningModel.account_id;
 
     // Store Workers AI binding if provided
     this.binding = binding;
@@ -78,18 +72,26 @@ export class CloudflareVoice extends MastraVoice {
     const audioBuffer = Buffer.concat(chunks);
     const base64Audio = audioBuffer.toString('base64');
 
-    const model = options?.model || defaultListeningModel.model;
+    // Per-call options win, then the constructor's listeningModel, then defaults.
+    const model =
+      options?.model || (this.listeningModel?.name as CloudflareListenOptions['model']) || defaultListeningModel.model;
 
     // Use native binding if available, otherwise use REST API
     if (this.binding) {
       // Using Workers AI binding
-      const response = (await this.binding.run(model, {
+      const response = await this.binding.run(model, {
         audio: base64Audio,
-      })) as CloudflareListenOutput;
+      });
       return response.text;
     } else if (this.client) {
       // Using REST API client
-      const payload = { audio: base64Audio, account_id: options?.account_id || defaultListeningModel.account_id };
+      const accountId = options?.account_id || this.accountId;
+      if (!accountId) {
+        throw new Error(
+          'Cloudflare account ID is required for REST listen(): pass account_id to listen() or the constructor, or set CLOUDFLARE_ACCOUNT_ID',
+        );
+      }
+      const payload = { audio: base64Audio, account_id: accountId };
       const response = (await this.client.ai.run(model, payload)) as any;
       return response.text as string;
     }

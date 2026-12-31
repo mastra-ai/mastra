@@ -238,8 +238,12 @@ export class PIIDetector implements Processor<'pii-detector'> {
    * These run instead of LLM calls in processOutputStream to eliminate
    * per-chunk API costs and latency.
    */
+  private static readonly EMAIL_CONTINUATION = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/y;
+
   private static readonly PII_PATTERNS: Record<string, RegExp> = {
-    email: /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g,
+    // The lookbehind keeps a long local-part run from being rescanned at every
+    // offset; EMAIL_CONTINUATION picks up an address that starts where one ended.
+    email: /(?<![a-zA-Z0-9._%+-])[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g,
     phone: /(?:\+?\d{1,3}[-.\ ]?)?\(?\d{3}\)?[-.\ ]?\d{3}[-.\ ]?\d{4}/g,
     'credit-card': /\b(?:\d{4}[-\s]?){3}\d{4}\b/g,
     ssn: /\b\d{3}-\d{2}-\d{4}\b/g,
@@ -750,9 +754,7 @@ IMPORTANT: Only include PII types that are actually detected. If no PII is found
     let detections: PIIDetection[] = [];
 
     for (const type of this.detectionTypes) {
-      if (PIIDetector.LLM_ONLY_TYPES.has(type)) continue;
-
-      const pattern = PIIDetector.PII_PATTERNS[type];
+      const pattern = PIIDetector.getPattern(type);
       if (!pattern) continue;
 
       // Reset lastIndex for /g patterns
@@ -766,6 +768,19 @@ IMPORTANT: Only include PII types that are actually detected. If no PII is found
           start: match.index,
           end: match.index + match[0].length,
         });
+        if (type !== 'email') continue;
+        const continuation = PIIDetector.EMAIL_CONTINUATION;
+        continuation.lastIndex = pattern.lastIndex;
+        while ((match = continuation.exec(content)) !== null) {
+          detections.push({
+            type,
+            value: match[0],
+            confidence: 1.0,
+            start: match.index,
+            end: match.index + match[0].length,
+          });
+          pattern.lastIndex = continuation.lastIndex;
+        }
       }
     }
 
@@ -797,14 +812,24 @@ IMPORTANT: Only include PII types that are actually detected. If no PII is found
     };
   }
 
+  /** The local regex for a detection type; anything without one (including custom types) needs the LLM */
+  private static getPattern(type: string): RegExp | undefined {
+    if (PIIDetector.LLM_ONLY_TYPES.has(type) || !Object.hasOwn(PIIDetector.PII_PATTERNS, type)) return undefined;
+    return PIIDetector.PII_PATTERNS[type];
+  }
+
+  private static hasPattern(type: string): boolean {
+    return PIIDetector.getPattern(type) !== undefined;
+  }
+
   /** Whether any of the configured detection types require LLM-based analysis */
   private get hasLLMOnlyTypes(): boolean {
-    return this.detectionTypes.some(t => PIIDetector.LLM_ONLY_TYPES.has(t));
+    return this.detectionTypes.some(t => !PIIDetector.hasPattern(t));
   }
 
   /** Whether any configured detection type can be detected locally with a regex */
   private get hasRegexTypes(): boolean {
-    return this.detectionTypes.some(t => !PIIDetector.LLM_ONLY_TYPES.has(t));
+    return this.detectionTypes.some(t => PIIDetector.hasPattern(t));
   }
 
   /**
@@ -1018,10 +1043,12 @@ IMPORTANT: Only include PII types that are actually detected. If no PII is found
 
     if (combined.length <= PIIDetector.REGEX_CARRYOVER_SIZE) return null;
 
-    let emitEnd = Math.min(
-      combined.length - PIIDetector.REGEX_CARRYOVER_SIZE,
-      Math.max(combined.search(/\S*$/), combined.length - PIIDetector.MAX_WORD_HOLD),
-    );
+    // Walk back over the unfinished word, at most MAX_WORD_HOLD characters, instead of
+    // searching with /\S*$/, which is quadratic on long runs of non-whitespace.
+    const wordHoldStart = Math.max(0, combined.length - PIIDetector.MAX_WORD_HOLD);
+    let wordStart = combined.length;
+    while (wordStart > wordHoldStart && /\S/.test(combined[wordStart - 1]!)) wordStart--;
+    let emitEnd = Math.min(combined.length - PIIDetector.REGEX_CARRYOVER_SIZE, wordStart);
     const regions = this.buildRedactionRegions(detections);
     for (const region of regions) {
       if (region.start < emitEnd && region.end > emitEnd) emitEnd = region.start;
@@ -1184,6 +1211,11 @@ IMPORTANT: Only include PII types that are actually detected. If no PII is found
       }
       const textContent = textPart.payload.text;
       if (!textContent.trim()) {
+        // Emitting whitespace while earlier text is held would reorder the output
+        if (this.hasLLMOnlyTypes && state._piiBuffer) {
+          state._piiBuffer += textContent;
+          return null;
+        }
         return textPart;
       }
 

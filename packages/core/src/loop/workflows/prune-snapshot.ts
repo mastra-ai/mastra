@@ -1,5 +1,6 @@
 import type { WorkflowRunState } from '../../workflows/types';
 import { isEntryFinished } from '../../workflows/utils';
+import { packStepResponseMessages } from './step-response-messages';
 
 /**
  * Snapshot pruning for the internal agent-loop workflows (issue #18647).
@@ -215,10 +216,10 @@ function stripTerminalPayloadState<T>(value: T): T {
  * prompt, recorded on the exported AGENT_RUN span. The durable loop carries
  * `agentSpanData` forward on every iteration, so each step result holds another
  * copy of the prompt on its payload/output side, rewritten at every snapshot
- * boundary. Every `rebuildSpan` site reads
- * `reg?.resumeAgentSpanData ?? initData.agentSpanData` (i.e.
- * `snapshot.context.input`, which is never touched here), and the live span was
- * already exported during streaming. Span ids and other attributes stay.
+ * boundary. Every `rebuildSpan` site reads the segment carried on the request
+ * context or `initData.agentSpanData` (i.e. `snapshot.context.input`, which is
+ * never touched here), and the live span was already exported during
+ * streaming. Span ids and other attributes stay.
  */
 function stripAgentSpanInstructions<T>(value: T): T {
   if (!isPlainObject(value)) return value;
@@ -324,8 +325,9 @@ function stripStreamState(suspendPayload: unknown): unknown {
 }
 
 /**
- * `snapshot.result` on a suspended run is a status mirror of the suspended
- * step's result (the evented engine persists `prevResult` there). Resume reads
+ * `snapshot.result` on a suspended run can be a status mirror of the suspended
+ * step's result. Only evented runs stored before the engine stopped persisting
+ * `prevResult` there have this shape. Resume reads
  * the authoritative copy from `snapshot.context`, so the mirror keeps its
  * routing/approval fields but not more `__streamState` conversation copies.
  */
@@ -556,6 +558,16 @@ export function pruneAgentLoopSnapshot({
     }
   }
 
+  // Only `llmExecutionMappingStep` reads this result back, and it restores the lists.
+  const llmExecution = context['llm-execution'] as Record<string, any> | undefined;
+  if (Array.isArray(llmExecution?.output?.output?.steps)) {
+    const { output } = llmExecution.output;
+    context['llm-execution'] = {
+      ...llmExecution,
+      output: { ...llmExecution.output, output: { ...output, steps: packStepResponseMessages(output.steps) } },
+    } as any;
+  }
+
   // `context` is freshly built above, so this is still copy-on-write with
   // respect to the caller's snapshot. The terminal-payload preservation above
   // applies regardless of `retainRunningHistory` — only the historical-copy
@@ -563,7 +575,10 @@ export function pruneAgentLoopSnapshot({
   if (isRunning && !retainRunningHistory) pruneRunningHistory(context, activeStepIds, restartReads);
 
   const result =
-    isPlainObject(snapshot.result) && typeof snapshot.result.status === 'string'
+    isPlainObject(snapshot.result) &&
+    typeof snapshot.result.status === 'string' &&
+    // A successful run's result is its output; any other result is a legacy step record mirror.
+    snapshot.status !== 'success'
       ? pruneResultMirror(snapshot.result)
       : snapshot.result;
 

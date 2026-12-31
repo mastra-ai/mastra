@@ -1,5 +1,11 @@
 import { z } from 'zod/v4';
 import {
+  TRACE_AGGREGATE_DEFAULT_LIMIT,
+  TRACE_AGGREGATE_INTERVALS,
+  TRACE_AGGREGATE_MAX_LIMIT,
+  TRACE_AGGREGATE_MAX_TIME_RANGE_DAYS,
+} from '../../trace-aggregate-limits';
+import {
   findPredicateComplexityIssue,
   TRACE_QUERY_MAX_PATH_BYTES,
   TRACE_QUERY_PREDICATE_COMPLEXITY_MESSAGE,
@@ -19,10 +25,12 @@ import type { TraceQueryIssue } from './trace-query';
  */
 
 export const TRACE_AGGREGATE_MAX_DIMENSIONS = 2;
-export const TRACE_AGGREGATE_DEFAULT_LIMIT = 100;
-export const TRACE_AGGREGATE_MAX_LIMIT = 1000;
-export const TRACE_AGGREGATE_MAX_TIME_RANGE_DAYS = 365;
-export const TRACE_AGGREGATE_INTERVALS = ['1m', '5m', '15m', '1h', '1d'] as const;
+export {
+  TRACE_AGGREGATE_DEFAULT_LIMIT,
+  TRACE_AGGREGATE_INTERVALS,
+  TRACE_AGGREGATE_MAX_LIMIT,
+  TRACE_AGGREGATE_MAX_TIME_RANGE_DAYS,
+};
 export const TRACE_AGGREGATE_FIXED_MEASURES = [
   'count',
   'duration.avg',

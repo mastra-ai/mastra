@@ -3,6 +3,8 @@ import { useState } from 'react';
 import { expect, within } from 'storybook/test';
 
 import { Button } from '../Button';
+import { Card, CardContent } from '../Card';
+import { Message } from '../Message';
 import {
   MessageScroller,
   MessageScrollerButton,
@@ -32,9 +34,19 @@ const initialMessages: DemoMessage[] = [
 ];
 
 const meta: Meta<typeof MessageScroller> = {
-  title: 'Layout/MessageScroller',
+  title: 'Design System/Layout/MessageScroller',
   component: MessageScroller,
-  parameters: { layout: 'centered' },
+  parameters: {
+    layout: 'centered',
+    // The stories lay out their own examples, so there are no props to change here.
+    controls: { disable: true },
+    docs: {
+      description: {
+        component:
+          'The scrolling area of a conversation. It keeps your place when older messages load above, and its button takes you back to the latest one.',
+      },
+    },
+  },
 };
 
 export default meta;
@@ -42,6 +54,7 @@ type Story = StoryObj<typeof MessageScroller>;
 
 function MessageScrollerDemo({ autoScroll = false }: { autoScroll?: boolean }) {
   const [messages, setMessages] = useState(initialMessages);
+  const [busy, setBusy] = useState(false);
 
   const addTurn = () => {
     const turn = messages.filter(message => message.role === 'user').length + 1;
@@ -73,30 +86,35 @@ function MessageScrollerDemo({ autoScroll = false }: { autoScroll?: boolean }) {
         <Button size="sm" variant="ghost" onClick={prependHistory}>
           Load older history
         </Button>
+        <Button size="sm" variant="ghost" aria-pressed={busy} onClick={() => setBusy(current => !current)}>
+          {busy ? 'Stop reply' : 'Stream reply'}
+        </Button>
       </div>
       <MessageScrollerProvider autoScroll={autoScroll} defaultScrollPosition="end" preserveScrollOnPrepend>
-        <MessageScroller className="h-96 rounded-xl border border-border bg-background">
-          <MessageScrollerViewport aria-label="Conversation messages">
-            <MessageScrollerContent className="gap-4 p-4">
-              {messages.map(message => (
-                <MessageScrollerItem
-                  key={message.id}
-                  messageId={message.id}
-                  scrollAnchor={message.role === 'user'}
-                  className={message.role === 'user' ? 'ml-12 rounded-xl bg-muted p-3' : 'mr-12 p-3'}
-                >
-                  <p className="text-caption text-foreground">{message.text}</p>
-                </MessageScrollerItem>
-              ))}
-            </MessageScrollerContent>
-          </MessageScrollerViewport>
-          <MessageScrollerButton />
-        </MessageScroller>
+        <Card className="h-96">
+          <CardContent className="h-full">
+            <MessageScroller>
+              <MessageScrollerViewport aria-label="Conversation messages">
+                <MessageScrollerContent>
+                  {messages.map(message => (
+                    <MessageScrollerItem key={message.id} messageId={message.id} scrollAnchor={message.role === 'user'}>
+                      <Message from={message.role} flush>
+                        {message.text}
+                      </Message>
+                    </MessageScrollerItem>
+                  ))}
+                </MessageScrollerContent>
+              </MessageScrollerViewport>
+              <MessageScrollerButton busy={busy} />
+            </MessageScroller>
+          </CardContent>
+        </Card>
       </MessageScrollerProvider>
     </div>
   );
 }
 
+/** A new turn scrolls into view, and loading older history keeps your place. */
 export const Conversation: Story = {
   render: () => <MessageScrollerDemo />,
   play: async ({ canvasElement }) => {
@@ -108,10 +126,12 @@ export const Conversation: Story = {
   },
 };
 
+/** With `autoScroll`, the view also stays at the end while a reply grows. */
 export const AutoFollow: Story = {
   render: () => <MessageScrollerDemo autoScroll />,
 };
 
+/** Nothing to scroll, so both buttons stay hidden. */
 export const InactiveControls: Story = {
   render: () => (
     <MessageScrollerProvider>

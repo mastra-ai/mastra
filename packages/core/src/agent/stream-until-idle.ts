@@ -20,6 +20,7 @@
  */
 import type { BackgroundTaskManager } from '../background-tasks/manager';
 import { runIdleLoop } from '../loop/shared/stream-until-idle-helpers';
+import type { ResolvedScope } from '../loop/shared/stream-until-idle-helpers';
 import type { MastraModelOutput } from '../stream/base/output';
 import type { Agent } from './agent';
 import type { MessageListInput } from './message-list';
@@ -41,6 +42,12 @@ export interface StreamUntilIdleDeps {
    * `runStreamUntilIdle` falls through to a plain `agent.stream` call.
    */
   bgManager: BackgroundTaskManager | undefined;
+  /** The call's options merged with the agent's default options, used to pick the thread to watch. */
+  resolvedOptions?: Record<string, any>;
+  /** The thread to watch, when the caller already knows it. */
+  scope?: ResolvedScope;
+  /** Options every continuation turn gets on top of the caller's. */
+  continuationOptions?: Record<string | symbol, unknown>;
 }
 
 /**
@@ -84,6 +91,7 @@ export async function runStreamUntilIdle<OUTPUT>(
         },
       }) as MastraModelOutput<OUTPUT>;
     },
+    { detachOnCancel: streamOptions?._detachObserverOnCancel === true },
   );
 }
 
@@ -105,12 +113,14 @@ export async function runResumeStreamUntilIdle<OUTPUT>(
   resumeData: any,
   streamOptions: (Record<string, any> & { maxIdleMs?: number; runId?: string; toolCallId?: string }) | undefined,
   deps: StreamUntilIdleDeps,
+  // Replaces the initial resume, for resumes that are not a plain `resumeStream()` call.
+  resume?: (opts: Record<string, any>) => Promise<MastraModelOutput<OUTPUT>>,
 ): Promise<MastraModelOutput<OUTPUT>> {
   return runIdleLoop<typeof agent, MastraModelOutput<OUTPUT>, MastraModelOutput<OUTPUT>>(
     agent,
     streamOptions,
     deps,
-    opts => agent.resumeStream(resumeData, opts as any) as Promise<MastraModelOutput<OUTPUT>>,
+    opts => resume?.(opts) ?? (agent.resumeStream(resumeData, opts as any) as Promise<MastraModelOutput<OUTPUT>>),
     opts => (agent.stream as any)([], opts) as Promise<{ fullStream: ReadableStream<any> }>,
     (first, ctx) => {
       if (!ctx) return first;
@@ -122,5 +132,6 @@ export async function runResumeStreamUntilIdle<OUTPUT>(
         },
       }) as MastraModelOutput<OUTPUT>;
     },
+    { detachOnCancel: streamOptions?._detachObserverOnCancel === true },
   );
 }

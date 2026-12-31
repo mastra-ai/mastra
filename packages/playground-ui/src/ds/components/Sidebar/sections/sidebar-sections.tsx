@@ -18,6 +18,18 @@ export type SidebarSectionsProps = {
   isActive?: (link: SidebarLink, activeCandidates: SidebarLink[]) => boolean;
   className?: string;
   visibilityStorageKey?: string;
+  /**
+   * Offers Customize sidebar from a More row that always ends the sidebar, and applies the layout people save there.
+   * Unset, it's on when any section has `moreLinks` and off otherwise. Off, the sidebar keeps its default layout and
+   * shows More only when it holds folded `moreLinks`.
+   */
+  customizable?: boolean;
+  /**
+   * Lets people rearrange the whole sidebar in Customize sidebar: drag any link within or between groups, hide any
+   * link, and add their own groups. Implies `customizable`; without it, Customize sidebar only shows or hides the
+   * `moreLinks`.
+   */
+  reorderable?: boolean;
 };
 
 export function SidebarSections({

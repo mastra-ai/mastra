@@ -5,15 +5,22 @@ import { fileURLToPath } from 'node:url';
 import type { ToolsInput } from '@mastra/core/agent';
 import type { AgentControllerRequestContext } from '@mastra/core/agent-controller';
 import type { Mastra } from '@mastra/core/mastra';
+import { SkillsProcessor } from '@mastra/core/processors';
 import type { RequestContext } from '@mastra/core/request-context';
 import { Workspace, LocalFilesystem, LocalSandbox, createWorkspaceTools } from '@mastra/core/workspace';
-import type { LSPConfig, SkillSource } from '@mastra/core/workspace';
+import type { AnyWorkspace, LSPConfig, SkillSource } from '@mastra/core/workspace';
 import { DEFAULT_CONFIG_DIR } from '../constants.js';
 import { loadSettings, resolveLspSetting } from '../onboarding/settings.js';
 import type { MastraCodeState } from '../schema.js';
 import { isPathWithinRoot } from '../utils/path-security.js';
 import { getPlansDir } from '../utils/plans.js';
 
+import {
+  formatMastraCodeSkillLocation,
+  formatPluginSkillLocation,
+  pluginSkillRootLabels,
+} from './plugin-skill-roots.js';
+import type { PluginSkillRoot } from './plugin-skill-roots.js';
 import { createMastraCodeWorkspaceTools, GOAL_JUDGE_READONLY_TOOLS } from './tool-availability.js';
 
 // =============================================================================
@@ -167,6 +174,70 @@ const DEFAULT_ALLOWED_PATHS: string[] = [os.tmpdir(), '/tmp', getPlansDir()].red
 
 const WORKSPACE_ID_PREFIX = 'mastra-code-workspace';
 
+/** Labels for allowed paths in each workspace filesystem's instructions, updated whenever the workspace is resolved. */
+const allowedPathLabels = new WeakMap<LocalFilesystem, Record<string, string>>();
+
+/**
+ * Show each labelled allowed path by its label in the filesystem instructions. Access is unchanged;
+ * only the text differs. When the default text does not hold the allowed-paths list as expected,
+ * it is returned as is.
+ */
+export function labelAllowedPaths(
+  defaultInstructions: string,
+  allowedPaths: readonly string[],
+  labels: Record<string, string> | undefined,
+): string {
+  if (!labels || allowedPaths.length === 0) return defaultInstructions;
+  const byPath = new Map(Object.entries(labels).map(([root, label]) => [path.resolve(root), label]));
+  const list = `following allowed paths: ${allowedPaths.join(', ')}.`;
+  if (!defaultInstructions.includes(list)) return defaultInstructions;
+  const shown = allowedPaths.map(p => byPath.get(path.resolve(p)) ?? p);
+  return defaultInstructions.replace(list, () => `following allowed paths: ${shown.join(', ')}.`);
+}
+
+/**
+ * Plugin skills are listed by plugin name (see {@link formatPluginSkillLocation}), so the catalog no
+ * longer says where their files are. This source adds the folder to the end of a plugin skill's
+ * SKILL.md, so activating the skill names it and its scripts can be run. The line lands in the
+ * conversation with the activation, never in the system prompt. Other skills are read unchanged.
+ */
+function withPluginSkillFolders(source: SkillSource, roots: PluginSkillRoot[]): SkillSource {
+  return {
+    exists: p => source.exists(p),
+    stat: p => source.stat(p),
+    readdir: p => source.readdir(p),
+    ...(source.realpath ? { realpath: (p: string) => source.realpath!(p) } : {}),
+    async readFile(p) {
+      const content = await source.readFile(p);
+      if (path.basename(p) !== 'SKILL.md') return content;
+      const folder = path.dirname(p);
+      if (formatPluginSkillLocation({ path: folder }, roots) === undefined) return content;
+      const text = typeof content === 'string' ? content : content.toString('utf-8');
+      return `${text.trimEnd()}\n\nSkill folder: ${folder}\n`;
+    },
+  };
+}
+
+/**
+ * The skills catalog processor for the Mastra Code agent. Plugin skills are listed by plugin name
+ * (`plugin:<plugin>/<dir>/SKILL.md`) instead of their install path, which changes with each plugin
+ * release. Other skills keep their absolute location. The `skill` and `skill_read` tools resolve
+ * each listed location back to the skill this workspace loaded.
+ */
+export function mastraCodeSkillsProcessor({
+  workspace,
+  requestContext,
+}: {
+  workspace: AnyWorkspace | undefined;
+  requestContext: RequestContext;
+}): SkillsProcessor | undefined {
+  if (!workspace?.skills) return undefined;
+  return new SkillsProcessor({
+    workspace,
+    formatLocation: skill => formatMastraCodeSkillLocation(skill, { requestContext }) ?? `${skill.path}/SKILL.md`,
+  });
+}
+
 /**
  * Detect the project's package runner from lock files.
  * Used as a fallback packageRunner for LSP when no binary is found locally or on PATH.
@@ -209,6 +280,9 @@ export async function getDynamicWorkspace({
   const extensionId = skillExtension ? `-${skillExtension.id}` : '';
   const workspaceId = `${WORKSPACE_ID_PREFIX}-${projectPath}${extensionId}`;
   const sandboxPaths = state?.sandboxAllowedPaths ?? [];
+  // Plugin skill folders stay allowed but are named by plugin, so a new plugin release does not change the instructions.
+  const pluginSkillRoots = state?.pluginSkillRoots ?? [];
+  const labels = pluginSkillRootLabels(pluginSkillRoots);
   const allowedPaths = [
     ...projectSkillPaths,
     ...DEFAULT_ALLOWED_PATHS,
@@ -220,16 +294,20 @@ export async function getDynamicWorkspace({
   // `activeTools` on the AgentController, not by mutating workspace capabilities.
   const workspaceTools = createMastraCodeWorkspaceTools(backgroundToolsEnabled, plansDir);
 
-  // Reuse existing workspace if already registered (preserves ProcessManager state)
+  // Reuse existing workspace if already registered (preserves ProcessManager state).
+  // `optional` skips the error log on a miss; older cores ignore it and throw instead.
   let existing: Workspace<LocalFilesystem, LocalSandbox> | undefined;
   try {
-    existing = mastra?.getWorkspaceById(workspaceId) as Workspace<LocalFilesystem, LocalSandbox>;
+    existing = mastra?.getWorkspaceById(workspaceId, { optional: true }) as
+      | Workspace<LocalFilesystem, LocalSandbox>
+      | undefined;
   } catch {
     // Not registered yet
   }
 
   if (existing) {
     existing.filesystem.setAllowedPaths(allowedPaths);
+    allowedPathLabels.set(existing.filesystem, labels);
     existing.setToolsConfig(workspaceTools);
     return existing;
   }
@@ -249,10 +327,17 @@ export async function getDynamicWorkspace({
   }
 
   // First call for this project — create the workspace
-  const filesystem = new LocalFilesystem({
+  const filesystem: LocalFilesystem = new LocalFilesystem({
     basePath: projectPath,
     allowedPaths,
+    instructions: ({ defaultInstructions }) =>
+      labelAllowedPaths(defaultInstructions, filesystem.allowedPaths, allowedPathLabels.get(filesystem)),
   });
+  allowedPathLabels.set(filesystem, labels);
+  const skillSource = withPluginSkillFolders(
+    skillExtension ? skillExtension.createSource(filesystem, projectSkillPaths) : filesystem,
+    pluginSkillRoots,
+  );
   return new Workspace({
     id: workspaceId,
     name: 'Mastra Code Workspace',
@@ -264,7 +349,7 @@ export async function getDynamicWorkspace({
     }),
     tools: workspaceTools,
     skills: skillPaths,
-    ...(skillExtension ? { skillSource: skillExtension.createSource(filesystem, projectSkillPaths) } : {}),
+    skillSource,
     lsp: lspConfig,
   });
 }

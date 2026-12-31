@@ -39,7 +39,8 @@ const tool = createTool({
       `INSERT INTO "${schema}".tool_executions (run_id, tool_call_id) VALUES ($1, $2) RETURNING id`,
       [runId, callId],
     );
-    console.info(`tool-entered:${callId}`);
+    // The timestamp lets the test measure the tool window from when the timer starts below.
+    console.info(`tool-entered:${callId} at=${Date.now()}`);
     // One sibling finishes early; the others outlive both execution and thread leases.
     /** @type {Promise<void>} */
     const completion = new Promise((resolve, reject) => {
@@ -108,6 +109,11 @@ const model = {
     };
   },
 };
+// Memory on Postgres lets the store admit the thread's runs. With TAKEOVER_NOT_ADMITTED the store has no admission, so
+// those runs hold the thread through the PubSub thread lease instead.
+if (process.env.TAKEOVER_NOT_ADMITTED) {
+  Object.defineProperty(await storage.getStore('memory'), 'tryAdmitSignalRun', { value: undefined });
+}
 const agent = createEventedAgent({
   agent: new Agent({
     id: 'api-loss-agent',

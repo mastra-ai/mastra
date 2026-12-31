@@ -1,6 +1,6 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { NEEDS_APPROVAL_LABEL } from '@internal/factory-contract';
 
-import { NEEDS_APPROVAL_LABEL } from '../../rules/types.js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createFactoryStorageForTests } from '../../storage/test-utils.js';
 import { reconcileGithubAcceptanceLabels } from './acceptance-labels.js';
 import type { GithubIntegration } from './integration.js';
@@ -42,9 +42,6 @@ async function setup(metadata: Record<string, unknown>, source: 'issue' | 'pull-
     orgId: 'org-1',
     connectionId: connection.id,
     repositoryId: repository.id,
-    createdByUserId: 'user-1',
-    sandboxProvider: 'local',
-    sandboxWorkdir: '/workspace',
   });
   const removeIssueLabel = vi.fn().mockResolvedValue(undefined);
   const github = { removeIssueLabel } as unknown as GithubIntegration;

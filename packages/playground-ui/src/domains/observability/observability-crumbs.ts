@@ -1,5 +1,10 @@
-import type { ObservabilityBreadcrumbsState } from './components/observability-page-layout';
+import type { ObservabilityViewsState } from '@mastra/react/hooks/observability';
 import type { ObservabilityView } from '@/domains/traces/components/traces-spans-switch';
+
+/** What the crumb naming the current view depends on: the view, and the views the host resolved. */
+export type ObservabilityBreadcrumbsState = Pick<ObservabilityViewsState, 'isLoading' | 'showSwitch'> & {
+  current: ObservabilityView;
+};
 
 export const OBSERVABILITY_VIEW_LABELS: Record<ObservabilityView, string> = {
   traces: 'Traces',

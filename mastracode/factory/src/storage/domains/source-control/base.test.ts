@@ -1,9 +1,14 @@
+import { randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { workItemBranch } from '@internal/factory-contract';
 import { UniqueViolationError } from '@mastra/core/storage';
 import { LibSQLFactoryStorage } from '@mastra/libsql';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ensureFactorySourceSession } from '../../../session/factory-session.js';
-import { workItemBranch } from '../../../work-item-branch.js';
 
 import { FactoryProjectsStorage } from '../projects/base.js';
 import { SessionOwnershipMismatchError, SourceControlStorage } from './base.js';
@@ -18,10 +23,7 @@ const repositoryInput = {
 };
 
 const projectRepositoryInput = {
-  createdByUserId: 'user-1',
   branch: null,
-  sandboxProvider: 'local',
-  sandboxWorkdir: '/workspace/mastra',
 };
 
 describe('SourceControlStorage', () => {
@@ -221,7 +223,6 @@ describe('SourceControlStorage', () => {
       repositoryId: repository.id,
       ...projectRepositoryInput,
       branch: 'develop',
-      sandboxProvider: 'railway',
     });
 
     expect(firstLink).toMatchObject({
@@ -238,7 +239,7 @@ describe('SourceControlStorage', () => {
     expect(await github.projectRepositories.get({ orgId: 'org-1', id: firstLink.id })).toMatchObject({
       teardownCommand: 'docker compose down --remove-orphans',
     });
-    expect(secondLink).toMatchObject({ repositoryId: repository.id, branch: 'develop', sandboxProvider: 'railway' });
+    expect(secondLink).toMatchObject({ repositoryId: repository.id, branch: 'develop' });
     expect(firstLink.id).not.toBe(secondLink.id);
   });
 
@@ -411,6 +412,49 @@ describe('SourceControlStorage', () => {
         expect.objectContaining({ sessionId: untitled.sessionId, title: null }),
       ]),
     );
+  });
+
+  it('reports whether an organization still owns a session row, across providers and links', async () => {
+    const project = await createProject();
+    const githubLink = await linkRepository({ factoryProjectId: project.id });
+    const gitlabLink = await linkRepository({ handle: gitlab, factoryProjectId: project.id });
+    const githubSession = await github.sessions.create({
+      sessionId: '00000000-0000-4000-8000-000000000091',
+      projectRepositoryId: githubLink.id,
+      orgId: 'org-1',
+      userId: 'user-1',
+      branch: 'user/session-91',
+      baseBranch: 'main',
+    });
+    const gitlabSession = await gitlab.sessions.create({
+      sessionId: '00000000-0000-4000-8000-000000000092',
+      projectRepositoryId: gitlabLink.id,
+      orgId: 'org-1',
+      userId: 'user-1',
+      branch: 'user/session-92',
+      baseBranch: 'main',
+    });
+
+    await expect(domain.sessionExists({ orgId: 'org-1', sessionId: githubSession.sessionId })).resolves.toBe(true);
+    // Another provider's handle cannot see the row, but the row is still there.
+    await expect(github.sessions.getBySessionId(gitlabSession.sessionId)).resolves.toBeNull();
+    await expect(domain.sessionExists({ orgId: 'org-1', sessionId: gitlabSession.sessionId })).resolves.toBe(true);
+    await expect(domain.sessionExists({ orgId: 'org-2', sessionId: githubSession.sessionId })).resolves.toBe(false);
+
+    // A row whose repository link no longer resolves still belongs to the session.
+    await backend.ops.updateMany(
+      'source_control_sessions',
+      { session_id: githubSession.sessionId },
+      { project_repository_id: 'removed-link' },
+    );
+    await expect(github.sessions.getBySessionId(githubSession.sessionId)).resolves.toBeNull();
+    await expect(domain.sessionExists({ orgId: 'org-1', sessionId: githubSession.sessionId })).resolves.toBe(true);
+
+    await gitlab.sessions.delete(gitlabSession.id);
+    await expect(domain.sessionExists({ orgId: 'org-1', sessionId: gitlabSession.sessionId })).resolves.toBe(false);
+    await expect(
+      domain.sessionExists({ orgId: 'org-1', sessionId: '00000000-0000-4000-8000-000000000093' }),
+    ).resolves.toBe(false);
   });
 
   it('creates sessions already on their memory resource, so the resource migration never reads them', async () => {
@@ -768,6 +812,69 @@ describe('SourceControlStorage', () => {
     await github.sessions.markMaterialized({ id: session.id });
     const again = await github.sessions.getBySessionId(session.sessionId);
     expect(again?.materializedAt?.getTime()).toBe(marked!.materializedAt!.getTime());
+  });
+
+  it('stamps materialized_at once when two replicas materialize the same session together', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'factory-source-control-'));
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+    const replica = async () => {
+      const storage = new LibSQLFactoryStorage({
+        id: `source-control-${randomUUID()}`,
+        url: `file:${join(dir, 'f.db')}`,
+      });
+      const replicaProjects = storage.registerDomain(new FactoryProjectsStorage());
+      const sourceControl = storage.registerDomain(new SourceControlStorage());
+      await storage.init();
+      onTestFinished(() => storage.close());
+      const announced: string[] = [];
+      sourceControl.projectSessions.onAnnounced(scope => announced.push(scope.factoryProjectId));
+      return { projects: replicaProjects, github: sourceControl.forIntegration('github'), announced };
+    };
+    const first = await replica();
+    const second = await replica();
+    const project = await first.projects.create({ orgId: 'org-1', userId: 'user-1', input: { name: 'Race' } });
+    const installation = await first.github.installations.upsert({
+      orgId: 'org-1',
+      connectedByUserId: 'user-1',
+      externalId: 'race-installation',
+    });
+    const repository = await first.github.repositories.upsert({
+      orgId: 'org-1',
+      input: { installationId: installation.id, ...repositoryInput },
+    });
+    const connection = await first.github.connections.create({
+      orgId: 'org-1',
+      factoryProjectId: project.id,
+      installationId: installation.id,
+      createdByUserId: 'user-1',
+    });
+    const link = await first.github.projectRepositories.link({
+      orgId: 'org-1',
+      connectionId: connection.id,
+      repositoryId: repository.id,
+    });
+
+    for (let attempt = 0; attempt < 10; attempt++) {
+      const sessionId = randomUUID();
+      const session = await first.github.sessions.create({
+        sessionId,
+        projectRepositoryId: link.id,
+        factoryProjectId: project.id,
+        orgId: 'org-1',
+        userId: 'user-1',
+        branch: `user/session-${sessionId}`,
+        baseBranch: 'main',
+      });
+      first.announced.length = 0;
+      second.announced.length = 0;
+
+      await Promise.all([
+        first.github.sessions.markMaterialized({ id: session.id }),
+        second.github.sessions.markMaterialized({ id: session.id }),
+      ]);
+
+      expect([...first.announced, ...second.announced]).toEqual([project.id]);
+    }
   });
 
   it('clears every owned source-control collection', async () => {
@@ -1319,7 +1426,6 @@ describe('SourceControlStorage', () => {
       slug: string;
       createdAt: Date;
       handle?: SourceControlStorageHandle;
-      sandboxWorkdir?: string;
     }): Promise<ProjectRepository> {
       const handle = args.handle ?? github;
       const installation = await createInstallation(handle, { externalId: `installation-${args.externalId}` });
@@ -1338,7 +1444,6 @@ describe('SourceControlStorage', () => {
         connectionId: connection.id,
         repositoryId: repository.id,
         ...projectRepositoryInput,
-        sandboxWorkdir: args.sandboxWorkdir ?? projectRepositoryInput.sandboxWorkdir,
       });
       await backend.ops.updateMany('factory_project_repositories', { id: link.id }, { created_at: args.createdAt });
       return link;
@@ -1370,7 +1475,6 @@ describe('SourceControlStorage', () => {
         externalId: 'r1',
         slug: 'mastra-ai/mastra',
         createdAt: at(1),
-        sandboxWorkdir: '/workspace/oldest',
       });
       const second = await linkUnderOwnInstallation({
         factoryProjectId: project.id,
@@ -1446,7 +1550,6 @@ describe('SourceControlStorage', () => {
         externalId: 'r1',
         slug: 'mastra-ai/mastra',
         createdAt: at(1),
-        sandboxWorkdir: '/workspace/linked',
       });
 
       await domain.init();
@@ -1583,16 +1686,14 @@ describe('SourceControlStorage', () => {
       });
       expect(updated).toMatchObject({ position: 7, inEnvironment: false, lastBuildStatus: 'unbuilt' });
 
-      const builtAt = at(10);
       expect(
         await github.projectRepositories.setBuildStatus({
           orgId: 'org-1',
           id: link.id,
           status: 'failed',
           error: 'pnpm install exited 1',
-          builtAt,
         }),
-      ).toMatchObject({ lastBuildStatus: 'failed', lastBuildError: 'pnpm install exited 1', lastBuiltAt: builtAt });
+      ).toMatchObject({ lastBuildStatus: 'failed', lastBuildError: 'pnpm install exited 1' });
       expect(
         await github.projectRepositories.setBuildStatus({ orgId: 'other-org', id: link.id, status: 'configured' }),
       ).toBeNull();
@@ -1641,9 +1742,8 @@ describe('SourceControlStorage', () => {
           orgId: 'org-1',
           id: other.id,
           status: 'configured',
-          builtAt: at(1),
         }),
-      ).toMatchObject({ lastBuildStatus: 'configured', lastBuildError: null, lastBuiltAt: at(1) });
+      ).toMatchObject({ lastBuildStatus: 'configured', lastBuildError: null });
     });
   });
 });
@@ -1670,9 +1770,6 @@ describe('SourceControlStorageInMemory sessions', () => {
       orgId: 'org-1',
       connectionId: connection.id,
       repositoryId: repository.id,
-      createdByUserId: 'user-1',
-      sandboxProvider: 'local',
-      sandboxWorkdir: '/sandbox/mastra',
     });
     const session = await store.sessions.create({
       sessionId: '00000000-0000-4000-8000-00000000aaaa',
@@ -1715,9 +1812,6 @@ describe('SourceControlStorageInMemory sessions', () => {
       orgId: 'org-1',
       connectionId: connection.id,
       repositoryId: repository.id,
-      createdByUserId: 'user-1',
-      sandboxProvider: 'local',
-      sandboxWorkdir: '/sandbox/mastra',
     });
     const session = await store.sessions.create({
       sessionId: '00000000-0000-4000-8000-00000000bbbb',
@@ -1757,9 +1851,6 @@ describe('SourceControlStorageInMemory sessions', () => {
       orgId: 'org-1',
       connectionId: connection.id,
       repositoryId: repository.id,
-      createdByUserId: 'user-1',
-      sandboxProvider: 'local',
-      sandboxWorkdir: '/sandbox/mastra',
     });
     const session = await store.sessions.create({
       sessionId: '00000000-0000-4000-8000-00000000aaab',
@@ -1786,9 +1877,6 @@ describe('SourceControlStorageInMemory sessions', () => {
       orgId: 'org-1',
       connectionId: connection.id,
       repositoryId: otherRepository.id,
-      createdByUserId: 'user-1',
-      sandboxProvider: 'local',
-      sandboxWorkdir: '/sandbox/docs',
     });
     await store.sessions.create({
       sessionId: '00000000-0000-4000-8000-00000000aaad',

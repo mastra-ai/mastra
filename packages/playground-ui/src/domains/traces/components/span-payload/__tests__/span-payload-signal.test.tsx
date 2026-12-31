@@ -4,7 +4,6 @@ import { SpanType } from '@mastra/core/observability';
 import { cleanup, render, screen } from '@testing-library/react';
 
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { SpanDetailsView } from '../../span-details-view';
 import { SpanInputRenderer } from '../span-input-renderers';
 import {
   agentRunLegacySignalSpan,
@@ -96,15 +95,6 @@ describe('Agent run started by a signal', () => {
     expect(slot('span-signal')).toBeNull();
     expect(slot('span-payload-json')).not.toBeNull();
   });
-
-  it('offers the preview / JSON toggle for the signal input in the span details', () => {
-    const span = agentRunSkillSignalSpan;
-    render(<SpanDetailsView span={span} spanId={span.spanId} traceId={span.traceId} onClose={() => {}} />);
-
-    const section = screen.getByText('Input').closest('[data-slot="span-payload-section"]');
-    expect(section?.querySelector('[data-slot="span-payload-view-toggle"]')).not.toBeNull();
-    expect(section?.querySelector('[data-slot="span-signal"]')).not.toBeNull();
-  });
 });
 
 describe('Model call whose user message is a skill', () => {
@@ -114,17 +104,17 @@ describe('Model call whose user message is a skill', () => {
       tagName: 'skill',
       attributes: { name: 'factory-triage' },
       contents:
-        'Read the issue and label it.\n\nARGUMENTS: mastra-ai/mastra#123\n\n<work-item-feed>\n@alice: this blocks the release\n</work-item-feed>',
+        'Read the issue and label it.\n\nARGUMENTS: mastra-ai/mastra#123\n\n<work-item-description>\nBlocks the release.\n</work-item-description>',
     }).toLLMMessage();
     expect((modelGenerationSkillSpan.input as { messages: unknown[] }).messages[1]).toEqual(message);
   });
 
-  it('renders the skill markup as a skill row with its arguments, instructions and feed', () => {
+  it('renders the skill markup as a skill row with its arguments, instructions and description', () => {
     render(<SpanInputRenderer span={modelGenerationSkillSpan} />);
 
     const skill = screen.getByLabelText('Skill: factory-triage');
     expect(skill.textContent).toContain('factory-triage mastra-ai/mastra#123');
-    expect(screen.getByText('Work item feed')).toBeTruthy();
+    expect(screen.getByText('Work item description')).toBeTruthy();
     expect(document.body.textContent).toContain('Read the issue and label it.');
     expect(document.body.textContent).not.toContain('<skill');
     expect(document.body.textContent).not.toContain('ARGUMENTS:');

@@ -11,8 +11,11 @@
  */
 import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-sdk-v5/test';
 import { Agent } from '@mastra/core/agent';
+import type { AgentConfig } from '@mastra/core/agent';
 import { createDurableAgent } from '@mastra/core/agent/durable';
 import { Mastra } from '@mastra/core/mastra';
+import { SpanType } from '@mastra/core/observability';
+import type { OutputProcessor } from '@mastra/core/processors';
 import { MockStore } from '@mastra/core/storage';
 import { createTool } from '@mastra/core/tools';
 import { describe, it, expect } from 'vitest';
@@ -108,6 +111,70 @@ function crossStepProviderToolModel() {
   });
 }
 
+/**
+ * Step 1: reasoning, a provider tool-call with its result, and a client tool-call.
+ * The result carries no `providerExecuted` flag, as with AI SDK v3+ providers.
+ * With `flagged: false` the call carries none either, as with gateway tools.
+ * Step 2: final text.
+ */
+function reasoningProviderToolModel({ flagged = true } = {}) {
+  let call = 0;
+  return new MockLanguageModelV2({
+    doStream: async () => {
+      const first = call++ === 0;
+      return {
+        stream: convertArrayToReadableStream(
+          first
+            ? [
+                { type: 'stream-start', warnings: [] },
+                { type: 'response-metadata', id: 'resp-1', modelId: 'mock-model', timestamp: new Date(0) },
+                { type: 'reasoning-start', id: 'reasoning-1' },
+                { type: 'reasoning-delta', id: 'reasoning-1', delta: 'Search first.' },
+                { type: 'reasoning-end', id: 'reasoning-1' },
+                {
+                  type: 'tool-call',
+                  toolCallId: 'srvtoolu_4',
+                  toolName: 'web_search',
+                  input: '{"query":"Paris weather"}',
+                  ...(flagged && { providerExecuted: true }),
+                },
+                {
+                  type: 'tool-result',
+                  toolCallId: 'srvtoolu_4',
+                  toolName: 'web_search',
+                  result: { answer: 'partial' },
+                  preliminary: true,
+                },
+                {
+                  type: 'tool-result',
+                  toolCallId: 'srvtoolu_4',
+                  toolName: 'web_search',
+                  result: { answer: 'Sunny' },
+                },
+                {
+                  type: 'tool-call',
+                  toolCallId: 'call-client-1',
+                  toolName: 'get_weather',
+                  input: '{"city":"Paris"}',
+                },
+                { type: 'finish', finishReason: 'tool-calls', usage: testUsage },
+              ]
+            : [
+                { type: 'stream-start', warnings: [] },
+                { type: 'response-metadata', id: 'resp-2', modelId: 'mock-model', timestamp: new Date(0) },
+                { type: 'text-start', id: 'text-1' },
+                { type: 'text-delta', id: 'text-1', delta: 'done' },
+                { type: 'text-end', id: 'text-1' },
+                { type: 'finish', finishReason: 'stop', usage: testUsage },
+              ],
+        ),
+        rawCall: { rawPrompt: null, rawSettings: {} },
+        warnings: [],
+      };
+    },
+  });
+}
+
 /** Provider tool-call whose result never arrives before the run finishes. */
 function abandonedProviderToolModel() {
   return new MockLanguageModelV2({
@@ -141,7 +208,9 @@ const weatherTool = createTool({
   execute: async ({ city }: { city: string }) => ({ city, tempC: 21 }),
 });
 
-function buildAgent(model: MockLanguageModelV2) {
+type AgentOverrides = Partial<Pick<AgentConfig, 'tools' | 'inputProcessors' | 'outputProcessors'>>;
+
+function buildAgent(model: MockLanguageModelV2, overrides?: AgentOverrides) {
   const testExporter = new TestExporter();
   const agent = new Agent({
     id: 'provider-tool-agent',
@@ -149,6 +218,7 @@ function buildAgent(model: MockLanguageModelV2) {
     instructions: 'test',
     model,
     tools: { get_weather: weatherTool },
+    ...overrides,
   });
   const mastra = new Mastra({
     agents: { agent },
@@ -159,7 +229,7 @@ function buildAgent(model: MockLanguageModelV2) {
   return { agent: mastra.getAgent('agent'), testExporter };
 }
 
-function buildDurableAgent(model: MockLanguageModelV2) {
+function buildDurableAgent(model: MockLanguageModelV2, overrides?: AgentOverrides) {
   const testExporter = new TestExporter();
   const agent = new Agent({
     id: 'provider-tool-agent',
@@ -167,6 +237,7 @@ function buildDurableAgent(model: MockLanguageModelV2) {
     instructions: 'test',
     model,
     tools: { get_weather: weatherTool },
+    ...overrides,
   });
   const wrapped = createDurableAgent({ agent });
   const mastra = new Mastra({
@@ -196,8 +267,8 @@ async function settle(testExporter: TestExporter, maxMs = 2000) {
   }
 }
 
-async function runToCompletion(agent: any, testExporter: TestExporter) {
-  const res = await agent.stream('Search for AI news');
+async function runToCompletion(agent: any, testExporter: TestExporter, abortSignal?: AbortSignal) {
+  const res = await agent.stream('Search for AI news', { abortSignal });
   for await (const _ of res.fullStream) {
     // drain
   }
@@ -268,4 +339,145 @@ describe('PROVIDER_TOOL_CALL span placement', () => {
     expect(providerSpans).toHaveLength(1);
     expect(providerSpans[0].output).toEqual({ answer: 'late results' });
   });
+});
+
+describe('MODEL_INFERENCE output', () => {
+  const inferenceOutputs = (testExporter: TestExporter) =>
+    testExporter
+      .getSpansByType('model_inference' as any)
+      .sort((a, b) => new Date(a.startTime!).getTime() - new Date(b.startTime!).getTime())
+      .map(span => span.output);
+
+  const loops = [
+    ['agent loop', buildAgent],
+    ['durable agent loop', buildDurableAgent],
+  ] as const;
+
+  it.each(loops)('keeps the reasoning and the provider tool result of a model call in the %s', async (_loop, build) => {
+    const { agent, testExporter } = build(reasoningProviderToolModel());
+    await runToCompletion(agent, testExporter);
+
+    const [first, second] = inferenceOutputs(testExporter);
+    expect(first).toMatchObject({
+      reasoningText: 'Search first.',
+      toolCalls: [{ toolCallId: 'srvtoolu_4', providerExecuted: true }, { toolCallId: 'call-client-1' }],
+      toolResults: [{ toolCallId: 'srvtoolu_4', toolName: 'web_search', result: { answer: 'Sunny' } }],
+    });
+    expect(second).toEqual({ text: 'done', toolCalls: [] });
+  });
+
+  it.each(loops)('keeps the result of a provider tool the stream does not flag in the %s', async (_loop, build) => {
+    const { agent, testExporter } = build(reasoningProviderToolModel({ flagged: false }), {
+      tools: { get_weather: weatherTool, web_search: { type: 'provider', id: 'gateway.web_search', args: {} } },
+    });
+    await runToCompletion(agent, testExporter);
+
+    expect(inferenceOutputs(testExporter)[0]).toMatchObject({
+      toolCalls: [{ toolCallId: 'srvtoolu_4', providerExecuted: true }, { toolCallId: 'call-client-1' }],
+      toolResults: [{ toolCallId: 'srvtoolu_4', toolName: 'web_search', result: { answer: 'Sunny' } }],
+    });
+  });
+
+  const rejectStep: OutputProcessor = { id: 'reject-step', processOutputStep: async ({ abort }) => abort('rejected') };
+  const rejections: [string, AgentOverrides][] = [
+    ['an output processor rejects', { outputProcessors: [rejectStep] }],
+    [
+      'a response processor rejects',
+      { inputProcessors: [{ id: 'reject-response', processLLMResponse: async ({ abort }) => abort('rejected') }] },
+    ],
+    [
+      'an output processor fails on',
+      {
+        outputProcessors: [
+          {
+            id: 'fail-step',
+            processOutputStep: async () => {
+              throw new Error('processor failed');
+            },
+          },
+        ],
+      },
+    ],
+  ];
+
+  describe.each(loops)('in the %s', (_loop, build) => {
+    it('keeps usage but omits unapproved output when the caller cancels during a processor check', async () => {
+      const controller = new AbortController();
+      const { agent, testExporter } = build(reasoningProviderToolModel(), {
+        outputProcessors: [
+          {
+            id: 'reject-on-cancellation',
+            processOutputStep: async ({ abort }) => {
+              controller.abort();
+              abort('rejected');
+            },
+          },
+        ],
+      });
+      await runToCompletion(agent, testExporter, controller.signal);
+
+      expect(controller.signal.aborted).toBe(true);
+      const spans = testExporter.getSpansByType(SpanType.MODEL_INFERENCE);
+      expect(spans).toHaveLength(1);
+      expect(spans[0]?.attributes?.usage).toMatchObject({ outputTokens: testUsage.outputTokens });
+      expect(spans[0]?.output?.reasoningText).toBeUndefined();
+      expect(spans[0]?.output?.toolResults).toBeUndefined();
+      expect(spans[0]?.output?.toolCalls ?? []).toEqual([]);
+    });
+
+    it('keeps the outcome of a rejected step and drops its text from the model call', async () => {
+      const { agent, testExporter } = build(sameStepProviderToolModel(), { outputProcessors: [rejectStep] });
+      await runToCompletion(agent, testExporter);
+
+      expect(inferenceOutputs(testExporter)).toEqual([{ text: '', toolCalls: [] }]);
+      expect(testExporter.getSpansByType(SpanType.MODEL_STEP)).toMatchObject([
+        {
+          outcome: 'blocked',
+          stopReason: 'guardrail',
+          stopReasonContext: { processorId: 'reject-step' },
+          attributes: { finishReason: 'tripwire' },
+        },
+      ]);
+    });
+
+    it.each(rejections)('drops the content of a response %s', async (_case, overrides) => {
+      const { agent, testExporter } = build(reasoningProviderToolModel(), overrides);
+      await runToCompletion(agent, testExporter);
+
+      const [first] = inferenceOutputs(testExporter);
+      expect(first?.reasoningText).toBeUndefined();
+      expect(first?.toolResults).toBeUndefined();
+      expect(first?.toolCalls ?? []).toEqual([]);
+    });
+  });
+
+  it('drops the content of a response the caller cancels before a processor approves it in the durable agent loop', async () => {
+    const controller = new AbortController();
+    const { agent, testExporter } = buildDurableAgent(reasoningProviderToolModel(), {
+      outputProcessors: [{ id: 'cancel-in-check', processOutputStep: async () => controller.abort() }],
+    });
+    await runToCompletion(agent, testExporter, controller.signal);
+
+    const spans = testExporter.getSpansByType(SpanType.MODEL_INFERENCE);
+    expect(spans).toHaveLength(1);
+    expect(spans[0]?.attributes?.usage).toMatchObject({ outputTokens: testUsage.outputTokens });
+    expect(spans[0]?.output).toBeUndefined();
+    expect(testExporter.getSpansByType(SpanType.MODEL_STEP)[0]).toMatchObject({
+      attributes: { usage: { outputTokens: testUsage.outputTokens }, finishReason: 'tool-calls' },
+    });
+  });
+
+  it.each(loops)(
+    'keeps a deferred provider tool result on the model call that delivers it in the %s',
+    async (_loop, build) => {
+      const { agent, testExporter } = build(crossStepProviderToolModel());
+      await runToCompletion(agent, testExporter);
+
+      const [first, second] = inferenceOutputs(testExporter);
+      expect(first).not.toHaveProperty('toolResults');
+      expect(second).toMatchObject({
+        toolResults: [{ toolCallId: 'srvtoolu_2', toolName: 'web_search', result: { answer: 'late results' } }],
+      });
+    },
+  );
 });

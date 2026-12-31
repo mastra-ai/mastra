@@ -5,10 +5,7 @@ type ContainerProps = { children: React.ReactNode; className?: string };
 export function Container({ children, className }: ContainerProps) {
   return (
     <div
-      className={cn(
-        'transition-height mt-12 rounded-lg border border-border px-4 py-5 lg:min-h-[25rem] lg:px-12',
-        className,
-      )}
+      className={cn('transition-height mt-12 rounded-lg border border-border p-4 lg:min-h-[25rem] lg:px-12', className)}
     >
       {children}
     </div>

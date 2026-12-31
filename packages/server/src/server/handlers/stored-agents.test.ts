@@ -2,13 +2,19 @@ import { Mastra } from '@mastra/core';
 import { Agent } from '@mastra/core/agent';
 import { RequestContext } from '@mastra/core/request-context';
 import { InMemoryStore } from '@mastra/core/storage';
+import type { StorageModelListEntry } from '@mastra/core/storage';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
 import { MASTRA_RESOURCE_ID_KEY, MASTRA_USER_PERMISSIONS_KEY } from '../constants';
 import { HTTPException } from '../http-exception';
 import { createStoredAgentBodySchema, updateStoredAgentBodySchema } from '../schemas/stored-agents';
 import type { ServerContext } from '../server-adapter';
-import { ACTIVATE_AGENT_VERSION_ROUTE, GET_AGENT_VERSION_ROUTE } from './agent-versions';
+import {
+  ACTIVATE_AGENT_VERSION_ROUTE,
+  CREATE_AGENT_VERSION_ROUTE,
+  GET_AGENT_VERSION_ROUTE,
+  RESTORE_AGENT_VERSION_ROUTE,
+} from './agent-versions';
 import {
   LIST_STORED_AGENTS_ROUTE,
   GET_STORED_AGENT_ROUTE,
@@ -1208,7 +1214,7 @@ describe('Stored Agents Handlers', () => {
     it('should persist durable config on the initial version', async () => {
       const storage = new InMemoryStore();
       const mastra = createMockMastra({ storage: storage as unknown as MockStorage });
-      const durable = { maxSteps: 25, cleanupTimeoutMs: 0 };
+      const durable = { cleanupTimeoutMs: 0 };
 
       const result = await CREATE_STORED_AGENT_ROUTE.handler({
         ...createTestContext(mastra),
@@ -1328,6 +1334,33 @@ describe('Stored Agents Handlers', () => {
       expect(version).not.toHaveProperty('instructions');
       expect(version).not.toHaveProperty('model');
       expect(version).not.toHaveProperty('tools');
+    });
+
+    it('should put the model first in the model list when they disagree and there is no editor', async () => {
+      const storage = new InMemoryStore();
+      const agentsStore = await storage.getStore('agents');
+      const mastra = createMockMastra({ storage: storage as unknown as MockStorage });
+      const [luna, sol] = ['gpt-6-luna', 'gpt-6.2-sol'].map(modelId => ({
+        id: modelId,
+        provider: 'openai',
+        modelId,
+        enabled: true,
+        maxRetries: 0,
+      }));
+
+      await CREATE_STORED_AGENT_ROUTE.handler({
+        ...createTestContext(mastra),
+        id: 'mismatched-agent',
+        name: 'Mismatched Agent',
+        instructions: 'Be brief.',
+        model: { name: 'gpt-6.2-sol', provider: 'openai' },
+        modelList: [luna, sol],
+      });
+
+      expect(await agentsStore.getLatestVersion('mismatched-agent')).toMatchObject({
+        model: { name: 'gpt-6.2-sol', provider: 'openai' },
+        modelList: [sol, luna],
+      });
     });
 
     it('should strip code-owned fields when creating an override for a file-based agent', async () => {
@@ -1750,6 +1783,7 @@ describe('Stored Agents Handlers', () => {
         storedAgentId: 'fs-agent',
         instructions: 'Studio instructions',
         tools: { weatherTool: { description: 'Studio tool' } },
+        modelList: [{ id: 'gpt-6-luna', provider: 'openai', modelId: 'gpt-6-luna', enabled: true, maxRetries: 0 }],
       });
 
       expect(mockAgentsStore.update).toHaveBeenCalledWith(
@@ -1757,6 +1791,7 @@ describe('Stored Agents Handlers', () => {
           id: 'fs-agent',
           instructions: undefined,
           tools: undefined,
+          modelList: undefined,
         }),
       );
     });
@@ -1906,7 +1941,7 @@ describe('Stored Agents Handlers', () => {
     });
 
     describe('version publication lifecycle', () => {
-      const setupPublishedAgent = async (agentId: string, source?: 'code') => {
+      const setupPublishedAgent = async (agentId: string, source?: 'code', modelList?: StorageModelListEntry[]) => {
         const storage = new InMemoryStore();
         const editor = createMockEditor();
         if (source) {
@@ -1923,6 +1958,7 @@ describe('Stored Agents Handlers', () => {
             name: 'Lifecycle Agent',
             instructions: 'Published instructions',
             model: { name: 'gpt-4', provider: 'openai' },
+            modelList,
           },
         });
         const publishedVersion = await agentsStore.getLatestVersion(agentId);
@@ -2005,6 +2041,156 @@ describe('Stored Agents Handlers', () => {
         expect(durableVersion?.durable).toBe(true);
       });
 
+      const modelEntry = (modelId: string) => ({
+        id: modelId,
+        provider: 'openai',
+        modelId,
+        enabled: true,
+        maxRetries: 0,
+      });
+
+      it('saves the model list a PATCH sends', async () => {
+        const agentId = 'model-list-update-test';
+        const { agentsStore, lifecycleMastra, publishedVersion } = await setupPublishedAgent(agentId);
+        const modelList = [modelEntry('gpt-6-luna'), modelEntry('gpt-6.2-sol')];
+
+        await useRealAutoVersioningOnce();
+        const updated = await UPDATE_STORED_AGENT_ROUTE.handler({
+          ...createTestContext(lifecycleMastra),
+          storedAgentId: agentId,
+          modelList,
+        });
+        const draftVersion = await agentsStore.getLatestVersion(agentId);
+
+        expect(updated.modelList).toEqual(modelList);
+        expect(draftVersion?.id).not.toBe(publishedVersion.id);
+        expect(draftVersion?.modelList).toEqual(modelList);
+      });
+
+      it('saves the model list of a code agent again on its second draft', async () => {
+        const agentId = 'code-agent-second-save';
+        const storage = new InMemoryStore();
+        const agentsStore = await storage.getStore('agents');
+        const mastra = createMockMastra({
+          storage: storage as unknown as MockStorage,
+          agents: {
+            [agentId]: { source: 'code', __getEditorConfig: () => ({ instructions: true, model: true }) },
+          },
+        });
+        const save = { name: 'Code Agent', model: { provider: 'openai', name: 'gpt-6-luna' } };
+        await CREATE_STORED_AGENT_ROUTE.handler({
+          ...createTestContext(mastra),
+          ...save,
+          id: agentId,
+          instructions: 'Prompt A',
+          modelList: [modelEntry('gpt-6-luna')],
+          autoPublish: false,
+        });
+
+        await useRealAutoVersioningOnce();
+        await UPDATE_STORED_AGENT_ROUTE.handler({
+          ...createTestContext(mastra),
+          ...save,
+          storedAgentId: agentId,
+          instructions: 'Prompt B',
+          modelList: [modelEntry('gpt-6.2-sol')],
+        });
+
+        expect(await agentsStore.getLatestVersion(agentId)).toMatchObject({
+          instructions: 'Prompt B',
+          model: save.model,
+          modelList: [modelEntry('gpt-6.2-sol')],
+        });
+      });
+
+      it.each([
+        ['the list when a PATCH changes only the model', { model: { provider: 'openai', name: 'gpt-6.2-sol' } }],
+        [
+          'the model when a PATCH changes only the list',
+          { modelList: [modelEntry('gpt-6.2-sol'), modelEntry('gpt-6-luna')] },
+        ],
+      ])('lines up %s', async (_, update) => {
+        const agentId = 'model-alignment-test';
+        const modelList = [modelEntry('gpt-6-luna'), modelEntry('gpt-6.2-sol')];
+        const { agentsStore, lifecycleMastra } = await setupPublishedAgent(agentId, undefined, modelList);
+
+        await useRealAutoVersioningOnce();
+        await UPDATE_STORED_AGENT_ROUTE.handler({
+          ...createTestContext(lifecycleMastra),
+          storedAgentId: agentId,
+          ...update,
+        });
+
+        expect(await agentsStore.getLatestVersion(agentId)).toMatchObject({
+          model: { provider: 'openai', name: 'gpt-6.2-sol' },
+          modelList: [modelEntry('gpt-6.2-sol'), modelEntry('gpt-6-luna')],
+        });
+      });
+
+      it('keeps a fallback that another save adds while a PATCH changes the model', async () => {
+        const agentId = 'model-alignment-race-test';
+        const [luna, sol, astra] = ['gpt-6-luna', 'gpt-6.2-sol', 'gpt-6.2-astra'].map(modelEntry);
+        const { agentsStore, lifecycleMastra } = await setupPublishedAgent(agentId, undefined, [luna, sol]);
+        const patch = async (update: object) => {
+          await useRealAutoVersioningOnce();
+          return UPDATE_STORED_AGENT_ROUTE.handler({
+            ...createTestContext(lifecycleMastra),
+            storedAgentId: agentId,
+            ...update,
+          });
+        };
+        const updateRecord = agentsStore.update.bind(agentsStore);
+        vi.spyOn(agentsStore, 'update').mockImplementationOnce(async input => {
+          await patch({ modelList: [luna, sol, astra] });
+          return updateRecord(input);
+        });
+
+        await patch({ model: { provider: 'openai', name: 'gpt-6.2-sol' } });
+
+        expect((await agentsStore.getLatestVersion(agentId))?.modelList).toEqual([sol, luna, astra]);
+      });
+
+      it('clears the saved model list when a PATCH sends an empty one', async () => {
+        const agentId = 'model-list-clear-test';
+        const { agentsStore, lifecycleMastra } = await setupPublishedAgent(agentId, undefined, [
+          modelEntry('gpt-6-luna'),
+          modelEntry('gpt-6.2-sol'),
+        ]);
+
+        await useRealAutoVersioningOnce();
+        const updated = await UPDATE_STORED_AGENT_ROUTE.handler({
+          ...createTestContext(lifecycleMastra),
+          storedAgentId: agentId,
+          modelList: [],
+        });
+
+        expect(updated.modelList ?? []).toEqual([]);
+        expect((await agentsStore.getLatestVersion(agentId))?.modelList ?? []).toEqual([]);
+      });
+
+      it('keeps the model list in a version made by hand or restored from an older one', async () => {
+        const agentId = 'model-list-version-test';
+        const modelList = [modelEntry('gpt-6-luna'), modelEntry('gpt-6.2-sol')];
+        const { agentsStore, lifecycleMastra, publishedVersion } = await setupPublishedAgent(
+          agentId,
+          undefined,
+          modelList,
+        );
+
+        await CREATE_AGENT_VERSION_ROUTE.handler({ ...createTestContext(lifecycleMastra), agentId });
+        const created = await agentsStore.getLatestVersion(agentId);
+        await RESTORE_AGENT_VERSION_ROUTE.handler({
+          ...createTestContext(lifecycleMastra),
+          agentId,
+          versionId: publishedVersion.id,
+        });
+        const restored = await agentsStore.getLatestVersion(agentId);
+
+        expect([created?.versionNumber, restored?.versionNumber]).toEqual([2, 3]);
+        expect(created?.modelList).toEqual(modelList);
+        expect(restored?.modelList).toEqual(modelList);
+      });
+
       it('auto-publishes a PATCH-created version when requested', async () => {
         const agentId = 'auto-publish-lifecycle-test';
         const { agentsStore, lifecycleMastra, publishedVersion } = await setupPublishedAgent(agentId);
@@ -2029,6 +2215,25 @@ describe('Stored Agents Handlers', () => {
         expect(latestVersion.id).not.toBe(publishedVersion.id);
         expect((await agentsStore.getById(agentId))?.activeVersionId).toBe(latestVersion.id);
         expect(published.instructions).toBe('Auto-published instructions');
+      });
+
+      it('marks a draft agent as published when a PATCH auto-publishes', async () => {
+        const agentId = 'auto-publish-draft-status-test';
+        const { agentsStore, lifecycleMastra } = await setupPublishedAgent(agentId);
+        await agentsStore.update({ id: agentId, status: 'draft' });
+        await useRealAutoVersioningOnce();
+
+        await UPDATE_STORED_AGENT_ROUTE.handler({
+          ...createTestContext(lifecycleMastra),
+          storedAgentId: agentId,
+          instructions: 'Published from draft',
+          autoPublish: true,
+        });
+
+        const latestVersion = await agentsStore.getLatestVersion(agentId);
+        const stored = await agentsStore.getById(agentId);
+        expect(stored?.activeVersionId).toBe(latestVersion?.id);
+        expect(stored?.status).toBe('published');
       });
 
       it('preserves the active code-source version while replacing an unpublished rolling draft', async () => {
@@ -2120,6 +2325,34 @@ describe('Stored Agents Handlers', () => {
       expect(mockAgentsStore.delete).toHaveBeenCalledWith('delete-test');
       expect(mockAgentsData.has('delete-test')).toBe(false);
       expect(mockEditor.agent.clearCache).toHaveBeenCalledWith('delete-test');
+    });
+
+    it('still reports success when unregistering the deleted agent workspace fails', async () => {
+      mockAgentsData.set('delete-test', {
+        id: 'delete-test',
+        name: 'To Be Deleted',
+        model: { name: 'gpt-4', provider: 'openai' },
+      });
+      const warn = vi.fn();
+      const removeWorkspace = vi.fn().mockRejectedValue(new Error('workspace registry unavailable'));
+      Object.assign(mockMastra, {
+        listWorkspaces: vi.fn().mockReturnValue({ 'inline-abc': { source: 'agent', agentId: 'delete-test' } }),
+        removeWorkspace,
+        getLogger: () => ({ warn }),
+      });
+
+      const result = await DELETE_STORED_AGENT_ROUTE.handler({
+        ...createTestContext(mockMastra),
+        storedAgentId: 'delete-test',
+      });
+
+      expect(result).toEqual({ success: true, message: 'Agent delete-test deleted successfully' });
+      expect(removeWorkspace).toHaveBeenCalledWith('inline-abc');
+      expect(mockAgentsData.has('delete-test')).toBe(false);
+      expect(warn).toHaveBeenCalledWith(
+        'Failed to unregister workspace of deleted agent',
+        expect.objectContaining({ storedAgentId: 'delete-test' }),
+      );
     });
 
     it('should throw 404 when agent does not exist', async () => {
@@ -2789,19 +3022,19 @@ describe('createStoredAgentBodySchema', () => {
   it('should accept durable as a serializable config object', () => {
     const result = createStoredAgentBodySchema.safeParse({
       ...baseAgent,
-      durable: { maxSteps: 25, cleanupTimeoutMs: 0 },
+      durable: { cleanupTimeoutMs: 0 },
     });
 
     expect(result.success).toBe(true);
     if (result.success) {
-      expect(result.data.durable).toEqual({ maxSteps: 25, cleanupTimeoutMs: 0 });
+      expect(result.data.durable).toEqual({ cleanupTimeoutMs: 0 });
     }
   });
 
   it('should reject durable options that are not serializable config', () => {
     const result = createStoredAgentBodySchema.safeParse({
       ...baseAgent,
-      durable: { maxSteps: -1 },
+      durable: { cleanupTimeoutMs: -1 },
     });
 
     expect(result.success).toBe(false);

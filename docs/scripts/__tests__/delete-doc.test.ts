@@ -403,22 +403,6 @@ describe('deleteDocument', () => {
     expect(await fixture.exists('src/content/en/docs/old/page.mdx')).toBe(false)
   })
 
-  test('warns when the source sidebar file is missing', async () => {
-    process.chdir(originalCwd)
-    await fixture.cleanup()
-    fixture = await createFixture({ 'src/content/en/docs/sidebars.js': null })
-    process.chdir(fixture.tempDir)
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    vi.spyOn(console, 'log').mockImplementation(() => {})
-
-    const result = await deleteDocument('/docs/old/page', '/docs/replacement')
-
-    expect(result.success).toBe(true)
-    expect(warn).toHaveBeenCalledWith(
-      'No sidebar file found at src/content/en/docs/sidebars.js; update sidebar manually if needed.',
-    )
-  })
-
   test('allows a sidebar without the source id', async () => {
     process.chdir(originalCwd)
     await fixture.cleanup()
@@ -430,43 +414,6 @@ describe('deleteDocument', () => {
 
     const result = await deleteDocument('/docs/old/page', '/docs/replacement', { verbose: false })
     expect(result.success).toBe(true)
-  })
-
-  test('warns when the source sidebar id is absent', async () => {
-    process.chdir(originalCwd)
-    await fixture.cleanup()
-    fixture = await createFixture({
-      'src/content/en/docs/sidebars.js':
-        "const sidebars = { docsSidebar: [{ type: 'doc', id: 'replacement' }] }\nexport default sidebars\n",
-    })
-    process.chdir(fixture.tempDir)
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    vi.spyOn(console, 'log').mockImplementation(() => {})
-
-    const result = await deleteDocument('/docs/old/page', '/docs/replacement')
-
-    expect(result.success).toBe(true)
-    expect(warn).toHaveBeenCalledWith('No sidebar id found for old/page in src/content/en/docs/sidebars.js')
-  })
-
-  test('silent mode suppresses informational, warning, and error output', async () => {
-    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
-
-    const result = await deleteDocument('/docs/old/page', '/docs/replacement', { verbose: false })
-
-    expect(result.success).toBe(true)
-    expect(log).not.toHaveBeenCalled()
-    expect(warn).not.toHaveBeenCalled()
-    expect(error).not.toHaveBeenCalled()
-  })
-
-  test('default verbosity reports completion', async () => {
-    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
-    const result = await deleteDocument('/docs/old/page', '/docs/replacement')
-    expect(result.success).toBe(true)
-    expect(log).toHaveBeenCalledWith('Document deletion completed successfully')
   })
 
   test.each([
@@ -507,6 +454,53 @@ describe('deleteDocument', () => {
     expect(result.success).toBe(false)
     expect(result.message).toContain('second MDX write failed')
     expect(await fixture.snapshot()).toEqual(before)
+  })
+
+  test('rewrites quoted routes in JS/TS sources and rolls them back on failure', async () => {
+    process.chdir(originalCwd)
+    await fixture.cleanup()
+    fixture = await createFixture({
+      'src/components/old-page-link.ts': "export const OLD_PAGE = '/docs/old/page'\n",
+    })
+    process.chdir(fixture.tempDir)
+
+    const before = await fixture.snapshot()
+    const originalWrite = fs.writeFile.bind(fs)
+    let failedOnce = false
+    vi.spyOn(fs, 'writeFile').mockImplementation(async (...args) => {
+      if (!failedOnce && String(args[0]).endsWith('old-page-link.ts')) {
+        failedOnce = true
+        await originalWrite(...args)
+        throw new Error('JS link write failed')
+      }
+      return await originalWrite(...args)
+    })
+
+    const failed = await deleteDocument('/docs/old/page', '/docs/replacement', { verbose: false })
+    expect(failed.success).toBe(false)
+    expect(failed.message).toContain('JS link write failed')
+    expect(await fixture.snapshot()).toEqual(before)
+
+    vi.restoreAllMocks()
+    const result = await deleteDocument('/docs/old/page', '/docs/replacement', { verbose: false })
+    expect(result.success).toBe(true)
+    expect(await fixture.read('src/components/old-page-link.ts')).toBe("export const OLD_PAGE = '/docs/replacement'\n")
+  })
+
+  test('percent-encodes quotes in an external replacement so quoted routes stay valid', async () => {
+    process.chdir(originalCwd)
+    await fixture.cleanup()
+    fixture = await createFixture({
+      'src/components/old-page-link.ts': "export const OLD_PAGE = '/docs/old/page'\n",
+    })
+    process.chdir(fixture.tempDir)
+
+    const result = await deleteDocument('/docs/old/page', "https://example.org/user's-guide", { verbose: false })
+
+    expect(result.success).toBe(true)
+    expect(await fixture.read('src/components/old-page-link.ts')).toBe(
+      "export const OLD_PAGE = 'https://example.org/user%27s-guide'\n",
+    )
   })
 
   test('reports both the original error and rollback failures', async () => {

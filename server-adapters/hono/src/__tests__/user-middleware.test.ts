@@ -109,6 +109,48 @@ describe('user middleware registration', () => {
     await expect(response.json()).resolves.toEqual({ ok: true });
   });
 
+  it.each(['config', 'runtime'] as const)(
+    'runs %s middleware with `runOnPublicRoutes` on custom and built-in public routes',
+    async source => {
+      const calls: string[] = [];
+      const entry = (name: string, runOnPublicRoutes?: boolean) => ({
+        path: '*',
+        runOnPublicRoutes,
+        handler: async (_c: unknown, next: () => Promise<void>) => {
+          calls.push(name);
+          await next();
+        },
+      });
+      const middleware = [entry('opted-in', true), entry('default')];
+
+      const mastra = new Mastra({
+        logger: false,
+        server: {
+          middleware: source === 'config' ? middleware : undefined,
+          apiRoutes: [
+            { method: 'GET', path: '/public-probe', requiresAuth: false, handler: c => c.json({ ok: true }) },
+            { method: 'GET', path: '/protected-probe', handler: c => c.json({ ok: true }) },
+          ],
+        },
+      });
+      if (source === 'runtime') mastra.setServerMiddleware(middleware);
+
+      const app = new Hono();
+      await new MastraServer({ app, mastra }).init();
+
+      for (const [path, expected] of [
+        ['/public-probe', ['opted-in']],
+        ['/api/auth/capabilities', ['opted-in']],
+        ['/protected-probe', ['opted-in', 'default']],
+      ] as const) {
+        calls.length = 0;
+        const response = await app.request(`http://localhost${path}`);
+        expect(response.status).toBe(200);
+        expect(calls).toEqual(expected);
+      }
+    },
+  );
+
   it('runs middleware added via `mastra.setServerMiddleware()` on built-in routes', async () => {
     const mastra = new Mastra({ logger: false });
 

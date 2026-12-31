@@ -1,4 +1,5 @@
 import { SpanType, InternalSpans } from '@mastra/core/observability';
+import * as coreObservability from '@mastra/core/observability';
 import type {
   Span,
   SpanTypeMap,
@@ -28,11 +29,52 @@ import { isPlainRecord, mergeMetadata as mergeSpanMetadata } from './metadata';
 import { deepClean, mergeSerializationOptions } from './serialization';
 import type { DeepCleanOptions } from './serialization';
 
+/** Replaces error text exported from traces that hide input or output. */
+export const REDACTED_ERROR_MESSAGE = '[REDACTED]';
+
+/**
+ * The error as exported from a trace that hides input or output: keeps what
+ * identifies the error (id, name, domain, category, stack frames) and drops
+ * text and free-form details, which can quote the hidden data.
+ */
+export function redactErrorInfo<T extends BaseSpan<any>['errorInfo']>(errorInfo: T, stackMessage?: string): T {
+  if (!errorInfo) return errorInfo;
+
+  const { id, name, domain, category, stack } = errorInfo;
+
+  return {
+    ...(id !== undefined ? { id } : {}),
+    ...(name !== undefined ? { name } : {}),
+    ...(domain !== undefined ? { domain } : {}),
+    ...(category !== undefined ? { category } : {}),
+    message: REDACTED_ERROR_MESSAGE,
+    ...(stack !== undefined
+      ? { stack: redactStackHeader(stack, stackMessage ?? errorInfo.message, errorInfo.name) }
+      : {}),
+  } as T;
+}
+
+/** Preserve stack frames only when they follow the complete captured message. */
+function redactStackHeader(stack: string, message: string, name = 'Error'): string {
+  const redactedHeader = `${name}: ${REDACTED_ERROR_MESSAGE}`;
+  const separator = `: ${message}`;
+  const separatorIndex = stack.indexOf(separator);
+
+  if (separatorIndex <= 0 || stack.slice(0, separatorIndex).includes('\n')) {
+    return redactedHeader;
+  }
+
+  const suffix = stack.slice(separatorIndex + separator.length);
+  return suffix === '' || suffix.startsWith('\n') ? `${redactedHeader}${suffix}` : redactedHeader;
+}
+
 /** Extended span type that includes getParentSpan method available on BaseSpan instances */
 type AnyBaseSpan = AnySpan & {
   getParentSpan(includeInternalSpans?: boolean): AnySpan | undefined;
   /** True when the span is dropped before export (excludeSpanTypes / internal / alwaysExcluded) */
   readonly isExcluded?: boolean;
+  /** False when the span's start event never reached exporters */
+  readonly startExported?: boolean;
 };
 
 /** Parent and root entity fields shared by exported spans and correlation context */
@@ -217,11 +259,36 @@ export abstract class BaseSpan<TType extends SpanType = any> implements Span<TTy
     category?: string;
     details?: Record<string, any>;
   };
+  protected errorStackMessage?: string;
   public metadata?: Record<string, any>;
   public requestContext?: Record<string, any>;
   public tags?: string[];
   public links?: SpanLink[];
   public traceState?: TraceState;
+  private localErrorCount: number | undefined = typeof coreObservability.claimSpanError === 'function' ? 0 : undefined;
+  private errorOccurrenceIds?: Set<string>;
+
+  public recordError(error: Error, options?: { occurrenceId?: string; origin?: 'new' | 'propagated' }): void {
+    if (this.isEvent || this.endTime) return;
+    if (error === null || (typeof error !== 'object' && typeof error !== 'function')) {
+      this.localErrorCount = undefined;
+      return;
+    }
+    const id = coreObservability.claimSpanError?.(error, this.traceId, this.id, options);
+    // Preserve excluded origins so visible ancestors never claim their failures.
+    if (this.isExcluded || id === undefined || this.errorOccurrenceIds?.has(id)) return;
+    (this.errorOccurrenceIds ??= new Set()).add(id);
+    if (this.localErrorCount !== undefined) this.localErrorCount++;
+  }
+
+  public restoreErrorCount(cached: SpanSnapshot<TType>): void {
+    // A scalar without occurrence history cannot safely resume positive accounting.
+    this.localErrorCount =
+      typeof coreObservability.claimSpanError !== 'function' || (cached.errorCount && !cached.errorOccurrenceIds)
+        ? undefined
+        : cached.errorCount;
+    this.errorOccurrenceIds = cached.errorOccurrenceIds?.length ? new Set(cached.errorOccurrenceIds) : undefined;
+  }
   /** Entity type that created the span (e.g., agent, workflow) */
   public entityType?: EntityType;
   /** Entity ID that created the span */
@@ -250,9 +317,17 @@ export abstract class BaseSpan<TType extends SpanType = any> implements Span<TTy
    *
    * Note: metadata is still attached and deepCleaned because it is read in
    * process by getCorrelationContext() and by getLoggerContext() /
-   * getMetricsContext() (which structuredClone it).
+   * getMetricsContext() (which hand it to a context that snapshots it).
    */
   public isExcluded: boolean;
+  /**
+   * False when this span's start event never reached exporters, because a
+   * `spanFilter` or a span output processor dropped it. Unset until the start
+   * is emitted, on event spans, and on spans rebuilt from older snapshots.
+   */
+  public startExported?: boolean;
+  /** False when this span ended and its end event never reached exporters. Unset until the span ends. */
+  public endExported?: boolean;
   /** Cached canonical correlation context for this live span */
   protected correlationContext?: CorrelationContext;
   /**
@@ -302,8 +377,8 @@ export abstract class BaseSpan<TType extends SpanType = any> implements Span<TTy
 
     // Metadata is always attached and deepCleaned: it is read in-process
     // by getCorrelationContext() and by getLoggerContext() /
-    // getMetricsContext() (which structuredClone it), and non-filtered
-    // child spans inherit it via options.parent?.metadata.
+    // getMetricsContext() (which hand it to a context that snapshots it), and
+    // non-filtered child spans inherit it via options.parent?.metadata.
     this.metadata = deepClean(
       this.prepareSpanMetadata(mergeSpanMetadata(options.parent?.metadata, options.metadata)),
       this.deepCleanOptions,
@@ -596,6 +671,26 @@ export abstract class BaseSpan<TType extends SpanType = any> implements Span<TTy
     return (this.parent as unknown as BaseSpan).getExportedExternalParentSpanId(includeInternalSpans);
   }
 
+  /**
+   * Parent id for export. Skips ancestors whose start never reached exporters,
+   * so the span does not reference a parent that exporters never received.
+   *
+   * A span whose own start was dropped keeps its parent: a filter that reads
+   * end data (errors, duration) drops every start, and each parent still
+   * reaches exporters when it ends. The parent also stays when no ancestor's
+   * start was exported.
+   */
+  private getExportedParentSpanId(includeInternalSpans?: boolean): string | undefined {
+    const parentSpanId = this.getParentSpanId(includeInternalSpans);
+    if (this.startExported === false) return parentSpanId;
+
+    let ancestor = this.getParentSpan(includeInternalSpans) as AnyBaseSpan | undefined;
+    while (ancestor?.startExported === false) {
+      ancestor = ancestor.getParentSpan(includeInternalSpans) as AnyBaseSpan | undefined;
+    }
+    return ancestor?.id ?? parentSpanId;
+  }
+
   /** Find the closest parent span of a specific type by walking up the parent chain */
   public findParent<T extends SpanType>(spanType: T): Span<T> | undefined {
     let current: AnySpan | undefined = this.parent;
@@ -749,7 +844,9 @@ export abstract class BaseSpan<TType extends SpanType = any> implements Span<TTy
       endTime: this.endTime,
       input: hideInput ? undefined : this.input,
       output: hideOutput ? undefined : this.output,
-      errorInfo: this.errorInfo,
+      // An error's message, stack header and details often quote the data the flags hide.
+      errorInfo: hideInput || hideOutput ? redactErrorInfo(this.errorInfo, this.errorStackMessage) : this.errorInfo,
+      ...(this.localErrorCount !== undefined ? { errorCount: this.localErrorCount } : {}),
       ...(this.outcome !== undefined ? { outcome: this.outcome } : {}),
       ...(this.stopReason !== undefined ? { stopReason: this.stopReason } : {}),
       ...(this.stopReasonContext !== undefined ? { stopReasonContext: this.stopReasonContext } : {}),
@@ -760,7 +857,7 @@ export abstract class BaseSpan<TType extends SpanType = any> implements Span<TTy
       ...(correlation.entityVersionId ? { entityVersionId: correlation.entityVersionId } : {}),
       ...(serviceName ? { serviceName } : {}),
       ...definedLineage(correlation),
-      parentSpanId: this.getParentSpanId(includeInternalSpans),
+      parentSpanId: this.getExportedParentSpanId(includeInternalSpans),
       externalParentSpanId: this.getExportedExternalParentSpanId(includeInternalSpans),
       ...(this.resumedFromSpanId !== undefined ? { resumedFromSpanId: this.resumedFromSpanId } : {}),
       ...modelPair(this.attributes),
@@ -774,15 +871,36 @@ export abstract class BaseSpan<TType extends SpanType = any> implements Span<TTy
 
   /** Returns the span saved for a later `rebuildSpan()`, with its trace state */
   public snapshot(): SpanSnapshot<TType> {
+    const { tags } = this.getCorrelationContext();
     return {
       ...this.exportSpan(this.observabilityInstance.getConfig().includeInternalSpans),
+      // An export has tags on the root only. A rebuilt child needs them for its metrics.
+      ...(tags ? { tags } : {}),
       ownEntityVersionId: this.ownEntityVersionId ?? null,
+      ...(this.errorOccurrenceIds ? { errorOccurrenceIds: [...this.errorOccurrenceIds] } : {}),
       ...(this.traceState ? { traceState: this.traceState } : {}),
+      ...(this.startExported !== undefined ? { startExported: this.startExported } : {}),
     };
   }
 
   get externalTraceId(): string | undefined {
     return this.isValid ? this.traceId : undefined;
+  }
+
+  /**
+   * Span whose bridge context wraps code that runs inside this span. Skips
+   * spans that do not reach exporters, so spans the bridge's tracing system
+   * creates there do not get a parent that is never exported. An ancestor
+   * that already ended has no bridge context left, so it is skipped too.
+   * Stays on the nearest span when no open ancestor's start was exported.
+   */
+  private getBridgeContextSpanId(): string {
+    const nearest = (this.isInternal || this.isExcluded ? this.getParentSpan(false) : this) as AnyBaseSpan | undefined;
+    let span = nearest;
+    while (span && (span.startExported === false || (span !== this && span.endTime))) {
+      span = span.getParentSpan(false) as AnyBaseSpan | undefined;
+    }
+    return (span ?? nearest)?.id ?? this.id;
   }
 
   /**
@@ -793,8 +911,7 @@ export abstract class BaseSpan<TType extends SpanType = any> implements Span<TTy
     const bridge = this.observabilityInstance.getBridge();
 
     if (bridge?.executeInContext) {
-      const bridgeContextSpan = this.isInternal || this.isExcluded ? this.getParentSpan(false) : this;
-      return bridge.executeInContext(bridgeContextSpan?.id ?? this.id, fn);
+      return bridge.executeInContext(this.getBridgeContextSpanId(), fn);
     }
 
     return fn();
@@ -808,8 +925,7 @@ export abstract class BaseSpan<TType extends SpanType = any> implements Span<TTy
     const bridge = this.observabilityInstance.getBridge();
 
     if (bridge?.executeInContextSync) {
-      const bridgeContextSpan = this.isInternal || this.isExcluded ? this.getParentSpan(false) : this;
-      return bridge.executeInContextSync(bridgeContextSpan?.id ?? this.id, fn);
+      return bridge.executeInContextSync(this.getBridgeContextSpanId(), fn);
     }
 
     return fn();

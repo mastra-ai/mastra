@@ -26,10 +26,11 @@ import { LanceDB, resolveLanceConfig } from '../../db';
 import type { LanceDomainConfig } from '../../db';
 import { getTableSchema, processResultWithTypeConversion } from '../../db/utils';
 
+/**
+ * @deprecated Use another storage for memory instead. See https://mastra.ai/reference/storage/compatibility
+ */
 export class StoreMemoryLance extends MemoryStorage {
-  // Note: not declaring supportsPartialThreadUpdate — Lance's updateThread uses a
-  // read-modify-write mergeInsert that rewrites the full row, so an omitted title
-  // is not atomically preserved. patchThread's legacy backfill path matches that.
+  override readonly supportsPartialThreadUpdate = true;
   private client: Connection;
   #db: LanceDB;
 
@@ -194,16 +195,16 @@ export class StoreMemoryLance extends MemoryStorage {
         // Merge metadata
         const mergedMetadata = { ...current.metadata, ...metadata };
 
-        // Update atomically
-        const record = {
-          id,
-          title: title ?? current.title,
-          metadata: JSON.stringify(mergedMetadata),
-          updatedAt: new Date().getTime(),
-        };
-
+        // Write only the columns given, so an omitted title or metadata is never rewritten.
         const table = await this.client.openTable(TABLE_THREADS);
-        await table.mergeInsert('id').whenMatchedUpdateAll().execute([record]);
+        await table.update({
+          where: `id = '${this.escapeSql(id)}'`,
+          values: {
+            ...(title !== undefined ? { title } : {}),
+            ...(metadata !== undefined ? { metadata: JSON.stringify(mergedMetadata) } : {}),
+            updatedAt: new Date().getTime(),
+          },
+        });
 
         const updatedThread = await this.getThreadById({ threadId: id });
         if (!updatedThread) {
@@ -245,11 +246,11 @@ export class StoreMemoryLance extends MemoryStorage {
     try {
       // Delete the thread
       const table = await this.client.openTable(TABLE_THREADS);
-      await table.delete(`id = '${threadId}'`);
+      await table.delete(`id = '${this.escapeSql(threadId)}'`);
 
       // Delete all messages with the matching thread_id
       const messagesTable = await this.client.openTable(TABLE_MESSAGES);
-      await messagesTable.delete(`thread_id = '${threadId}'`);
+      await messagesTable.delete(`thread_id = '${this.escapeSql(threadId)}'`);
     } catch (error: any) {
       throw new MastraError(
         {
@@ -285,7 +286,7 @@ export class StoreMemoryLance extends MemoryStorage {
     try {
       const table = await this.client.openTable(TABLE_MESSAGES);
 
-      const quotedIds = messageIds.map(id => `'${id}'`).join(', ');
+      const quotedIds = messageIds.map(id => `'${this.escapeSql(id)}'`).join(', ');
       const allRecords = await table.query().where(`id IN (${quotedIds})`).toArray();
 
       const messages = processResultWithTypeConversion(

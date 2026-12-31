@@ -58,7 +58,7 @@ describe('LongMemEvalMetric', () => {
 
       expect(result.score).toBe(1);
       expect(result.info?.questionType).toBe('single-session-user');
-      expect(result.info?.evaluatorResponse).toBe('yes');
+      expect(result.info?.reason).toBe('Model correctly answered the question (single-session-user)');
     });
 
     it('should return score 0 for incorrect answer', async () => {
@@ -76,7 +76,7 @@ describe('LongMemEvalMetric', () => {
       const result = await metric.measure(input, output);
 
       expect(result.score).toBe(0);
-      expect(result.info?.reason).toBe('the model did not provide the correct answer');
+      expect(result.info?.reason).toBe('Model incorrectly answered the question (single-session-user)');
     });
 
     it('should handle abstention questions correctly', async () => {
@@ -131,7 +131,7 @@ describe('LongMemEvalMetric', () => {
       await expect(metric.measure(input, 'Test output')).rejects.toThrow('Unknown question type: invalid-type');
     });
 
-    it('should parse evaluator response correctly', async () => {
+    it('should score any judge answer other than yes as incorrect', async () => {
       const metric = new LongMemEvalMetric({
         agent: mockAgent,
         questionType: 'single-session-user',
@@ -146,8 +146,10 @@ describe('LongMemEvalMetric', () => {
       const result = await metric.measure(input, output);
 
       expect(result.score).toBe(0);
-      expect(result.info?.evaluatorResponse).toContain('no');
-      expect(result.info?.reason).toBeTruthy();
+      expect(mockAgent.generate).toHaveBeenLastCalledWith(
+        [expect.objectContaining({ content: expect.stringContaining("I don't know your name") })],
+        expect.anything(),
+      );
     });
   });
 

@@ -13,6 +13,7 @@ import {
   executeRetentionPrune,
   resolveRetentionTargets,
   retentionCutoffMs,
+  mergeWorkflowStepResult,
 } from '@mastra/core/storage';
 import type {
   ClaimRunOwnershipInput,
@@ -59,6 +60,42 @@ function toRunOwnershipRecord(runId: string, row: RunOwnerRow): RunOwnershipReco
     leaseExpiresAt: leaseExpiresAt === null ? null : new Date(leaseExpiresAt),
     live: leaseExpiresAt !== null && leaseExpiresAt > Number(row.nowMs),
   };
+}
+
+/**
+ * The snapshot fields a `listWorkflowRuns({ summary: true })` row carries instead of the
+ * snapshot, so `context` is never sent. The snapshot is stored as TEXT. These columns use only the
+ * `::jsonb` cast and `->>` that the status filter already runs on Aurora DSQL, plus `->`, and
+ * `summarySnapshot` builds the summary from them in the app.
+ */
+const SUMMARY_COLUMNS_SQL = [
+  `snapshot::jsonb ->> 'status' AS "summaryStatus"`,
+  `snapshot::jsonb ->> 'timestamp' AS "summaryTimestamp"`,
+  `snapshot::jsonb -> 'parentWorkflow' ->> 'workflowId' AS "summaryParentWorkflowId"`,
+  `snapshot::jsonb -> 'parentWorkflow' ->> 'runId' AS "summaryParentRunId"`,
+].join(', ');
+
+/**
+ * The reduced snapshot of a summary row: `status` and `timestamp` when set, and `parentWorkflow`
+ * only when both of its IDs are non-empty strings.
+ */
+function summarySnapshot(row: Record<string, any>): WorkflowRunState {
+  const snapshot: Record<string, unknown> = {};
+
+  if (row.summaryStatus !== null && row.summaryStatus !== undefined) {
+    snapshot.status = row.summaryStatus;
+  }
+
+  if (row.summaryTimestamp !== null && row.summaryTimestamp !== undefined) {
+    snapshot.timestamp = Number(row.summaryTimestamp);
+  }
+
+  const { summaryParentWorkflowId: workflowId, summaryParentRunId: runId } = row;
+  if (typeof workflowId === 'string' && workflowId !== '' && typeof runId === 'string' && runId !== '') {
+    snapshot.parentWorkflow = { workflowId, runId };
+  }
+
+  return snapshot as unknown as WorkflowRunState;
 }
 
 function parseWorkflowRun(row: Record<string, any>): WorkflowRun {
@@ -371,11 +408,9 @@ export class WorkflowsDSQL extends WorkflowsStorage {
               snapshot = typeof existingSnapshot === 'string' ? JSON.parse(existingSnapshot) : existingSnapshot;
             }
 
-            snapshot.context[stepId] = result;
-            if (state !== undefined) {
-              (snapshot.context as Record<string, unknown>).__state = state;
-            }
-            snapshot.requestContext = { ...snapshot.requestContext, ...requestContext };
+            // Concurrent foreach items each write the whole output array with only their own item set,
+            // so merge into the stored result instead of replacing it.
+            mergeWorkflowStepResult({ snapshot, stepId, result, requestContext, state });
 
             const now = new Date();
             await t.none(
@@ -706,6 +741,10 @@ export class WorkflowsDSQL extends WorkflowsStorage {
     }
   }
 
+  /**
+   * Lists runs newest first, with optional filters and pagination. With `summary`, each run's
+   * snapshot holds only `status`, `timestamp` and `parentWorkflow`.
+   */
   async listWorkflowRuns({
     workflowName,
     fromDate,
@@ -714,6 +753,7 @@ export class WorkflowsDSQL extends WorkflowsStorage {
     page,
     resourceId,
     status,
+    summary,
   }: StorageListWorkflowRunsInput = {}): Promise<WorkflowRuns> {
     try {
       const conditions: string[] = [];
@@ -769,8 +809,12 @@ export class WorkflowsDSQL extends WorkflowsStorage {
       const normalizedPerPage = usePagination ? normalizePerPage(perPage, Number.MAX_SAFE_INTEGER) : 0;
       const offset = usePagination ? page! * normalizedPerPage : undefined;
 
+      // On older tables createTable adds the Z columns and init() adds resourceId, so they can be named here.
+      const columns = summary
+        ? `workflow_name, run_id, "resourceId", ${SUMMARY_COLUMNS_SQL}, "createdAt", "createdAtZ", "updatedAt", "updatedAtZ"`
+        : '*';
       const query = `
-          SELECT * FROM ${getTableName({ indexName: TABLE_WORKFLOW_SNAPSHOT, schemaName: getSchemaName(this.#schema) })}
+          SELECT ${columns} FROM ${getTableName({ indexName: TABLE_WORKFLOW_SNAPSHOT, schemaName: getSchemaName(this.#schema) })}
           ${whereClause}
           ORDER BY "createdAt" DESC
           ${usePagination ? ` LIMIT $${paramIndex} OFFSET $${paramIndex + 1}` : ''}
@@ -781,7 +825,7 @@ export class WorkflowsDSQL extends WorkflowsStorage {
       const result = await this.#db.client.manyOrNone(query, queryValues);
 
       const runs = (result || []).map(row => {
-        return parseWorkflowRun(row);
+        return summary ? { ...parseWorkflowRun(row), snapshot: summarySnapshot(row) } : parseWorkflowRun(row);
       });
 
       return { runs, total: total || runs.length };

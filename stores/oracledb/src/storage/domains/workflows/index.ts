@@ -1,3 +1,4 @@
+import { restoreToolArgsOrder, saveToolArgsOrder } from '@internal/core/tool-args-order';
 import { ErrorCategory } from '@mastra/core/error';
 import {
   isRunFenceConflictError,
@@ -11,6 +12,7 @@ import {
   executeRetentionPrune,
   resolveRetentionTargets,
   retentionCutoffMs,
+  mergeWorkflowStepResult,
 } from '@mastra/core/storage';
 import type {
   ClaimRunOwnershipInput,
@@ -54,6 +56,14 @@ type WorkflowRow = {
   snapshot: unknown;
   createdAt: Date | string;
   updatedAt: Date | string;
+};
+
+/** A `listWorkflowRuns({ summary: true })` row: the snapshot fields are read in SQL instead of the snapshot. */
+type WorkflowSummaryRow = Omit<WorkflowRow, 'snapshot'> & {
+  status: string | null;
+  timestamp: number | null;
+  parentWorkflowId: string | null;
+  parentRunId: string | null;
 };
 
 type RunOwnerRow = {
@@ -277,17 +287,15 @@ export class WorkflowsOracle extends WorkflowsStorage {
         );
 
         const snapshot = parseSnapshot(existing.snapshot);
-        snapshot.context[stepId] = result;
-        if (state !== undefined) {
-          (snapshot.context as Record<string, unknown>).__state = state;
-        }
-        snapshot.requestContext = { ...(snapshot.requestContext ?? {}), ...requestContext };
+        // Concurrent foreach items each write the whole output array with only their own item set,
+        // so merge into the stored result instead of replacing it.
+        mergeWorkflowStepResult({ snapshot, stepId, result, requestContext, state });
 
         await client.none(this.workflowMergeSql(), {
           workflowName,
           runId,
           resourceId: existing?.resourceId ?? null,
-          snapshot: jsonBind(snapshot),
+          snapshot: snapshotBind(snapshot),
           createdAt: new Date(),
           updatedAt: new Date(),
         });
@@ -336,7 +344,7 @@ export class WorkflowsOracle extends WorkflowsStorage {
         const updatedSnapshot = { ...snapshot, ...state };
         await client.none(
           `UPDATE ${this.table()} SET snapshot = :snapshot, ${WORKFLOW_UPDATED_AT} = :updatedAt WHERE workflow_name = :workflowName AND run_id = :runId`,
-          { workflowName, runId, snapshot: jsonBind(updatedSnapshot), updatedAt: new Date() },
+          { workflowName, runId, snapshot: snapshotBind(updatedSnapshot), updatedAt: new Date() },
         );
         return updatedSnapshot;
       });
@@ -377,7 +385,7 @@ export class WorkflowsOracle extends WorkflowsStorage {
             workflowName,
             runId,
             resourceId: resourceId ?? null,
-            snapshot: jsonBind(snapshot),
+            snapshot: snapshotBind(snapshot),
             createdAt: createdAt ?? now,
             updatedAt: updatedAt ?? now,
           }),
@@ -406,6 +414,10 @@ export class WorkflowsOracle extends WorkflowsStorage {
     }
   }
 
+  /**
+   * Lists runs newest first, with optional filters and pagination. With `summary`, each run's
+   * snapshot holds only `status`, `timestamp` and `parentWorkflow`.
+   */
   async listWorkflowRuns({
     workflowName,
     fromDate,
@@ -414,6 +426,7 @@ export class WorkflowsOracle extends WorkflowsStorage {
     page,
     resourceId,
     status,
+    summary,
   }: StorageListWorkflowRunsInput = {}): Promise<WorkflowRuns> {
     try {
       const { whereClause, binds } = this.workflowWhereClause({ workflowName, fromDate, toDate, resourceId, status });
@@ -432,8 +445,8 @@ export class WorkflowsOracle extends WorkflowsStorage {
           )
         : 0;
 
-      const rows = await this.db.manyOrNone<WorkflowRow>(
-        `${this.workflowSelect()} FROM ${this.table()} ${whereClause} ORDER BY ${WORKFLOW_CREATED_AT} DESC ${
+      const rows = await this.db.manyOrNone<WorkflowRow | WorkflowSummaryRow>(
+        `${summary ? this.workflowSummarySelect() : this.workflowSelect()} FROM ${this.table()} ${whereClause} ORDER BY ${WORKFLOW_CREATED_AT} DESC ${
           usePagination ? 'OFFSET :offset ROWS FETCH NEXT :limit ROWS ONLY' : ''
         }`,
         usePagination ? { ...binds, offset, limit: normalizedPerPage } : binds,
@@ -668,12 +681,26 @@ export class WorkflowsOracle extends WorkflowsStorage {
     return `SELECT workflow_name AS "workflowName", run_id AS "runId", ${WORKFLOW_RESOURCE_ID} AS "resourceId", snapshot AS "snapshot", ${WORKFLOW_CREATED_AT} AS "createdAt", ${WORKFLOW_UPDATED_AT} AS "updatedAt"`;
   }
 
-  private parseWorkflowRun(row: WorkflowRow): WorkflowRun {
+  /**
+   * Selects only the snapshot fields a summary listing returns, so the snapshot itself is never
+   * sent. `NULL ON ERROR` keeps a row whose snapshot isn't valid JSON from failing the listing.
+   */
+  private workflowSummarySelect(): string {
+    return `SELECT workflow_name AS "workflowName", run_id AS "runId", ${WORKFLOW_RESOURCE_ID} AS "resourceId",
+      JSON_VALUE(snapshot, '$.status' RETURNING VARCHAR2(64) NULL ON ERROR) AS "status",
+      JSON_VALUE(snapshot, '$.timestamp' RETURNING NUMBER NULL ON ERROR) AS "timestamp",
+      JSON_VALUE(snapshot, '$.parentWorkflow.workflowId' NULL ON ERROR) AS "parentWorkflowId",
+      JSON_VALUE(snapshot, '$.parentWorkflow.runId' NULL ON ERROR) AS "parentRunId",
+      ${WORKFLOW_CREATED_AT} AS "createdAt", ${WORKFLOW_UPDATED_AT} AS "updatedAt"`;
+  }
+
+  /** Maps a full row, or a summary row from `workflowSummarySelect()`, to a workflow run. */
+  private parseWorkflowRun(row: WorkflowRow | WorkflowSummaryRow): WorkflowRun {
     return {
       workflowName: String(row.workflowName),
       runId: String(row.runId),
       resourceId: row.resourceId === null || row.resourceId === undefined ? undefined : String(row.resourceId),
-      snapshot: parseSnapshot(row.snapshot),
+      snapshot: 'snapshot' in row ? parseSnapshot(row.snapshot) : summarySnapshot(row),
       createdAt: toDate(row.createdAt),
       updatedAt: toDate(row.updatedAt),
     };
@@ -723,9 +750,35 @@ function createDefaultSnapshot(runId: string): WorkflowRunState {
   } as WorkflowRunState;
 }
 
+/**
+ * The reduced snapshot of a summary row from `workflowSummarySelect()`: `status` and `timestamp`
+ * when set, and `parentWorkflow` only when both of its IDs are non-empty strings.
+ */
+function summarySnapshot(row: WorkflowSummaryRow): WorkflowRunState {
+  const snapshot: Record<string, unknown> = {};
+
+  if (row.status !== null && row.status !== undefined) {
+    snapshot.status = row.status;
+  }
+
+  if (row.timestamp !== null && row.timestamp !== undefined) {
+    snapshot.timestamp = Number(row.timestamp);
+  }
+
+  const { parentWorkflowId: workflowId, parentRunId: runId } = row;
+  if (typeof workflowId === 'string' && workflowId !== '' && typeof runId === 'string' && runId !== '') {
+    snapshot.parentWorkflow = { workflowId, runId };
+  }
+
+  return snapshot as unknown as WorkflowRunState;
+}
+
+/** Oracle's JSON type can reorder keys, so tool call arguments are saved with their key order. */
+const snapshotBind = (snapshot: WorkflowRunState) => jsonBind(snapshot, saveToolArgsOrder);
+
 function parseSnapshot(value: unknown): WorkflowRunState {
-  if (typeof value === 'string') return JSON.parse(value) as WorkflowRunState;
-  if (Buffer.isBuffer(value)) return JSON.parse(value.toString('utf8')) as WorkflowRunState;
-  if (value && typeof value === 'object') return value as WorkflowRunState;
+  if (typeof value === 'string') return restoreToolArgsOrder(JSON.parse(value) as WorkflowRunState);
+  if (Buffer.isBuffer(value)) return restoreToolArgsOrder(JSON.parse(value.toString('utf8')) as WorkflowRunState);
+  if (value && typeof value === 'object') return restoreToolArgsOrder(value as WorkflowRunState);
   throw new Error('Workflow snapshot is empty or invalid');
 }

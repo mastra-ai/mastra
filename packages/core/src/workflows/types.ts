@@ -43,7 +43,7 @@ export type WorkflowRunStartOptions = {
   perStep?: boolean;
 } & Partial<ObservabilityContext>;
 
-export type { ChunkType, WorkflowStreamEvent } from '../stream/types';
+export type { ChunkType, WorkflowStreamEvent, WorkflowRunOutputChunk } from '../stream/types';
 export type { MastraWorkflowStream } from '../stream/MastraWorkflowStream';
 
 export type WorkflowEngineType = string;
@@ -423,6 +423,21 @@ export interface WorkflowRunState {
   waitingPaths: Record<string, number[]>;
   timestamp: number;
   /**
+   * The run's `lastSeq` when the evented engine applied `pruneSnapshot` to this finished storage v2
+   * run, written in the same write as the pruned results. A redelivered `workflow.end` sees it and
+   * doesn't prune again: the hook would read its own output, since the first prune replaced the
+   * results it was applied to. Cleared by the engine-built headers of a drive that re-runs the run
+   * (a restart or time travel), whose finish prunes again.
+   * @internal
+   */
+  prunedAtSeq?: number;
+  /**
+   * Set to `'output'` by the evented engine when a run ends: `result` then holds the workflow
+   * output. Evented runs ended before #29759 lack it and hold the last step's result record.
+   * @internal
+   */
+  resultFormat?: 'output';
+  /**
    * Epoch ms when an agent resume claimed this suspended run (status `pending`). Lets a later
    * resume recognize a claim abandoned by a process that died before starting the run.
    * @internal
@@ -435,8 +450,53 @@ export interface WorkflowRunState {
    * @internal
    */
   resumeLeasedClaimAt?: number;
-  /** @internal Snapshot created only to guard evented step deliveries. */
+  /**
+   * What the agent resume that claimed this run resumes it with, written in the same update as
+   * `resumeClaimedAt`. A later process replays it to finish a resume whose claimant died. Only
+   * describes the current claim while `claimedAt === resumeClaimedAt`.
+   * @internal
+   */
+  resumeClaimIntent?: {
+    claimedAt: number;
+    /** The suspended tool call the resume targets. Absent when the resume targeted none. */
+    toolCallId?: string;
+    /** The approval decision or `resumeSchema` data the resume passes to the suspended tool call. */
+    resumeData?: unknown;
+  };
+  /**
+   * @internal Snapshot stored only because evented step guards or storage v2 need it while the run
+   * runs; the workflow's `shouldPersistSnapshot` declined it.
+   */
   guardedOnlySnapshot?: boolean;
+  /**
+   * @internal Random id the execution that stored a guarded-only snapshot picked for it. A declined
+   * suspend deletes the record only while it still carries this id, so a newer record stored under
+   * the same run id is kept.
+   */
+  guardedOnlySnapshotId?: string;
+  /**
+   * @internal Every resume or time travel event the evented start handler applied to this run, in
+   * order, so a repeated delivery of any of them does not rewrite the run again.
+   */
+  appliedTriggerEventIds?: string[];
+  /**
+   * @internal The occurrence the latest applied event expected on the step it targets. A resume event
+   * on storage v2 carries no step results, so a repeated delivery compares the stored step against this.
+   */
+  appliedTriggerTargetStartedBy?: string;
+  /**
+   * @internal The `workflow.start` event that took this run from `pending` to `running`. A start is
+   * written `pending` and dispatched; the evented start handler moves it with a compare-and-set, so a
+   * caller whose dispatch publish was rejected can still settle the run as failed only while no
+   * worker took it. A repeated delivery of this event finds it here.
+   */
+  startEventId?: string;
+  /**
+   * @internal Set by the evented `start()` and `startAsync()` on the `pending` run they write before the dispatch, so
+   * recovery can tell a started run no worker took yet from a run that was only created. The input can't tell: a
+   * start without input stores none.
+   */
+  startRequested?: true;
   /** Tripwire data when status is 'tripwire' */
   tripwire?: StepTripwireInfo;
   stepExecutionPath?: string[];
@@ -579,8 +639,24 @@ export interface WorkflowOptions<TStorageVersion extends 1 | 2 = 1> {
    * whose side effects must not be re-driven by a blanket restart — durable
    * agent workflows set this to false because their recovery is owned by the
    * dedicated opt-in path (`recovery.durableAgents: 'auto'`).
+   *
+   * It also decides whether a default-engine run holds a storage run lease while
+   * it executes. On storage with run fencing, a leased run's saves carry that
+   * lease, so once another process takes the run over, storage refuses this
+   * process's saves and its call rejects with `STORAGE_RUN_FENCE_CONFLICT`.
    */
   autoRestartActiveRuns?: boolean;
+  /**
+   * How long, in milliseconds, the storage run lease of this workflow's runs lasts
+   * without a renewal. Only runs that take a lease use it (see
+   * `autoRestartActiveRuns`). The lease is renewed every third of it, so a step
+   * that blocks the event loop for longer than this lets another process take
+   * the run over. A restart over a lease that lapsed doubles it, up to 8 times
+   * this value. Defaults to `MASTRA_AGENT_THREAD_LEASE_TTL_MS` (15000).
+   * Values under 1000 are raised to 1000.
+   * `createRun({ leaseTtlMs })` overrides it for one run.
+   */
+  leaseTtlMs?: number;
   shouldPersistSnapshot?: ShouldPersistSnapshotFn;
   /**
    * Evaluates `shouldPersistSnapshot` before entering the durable operation so a
@@ -608,6 +684,15 @@ export interface WorkflowOptions<TStorageVersion extends 1 | 2 = 1> {
    * @internal Set by durable agent loops, whose suspended-run listing reads the stored status.
    */
   persistResumeClaim?: boolean;
+
+  /**
+   * Only this process cancels runs of this workflow (`run.cancel()` or an aborted signal), so
+   * the default engine does not read a stored `canceled` status before or between steps.
+   *
+   * @internal Set by workflows the framework creates for each agent call (stream preparation
+   * and combined processors). Their runs are never stored, so a status read can only miss.
+   */
+  localCancellationOnly?: boolean;
 
   /**
    * Identifies step errors raised because this execution lost, or could not
@@ -642,10 +727,53 @@ export interface WorkflowOptions<TStorageVersion extends 1 | 2 = 1> {
   watchExecutionLoss?: (requestContext: RequestContext, runId: string, onLost: (error: Error) => void) => () => void;
 
   /**
+   * Whether a run of this workflow that is nested in another run publishes its
+   * end, suspend and failure to the `workflows-finish` topic. Defaults to `true`:
+   * a caller can resume a nested run by its own run id and wait for its result
+   * there. Set to `false` when nothing ever waits on the nested run itself. The
+   * parent still receives the outcome, which travels on the `workflows` topic.
+   * Evented engine only.
+   *
+   * @internal Set by durable agent workflows, whose finish events carry the
+   * whole conversation once per model step.
+   */
+  publishNestedFinish?: boolean;
+
+  /**
+   * Called once a top-level run of this workflow has saved its suspension, so a caller can resume
+   * it, and before the suspension is announced on `workflows-finish`. (When `shouldPersistSnapshot`
+   * skips the save, at the point it would have been saved.) It runs in the worker that saved it;
+   * `pubsub` is the one steps receive and `result` the run's suspended result. A throw is logged
+   * and does not fail the suspension, which is already saved. Evented engine only.
+   *
+   * @internal Set by durable agent workflows, which publish the prompts their worker steps captured
+   * only once the suspension can be answered.
+   */
+  onSuspendPersisted?: (args: {
+    runId: string;
+    pubsub: PubSub;
+    requestContext: RequestContext;
+    result: unknown;
+    mastra?: Mastra;
+  }) => Promise<void>;
+
+  /**
    * Transforms the run snapshot immediately before it is persisted.
    * Called at every snapshot persist site (both engines). Must be a pure
    * function returning JSON-safe data — the snapshot may cross a pubsub
    * codec boundary. Defaults to identity (no change).
+   *
+   * On storage version 2 it's called once, when the run finishes, with every
+   * step result, and only for a workflow that sets `storageVersion: 2` itself.
+   * A redelivered finish event doesn't prune the stored run again: the run
+   * remembers it was pruned until a restart or time travel re-runs it.
+   * Concurrent duplicate deliveries can still each invoke the hook, always
+   * with the same unpruned results, so keep the hook side-effect-free.
+   * Suspended runs aren't pruned: their later steps read earlier results from
+   * storage. Step results the hook returns as the same object aren't written
+   * again, and the run's result keeps the unpruned step results. Replace step
+   * results rather than removing them: on the default engine, a step result
+   * the hook leaves out stays stored.
    *
    * Used internally by agent-loop workflows to strip data that is never
    * read on resume (stale suspend payloads, duplicated message arrays).
@@ -657,10 +785,13 @@ export interface WorkflowOptions<TStorageVersion extends 1 | 2 = 1> {
    * per run on every write. `2` stores a run header plus per-step entries, and
    * each write sends only what changed.
    *
-   * Version 2 requires the default execution engine and a storage adapter that
-   * supports it, and can't be combined with `pruneSnapshot`. Runs keep the
-   * version they were created with: resuming a run after changing this option
-   * throws.
+   * Version 2 requires the default or evented execution engine and a storage
+   * adapter whose workflows domain returns true from `supportsRunJournal()`.
+   * Steps read earlier results with `getStepResultAsync`; sync `getStepResult`
+   * throws. Runs keep the version they were created with: a run resumed after
+   * this option changes continues in its stored version. A nested workflow's
+   * run uses its parent run's version, so this option applies only when the
+   * workflow runs on its own.
    *
    * On version 2 a run's result holds its step results as an async loader,
    * `await result.steps()`, so returning a result doesn't read them all back.
@@ -668,6 +799,25 @@ export interface WorkflowOptions<TStorageVersion extends 1 | 2 = 1> {
    * @experimental
    */
   storageVersion?: TStorageVersion;
+
+  /**
+   * When `storageVersion` isn't set, a new top-level run takes version 2 if
+   * it runs on the default or evented engine and the store supports it,
+   * otherwise 1.
+   * Unlike an explicit `storageVersion: 2`, this never throws, and runs it
+   * stores as version 2 skip `pruneSnapshot`.
+   *
+   * @internal
+   */
+  autoStorageVersion?: boolean;
+
+  /**
+   * Id of the durable agent, set when its user asked for version 2 and `autoStorageVersion` isn't
+   * just the engine's default. A fallback to version 1 is then logged.
+   *
+   * @internal
+   */
+  storageV2RequestedBy?: string;
 
   /**
    * Called before a workflow run starts executing, and awaited.
@@ -1275,6 +1425,18 @@ export type WorkflowConfig<
 export type InferSchemaOutput<T> = T extends PublicSchema<any> ? InferPublicSchema<T> : unknown;
 
 /**
+ * Infers what a caller passes for a workflow's input: the schema's input type, so
+ * fields with defaults are optional (#32854). Falls back to the output type.
+ */
+export type InferWorkflowInput<T extends PublicSchema<any>> = T extends { _input: infer I }
+  ? I
+  : T extends { '~standard': { types?: infer Types } }
+    ? NonNullable<Types> extends { input: infer I }
+      ? I
+      : InferPublicSchema<T>
+    : InferPublicSchema<T>;
+
+/**
  * Infers the request context type for workflows and steps.
  *
  * Workflows validate request context without decoding it, so step code sees the raw input values.
@@ -1327,7 +1489,7 @@ export type CreateWorkflowParams<
   options?: WorkflowOptions<TStorageVersion>;
   type?: WorkflowType;
   schedule?: WorkflowScheduleInput<
-    NoInfer<InferSchemaOutput<TInputSchema>>,
+    NoInfer<InferWorkflowInput<TInputSchema>>,
     NoInfer<InferSchemaOutput<TStateSchema>>,
     NoInfer<InferWorkflowRequestContext<TRequestContextSchema>>
   >;
@@ -1397,6 +1559,8 @@ export type ExecutionContext = {
   tracingIds?: {
     traceId: string;
     workflowSpanId: string;
+    /** The run's sampling decision. Spans started from these ids repeat it instead of sampling again. */
+    sampled?: boolean;
   };
 };
 
@@ -1412,6 +1576,11 @@ export type MutableContext = {
    * to. Applying it applies those changes to the state then, not `state` itself.
    */
   stateBase?: Record<string, unknown>;
+  /**
+   * @internal A storage v2 step's `setState` changes, applied on top of the state then. A key set
+   * to `undefined` is deleted.
+   */
+  stateDelta?: Record<string, unknown>;
   suspendedPaths: Record<string, number[]>;
   resumeLabels: Record<
     string,

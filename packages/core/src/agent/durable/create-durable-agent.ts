@@ -1,27 +1,6 @@
 /**
  * Factory function to create a DurableAgent that wraps an existing Agent.
- *
- * This is the recommended way to add durable execution capabilities to an agent.
  * The factory creates a DurableAgent instance with resumable streams.
- *
- * @example
- * ```typescript
- * import { Agent } from '@mastra/core/agent';
- * import { createDurableAgent } from '@mastra/core/agent/durable';
- *
- * const agent = new Agent({
- *   id: 'my-agent',
- *   name: 'My Agent',
- *   instructions: 'You are a helpful assistant',
- *   model: openai('gpt-4'),
- * });
- *
- * const durableAgent = createDurableAgent({ agent });
- *
- * const mastra = new Mastra({
- *   agents: { myAgent: durableAgent },
- * });
- * ```
  */
 
 import type { MastraServerCache } from '../../cache/base';
@@ -30,7 +9,7 @@ import type { ShouldPersistSnapshotFn } from '../../workflows/types';
 import type { Agent } from '../agent';
 
 import { DurableAgent } from './durable-agent';
-import type { DurableAgentConfig } from './durable-agent';
+import type { DurableAgentConfig } from './types';
 
 /**
  * Options for createDurableAgent factory function.
@@ -86,6 +65,15 @@ export interface CreateDurableAgentOptions<
   shouldPersistSnapshot?: ShouldPersistSnapshotFn;
 
   /**
+   * How the agent's new runs are stored (`1` or `2`). See
+   * {@link DurableAgentConfig.storageVersion}.
+   *
+   * @default Mastra's `durable.storageVersion`, else 1
+   * @experimental
+   */
+  storageVersion?: 1 | 2;
+
+  /**
    * Per-topic opt-out of the replay cache.
    *
    * Return `false` to publish a topic straight through to the underlying
@@ -101,41 +89,33 @@ export interface CreateDurableAgentOptions<
 /**
  * Create a DurableAgent that wraps an existing Agent.
  *
- * This factory function is the recommended way to add durable execution
- * capabilities to an agent when you need to customize the cache, pubsub, or
- * other advanced options. For the common case, prefer the `durable` config
- * flag on `AgentConfig` — attaching an agent constructed with `durable: true`
- * (or `durable: { … }`) to a `Mastra` instance auto-wraps it at registration.
+ * Wrapping does not change the wrapped Agent's direct runs, including runs already
+ * in flight. Without explicit stream settings, the wrapper shares the Agent's
+ * stream bus; pubsub, cache, cleanupTimeoutMs, and shouldCache overrides apply
+ * only to the wrapper's runs. Evented wrapper runs use Mastra's shared run log
+ * without changing the wrapped Agent's native stream routing.
  *
  * @param options - Configuration options
  * @returns A DurableAgent instance
  *
+ * @deprecated Use `new Agent({ ..., durable: { executionEngine: 'default' } })`. The `durable`
+ * option also takes `pubsub`, `cache`, `maxSteps`, `cleanupTimeoutMs`, `shouldCache`,
+ * `shouldPersistSnapshot` and `storageVersion`.
+ *
  * @example
  * ```typescript
  * const agent = new Agent({
  *   id: 'my-agent',
+ *   name: 'My Agent',
  *   instructions: 'You are helpful',
- *   model: openai('gpt-4'),
+ *   model: 'openai/gpt-6.2-sol',
+ *   durable: { executionEngine: 'default' },
  * });
- *
- * const durableAgent = createDurableAgent({ agent });
  *
  * const mastra = new Mastra({
- *   agents: { myAgent: durableAgent },
+ *   agents: { myAgent: agent },
+ *   storage: new LibSQLStore({ id: 'mastra-storage', url: 'file:./mastra.db' }),
  * });
- * ```
- *
- * @example
- * ```typescript
- * // Equivalent, using the durable config flag:
- * const agent = new Agent({
- *   id: 'my-agent',
- *   instructions: 'You are helpful',
- *   model: openai('gpt-4'),
- *   durable: true,
- * });
- *
- * const mastra = new Mastra({ agents: { myAgent: agent } });
  * ```
  */
 export function createDurableAgent<
@@ -143,7 +123,18 @@ export function createDurableAgent<
   TTools extends Record<string, any> = Record<string, any>,
   TOutput = undefined,
 >(options: CreateDurableAgentOptions<TAgentId, TTools, TOutput>): DurableAgent<TAgentId, TTools, TOutput> {
-  const { agent, id, name, cache, pubsub, maxSteps, cleanupTimeoutMs, shouldCache, shouldPersistSnapshot } = options;
+  const {
+    agent,
+    id,
+    name,
+    cache,
+    pubsub,
+    maxSteps,
+    cleanupTimeoutMs,
+    shouldCache,
+    shouldPersistSnapshot,
+    storageVersion,
+  } = options;
 
   return new DurableAgent({
     agent,
@@ -155,6 +146,7 @@ export function createDurableAgent<
     cleanupTimeoutMs,
     shouldCache,
     shouldPersistSnapshot,
+    storageVersion,
   } as DurableAgentConfig<TAgentId, TTools, TOutput>);
 }
 
@@ -172,7 +164,7 @@ export function isDurableAgent(obj: any): obj is DurableAgent {
 export const isLocalDurableAgent = isDurableAgent;
 
 // Re-export types for convenience
-export type { DurableAgentConfig, DurableAgentStreamOptions, DurableAgentStreamResult } from './durable-agent';
+export type { DurableAgentConfig, DurableAgentStreamOptions, DurableAgentStreamResult } from './types';
 
 // Backwards compatibility type aliases
 export type LocalDurableAgent<

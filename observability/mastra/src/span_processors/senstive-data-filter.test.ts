@@ -216,6 +216,9 @@ describe('Tracing', () => {
             Token: 'bearer-token', // Should be redacted (case insensitive)
             SECRET: 'top-secret', // Should be redacted (case insensitive)
             apiKey: 'api-key-456', // Should be redacted
+            secretKey: 'secret-key-789', // Should be redacted
+            accessKey: 'access-key-012', // Should be redacted
+            key: 'zapping-rules', // Should NOT be redacted (a bare "key" is usually data, not a credential)
             AUTHORIZATION: 'Basic xyz', // Should be redacted (case insensitive)
             sessionId: 'session-789', // Should NOT be redacted (sessionId doesn't match sensitive patterns)
             normalField: 'visible-data', // Should NOT be redacted
@@ -237,10 +240,13 @@ describe('Tracing', () => {
         expect(attributes?.['Token']).toBe('[REDACTED]');
         expect(attributes?.['SECRET']).toBe('[REDACTED]');
         expect(attributes?.['apiKey']).toBe('[REDACTED]');
+        expect(attributes?.['secretKey']).toBe('[REDACTED]');
+        expect(attributes?.['accessKey']).toBe('[REDACTED]');
         expect(attributes?.['AUTHORIZATION']).toBe('[REDACTED]');
 
         // Check that normal fields are visible
         expect(attributes?.['normalField']).toBe('visible-data');
+        expect(attributes?.['key']).toBe('zapping-rules');
         expect(attributes?.['agentId']).toBe('agent-123'); // agentId is part of AgentRunMetadata
         expect(attributes?.['sessionId']).toBe('session-789'); // sessionId should not be redacted
       });
@@ -268,7 +274,6 @@ describe('Tracing', () => {
             keyword: 'search-term', // Should NOT be redacted (normalizes to "keyword", not "key")
             keystone: 'architecture', // Should NOT be redacted (normalizes to "keystone", not "key")
             monkey: 'business', // Should NOT be redacted (normalizes to "monkey", not "key")
-            key: 'secret', // Should be redacted (normalizes to "key")
           },
           observabilityInstance: {} as any,
           end: () => {},
@@ -298,7 +303,6 @@ describe('Tracing', () => {
         expect(attributes?.['token']).toBe('[REDACTED]');
         expect(attributes?.['apikey']).toBe('[REDACTED]');
         expect(attributes?.['api_key']).toBe('[REDACTED]'); // api_key normalizes to apikey
-        expect(attributes?.['key']).toBe('[REDACTED]');
 
         // Check other fields
         expect(attributes?.['model']).toBe('gpt-4');
@@ -358,8 +362,8 @@ describe('Tracing', () => {
               apiKey: 'nested-secret', // Should be redacted (nested)
               temperature: 0.7,
               auth: {
-                token: 'deeply-nested-secret', // Should be redacted (deeply nested)
-                userId: 'user123', // Should be visible
+                token: 'deeply-nested-secret', // Whole object should be redacted
+                userId: 'user123',
               },
             },
             headers: {
@@ -384,7 +388,7 @@ describe('Tracing', () => {
         // All sensitive fields should be redacted at any level
         expect(attributes?.['apiKey']).toBe('[REDACTED]');
         expect(attributes?.['config']['apiKey']).toBe('[REDACTED]');
-        expect(attributes?.['config']['auth']['token']).toBe('[REDACTED]');
+        expect(attributes?.['config']['auth']).toBe('[REDACTED]');
         expect(attributes?.['headers']['Authorization']).toBe('[REDACTED]');
         expect(attributes?.['results'][0]['secret']).toBe('[REDACTED]');
         expect(attributes?.['results'][1]['password']).toBe('[REDACTED]');
@@ -392,10 +396,37 @@ describe('Tracing', () => {
         // Non-sensitive fields should be visible
         expect(attributes?.['model']).toBe('gpt-4');
         expect(attributes?.['config']['temperature']).toBe(0.7);
-        expect(attributes?.['config']['auth']['userId']).toBe('user123');
         expect(attributes?.['headers']['Content-Type']).toBe('application/json');
         expect(attributes?.['results'][0]['data']).toBe('visible');
         expect(attributes?.['results'][1]['value']).toBe(42);
+      });
+
+      it('redacts object and array values under a sensitive key in every style', () => {
+        for (const redactionStyle of ['full', 'partial', 'indexed'] as const) {
+          const span = {
+            id: 'span-obj',
+            name: 'test-span',
+            type: SpanType.MODEL_GENERATION,
+            startTime: new Date(),
+            traceId: 'trace-obj',
+            trace: { traceId: 'trace-obj' } as any,
+            attributes: {
+              secret: { value: 'raw-secret', nested: { more: 'raw' } },
+              credential: ['raw-1', 'raw-2'],
+            },
+            observabilityInstance: {} as any,
+            end: () => {},
+            error: () => {},
+            update: () => {},
+            createChildSpan: () => ({}) as any,
+          } as any;
+
+          const attributes = new SensitiveDataFilter({ redactionStyle }).process(span)!.attributes as any;
+
+          expect(attributes.secret).toBe('[REDACTED]');
+          expect(attributes.credential).toBe('[REDACTED]');
+          expect(JSON.stringify(attributes)).not.toContain('raw');
+        }
       });
 
       it('should redact structured data in JSON strings', () => {

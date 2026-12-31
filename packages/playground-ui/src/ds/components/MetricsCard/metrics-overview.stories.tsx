@@ -1,9 +1,8 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { BotIcon, CoinsIcon, HashIcon, MessagesSquareIcon } from 'lucide-react';
 import { useState } from 'react';
 import type { ReactNode } from 'react';
+import { KpiCard, KpiCardChange } from '../KpiCard';
 import { MetricsCardGroup } from '../MetricsCardGroup';
-import { MetricsKpiCard } from '../MetricsKpiCard';
 import { MetricsLineChart, MetricsLineChartLegend } from '../MetricsLineChart';
 import type { MetricsLineChartSeries } from '../MetricsLineChart';
 import { MetricsStackedBarChart } from '../MetricsStackedBarChart';
@@ -12,6 +11,10 @@ import type { ShareBarRow } from '../ShareBar';
 import { MetricsCard } from './metrics-card';
 import type { MetricsCardTitleMenuProps } from './metrics-card-title-menu';
 import { agentActivityByHour, count, ms, percent, traceVolume, usageBy, usd } from './metrics-story-data';
+import { IconChatBubbles } from '@/ds/icons/central/IconChatBubbles';
+import { IconCoins } from '@/ds/icons/central/IconCoins';
+import { IconHashtag } from '@/ds/icons/central/IconHashtag';
+import { IconRobot } from '@/ds/icons/central/IconRobot';
 
 const meta: Meta = {
   title: 'Metrics/Examples/Metrics Overview',
@@ -27,28 +30,25 @@ const score = (value: number) => value.toFixed(2);
 const kpis = [
   {
     label: 'Agent runs',
-    icon: <BotIcon />,
+    icon: <IconRobot />,
     value: '147',
     changePct: -8.1,
-    detail: '9 failed',
     prev: '160',
   },
   {
     label: 'Model cost',
-    icon: <CoinsIcon />,
+    icon: <IconCoins />,
     value: '$30.02',
     changePct: 40,
     lowerIsBetter: true,
-    detail: '4 models',
     prev: '$21.44',
   },
-  { label: 'Tokens', icon: <HashIcon />, value: '39.4M', changePct: -15, detail: '76% input', prev: '46.4M' },
+  { label: 'Tokens', icon: <IconHashtag />, value: '39.4M', changePct: -15, prev: '46.4M' },
   {
     label: 'Threads',
-    icon: <MessagesSquareIcon />,
+    icon: <IconChatBubbles />,
     value: '12',
     changePct: -14,
-    detail: '7 active today',
     prev: '14',
   },
 ];
@@ -57,14 +57,14 @@ function Kpis({ isLoading }: { isLoading: boolean }) {
   return (
     <MetricsCardGroup>
       {kpis.map(kpi => (
-        <MetricsKpiCard key={kpi.label}>
-          <MetricsKpiCard.Label icon={kpi.icon}>{kpi.label}</MetricsKpiCard.Label>
-          <MetricsKpiCard.ValueRow className="mt-1" isLoading={isLoading}>
-            <MetricsKpiCard.Value>{kpi.value}</MetricsKpiCard.Value>
-            <MetricsKpiCard.Change changePct={kpi.changePct} prevValue={kpi.prev} lowerIsBetter={kpi.lowerIsBetter} />
-          </MetricsKpiCard.ValueRow>
-          <MetricsKpiCard.Footer detail={kpi.detail} prevValue={kpi.prev} isLoading={isLoading} />
-        </MetricsKpiCard>
+        <KpiCard
+          key={kpi.label}
+          label={kpi.label}
+          icon={kpi.icon}
+          value={kpi.value}
+          isLoading={isLoading}
+          change={<KpiCardChange changePct={kpi.changePct} previous={kpi.prev} lowerIsBetter={kpi.lowerIsBetter} />}
+        />
       ))}
     </MetricsCardGroup>
   );
@@ -86,7 +86,7 @@ function Card({
   children: ReactNode;
 }) {
   return (
-    <MetricsCard className="min-h-0! min-w-0!">
+    <MetricsCard fill>
       <MetricsCard.TopBar>
         {titleMenu ? (
           <MetricsCard.TitleMenu title={title} {...titleMenu} />
@@ -95,7 +95,9 @@ function Card({
         )}
         <MetricsCard.Total value={total} isLoading={isLoading} />
       </MetricsCard.TopBar>
-      <MetricsCard.Content className="flex h-full flex-col gap-4 overflow-visible">{children}</MetricsCard.Content>
+      <MetricsCard.Content variant="chart" className="h-full">
+        {children}
+      </MetricsCard.Content>
     </MetricsCard>
   );
 }

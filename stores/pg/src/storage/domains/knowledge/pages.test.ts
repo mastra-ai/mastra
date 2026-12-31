@@ -8,12 +8,13 @@ import {
 } from '@mastra/core/storage';
 import type { KnowledgeReadScope } from '@mastra/core/storage';
 import { Pool } from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { PoolAdapter } from '../../client';
 import { connectionString as defaultConnectionString } from '../../test-utils';
 import { PgKnowledgePages } from './pages';
 import { initPgKnowledgePagesSchema, PgKnowledgeResetRequiredError, resetPgKnowledgePagesSchema } from './pages-schema';
+import { pgKnowledgeSequencesDDL } from './sequences';
 
 const connectionString = process.env.KNOWLEDGE_PG_URL ?? defaultConnectionString;
 const schemaName = 'knowledge_pages_test';
@@ -225,6 +226,88 @@ describe('PgKnowledgePages (schema 4)', () => {
     expect(removed).toBeNull();
   });
 
+  it('skips both frequency scans only for a single parsed search word', async () => {
+    const queries = vi.spyOn(client, 'query');
+    try {
+      for (const [query, count] of [
+        ['zebra', 2],
+        ['Zebra zebra', 2],
+        ['zebra crossing', 4],
+      ] as const) {
+        queries.mockClear();
+        await store.searchPages({ query, read: 'all' });
+        expect(queries).toHaveBeenCalledTimes(count);
+      }
+    } finally {
+      queries.mockRestore();
+    }
+  });
+
+  it('tests the body and note text once for one literal without changing special matches', async () => {
+    const { scope } = await store.materializeScope({
+      address: 'team:literal',
+      declaration: 'team:$t',
+      name: 'Literal',
+      provenance,
+    });
+    const page = await store.createPage({
+      parentId: scope.id,
+      name: 'Hit',
+      body: 'Zebra Kite İ a.b a_b a%b a\\b',
+      provenance,
+    });
+    await store.createPage({ parentId: scope.id, name: 'axb', body: '', provenance });
+    const search = (query: string) => store.searchPages({ query, read: readOf('team:literal') });
+    const queries = vi.spyOn(client, 'query');
+    try {
+      expect((await search('ZEBRA zebra')).map(hit => hit.page.id)).toEqual([page.id]);
+      const sql = queries.mock.calls.map(([text]) => text).join('\n');
+      for (const field of ['p."body"', 'n."text"']) {
+        expect(sql.split(field)).toHaveLength(2);
+        expect(sql).toContain(`lower(COALESCE(${field}, '') COLLATE "C") LIKE`);
+      }
+    } finally {
+      queries.mockRestore();
+    }
+    for (const query of ['kite', 'i', 'a.b', 'a_b', 'a%b', 'a\\b']) {
+      expect((await search(query)).map(hit => hit.page.id)).toEqual([page.id]);
+    }
+  });
+
+  it('orders title-only, tied body and note-only hits for a single word', async () => {
+    const { scope } = await store.materializeScope({
+      address: 'team:order',
+      declaration: 'team:$t',
+      name: 'Order',
+      provenance,
+    });
+    const page = (name: string, body: string) => store.createPage({ parentId: scope.id, name, body, provenance });
+    const title = await page('Quasar report', '');
+    const first = await page('First', 'quasar');
+    const second = await page('Second', 'quasar');
+    const parent = await page('Discussion', '');
+    const note = await store.addNote({
+      pageId: parent.id,
+      text: 'quasar',
+      stampScopeIds: [scope.id],
+      mentions: [],
+      provenance,
+    });
+    await pool.query(
+      `UPDATE ${schemaName}.mastra_knowledge_pages SET "updatedAt" = '2026-01-01' WHERE "scopeId" = $1`,
+      [scope.id],
+    );
+    await pool.query(`UPDATE ${schemaName}.mastra_knowledge_notes SET "updatedAt" = '2026-01-01' WHERE id = $1`, [
+      note.id,
+    ]);
+    const hits = await store.searchPages({ query: 'QUASAR', read: readOf('team:order') });
+    expect(hits.map(hit => (hit.type === 'note' ? hit.note.id : hit.page.id))).toEqual([
+      title.id,
+      ...[first.id, second.id].sort(),
+      note.id,
+    ]);
+  });
+
   it('searches lexically after filtering', async () => {
     const e = (await store.getScopesByAddress(['team:e']))[0]!;
     const page = await store.createPage({ parentId: e.id, name: 'Zebra crossing', provenance });
@@ -352,6 +435,31 @@ describe('PgKnowledgePages (schema 4)', () => {
       ['list', 2],
       ['page', undefined],
     ]);
+    await pool.query(`DROP SCHEMA ${schema} CASCADE`);
+  });
+
+  it('adds the item target column to link tables from before it, keeping their rows', async () => {
+    const schema = 'link_item_target_upgrade_test';
+    const init = async () => {
+      await initPgKnowledgePagesSchema(client, schema);
+      for (const statement of pgKnowledgeSequencesDDL(schema)) await pool.query(statement);
+    };
+    const tables = ['mastra_knowledge_page_links', 'mastra_knowledge_sequence_item_links'];
+    await pool.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+    await pool.query(`CREATE SCHEMA ${schema}`);
+    await init();
+    // The link tables as they shipped before item targets.
+    for (const table of tables) await pool.query(`ALTER TABLE ${schema}.${table} DROP COLUMN "toItemId"`);
+    await pool.query(`INSERT INTO ${schema}.mastra_knowledge_page_links VALUES ('from', 'runbook', 'to', 1)`);
+    await pool.query(
+      `INSERT INTO ${schema}.mastra_knowledge_sequence_item_links VALUES ('seq', 'item', 'runbook', 'to', 1)`,
+    );
+
+    await init();
+    await init();
+    for (const table of tables) {
+      expect((await pool.query(`SELECT "toItemId" FROM ${schema}.${table}`)).rows).toEqual([{ toItemId: null }]);
+    }
     await pool.query(`DROP SCHEMA ${schema} CASCADE`);
   });
 

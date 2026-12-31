@@ -17,7 +17,36 @@ import type {
 } from '../../../tools/types';
 import { validateToolInput } from '../../../tools/validation';
 
-type ToolInputValidator = (input: unknown) => { data?: unknown; error?: unknown };
+type ToolInputValidator = (
+  input: unknown,
+  call?: { providerMetadata?: unknown },
+) => { data?: unknown; error?: unknown };
+
+/**
+ * Set to `true` next to a function-form `requireToolApproval`. The function is dropped when the
+ * run's request context is stored, so a resume that doesn't pass it again falls back to this
+ * JSON-safe stand-in and requires approval for every call, the safe default the durable agent's
+ * boolean shadow also uses.
+ */
+export const REQUIRE_TOOL_APPROVAL_FALLBACK_KEY = '__mastra_requireToolApprovalFallback';
+
+/** Request-context keys that carry the run's approval policy; approval policies never see them. */
+export const INTERNAL_APPROVAL_KEYS: ReadonlySet<string> = new Set([
+  '__mastra_requireToolApproval',
+  REQUIRE_TOOL_APPROVAL_FALLBACK_KEY,
+]);
+
+/** The run's approval policy: the live option, else what the request context carries for it. */
+export function resolveRunToolApprovalPolicy(
+  live: RequireToolApproval | undefined,
+  requestContext: RequestContext | undefined,
+): RequireToolApproval | undefined {
+  return (
+    live ??
+    (requestContext?.get('__mastra_requireToolApproval') as RequireToolApproval | undefined) ??
+    (requestContext?.get(REQUIRE_TOOL_APPROVAL_FALLBACK_KEY) === true ? true : undefined)
+  );
+}
 
 type BeforeApprovalWithRuntime = (
   input: unknown,
@@ -39,9 +68,9 @@ export function buildToolApprovalContext({
   return {
     toolName,
     args,
-    // Exclude the internal approval hook so policies only see public request-context entries.
+    // Exclude the internal approval keys so policies only see public request-context entries.
     requestContext: requestContext
-      ? Object.fromEntries([...requestContext.entries()].filter(([key]) => key !== '__mastra_requireToolApproval'))
+      ? Object.fromEntries([...requestContext.entries()].filter(([key]) => !INTERNAL_APPROVAL_KEYS.has(key)))
       : {},
     workspace,
   };
@@ -115,6 +144,8 @@ export async function runBeforeApprovalChecks({
   context: {
     toolCallId: string;
     toolName: string;
+    /** The tool call's provider metadata; it can carry a problem the model wrapper found in the call. */
+    providerMetadata?: Record<string, unknown>;
     requestContext?: RequestContext;
     workspace?: ToolApprovalContext['workspace'];
     actor?: ActorSignal;
@@ -127,7 +158,7 @@ export async function runBeforeApprovalChecks({
   const inputSchema = (tool as { inputSchema?: unknown } | undefined)?.inputSchema;
   const validation =
     typeof validateInput === 'function'
-      ? (validateInput as ToolInputValidator)(input)
+      ? (validateInput as ToolInputValidator)(input, { providerMetadata: context.providerMetadata })
       : inputSchema
         ? validateToolInput(inputSchema as StandardSchemaWithJSON, input, context.toolName)
         : undefined;

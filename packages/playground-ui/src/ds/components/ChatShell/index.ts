@@ -6,11 +6,12 @@ import {
   ChatShellRoot,
   ChatShellScrollButton,
   ChatShellStage,
+  ChatShellTranscript,
   ChatShellTurn,
   ChatShellViewport,
 } from './chat-shell';
 
-export type { ChatShellProps, ChatShellTurnProps } from './chat-shell';
+export type { ChatShellColumnProps, ChatShellContentProps, ChatShellProps, ChatShellTurnProps } from './chat-shell';
 
 export const ChatShell = Object.assign(ChatShellRoot, {
   Bar: ChatShellBar,
@@ -19,6 +20,7 @@ export const ChatShell = Object.assign(ChatShellRoot, {
   Dock: ChatShellDock,
   ScrollButton: ChatShellScrollButton,
   Stage: ChatShellStage,
+  Transcript: ChatShellTranscript,
   Turn: ChatShellTurn,
   Viewport: ChatShellViewport,
 });

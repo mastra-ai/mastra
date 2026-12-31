@@ -8,6 +8,7 @@
  */
 
 import { coreFeatures } from '@mastra/core/features';
+import type { RequestContext } from '@mastra/core/request-context';
 import type { Workspace, WorkspaceSkills, WorkspaceFilesystem, CompositeFilesystem } from '@mastra/core/workspace';
 
 import { HTTPException } from '../http-exception';
@@ -59,14 +60,22 @@ import {
   skillsShUpdateResponseSchema,
 } from '../schemas/workspace';
 import { createRoute } from '../server-adapter/routes/route-builder';
+import { assertStoredAgentAccess, listAgentsVisibleTo } from './agent-access';
+import { assertReadAccess } from './authorship';
 import { handleError } from './error';
+import {
+  SKILLS_SH_DIR,
+  assertSafeFilePath,
+  assertSafeSkillName,
+  fetchSkillFiles,
+  getPopularSkillsSh,
+  previewSkillsSh,
+  searchSkillsSh,
+} from './skills-sh-shared';
 
 // =============================================================================
 // Constants
 // =============================================================================
-
-/** Directory path for skills installed via skills.sh */
-const SKILLS_SH_DIR = '.agents/skills';
 
 // =============================================================================
 // Helper Functions
@@ -147,7 +156,11 @@ function requireWorkspaceV1Support(): void {
  * Backwards compatible: Falls back to searching through agents if
  * mastra.getWorkspaceById() is not available (older @mastra/core versions).
  */
-async function getWorkspaceById(mastra: any, workspaceId: string): Promise<Workspace | undefined> {
+async function getWorkspaceById(
+  mastra: any,
+  workspaceId: string,
+  requestContext: RequestContext,
+): Promise<Workspace | undefined> {
   requireWorkspaceV1Support();
 
   // Check if the global workspace matches
@@ -158,16 +171,32 @@ async function getWorkspaceById(mastra: any, workspaceId: string): Promise<Works
 
   // Try direct registry lookup if available (newer @mastra/core versions)
   if (typeof mastra.getWorkspaceById === 'function') {
+    let workspace: Workspace | undefined;
     try {
-      return mastra.getWorkspaceById(workspaceId);
+      // `optional` skips the error log on a miss; older cores ignore it and throw instead.
+      workspace = mastra.getWorkspaceById(workspaceId, { optional: true });
     } catch {
       // Workspace not found in registry
       return undefined;
     }
+    if (!workspace) return undefined;
+    // A stored agent's workspace is as private as the agent: treat it as missing for callers who can't see the agent.
+    const entry = typeof mastra.listWorkspaces === 'function' ? mastra.listWorkspaces()[workspaceId] : undefined;
+    if (entry?.source === 'agent' && entry.agentId) {
+      if (
+        !(await isAgentWorkspaceVisible(
+          mastra,
+          { agentId: entry.agentId, agentSource: entry.agentSource },
+          requestContext,
+        ))
+      )
+        return undefined;
+    }
+    return workspace;
   }
 
   // Fallback: Search through agents for the workspace (older @mastra/core versions)
-  const agents = mastra.listAgents?.() ?? {};
+  const agents = listAgentsVisibleTo(mastra.listAgents?.(), requestContext);
   for (const agent of Object.values(agents)) {
     if ((agent as any).hasOwnWorkspace?.()) {
       const agentWorkspace = await (agent as any).getWorkspace?.();
@@ -184,9 +213,49 @@ async function getWorkspaceById(mastra: any, workspaceId: string): Promise<Works
  * Get skills from a specific workspace by ID.
  * Note: getWorkspaceById already checks for workspace v1 support.
  */
-async function getSkillsById(mastra: any, workspaceId: string): Promise<WorkspaceSkills | undefined> {
-  const workspace = await getWorkspaceById(mastra, workspaceId);
+async function getSkillsById(
+  mastra: any,
+  workspaceId: string,
+  requestContext: RequestContext,
+): Promise<WorkspaceSkills | undefined> {
+  const workspace = await getWorkspaceById(mastra, workspaceId, requestContext);
   return workspace?.skills;
+}
+
+/**
+ * Agents register their workspace once used, so a registered workspace can belong to a stored agent the caller can't
+ * see. Editing a stored agent unregisters it from Mastra but leaves its workspace registered, so an agent that isn't
+ * registered is checked against its stored record. With no record, a workspace a stored agent registered is hidden:
+ * its agent was deleted, and an async workspace factory can still register it after the delete's cleanup. Lookup
+ * errors hide the workspace.
+ */
+async function isAgentWorkspaceVisible(
+  mastra: any,
+  entry: { agentId: string; agentSource?: string },
+  requestContext: RequestContext,
+): Promise<boolean> {
+  const { agentId } = entry;
+  try {
+    let agent;
+    try {
+      agent = mastra.getAgentById(agentId);
+    } catch {
+      agent = undefined;
+    }
+    if (agent) {
+      assertStoredAgentAccess({ agent, agentId, requestContext, access: 'read' });
+      return true;
+    }
+    const agentsStore = await mastra.getStorage()?.getStore('agents');
+    const record = await agentsStore?.getById(agentId);
+    if (record) {
+      assertReadAccess({ requestContext, resource: 'stored-agents', resourceId: agentId, record });
+      return true;
+    }
+    return entry.agentSource !== 'stored';
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -243,7 +312,7 @@ export const LIST_WORKSPACES_ROUTE = createRoute({
   summary: 'List all workspaces',
   description: 'Returns all workspaces from both Mastra instance and agents',
   tags: ['Workspace'],
-  handler: async ({ mastra }) => {
+  handler: async ({ mastra, requestContext }) => {
     try {
       requireWorkspaceV1Support();
 
@@ -281,6 +350,15 @@ export const LIST_WORKSPACES_ROUTE = createRoute({
           const source: 'mastra' | 'agent' = (entry as any).source ?? 'mastra';
           const agentId: string | undefined = (entry as any).agentId;
           const agentName: string | undefined = (entry as any).agentName;
+          // Agents register their workspace here once used; skip those of stored agents the caller can't see.
+          const agentSource: string | undefined = (entry as any).agentSource;
+          if (
+            source === 'agent' &&
+            agentId &&
+            !(await isAgentWorkspaceVisible(mastra, { agentId, agentSource }, requestContext))
+          ) {
+            continue;
+          }
 
           workspaces.push({
             id: ws.id,
@@ -329,7 +407,7 @@ export const LIST_WORKSPACES_ROUTE = createRoute({
           });
         }
 
-        const agents = mastra.listAgents?.() ?? {};
+        const agents = listAgentsVisibleTo(mastra.listAgents?.(), requestContext);
         for (const [agentId, agent] of Object.entries(agents)) {
           if ((agent as any).hasOwnWorkspace?.()) {
             try {
@@ -384,9 +462,9 @@ export const GET_WORKSPACE_ROUTE = createRoute({
   summary: 'Get workspace info',
   description: 'Returns information about a specific workspace and its capabilities',
   tags: ['Workspace'],
-  handler: async ({ mastra, workspaceId }) => {
+  handler: async ({ mastra, requestContext, workspaceId }) => {
     try {
-      const workspace = await getWorkspaceById(mastra, workspaceId);
+      const workspace = await getWorkspaceById(mastra, workspaceId, requestContext);
 
       if (!workspace) {
         return {
@@ -483,7 +561,7 @@ export const WORKSPACE_FS_READ_ROUTE = createRoute({
   summary: 'Read file content',
   description: 'Returns the content of a file at the specified path',
   tags: ['Workspace'],
-  handler: async ({ mastra, path, encoding, workspaceId }) => {
+  handler: async ({ mastra, requestContext, path, encoding, workspaceId }) => {
     try {
       requireWorkspaceV1Support();
 
@@ -491,7 +569,7 @@ export const WORKSPACE_FS_READ_ROUTE = createRoute({
         throw new HTTPException(400, { message: 'Path is required' });
       }
 
-      const workspace = await getWorkspaceById(mastra, workspaceId);
+      const workspace = await getWorkspaceById(mastra, workspaceId, requestContext);
       if (!workspace?.filesystem) {
         throw new HTTPException(404, { message: 'No workspace filesystem configured' });
       }
@@ -529,7 +607,7 @@ export const WORKSPACE_FS_WRITE_ROUTE = createRoute({
   summary: 'Write file content',
   description: 'Writes content to a file at the specified path. Supports base64 encoding for binary files.',
   tags: ['Workspace'],
-  handler: async ({ mastra, path, content, encoding, recursive, workspaceId }) => {
+  handler: async ({ mastra, requestContext, path, content, encoding, recursive, workspaceId }) => {
     try {
       requireWorkspaceV1Support();
 
@@ -537,7 +615,7 @@ export const WORKSPACE_FS_WRITE_ROUTE = createRoute({
         throw new HTTPException(400, { message: 'Path and content are required' });
       }
 
-      const workspace = await getWorkspaceById(mastra, workspaceId);
+      const workspace = await getWorkspaceById(mastra, workspaceId, requestContext);
       if (!workspace?.filesystem) {
         throw new HTTPException(404, { message: 'No workspace filesystem configured' });
       }
@@ -576,7 +654,7 @@ export const WORKSPACE_FS_LIST_ROUTE = createRoute({
   summary: 'List directory contents',
   description: 'Returns a list of files and directories at the specified path',
   tags: ['Workspace'],
-  handler: async ({ mastra, path, recursive, workspaceId }) => {
+  handler: async ({ mastra, requestContext, path, recursive, workspaceId }) => {
     try {
       requireWorkspaceV1Support();
 
@@ -584,7 +662,7 @@ export const WORKSPACE_FS_LIST_ROUTE = createRoute({
         throw new HTTPException(400, { message: 'Path is required' });
       }
 
-      const workspace = await getWorkspaceById(mastra, workspaceId);
+      const workspace = await getWorkspaceById(mastra, workspaceId, requestContext);
       if (!workspace?.filesystem) {
         return {
           path,
@@ -622,7 +700,7 @@ export const WORKSPACE_FS_DELETE_ROUTE = createRoute({
   summary: 'Delete file or directory',
   description: 'Deletes a file or directory at the specified path',
   tags: ['Workspace'],
-  handler: async ({ mastra, path, recursive, force, workspaceId }) => {
+  handler: async ({ mastra, requestContext, path, recursive, force, workspaceId }) => {
     try {
       requireWorkspaceV1Support();
 
@@ -630,7 +708,7 @@ export const WORKSPACE_FS_DELETE_ROUTE = createRoute({
         throw new HTTPException(400, { message: 'Path is required' });
       }
 
-      const workspace = await getWorkspaceById(mastra, workspaceId);
+      const workspace = await getWorkspaceById(mastra, workspaceId, requestContext);
       if (!workspace?.filesystem) {
         throw new HTTPException(404, { message: 'No workspace filesystem configured' });
       }
@@ -676,7 +754,7 @@ export const WORKSPACE_FS_MKDIR_ROUTE = createRoute({
   summary: 'Create directory',
   description: 'Creates a directory at the specified path',
   tags: ['Workspace'],
-  handler: async ({ mastra, path, recursive, workspaceId }) => {
+  handler: async ({ mastra, requestContext, path, recursive, workspaceId }) => {
     try {
       requireWorkspaceV1Support();
 
@@ -684,7 +762,7 @@ export const WORKSPACE_FS_MKDIR_ROUTE = createRoute({
         throw new HTTPException(400, { message: 'Path is required' });
       }
 
-      const workspace = await getWorkspaceById(mastra, workspaceId);
+      const workspace = await getWorkspaceById(mastra, workspaceId, requestContext);
       if (!workspace?.filesystem) {
         throw new HTTPException(404, { message: 'No workspace filesystem configured' });
       }
@@ -717,7 +795,7 @@ export const WORKSPACE_FS_STAT_ROUTE = createRoute({
   summary: 'Get file/directory info',
   description: 'Returns metadata about a file or directory',
   tags: ['Workspace'],
-  handler: async ({ mastra, path, workspaceId }) => {
+  handler: async ({ mastra, requestContext, path, workspaceId }) => {
     try {
       requireWorkspaceV1Support();
 
@@ -725,7 +803,7 @@ export const WORKSPACE_FS_STAT_ROUTE = createRoute({
         throw new HTTPException(400, { message: 'Path is required' });
       }
 
-      const workspace = await getWorkspaceById(mastra, workspaceId);
+      const workspace = await getWorkspaceById(mastra, workspaceId, requestContext);
       if (!workspace?.filesystem) {
         throw new HTTPException(404, { message: 'No workspace filesystem configured' });
       }
@@ -767,7 +845,7 @@ export const WORKSPACE_SEARCH_ROUTE = createRoute({
   summary: 'Search workspace content',
   description: 'Searches across indexed workspace content using BM25, vector, or hybrid search',
   tags: ['Workspace'],
-  handler: async ({ mastra, query, topK, mode, minScore, workspaceId }) => {
+  handler: async ({ mastra, requestContext, query, topK, mode, minScore, workspaceId }) => {
     try {
       requireWorkspaceV1Support();
 
@@ -775,7 +853,7 @@ export const WORKSPACE_SEARCH_ROUTE = createRoute({
         throw new HTTPException(400, { message: 'Search query is required' });
       }
 
-      const workspace = await getWorkspaceById(mastra, workspaceId);
+      const workspace = await getWorkspaceById(mastra, workspaceId, requestContext);
       if (!workspace) {
         return {
           results: [],
@@ -839,7 +917,7 @@ export const WORKSPACE_INDEX_ROUTE = createRoute({
   summary: 'Index content for search',
   description: 'Indexes content for later search operations',
   tags: ['Workspace'],
-  handler: async ({ mastra, path, content, metadata, workspaceId }) => {
+  handler: async ({ mastra, requestContext, path, content, metadata, workspaceId }) => {
     try {
       requireWorkspaceV1Support();
 
@@ -847,7 +925,7 @@ export const WORKSPACE_INDEX_ROUTE = createRoute({
         throw new HTTPException(400, { message: 'Path and content are required' });
       }
 
-      const workspace = await getWorkspaceById(mastra, workspaceId);
+      const workspace = await getWorkspaceById(mastra, workspaceId, requestContext);
       if (!workspace) {
         throw new HTTPException(404, { message: 'No workspace configured' });
       }
@@ -889,7 +967,7 @@ export const WORKSPACE_LIST_SKILLS_ROUTE = createRoute({
     try {
       requireWorkspaceV1Support();
 
-      const workspace = await getWorkspaceById(mastra, workspaceId);
+      const workspace = await getWorkspaceById(mastra, workspaceId, requestContext);
       const skills = workspace?.skills;
       if (!skills) {
         return { skills: [], isSkillsConfigured: false };
@@ -965,7 +1043,7 @@ export const WORKSPACE_GET_SKILL_ROUTE = createRoute({
       // Use the optional ?path= query param for disambiguation, otherwise fall back to name
       const identifier = path ?? skillName;
 
-      const skills = await getSkillsById(mastra, workspaceId);
+      const skills = await getSkillsById(mastra, workspaceId, requestContext);
       if (!skills) {
         throw new HTTPException(404, { message: 'No workspace with skills configured' });
       }
@@ -1018,7 +1096,7 @@ export const WORKSPACE_LIST_SKILL_REFERENCES_ROUTE = createRoute({
       // Use the optional ?path= query param for disambiguation, otherwise fall back to name
       const identifier = path ?? skillName;
 
-      const skills = await getSkillsById(mastra, workspaceId);
+      const skills = await getSkillsById(mastra, workspaceId, requestContext);
       if (!skills) {
         throw new HTTPException(404, { message: 'No workspace with skills configured' });
       }
@@ -1060,7 +1138,7 @@ export const WORKSPACE_GET_SKILL_REFERENCE_ROUTE = createRoute({
       // Use the optional ?path= query param for disambiguation, otherwise fall back to name
       const identifier = skillPath ?? skillName;
 
-      const skills = await getSkillsById(mastra, workspaceId);
+      const skills = await getSkillsById(mastra, workspaceId, requestContext);
       if (!skills) {
         throw new HTTPException(404, { message: 'No workspace with skills configured' });
       }
@@ -1117,7 +1195,7 @@ export const WORKSPACE_SEARCH_SKILLS_ROUTE = createRoute({
         throw new HTTPException(400, { message: 'Search query is required' });
       }
 
-      const skills = await getSkillsById(mastra, workspaceId);
+      const skills = await getSkillsById(mastra, workspaceId, requestContext);
       if (!skills) {
         return {
           results: [],
@@ -1160,8 +1238,6 @@ export const WORKSPACE_SEARCH_SKILLS_ROUTE = createRoute({
 // skills.sh Proxy Routes
 // =============================================================================
 
-const SKILLS_SH_API_URL = 'https://skills-api-production.up.railway.app';
-
 export const WORKSPACE_SKILLS_SH_SEARCH_ROUTE = createRoute({
   method: 'GET',
   path: '/workspaces/:workspaceId/skills-sh/search',
@@ -1174,41 +1250,7 @@ export const WORKSPACE_SKILLS_SH_SEARCH_ROUTE = createRoute({
   tags: ['Workspace', 'Skills'],
   handler: async ({ q, limit }) => {
     try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 10000);
-
-      const url = `${SKILLS_SH_API_URL}/api/skills?query=${encodeURIComponent(q)}&pageSize=${limit}`;
-      const response = await fetch(url, { signal: controller.signal });
-      clearTimeout(timeoutId);
-
-      if (!response.ok) {
-        throw new HTTPException(502, {
-          message: `Skills API error: ${response.status} ${response.statusText}`,
-        });
-      }
-
-      const data = (await response.json()) as {
-        skills: Array<{
-          skillId: string;
-          name: string;
-          installs: number;
-          source: string;
-          owner: string;
-          repo: string;
-          githubUrl: string;
-          displayName: string;
-        }>;
-        total: number;
-        page: number;
-        pageSize: number;
-        totalPages: number;
-      };
-      return {
-        query: q,
-        searchType: 'query',
-        skills: data.skills.map(s => ({ id: s.skillId, name: s.name, installs: s.installs, topSource: s.source })),
-        count: data.total,
-      };
+      return await searchSkillsSh({ q, limit });
     } catch (error) {
       if (error instanceof HTTPException) {
         throw error;
@@ -1230,39 +1272,7 @@ export const WORKSPACE_SKILLS_SH_POPULAR_ROUTE = createRoute({
   tags: ['Workspace', 'Skills'],
   handler: async ({ limit, offset }) => {
     try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 10000);
-
-      const page = offset > 0 ? Math.floor(offset / limit) + 1 : 1;
-      const url = `${SKILLS_SH_API_URL}/api/skills/top?pageSize=${limit}&page=${page}`;
-      const response = await fetch(url, { signal: controller.signal });
-      clearTimeout(timeoutId);
-
-      if (!response.ok) {
-        throw new HTTPException(502, {
-          message: `Skills API error: ${response.status} ${response.statusText}`,
-        });
-      }
-
-      const data = (await response.json()) as {
-        skills: Array<{
-          skillId: string;
-          name: string;
-          installs: number;
-          source: string;
-          owner: string;
-          repo: string;
-          githubUrl: string;
-          displayName: string;
-        }>;
-        total: number;
-      };
-      return {
-        skills: data.skills.map(s => ({ id: s.skillId, name: s.name, installs: s.installs, topSource: s.source })),
-        count: data.total,
-        limit,
-        offset,
-      };
+      return await getPopularSkillsSh({ limit, offset });
     } catch (error) {
       if (error instanceof HTTPException) {
         throw error;
@@ -1271,84 +1281,6 @@ export const WORKSPACE_SKILLS_SH_POPULAR_ROUTE = createRoute({
     }
   },
 });
-
-// =============================================================================
-// Skills API helpers
-// =============================================================================
-
-/**
- * Validate skill name to prevent path traversal attacks.
- * Only allows alphanumeric characters, hyphens, and underscores.
- */
-const SKILL_NAME_REGEX = /^[a-z0-9][a-z0-9-_]*$/i;
-
-function assertSafeSkillName(name: string): string {
-  if (!SKILL_NAME_REGEX.test(name)) {
-    throw new HTTPException(400, {
-      message: `Invalid skill name "${name}". Names must start with alphanumeric and contain only letters, numbers, hyphens, and underscores.`,
-    });
-  }
-  return name;
-}
-
-/**
- * Validate that a file path is safe (no traversal, no absolute paths).
- * Prevents malicious API responses from writing files outside the skill directory.
- */
-function assertSafeFilePath(filePath: string): string {
-  // Reject absolute paths
-  if (filePath.startsWith('/') || /^[a-zA-Z]:/.test(filePath)) {
-    throw new HTTPException(400, {
-      message: `Invalid file path "${filePath}". Absolute paths are not allowed.`,
-    });
-  }
-  // Reject path traversal attempts
-  const segments = filePath.split('/');
-  for (const segment of segments) {
-    if (segment === '..' || segment === '.') {
-      throw new HTTPException(400, {
-        message: `Invalid file path "${filePath}". Path traversal is not allowed.`,
-      });
-    }
-  }
-  return filePath;
-}
-
-interface SkillFileEntry {
-  path: string;
-  content: string;
-  encoding: 'utf-8' | 'base64';
-}
-
-interface SkillFilesResponse {
-  skillId: string;
-  owner: string;
-  repo: string;
-  branch: string;
-  files: SkillFileEntry[];
-}
-
-/**
- * Fetch skill files from the Skills API.
- * Returns all files for a skill with their content.
- */
-async function fetchSkillFiles(owner: string, repo: string, skillName: string): Promise<SkillFilesResponse | null> {
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 30000); // 30s for file downloads
-
-  const url = `${SKILLS_SH_API_URL}/api/skills/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${encodeURIComponent(skillName)}/files`;
-  const response = await fetch(url, { signal: controller.signal });
-  clearTimeout(timeoutId);
-
-  if (!response.ok) {
-    if (response.status === 404) {
-      return null;
-    }
-    throw new Error(`Skills API error: ${response.status} ${response.statusText}`);
-  }
-
-  return (await response.json()) as SkillFilesResponse;
-}
 
 // =============================================================================
 // skills.sh Preview Route
@@ -1366,29 +1298,7 @@ export const WORKSPACE_SKILLS_SH_PREVIEW_ROUTE = createRoute({
   tags: ['Workspace', 'Skills'],
   handler: async ({ owner, repo, path: skillName }) => {
     try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 10000);
-
-      const url = `${SKILLS_SH_API_URL}/api/skills/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${encodeURIComponent(skillName)}/content`;
-      const response = await fetch(url, { signal: controller.signal });
-      clearTimeout(timeoutId);
-
-      if (!response.ok) {
-        throw new HTTPException(404, {
-          message: `Could not find skill "${skillName}" for ${owner}/${repo}`,
-        });
-      }
-
-      const data = (await response.json()) as { instructions: string; raw: string };
-      const content = data.instructions || data.raw || '';
-
-      if (!content) {
-        throw new HTTPException(404, {
-          message: `No content available for skill "${skillName}"`,
-        });
-      }
-
-      return { content };
+      return await previewSkillsSh({ owner, repo, skillName });
     } catch (error) {
       if (error instanceof HTTPException) {
         throw error;
@@ -1412,11 +1322,11 @@ export const WORKSPACE_SKILLS_SH_INSTALL_ROUTE = createRoute({
   summary: 'Install skill from Skills API',
   description: 'Installs a skill by fetching files from the Skills API and writing to workspace filesystem.',
   tags: ['Workspace', 'Skills'],
-  handler: async ({ mastra, workspaceId, owner, repo, skillName, mount }) => {
+  handler: async ({ mastra, requestContext, workspaceId, owner, repo, skillName, mount }) => {
     try {
       requireWorkspaceV1Support();
 
-      const workspace = await getWorkspaceById(mastra, workspaceId);
+      const workspace = await getWorkspaceById(mastra, workspaceId, requestContext);
       if (!workspace) {
         throw new HTTPException(404, { message: 'Workspace not found' });
       }
@@ -1465,8 +1375,7 @@ export const WORKSPACE_SKILLS_SH_INSTALL_ROUTE = createRoute({
           }
         }
 
-        const content = file.encoding === 'base64' ? Buffer.from(file.content, 'base64') : file.content;
-        await workspace.filesystem.writeFile(filePath, content);
+        await workspace.filesystem.writeFile(filePath, file.content);
         filesWritten++;
       }
 
@@ -1475,7 +1384,6 @@ export const WORKSPACE_SKILLS_SH_INSTALL_ROUTE = createRoute({
         skillName: result.skillId,
         owner: result.owner,
         repo: result.repo,
-        branch: result.branch,
         installedAt: new Date().toISOString(),
       };
       await workspace.filesystem.writeFile(`${installPath}/.meta.json`, JSON.stringify(metadata, null, 2));
@@ -1514,7 +1422,6 @@ interface SkillMetaFile {
   skillName: string;
   owner: string;
   repo: string;
-  branch: string;
   installedAt: string;
 }
 
@@ -1528,11 +1435,11 @@ export const WORKSPACE_SKILLS_SH_REMOVE_ROUTE = createRoute({
   summary: 'Remove an installed skill',
   description: 'Removes an installed skill by deleting its directory. Does not require sandbox.',
   tags: ['Workspace', 'Skills'],
-  handler: async ({ mastra, workspaceId, skillName }) => {
+  handler: async ({ mastra, requestContext, workspaceId, skillName }) => {
     try {
       requireWorkspaceV1Support();
 
-      const workspace = await getWorkspaceById(mastra, workspaceId);
+      const workspace = await getWorkspaceById(mastra, workspaceId, requestContext);
       if (!workspace) {
         throw new HTTPException(404, { message: 'Workspace not found' });
       }
@@ -1601,11 +1508,11 @@ export const WORKSPACE_SKILLS_SH_UPDATE_ROUTE = createRoute({
   description:
     'Updates installed skills by re-fetching from GitHub. Specify skillName to update one, or omit to update all.',
   tags: ['Workspace', 'Skills'],
-  handler: async ({ mastra, workspaceId, skillName }) => {
+  handler: async ({ mastra, requestContext, workspaceId, skillName }) => {
     try {
       requireWorkspaceV1Support();
 
-      const workspace = await getWorkspaceById(mastra, workspaceId);
+      const workspace = await getWorkspaceById(mastra, workspaceId, requestContext);
       if (!workspace) {
         throw new HTTPException(404, { message: 'Workspace not found' });
       }
@@ -1722,15 +1629,13 @@ export const WORKSPACE_SKILLS_SH_UPDATE_ROUTE = createRoute({
               }
             }
 
-            const content = file.encoding === 'base64' ? Buffer.from(file.content, 'base64') : file.content;
-            await workspace.filesystem.writeFile(filePath, content);
+            await workspace.filesystem.writeFile(filePath, file.content);
             filesWritten++;
           }
 
           // Update metadata with new install time and branch
           const updatedMeta: SkillMetaFile = {
             ...meta,
-            branch: fetchResult.branch,
             installedAt: new Date().toISOString(),
           };
           await workspace.filesystem.writeFile(metaPath, JSON.stringify(updatedMeta, null, 2));

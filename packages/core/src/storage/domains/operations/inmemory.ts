@@ -12,6 +12,8 @@ export class StoreOperationsInMemory extends StoreOperations {
   constructor() {
     super();
     this.data = {
+      mastra_vault_sessions: new Map(),
+      mastra_vault_grants: new Map(),
       mastra_workflow_snapshot: new Map(),
       mastra_messages: new Map(),
       mastra_threads: new Map(),

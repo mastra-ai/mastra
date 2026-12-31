@@ -1,9 +1,21 @@
-import type { StepFlowEntry, Workflow } from '../..';
 import type { Mastra } from '../../../mastra';
 import type { StepExecutionParentWorkflow } from '../../../worker/types';
+import type { StepFlowEntry, Workflow } from '../../index';
 import { getEntryId, getEntryWorkflow } from '../../step-entry';
 import type { SingleStepEntry } from '../../types';
 import { isSingleStepEntry } from '../../utils';
+
+/**
+ * Whether a `workflow.end` paused the run. `workflowStatus` is the status `endWorkflow` ended
+ * the run with; an event published by a process that predates it falls back to that process's own rule.
+ */
+export function endedPaused(
+  endData: { workflowStatus?: string; perStep?: boolean; prevResult?: { status?: string } },
+  perStep = endData.perStep,
+): boolean {
+  if (endData.workflowStatus !== undefined) return endData.workflowStatus === 'paused';
+  return endData.prevResult?.status === 'paused' || !!perStep;
+}
 
 export function getNestedWorkflow(
   mastra: Mastra,

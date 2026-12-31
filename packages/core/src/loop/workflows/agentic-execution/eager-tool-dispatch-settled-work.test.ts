@@ -221,11 +221,16 @@ describe('eager tool dispatch — result reuse and caller cancellation', () => {
       },
     });
 
-    const stream = await createAgent(model, executions, { retry: true, settled }).stream('go', {
-      // Retry steps do not count against maxSteps, so a stop condition that counts
-      // every step is what ends the run before the replacement attempt.
-      stopWhen: ({ steps }) => steps.length >= 1,
+    // The caller cancels while the retry is being decided, so the replacement attempt never runs.
+    const abortController = new AbortController();
+    const stream = await createAgent(model, executions, {
+      retry: true,
+      settled,
+      onAPIError: () => abortController.abort(),
+    }).stream('go', {
+      maxSteps: 3,
       eagerToolExecution: true,
+      abortSignal: abortController.signal,
     });
     await drain(stream);
 
@@ -246,11 +251,16 @@ describe('eager tool dispatch — result reuse and caller cancellation', () => {
         }),
     });
 
-    const stream = await createAgent(model, executions, { retry: true, settled }).stream('go', {
-      // Retry steps do not count against maxSteps, so a stop condition that counts
-      // every step is what ends the run before the replacement attempt.
-      stopWhen: ({ steps }) => steps.length >= 1,
+    // The caller cancels while the retry is being decided, so the replacement attempt never runs.
+    const abortController = new AbortController();
+    const stream = await createAgent(model, executions, {
+      retry: true,
+      settled,
+      onAPIError: () => abortController.abort(),
+    }).stream('go', {
+      maxSteps: 3,
       eagerToolExecution: true,
+      abortSignal: abortController.signal,
       transform: {
         targets: ['transcript'],
         transformToolPayload: ctx => `[redacted ${ctx.phase}]`,
@@ -790,6 +800,71 @@ describe('eager tool dispatch — result reuse and caller cancellation', () => {
     for await (const chunk of stream.fullStream) types.push((chunk as { type: string }).type);
 
     expect(attempts).toBe(1);
+    expect(types).toContain('tool-call-suspended');
+    expect(effects).toEqual(['pre-a']);
+  });
+
+  it('never repeats pre-suspend work when processOutputStream asks for a retry', async () => {
+    const effects: string[] = [];
+    let attempts = 0;
+    const model = new MockLanguageModelV2({
+      doStream: async () => {
+        attempts += 1;
+        const first = attempts === 1;
+        return toolCallThen(async controller => {
+          // Time for an early-started body to reach its suspend.
+          await new Promise(resolve => setTimeout(resolve, 50));
+          if (first) {
+            controller.enqueue({ type: 'text-start', id: 't' });
+            controller.enqueue({ type: 'text-delta', id: 't', delta: 'rejected' });
+            controller.enqueue({ type: 'text-end', id: 't' });
+          }
+          controller.enqueue({
+            type: 'finish',
+            finishReason: 'tool-calls',
+            usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+          });
+          controller.close();
+        });
+      },
+    });
+    const agent = new Agent({
+      id: 'eager-stream-retry-agent',
+      name: 'Eager stream retry agent',
+      instructions: 'Call tool-a.',
+      model,
+      maxProcessorRetries: 1,
+      outputProcessors: [
+        {
+          id: 'reject-text',
+          processOutputStream: async ({ part, abort }) => {
+            if (part.type === 'text-delta') abort('No text', { retry: true });
+            return part;
+          },
+        },
+      ],
+      tools: {
+        'tool-a': createTool({
+          id: 'tool-a',
+          description: 'Does work, then suspends at runtime',
+          inputSchema: z.object({ value: z.string() }),
+          execute: async ({ value }, options?: any) => {
+            if (options?.agent?.resumeData === undefined) {
+              effects.push(`pre-${value}`);
+              await options?.agent?.suspend?.({ reason: 'needs input' });
+            }
+            return { value };
+          },
+        }),
+      },
+    });
+    new Mastra({ agents: { agent }, logger: false, storage: new InMemoryStore() });
+
+    const stream = await agent.stream('go', { maxSteps: 3, eagerToolExecution: true });
+    const types: string[] = [];
+    for await (const chunk of stream.fullStream) types.push((chunk as { type: string }).type);
+
+    expect(attempts).toBe(2);
     expect(types).toContain('tool-call-suspended');
     expect(effects).toEqual(['pre-a']);
   });

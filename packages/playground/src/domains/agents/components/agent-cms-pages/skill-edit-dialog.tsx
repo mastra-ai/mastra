@@ -1,10 +1,29 @@
 import type { StoredSkillResponse } from '@mastra/client-js';
 import { Button } from '@mastra/playground-ui/components/Button';
+import {
+  Drawer,
+  DrawerBody,
+  DrawerContent,
+  DrawerDescription,
+  DrawerFooter,
+  DrawerHeader,
+  DrawerInteractive,
+  DrawerTitle,
+} from '@mastra/playground-ui/components/Drawer';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@mastra/playground-ui/components/Select';
-import { SideDialog } from '@mastra/playground-ui/components/SideDialog';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@mastra/playground-ui/components/Tooltip';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { SkillSimpleForm } from '@mastra/playground-ui/domains/skills/skill-simple-form';
+import { IconCheckmark2Medium } from '@mastra/playground-ui/icons/central/IconCheckmark2Medium';
+import { IconChevronDownMedium } from '@mastra/playground-ui/icons/central/IconChevronDownMedium';
+import { IconChevronRightMedium } from '@mastra/playground-ui/icons/central/IconChevronRightMedium';
+import { IconExclamationTriangle } from '@mastra/playground-ui/icons/central/IconExclamationTriangle';
+import { IconGlobe } from '@mastra/playground-ui/icons/central/IconGlobe';
+import { IconLock } from '@mastra/playground-ui/icons/central/IconLock';
+import { IconPencil } from '@mastra/playground-ui/icons/central/IconPencil';
+
+import { IconSettingsSliderHor } from '@mastra/playground-ui/icons/central/IconSettingsSliderHor';
+import { IconSquareBehindSquare1 } from '@mastra/playground-ui/icons/central/IconSquareBehindSquare1';
 import { Icon } from '@mastra/playground-ui/icons/Icon';
 import { SkillIcon } from '@mastra/playground-ui/icons/SkillIcon';
 import { controlStateColorTransition } from '@mastra/playground-ui/primitives/transitions';
@@ -13,20 +32,8 @@ import { cn } from '@mastra/playground-ui/utils/cn';
 import { toast } from '@mastra/playground-ui/utils/toast';
 import { useAuthCapabilities } from '@mastra/react/hooks/auth';
 import { useWorkspaceInfo, useStoredWorkspaces } from '@mastra/react/hooks/workspace';
-import {
-  AlertTriangle,
-  ChevronDown,
-  ChevronRight,
-  CopyIcon,
-  Globe,
-  LockIcon,
-  Pencil,
-  Settings2,
-  Check,
-} from 'lucide-react';
 import { nanoid } from 'nanoid';
 import { useState, useCallback, useEffect, useMemo, useRef } from 'react';
-
 import { useCreateSkill } from '../../hooks/use-create-skill';
 import { useUpdateSkill } from '../../hooks/use-update-skill';
 import type { InMemoryFileNode } from '../agent-edit-page/utils/form-validation';
@@ -116,6 +123,8 @@ export function SkillEditDialog({
   const isOwner = !skill || !currentUserId || skill.authorId === currentUserId;
   const isViewMode = isExistingSkill && !isEditing;
   const isReadOnly = isViewMode || !isOwner;
+  const canEdit = isViewMode && isOwner;
+  const canCopy = isViewMode && !isOwner && onCopy && skill;
   const hasFields = !!(name.trim() || description.trim() || instructions.trim());
 
   // Reset state when dialog opens/closes or skill changes
@@ -263,221 +272,233 @@ export function SkillEditDialog({
   const dialogTitle = isExistingSkill ? (isEditing ? 'Edit Skill' : 'Skill Details') : 'Add Skill';
 
   return (
-    <SideDialog
-      dialogTitle={dialogTitle}
-      dialogDescription={isExistingSkill ? 'View or edit skill details' : 'Describe what your skill should do'}
-      isOpen={isOpen}
-      onClose={onClose}
-      className="h-full"
+    <Drawer
+      side="right"
+      variant="floating"
+      overlay="visible"
+      size="lg"
+      open={isOpen}
+      onOpenChange={open => {
+        if (!open) onClose();
+      }}
     >
-      <SideDialog.Top>
-        <SideDialog.Heading as="h2" className="flex-1 items-center">
-          {dialogTitle}
-          {isViewMode && skill?.visibility === 'private' && (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <span className="shrink-0 text-muted-foreground" aria-label="Private skill">
-                  <Icon size="xs">
-                    <LockIcon />
-                  </Icon>
-                </span>
-              </TooltipTrigger>
-              <TooltipContent>Only visible to you</TooltipContent>
-            </Tooltip>
-          )}
-        </SideDialog.Heading>
-        <div className="mr-6 flex items-center gap-2">
-          {isViewMode && isOwner && (
-            <Button size="sm" onClick={() => setIsEditing(true)} icon={<Pencil />}>
-              Edit
-            </Button>
-          )}
-          {isViewMode && !isOwner && onCopy && skill && (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button size="sm" onClick={() => onCopy(skill)} icon={<CopyIcon />}>
-                  Copy
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent>Make your own private copy you can edit</TooltipContent>
-            </Tooltip>
-          )}
-          {!isReadOnly && (
-            <>
-              {authEnabled && (
-                <Select value={visibility} onValueChange={next => setVisibility(next)}>
-                  <SelectTrigger size="sm" aria-label="Visibility" className="w-fit gap-1.5">
-                    <SelectValue placeholder="Visibility" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="private">
-                      <span className="flex items-center gap-2">
-                        <LockIcon className="h-3.5 w-3.5" />
-                        Private
-                      </span>
-                    </SelectItem>
-                    <SelectItem value="public">
-                      <span className="flex items-center gap-2">
-                        <Globe className="h-3.5 w-3.5" />
-                        Public
-                      </span>
-                    </SelectItem>
-                  </SelectContent>
-                </Select>
+      <DrawerContent>
+        <DrawerHeader divided>
+          <DrawerTitle>
+            <span className="flex items-center gap-2">
+              {dialogTitle}
+              {isViewMode && skill?.visibility === 'private' && (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <span className="shrink-0 self-center text-muted-foreground" aria-label="Private skill">
+                      <Icon size="xs">
+                        <IconLock />
+                      </Icon>
+                    </span>
+                  </TooltipTrigger>
+                  <TooltipContent>Only visible to you</TooltipContent>
+                </Tooltip>
               )}
-              <Button
-                icon={isExistingSkill ? <Check /> : <SkillIcon />}
-                variant="primary"
-                size="sm"
-                onClick={handleSave}
-                disabled={!name.trim() || isPending}
-              >
-                {isPending ? 'Saving...' : isExistingSkill ? 'Save' : 'Create'}
-              </Button>
-            </>
-          )}
-        </div>
-      </SideDialog.Top>
+            </span>
+          </DrawerTitle>
+          <DrawerDescription>
+            {isExistingSkill ? 'View or edit skill details' : 'Describe what your skill should do'}
+          </DrawerDescription>
+        </DrawerHeader>
+        <DrawerInteractive render={<DrawerBody />}>
+          {isReadOnly ? (
+            /* View mode — just show the form */
+            <SkillSimpleForm
+              name={name}
+              onNameChange={handleNameChange}
+              description={description}
+              onDescriptionChange={setDescription}
+              instructions={instructions}
+              onInstructionsChange={handleInstructionsChange}
+              readOnly
+            />
+          ) : (
+            /* Create/Edit mode — single scrollable column: chat on top, form below */
+            <div className="flex flex-col gap-4">
+              {/* Chat section — always on top */}
+              <AgentColorProvider agentId={skill?.id ?? chatSessionKey}>
+                <SkillChatComposer
+                  sessionKey={chatSessionKey}
+                  hasFields={hasFields}
+                  onFieldsPopulated={handleFieldsPopulated}
+                  formState={{ name, description, instructions }}
+                  onNameChange={handleNameChange}
+                  onDescriptionChange={setDescription}
+                  onInstructionsChange={handleInstructionsChange}
+                />
+              </AgentColorProvider>
 
-      <SideDialog.Content className="h-full overflow-y-auto">
-        {isReadOnly ? (
-          /* View mode — just show the form */
-          <SkillSimpleForm
-            name={name}
-            onNameChange={handleNameChange}
-            description={description}
-            onDescriptionChange={setDescription}
-            instructions={instructions}
-            onInstructionsChange={handleInstructionsChange}
-            readOnly
-          />
-        ) : (
-          /* Create/Edit mode — single scrollable column: chat on top, form below */
-          <div className="flex flex-col gap-4">
-            {/* Chat section — always on top */}
-            <AgentColorProvider agentId={skill?.id ?? chatSessionKey}>
-              <SkillChatComposer
-                sessionKey={chatSessionKey}
-                hasFields={hasFields}
-                onFieldsPopulated={handleFieldsPopulated}
-                formState={{ name, description, instructions }}
-                onNameChange={handleNameChange}
-                onDescriptionChange={setDescription}
-                onInstructionsChange={handleInstructionsChange}
-              />
-            </AgentColorProvider>
-
-            {/* Form section — revealed after agent populates or user expands */}
-            {showForm ? (
-              <div className="border-t border-border pt-4">
-                <button
-                  onClick={() => setShowForm(false)}
-                  className={cn('mb-3 flex items-center gap-1.5', quietTextHover, controlStateColorTransition)}
-                >
-                  <ChevronDown className="h-3 w-3" />
-                  <Txt as="span" variant="caption" className="block">
-                    Hide skill details
-                  </Txt>
-                </button>
-
-                {isAdmin && (!hasFilesystem || !workspaceId) && (
-                  <div className="mb-4 flex items-start gap-2 rounded-lg bg-warning-subtle p-3 text-warning-subtle-foreground">
-                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-                    <Txt as="span" variant="caption">
-                      {!workspaceId
-                        ? 'No workspace available. The skill will be saved to the database only.'
-                        : hasDynamicFilesystem
-                          ? "This workspace resolves its filesystem per request, so skill files can't be written to it. The skill will be saved to the database only."
-                          : 'No workspace filesystem configured. The skill will be saved to the database only.'}
+              {/* Form section — revealed after agent populates or user expands */}
+              {showForm ? (
+                <div className="border-t border-border pt-4">
+                  <button
+                    onClick={() => setShowForm(false)}
+                    className={cn('mb-3 flex items-center gap-1.5', quietTextHover, controlStateColorTransition)}
+                  >
+                    <IconChevronDownMedium className="size-icon-xs" />
+                    <Txt as="span" variant="caption" className="block">
+                      Hide skill details
                     </Txt>
-                  </div>
-                )}
+                  </button>
 
-                {mode === 'simple' ? (
-                  <>
-                    <SkillSimpleForm
-                      name={name}
-                      onNameChange={handleNameChange}
-                      description={description}
-                      onDescriptionChange={setDescription}
-                      instructions={instructions}
-                      onInstructionsChange={handleInstructionsChange}
-                    />
+                  {isAdmin && (!hasFilesystem || !workspaceId) && (
+                    <div className="mb-4 flex items-start gap-2 rounded-lg bg-warning-subtle p-3 text-warning-subtle-foreground">
+                      <IconExclamationTriangle className="mt-0.5 size-icon-md shrink-0" />
+                      <Txt as="span" variant="caption">
+                        {!workspaceId
+                          ? 'No workspace available. The skill will be saved to the database only.'
+                          : hasDynamicFilesystem
+                            ? "This workspace resolves its filesystem per request, so skill files can't be written to it. The skill will be saved to the database only."
+                            : 'No workspace filesystem configured. The skill will be saved to the database only.'}
+                      </Txt>
+                    </div>
+                  )}
 
-                    {isAdmin && (
-                      <button
-                        onClick={() => {
-                          // Ensure file tree has latest instructions before switching
-                          const hasStructure = files.some(n => n.id === 'root');
-                          if (!hasStructure && name.trim()) {
-                            setFiles(
-                              instructions
-                                ? updateNodeContent(createInitialStructure(name), 'skill-md', instructions)
-                                : createInitialStructure(name),
-                            );
-                          } else if (hasStructure && instructions) {
-                            setFiles(prev => updateNodeContent(prev, 'skill-md', instructions));
-                          }
-                          setMode('advanced');
-                        }}
-                        className={cn('mt-3 flex items-center gap-1.5', quietTextHover, controlStateColorTransition)}
-                      >
-                        <Settings2 className="h-3.5 w-3.5" />
-                        <Txt as="span" variant="caption" className="block">
-                          Advanced mode
-                        </Txt>
-                        <ChevronRight className="h-3 w-3" />
-                      </button>
-                    )}
-                  </>
-                ) : (
-                  <>
-                    {isAdmin && (
-                      <button
-                        onClick={() => {
-                          // Pull SKILL.md edits back into the simple form
-                          const extracted = extractSkillInstructions(files);
-                          if (extracted) {
-                            setInstructions(extracted);
-                          }
-                          setMode('simple');
-                        }}
-                        className={cn('mb-3 flex items-center gap-1.5', quietTextHover, controlStateColorTransition)}
-                      >
-                        <Pencil className="h-3.5 w-3.5" />
-                        <Txt as="span" variant="caption" className="block">
-                          Simple mode
-                        </Txt>
-                        <ChevronRight className="h-3 w-3" />
-                      </button>
-                    )}
-                    <SkillFolder
-                      files={files}
-                      onChange={handleFilesChange}
-                      readOnly={false}
-                      workspaceId={workspaceId}
-                      setWorkspaceId={setWorkspaceId}
-                      workspaceOptions={workspaceOptions}
-                    />
-                  </>
-                )}
-              </div>
-            ) : (
-              <div className="border-t border-border pt-3">
-                <button
-                  onClick={() => setShowForm(true)}
-                  className={cn('flex items-center gap-1.5', quietTextHover, controlStateColorTransition)}
-                >
-                  <ChevronRight className="h-3 w-3" />
-                  <Txt as="span" variant="caption" className="block">
-                    {hasFields ? 'Show skill details' : 'or fill in manually'}
-                  </Txt>
-                </button>
-              </div>
+                  {mode === 'simple' ? (
+                    <>
+                      <SkillSimpleForm
+                        name={name}
+                        onNameChange={handleNameChange}
+                        description={description}
+                        onDescriptionChange={setDescription}
+                        instructions={instructions}
+                        onInstructionsChange={handleInstructionsChange}
+                      />
+
+                      {isAdmin && (
+                        <button
+                          onClick={() => {
+                            // Ensure file tree has latest instructions before switching
+                            const hasStructure = files.some(n => n.id === 'root');
+                            if (!hasStructure && name.trim()) {
+                              setFiles(
+                                instructions
+                                  ? updateNodeContent(createInitialStructure(name), 'skill-md', instructions)
+                                  : createInitialStructure(name),
+                              );
+                            } else if (hasStructure && instructions) {
+                              setFiles(prev => updateNodeContent(prev, 'skill-md', instructions));
+                            }
+                            setMode('advanced');
+                          }}
+                          className={cn('mt-3 flex items-center gap-1.5', quietTextHover, controlStateColorTransition)}
+                        >
+                          <IconSettingsSliderHor className="size-icon-sm" />
+                          <Txt as="span" variant="caption" className="block">
+                            Advanced mode
+                          </Txt>
+                          <IconChevronRightMedium className="size-icon-xs" />
+                        </button>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      {isAdmin && (
+                        <button
+                          onClick={() => {
+                            // Pull SKILL.md edits back into the simple form
+                            const extracted = extractSkillInstructions(files);
+                            if (extracted) {
+                              setInstructions(extracted);
+                            }
+                            setMode('simple');
+                          }}
+                          className={cn('mb-3 flex items-center gap-1.5', quietTextHover, controlStateColorTransition)}
+                        >
+                          <IconPencil className="size-icon-sm" />
+                          <Txt as="span" variant="caption" className="block">
+                            Simple mode
+                          </Txt>
+                          <IconChevronRightMedium className="size-icon-xs" />
+                        </button>
+                      )}
+                      <SkillFolder
+                        files={files}
+                        onChange={handleFilesChange}
+                        readOnly={false}
+                        workspaceId={workspaceId}
+                        setWorkspaceId={setWorkspaceId}
+                        workspaceOptions={workspaceOptions}
+                      />
+                    </>
+                  )}
+                </div>
+              ) : (
+                <div className="border-t border-border pt-3">
+                  <button
+                    onClick={() => setShowForm(true)}
+                    className={cn('flex items-center gap-1.5', quietTextHover, controlStateColorTransition)}
+                  >
+                    <IconChevronRightMedium className="size-icon-xs" />
+                    <Txt as="span" variant="caption" className="block">
+                      {hasFields ? 'Show skill details' : 'or fill in manually'}
+                    </Txt>
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+        </DrawerInteractive>
+        {(canEdit || canCopy || !isReadOnly) && (
+          <DrawerFooter divided>
+            {canEdit && (
+              <Button size="sm" onClick={() => setIsEditing(true)} icon={<IconPencil />}>
+                Edit
+              </Button>
             )}
-          </div>
+            {canCopy && (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button size="sm" onClick={() => onCopy(skill)} icon={<IconSquareBehindSquare1 />}>
+                    Copy
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>Make your own private copy you can edit</TooltipContent>
+              </Tooltip>
+            )}
+            {!isReadOnly && (
+              <>
+                {authEnabled && (
+                  <Select value={visibility} onValueChange={next => setVisibility(next)}>
+                    <SelectTrigger size="sm" aria-label="Visibility" className="w-fit">
+                      <SelectValue placeholder="Visibility" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="private">
+                        <span className="flex items-center gap-2">
+                          <IconLock className="size-icon-sm" />
+                          Private
+                        </span>
+                      </SelectItem>
+                      <SelectItem value="public">
+                        <span className="flex items-center gap-2">
+                          <IconGlobe className="size-icon-sm" />
+                          Public
+                        </span>
+                      </SelectItem>
+                    </SelectContent>
+                  </Select>
+                )}
+                <Button
+                  icon={isExistingSkill ? <IconCheckmark2Medium /> : <SkillIcon />}
+                  variant="primary"
+                  size="sm"
+                  onClick={handleSave}
+                  disabled={!name.trim()}
+                  loading={isPending}
+                >
+                  {isExistingSkill ? 'Save' : 'Create'}
+                </Button>
+              </>
+            )}
+          </DrawerFooter>
         )}
-      </SideDialog.Content>
-    </SideDialog>
+      </DrawerContent>
+    </Drawer>
   );
 }

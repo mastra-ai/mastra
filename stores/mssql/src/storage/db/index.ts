@@ -2,6 +2,8 @@ import { MastraBase } from '@mastra/core/base';
 import { ErrorCategory, ErrorDomain, MastraError } from '@mastra/core/error';
 import {
   createStorageErrorId,
+  TABLE_OBSERVATIONAL_MEMORY,
+  TABLE_THREADS,
   TABLE_WORKFLOW_SNAPSHOT,
   TABLE_SPANS,
   TABLE_SCHEMAS,
@@ -107,6 +109,21 @@ export function resolveMssqlConfig(config: MssqlDomainConfig): {
   };
 }
 
+/** Compares ids by code point. The default collation of a database usually ignores case. */
+export const EXACT_COLLATION = 'Latin1_General_100_BIN2';
+
+const ERR_OBJECT_EXISTS = 2714;
+const ERR_COLUMN_EXISTS = 2705;
+
+/**
+ * Whether a CREATE lost a race. For `CREATE SCHEMA` SQL Server reports error 2759 ("failed due to
+ * previous errors"); the reason, 2714 ("There is already an object named"), is in `precedingErrors`.
+ */
+export function isObjectExistsError(error: unknown): boolean {
+  const { number, precedingErrors = [] } = error as { number?: number; precedingErrors?: { number?: number }[] };
+  return number === ERR_OBJECT_EXISTS || precedingErrors.some(e => e.number === ERR_OBJECT_EXISTS);
+}
+
 export class MssqlDB extends MastraBase {
   public pool: sql.ConnectionPool;
   public schemaName?: string;
@@ -147,6 +164,35 @@ export class MssqlDB extends MastraBase {
     'instructions', // evals.instructions - evaluation instructions
     'other', // traces.other - additional trace data
   ];
+
+  /**
+   * Observational memory text columns that hold observation text or JSON, which outgrow the
+   * indexable NVARCHAR(400) default.
+   */
+  private readonly OBSERVATIONAL_MEMORY_LARGE_TEXT_COLUMNS = [
+    'activeObservations',
+    'activeObservationsPendingUpdate',
+    'config',
+    'bufferedObservations',
+    'bufferedReflection',
+  ];
+
+  /** The SQL type for one column of `tableName`, applying per-table sizing. */
+  private getColumnSqlType(tableName: string, columnName: string, def: StorageColumn, isIndexed: boolean): string {
+    if (tableName === TABLE_OBSERVATIONAL_MEMORY && def.type === 'text') {
+      if (this.OBSERVATIONAL_MEMORY_LARGE_TEXT_COLUMNS.includes(columnName)) return 'NVARCHAR(MAX)';
+      // 'resource:' or 'thread:' plus an id of up to 400 characters; 900 bytes, still indexable.
+      if (columnName === 'lookupKey') return 'NVARCHAR(450)';
+    }
+    // A run id, compared exactly whatever collation the database has.
+    if (tableName === TABLE_THREADS && columnName === 'signalRunId') return `NVARCHAR(255) COLLATE ${EXACT_COLLATION}`;
+    return this.getSqlType(
+      def.type,
+      isIndexed,
+      this.LARGE_DATA_COLUMNS.includes(columnName),
+      this.COMPOSITE_INDEX_COLUMNS.includes(columnName),
+    );
+  }
 
   protected getSqlType(
     type: StorageColumn['type'],
@@ -212,12 +258,12 @@ export class MssqlDB extends MastraBase {
    * Gets the set of column names that actually exist in the database table.
    * Results are cached; the cache is invalidated when alterTable() adds new columns.
    */
-  private async getTableColumns(tableName: TABLE_NAMES): Promise<Set<string>> {
+  private async getTableColumns(tableName: TABLE_NAMES, queryable: Queryable = this.pool): Promise<Set<string>> {
     const cached = this.tableColumnsCache.get(tableName);
     if (cached) return cached;
 
     const schema = this.schemaName || 'dbo';
-    const request = this.pool.request();
+    const request = queryable.request();
     request.input('schema', schema);
     request.input('tableName', tableName);
     const result = await request.query(
@@ -238,8 +284,9 @@ export class MssqlDB extends MastraBase {
   private async filterRecordToKnownColumns(
     tableName: TABLE_NAMES,
     record: Record<string, any>,
+    queryable?: Queryable,
   ): Promise<Record<string, any>> {
-    const knownColumns = await this.getTableColumns(tableName);
+    const knownColumns = await this.getTableColumns(tableName, queryable);
     if (knownColumns.size === 0) return record;
 
     const filtered: Record<string, any> = {};
@@ -284,11 +331,18 @@ export class MssqlDB extends MastraBase {
               await this.pool.request().query(`CREATE SCHEMA [${this.schemaName}]`);
               this.logger?.info?.(`Schema "${this.schemaName}" created successfully`);
             } catch (error) {
-              this.logger?.error?.(`Failed to create schema "${this.schemaName}"`, { error });
-              throw new Error(
-                `Unable to create schema "${this.schemaName}". This requires CREATE privilege on the database. ` +
-                  `Either create the schema manually or grant CREATE privilege to the user.`,
-              );
+              // Every domain runs this check on its own, so another one can create the schema
+              // between the check and the CREATE.
+              if (isObjectExistsError(error)) {
+                this.logger?.debug?.(`Schema "${this.schemaName}" was created by another connection`);
+              } else {
+                this.logger?.error?.(`Failed to create schema "${this.schemaName}"`, { error });
+                throw new Error(
+                  `Unable to create schema "${this.schemaName}". This requires CREATE privilege on the database. ` +
+                    `Either create the schema manually or grant CREATE privilege to the user.`,
+                  { cause: error },
+                );
+              }
             }
           }
 
@@ -317,8 +371,9 @@ export class MssqlDB extends MastraBase {
     transaction?: Queryable;
   }): Promise<void> {
     try {
-      // Filter out columns that don't exist in the actual database table
-      const filteredRecord = await this.filterRecordToKnownColumns(tableName, record);
+      // Filter out columns that don't exist in the actual database table. Inside a transaction the
+      // lookup uses it, so a pool of one connection does not wait on itself.
+      const filteredRecord = await this.filterRecordToKnownColumns(tableName, record, transaction);
       const columns = Object.keys(filteredRecord);
       if (columns.length === 0) return; // No known columns after filtering - skip insert
       const parsedColumns = columns.map(col => parseSqlIdentifier(col, 'column name'));
@@ -437,9 +492,7 @@ export class MssqlDB extends MastraBase {
           if (def.primaryKey) constraints.push('PRIMARY KEY');
           if (!def.nullable) constraints.push('NOT NULL');
           const isIndexed = !!def.primaryKey || uniqueConstraintColumns.includes(name);
-          const useLargeStorage = this.LARGE_DATA_COLUMNS.includes(name);
-          const useSmallStorage = this.COMPOSITE_INDEX_COLUMNS.includes(name);
-          return `[${parsedName}] ${this.getSqlType(def.type, isIndexed, useLargeStorage, useSmallStorage)} ${constraints.join(' ')}`.trim();
+          return `[${parsedName}] ${this.getColumnSqlType(tableName, name, def, isIndexed)} ${constraints.join(' ')}`.trim();
         })
         .join(',\n');
 
@@ -845,17 +898,19 @@ export class MssqlDB extends MastraBase {
           const columnExists = Array.isArray(checkResult.recordset) && checkResult.recordset.length > 0;
           if (!columnExists) {
             const columnDef = schema[columnName];
-            const useLargeStorage = this.LARGE_DATA_COLUMNS.includes(columnName);
-            const useSmallStorage = this.COMPOSITE_INDEX_COLUMNS.includes(columnName);
-            const isIndexed = !!columnDef.primaryKey;
-            const sqlType = this.getSqlType(columnDef.type, isIndexed, useLargeStorage, useSmallStorage);
+            const sqlType = this.getColumnSqlType(tableName, columnName, columnDef, !!columnDef.primaryKey);
             // Align with createTable: nullable columns omit NOT NULL, non-nullable columns include it
             const nullable = columnDef.nullable ? '' : 'NOT NULL';
             const defaultValue = !columnDef.nullable ? this.getDefaultValue(columnDef.type) : '';
             const parsedColumnName = parseSqlIdentifier(columnName, 'column name');
             const alterSql =
               `ALTER TABLE ${fullTableName} ADD [${parsedColumnName}] ${sqlType} ${nullable} ${defaultValue}`.trim();
-            await this.pool.request().query(alterSql);
+            try {
+              await this.pool.request().query(alterSql);
+            } catch (error) {
+              // Another server starting at the same time can add the column between the check and the ALTER.
+              if ((error as { number?: number }).number !== ERR_COLUMN_EXISTS) throw error;
+            }
             this.logger?.debug?.(`Ensured column ${parsedColumnName} exists in table ${fullTableName}`);
           }
         }

@@ -6,7 +6,8 @@
 # deprecated APP_DATABASE_URL name is still honored as a fallback.
 #
 # redis backs RedisStreamsPubSub (@mastra/redis-streams) for distributed event
-# delivery across web server processes.
+# delivery and RedisServerCache (@mastra/redis) for the shared server cache
+# across web server processes.
 #
 # Usage:
 #   docker compose up -d
@@ -39,13 +40,15 @@ services:
       retries: 5
 
   redis:
-    # Backs RedisStreamsPubSub — pub/sub state lives in Redis Streams, so no
-    # persistence volume is needed for local dev.
+    # Backs RedisStreamsPubSub and RedisServerCache. Pub/sub state lives in
+    # Redis Streams and cache entries expire, so no persistence volume is
+    # needed for local dev.
     image: redis:8-alpine
     container_name: mastracode-web-redis
     # noeviction is already Redis's default; it's spelled out because pub/sub keys
-    # (streams, consumer groups, leases) are live state, not cache, and production
-    # Redis must use the same policy (managed services often default to an evicting one).
+    # (streams, consumer groups, leases) and the server cache's run event logs and
+    # owners are live state, and production Redis must use the same policy (managed
+    # services often default to an evicting one).
     command: ['redis-server', '--maxmemory-policy', 'noeviction']
     ports:
       - '63799:6379'

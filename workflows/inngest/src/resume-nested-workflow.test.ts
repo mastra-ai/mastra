@@ -5,7 +5,7 @@ import { DefaultStorage } from '@mastra/libsql';
 import { execa } from 'execa';
 import type { ResultPromise } from 'execa';
 import { Hono } from 'hono';
-import { Inngest } from 'inngest';
+import { Inngest, Middleware } from 'inngest';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
@@ -102,7 +102,105 @@ function buildWorkflows(inngest: Inngest) {
     .then(labelInnerWorkflow)
     .commit();
 
-  return { outerIdWorkflow, labelWorkflow, innerStepAction, labelStepAction };
+  // Scenario 3: a foreach whose nested workflow suspends once per item.
+  const itemSchema = z.object({ id: z.number() });
+  const answerSchema = z.object({ id: z.number(), note: z.string() });
+  const askStep = createStep({
+    id: 'ask-step',
+    inputSchema: itemSchema,
+    outputSchema: answerSchema,
+    suspendSchema: z.object({ id: z.number() }),
+    resumeSchema: z.object({ note: z.string() }),
+    execute: async ({ inputData, resumeData, suspend }) => {
+      if (!resumeData) return await suspend({ id: inputData.id });
+      return { id: inputData.id, note: resumeData.note };
+    },
+  });
+  const foreachInnerWorkflow = createWorkflow({
+    id: 'foreach-inner-wf',
+    inputSchema: itemSchema,
+    outputSchema: answerSchema,
+  })
+    .then(askStep)
+    .commit();
+  const foreachWorkflow = createWorkflow({
+    id: 'foreach-main-wf',
+    inputSchema: z.array(itemSchema),
+    outputSchema: z.array(answerSchema),
+  })
+    .foreach(foreachInnerWorkflow, { concurrency: 1 })
+    .commit();
+
+  // Scenario 4: a parallel foreach whose nested workflows are all suspended at once.
+  const moveSchema = z.object({ id: z.string() });
+  const movedSchema = z.object({ id: z.string(), outcome: z.string() });
+  const movedItems: { runId: string; id: string }[] = [];
+  const moveStep = createStep({
+    id: 'move-step',
+    inputSchema: moveSchema,
+    outputSchema: movedSchema,
+    suspendSchema: moveSchema,
+    resumeSchema: z.object({ outcomes: z.record(z.string(), z.string()) }),
+    execute: async ({ inputData, resumeData, suspend, runId }) => {
+      if (!resumeData) return await suspend({ id: inputData.id });
+      movedItems.push({ runId, id: inputData.id });
+      return { id: inputData.id, outcome: resumeData.outcomes[inputData.id]! };
+    },
+  });
+  const parallelInnerWorkflow = createWorkflow({
+    id: 'parallel-inner-wf',
+    inputSchema: moveSchema,
+    outputSchema: movedSchema,
+  })
+    .then(moveStep)
+    .commit();
+  const parallelForeachWorkflow = createWorkflow({
+    id: 'parallel-main-wf',
+    inputSchema: z.array(moveSchema),
+    outputSchema: z.array(movedSchema),
+  })
+    .foreach(parallelInnerWorkflow, { concurrency: 3 })
+    .commit();
+
+  // Scenario 5: a parallel foreach over a plain step, where quick retries overtake slower items.
+  const retriedItems: { runId: string; id: string }[] = [];
+  const attemptedItems = new Set<string>();
+  const retryStep = createStep({
+    id: 'retry-step',
+    inputSchema: moveSchema,
+    outputSchema: moveSchema,
+    retries: 1,
+    execute: async ({ inputData, runId }) => {
+      const attemptKey = `${runId}:${inputData.id}`;
+      const isFirstAttempt = !attemptedItems.has(attemptKey);
+      attemptedItems.add(attemptKey);
+      if (['a', 'c', 'e'].includes(inputData.id) && isFirstAttempt) throw new Error('first attempt fails');
+      await new Promise(resolve => setTimeout(resolve, 300 + Math.random() * 300));
+      retriedItems.push({ runId, id: inputData.id });
+      return { id: inputData.id };
+    },
+  });
+  const retryForeachWorkflow = createWorkflow({
+    id: 'retry-main-wf',
+    inputSchema: z.array(moveSchema),
+    outputSchema: z.array(moveSchema),
+    // The delay lets other items reach Inngest first, so a retry arrives out of order.
+    retryConfig: { attempts: 0, delay: 60 },
+  })
+    .foreach(retryStep, { concurrency: 3 })
+    .commit();
+
+  return {
+    outerIdWorkflow,
+    labelWorkflow,
+    foreachWorkflow,
+    parallelForeachWorkflow,
+    retryForeachWorkflow,
+    retriedItems,
+    movedItems,
+    innerStepAction,
+    labelStepAction,
+  };
 }
 
 async function waitForFunctionRegistration(expectedFnIds: string[], maxAttempts = 30): Promise<void> {
@@ -128,16 +226,33 @@ async function waitForFunctionRegistration(expectedFnIds: string[], maxAttempts 
 }
 
 let workflows!: ReturnType<typeof buildWorkflows>;
+let mastra!: Mastra;
+
+/** Saves each function run's first step the way releases without per-item operation ids did. */
+let startRunsOnOlderRelease = false;
+const operationIds: { runId: string; id: string }[] = [];
+
+class StepInterceptor extends Middleware.BaseMiddleware {
+  readonly id = 'step-interceptor';
+
+  override async wrapStepHandler({ ctx, next, stepInfo }: Middleware.WrapStepHandlerArgs) {
+    const { id } = stepInfo.options;
+    operationIds.push({ runId: ctx.event.data.runId, id });
+    const result = await next();
+    return startRunsOnOlderRelease && id.endsWith('-main-wf.span.start') ? undefined : result;
+  }
+}
 
 beforeAll(async () => {
   const inngest = new Inngest({
     id: APP_ID,
     baseUrl: `http://localhost:${DEV_SERVER_PORT}`,
+    middleware: [StepInterceptor],
   });
 
   workflows = buildWorkflows(inngest);
 
-  const mastra = new Mastra({
+  mastra = new Mastra({
     logger: false,
     storage: new DefaultStorage({
       id: 'nested-resume-test-storage',
@@ -146,6 +261,9 @@ beforeAll(async () => {
     workflows: {
       outerIdWorkflow: workflows.outerIdWorkflow,
       labelWorkflow: workflows.labelWorkflow,
+      foreachWorkflow: workflows.foreachWorkflow,
+      parallelForeachWorkflow: workflows.parallelForeachWorkflow,
+      retryForeachWorkflow: workflows.retryForeachWorkflow,
     } as any,
   });
 
@@ -196,7 +314,13 @@ beforeAll(async () => {
 
   // Trigger registration, then wait until the dev server sees our functions.
   await fetch(`http://localhost:${HANDLER_PORT}/inngest/api`, { method: 'PUT' }).catch(() => {});
-  await waitForFunctionRegistration(['workflow.outer-id-main-wf', 'workflow.label-main-wf']);
+  await waitForFunctionRegistration([
+    'workflow.outer-id-main-wf',
+    'workflow.label-main-wf',
+    'workflow.foreach-main-wf',
+    'workflow.parallel-main-wf',
+    'workflow.retry-main-wf',
+  ]);
 }, 120_000);
 
 afterAll(async () => {
@@ -251,4 +375,129 @@ describe('nested workflow suspend/resume (#23182)', () => {
     });
     expect(resumeResult.steps['label-inner-wf']).toMatchObject({ status: 'success' });
   });
+
+  it('runs every foreach item when the nested workflow suspends once per item (#30938)', async () => {
+    const run = await workflows.foreachWorkflow.createRun();
+    let result = await run.start({ inputData: [{ id: 1 }, { id: 2 }, { id: 3 }] });
+
+    for (const id of [1, 2, 3]) {
+      expect(result.status, `before item ${id} is answered`).toBe('suspended');
+      result = await run.resume({ step: ['foreach-inner-wf'], resumeData: { note: `note ${id}` } });
+    }
+
+    expect(result).toMatchObject({
+      status: 'success',
+      result: [
+        { id: 1, note: 'note 1' },
+        { id: 2, note: 'note 2' },
+        { id: 3, note: 'note 3' },
+      ],
+    });
+  }, 60_000);
+
+  it('gives each parallel foreach item its own result after one resume (#32790)', async () => {
+    const run = await workflows.parallelForeachWorkflow.createRun();
+    const initialResult = await run.start({ inputData: [{ id: 'a' }, { id: 'b' }, { id: 'c' }] });
+    expect(initialResult.status).toBe('suspended');
+
+    const resumeResult = await run.resume({
+      step: ['parallel-inner-wf'],
+      resumeData: { outcomes: { a: 'moved a', b: 'moved b', c: 'moved c' } },
+    });
+
+    expect(resumeResult).toMatchObject({
+      status: 'success',
+      result: [
+        { id: 'a', outcome: 'moved a' },
+        { id: 'b', outcome: 'moved b' },
+        { id: 'c', outcome: 'moved c' },
+      ],
+    });
+  }, 60_000);
+
+  // Each item reads its child's snapshot before invoking it, so a database with variable latency
+  // changes the order in which items reach Inngest between replays.
+  it('keeps each parallel foreach item paired with its own result when storage reads vary in speed (#24044)', async () => {
+    const { parallelForeachWorkflow, movedItems } = workflows;
+    const workflowsStore = (await mastra.getStorage()!.getStore('workflows'))!;
+    const loadWorkflowSnapshot = workflowsStore.loadWorkflowSnapshot.bind(workflowsStore);
+    const loadSpy = vi.spyOn(workflowsStore, 'loadWorkflowSnapshot').mockImplementation(async args => {
+      if (args.workflowName === 'parallel-inner-wf') {
+        await new Promise(resolve => setTimeout(resolve, Math.random() * 40));
+      }
+      return loadWorkflowSnapshot(args);
+    });
+
+    try {
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const run = await parallelForeachWorkflow.createRun();
+        const initialResult = await run.start({ inputData: [{ id: 'a' }, { id: 'b' }, { id: 'c' }] });
+        expect(initialResult.status).toBe('suspended');
+
+        await run.resume({
+          step: ['parallel-inner-wf'],
+          resumeData: { outcomes: { a: 'moved a', b: 'moved b', c: 'moved c' } },
+        });
+
+        // resume() can return before the run settles, so assert on the persisted run.
+        await vi.waitFor(
+          async () => {
+            expect(await parallelForeachWorkflow.getWorkflowRunById(run.runId)).toMatchObject({
+              status: 'success',
+              result: [
+                { id: 'a', outcome: 'moved a' },
+                { id: 'b', outcome: 'moved b' },
+                { id: 'c', outcome: 'moved c' },
+              ],
+            });
+          },
+          { timeout: 8_000, interval: 100 },
+        );
+        // Each item's child run id is derived from the parent's.
+        const movedInRun = movedItems.filter(item => item.runId.startsWith(run.runId)).map(item => item.id);
+        expect(movedInRun.toSorted()).toEqual(['a', 'b', 'c']);
+      }
+    } finally {
+      loadSpy.mockRestore();
+    }
+  }, 90_000);
+
+  it('keeps each parallel foreach item paired with its own result when some items retry (#24044)', async () => {
+    const { retryForeachWorkflow, retriedItems } = workflows;
+    const items = [...'abcdefgh'].map(id => ({ id }));
+
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const run = await retryForeachWorkflow.createRun();
+      expect(await run.start({ inputData: items })).toMatchObject({ status: 'success', result: items });
+      const finished = retriedItems.filter(item => item.runId === run.runId).map(item => item.id);
+      expect(finished.toSorted()).toEqual([...'abcdefgh']);
+    }
+  }, 90_000);
+
+  // Changing the ids mid-run would lose the finished items: they would run again, or fail the run.
+  it('keeps the shared operation ids for a run that an older release started (#24044)', async () => {
+    const { retryForeachWorkflow } = workflows;
+    const startRun = async () => {
+      const run = await retryForeachWorkflow.createRun();
+      const { status } = await run.start({ inputData: [{ id: 'x' }, { id: 'y' }] });
+      const ids = operationIds.filter(operation => operation.runId === run.runId).map(operation => operation.id);
+      const itemIds = ids.filter(id => /^workflow\.retry-main-wf\.step\.retry-step(\.foreach\.\d+)?$/.test(id));
+      return { status, itemIds: [...new Set(itemIds)].toSorted() };
+    };
+
+    startRunsOnOlderRelease = true;
+    try {
+      expect(await startRun()).toEqual({
+        status: 'success',
+        itemIds: ['workflow.retry-main-wf.step.retry-step'],
+      });
+    } finally {
+      startRunsOnOlderRelease = false;
+    }
+
+    expect(await startRun()).toEqual({
+      status: 'success',
+      itemIds: ['workflow.retry-main-wf.step.retry-step.foreach.0', 'workflow.retry-main-wf.step.retry-step.foreach.1'],
+    });
+  }, 60_000);
 });

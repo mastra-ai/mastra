@@ -28,6 +28,7 @@ import type { ApiRoute } from '@mastra/core/server';
 import type { MastraWorker } from '@mastra/core/worker';
 import { createAppAuth } from '@octokit/auth-app';
 import { Octokit } from '@octokit/rest';
+import type { IntakeItemLookup } from '../../boards/intake-lookup.js';
 
 import type { IntegrationConnection } from '../../capabilities/connection.js';
 import type {
@@ -47,14 +48,22 @@ import type {
   ReviewComment,
   VersionControl,
 } from '../../capabilities/version-control.js';
+import { assertNoRuleOverrides } from '../../rules/event-rules.js';
 import type { FactoryIntegration, IntegrationContext, IntegrationTools } from '../base.js';
-import type { GithubEventRules, GithubRuleOverrides } from './default-rules.js';
-import { resolveGithubRules } from './default-rules.js';
+import type { GithubEventRules } from './default-rules.js';
+import { defaultGithubRules } from './default-rules.js';
+import { githubIntakeLookup } from './intake-lookup.js';
 import { attachGithubIssueReconciler } from './issue-reconciler.js';
 import { GithubReconcileWorker } from './reconcile-worker.js';
 import { reconcileInterval, reconciliationEnabled } from './reconciliation-config.js';
+import { resolveReviewThreadOfComment } from './review-threads.js';
 import { buildGithubRoutes, ingestLinkedRepositoryBacklog } from './routes.js';
-import { attachGithubReconciler, attachGithubRules } from './rules.js';
+import {
+  attachGithubPullRequestDiscovery,
+  attachGithubReconciler,
+  attachGithubRules,
+  openPullRequestLister,
+} from './rules.js';
 import type { ReconcileIssueState, ReconcilePullRequestState } from './rules.js';
 import type { GitIdentity } from './sandbox.js';
 import {
@@ -102,6 +111,31 @@ export interface RepoSummary {
   defaultBranch: string;
   private: boolean;
   installationId: number;
+  /** When the repository last received a push, for "most recent first" ordering. */
+  pushedAt?: string | null;
+}
+
+/**
+ * Narrows a repository listing: `query` keeps names containing it, `limit`
+ * returns only that many, most recently pushed first. `fresh` skips caches.
+ */
+export interface RepoListOptions {
+  fresh?: boolean;
+  query?: string;
+  limit?: number;
+}
+
+/** Repositories whose full name contains `query`, most recently pushed first, at most `limit`. */
+export function narrowRepos<T extends Pick<RepoSummary, 'fullName' | 'pushedAt'>>(
+  repos: T[],
+  query = '',
+  limit?: number,
+): T[] {
+  const needle = query.trim().toLowerCase();
+  return repos
+    .filter(repo => repo.fullName.toLowerCase().includes(needle))
+    .sort((a, b) => (b.pushedAt ?? '').localeCompare(a.pushedAt ?? ''))
+    .slice(0, limit);
 }
 
 export interface GithubTriageCommentUpsertInput {
@@ -165,8 +199,7 @@ export interface ListRepoOpenIssuesOptions {
 }
 
 export interface GithubIntegrationConfig {
-  /** Replace an event handler, or disable it with null; omitted events keep defaults. */
-  rules?: GithubRuleOverrides;
+
   /** GitHub App id (the numeric id, as a string). */
   appId: string;
   /**
@@ -206,6 +239,13 @@ export class GithubIntegration implements FactoryIntegration {
   get rules(): GithubEventRules {
     return this.#rules;
   }
+  readonly intakeLookup: IntakeItemLookup = githubIntakeLookup({
+    sourceControl: () => this.sourceControlStorage,
+    fetchIssueState: input => this.fetchIssueState(input),
+    fetchPullRequestState: input => this.fetchPullRequestState(input),
+    getRepositoryCollaboratorPermission: (installationId, repository, login) =>
+      this.getRepositoryCollaboratorPermission(installationId, repository, login),
+  });
   readonly intake: Intake = {
     resolveIntakeDispatch: input => this.#resolveIntakeDispatch(input),
     listSources: async ({ orgId }) => {
@@ -351,6 +391,7 @@ export class GithubIntegration implements FactoryIntegration {
     },
     listPullRequests: input => this.#listPullRequests(input),
     getPullRequest: input => this.#getPullRequest(input),
+    isFactoryAuthor: async ({ login }) => this.isFactoryCommentAuthor(login),
     createPullRequest: input => this.#createPullRequest(input),
     updatePullRequest: input => this.#updatePullRequest(input),
     closePullRequest: input => this.#closePullRequest(input),
@@ -370,6 +411,7 @@ export class GithubIntegration implements FactoryIntegration {
     createReviewComment: input => this.#createReviewComment(input),
     updateReviewComment: input => this.#updateReviewComment(input),
     deleteReviewComment: input => this.#deleteReviewComment(input),
+    resolveReviewThread: input => this.#resolveReviewThread(input),
     listRequestedReviewers: input => this.#listRequestedReviewers(input),
     requestReviewers: input => this.#requestReviewers(input),
     removeRequestedReviewers: input => this.#removeReviewers(input),
@@ -406,7 +448,8 @@ export class GithubIntegration implements FactoryIntegration {
   readonly #installationOctokits = new Map<number, Octokit>();
 
   constructor(config: GithubIntegrationConfig) {
-    this.#rules = resolveGithubRules(config.rules);
+    assertNoRuleOverrides('GithubIntegration', config);
+    this.#rules = defaultGithubRules;
     const missing = REQUIRED_FIELDS.filter(field => !config[field]);
     if (missing.length > 0) {
       throw new Error(
@@ -570,15 +613,16 @@ export class GithubIntegration implements FactoryIntegration {
   }
 
   /**
-   * List repos accessible to an installation (paginated). Always reads
-   * GitHub directly, so `fresh` has nothing to bypass here.
+   * List repos accessible to an installation (paginated), narrowed by
+   * `query`/`limit`. Always reads GitHub directly, so `fresh` has nothing to
+   * bypass here.
    */
-  async listInstallationRepos(installationId: number, _options?: { fresh?: boolean }): Promise<RepoSummary[]> {
+  async listInstallationRepos(installationId: number, options?: RepoListOptions): Promise<RepoSummary[]> {
     const octokit = this.getInstallationOctokit(installationId);
     const repos = await octokit.paginate(octokit.apps.listReposAccessibleToInstallation, {
       per_page: 100,
     });
-    return repos.map(repo => ({
+    const summaries: RepoSummary[] = repos.map(repo => ({
       id: repo.id,
       fullName: repo.full_name,
       name: repo.name,
@@ -586,7 +630,9 @@ export class GithubIntegration implements FactoryIntegration {
       defaultBranch: repo.default_branch,
       private: repo.private,
       installationId,
+      pushedAt: repo.pushed_at ?? null,
     }));
+    return options?.query || options?.limit ? narrowRepos(summaries, options.query, options.limit) : summaries;
   }
 
   /**
@@ -827,10 +873,13 @@ export class GithubIntegration implements FactoryIntegration {
   }
 
   #repositoryClient(connection: IntegrationConnection, sourceId: string) {
-    const installationId = getGithubInstallationId(connection);
     const parts = splitRepoFullName(sourceId);
     if (!parts) throw new Error('GitHub pull requests require an owner/repository source.');
-    return { octokit: this.getInstallationOctokit(installationId), parts };
+    // A user OAuth token — a reviewer's PAT — authors the write as that user,
+    // while an installation token authors it as the App, which cannot approve
+    // the App's own pull request.
+    if (connection.type === 'oauth') return { octokit: this.getUserOctokit(connection.accessToken), parts };
+    return { octokit: this.getInstallationOctokit(getGithubInstallationId(connection)), parts };
   }
 
   async #listPullRequests(input: InputOf<'listPullRequests'>) {
@@ -1095,6 +1144,12 @@ export class GithubIntegration implements FactoryIntegration {
     });
   }
 
+  async #resolveReviewThread(input: InputOf<'resolveReviewThread'>) {
+    const { octokit, parts } = this.#repositoryClient(input.connection, input.sourceId);
+    const commentId = requirePositiveId(input.commentId, 'review comment');
+    await resolveReviewThreadOfComment(octokit, parts, input.sourceId, commentId, input.resolved);
+  }
+
   async #listRequestedReviewers(input: InputOf<'listRequestedReviewers'>) {
     const { octokit, parts } = this.#repositoryClient(input.connection, input.sourceId);
     const { data } = await octokit.pulls.listRequestedReviewers({
@@ -1148,7 +1203,12 @@ export class GithubIntegration implements FactoryIntegration {
         },
       })
       .catch((error: unknown) => {
-        if ((error as { status?: number } | null)?.status === 403) {
+        // A rate limit is a 403 too: only GitHub's permission wording means the app may not publish checks.
+        const refused = error as { status?: number; message?: unknown } | null;
+        if (
+          refused?.status === 403 &&
+          /resource not accessible by integration/i.test(String(refused.message ?? ''))
+        ) {
           throw new Error(
             'github cannot publish commit checks: the GitHub App lacks the "checks: write" permission; nothing was published.',
           );
@@ -1286,7 +1346,7 @@ export class GithubIntegration implements FactoryIntegration {
   /**
    * The integration's HTTP surface: the `/web/github/*` + `/auth/github/*`
    * Mastra `apiRoutes` (webhook handler, install/OAuth flow, project +
-   * worktree + session operations). The factory folds these into the server's
+   * commit/push/PR operations). The factory folds these into the server's
    * `apiRoutes` when the feature is ready. Handlers operate on this instance.
    */
   routes(ctx: IntegrationContext): ApiRoute[] {
@@ -1297,17 +1357,13 @@ export class GithubIntegration implements FactoryIntegration {
       github: this,
       auth: ctx.auth,
       sandbox: ctx.sandbox,
-      ...(ctx.users ? { users: ctx.users } : {}),
       storage: ctx.factoryStorage,
       stateSigner: ctx.stateSigner,
       baseUrl: ctx.baseUrl,
       controller: ctx.controller,
-      memorySettings: ctx.storage.memorySettings,
       emitAudit: ctx.hooks?.emitAudit,
       projects: ctx.storage.projects,
       ingestFactoryEvent,
-      sessionRetirement: ctx.sessionRetirement,
-      ...(ctx.workItems ? { workItems: ctx.workItems } : {}),
     });
   }
 
@@ -1337,6 +1393,9 @@ export class GithubIntegration implements FactoryIntegration {
     const reconcile = pullRequestEnabled
       ? attachGithubReconciler(this, ctx, input => this.fetchPullRequestState(input))
       : undefined;
+    const discover = pullRequestEnabled
+      ? attachGithubPullRequestDiscovery(this, ctx, openPullRequestLister(this.versionControl))
+      : undefined;
     const issues = issueEnabled
       ? attachGithubIssueReconciler(
           this,
@@ -1345,19 +1404,22 @@ export class GithubIntegration implements FactoryIntegration {
           input => this.listOpenIssueStates(input),
         )
       : undefined;
-    if (!reconcile && !issues) return [];
+    if (!reconcile && !issues && !discover) return [];
 
     const legacyInterval = reconcileInterval(process.env.MASTRACODE_GITHUB_RECONCILE_INTERVAL_MS);
     const intervalMs = reconcileInterval(process.env.MASTRACODE_GITHUB_PR_RECONCILE_INTERVAL_MS) ?? legacyInterval;
     const issueIntervalMs =
       reconcileInterval(process.env.MASTRACODE_GITHUB_ISSUE_RECONCILE_INTERVAL_MS) ?? legacyInterval;
+    const discoveryIntervalMs = reconcileInterval(process.env.MASTRACODE_GITHUB_PR_DISCOVERY_INTERVAL_MS);
     return [
       new GithubReconcileWorker({
         ...(reconcile ? { reconcile } : {}),
         ...(issues ? { reconcileIssues: issues } : {}),
+        ...(discover ? { discover } : {}),
         sourceControl: ctx.storage.sourceControl,
         ...(intervalMs ? { intervalMs } : {}),
         ...(issueIntervalMs ? { issueIntervalMs } : {}),
+        ...(discoveryIntervalMs ? { discoveryIntervalMs } : {}),
       }),
     ];
   }
@@ -1555,7 +1617,7 @@ interface GithubPullRequestData {
   merged_at?: string | null;
   mergeable?: boolean | null;
   base: { ref: string };
-  head: { ref: string; sha: string };
+  head: { ref: string; sha: string; repo?: { id: number } | null };
   created_at: string;
   updated_at: string;
 }
@@ -1604,6 +1666,7 @@ function parsePullRequest(pr: GithubPullRequestData): PullRequest {
     baseBranch: pr.base.ref,
     headBranch: pr.head.ref,
     headSha: pr.head.sha,
+    ...(pr.head.repo?.id != null ? { headRepositoryExternalId: String(pr.head.repo.id) } : {}),
     createdAt: pr.created_at,
     updatedAt: pr.updated_at,
   };

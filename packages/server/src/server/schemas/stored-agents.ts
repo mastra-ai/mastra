@@ -1,5 +1,5 @@
 import { z } from 'zod/v4';
-import { paginationInfoSchema, createPagePaginationSchema, statusQuerySchema } from './common';
+import { paginationInfoSchema, createPagePaginationSchema, resolvedAuthorSchema, statusQuerySchema } from './common';
 import { defaultOptionsSchema } from './default-options';
 import { storedMemoryRefSchema } from './memory-config';
 import { ruleGroupSchema } from './rule-group';
@@ -261,17 +261,22 @@ const storedProcessorGraphSchema = z.object({
  * a static value OR an array of { value, rules? } variants evaluated at request time.
  */
 /**
- * Serializable durable-execution opt-in. Mirrors `StorageDurableConfig`:
+ * Serializable resumable-stream configuration. Mirrors `StorageDurableConfig`:
  * `cache`/`pubsub` are live runtime objects and cannot be persisted, so they are
- * not accepted here. Intentionally not a conditional field — durability is
- * decided when the agent is registered, not per request.
+ * not accepted here. Intentionally not a conditional field — stream configuration is
+ * decided when the agent is hydrated, not per request.
  */
 const durableConfigSchema = z.union([
   z.boolean(),
-  z.object({
-    maxSteps: z.number().int().positive().optional(),
-    cleanupTimeoutMs: z.number().int().nonnegative().optional(),
-  }),
+  z.strictObject(
+    {
+      cleanupTimeoutMs: z.number().int().nonnegative().optional(),
+    },
+    {
+      error:
+        'Stored-agent durable configuration only accepts cleanupTimeoutMs. Define the agent in code to set other durable options.',
+    },
+  ),
 ]);
 
 const snapshotConfigSchema = z.object({
@@ -334,7 +339,7 @@ const snapshotConfigSchema = z.object({
   durable: durableConfigSchema
     .optional()
     .describe(
-      'Opt this agent into durable execution when it is hydrated. Cache and pubsub are inherited from the Mastra instance; without distributed backends durability is process-local. Does not enable automatic recovery — that stays `recovery.durableAgents`.',
+      'Enable resumable streams when this agent is hydrated. Does not enable durable execution or checkpoint recovery.',
     ),
 });
 
@@ -431,19 +436,6 @@ export const openStoredAgentChangeRequestBodySchema = exportStoredAgentBodySchem
 // ============================================================================
 
 /**
- * Resolved author object — server-side enrichment of `authorId` against the
- * configured auth provider. Only `id` is required; the other fields mirror
- * what `/auth/me` exposes and are optional because providers may not return
- * every field.
- */
-export const resolvedAuthorSchema = z.object({
-  id: z.string(),
-  name: z.string().optional(),
-  email: z.string().optional(),
-  avatarUrl: z.string().optional(),
-});
-
-/**
  * Stored agent object schema (resolved response: thin record + version config)
  * Represents StorageResolvedAgentType
  */
@@ -517,7 +509,16 @@ export const storedAgentSchema = z.object({
     .record(z.string(), z.unknown())
     .optional()
     .describe('JSON Schema defining valid request context variables'),
-  durable: durableConfigSchema.optional().describe('Whether this agent is hydrated with durable execution enabled'),
+  durable: z
+    .union([
+      z.boolean(),
+      z.object({
+        maxSteps: z.number().int().positive().optional(),
+        cleanupTimeoutMs: z.number().int().nonnegative().optional(),
+      }),
+    ])
+    .optional()
+    .describe('Persisted resumable-stream configuration, including legacy durable execution options'),
 });
 
 /**

@@ -1,4 +1,4 @@
-import type { Message, Task, TaskStatus, TaskContext, TaskArtifactUpdateEvent, Artifact } from '@mastra/core/a2a';
+import type { Message, Task, TaskStatus, TaskContext, TaskArtifactUpdateEvent } from '@mastra/core/a2a';
 import { MastraA2AError } from '@mastra/core/a2a';
 import type { IMastraLogger } from '@mastra/core/logger';
 import { MASTRA_RESOURCE_ID_KEY, MASTRA_THREAD_ID_KEY } from '@mastra/core/request-context';
@@ -6,6 +6,9 @@ import type { RequestContext } from '@mastra/core/request-context';
 import { TaskStoreVersionConflictError } from './store';
 import type { InMemoryTaskStore } from './store';
 import { isTerminalTaskState } from './task-state';
+
+// A2A spec error code (not exported from @mastra/core/a2a)
+const ErrorCodeUnsupportedOperation = -32004;
 
 function isTaskStatusUpdate(update: TaskStatus | TaskArtifactUpdateEvent): update is Omit<TaskStatus, 'timestamp'> {
   return 'state' in update && !('parts' in update);
@@ -43,8 +46,8 @@ export function applyUpdateToTask(
 
     if (existingArtifact) {
       if (update.append) {
-        // Create a deep copy for modification to avoid mutating original
-        const appendedArtifact = JSON.parse(JSON.stringify(existingArtifact)) as Artifact;
+        // The task was already structured-cloned above, so this artifact is safe to modify.
+        const appendedArtifact = existingArtifact;
         appendedArtifact.parts.push(...artifact.parts);
         if (artifact.metadata) {
           appendedArtifact.metadata = {
@@ -158,7 +161,8 @@ export async function loadOrCreateTask({
 
     const { status } = data;
     if (isTerminalTaskState(status.state)) {
-      throw MastraA2AError.invalidRequest(
+      throw new MastraA2AError(
+        ErrorCodeUnsupportedOperation,
         `Task ${taskId} is in terminal state ${status.state} and cannot be restarted.`,
       );
     }

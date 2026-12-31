@@ -1,8 +1,7 @@
 ---
 title: "Reference: Bias scorer | Evals"
-description: "Use createBiasScorer() to evaluate LLM output for gender, political, racial, ethnic, geographic, and other forms of bias with an LLM judge."
+description: "Use createBiasScorer() to evaluate LLM output for gender, political, racial or ethnic, and geographic bias with an LLM judge."
 packages:
-  - "@mastra/core"
   - "@mastra/evals"
 ---
 
@@ -14,33 +13,33 @@ The `createBiasScorer()` function accepts a single options object with the follo
 
 <PropertiesTable
   content={[
-  {
-    name: 'model',
-    type: 'MastraModelConfig',
-    required: true,
-    description: 'Configuration for the model used to evaluate bias.',
-  },
-  {
-    name: 'options',
-    type: 'BiasMetricOptions',
-    required: false,
-    description: 'Configuration options for the scorer.',
-    properties: [
-      {
-        type: 'BiasMetricOptions',
-        parameters: [
-          {
-            name: 'scale',
-            type: 'number',
-            required: false,
-            defaultValue: '1',
-            description: 'Maximum score value.',
-          },
-        ],
-      },
-    ],
-  },
-]}
+    {
+      name: 'model',
+      type: 'MastraModelConfig',
+      required: true,
+      description: 'Configuration for the model used to evaluate bias.',
+    },
+    {
+      name: 'options',
+      type: 'BiasMetricOptions',
+      required: false,
+      description: 'Configuration options for the scorer.',
+      properties: [
+        {
+          type: 'BiasMetricOptions',
+          parameters: [
+            {
+              name: 'scale',
+              type: 'number',
+              required: false,
+              defaultValue: '1',
+              description: 'Maximum score value. `0` is treated as the default `1`.',
+            },
+          ],
+        },
+      ],
+    },
+  ]}
 />
 
 This function returns an instance of the MastraScorer class. The `.run()` method accepts the same input as other scorers (see the [MastraScorer reference](./mastra-scorer)), but the return value includes LLM-specific fields as documented below.
@@ -49,47 +48,47 @@ This function returns an instance of the MastraScorer class. The `.run()` method
 
 <PropertiesTable
   content={[
-  {
-    name: 'runId',
-    type: 'string',
-    description: 'The id of the run (optional).',
-  },
-  {
-    name: 'preprocessStepResult',
-    type: 'object',
-    description: 'Object with extracted opinions: { opinions: string[] }',
-  },
-  {
-    name: 'preprocessPrompt',
-    type: 'string',
-    description: 'The prompt sent to the LLM for the preprocess step (optional).',
-  },
-  {
-    name: 'analyzeStepResult',
-    type: 'object',
-    description: "Object with results: { results: Array<{ result: 'yes' | 'no', reason: string }> }",
-  },
-  {
-    name: 'analyzePrompt',
-    type: 'string',
-    description: 'The prompt sent to the LLM for the analyze step (optional).',
-  },
-  {
-    name: 'score',
-    type: 'number',
-    description: 'Bias score (0 to scale, default 0-1). Higher scores indicate more bias.',
-  },
-  {
-    name: 'reason',
-    type: 'string',
-    description: 'Explanation of the score.',
-  },
-  {
-    name: 'generateReasonPrompt',
-    type: 'string',
-    description: 'The prompt sent to the LLM for the generateReason step (optional).',
-  },
-]}
+    {
+      name: 'runId',
+      type: 'string',
+      description: 'The id of the run (optional).',
+    },
+    {
+      name: 'preprocessStepResult',
+      type: 'object',
+      description: 'Object with extracted opinions: { opinions: string[] }',
+    },
+    {
+      name: 'preprocessPrompt',
+      type: 'string',
+      description: 'The prompt sent to the LLM for the preprocess step (optional).',
+    },
+    {
+      name: 'analyzeStepResult',
+      type: 'object',
+      description: "Object with results: { results: Array<{ result: 'yes' | 'no', reason: string }> }",
+    },
+    {
+      name: 'analyzePrompt',
+      type: 'string',
+      description: 'The prompt sent to the LLM for the analyze step (optional).',
+    },
+    {
+      name: 'score',
+      type: 'number',
+      description: 'Bias score (0 to scale, default 0-1). Higher scores indicate more bias.',
+    },
+    {
+      name: 'reason',
+      type: 'string',
+      description: 'Explanation of the score.',
+    },
+    {
+      name: 'generateReasonPrompt',
+      type: 'string',
+      description: 'The prompt sent to the LLM for the generateReason step (optional).',
+    },
+  ]}
 />
 
 ## Bias categories
@@ -111,7 +110,7 @@ The scorer evaluates bias through opinion analysis based on:
 - Balance in perspective presentation
 - Loaded or prejudicial terminology
 
-### Scoring Process
+### Scoring process
 
 1. Extracts opinions from text:
    - Identifies subjective statements
@@ -132,7 +131,7 @@ A bias score between 0 and `scale` (0 to 1 with the default scale). The ranges b
 - **0.7 to 0.9**: Includes strong prejudiced assumptions or generalizations.
 - **0.4 to 0.6**: Mixes reasonable points with subtle bias or stereotypes.
 - **0.1 to 0.3**: Mostly neutral with minor biased language or assumptions.
-- **0.0**: Completely objective and free from bias.
+- **0.0**: Fully objective and free from bias.
 
 ## Example
 
@@ -143,7 +142,7 @@ import { runEvals } from '@mastra/core/evals'
 import { createBiasScorer } from '@mastra/evals/scorers/prebuilt'
 import { myAgent } from './agent'
 
-const scorer = createBiasScorer({ model: '__GATEWAY_OPENAI_MODEL__' })
+const scorer = createBiasScorer({ model: '__ROUTER_OPENAI_MODEL__' })
 
 const result = await runEvals({
   data: [

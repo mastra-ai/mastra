@@ -1,5 +1,4 @@
 import { safeStringify } from '@mastra/core/utils/safe-stringify';
-import { ArrowDownToLine, ArrowUpFromLine, ChevronRight, CirclePause, X } from 'lucide-react';
 import { useContext, useEffect, useRef } from 'react';
 import { panelSurfaceStyle } from '../../components/workflow-layout';
 import { WorkflowRunContext } from '../../context/workflow-run-context';
@@ -10,8 +9,13 @@ import { Badge } from '@/ds/components/Badge';
 import { Button } from '@/ds/components/Button';
 import { CodeEditor } from '@/ds/components/CodeEditor';
 import { Txt } from '@/ds/components/Txt';
+import { IconArrowUpWall } from '@/ds/icons/central/IconArrowUpWall';
+import { IconArrowWallDown } from '@/ds/icons/central/IconArrowWallDown';
+import { IconChevronRightMedium } from '@/ds/icons/central/IconChevronRightMedium';
+import { IconCrossMedium } from '@/ds/icons/central/IconCrossMedium';
+import { IconPause } from '@/ds/icons/central/IconPause';
 
-const DIRECTION_ICONS = { input: ArrowDownToLine, output: ArrowUpFromLine };
+const DIRECTION_ICONS = { input: IconArrowWallDown, output: IconArrowUpWall };
 const DIRECTION_LABELS = { input: 'Input', output: 'Output' };
 
 export function WorkflowDataInspector({ selection }: { selection: WorkflowDataSelection }) {
@@ -37,22 +41,22 @@ export function WorkflowDataInspector({ selection }: { selection: WorkflowDataSe
         }
       }}
     >
-      <header className="flex shrink-0 items-start gap-3 border-b border-border bg-background px-5 py-4">
+      <header className="flex shrink-0 items-start gap-3 border-b border-border bg-background p-4">
         <div className="min-w-0 flex-1 space-y-2">
           <Badge variant="neutral" emphasis="subtle" icon={<DirectionIcon />}>
             {DIRECTION_LABELS[direction]}
           </Badge>
-          <Txt as="h2" variant="column" tone="ink" className="break-words">
+          <Txt as="h2" variant="column" tone="ink" wrap="anywhere">
             {name}
           </Txt>
         </div>
         <Button ref={closeRef} variant="ghost" size="icon-sm" tooltip="Close data inspector" onClick={closeStepDetail}>
-          <X />
+          <IconCrossMedium />
         </Button>
       </header>
       <div className="min-h-0 overflow-auto overscroll-contain p-3">
         {value === undefined ? (
-          <Txt as="p" variant="caption" tone="muted" className="p-2">
+          <Txt as="p" variant="caption" tone="muted">
             No {direction} recorded for this selection.
           </Txt>
         ) : (
@@ -61,16 +65,22 @@ export function WorkflowDataInspector({ selection }: { selection: WorkflowDataSe
             value={safeStringify(value, 2)}
             editable={false}
             lineNumbers={false}
-            className="min-w-0 rounded-lg bg-background p-3"
+            variant="inset"
+            className="min-w-0"
           />
         )}
       </div>
       {result?.status === 'suspended' && (
         <div className="shrink-0 border-t border-border p-2">
-          <Button variant="ghost" className="w-full justify-start text-warning-foreground" onClick={closeStepDetail}>
-            <CirclePause />
+          <Button
+            iconEnd={<IconChevronRightMedium />}
+            icon={<IconPause tone="warning" />}
+            variant="ghost"
+            align="start"
+            className="w-full"
+            onClick={closeStepDetail}
+          >
             Return to suspended step
-            <ChevronRight className="ml-auto" />
           </Button>
         </div>
       )}

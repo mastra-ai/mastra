@@ -1,10 +1,12 @@
 import { Mastra } from '@mastra/core';
 import { Agent } from '@mastra/core/agent';
 import { RequestContext } from '@mastra/core/request-context';
+import { InMemoryStore } from '@mastra/core/storage';
 import { Workspace, CompositeFilesystem } from '@mastra/core/workspace';
 import type { WorkspaceFilesystem, FileEntry, FileStat } from '@mastra/core/workspace';
 import { afterEach, describe, it, expect, vi } from 'vitest';
 
+import { MASTRA_RESOURCE_ID_KEY, MASTRA_USER_KEY, MASTRA_USER_PERMISSIONS_KEY } from '../constants';
 import { HTTPException } from '../http-exception';
 import { createTestServerContext } from './test-utils';
 import {
@@ -599,6 +601,20 @@ describe('Workspace Handlers', () => {
       } catch (e) {
         expect((e as HTTPException).status).toBe(404);
       }
+    });
+
+    it('returns 404 for an unknown workspace without logging an error', async () => {
+      const mastra = createMastra();
+      const trackException = vi.spyOn(mastra.getLogger(), 'trackException');
+
+      await expect(
+        WORKSPACE_FS_READ_ROUTE.handler({
+          ...createTestServerContext({ mastra }),
+          workspaceId: 'nonexistent-workspace',
+          path: '/test.txt',
+        }),
+      ).rejects.toMatchObject({ status: 404 });
+      expect(trackException).not.toHaveBeenCalled();
     });
 
     it('should throw 400 when path parameter missing', async () => {
@@ -1577,7 +1593,7 @@ describe('Workspace Handlers', () => {
         json: async () => ({
           skills: [
             {
-              skillId: 'sk-1',
+              skillId: 'code-review',
               name: 'code-review',
               installs: 42,
               source: 'github',
@@ -1587,7 +1603,7 @@ describe('Workspace Handlers', () => {
               displayName: 'Code Review',
             },
             {
-              skillId: 'sk-2',
+              skillId: 'api-design',
               name: 'api-design',
               installs: 10,
               source: 'github',
@@ -1597,10 +1613,7 @@ describe('Workspace Handlers', () => {
               displayName: 'API Design',
             },
           ],
-          total: 2,
-          page: 1,
-          pageSize: 10,
-          totalPages: 1,
+          count: 2,
         }),
       });
 
@@ -1615,7 +1628,7 @@ describe('Workspace Handlers', () => {
       expect(result.searchType).toBe('query');
       expect(result.count).toBe(2);
       expect(result.skills).toHaveLength(2);
-      expect(result.skills[0]).toEqual({ id: 'sk-1', name: 'code-review', installs: 42, topSource: 'github' });
+      expect(result.skills[0]).toEqual({ id: 'code-review', name: 'code-review', installs: 42, topSource: 'github' });
     });
 
     it('should throw 502 when skills.sh API returns error', async () => {
@@ -1649,7 +1662,7 @@ describe('Workspace Handlers', () => {
     it('should encode query parameter in URL', async () => {
       globalThis.fetch = vi.fn().mockResolvedValue({
         ok: true,
-        json: async () => ({ skills: [], total: 0, page: 1, pageSize: 10, totalPages: 0 }),
+        json: async () => ({ skills: [], count: 0 }),
       });
 
       await WORKSPACE_SKILLS_SH_SEARCH_ROUTE.handler({
@@ -1663,7 +1676,7 @@ describe('Workspace Handlers', () => {
         expect.stringContaining('hello%20world%20%26%20more'),
         expect.any(Object),
       );
-      expect(globalThis.fetch).toHaveBeenCalledWith(expect.stringContaining('pageSize=5'), expect.any(Object));
+      expect(globalThis.fetch).toHaveBeenCalledWith(expect.stringContaining('limit=5'), expect.any(Object));
     });
   });
 
@@ -1680,7 +1693,7 @@ describe('Workspace Handlers', () => {
         json: async () => ({
           skills: [
             {
-              skillId: 'sk-1',
+              skillId: 'popular-skill',
               name: 'popular-skill',
               installs: 100,
               source: 'github',
@@ -1705,24 +1718,12 @@ describe('Workspace Handlers', () => {
       expect(result.limit).toBe(10);
       expect(result.offset).toBe(0);
       expect(result.skills).toHaveLength(1);
-      expect(result.skills[0]).toEqual({ id: 'sk-1', name: 'popular-skill', installs: 100, topSource: 'github' });
-    });
-
-    it('should calculate page from offset', async () => {
-      globalThis.fetch = vi.fn().mockResolvedValue({
-        ok: true,
-        json: async () => ({ skills: [], total: 0 }),
+      expect(result.skills[0]).toEqual({
+        id: 'popular-skill',
+        name: 'popular-skill',
+        installs: 100,
+        topSource: 'github',
       });
-
-      await WORKSPACE_SKILLS_SH_POPULAR_ROUTE.handler({
-        ...createTestServerContext({ mastra: createMastra() }),
-        workspaceId: 'test-workspace',
-        limit: 10,
-        offset: 20,
-      });
-
-      // offset=20, limit=10 -> page = floor(20/10) + 1 = 3
-      expect(globalThis.fetch).toHaveBeenCalledWith(expect.stringContaining('page=3'), expect.any(Object));
     });
 
     it('should throw 502 when API returns error', async () => {
@@ -1765,8 +1766,9 @@ describe('Workspace Handlers', () => {
       globalThis.fetch = vi.fn().mockResolvedValue({
         ok: true,
         json: async () => ({
-          instructions: '# Code Review\n\nReview code for quality.',
-          raw: '---\nname: code-review\n---\n# Code Review',
+          files: [
+            { path: 'SKILL.md', contents: '---\nname: code-review\n---\n# Code Review\n\nReview code for quality.' },
+          ],
         }),
       });
 
@@ -1781,12 +1783,11 @@ describe('Workspace Handlers', () => {
       expect(result.content).toBe('# Code Review\n\nReview code for quality.');
     });
 
-    it('should fall back to raw content when instructions is empty', async () => {
+    it('should return the whole file when there is only frontmatter', async () => {
       globalThis.fetch = vi.fn().mockResolvedValue({
         ok: true,
         json: async () => ({
-          instructions: '',
-          raw: '---\nname: my-skill\n---\nRaw content here',
+          files: [{ path: 'SKILL.md', contents: '---\nname: my-skill\n---\n' }],
         }),
       });
 
@@ -1798,7 +1799,7 @@ describe('Workspace Handlers', () => {
         path: 'my-skill',
       });
 
-      expect(result.content).toBe('---\nname: my-skill\n---\nRaw content here');
+      expect(result.content).toBe('---\nname: my-skill\n---\n');
     });
 
     it('should throw 404 when skill not found on API', async () => {
@@ -1834,7 +1835,7 @@ describe('Workspace Handlers', () => {
     it('should throw 404 when content is empty', async () => {
       globalThis.fetch = vi.fn().mockResolvedValue({
         ok: true,
-        json: async () => ({ instructions: '', raw: '' }),
+        json: async () => ({ files: [{ path: 'SKILL.md', contents: '' }] }),
       });
 
       await expect(
@@ -1876,13 +1877,9 @@ describe('Workspace Handlers', () => {
       globalThis.fetch = vi.fn().mockResolvedValue({
         ok: true,
         json: async () => ({
-          skillId: 'code-review',
-          owner: 'mastra-ai',
-          repo: 'skills',
-          branch: 'main',
           files: [
-            { path: 'SKILL.md', content: '# Code Review Skill', encoding: 'utf-8' },
-            { path: 'references/guide.md', content: '# Guide', encoding: 'utf-8' },
+            { path: 'SKILL.md', contents: '# Code Review Skill' },
+            { path: 'references/guide.md', contents: '# Guide' },
           ],
         }),
       });
@@ -1918,39 +1915,6 @@ describe('Workspace Handlers', () => {
       expect(workspace.filesystem!.writeFile).toHaveBeenCalledWith(
         '.agents/skills/code-review/.meta.json',
         expect.stringContaining('"skillName": "code-review"'),
-      );
-    });
-
-    it('should handle base64-encoded files', async () => {
-      const base64Content = Buffer.from('binary content').toString('base64');
-      globalThis.fetch = vi.fn().mockResolvedValue({
-        ok: true,
-        json: async () => ({
-          skillId: 'my-skill',
-          owner: 'owner',
-          repo: 'repo',
-          branch: 'main',
-          files: [{ path: 'image.png', content: base64Content, encoding: 'base64' }],
-        }),
-      });
-
-      const files = new Map<string, string>();
-      const workspace = createWorkspace('test-workspace', { files });
-      const mastra = createMastra(workspace);
-
-      const result = await WORKSPACE_SKILLS_SH_INSTALL_ROUTE.handler({
-        ...createTestServerContext({ mastra }),
-        workspaceId: 'test-workspace',
-        owner: 'owner',
-        repo: 'repo',
-        skillName: 'my-skill',
-      });
-
-      expect(result.success).toBe(true);
-      // Buffer should have been passed for base64 content
-      expect(workspace.filesystem!.writeFile).toHaveBeenCalledWith(
-        '.agents/skills/my-skill/image.png',
-        expect.any(Buffer),
       );
     });
 
@@ -2011,10 +1975,6 @@ describe('Workspace Handlers', () => {
       globalThis.fetch = vi.fn().mockResolvedValue({
         ok: true,
         json: async () => ({
-          skillId: 'missing',
-          owner: 'owner',
-          repo: 'repo',
-          branch: 'main',
           files: [],
         }),
       });
@@ -2045,15 +2005,11 @@ describe('Workspace Handlers', () => {
       }
     });
 
-    it('should reject path traversal in skill name from API response', async () => {
+    it('should reject path traversal in the skill name', async () => {
       globalThis.fetch = vi.fn().mockResolvedValue({
         ok: true,
         json: async () => ({
-          skillId: '../../../etc', // malicious skillId from API
-          owner: 'owner',
-          repo: 'repo',
-          branch: 'main',
-          files: [{ path: 'SKILL.md', content: 'evil', encoding: 'utf-8' }],
+          files: [{ path: 'SKILL.md', contents: 'evil' }],
         }),
       });
 
@@ -2066,7 +2022,7 @@ describe('Workspace Handlers', () => {
           workspaceId: 'test-workspace',
           owner: 'owner',
           repo: 'repo',
-          skillName: 'evil-skill',
+          skillName: '../../../etc',
         }),
       ).rejects.toThrow(HTTPException);
 
@@ -2076,7 +2032,7 @@ describe('Workspace Handlers', () => {
           workspaceId: 'test-workspace',
           owner: 'owner',
           repo: 'repo',
-          skillName: 'evil-skill',
+          skillName: '../../../etc',
         });
       } catch (e) {
         expect((e as HTTPException).status).toBe(400);
@@ -2087,11 +2043,7 @@ describe('Workspace Handlers', () => {
       globalThis.fetch = vi.fn().mockResolvedValue({
         ok: true,
         json: async () => ({
-          skillId: 'legit-skill',
-          owner: 'owner',
-          repo: 'repo',
-          branch: 'main',
-          files: [{ path: '../../etc/passwd', content: 'evil', encoding: 'utf-8' }],
+          files: [{ path: '../../etc/passwd', contents: 'evil' }],
         }),
       });
 
@@ -2228,7 +2180,10 @@ describe('Workspace Handlers', () => {
       }
     });
 
-    it('should throw 404 when skill not found on filesystem', async () => {
+    it.each([
+      ['should throw 404 when skill not found on filesystem', 'nonexistent', 404],
+      ['should reject invalid skill names (path traversal)', '../../../etc', 400],
+    ] as const)('%s', async (_title, skillName, expected) => {
       const workspace = createWorkspace('test-workspace');
       const mastra = createMastra(workspace);
 
@@ -2236,7 +2191,7 @@ describe('Workspace Handlers', () => {
         WORKSPACE_SKILLS_SH_REMOVE_ROUTE.handler({
           ...createTestServerContext({ mastra }),
           workspaceId: 'test-workspace',
-          skillName: 'nonexistent',
+          skillName,
         }),
       ).rejects.toThrow(HTTPException);
 
@@ -2244,33 +2199,10 @@ describe('Workspace Handlers', () => {
         await WORKSPACE_SKILLS_SH_REMOVE_ROUTE.handler({
           ...createTestServerContext({ mastra }),
           workspaceId: 'test-workspace',
-          skillName: 'nonexistent',
+          skillName,
         });
       } catch (e) {
-        expect((e as HTTPException).status).toBe(404);
-      }
-    });
-
-    it('should reject invalid skill names (path traversal)', async () => {
-      const workspace = createWorkspace('test-workspace');
-      const mastra = createMastra(workspace);
-
-      await expect(
-        WORKSPACE_SKILLS_SH_REMOVE_ROUTE.handler({
-          ...createTestServerContext({ mastra }),
-          workspaceId: 'test-workspace',
-          skillName: '../../../etc',
-        }),
-      ).rejects.toThrow(HTTPException);
-
-      try {
-        await WORKSPACE_SKILLS_SH_REMOVE_ROUTE.handler({
-          ...createTestServerContext({ mastra }),
-          workspaceId: 'test-workspace',
-          skillName: '../../../etc',
-        });
-      } catch (e) {
-        expect((e as HTTPException).status).toBe(400);
+        expect((e as HTTPException).status).toBe(expected);
       }
     });
   });
@@ -2298,11 +2230,7 @@ describe('Workspace Handlers', () => {
       globalThis.fetch = vi.fn().mockResolvedValue({
         ok: true,
         json: async () => ({
-          skillId: 'code-review',
-          owner: 'mastra-ai',
-          repo: 'skills',
-          branch: 'main',
-          files: [{ path: 'SKILL.md', content: '# Updated Content', encoding: 'utf-8' }],
+          files: [{ path: 'SKILL.md', contents: '# Updated Content' }],
         }),
       });
 
@@ -2341,11 +2269,7 @@ describe('Workspace Handlers', () => {
       globalThis.fetch = vi.fn().mockResolvedValue({
         ok: true,
         json: async () => ({
-          skillId: 'updated',
-          owner: 'o',
-          repo: 'r',
-          branch: 'main',
-          files: [{ path: 'SKILL.md', content: '# Updated', encoding: 'utf-8' }],
+          files: [{ path: 'SKILL.md', contents: '# Updated' }],
         }),
       });
 
@@ -2479,10 +2403,6 @@ describe('Workspace Handlers', () => {
       globalThis.fetch = vi.fn().mockResolvedValue({
         ok: true,
         json: async () => ({
-          skillId: 'empty',
-          owner: 'o',
-          repo: 'r',
-          branch: 'main',
           files: [],
         }),
       });
@@ -2499,6 +2419,81 @@ describe('Workspace Handlers', () => {
       expect(result.updated).toHaveLength(1);
       expect(result.updated[0].success).toBe(false);
       expect(result.updated[0].error).toBe('No files found in skill directory');
+    });
+  });
+
+  describe('a stored agent deleted while its async workspace factory is pending', () => {
+    const caller = (id: string) => {
+      const ctx = new RequestContext();
+      ctx.set(MASTRA_USER_KEY, { id });
+      ctx.set(MASTRA_RESOURCE_ID_KEY, id);
+      ctx.set(MASTRA_USER_PERMISSIONS_KEY, ['*:read', '*:execute']);
+      return ctx;
+    };
+    const deferred = () => {
+      let resolve!: (workspace: Workspace) => void;
+      const promise = new Promise<Workspace>(r => (resolve = r));
+      return { promise, resolve };
+    };
+
+    it("keeps the late workspace hidden, and code agents' late workspaces visible", async () => {
+      const storage = new InMemoryStore();
+      const mastra = new Mastra({ logger: false, storage });
+      const agentsStore = (await storage.getStore('agents'))!;
+      const owner = { authorId: 'alice', visibility: 'private' };
+      await agentsStore.create({
+        agent: { id: 'alice-private', name: 'alice-private', instructions: 'x', model: 'openai/gpt-4o-mini', ...owner },
+      } as any);
+
+      const storedFactory = deferred();
+      const stored = new Agent({
+        id: 'alice-private',
+        name: 'alice-private',
+        instructions: 'x',
+        model: 'openai/gpt-4o-mini',
+        workspace: () => storedFactory.promise,
+        rawConfig: { id: 'alice-private', ...owner },
+      } as any);
+      const codeFactory = deferred();
+      const code = new Agent({
+        id: 'code',
+        name: 'code',
+        instructions: 'x',
+        model: 'openai/gpt-4o-mini',
+        workspace: () => codeFactory.promise,
+      });
+      // Registering an agent resolves its workspace factory in the background.
+      mastra.addAgent(stored, 'alice-private', { source: 'stored' });
+      mastra.addAgent(code, 'code');
+
+      // DELETE /stored/agents/:id: delete the record, evict the agent, then unregister its workspaces.
+      await agentsStore.delete('alice-private');
+      mastra.removeAgent('alice-private');
+      for (const [id, entry] of Object.entries(mastra.listWorkspaces())) {
+        if (entry.source === 'agent' && entry.agentId === 'alice-private') await mastra.removeWorkspace(id);
+      }
+
+      // The factories resolve afterwards and register their workspaces.
+      storedFactory.resolve(createWorkspace('private-ws'));
+      codeFactory.resolve(createWorkspace('code-ws'));
+      await waitForWorkspace(mastra, 'private-ws');
+      await waitForWorkspace(mastra, 'code-ws');
+
+      for (const user of ['bob', 'alice']) {
+        const requestContext = caller(user);
+        const listed = await LIST_WORKSPACES_ROUTE.handler({ ...createTestServerContext({ mastra }), requestContext });
+        expect(listed.workspaces.map((w: { id: string }) => w.id).sort()).toEqual(['code-ws']);
+        const get = (workspaceId: string) =>
+          GET_WORKSPACE_ROUTE.handler({ ...createTestServerContext({ mastra }), requestContext, workspaceId });
+        // Treated exactly like a workspace that doesn't exist.
+        expect(await get('private-ws')).toEqual(await get('missing-ws'));
+        const codeWs = await GET_WORKSPACE_ROUTE.handler({
+          ...createTestServerContext({ mastra }),
+          requestContext,
+          workspaceId: 'code-ws',
+        });
+        expect(codeWs).toMatchObject({ id: 'code-ws' });
+      }
     });
   });
 });

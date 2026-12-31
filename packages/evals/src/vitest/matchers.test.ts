@@ -73,6 +73,50 @@ describe('eval matchers', () => {
     it('supports negated matchers', () => {
       expect(makeResult()).not.toHaveScoreAbove('relevance', 0.9);
     });
+
+    it('finds scorer ids that contain dots', () => {
+      const result = makeResult({ scores: { 'judge-gpt-4.1': 0.9, agent: { 'judge-gpt-4.1': 0.2 } } as any });
+      expect(result).toHaveScoreAbove('judge-gpt-4.1', 0.5);
+      expect(result).toHaveScoreBelow('agent.judge-gpt-4.1', 0.5);
+    });
+  });
+
+  // `.not` flips `pass: false` into a pass, so a broken setup must throw instead.
+  describe('invalid setup fails even under .not', () => {
+    it.each([
+      [
+        'a forgotten await',
+        () => expect(Promise.resolve(makeResult())).not.toHaveScoreAbove('relevance', 0.9),
+        /expected a RunEvalsResult/,
+      ],
+      [
+        'a scorer name typo',
+        () => expect(makeResult()).not.toHaveScoreAbove('relevanse', 0.9),
+        /scorer "relevanse" not found/,
+      ],
+      // A run with no gate results looks the same whether no gates were configured or every gate was not scorable.
+      [
+        'no gate results',
+        () => expect(makeResult()).not.toPassGates(),
+        /no gate results.*every gate run was not scorable/,
+      ],
+      [
+        'no threshold results',
+        () => expect(makeResult()).not.toPassThresholds(),
+        /no threshold results.*every scorer run was not scorable/,
+      ],
+      ['no verdict', () => expect(makeResult()).not.toHaveVerdict('failed'), /no verdict.*every run was not scorable/],
+      [
+        'a path that matches two scores',
+        () =>
+          expect(
+            makeResult({ scores: { steps: { 'parse.v2': { quality: 0.9 }, parse: { 'v2.quality': 0.1 } } } as any }),
+          ).not.toHaveScoreAbove('steps.parse.v2.quality', 0.5),
+        /matches 2 scores/,
+      ],
+    ])('%s', (_, assertion, error) => {
+      expect(assertion).toThrowError(error);
+    });
   });
 
   describe('toPassGates', () => {

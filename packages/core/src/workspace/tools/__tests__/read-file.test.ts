@@ -6,6 +6,8 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { WORKSPACE_TOOLS } from '../../constants';
 import { LocalFilesystem } from '../../filesystem';
 import { Workspace } from '../../workspace';
+import { MAX_IMAGE_BASE64_BYTES, MAX_IMAGE_FILE_BYTES, MEDIA_SNIFF_BYTES } from '../media';
+import { jpegHeader, pngHeader } from '../test-utils/image-headers';
 import { createWorkspaceTools } from '../tools';
 
 describe('workspace_read_file', () => {
@@ -176,6 +178,61 @@ describe('workspace_read_file', () => {
         { type: 'media', data: png.toString('base64'), mediaType: 'image/png' },
       ],
     });
+  });
+
+  // Anthropic rejects an image past 8000 px on a side, and the stored result then fails every later call in the thread.
+  it('returns metadata and a downscale hint instead of media for an image taller than 8000 px', async () => {
+    await fs.writeFile(path.join(tempDir, 'sheet.png'), pngHeader(2562, 9256));
+    const workspace = new Workspace({ filesystem: new LocalFilesystem({ basePath: tempDir }) });
+    const tools = await createWorkspaceTools(workspace);
+
+    const result = await tools[WORKSPACE_TOOLS.FILESYSTEM.READ_FILE].execute({ path: 'sheet.png' }, { workspace });
+
+    expect(result).toMatch(
+      /^sheet\.png \(24 bytes, image\/png\) — 2562x9256 px, larger than the 8000 px per side .*, so it was not sent as media\. Downscale a copy so neither side exceeds 8000 px, then read the copy\.$/,
+    );
+  });
+
+  // A phone or camera JPEG keeps its size after the EXIF metadata, past the first KiB read to check
+  // the file type, so the size check has to read further than the type check.
+  it('reads the size of a JPEG past its EXIF metadata, refusing one over 8000 px and sending one at the limit', async () => {
+    const exifBytes = 4 * MEDIA_SNIFF_BYTES;
+    await fs.writeFile(path.join(tempDir, 'panorama.jpg'), jpegHeader(9256, 2562, { exifBytes }));
+    await fs.writeFile(path.join(tempDir, 'square.jpg'), jpegHeader(8000, 8000, { exifBytes }));
+    const workspace = new Workspace({ filesystem: new LocalFilesystem({ basePath: tempDir }) });
+    const tools = await createWorkspaceTools(workspace);
+    const readFile = tools[WORKSPACE_TOOLS.FILESYSTEM.READ_FILE];
+
+    const panorama = await readFile.execute({ path: 'panorama.jpg' }, { workspace });
+    const square = await readFile.execute({ path: 'square.jpg' }, { workspace });
+
+    expect(panorama).toMatch(
+      /^panorama\.jpg \(\d+ bytes, image\/jpeg\) — 9256x2562 px, larger than the 8000 px per side .*, so it was not sent as media\. Downscale a copy/,
+    );
+    expect(square).toMatchObject({ __workspaceMedia: true, mediaType: 'image/jpeg' });
+  });
+
+  // Anthropic rejects an image over 10 MB once base64-encoded, and the stored result then fails every later
+  // call in the thread. A retina screenshot saved as PNG gets there under the 10 MiB maxMediaBytes default.
+  it('returns metadata and a smaller-copy hint for an image over 10 MB once base64-encoded, and sends one at the limit', async () => {
+    const screenshot = (bytes: number) => {
+      const header = pngHeader(3024, 7000);
+      return Buffer.concat([header, Buffer.alloc(bytes - header.length)]);
+    };
+    await fs.writeFile(path.join(tempDir, 'page.png'), screenshot(MAX_IMAGE_FILE_BYTES + 1));
+    await fs.writeFile(path.join(tempDir, 'fits.png'), screenshot(MAX_IMAGE_FILE_BYTES));
+    const workspace = new Workspace({ filesystem: new LocalFilesystem({ basePath: tempDir }) });
+    const tools = await createWorkspaceTools(workspace);
+    const readFile = tools[WORKSPACE_TOOLS.FILESYSTEM.READ_FILE];
+
+    const page = await readFile.execute({ path: 'page.png' }, { workspace });
+    const fits = (await readFile.execute({ path: 'fits.png' }, { workspace })) as any;
+
+    expect(page).toBe(
+      'page.png (7500001 bytes, image/png) — 10000004 bytes once base64-encoded, more than the 10000000 per image that providers such as Anthropic accept, so it was not sent as media. Downscale or recompress a copy so the file is at most 7500000 bytes, then read the copy.',
+    );
+    expect(fits).toMatchObject({ __workspaceMedia: true, mediaType: 'image/png' });
+    expect(fits.data).toHaveLength(MAX_IMAGE_BASE64_BYTES);
   });
 
   it('should return a media tool result for PDFs with no explicit encoding', async () => {
@@ -759,5 +816,143 @@ describe('workspace_read_file', () => {
     )) as string;
 
     expect(result).toContain('[output truncated');
+  });
+
+  describe('media content check', () => {
+    // A download that got a rate-limit page instead of the PDF, saved as `.pdf`. Sent as
+    // application/pdf, the provider answers 400 `invalid_file` and the run ends.
+    const RATE_LIMIT_PAGE =
+      '<!DOCTYPE html>\n<html lang="en">\n<head><meta charset="utf-8"><title>429 Too Many Requests</title></head>\n' +
+      '<body><h1>429 Too Many Requests</h1><p>You have sent too many requests. Please wait a few minutes and try again.</p></body>\n</html>\n';
+    // 1x1 transparent PNG.
+    const PNG_1X1 = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
+      'base64',
+    );
+    // 1x1 lossless WebP (RIFF....WEBPVP8L) and 1x1 greyscale JFIF JPEG; both decode with ffprobe.
+    const WEBP_1X1 = Buffer.from('UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==', 'base64');
+    const JPEG_1X1 = Buffer.from(
+      '/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=',
+      'base64',
+    );
+    // A complete one-page PDF 1.4 (catalog, page tree, page, xref, trailer).
+    const MINIMAL_PDF = Buffer.from(
+      [
+        '%PDF-1.4',
+        '%\xe2\xe3\xcf\xd3',
+        '1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj',
+        '2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj',
+        '3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >> endobj',
+        'xref',
+        '0 4',
+        '0000000000 65535 f ',
+        '0000000015 00000 n ',
+        '0000000064 00000 n ',
+        '0000000121 00000 n ',
+        'trailer << /Size 4 /Root 1 0 R >>',
+        'startxref',
+        '192',
+        '%%EOF',
+        '',
+      ].join('\n'),
+      'latin1',
+    );
+
+    async function read(name: string, content: Buffer | string, input: Record<string, unknown> = {}) {
+      await fs.writeFile(path.join(tempDir, name), content);
+      const workspace = new Workspace({ filesystem: new LocalFilesystem({ basePath: tempDir }) });
+      const tools = await createWorkspaceTools(workspace);
+      return (await tools[WORKSPACE_TOOLS.FILESYSTEM.READ_FILE].execute(
+        { path: name, ...input },
+        { workspace },
+      )) as any;
+    }
+
+    it('reads an HTML page named .pdf as text instead of sending it as a PDF', async () => {
+      const result = await read('report.pdf', RATE_LIMIT_PAGE);
+
+      expect(typeof result).toBe('string');
+      expect(result).toContain(`${Buffer.byteLength(RATE_LIMIT_PAGE)} bytes`);
+      expect(result).toContain('the extension says application/pdf, but the content is not a valid file of that type');
+      expect(result).toContain('<h1>429 Too Many Requests</h1>');
+    });
+
+    it('reads a text file that mentions %PDF- as text, since it has no PDF version header', async () => {
+      const result = await read('notes.pdf', 'PDF files start with %PDF- and a version number.\n');
+
+      expect(typeof result).toBe('string');
+      expect(result).toContain('showing it as text');
+      expect(result).toContain('PDF files start with %PDF-');
+    });
+
+    it('returns metadata only when binary content follows a first KiB of text', async () => {
+      const content = Buffer.concat([Buffer.from('a'.repeat(1100)), Buffer.from([0x00, 0xff, 0xfe, 0x00])]);
+
+      const result = await read('report.pdf', content);
+
+      expect(typeof result).toBe('string');
+      expect(result).toContain('not sent as media');
+      expect(result).not.toContain('a'.repeat(100));
+    });
+
+    it('returns metadata only for binary content named .png that is not a PNG', async () => {
+      const result = await read('broken.png', Buffer.from([0x00, 0x01, 0x02, 0xff, 0xfe, 0x00]));
+
+      expect(typeof result).toBe('string');
+      expect(result).toContain('broken.png (6 bytes)');
+      expect(result).toContain('not sent as media');
+    });
+
+    it('returns raw bytes for mislabeled binary content when an encoding is given', async () => {
+      const result = await read('broken.png', Buffer.from([0x00, 0x01, 0x02]), { encoding: 'hex' });
+
+      expect(typeof result).toBe('string');
+      expect(result).toContain('000102');
+    });
+
+    it('still sends a real PDF as media', async () => {
+      const result = await read('real.pdf', MINIMAL_PDF);
+
+      expect(result).toMatchObject({
+        __workspaceMedia: true,
+        mediaType: 'application/pdf',
+        data: MINIMAL_PDF.toString('base64'),
+      });
+    });
+
+    it('still sends a real PNG as media', async () => {
+      const result = await read('real.png', PNG_1X1);
+
+      expect(result).toMatchObject({
+        __workspaceMedia: true,
+        mediaType: 'image/png',
+        data: PNG_1X1.toString('base64'),
+      });
+    });
+
+    // Screenshots saved as `.png` that are really WebP. Sent as image/png, the provider answers 400
+    // ("specified using the image/png media type, but the image appears to be a image/webp image"),
+    // and the retry carries the same part.
+    it.each([
+      ['a WebP named .png', 'screenshot.png', WEBP_1X1, 'image/webp'],
+      ['a PNG named .jpg', 'photo.jpg', PNG_1X1, 'image/png'],
+      ['a JPEG named .png', 'photo.png', JPEG_1X1, 'image/jpeg'],
+    ])('sends %s under the type its bytes show', async (_label, name, bytes, mediaType) => {
+      const result = await read(name, bytes);
+
+      expect(result).toMatchObject({ __workspaceMedia: true, mediaType, data: bytes.toString('base64') });
+      expect(result.text).toContain(mediaType);
+      // The part the provider receives carries the sniffed type, not the extension's.
+      const tools = await createWorkspaceTools(
+        new Workspace({ filesystem: new LocalFilesystem({ basePath: tempDir }) }),
+      );
+      expect(tools[WORKSPACE_TOOLS.FILESYSTEM.READ_FILE].toModelOutput?.(result)).toEqual({
+        type: 'content',
+        value: [
+          { type: 'text', text: result.text },
+          { type: 'media', data: bytes.toString('base64'), mediaType },
+        ],
+      });
+    });
   });
 });

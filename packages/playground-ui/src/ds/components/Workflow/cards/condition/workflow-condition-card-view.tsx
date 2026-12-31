@@ -1,4 +1,3 @@
-import { Braces } from 'lucide-react';
 import type { WorkflowConditionCardViewProps } from '../../types';
 import { getConditionIndicator } from '../workflow-card-badge-utils';
 import { conditionExpression } from './workflow-condition-expression';
@@ -6,6 +5,7 @@ import { WorkflowConditionSource } from './workflow-condition-source';
 import { Badge } from '@/ds/components/Badge';
 import { Code } from '@/ds/components/Code';
 import { CopyButton } from '@/ds/components/CopyButton';
+import { IconCodeBrackets } from '@/ds/icons/central/IconCodeBrackets';
 import { raisedSurfaceStyle } from '@/ds/primitives/raised-surface';
 
 const surfaceClasses = 'rounded-[calc(var(--radius-xl)-2px)] bg-card text-meta';
@@ -17,7 +17,7 @@ export function WorkflowConditionCardView({
   actionBar,
 }: WorkflowConditionCardViewProps) {
   const indicator = getConditionIndicator(type);
-  const Icon = indicator?.icon ?? Braces;
+  const Icon = indicator?.icon ?? IconCodeBrackets;
   const label = indicator?.label.replace(/ condition$/, '') ?? 'Condition';
   const occurrences = new Map<string, number>();
   const sources = conditions.map(condition => {
@@ -38,7 +38,7 @@ export function WorkflowConditionCardView({
       data-testid="workflow-condition-node"
       data-workflow-step-status={previousDisplayStatus ?? 'idle'}
     >
-      <div className="flex h-[46px] items-center gap-2 px-2.5 text-meta text-muted-foreground">
+      <div className="flex h-[46px] items-center gap-2 px-3 text-meta text-muted-foreground">
         <Badge size="xs" variant={type === 'else' ? 'neutral' : 'amber'} emphasis="subtle" icon={<Icon aria-hidden />}>
           {label}
         </Badge>
@@ -54,7 +54,7 @@ export function WorkflowConditionCardView({
           role="region"
           aria-label="Condition details"
           tabIndex={0}
-          className={`${surfaceClasses} nodrag nopan nowheel max-h-55 overflow-auto p-3.5 text-foreground [&_pre]:leading-relaxed [&_pre]:whitespace-pre-wrap`}
+          className={`${surfaceClasses} nodrag nopan nowheel max-h-55 overflow-auto p-3 text-foreground [&_pre]:leading-relaxed [&_pre]:whitespace-pre-wrap`}
         >
           {sources.map(({ condition, expression, key }) => (
             <div key={key}>
@@ -76,7 +76,7 @@ export function WorkflowConditionCardView({
           {type === 'else' ? 'When no other branch matches' : 'Condition expression unavailable'}
         </p>
       )}
-      {actionBar && <div className="nodrag nopan flex justify-end px-2.5 py-1.5 empty:hidden">{actionBar}</div>}
+      {actionBar && <div className="nodrag nopan flex justify-end px-3 py-1.5 empty:hidden">{actionBar}</div>}
     </div>
   );
 }

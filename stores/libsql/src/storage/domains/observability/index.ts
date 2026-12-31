@@ -35,7 +35,9 @@ import type {
 import { parseSqlIdentifier } from '@mastra/core/utils';
 import { LibSQLDB, resolveClient } from '../../db';
 import type { LibSQLDomainConfig } from '../../db';
+import { isRemoteClient } from '../../db/client';
 import { transformFromSqlRow } from '../../db/utils';
+import { isolateClientWriteLock } from '../../db/write-lock';
 import { runPrune, resolveTargets } from '../../retention';
 
 export class ObservabilityLibSQL extends ObservabilityStorage {
@@ -48,11 +50,29 @@ export class ObservabilityLibSQL extends ObservabilityStorage {
   };
 
   #db: LibSQLDB;
+  #persistenceLocation: 'local' | 'remote' | undefined;
+
+  override get persistenceLocation(): 'local' | 'remote' | undefined {
+    return this.#persistenceLocation;
+  }
 
   constructor(config: LibSQLDomainConfig) {
     super();
     const client = resolveClient(config);
-    this.#db = new LibSQLDB({ client, maxRetries: config.maxRetries, initialBackoffMs: config.initialBackoffMs });
+    // Embedded replicas still write a local file even when a sync URL is set.
+    this.#persistenceLocation =
+      config.embeddedReplica || client.protocol === 'file'
+        ? 'local'
+        : ['http', 'https', 'ws', 'wss'].includes(client.protocol)
+          ? 'remote'
+          : undefined;
+    this.#db = new LibSQLDB({
+      // Keep the remote span queue independent of unrelated writers on the shared client.
+      client: isRemoteClient(client) ? isolateClientWriteLock(client) : client,
+      maxRetries: config.maxRetries,
+      initialBackoffMs: config.initialBackoffMs,
+      getLogger: () => this.logger,
+    });
   }
 
   async init(): Promise<void> {

@@ -152,6 +152,7 @@ export const mastra = new Mastra({
 - [MongoDB Storage](/integrations/databases/mongodb)
 - [Upstash Storage](/integrations/databases/upstash)
 - [Cloudflare D1](/integrations/databases/cloudflare-d1)
+- [Cloudflare Durable Objects](/integrations/databases/cloudflare-durable-objects)
 - [DynamoDB](/integrations/databases/dynamodb)
 - [More storage providers](/docs/storage)
 
@@ -159,8 +160,8 @@ export const mastra = new Mastra({
 
 1. **Ensure Serializability**: Any data that needs to be included in the snapshot must be serializable (convertible to JSON).
 1. **Minimize Snapshot Size**: Avoid storing large data objects directly in the workflow context. Instead, store references to them (like IDs) and retrieve the data when needed.
-1. **Handle Resume Context Carefully**: When resuming a workflow, carefully consider what context to provide. This will be merged with the existing snapshot data.
-1. **Set Up Proper Monitoring**: Implement monitoring for suspended workflows and especially long-running ones, plus to ensure they're properly resumed.
+1. **Handle Resume Context**. When resuming a workflow, consider what context to provide. This will be merged with the existing snapshot data.
+1. **Set Up Proper Monitoring**: Implement monitoring for suspended workflows and especially long-running ones, plus to ensure they resume correctly.
 1. **Consider Storage Scaling**: For applications with many suspended workflows, ensure your storage solution is appropriately scaled.
 
 ## Custom snapshot metadata

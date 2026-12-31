@@ -1,18 +1,14 @@
+import type { AuditEventRow } from '@internal/factory-contract';
 import { WorkOSAdminPortal } from '@mastra/auth-workos';
 import type { ApiRoute } from '@mastra/core/server';
-import { registerApiRoute } from '@mastra/core/server';
-import type { Context } from 'hono';
 
-import type { AuditEventRow } from '../../storage/domains/audit/base.js';
+import { registerApiRoute } from '@mastra/core/server';
+import { loose } from '../../routes/route.js';
 import type { FactoryIntegration, IntegrationContext } from '../base.js';
 
 type WorkOSClient = ConstructorParameters<typeof WorkOSAdminPortal>[0];
 
 const UNKNOWN_LOCATION = 'unknown';
-
-function loose(c: unknown): Context {
-  return c as Context;
-}
 
 function flattenMetadata(metadata: Record<string, unknown>): Record<string, string | number | boolean> {
   const flat: Record<string, string | number | boolean> = {};

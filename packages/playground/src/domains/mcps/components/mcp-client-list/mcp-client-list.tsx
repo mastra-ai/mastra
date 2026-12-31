@@ -1,17 +1,26 @@
 import type { StoredMCPServerConfig } from '@mastra/client-js';
 import { Button } from '@mastra/playground-ui/components/Button';
+import {
+  Drawer,
+  DrawerContent,
+  DrawerDescription,
+  DrawerHeader,
+  DrawerInteractive,
+  DrawerTitle,
+} from '@mastra/playground-ui/components/Drawer';
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
 import { Entity, EntityContent, EntityDescription, EntityName } from '@mastra/playground-ui/components/Entity';
 import { Section, SubSectionRoot } from '@mastra/playground-ui/components/Section';
-import { SideDialog } from '@mastra/playground-ui/components/SideDialog';
+import { IconCrossMedium } from '@mastra/playground-ui/icons/central/IconCrossMedium';
+import { IconMacbook } from '@mastra/playground-ui/icons/central/IconMacbook';
+import { IconPlusMedium } from '@mastra/playground-ui/icons/central/IconPlusMedium';
 import { Icon } from '@mastra/playground-ui/icons/Icon';
 import { McpServerIcon } from '@mastra/playground-ui/icons/McpServerIcon';
+
 import { cn } from '@mastra/playground-ui/utils/cn';
 import { hueFillClass, hueForName } from '@mastra/playground-ui/utils/colors';
-import { LaptopMinimal, PlusIcon, XIcon } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { useWatch } from 'react-hook-form';
-
 import { MCPClientCreateContent } from '../mcp-client-create';
 import type { MCPClientFormValues } from '../mcp-client-create';
 import { useAgentEditFormContext } from '@/domains/agents/context/agent-edit-form-context';
@@ -133,28 +142,26 @@ export function MCPClientList() {
     <>
       <SubSectionRoot>
         <Section.Header>
-          <SubSectionHeader title="MCP Clients" icon={<LaptopMinimal />} />
+          <SubSectionHeader title="MCP Clients" icon={<IconMacbook />} />
 
           {!readOnly && (
-            <Button variant="ghost" size="sm" onClick={() => setIsCreateOpen(true)} icon={<PlusIcon />}>
+            <Button variant="ghost" size="sm" onClick={() => setIsCreateOpen(true)} icon={<IconPlusMedium />}>
               Add MCP client
             </Button>
           )}
         </Section.Header>
 
         {mcpClients.length === 0 && (
-          <div className="rounded-xl border border-dashed border-border-strong py-5 text-center">
-            <EmptyState
-              className="py-4!"
-              titleSlot="No MCP clients configured yet."
-              descriptionSlot="Add one to get started."
-              actionSlot={
-                <Button size="sm" onClick={() => setIsCreateOpen(true)} icon={<PlusIcon />}>
-                  Add MCP client
-                </Button>
-              }
-            />
-          </div>
+          <EmptyState
+            framed
+            titleSlot="No MCP clients configured yet."
+            descriptionSlot="Add one to get started."
+            actionSlot={
+              <Button size="sm" onClick={() => setIsCreateOpen(true)} icon={<IconPlusMedium />}>
+                Add MCP client
+              </Button>
+            }
+          />
         )}
 
         {mcpClients.length > 0 && (
@@ -165,7 +172,8 @@ export function MCPClientList() {
               return (
                 <Entity
                   key={mcpClient.id ?? `pending-${index}`}
-                  className="items-center bg-background"
+                  surface="nested"
+                  align="center"
                   onClick={() => setViewIndex(index)}
                 >
                   <div
@@ -193,7 +201,7 @@ export function MCPClientList() {
                         e.stopPropagation();
                         handleRemove(index);
                       }}
-                      icon={<XIcon />}
+                      icon={<IconCrossMedium />}
                     >
                       Remove
                     </Button>
@@ -205,37 +213,57 @@ export function MCPClientList() {
         )}
       </SubSectionRoot>
 
-      <SideDialog
-        isOpen={isCreateOpen}
-        onClose={() => setIsCreateOpen(false)}
-        dialogTitle="Create a new MCP Client"
-        dialogDescription="Configure an MCP client with server connection details."
+      <Drawer
+        side="right"
+        variant="floating"
+        overlay="visible"
+        size="xl"
+        open={isCreateOpen}
+        onOpenChange={open => {
+          if (!open) setIsCreateOpen(false);
+        }}
       >
-        <SideDialog.Top>
-          <SideDialog.Heading>Create a new MCP Client</SideDialog.Heading>
-        </SideDialog.Top>
-        <MCPClientCreateContent onAdd={handleAdd} />
-      </SideDialog>
+        <DrawerContent>
+          <DrawerHeader divided>
+            <DrawerTitle>Create a new MCP Client</DrawerTitle>
+            <DrawerDescription>Configure an MCP client with server connection details.</DrawerDescription>
+          </DrawerHeader>
+          <DrawerInteractive className="min-h-0 flex-1">
+            <MCPClientCreateContent onAdd={handleAdd} />
+          </DrawerInteractive>
+        </DrawerContent>
+      </Drawer>
 
-      <SideDialog
-        isOpen={viewIndex !== null}
-        onClose={() => setViewIndex(null)}
-        dialogTitle={viewingClient?.name ?? 'MCP Client'}
-        dialogDescription={isViewingPersisted ? 'View MCP client configuration.' : 'Edit MCP client configuration.'}
+      <Drawer
+        side="right"
+        variant="floating"
+        overlay="visible"
+        size="xl"
+        open={viewIndex !== null}
+        onOpenChange={open => {
+          if (!open) setViewIndex(null);
+        }}
       >
-        <SideDialog.Top>
-          <SideDialog.Heading>{viewingClient?.name ?? 'MCP Client'}</SideDialog.Heading>
-        </SideDialog.Top>
-        {viewFormValues && (
-          <MCPClientCreateContent
-            readOnly={isViewingPersisted}
-            initialValues={viewFormValues}
-            initialSelectedTools={viewingClient?.selectedTools}
-            onAdd={readOnly ? undefined : handleUpdate}
-            submitLabel={isViewingPersisted ? 'Update tool selection' : 'Update MCP Client'}
-          />
-        )}
-      </SideDialog>
+        <DrawerContent>
+          <DrawerHeader divided>
+            <DrawerTitle>{viewingClient?.name ?? 'MCP Client'}</DrawerTitle>
+            <DrawerDescription>
+              {isViewingPersisted ? 'View MCP client configuration.' : 'Edit MCP client configuration.'}
+            </DrawerDescription>
+          </DrawerHeader>
+          <DrawerInteractive className="min-h-0 flex-1">
+            {viewFormValues && (
+              <MCPClientCreateContent
+                readOnly={isViewingPersisted}
+                initialValues={viewFormValues}
+                initialSelectedTools={viewingClient?.selectedTools}
+                onAdd={readOnly ? undefined : handleUpdate}
+                submitLabel={isViewingPersisted ? 'Update tool selection' : 'Update MCP Client'}
+              />
+            )}
+          </DrawerInteractive>
+        </DrawerContent>
+      </Drawer>
     </>
   );
 }

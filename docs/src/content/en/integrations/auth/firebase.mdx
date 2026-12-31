@@ -16,7 +16,7 @@ The `@mastra/auth-firebase` package provides authentication for Mastra using Fir
 
 ## Prerequisites
 
-This example uses Firebase Authentication. Make sure to:
+This example uses Firebase Authentication. Ensure you have:
 
 1. Create a Firebase project in the [Firebase Console](https://console.firebase.google.com/)
 1. Enable Authentication and configure your preferred sign-in methods (Google, Email/Password, etc.)
@@ -89,11 +89,11 @@ The `MastraAuthFirebase` class can be configured through constructor options or 
 
 :::note
 
-When constructor options aren't provided, the class automatically reads these environment variables. As a result, you can call `new MastraAuthFirebase()` without any arguments if your environment variables are properly configured.
+When constructor options aren't provided, the class automatically reads these environment variables. As a result, you can call `new MastraAuthFirebase()` without any arguments if your environment variables are configured correctly.
 
 :::
 
-### User Authorization
+### User authorization
 
 By default, `MastraAuthFirebase` uses Firestore to manage user access. It expects a `user_access` collection with documents keyed by user UIDs. The presence of a document in this collection determines whether a user is authorized.
 
@@ -189,7 +189,7 @@ Refer to the [Firebase documentation](https://firebase.google.com/docs/auth) for
 
 When `auth` is enabled, all requests made with `MastraClient` must include a valid Firebase ID token in the `Authorization` header:
 
-```typescript {6} title="lib/mastra/mastra-client.ts"
+```typescript {7} title="lib/mastra/mastra-client.ts"
 import { MastraClient } from '@mastra/client-js'
 
 export const createMastraClient = (idToken: string) => {
@@ -300,3 +300,28 @@ Once `MastraClient` is configured with the Firebase ID token, you can send authe
     ```
   </TabItem>
 </Tabs>
+
+## Verify the setup
+
+1. Start the Mastra development server:
+
+   ```bash npm2yarn
+   npm run dev
+   ```
+
+1. Call a protected route without credentials:
+
+   ```bash
+   curl -i http://localhost:4111/api/agents
+   ```
+
+   The response is `401 Unauthorized`.
+
+1. Repeat the request with a Firebase ID token from `user.getIdToken()` (see [Authenticating users and retrieving tokens](#authenticating-users-and-retrieving-tokens)):
+
+   ```bash
+   curl -i http://localhost:4111/api/agents \
+     -H "Authorization: Bearer <token>"
+   ```
+
+   The response is `200 OK` with a JSON object of your agents. If the user has no document in the `user_access` collection, the response is `403 Forbidden` (see [User authorization](#user-authorization)).

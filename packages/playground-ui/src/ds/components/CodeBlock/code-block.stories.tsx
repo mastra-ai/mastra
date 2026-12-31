@@ -1,11 +1,12 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState } from 'react';
 
+import { Card } from '../Card';
 import { TooltipProvider } from '../Tooltip';
 import { CodeBlock } from './code-block';
 
 const meta: Meta<typeof CodeBlock> = {
-  title: 'Composite/CodeBlock',
+  title: 'Design System/Composite/CodeBlock',
   component: CodeBlock,
   decorators: [
     Story => (
@@ -141,6 +142,20 @@ export const OverflowScroll: Story = {
       overflow="scroll"
       code={`const step = createStep({ id: 'fetch-weather', description: 'Fetches the forecast for a given city', inputSchema: z.object({ city: z.string() }), outputSchema: forecastSchema });\nconst workflow = createWorkflow({ id: 'weather-workflow', inputSchema: z.object({ city: z.string() }), outputSchema: forecastSchema }).then(step).commit();`}
     />
+  ),
+};
+
+/** `flush` fills a panel that already frames it, as a file viewer does: no rounded tint of its own. */
+export const Flush: Story = {
+  render: () => (
+    <Card clip className="w-120">
+      <CodeBlock
+        flush
+        lang="yaml"
+        overflow="wrap"
+        code={'name: weather-agent\ndescription: Answers questions about the forecast\nmodel: openai/gpt-4o-mini'}
+      />
+    </Card>
   ),
 };
 

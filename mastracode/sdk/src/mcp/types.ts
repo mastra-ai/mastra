@@ -16,6 +16,15 @@ export interface McpStdioServerConfig {
   cwd?: string;
   /** Environment variables to set for the server process */
   env?: Record<string, string>;
+  /**
+   * Opts this server into MCP Tasks (SEP-2663). When enabled, Mastra Code advertises the
+   * `io.modelcontextprotocol/tasks` extension, so the server may turn tool calls into
+   * long-running tasks that are polled until they finish. Pass an object to tune polling.
+   * Off by default. A tool call whose task needs user input fails, since Mastra Code cannot answer it.
+   *
+   * @experimental SEP-2663 extension; this option may change.
+   */
+  tasks?: boolean | McpServerTasksConfig;
 }
 
 /**
@@ -29,6 +38,25 @@ export interface McpHttpServerConfig {
   headers?: Record<string, string>;
   /** Optional OAuth configuration for protected HTTP MCP servers */
   oauth?: McpHttpOAuthConfig;
+  /**
+   * Opts this server into MCP Tasks (SEP-2663). When enabled, Mastra Code advertises the
+   * `io.modelcontextprotocol/tasks` extension, so the server may turn tool calls into
+   * long-running tasks that are polled until they finish. Pass an object to tune polling.
+   * Off by default. A tool call whose task needs user input fails, since Mastra Code cannot answer it.
+   *
+   * @experimental SEP-2663 extension; this option may change.
+   */
+  tasks?: boolean | McpServerTasksConfig;
+}
+
+/**
+ * Polling options for an MCP server with tasks enabled.
+ */
+export interface McpServerTasksConfig {
+  /** How often to poll a running task, in milliseconds. Defaults to 5000. */
+  pollIntervalMs?: number;
+  /** Longest time to wait for a task, in milliseconds, before cancelling it. No limit by default. */
+  maxWaitMs?: number;
 }
 
 /**
@@ -60,7 +88,8 @@ export interface McpHttpOAuthConfig {
    * Optional pre-registered OAuth client ID. When omitted, Mastra Code
    * identifies itself with its Client ID Metadata Document URL, which
    * authorization servers supporting URL-based client IDs accept without
-   * any registration step.
+   * any registration step. Servers without that support get a dynamic
+   * registration when they offer one; otherwise set a pre-registered `clientId`.
    */
   clientId?: string;
   /** Optional pre-registered OAuth client secret */

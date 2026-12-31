@@ -3,9 +3,9 @@ import { Avatar } from '@mastra/playground-ui/components/Avatar';
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@mastra/playground-ui/components/Tooltip';
 import { Txt } from '@mastra/playground-ui/components/Txt';
+import { IconLock } from '@mastra/playground-ui/icons/central/IconLock';
 import { Icon } from '@mastra/playground-ui/icons/Icon';
 import { useLinkComponent } from '@mastra/playground-ui/lib/framework';
-import { LockIcon } from 'lucide-react';
 import { useMemo } from 'react';
 import { FavoriteButton } from './favorite-button';
 import { cn } from '@/lib/utils';
@@ -48,7 +48,7 @@ function AuthorBadge({ agent, className }: { agent: StoredAgentResponse; classNa
   return (
     <div className={cn('flex min-w-0 items-center gap-1.5', className)} data-testid="agent-builder-row-author">
       <Avatar name={label} src={avatarUrl} size="sm" />
-      <Txt as="span" variant="meta" tone="muted" className="truncate">
+      <Txt as="span" variant="meta" tone="muted" truncate>
         {label}
       </Txt>
     </div>
@@ -65,7 +65,7 @@ function PrivateVisibilityIcon() {
           data-testid="agent-builder-private-visibility-icon"
         >
           <Icon size="xs">
-            <LockIcon />
+            <IconLock />
           </Icon>
         </span>
       </TooltipTrigger>
@@ -112,13 +112,13 @@ export function AgentBuilderList({ agents, search, rowTestId, showFavorites = tr
 
             <div className="min-w-0 flex-1">
               <div className="flex min-w-0 items-center gap-2">
-                <Txt as="p" variant="body" tone="ink" className="truncate">
+                <Txt as="p" variant="body" tone="ink" truncate>
                   {agent.name}
                 </Txt>
                 {agent.visibility === 'private' && <PrivateVisibilityIcon />}
               </div>
               <div className="mt-0.5 flex items-center gap-2">
-                <Txt as="span" variant="caption" tone="muted" className="line-clamp-1">
+                <Txt as="span" variant="caption" tone="muted" lines={1}>
                   {agent.description || 'No description'}
                 </Txt>
               </div>

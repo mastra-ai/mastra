@@ -69,7 +69,19 @@ const preview: Preview = {
     },
     backgrounds: { options: surfaces },
     options: {
-      storySort: { order: ['*', 'Hooks', 'Helpers'] },
+      storySort: {
+        order: [
+          'Design System',
+          ['Foundations', 'Icons', 'Motion', 'Elements', '*'],
+          'AI',
+          ['Chat', 'Messages', 'Attachments', 'Composer', 'Activity', 'Tools', '*'],
+          'Factory',
+          'Managed Agents',
+          '*',
+          'Hooks',
+          'Helpers',
+        ],
+      },
     },
   },
   initialGlobals: {

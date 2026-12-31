@@ -168,7 +168,7 @@ export function createDependencyInjectionWorkflows(ctx: WorkflowCreatorContext) 
       execute: async () => {
         return { userInput: 'test input' };
       },
-      inputSchema: z.object({}),
+      inputSchema: z.object({ input: z.string() }),
       outputSchema: z.object({ userInput: z.string() }),
     });
 

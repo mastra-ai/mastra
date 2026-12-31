@@ -1,5 +1,5 @@
-import { analytics } from '../..';
 import type { CLI_ORIGIN } from '../../analytics';
+import { analytics } from '../../index';
 import { init } from '../init/init';
 import type { Editor } from '../init/mcp-docs-server-install';
 import { checkAndInstallCoreDeps, checkForPkgJson, interactivePrompt } from '../init/utils';
@@ -32,7 +32,14 @@ export const initProject = async (args: InitArgs) => {
 
   await analytics.trackCommandExecution({
     command: 'init',
-    args: { ...args },
+    args: {
+      default: args.default,
+      components: args.components,
+      llm: args.llm,
+      example: args.example,
+      mcp: args.mcp,
+      observability: args.observability,
+    },
     execution: async () => {
       await checkForPkgJson();
 

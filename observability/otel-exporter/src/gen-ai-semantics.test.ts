@@ -159,7 +159,7 @@ describe('getAttributes - token usage', () => {
       usage: { inputTokens: 100, outputTokens: 500, outputDetails: { reasoning: 400 } },
     });
     const attrs = getAttributes(span);
-    expect(attrs['gen_ai.usage.reasoning_tokens']).toBe(400);
+    expect(attrs['gen_ai.usage.reasoning.output_tokens']).toBe(400);
   });
 
   it('should extract model, provider, usage, and RAG metadata for embedding spans', () => {
@@ -181,6 +181,33 @@ describe('getAttributes - token usage', () => {
     expect(attrs['mastra.rag_embedding.mode']).toBe('ingest');
     expect(attrs['mastra.rag_embedding.dimensions']).toBe(1536);
     expect(attrs['mastra.rag_embedding.input_count']).toBe(3);
+  });
+});
+
+describe('getAttributes - provider name', () => {
+  it.each([
+    ['openai', 'openai'],
+    ['openai.responses', 'openai'],
+    ['anthropic.messages', 'anthropic'],
+    ['google', 'gcp.gemini'],
+    ['google.generative-ai', 'gcp.gemini'],
+    ['google.vertex.chat', 'gcp.vertex_ai'],
+    ['vertex.anthropic.messages', 'gcp.vertex_ai'],
+    ['azure.responses', 'azure.ai.openai'],
+    ['amazon-bedrock', 'aws.bedrock'],
+    ['acme.chat', 'acme.chat'],
+  ])('reports AI SDK provider %s as %s', (provider, expected) => {
+    const attrs = getAttributes(createModelInferenceSpan({ model: 'test-model', provider }));
+
+    expect(attrs['gen_ai.provider.name']).toBe(expected);
+  });
+});
+
+describe('getAttributes - request parameters', () => {
+  it('exports a seed of 0', () => {
+    const attrs = getAttributes(createModelInferenceSpan({ model: 'test-model', parameters: { seed: 0 } }));
+
+    expect(attrs['gen_ai.request.seed']).toBe(0);
   });
 });
 
@@ -219,7 +246,8 @@ describe('formatUsageMetrics', () => {
   it('should extract reasoning from outputDetails', () => {
     const usage: UsageStats = { inputTokens: 100, outputTokens: 500, outputDetails: { reasoning: 400 } };
     const result = formatUsageMetrics(usage);
-    expect(result['gen_ai.usage.reasoning_tokens']).toBe(400);
+    expect(result['gen_ai.usage.reasoning.output_tokens']).toBe(400);
+    expect(result).not.toHaveProperty('gen_ai.usage.reasoning_tokens');
   });
 
   it('should not emit non-spec cache attribute names that older versions used', () => {
@@ -428,6 +456,12 @@ describe('getAttributes - workflow attributes', () => {
     expect(getAttributes(span)['mastra.workflow_run.status']).toBe('success');
   });
 
+  it('names the workflow on its run span', () => {
+    const span = createWorkflowSpan(SpanType.WORKFLOW_RUN, { entityId: 'order-flow', entityName: 'order-flow' });
+
+    expect(getAttributes(span)['gen_ai.workflow.name']).toBe('order-flow');
+  });
+
   it('adds no workflow-specific keys when a workflow span carries no attributes', () => {
     const span = createWorkflowSpan(SpanType.WORKFLOW_PARALLEL, { attributes: {} });
     const attrs = getAttributes(span);
@@ -523,7 +557,7 @@ describe('getAttributes - one span per model call', () => {
   it('exports the inference span as the chat call with model, usage and messages', () => {
     const attrs = getAttributes(
       span(SpanType.MODEL_INFERENCE, {
-        model: MODEL_TOKENS.__AI_SDK_OPENAI_MODEL_BASE__,
+        model: MODEL_TOKENS.__AI_SDK_OPENAI_MODEL__,
         provider: 'openai',
         stepIndex: 1,
         finishReason: 'tool-calls',
@@ -534,12 +568,12 @@ describe('getAttributes - one span per model call', () => {
     );
     expect(attrs).toMatchObject({
       'gen_ai.operation.name': 'chat',
-      'gen_ai.request.model': MODEL_TOKENS.__AI_SDK_OPENAI_MODEL_BASE__,
+      'gen_ai.request.model': MODEL_TOKENS.__AI_SDK_OPENAI_MODEL__,
       'gen_ai.provider.name': 'openai',
       'gen_ai.usage.input_tokens': 61,
       'gen_ai.usage.output_tokens': 14,
       'gen_ai.usage.cache_read.input_tokens': 40,
-      'gen_ai.response.finish_reasons': JSON.stringify(['tool-calls']),
+      'gen_ai.response.finish_reasons': ['tool-calls'],
       'gen_ai.response.model': 'gpt-5-2025-08-07',
       'gen_ai.response.id': 'resp-1',
       'gen_ai.agent.name': 'weather-agent',
@@ -547,6 +581,30 @@ describe('getAttributes - one span per model call', () => {
     expect(attrs).toHaveProperty('gen_ai.input.messages');
     expect(attrs).toHaveProperty('gen_ai.output.messages');
     expect(getSpanName(span(SpanType.MODEL_INFERENCE, { model: 'gpt-4o' }))).toBe('chat gpt-4o');
+  });
+
+  it('gives each output message the finish reason in the output messages schema spelling', () => {
+    const outputMessages = (finishReason?: string) =>
+      JSON.parse(
+        getAttributes({
+          ...span(SpanType.MODEL_INFERENCE, { model: 'gpt-4o', finishReason }),
+          output: { text: 'Checking.', toolCalls: [{ toolCallId: 'call-1', toolName: 'get_weather', args: {} }] },
+        } as AnyExportedSpan)['gen_ai.output.messages'] as string,
+      );
+
+    expect(outputMessages('tool-calls')).toEqual([
+      {
+        role: 'assistant',
+        parts: [
+          { type: 'text', content: 'Checking.' },
+          { type: 'tool_call', id: 'call-1', name: 'get_weather', arguments: '{}' },
+        ],
+        finish_reason: 'tool_call',
+      },
+    ]);
+    expect(outputMessages('content-filter')[0].finish_reason).toBe('content_filter');
+    expect(outputMessages('length')[0].finish_reason).toBe('length');
+    expect(outputMessages(undefined)[0].finish_reason).toBe('unknown');
   });
 
   it('exports the generation span as a parent without model or usage so backends do not count it twice', () => {
@@ -624,6 +682,84 @@ describe('convertMastraMessagesToGenAIMessages', () => {
         parts: [
           { type: 'text', content: 'Let me check.' },
           { type: 'tool_call', id: 'call-1', name: 'get_weather', arguments: JSON.stringify({ city: 'Paris' }) },
+        ],
+      },
+    ]);
+  });
+
+  it('keeps reasoning and provider-executed tool calls with their results', () => {
+    expect(
+      convert({
+        text: 'It is sunny.',
+        reasoningText: 'Search first.',
+        toolCalls: [
+          { toolCallId: 'ws-1', toolName: 'web_search', args: { query: 'Paris weather' }, providerExecuted: true },
+          { toolCallId: 'call-1', toolName: 'get_weather', args: { city: 'Paris' } },
+        ],
+        toolResults: [{ toolCallId: 'ws-1', toolName: 'web_search', result: { answer: 'Sunny' } }],
+      }),
+    ).toEqual([
+      {
+        role: 'assistant',
+        parts: [
+          { type: 'reasoning', content: 'Search first.' },
+          {
+            type: 'server_tool_call',
+            id: 'ws-1',
+            name: 'web_search',
+            server_tool_call: { type: 'web_search', arguments: JSON.stringify({ query: 'Paris weather' }) },
+          },
+          {
+            type: 'server_tool_call_response',
+            id: 'ws-1',
+            server_tool_call_response: { type: 'web_search', response: JSON.stringify({ answer: 'Sunny' }) },
+          },
+          { type: 'text', content: 'It is sunny.' },
+          { type: 'tool_call', id: 'call-1', name: 'get_weather', arguments: JSON.stringify({ city: 'Paris' }) },
+        ],
+      },
+    ]);
+  });
+
+  it('marks a provider tool result that failed', () => {
+    const [message] = convert({
+      text: '',
+      toolCalls: [
+        { toolCallId: 'wf-1', toolName: 'web_fetch', args: { url: 'https://example.com' }, providerExecuted: true },
+      ],
+      toolResults: [
+        { toolCallId: 'wf-1', toolName: 'web_fetch', result: { errorCode: 'url_not_allowed' }, isError: true },
+      ],
+    });
+
+    expect(message.parts[1]).toEqual({
+      type: 'server_tool_call_response',
+      id: 'wf-1',
+      server_tool_call_response: {
+        type: 'web_fetch',
+        response: JSON.stringify({ errorCode: 'url_not_allowed' }),
+        is_error: true,
+      },
+    });
+  });
+
+  it('keeps a provider tool result that arrives in a later call than its tool call', () => {
+    expect(
+      convert({
+        text: 'Sunny.',
+        toolCalls: [],
+        toolResults: [{ toolCallId: 'ws-1', toolName: 'web_search', result: { answer: 'Sunny' } }],
+      }),
+    ).toEqual([
+      {
+        role: 'assistant',
+        parts: [
+          {
+            type: 'server_tool_call_response',
+            id: 'ws-1',
+            server_tool_call_response: { type: 'web_search', response: JSON.stringify({ answer: 'Sunny' }) },
+          },
+          { type: 'text', content: 'Sunny.' },
         ],
       },
     ]);

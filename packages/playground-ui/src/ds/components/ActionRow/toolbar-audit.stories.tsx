@@ -1,16 +1,5 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import {
-  BoxIcon,
-  Columns2Icon,
-  Columns3Icon,
-  EllipsisVerticalIcon,
-  FolderIcon,
-  GlobeIcon,
-  ListFilterPlusIcon,
-  ListIcon,
-  NetworkIcon,
-  TagIcon,
-} from 'lucide-react';
+import { NetworkIcon } from 'lucide-react';
 import { useState } from 'react';
 import type { ReactNode } from 'react';
 import { traceFilterFieldColor } from '@/domains/traces/trace-filters';
@@ -30,10 +19,18 @@ import {
   FILTER_BAR_TIME_RANGE_ITEM,
 } from '@/ds/components/FilterBar/filter-bar-time-range';
 import type { FilterBarField, FilterBarItem } from '@/ds/components/FilterBar/types';
-import { ListSearch } from '@/ds/components/ListSearch';
 import { SearchInput } from '@/ds/components/SearchInput';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/ds/components/Select';
 import { Txt } from '@/ds/components/Txt';
+import { IconBox } from '@/ds/icons/central/IconBox';
+import { IconColumns3 } from '@/ds/icons/central/IconColumns3';
+import { IconDotGrid1x3Vertical } from '@/ds/icons/central/IconDotGrid1x3Vertical';
+import { IconFilter2 } from '@/ds/icons/central/IconFilter2';
+import { IconFolder1 } from '@/ds/icons/central/IconFolder1';
+import { IconGlobe } from '@/ds/icons/central/IconGlobe';
+import { IconLayoutColumn } from '@/ds/icons/central/IconLayoutColumn';
+import { IconListBullets } from '@/ds/icons/central/IconListBullets';
+import { IconTag } from '@/ds/icons/central/IconTag';
 
 /*
  * Every page toolbar in Studio and Platform, rebuilt from the same components and props as
@@ -42,7 +39,7 @@ import { Txt } from '@/ds/components/Txt';
  */
 
 const meta: Meta = {
-  title: 'Composite/Toolbar audit',
+  title: 'Design System/Composite/Toolbar audit',
   parameters: { layout: 'fullscreen' },
 };
 export default meta;
@@ -52,7 +49,7 @@ const FIELDS: FilterBarField[] = [
   {
     id: 'environment',
     label: 'Environment',
-    icon: GlobeIcon,
+    icon: IconGlobe,
     operators: ['is', 'is-not'],
     suggestions: [],
     color: traceFilterFieldColor('environment'),
@@ -60,7 +57,7 @@ const FIELDS: FilterBarField[] = [
   {
     id: 'rootEntityType',
     label: 'Primitive type',
-    icon: BoxIcon,
+    icon: IconBox,
     operators: ['is'],
     suggestions: [],
     color: traceFilterFieldColor('rootEntityType'),
@@ -68,12 +65,12 @@ const FIELDS: FilterBarField[] = [
   {
     id: 'project',
     label: 'Project',
-    icon: FolderIcon,
+    icon: IconFolder1,
     operators: ['is'],
     suggestions: [],
     color: traceFilterFieldColor('project'),
   },
-  { id: 'tag', label: 'Tag', icon: TagIcon, operators: ['is'], suggestions: [], color: traceFilterFieldColor('tag') },
+  { id: 'tag', label: 'Tag', icon: IconTag, operators: ['is'], suggestions: [], color: traceFilterFieldColor('tag') },
 ];
 
 const ENVIRONMENT: FilterBarItem = { id: 'environment', fieldId: 'environment', operatorId: 'is', value: 'production' };
@@ -135,7 +132,7 @@ function ColumnsMenu() {
   return (
     <DropdownMenu>
       <DropdownMenu.Trigger size="icon-sm" tooltip="Columns">
-        <Columns3Icon />
+        <IconColumns3 />
       </DropdownMenu.Trigger>
       <DropdownMenu.Content align="start">
         <DropdownMenu.Item>Start</DropdownMenu.Item>
@@ -147,7 +144,7 @@ function ColumnsMenu() {
 function SourceSelect() {
   return (
     <Select defaultValue="all">
-      <SelectTrigger aria-label="Source" size="sm" className="w-auto whitespace-nowrap">
+      <SelectTrigger aria-label="Source" size="sm" className="w-auto">
         <SelectValue placeholder="Select an option" />
       </SelectTrigger>
       <SelectContent>
@@ -203,7 +200,7 @@ function StandalonePicker() {
 
 function Case({ name, source, children }: { name: string; source: string; children: ReactNode }) {
   return (
-    <section className="grid gap-2 border-b border-border py-5">
+    <section className="grid gap-2 border-b border-border py-4">
       <div className="flex items-baseline gap-3">
         <Txt variant="label">{name}</Txt>
         <Txt variant="caption" tone="muted" font="mono">
@@ -218,7 +215,7 @@ function Case({ name, source, children }: { name: string; source: string; childr
 function Group({ title, children }: { title: string; children: ReactNode }) {
   return (
     <div className="grid">
-      <Txt variant="heading" className="pt-6">
+      <Txt variant="heading" className="mt-6">
         {title}
       </Txt>
       {children}
@@ -273,7 +270,7 @@ export const AllToolbars: StoryObj = {
           <ActionRow>
             <ActionRow.Start>
               <StandalonePicker />
-              <Button size="sm" icon={<ListFilterPlusIcon />}>
+              <Button size="sm" icon={<IconFilter2 />}>
                 Add filter
               </Button>
             </ActionRow.Start>
@@ -290,16 +287,23 @@ export const AllToolbars: StoryObj = {
           <ActionRow>
             <ActionRow.Start>
               <div className="max-w-120 flex-1">
-                <ListSearch onSearch={() => {}} label="Filter agents" placeholder="Filter by name or instructions" />
+                <SearchInput
+                  size="sm"
+                  debounceMs={300}
+                  className="max-w-120"
+                  onValueChange={() => {}}
+                  label="Search agents"
+                  placeholder="Search by name or instructions"
+                />
               </div>
             </ActionRow.Start>
             <ActionRow.End>
               <ButtonsGroup size="sm">
                 <Button size="icon-sm" variant="default" aria-label="List view">
-                  <ListIcon />
+                  <IconListBullets />
                 </Button>
                 <Button size="icon-sm" variant="ghost" aria-label="Columns view">
-                  <Columns2Icon />
+                  <IconLayoutColumn />
                 </Button>
               </ButtonsGroup>
             </ActionRow.End>
@@ -309,7 +313,14 @@ export const AllToolbars: StoryObj = {
           <ActionRow>
             <ActionRow.Start>
               <div className="max-w-120 flex-1">
-                <ListSearch onSearch={() => {}} label="Search scorers" placeholder="Filter by scorer name" />
+                <SearchInput
+                  size="sm"
+                  debounceMs={300}
+                  className="max-w-120"
+                  onValueChange={() => {}}
+                  label="Search scorers"
+                  placeholder="Search by scorer name"
+                />
               </div>
               <SourceSelect />
               <ClearFiltersButton onClick={() => {}} />
@@ -366,8 +377,8 @@ export const AllToolbars: StoryObj = {
               />
             </ActionRow.Start>
             <ActionRow.End>
-              <Button size="icon-sm" aria-label="Filter actions">
-                <EllipsisVerticalIcon />
+              <Button size="icon-sm" aria-label="Search actions">
+                <IconDotGrid1x3Vertical />
               </Button>
             </ActionRow.End>
           </ActionRow>

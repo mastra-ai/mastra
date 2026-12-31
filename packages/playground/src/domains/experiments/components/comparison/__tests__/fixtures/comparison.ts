@@ -1,4 +1,5 @@
 import type {
+  ClientScoreRowData,
   CompareExperimentsResponse,
   DatasetExperimentResult,
   DatasetItem,
@@ -7,8 +8,8 @@ import type {
 } from '@mastra/client-js';
 import { SpanType } from '@mastra/core/observability';
 import { TraceStatus } from '@mastra/core/storage';
+import type { ScoresByItemId } from '@mastra/playground-ui/domains/experiments/components/comparison/build-comparison-rows';
 import type { ExperimentUsage } from '@mastra/react/hooks/experiments';
-import type { ScoresByItemId } from '../../build-comparison-rows';
 
 export const DATASET_ID = 'dataset-1';
 export const BASELINE_ID = 'exp-baseline';
@@ -113,6 +114,7 @@ export const contenderResults: DatasetExperimentResult[] = [
 /** Per-experiment usage: totals plus per-item usage keyed by trace id. `item-b`'s contender trace has no token metrics (it errored). */
 export const baselineUsage: ExperimentUsage = {
   summary: { inputTokens: 210, outputTokens: 40, estimatedCost: 0.0025, costUnit: 'usd' },
+  judge: {},
   traces: {
     'trace-res-baseline-a': { inputTokens: 120, outputTokens: 30, estimatedCost: 0.0015, costUnit: 'usd' },
     'trace-res-baseline-b': { inputTokens: 90, outputTokens: 10, estimatedCost: 0.001, costUnit: 'usd' },
@@ -121,6 +123,7 @@ export const baselineUsage: ExperimentUsage = {
 
 export const contenderUsage: ExperimentUsage = {
   summary: { inputTokens: 200, outputTokens: 60, estimatedCost: 0.004, costUnit: 'usd' },
+  judge: {},
   traces: {
     'trace-res-contender-a': { inputTokens: 200, outputTokens: 60, estimatedCost: 0.004, costUnit: 'usd' },
   },
@@ -131,7 +134,10 @@ type MetricBreakdownResponse = Awaited<ReturnType<MastraClient['getMetricBreakdo
 const INPUT = 'mastra_model_total_input_tokens';
 const OUTPUT = 'mastra_model_total_output_tokens';
 
-/** `POST /api/observability/metrics/breakdown` per experiment, grouped by trace id and metric name. */
+/**
+ * `POST /api/observability/metrics/breakdown` per experiment, grouped by trace id, metric name and root entity type.
+ * Each experiment's LLM judge ran in its own scorer trace: $0.004 for the baseline, $0.002 for the contender.
+ */
 export const usageBreakdownByExperimentId: Record<string, MetricBreakdownResponse> = {
   [BASELINE_ID]: {
     groups: [
@@ -147,6 +153,12 @@ export const usageBreakdownByExperimentId: Record<string, MetricBreakdownRespons
         estimatedCost: 0.0005,
         costUnit: 'usd',
       },
+      {
+        dimensions: { traceId: 'judge-trace-baseline-a', name: INPUT, rootEntityType: 'scorer' },
+        value: 900,
+        estimatedCost: 0.004,
+        costUnit: 'usd',
+      },
     ],
   },
   [CONTENDER_ID]: {
@@ -157,18 +169,31 @@ export const usageBreakdownByExperimentId: Record<string, MetricBreakdownRespons
         estimatedCost: 0.003,
         costUnit: 'usd',
       },
+      {
+        dimensions: { traceId: 'judge-trace-contender-a', name: INPUT, rootEntityType: 'scorer' },
+        value: 500,
+        estimatedCost: 0.002,
+        costUnit: 'usd',
+      },
     ],
   },
 };
 
 /** Raw score rows as `GET /api/scores/run/:experimentId` returns them (`entityId` = dataset item id). */
-const makeScoreRow = (runId: string, entityId: string, scorerId: string, score: number, reason: string | null) => ({
+const makeScoreRow = (
+  runId: string,
+  entityId: string,
+  scorerId: string,
+  score: number,
+  reason?: string,
+): ClientScoreRowData => ({
   id: `score-${runId}-${entityId}-${scorerId}`,
   runId,
   entityId,
-  entityType: 'DATASET_ITEM',
+  entity: { id: entityId },
   scorerId,
-  scorer: { name: scorerId },
+  scorer: { name: `Answer ${scorerId}` },
+  output: null,
   score,
   reason,
   source: 'TEST',
@@ -178,14 +203,14 @@ const makeScoreRow = (runId: string, entityId: string, scorerId: string, score: 
 
 export const baselineScoreRows = [
   makeScoreRow(BASELINE_ID, 'item-a', 'accuracy', 0.5, 'Missing the country'),
-  makeScoreRow(BASELINE_ID, 'item-a', 'relevancy', 0.9, null),
+  makeScoreRow(BASELINE_ID, 'item-a', 'relevancy', 0.9),
   makeScoreRow(BASELINE_ID, 'item-b', 'accuracy', 1, 'Exact match'),
-  makeScoreRow(BASELINE_ID, 'item-c', 'accuracy', 0.7, null),
+  makeScoreRow(BASELINE_ID, 'item-c', 'accuracy', 0.7),
 ];
 
 export const contenderScoreRows = [
   makeScoreRow(CONTENDER_ID, 'item-a', 'accuracy', 0.9, 'Complete answer'),
-  makeScoreRow(CONTENDER_ID, 'item-a', 'relevancy', 0.9, null),
+  makeScoreRow(CONTENDER_ID, 'item-a', 'relevancy', 0.9),
 ];
 
 /** Scorer runs, grouped by dataset item id like `useScoresByExperimentId` returns them. */
@@ -260,7 +285,7 @@ export const challengerResults: DatasetExperimentResult[] = [
 
 export const challengerScoreRows = [
   makeScoreRow(CHALLENGER_ID, 'item-a', 'accuracy', 0.6, 'Close enough'),
-  makeScoreRow(CHALLENGER_ID, 'item-a', 'relevancy', 0.8, null),
+  makeScoreRow(CHALLENGER_ID, 'item-a', 'relevancy', 0.8),
   makeScoreRow(CHALLENGER_ID, 'item-b', 'accuracy', 1, 'Exact match'),
 ];
 

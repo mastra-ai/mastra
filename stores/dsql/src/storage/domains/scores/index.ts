@@ -13,6 +13,7 @@ import {
 } from '@mastra/core/storage';
 import { DsqlDB, resolveDsqlConfig } from '../../db';
 import type { DsqlDomainConfig } from '../../db';
+import { normalizeDefaultIndexNames } from '../../db/constraint-utils';
 import { getTableName, getSchemaName } from '../utils';
 
 /**
@@ -85,13 +86,13 @@ export class ScoresDSQL extends ScoresStorage {
    */
   getDefaultIndexDefinitions(): CreateIndexOptions[] {
     const schemaPrefix = this.#schema !== 'public' ? `${this.#schema}_` : '';
-    return [
+    return normalizeDefaultIndexNames([
       {
         name: `${schemaPrefix}mastra_scores_trace_id_span_id_created_at_idx`,
         table: TABLE_SCORERS,
         columns: ['traceId', 'spanId', 'createdAt'],
       },
-    ];
+    ]);
   }
 
   /**
@@ -451,11 +452,41 @@ export class ScoresDSQL extends ScoresStorage {
     pagination: StoragePagination;
     filters?: ScoreTenancyFilters;
   }): Promise<ListScoresResponse> {
+    return this.listScoresByTraceAndSpan({ traceId, spanId, pagination, filters });
+  }
+
+  async listScoresByTrace({
+    traceId,
+    pagination,
+    filters,
+  }: {
+    traceId: string;
+    pagination: StoragePagination;
+    filters?: ScoreTenancyFilters;
+  }): Promise<ListScoresResponse> {
+    return this.listScoresByTraceAndSpan({ traceId, pagination, filters });
+  }
+
+  private async listScoresByTraceAndSpan({
+    traceId,
+    spanId,
+    pagination,
+    filters,
+  }: {
+    traceId: string;
+    spanId?: string;
+    pagination: StoragePagination;
+    filters?: ScoreTenancyFilters;
+  }): Promise<ListScoresResponse> {
     try {
       const tableName = getTableName({ indexName: TABLE_SCORERS, schemaName: getSchemaName(this.#schema) });
-      const conditions: string[] = [`"traceId" = $1`, `"spanId" = $2`];
-      const queryParams: any[] = [traceId, spanId];
-      let paramIndex = 3;
+      const conditions: string[] = [`"traceId" = $1`];
+      const queryParams: any[] = [traceId];
+      if (spanId !== undefined) {
+        queryParams.push(spanId);
+        conditions.push(`"spanId" = $${queryParams.length}`);
+      }
+      let paramIndex = queryParams.length + 1;
       paramIndex = applyTenancyFilters(conditions, queryParams, paramIndex, filters);
       const whereClause = conditions.join(' AND ');
 
@@ -490,7 +521,11 @@ export class ScoresDSQL extends ScoresStorage {
     } catch (error) {
       throw new MastraError(
         {
-          id: createStorageErrorId('DSQL', 'LIST_SCORES_BY_SPAN', 'FAILED'),
+          id: createStorageErrorId(
+            'DSQL',
+            spanId === undefined ? 'LIST_SCORES_BY_TRACE' : 'LIST_SCORES_BY_SPAN',
+            'FAILED',
+          ),
           domain: ErrorDomain.STORAGE,
           category: ErrorCategory.THIRD_PARTY,
         },

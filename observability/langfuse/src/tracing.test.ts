@@ -102,7 +102,7 @@ vi.mock('@mastra/otel-exporter', () => {
         'gen_ai.usage.input_tokens': span.attributes?.usage?.inputTokens,
         'gen_ai.usage.output_tokens': span.attributes?.usage?.outputTokens,
         ...(span.attributes?.usage?.outputDetails?.reasoning !== undefined
-          ? { 'gen_ai.usage.reasoning_tokens': span.attributes.usage.outputDetails.reasoning }
+          ? { 'gen_ai.usage.reasoning.output_tokens': span.attributes.usage.outputDetails.reasoning }
           : {}),
         'mastra.span.type': span.type,
         ...(span.metadata
@@ -394,6 +394,37 @@ describe('LangfuseExporter', () => {
       expect(attrs['mastra.metadata.langfuse']).toBeUndefined();
     });
 
+    it('maps skills metadata to langfuse.observation.skills_available', async () => {
+      exporter = new LangfuseExporter({ publicKey: 'pk-test', secretKey: 'sk-test' });
+      const skills = [{ name: 'refund-policy', version: 2 }, { name: 'tone-guide' }];
+      await exportSpan(exporter, makeSpan({ metadata: { langfuse: { skills, customerId: 'abc' } } }));
+
+      const attrs = processedSpans[0].attributes;
+      expect(attrs['langfuse.observation.skills_available']).toBe(JSON.stringify(skills));
+      expect(attrs['langfuse.trace.metadata.skills']).toBeUndefined();
+      expect(attrs['langfuse.trace.metadata.customerId']).toBe('abc');
+    });
+
+    it('forwards a skills list without skill names as trace metadata', async () => {
+      exporter = new LangfuseExporter({ publicKey: 'pk-test', secretKey: 'sk-test' });
+      const skills = ['typescript', 'react'];
+      await exportSpan(exporter, makeSpan({ metadata: { langfuse: { skills } } }));
+
+      const attrs = processedSpans[0].attributes;
+      expect(attrs['langfuse.observation.skills_available']).toBeUndefined();
+      expect(attrs['langfuse.trace.metadata.skills']).toBe(JSON.stringify(skills));
+    });
+
+    it('maps skills for a run nested under an existing span', async () => {
+      exporter = new LangfuseExporter({ publicKey: 'pk-test', secretKey: 'sk-test' });
+      const skills = [{ name: 'refund-policy', version: 2 }];
+      await exportSpan(exporter, makeSpan({ nestedUnderParent: true, metadata: { langfuse: { skills } } }));
+
+      const attrs = processedSpans[0].attributes;
+      expect(attrs['langfuse.observation.skills_available']).toBe(JSON.stringify(skills));
+      expect(attrs['langfuse.trace.metadata.skills']).toBeUndefined();
+    });
+
     it('forwards custom mastra.metadata.langfuse.* keys to langfuse.trace.metadata.*', async () => {
       exporter = new LangfuseExporter({ publicKey: 'pk-test', secretKey: 'sk-test' });
       await exportSpan(
@@ -570,25 +601,6 @@ describe('LangfuseExporter', () => {
       expect(attrs['gen_ai.output.messages']).toBe(JSON.stringify({ text: 'Hi there' }));
       expect(attrs['langfuse.observation.input']).toBeUndefined();
       expect(attrs['langfuse.observation.output']).toBeUndefined();
-    });
-
-    it('uses the Langfuse semconv key for inclusive reasoning usage', async () => {
-      exporter = new LangfuseExporter({ publicKey: 'pk-test', secretKey: 'sk-test' });
-      await exportSpan(
-        exporter,
-        makeSpan({
-          attributes: {
-            model: 'gpt-6-luna',
-            provider: 'azure.openai.responses',
-            usage: { inputTokens: 39_056, outputTokens: 2_023, outputDetails: { reasoning: 1_632 } },
-          },
-        }),
-      );
-
-      const attrs = processedSpans[0].attributes;
-      expect(attrs['gen_ai.usage.output_tokens']).toBe(2_023);
-      expect(attrs['gen_ai.usage.reasoning.output_tokens']).toBe(1_632);
-      expect(attrs['gen_ai.usage.reasoning_tokens']).toBeUndefined();
     });
 
     it('maps root-span input/output to langfuse.trace.input/output', async () => {

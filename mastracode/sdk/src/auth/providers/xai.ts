@@ -296,6 +296,10 @@ export const xaiOAuthProvider: OAuthProviderInterface = {
     return Promise.resolve(emailFromIdToken(credentials.idToken as string | undefined));
   },
 
+  getAccountOwner(credentials: OAuthCredentials): string | undefined {
+    return emailFromIdToken(credentials.idToken as string | undefined);
+  },
+
   /**
    * The account's email, read from the id token — one subscription per email,
    * so this distinguishes two xAI accounts from a re-authorization of one.

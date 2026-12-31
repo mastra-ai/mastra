@@ -1,12 +1,16 @@
 import { Agent } from '@mastra/core/agent';
 import { AgentController, SessionStartupCancelledError } from '@mastra/core/agent-controller';
+import type { MastraModelGatewayInterface } from '@mastra/core/llm';
 import { Mastra } from '@mastra/core/mastra';
 import { MastraLanguageModelV2Mock } from '@mastra/core/test-utils/llm-mock';
 import { createTool } from '@mastra/core/tools';
 import { Workspace } from '@mastra/core/workspace';
 import { LibSQLStore } from '@mastra/libsql';
-import { describe, it, expect, vi } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
 import z from 'zod';
+
+import { MastraCodeGateway } from '../agents/mastracode-gateway.js';
+import type { CredentialStore } from '../auth/types.js';
 
 import { runMC } from './run-mc.js';
 import type { ResolutionPolicy } from './types.js';
@@ -60,10 +64,11 @@ interface HarnessOptions {
   doStream: () => Promise<{ stream: ReadableStream }>;
   withReadFileTool?: boolean;
   readFileNeedsApproval?: boolean;
+  gateways?: MastraModelGatewayInterface[];
 }
 
 async function makeHarness(opts: HarnessOptions) {
-  const storage = new LibSQLStore({ id: 'test-store', url: 'file::memory:?cache=shared' });
+  const storage = new LibSQLStore({ id: 'test-store', url: ':memory:' });
 
   const tools: Record<string, ReturnType<typeof createTool>> = {};
   if (opts.withReadFileTool) {
@@ -109,6 +114,7 @@ async function makeHarness(opts: HarnessOptions) {
       },
     ],
     initialState: { yolo: false },
+    gateways: opts.gateways,
   });
   (controller as any).getAgentForMode = () => registeredAgent;
 
@@ -120,6 +126,19 @@ async function makeHarness(opts: HarnessOptions) {
 }
 
 describe('runMC', () => {
+  it('keeps independent harnesses from seeing each other’s threads', async () => {
+    const first = await makeHarness({ doStream: async () => ({ stream: textStream('First answer.') }) });
+    const second = await makeHarness({ doStream: async () => ({ stream: textStream('Second answer.') }) });
+
+    const firstThreads = await first.session.thread.list({ allResources: true });
+    const secondThreads = await second.session.thread.list({ allResources: true });
+
+    expect(firstThreads.map(thread => thread.id)).toContain(first.session.thread.getId());
+    expect(firstThreads.map(thread => thread.id)).not.toContain(second.session.thread.getId());
+    expect(secondThreads.map(thread => thread.id)).toContain(second.session.thread.getId());
+    expect(secondThreads.map(thread => thread.id)).not.toContain(first.session.thread.getId());
+  });
+
   it('resolves the final result when awaited without iterating', async () => {
     const { controller, session } = await makeHarness({
       doStream: async () => ({ stream: textStream('The answer is 4.') }),
@@ -254,6 +273,20 @@ describe('runMC', () => {
 
     expect(result.status).toBe('completed');
     expect(modelIdAtSend).toBe(explicitModel!.id);
+  });
+
+  it('validates a Codex fast selection against its canonical catalog row', async () => {
+    const { controller, session } = await makeHarness({
+      doStream: async () => ({ stream: textStream('Fast answer.') }),
+    });
+    vi.spyOn(controller, 'listAvailableModels').mockResolvedValue([
+      { id: 'openai/gpt-6.2-sol', provider: 'openai', modelName: 'gpt-6.2-sol', hasApiKey: true },
+    ]);
+
+    const result = await runMC({ controller, session, prompt: 'Hello', model: 'openai/gpt-6.2-sol:fast' }).result;
+
+    expect(result.status).toBe('completed');
+    expect(session.model.get()).toBe('openai/gpt-6.2-sol:fast');
   });
 
   it('applies an explicit mode and its model after restoring a thread', async () => {
@@ -665,5 +698,191 @@ describe('runMC', () => {
     } finally {
       exitSpy.mockRestore();
     }
+  });
+});
+
+// A transient model catalog failure must not end a run with a configured model before any model call.
+describe('runMC model check without a model catalog', () => {
+  const sonnet = 'anthropic/claude-sonnet-5-5';
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+
+  interface RunOptions {
+    catalog?: () => Promise<any[]>;
+    gateways?: MastraModelGatewayInterface[];
+    /** Shape the controller like @mastra/core 1.90.0-alpha.15, the oldest core in the peer range. */
+    withoutModelAuthStatus?: boolean;
+  }
+
+  async function runWithModel(model: string, { catalog, gateways, withoutModelAuthStatus }: RunOptions = {}) {
+    const doStream = vi.fn(async () => ({ stream: textStream('Ran without the catalog.') }));
+    const { controller, session } = await makeHarness({ doStream, gateways });
+    if (catalog) vi.spyOn(controller, 'listAvailableModels').mockImplementation(catalog);
+    if (withoutModelAuthStatus) Object.defineProperty(controller, 'getModelAuthStatus', { value: undefined });
+    const currentModelAuth = vi.spyOn(controller, 'getCurrentModelAuthStatus');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const result = await runMC({ controller, session, prompt: 'x', model }).result;
+    return { result, doStream, warn, session, currentModelAuth };
+  }
+
+  function oauthGateway() {
+    const credentialStore = {
+      reload: () => {},
+      get: (provider: string) =>
+        provider === 'anthropic'
+          ? { type: 'oauth', access: 'oauth-access', refresh: 'oauth-refresh', expires: Date.now() + 3_600_000 }
+          : undefined,
+      getStoredApiKey: () => undefined,
+    } as unknown as CredentialStore;
+    return new MastraCodeGateway({
+      mastraGatewayBaseUrl: 'http://127.0.0.1:9',
+      routeThroughMastraGateway: false,
+      customProviders: [],
+      credentialStore,
+    });
+  }
+
+  function failModelsDevFetch() {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => Promise.reject(new TypeError('fetch failed'))),
+    );
+  }
+
+  it('runs a keyed registry model when the models.dev fetch fails', async () => {
+    vi.stubEnv('ANTHROPIC_API_KEY', 'sk-test');
+    failModelsDevFetch();
+
+    const { result, doStream, warn, session } = await runWithModel(sonnet);
+
+    expect(result.error?.message).toBeUndefined();
+    expect(result.status).toBe('completed');
+    expect(doStream).toHaveBeenCalledTimes(1);
+    expect(session.model.get()).toBe(sonnet);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(`using "${sonnet}" without catalog validation`));
+  });
+
+  it('runs a model with an OAuth login when the models.dev fetch fails', async () => {
+    vi.stubEnv('ANTHROPIC_API_KEY', '');
+    failModelsDevFetch();
+
+    const { result, doStream } = await runWithModel(sonnet, { gateways: [oauthGateway()] });
+
+    expect(result.error?.message).toBeUndefined();
+    expect(result.status).toBe('completed');
+    expect(doStream).toHaveBeenCalledTimes(1);
+  });
+
+  it('runs a keyed registry model when listing the catalog throws', async () => {
+    vi.stubEnv('ANTHROPIC_API_KEY', 'sk-test');
+
+    const { result, doStream, warn } = await runWithModel(sonnet, {
+      catalog: async () => {
+        throw new Error('catalog unavailable');
+      },
+    });
+
+    expect(result.status).toBe('completed');
+    expect(doStream).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('catalog unavailable'));
+  });
+
+  it('runs a Codex Fast model when the catalog is empty', async () => {
+    vi.stubEnv('OPENAI_API_KEY', 'sk-test');
+    const model = 'openai/gpt-6.2-sol:fast';
+
+    const { result, doStream, session } = await runWithModel(model, { catalog: async () => [] });
+
+    expect(result.error?.message).toBeUndefined();
+    expect(result.status).toBe('completed');
+    expect(doStream).toHaveBeenCalledTimes(1);
+    expect(session.model.get()).toBe(model);
+  });
+
+  it('still rejects a model with no credentials', async () => {
+    vi.stubEnv('ANTHROPIC_API_KEY', '');
+
+    const { result, doStream } = await runWithModel(sonnet, { catalog: async () => [] });
+
+    expect(result.status).toBe('error');
+    expect(result.error?.message).toBe(
+      `Model "${sonnet}" has no API key configured. Set ANTHROPIC_API_KEY to use this model.`,
+    );
+    expect(doStream).not.toHaveBeenCalled();
+  });
+
+  it.each(['does-not-exist/model', 'claude-sonnet-5-5', 'anthropic/', 'anthropic//', 'anthropic/a//b'])(
+    'still rejects %s',
+    async model => {
+      vi.stubEnv('ANTHROPIC_API_KEY', 'sk-test');
+
+      const { result, doStream } = await runWithModel(model, { catalog: async () => [] });
+
+      expect(result.error?.message).toBe(`Unknown model: "${model}"`);
+      expect(doStream).not.toHaveBeenCalled();
+    },
+  );
+
+  it('still rejects a model the catalog does not list for a listed provider', async () => {
+    vi.stubEnv('ANTHROPIC_API_KEY', 'sk-test');
+    const listed = { id: 'anthropic/claude-haiku-5-5', provider: 'anthropic', modelName: 'claude-haiku-5-5' };
+
+    const { result, doStream } = await runWithModel(sonnet, {
+      catalog: async () => [{ ...listed, hasApiKey: true, useCount: 0 }],
+    });
+
+    expect(result.error?.message).toBe(`Unknown model: "${sonnet}"`);
+    expect(doStream).not.toHaveBeenCalled();
+  });
+
+  describe('on a core without getModelAuthStatus', () => {
+    it('runs a keyed registry model when the models.dev fetch fails', async () => {
+      vi.stubEnv('ANTHROPIC_API_KEY', 'sk-test');
+      failModelsDevFetch();
+
+      const { result, doStream, warn, session, currentModelAuth } = await runWithModel(sonnet, {
+        withoutModelAuthStatus: true,
+      });
+
+      expect(result.error?.message).toBeUndefined();
+      expect(result.status).toBe('completed');
+      expect(doStream).toHaveBeenCalledTimes(1);
+      expect(session.model.get()).toBe(sonnet);
+      expect(currentModelAuth).toHaveBeenCalledTimes(1);
+      expect(currentModelAuth.mock.calls[0]![0].model.get()).toBe(sonnet);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining(`using "${sonnet}" without catalog validation`));
+    });
+
+    it('runs a model with an OAuth login when the models.dev fetch fails', async () => {
+      vi.stubEnv('ANTHROPIC_API_KEY', '');
+      failModelsDevFetch();
+
+      const { result, doStream } = await runWithModel(sonnet, {
+        gateways: [oauthGateway()],
+        withoutModelAuthStatus: true,
+      });
+
+      expect(result.error?.message).toBeUndefined();
+      expect(result.status).toBe('completed');
+      expect(doStream).toHaveBeenCalledTimes(1);
+    });
+
+    it('still rejects a model with no credentials', async () => {
+      vi.stubEnv('ANTHROPIC_API_KEY', '');
+
+      const { result, doStream } = await runWithModel(sonnet, {
+        catalog: async () => [],
+        withoutModelAuthStatus: true,
+      });
+
+      expect(result.error?.message).toBe(
+        `Model "${sonnet}" has no API key configured. Set ANTHROPIC_API_KEY to use this model.`,
+      );
+      expect(doStream).not.toHaveBeenCalled();
+    });
   });
 });

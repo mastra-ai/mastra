@@ -1,6 +1,6 @@
 {
   "name": "@mastra/auth-google",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "description": "Mastra Google Workspace Auth integration",
   "type": "module",
   "main": "dist/index.js",
@@ -19,7 +19,8 @@
     "./package.json": "./package.json"
   },
   "files": [
-    "dist"
+    "dist",
+    "!dist/**/*.d.*ts.map"
   ],
   "scripts": {
     "build": "tsdown --silent --config tsdown.config.ts",
@@ -37,10 +38,10 @@
     "@internal/auth": "workspace:*",
     "@internal/lint": "workspace:*",
     "@internal/types-builder": "workspace:*",
-    "@types/node": "22.19.15",
+    "@types/node": "22.20.8",
     "@vitest/coverage-v8": "catalog:",
     "@vitest/ui": "catalog:",
-    "tsdown": "0.23.1",
+    "tsdown": "0.23.10",
     "typescript": "catalog:",
     "vitest": "catalog:"
   },

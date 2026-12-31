@@ -1,10 +1,13 @@
+import { CREATE_CHANGE_REQUEST_TOOL, HAND_OFF_CHANGE_REQUEST_TOOL } from '@internal/factory-contract';
 import type { AgentControllerRequestContext } from '@mastra/core/agent-controller';
 import type { RequestContext } from '@mastra/core/request-context';
 import { createTool } from '@mastra/core/tools';
 import { z } from 'zod';
 import { getFactoryAuthOrgId, getFactoryAuthUserFromContext, getFactoryAuthUserId } from '../../auth.js';
+import { factorySessionUrl } from '../../links.js';
 import { findEnvironmentRepository, resolveSessionRepositories } from '../../session/environment-repositories.js';
 import type { EnvironmentRepository } from '../../session/environment-repositories.js';
+import { updateSessionEnvironmentRepository } from '../../session/environment-state-processor.js';
 import { runsPullRequestCreate } from '../../session/shell-commands.js';
 import type { SourceControlInstallation, SourceControlSession } from '../../storage/domains/source-control/base.js';
 import type { IntegrationTools } from '../base.js';
@@ -71,6 +74,8 @@ interface SessionTarget {
   repositories: EnvironmentRepository[];
   orgId: string;
   userId: string;
+  factoryProjectId: string;
+  threadId: string;
 }
 
 /** One pull request of one environment repository, with the installation that reaches it. */
@@ -118,14 +123,17 @@ async function resolveSessionTarget(requestContext: RequestContext, github: Gith
   }
   const sourceControl = github.sourceControlStorage;
   const session = await sourceControl.sessions.getBySessionId(context.sessionId);
-  if (session && (session.orgId !== orgId || (session.factoryProjectId && session.factoryProjectId !== factoryProjectId))) {
+  if (
+    session &&
+    (session.orgId !== orgId || (session.factoryProjectId && session.factoryProjectId !== factoryProjectId))
+  ) {
     throw new Error('The active session does not belong to this Factory.');
   }
   const repositories = await resolveSessionRepositories({
     sourceControl,
     session: session ?? { orgId, factoryProjectId, projectRepositoryId: null },
   });
-  return { context, session, repositories, orgId, userId };
+  return { context, session, repositories, orgId, userId, factoryProjectId, threadId: context.threadId };
 }
 
 /**
@@ -189,6 +197,11 @@ function subscriptionInput(target: SessionTarget, pullRequest: PullRequestTarget
   };
 }
 
+/**
+ * Subscribe the current session's thread to a pull request. When the pull
+ * request is from the session's own branch, also record it on the session's
+ * repository row and in the environment state the agent sees.
+ */
 export async function subscribeCurrentSessionToPullRequest(
   requestContext: RequestContext,
   pullRequest: number | string,
@@ -220,13 +233,16 @@ export async function subscribeCurrentSessionToPullRequest(
   // lands there; subscribing to someone else's pull request leaves it alone.
   // An existing row keeps the branch its push wrote.
   if (target.session && headRef === target.session.branch) {
+    const changeRequestUrl = `https://github.com/${resolved.repository.slug}/pull/${resolved.number}`;
     await github.sourceControlStorage.sessionRepositories.upsert({
       sessionId: target.session.sessionId,
       projectRepositoryId: resolved.link.id,
       changeRequestId: String(resolved.number),
-      changeRequestUrl: `https://github.com/${resolved.repository.slug}/pull/${resolved.number}`,
+      changeRequestUrl,
       fallbackBranch: headRef,
     });
+    // The next boot reads the row back; this tells the agent before then.
+    updateSessionEnvironmentRepository(target.session.sessionId, resolved.repository.slug, { changeRequestUrl });
   }
   return resolved.number;
 }
@@ -240,6 +256,21 @@ export async function unsubscribeCurrentSessionFromPullRequest(
   const resolved = await resolvePullRequest(target, pullRequest, github);
   await unsubscribeFromPullRequest(subscriptionInput(target, resolved), github.integrationStorage);
   return resolved.number;
+}
+
+const SESSION_FOOTER_MARKER = '<!-- mastra-factory-session -->';
+
+const SESSION_FOOTER = new RegExp(`\n*${SESSION_FOOTER_MARKER}\\s*<sub>\\[Factory session\\]\\([^)\\s]*\\)</sub>\\s*$`);
+
+/**
+ * The triage handoff with the link to the session that wrote it as its last
+ * line. The host adds it, so every pending and final handoff carries it no
+ * matter what the agent wrote; a footer already in the body is replaced.
+ */
+export function withSessionFooter(body: string, sessionUrl: string | undefined): string {
+  const content = body.replace(SESSION_FOOTER, '').trimEnd();
+  if (!sessionUrl) return content;
+  return `${content}\n\n${SESSION_FOOTER_MARKER}\n<sub>[Factory session](${sessionUrl})</sub>\n`;
 }
 
 export async function upsertFactoryTriageComment(
@@ -262,7 +293,14 @@ export async function upsertFactoryTriageComment(
       installationId,
       repository: own.repository.slug,
       issueNumber: input.issueNumber,
-      body: input.body,
+      body: withSessionFooter(
+        input.body,
+        factorySessionUrl({
+          factoryProjectId: target.factoryProjectId,
+          sessionId: target.context.sessionId,
+          threadId: target.threadId,
+        }),
+      ),
     }),
   );
 }
@@ -283,7 +321,7 @@ export async function refreshGithubToken(requestContext: RequestContext, github:
     getRegisteredGithubPatKind(requestContext),
   );
   if (pat) {
-    inject(pat);
+    inject(pat, true);
     return;
   }
   // The boot's own minter keeps the environment scope (and the agent's note
@@ -329,7 +367,7 @@ export function createGithubSubscriptionTools(requestContext: RequestContext, gi
     github_subscribe_pr: createTool({
       id: 'github_subscribe_pr',
       description:
-        'Subscribe this thread to GitHub pull request activity. You usually do not need this tool: successful gh pr create commands subscribe automatically. Use it for an existing PR or to recover when automatic subscription did not occur. Closed or merged PRs are unsubscribed automatically. Accepts a canonical PR URL for any repository in this Factory; a bare PR number only when this session is filed under a single repository, so pass the URL when the Factory has more than one.',
+        'Subscribe this thread to GitHub pull request activity. PRs created with gh pr create are subscribed automatically. Call this when you start working on an existing PR you did not create in this thread (reviewing it, fixing merge conflicts, addressing review comments, fixing CI, pushing to its branch), or to recover when automatic subscription did not occur. Closed or merged PRs are unsubscribed automatically. Accepts a canonical PR URL for any repository in this Factory; a bare PR number only when this session is filed under a single repository, so pass the URL when the Factory has more than one.',
       inputSchema: pullRequestInputSchema,
       execute: async ({ pullRequest }) => {
         const number = await subscribeCurrentSessionToPullRequest(requestContext, pullRequest, 'explicit-tool', github);
@@ -351,6 +389,12 @@ export function createGithubSubscriptionTools(requestContext: RequestContext, gi
 
 const GITHUB_PULL_REQUEST_URL = /^https:\/\/github\.com\/[^\s/]+\/[^\s/]+\/pull\/\d+\/?$/;
 
+/** Whether the call opened a change request: the create tool, or a hand-off that opened one rather than commented. */
+function opensChangeRequest(toolName: string, output: unknown): boolean {
+  if (toolName === CREATE_CHANGE_REQUEST_TOOL) return true;
+  return toolName === HAND_OFF_CHANGE_REQUEST_TOOL && (output as { handedOff?: unknown } | undefined)?.handedOff === 'opened';
+}
+
 export function parseCreatedPullRequest(context: {
   toolName: string;
   input: unknown;
@@ -360,7 +404,7 @@ export function parseCreatedPullRequest(context: {
   if (context.error) return undefined;
   // The provider-neutral change-request tool reports the created PR directly;
   // subscribe on it exactly as on a successful `gh pr create`.
-  if (context.toolName === 'source_control_create_change_request') {
+  if (opensChangeRequest(context.toolName, context.output)) {
     const url = (context.output as { url?: unknown } | undefined)?.url;
     return typeof url === 'string' && GITHUB_PULL_REQUEST_URL.test(url) ? url.replace(/\/$/, '') : undefined;
   }

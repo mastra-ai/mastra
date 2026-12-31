@@ -120,12 +120,13 @@ const isPublishWorkflowTrust = config =>
   config.type === 'github' && config.repository === TRUST_REPO && config.file === TRUST_FILE;
 
 // Why a trusted publisher for this repo and workflow still can't publish, or
-// undefined when it can. The publish jobs declare no GitHub environment, so
-// their OIDC token has no environment claim. Settings made before npm had
-// permissions carry no `permissions` field and allow publishing.
+// undefined when it can. The npm jobs in npm-publish.yml run in no GitHub
+// environment, so npm refuses them when the publisher is restricted to one.
+// Settings made before npm had permissions carry no `permissions` field and
+// allow publishing.
 function trustProblem(config) {
   if (config.environment) {
-    return `it is restricted to GitHub environment "${config.environment}", but the publish jobs in ${TRUST_FILE} run without one`;
+    return `it is restricted to GitHub environment "${config.environment}", but the publish jobs in ${TRUST_FILE} run in none`;
   }
   if (Array.isArray(config.permissions) && !config.permissions.includes('createPackage')) {
     return `it allows only ${config.permissions.join(', ') || 'no permissions'}, not publishing (createPackage)`;

@@ -53,6 +53,8 @@ export interface UseTraceQueryReturn {
   isRefetching: boolean;
   fetchStatus: 'idle' | 'fetching' | 'paused';
   isError: boolean;
+  /** The last next-page request failed; the pages loaded before it stay in the data. */
+  isFetchNextPageError: boolean;
   error: Error | null;
   refetch: () => void;
   setEndOfListElement: (node: HTMLDivElement | null) => void;
@@ -298,6 +300,7 @@ export function useTraceQuery({
     isRefetching,
     fetchStatus,
     isError,
+    isFetchNextPageError,
     error,
     refetch,
     setEndOfListElement,

@@ -1,18 +1,34 @@
 import { FactoryStorageDomain } from '@mastra/core/storage';
 import type { CollectionSchema, FactoryStorageOps } from '@mastra/core/storage';
 
-/** A project's edited copy of one Factory skill's SKILL.md. */
+/**
+ * `edit` replaces a skill the app serves and stops applying when that skill is removed. `created` is a skill
+ * the project added itself, served even when the app has no skill of that name.
+ */
+export type SkillOverrideKind = 'edit' | 'created';
+
+/** A project's SKILL.md for one Factory skill: an edited copy of an app skill, or a skill the project created. */
 export interface SkillOverrideRecord {
   orgId: string;
   projectId: string;
   skillName: string;
-  /** The full edited SKILL.md, frontmatter included. */
+  /** The full SKILL.md, frontmatter included. */
   content: string;
-  /** sha256 of the original SKILL.md the edit was made against. */
+  /** sha256 of the original SKILL.md an edit was made against; empty for a created skill. */
   baseHash: string;
+  kind: SkillOverrideKind;
+  /**
+   * The skill's other files by skill-relative path (`references/…`, `scripts/…`, `assets/…`). Always set for a
+   * created skill. For an edit, `null` until the project changes the files: the original's are served. Then the
+   * edit holds its own copy, and a `null` value serves the original's bytes for that path (binary files).
+   */
+  files: SkillFiles | null;
   updatedBy: string;
   updatedAt: Date;
 }
+
+/** Skill-relative path → text content, or `null` for the original's bytes (binary files an edit keeps). */
+export type SkillFiles = Record<string, string | null>;
 
 /** Every override of one project, read at one revision. */
 export interface SkillOverrideSnapshot {
@@ -29,6 +45,20 @@ interface SkillScope extends ProjectScope {
   skillName: string;
 }
 
+interface CreatedSkillWrite extends SkillScope {
+  content: string;
+  files?: Record<string, string>;
+  updatedBy: string;
+}
+
+interface EditWrite extends SkillScope {
+  content: string;
+  baseHash: string;
+  /** Replaces the edit's own copy of the files; `null` goes back to the original's. Omitted keeps them. */
+  files?: SkillFiles | null;
+  updatedBy: string;
+}
+
 export const SKILL_OVERRIDES_SCHEMA: CollectionSchema = {
   name: 'factory_skill_overrides',
   columns: {
@@ -38,6 +68,10 @@ export const SKILL_OVERRIDES_SCHEMA: CollectionSchema = {
     skill_name: { type: 'text' },
     content: { type: 'text' },
     base_hash: { type: 'text' },
+    // Added after the first release; rows stored before it are edits.
+    kind: { type: 'text', default: 'edit' },
+    // Added after created skills; null on rows stored before it and on edits serving the original's files.
+    files: { type: 'json', nullable: true },
     updated_by: { type: 'text' },
     updated_at: { type: 'timestamp' },
   },
@@ -69,6 +103,8 @@ interface SkillOverrideDbRow extends Record<string, unknown> {
   skill_name: string;
   content: string;
   base_hash: string;
+  kind: string;
+  files: SkillFiles | null;
   updated_by: string;
   updated_at: Date;
 }
@@ -88,6 +124,8 @@ function toRecord(row: SkillOverrideDbRow): SkillOverrideRecord {
     skillName: row.skill_name,
     content: row.content,
     baseHash: row.base_hash,
+    kind: row.kind === 'created' ? 'created' : 'edit',
+    files: row.kind === 'created' ? (row.files ?? {}) : row.files,
     updatedBy: row.updated_by,
     updatedAt: row.updated_at,
   };
@@ -143,29 +181,81 @@ export class SkillOverridesStorage extends FactoryStorageDomain {
     return row ? toRecord(row) : null;
   }
 
-  async upsert({
-    content,
-    baseHash,
-    updatedBy,
-    skillName,
-    ...scope
-  }: SkillScope & { content: string; baseHash: string; updatedBy: string }): Promise<SkillOverrideRecord> {
+  /**
+   * Saves the project's edit of an app skill, replacing any stored row. An edit's own copy of the files is kept
+   * unless `files` replaces it; a created skill's files never carry over into an edit.
+   */
+  async upsert({ content, baseHash, files, updatedBy, skillName, ...scope }: EditWrite): Promise<SkillOverrideRecord> {
     await this.#ensureRevisionRow(scope);
     return this.storage.withTransaction(async ops => {
       const now = await this.#bumpRevision(ops, scope);
+      const skill = { ...projectWhere(scope), skill_name: skillName };
+      const existing =
+        files === undefined ? await ops.findOne<SkillOverrideDbRow>('factory_skill_overrides', skill) : null;
       const row = await ops.upsertOne<SkillOverrideDbRow>(
         'factory_skill_overrides',
         ['org_id', 'factory_project_id', 'skill_name'],
         {
-          ...projectWhere(scope),
-          skill_name: skillName,
+          ...skill,
           content,
           base_hash: baseHash,
+          kind: 'edit',
+          files: files === undefined ? (existing?.kind === 'edit' ? existing.files : null) : files,
           updated_by: updatedBy,
           updated_at: now,
         },
       );
       return toRecord(row);
+    });
+  }
+
+  /**
+   * Stores a skill the project created, or returns `null` when the project already created one by that name.
+   * An edit stored under the name is replaced: its skill is gone from the app, so nothing served it.
+   */
+  create(input: CreatedSkillWrite): Promise<SkillOverrideRecord | null> {
+    return this.#writeCreated({ files: {}, ...input }, existing => existing?.kind !== 'created');
+  }
+
+  /**
+   * Saves a new SKILL.md for a skill the project created, or returns `null` when it has no created skill by
+   * that name, so a save that loses a race with a delete doesn't create the skill again. Its files are kept
+   * unless `files` replaces them.
+   */
+  updateCreated(input: CreatedSkillWrite): Promise<SkillOverrideRecord | null> {
+    return this.#writeCreated(input, existing => existing?.kind === 'created');
+  }
+
+  /** Writes a created skill when `canWrite` accepts the row stored under its name, else returns `null`. */
+  async #writeCreated(
+    { content, files, updatedBy, skillName, ...scope }: CreatedSkillWrite,
+    canWrite: (existing: SkillOverrideDbRow | null) => boolean,
+  ): Promise<SkillOverrideRecord | null> {
+    await this.#ensureRevisionRow(scope);
+    return this.storage.withTransaction(async ops => {
+      // Lock the revision row first, so concurrent writes of one name serialize and each sees the last.
+      const result: { written?: SkillOverrideDbRow } = {};
+      await ops.updateAtomic<RevisionDbRow>('factory_skill_override_revisions', projectWhere(scope), async row => {
+        const skill = { ...projectWhere(scope), skill_name: skillName };
+        const existing = await ops.findOne<SkillOverrideDbRow>('factory_skill_overrides', skill);
+        if (!canWrite(existing)) return null;
+        const now = new Date();
+        result.written = await ops.upsertOne<SkillOverrideDbRow>(
+          'factory_skill_overrides',
+          ['org_id', 'factory_project_id', 'skill_name'],
+          {
+            ...skill,
+            content,
+            base_hash: '',
+            kind: 'created',
+            files: files ?? existing?.files ?? {},
+            updated_by: updatedBy,
+            updated_at: now,
+          },
+        );
+        return { revision: row.revision + 1, updated_at: now };
+      });
+      return result.written ? toRecord(result.written) : null;
     });
   }
 

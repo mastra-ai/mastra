@@ -35,8 +35,13 @@ describe('UpstashFilterTranslator', () => {
   });
 
   it('translates array operators', () => {
-    expect(translator.translate({ country: { $in: ['Turkey', 'Germany'] } })).toBe("country IN ('Turkey', 'Germany')");
-    expect(translator.translate({ country: { $nin: ['USA', 'Canada'] } })).toBe("country NOT IN ('USA', 'Canada')");
+    expect(translator.translate({ country: { $in: ['Turkey', 'Germany'] } })).toBe(
+      "(country IN ('Turkey', 'Germany') OR (HAS FIELD country[0] AND (country CONTAINS 'Turkey' OR country CONTAINS 'Germany')))",
+    );
+    expect(translator.translate({ country: { $nin: ['USA', 'Canada'] } })).toBe(
+      "((HAS FIELD country[0] AND country NOT CONTAINS 'USA' AND country NOT CONTAINS 'Canada') OR " +
+        "(HAS NOT FIELD country[0] AND country NOT IN ('USA', 'Canada')))",
+    );
     expect(translator.translate({ 'economy.major_industries': { $contains: 'Tourism' } })).toBe(
       "economy.major_industries CONTAINS 'Tourism'",
     );
@@ -97,7 +102,9 @@ describe('UpstashFilterTranslator', () => {
           country: { $in: ['Turkey', 'Germany'] },
           population: { $gt: 1000000 },
         }),
-      ).toBe("(country IN ('Turkey', 'Germany') AND population > 1000000)");
+      ).toBe(
+        "((country IN ('Turkey', 'Germany') OR (HAS FIELD country[0] AND (country CONTAINS 'Turkey' OR country CONTAINS 'Germany'))) AND population > 1000000)",
+      );
     });
 
     it('combines exists with other operators', () => {
@@ -117,7 +124,9 @@ describe('UpstashFilterTranslator', () => {
           population: { $gt: 1000000 },
           country: { $in: ['Turkey', 'Germany'] },
         }),
-      ).toBe("(city GLOB 'A*' AND population > 1000000 AND country IN ('Turkey', 'Germany'))");
+      ).toBe(
+        "(city GLOB 'A*' AND population > 1000000 AND (country IN ('Turkey', 'Germany') OR (HAS FIELD country[0] AND (country CONTAINS 'Turkey' OR country CONTAINS 'Germany'))))",
+      );
     });
 
     it('translates $nor', () => {
@@ -208,7 +217,8 @@ describe('UpstashFilterTranslator', () => {
       };
 
       expect(translator.translate(filter)).toBe(
-        "(economy.sectors IN ('Technology', 'Finance', 'Tourism') AND " +
+        "((economy.sectors IN ('Technology', 'Finance', 'Tourism') OR (HAS FIELD economy.sectors[0] AND " +
+          "(economy.sectors CONTAINS 'Technology' OR economy.sectors CONTAINS 'Finance' OR economy.sectors CONTAINS 'Tourism'))) AND " +
           '(geography.coordinates.latitude >= 35.5 AND geography.coordinates.longitude <= 45) AND ' +
           '(population >= 1000000 OR (is_capital = true AND economy.gdp >= 50000)))',
       );
@@ -246,8 +256,11 @@ describe('UpstashFilterTranslator', () => {
           '(population >= 500000 AND population <= 10000000) AND ' +
           'HAS FIELD coordinates.latitude AND ' +
           "(economy.industries CONTAINS 'Tech' OR " +
-          "(economy.industries CONTAINS 'Tourism' AND climate.type IN ('Mediterranean', 'Tropical'))) AND " +
-          "demographics.languages NOT IN ('French', 'German'))",
+          "(economy.industries CONTAINS 'Tourism' AND (climate.type IN ('Mediterranean', 'Tropical') OR " +
+          "(HAS FIELD climate.type[0] AND (climate.type CONTAINS 'Mediterranean' OR climate.type CONTAINS 'Tropical'))))) AND " +
+          "((HAS FIELD demographics.languages[0] AND demographics.languages NOT CONTAINS 'French' AND " +
+          "demographics.languages NOT CONTAINS 'German') OR " +
+          "(HAS NOT FIELD demographics.languages[0] AND demographics.languages NOT IN ('French', 'German'))))",
       );
     });
   });
@@ -289,7 +302,9 @@ describe('UpstashFilterTranslator', () => {
     });
 
     it('translates not in array', () => {
-      expect(translator.translate({ field: { $nin: ['a', 'b'] } })).toBe("field NOT IN ('a', 'b')");
+      expect(translator.translate({ field: { $nin: ['a', 'b'] } })).toBe(
+        "((HAS FIELD field[0] AND field NOT CONTAINS 'a' AND field NOT CONTAINS 'b') OR (HAS NOT FIELD field[0] AND field NOT IN ('a', 'b')))",
+      );
     });
 
     it('translate $not with direct object value', () => {
@@ -344,7 +359,9 @@ describe('UpstashFilterTranslator', () => {
             $and: [{ field: { $in: ['a', 'b'] } }, { field: { $gt: 100 } }],
           },
         }),
-      ).toBe("(field NOT IN ('a', 'b') OR field <= 100)");
+      ).toBe(
+        "(((HAS FIELD field[0] AND field NOT CONTAINS 'a' AND field NOT CONTAINS 'b') OR (HAS NOT FIELD field[0] AND field NOT IN ('a', 'b'))) OR field <= 100)",
+      );
     });
 
     it('translates $not with $nor', () => {
@@ -354,7 +371,91 @@ describe('UpstashFilterTranslator', () => {
             $nor: [{ field: { $in: ['a', 'b'] } }, { field: { $gt: 100 } }],
           },
         }),
-      ).toBe("(field IN ('a', 'b') OR field > 100)");
+      ).toBe(
+        "((field IN ('a', 'b') OR (HAS FIELD field[0] AND (field CONTAINS 'a' OR field CONTAINS 'b'))) OR field > 100)",
+      );
+    });
+
+    it('negates every operator of a field-level $not', () => {
+      expect(translator.translate({ price: { $not: { $gte: 10, $lte: 20 } } })).toBe('(price < 10 OR price > 20)');
+    });
+
+    it('negates every field of a top-level $not', () => {
+      expect(translator.translate({ $not: { a: 1, b: 2 } })).toBe('(a != 1 OR b != 2)');
+    });
+
+    it('negates every operator of a field inside a top-level $not', () => {
+      expect(translator.translate({ $not: { a: { $gt: 1, $lt: 5 } } })).toBe('(a <= 1 OR a >= 5)');
+    });
+
+    it('negates every key of each $nor element', () => {
+      expect(translator.translate({ $nor: [{ a: 1, b: 2 }] })).toBe('((a != 1 OR b != 2))');
+      expect(translator.translate({ $nor: [{ a: 1, b: 2 }, { c: 3 }] })).toBe('((a != 1 OR b != 2) AND c != 3)');
+    });
+
+    it('negates every key of each element of $not with $or and $and', () => {
+      expect(translator.translate({ $not: { $or: [{ a: 1, b: 2 }, { c: 3 }] } })).toBe(
+        '((a != 1 OR b != 2) AND c != 3)',
+      );
+      expect(translator.translate({ $not: { $and: [{ a: 1, b: 2 }, { c: 3 }] } })).toBe(
+        '((a != 1 OR b != 2) OR c != 3)',
+      );
+    });
+
+    it('negates nested logical elements under $not', () => {
+      expect(translator.translate({ $not: { $or: [{ $and: [{ a: 1 }, { b: 2 }] }, { c: 3 }] } })).toBe(
+        '((a != 1 OR b != 2) AND c != 3)',
+      );
+    });
+
+    it('negates $contains inside a top-level $not field', () => {
+      expect(translator.translate({ $not: { f: { $contains: 'x' } } })).toBe("f NOT CONTAINS 'x'");
+    });
+
+    it('negates mixed field and logical keys of a top-level $not', () => {
+      expect(translator.translate({ $not: { a: 1, $or: [{ b: 2 }] } })).toBe('(a != 1 OR (b != 2))');
+      expect(translator.translate({ $not: { $and: [{ b: 2 }], a: 1 } })).toBe('((b != 2) OR a != 1)');
+    });
+
+    it('negates array and nested object fields of a top-level $not', () => {
+      expect(translator.translate({ $not: { a: 1, tags: ['x', 'y'] } })).toBe(
+        "(a != 1 OR ((HAS FIELD tags[0] AND tags NOT CONTAINS 'x' AND tags NOT CONTAINS 'y') OR (HAS NOT FIELD tags[0] AND tags NOT IN ('x', 'y'))))",
+      );
+      expect(translator.translate({ $not: { tags: [] } })).toBe('(HAS FIELD empty OR HAS NOT FIELD empty)');
+      expect(translator.translate({ $not: { meta: { x: 1, y: { $gt: 2 } } } })).toBe('(meta.x != 1 OR meta.y <= 2)');
+    });
+
+    it('keeps the outer field path for plain keys inside a field-level $not', () => {
+      expect(translator.translate({ address: { $not: { $exists: true, city: 'Boston' } } })).toBe(
+        "(HAS NOT FIELD address OR address.city != 'Boston')",
+      );
+      expect(translator.translate({ a: { $not: { b: { $gt: 1 } } } })).toBe('a.b <= 1');
+    });
+
+    it('keeps the outer field path for $and, $or and $nor inside a field-level $not', () => {
+      expect(translator.translate({ price: { $not: { $gt: 10, $and: [{ $lt: 20 }, { $gt: 5 }] } } })).toBe(
+        '(price <= 10 OR (price >= 20 OR price <= 5))',
+      );
+      expect(translator.translate({ price: { $not: { $or: [{ $lt: 5 }, { $gt: 20 }] } } })).toBe(
+        '(price >= 5 AND price <= 20)',
+      );
+      expect(translator.translate({ price: { $not: { $nor: [{ $lt: 5 }, { $gt: 20 }] } } })).toBe(
+        '(price < 5 OR price > 20)',
+      );
+    });
+
+    it('negates $all as an OR of NOT CONTAINS', () => {
+      expect(translator.translate({ $not: { a: { $all: ['x', 'y'] } } })).toBe(
+        "(a NOT CONTAINS 'x' OR a NOT CONTAINS 'y')",
+      );
+      expect(translator.translate({ a: { $not: { $all: ['x'] } } })).toBe("a NOT CONTAINS 'x'");
+      expect(translator.translate({ a: { $not: { $all: [] } } })).toBe('(HAS FIELD empty AND HAS NOT FIELD empty)');
+    });
+
+    it('throws for operators it cannot negate instead of emitting a != comparison', () => {
+      expect(() => translator.translate({ $not: { a: { $not: { $eq: 1 } } } } as any)).toThrow(
+        'Unsupported operator in NOT: $not',
+      );
     });
   });
 
@@ -378,12 +479,18 @@ describe('UpstashFilterTranslator', () => {
             { field3: { $nin: ['c', 'd'] } },
           ],
         }),
-      ).toBe("(field1 NOT CONTAINS 'a' AND field2 NOT GLOB 'b*' AND field3 NOT IN ('c', 'd'))");
+      ).toBe(
+        "(field1 NOT CONTAINS 'a' AND field2 NOT GLOB 'b*' AND ((HAS FIELD field3[0] AND field3 NOT CONTAINS 'c' AND field3 NOT CONTAINS 'd') OR (HAS NOT FIELD field3[0] AND field3 NOT IN ('c', 'd'))))",
+      );
     });
 
     it('negates field-level $nin into IN', () => {
-      expect(translator.translate({ field: { $not: { $nin: [1, 2, 3] } } })).toBe('field IN (1, 2, 3)');
-      expect(translator.translate({ $not: { field: { $nin: [1, 2, 3] } } })).toBe('field IN (1, 2, 3)');
+      expect(translator.translate({ field: { $not: { $nin: [1, 2, 3] } } })).toBe(
+        '(field IN (1, 2, 3) OR (HAS FIELD field[0] AND (field CONTAINS 1 OR field CONTAINS 2 OR field CONTAINS 3)))',
+      );
+      expect(translator.translate({ $not: { field: { $nin: [1, 2, 3] } } })).toBe(
+        '(field IN (1, 2, 3) OR (HAS FIELD field[0] AND (field CONTAINS 1 OR field CONTAINS 2 OR field CONTAINS 3)))',
+      );
     });
   });
 
@@ -424,6 +531,12 @@ describe('UpstashFilterTranslator', () => {
           $or: [],
         }),
       ).toBe('(HAS FIELD empty AND HAS NOT FIELD empty)');
+    });
+
+    it('handles empty NIN and negated empty IN as always true', () => {
+      expect(translator.translate({ field: { $nin: [] } })).toBe('(HAS FIELD empty OR HAS NOT FIELD empty)');
+      expect(translator.translate({ field: { $not: { $in: [] } } })).toBe('(HAS FIELD empty OR HAS NOT FIELD empty)');
+      expect(translator.translate({ field: { $not: { $nin: [] } } })).toBe('(HAS FIELD empty AND HAS NOT FIELD empty)');
     });
 
     it('handles empty IN', () => {
@@ -494,7 +607,9 @@ describe('UpstashFilterTranslator', () => {
         translator.translate({
           $or: [{ 'array[0]': { $in: ['a', 'b'] } }, { 'array[#-1]': { $contains: 'value' } }],
         }),
-      ).toBe("(array[0] IN ('a', 'b') OR array[#-1] CONTAINS 'value')");
+      ).toBe(
+        "((array[0] IN ('a', 'b') OR (HAS FIELD array[0][0] AND (array[0] CONTAINS 'a' OR array[0] CONTAINS 'b'))) OR array[#-1] CONTAINS 'value')",
+      );
     });
 
     it('handles multiple array indices', () => {

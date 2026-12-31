@@ -3,7 +3,6 @@ title: "AI SDK overview"
 description: "Wrap Vercel AI SDK models with Mastra processors and memory using withMastra(), while retaining existing AI SDK generation, streaming, and UI integrations."
 packages:
   - "@mastra/ai-sdk"
-  - "@mastra/core"
   - "@mastra/libsql"
 ---
 
@@ -27,7 +26,7 @@ npm install @mastra/ai-sdk@latest
 
 ## Examples
 
-### With Processors
+### With processors
 
 Processors let you transform messages before they're sent to the model (`processInput`) and after responses are received (`processOutputResult`). This example creates a logging processor that logs message counts at each stage, then wraps an OpenAI model with it.
 
@@ -37,7 +36,7 @@ import { generateText } from 'ai'
 import { withMastra } from '@mastra/ai-sdk'
 import type { Processor } from '@mastra/core/processors'
 
-const loggingProcessor: Processor<'logger'> = {
+const loggingProcessor = {
   id: 'logger',
   async processInput({ messages }) {
     console.log('Input:', messages.length, 'messages')
@@ -47,9 +46,9 @@ const loggingProcessor: Processor<'logger'> = {
     console.log('Output:', messages.length, 'messages')
     return messages
   },
-}
+} satisfies Processor<'logger'>
 
-const model = withMastra(openai('gpt-5.4'), {
+const model = withMastra(openai('__AI_SDK_OPENAI_MODEL__'), {
   inputProcessors: [loggingProcessor],
   outputProcessors: [loggingProcessor],
 })
@@ -78,7 +77,7 @@ await storage.init()
 
 const memoryStorage = await storage.getStore('memory')
 
-const model = withMastra(openai('gpt-5.4'), {
+const model = withMastra(openai('__AI_SDK_OPENAI_MODEL__'), {
   memory: {
     storage: memoryStorage!,
     threadId: 'user-thread-123',
@@ -93,9 +92,9 @@ const { text } = await generateText({
 })
 ```
 
-### With Processors & Memory
+### With processors & Memory
 
-You can combine processors and memory together. Input processors run after memory loads historical messages, and output processors run before memory saves the response.
+You can combine processors and memory together. Input processors run before memory loads historical messages, and output processors run before memory saves the response.
 
 ```typescript title="src/combined-example.ts"
 import { openai } from '@ai-sdk/openai'
@@ -108,7 +107,7 @@ await storage.init()
 
 const memoryStorage = await storage.getStore('memory')
 
-const model = withMastra(openai('gpt-5.4'), {
+const model = withMastra(openai('__AI_SDK_OPENAI_MODEL__'), {
   inputProcessors: [myGuardProcessor],
   outputProcessors: [myLoggingProcessor],
   memory: {

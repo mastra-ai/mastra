@@ -28,7 +28,6 @@ const {
   mockExporterFlush,
   mockFlush,
   mockInit,
-  mockLlmobsActivate,
   mockScopeActivate,
   mockScopeActive,
   mockStartSpan,
@@ -53,8 +52,6 @@ const {
   });
 
   const active = vi.fn(() => currentScopeSpan);
-
-  const llmobsActivate = vi.fn((span: any, _options: any, fn: () => any) => fn());
 
   const startSpan = vi.fn((name: string, options?: any) => {
     apmSpanCounter++;
@@ -88,7 +85,6 @@ const {
     mockExporterFlush: vi.fn((done?: (error?: unknown) => void) => done?.()),
     mockFlush: vi.fn().mockResolvedValue(undefined),
     mockInit: vi.fn(),
-    mockLlmobsActivate: llmobsActivate,
     mockScopeActivate: activate,
     mockScopeActive: active,
     mockStartSpan: startSpan,
@@ -110,7 +106,6 @@ vi.mock('dd-trace', () => {
       startSpan: mockStartSpan,
       llmobs: {
         _tagger: mockTagger,
-        _activate: mockLlmobsActivate,
         enable: mockEnable,
         disable: mockDisable,
         annotate: mockAnnotate,
@@ -119,7 +114,6 @@ vi.mock('dd-trace', () => {
         submitEvaluation: mockSubmitEvaluation,
       },
       _tracer: {
-        started: false,
         _exporter: {
           flush: mockExporterFlush,
         },
@@ -657,7 +651,6 @@ describe('DatadogBridge', () => {
       await bridge.executeInContext(spanResult.spanId, async () => {});
 
       expect(mockScopeActivate).toHaveBeenCalledWith(apmSpan, expect.any(Function));
-      expect(mockLlmobsActivate).toHaveBeenCalledWith(apmSpan, undefined, expect.any(Function));
     });
 
     it('activates the eager dd span in scope for sync functions', () => {
@@ -668,7 +661,6 @@ describe('DatadogBridge', () => {
       bridge.executeInContextSync(spanResult.spanId, () => {});
 
       expect(mockScopeActivate).toHaveBeenCalledWith(apmSpan, expect.any(Function));
-      expect(mockLlmobsActivate).toHaveBeenCalledWith(apmSpan, undefined, expect.any(Function));
     });
 
     it('falls back to direct execution when the span is not in the map', async () => {

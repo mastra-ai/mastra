@@ -169,6 +169,8 @@ export interface TeamsProviderConfigBase {
   chatOptions?: ChannelConfig['chatOptions'];
   /** Resolve the memory `resourceId` before a channel thread is created. See `ChannelConfig.resolveResourceId`. */
   resolveResourceId?: ChannelConfig['resolveResourceId'];
+  /** Pick the agent that runs each channel thread. See `ChannelConfig.dispatchAgent`. */
+  dispatchAgent?: ChannelConfig['dispatchAgent'];
   /** Resolve `waitUntil` from the request's Hono `Context`. See `ChannelConfig.resolveWaitUntil`. */
   resolveWaitUntil?: ChannelConfig['resolveWaitUntil'];
   /** CORS configuration for the generated Teams webhook route. */
@@ -231,6 +233,12 @@ export interface TeamsInstallation {
   entraObjectId?: string;
   /** Client secret the bot authenticates to Bot Framework with (encrypted at rest). */
   appPassword?: string;
+  /**
+   * Set when the stored secret could not be decrypted (the encryption key
+   * changed or was removed). The installation cannot route messages;
+   * disconnect and reconnect the agent to re-provision the bot.
+   */
+  secretUnreadable?: boolean;
   /** Entra tenant ID for single-tenant bots. */
   appTenantId?: string;
   /** Bot application audience. */

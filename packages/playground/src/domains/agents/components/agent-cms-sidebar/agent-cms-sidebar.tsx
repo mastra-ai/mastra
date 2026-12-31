@@ -1,12 +1,12 @@
 import { ScrollArea } from '@mastra/playground-ui/components/ScrollArea';
+import { StepMarker } from '@mastra/playground-ui/components/Steps';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { useLinkComponent } from '@mastra/playground-ui/lib/framework';
 import { controlStateColorTransition } from '@mastra/playground-ui/primitives/transitions';
 import { quietTextHover } from '@mastra/playground-ui/primitives/typography';
-import { cn } from '@mastra/playground-ui/utils/cn';
-import { Check } from 'lucide-react';
-import { useMemo } from 'react';
 
+import { cn } from '@mastra/playground-ui/utils/cn';
+import { useMemo } from 'react';
 import { useAgentEditFormContext } from '../../context/agent-edit-form-context';
 import { isActive } from './agent-cms-is-active';
 import { AGENT_CMS_SECTIONS, getCodeAgentOverrideSections } from './agent-cms-sections';
@@ -102,25 +102,12 @@ const SidebarLink = ({
         href={href}
         className={cn(
           active ? 'text-foreground' : '',
-          'flex items-center gap-2.5 border-r-2 border-transparent px-3 py-2',
+          'flex items-center gap-2 border-r-2 border-transparent px-3 py-2',
           controlStateColorTransition,
           active ? 'border-border-strong bg-fill-hover' : `hover:bg-fill-subtle ${quietTextHover}`,
         )}
       >
-        {done ? (
-          <div className="flex size-6 shrink-0 items-center justify-center rounded-full bg-success-subtle text-success-subtle-foreground">
-            <Check className="size-3.5" />
-          </div>
-        ) : (
-          <Txt
-            font="mono"
-            className="flex size-6 shrink-0 items-center justify-center rounded-full border border-placeholder"
-            variant="caption"
-            tone="faint"
-          >
-            {index + 1}
-          </Txt>
-        )}
+        <StepMarker number={index + 1} done={done} current={active} />
 
         <div>
           <Txt variant="caption" tone="ink">

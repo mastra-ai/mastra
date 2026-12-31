@@ -17,7 +17,6 @@
     "node": ">=22.13.0"
   },
   "dependencies": {
-    "@ai-sdk/openai": "^3.0.34",
     "@mastra/agent-browser": "latest",
     "@mastra/core": "latest",
     "@mastra/editor": "latest",
@@ -26,7 +25,7 @@
     "@mastra/memory": "latest",
     "@mastra/observability": "latest",
     "playwright-chromium": "^1.61.0",
-    "zod": "^4.3.6"
+    "zod": "^4.5.0"
   },
   "devDependencies": {
     "@types/node": "^24.10.9",

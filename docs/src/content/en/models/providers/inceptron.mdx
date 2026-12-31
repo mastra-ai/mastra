@@ -22,7 +22,7 @@ const agent = new Agent({
   id: "my-agent",
   name: "My Agent",
   instructions: "You are a helpful assistant",
-  model: "inceptron/deepseek-ai/DeepSeek-V4-Flash-0731"
+  model: "inceptron/deepseek-ai/DeepSeek-V4.1-Flash-1017"
 });
 
 // Generate a response
@@ -30,7 +30,7 @@ const response = await agent.generate("Hello!");
 
 // Stream a response
 const stream = await agent.stream("Tell me a story");
-for await (const chunk of stream) {
+for await (const chunk of stream.textStream) {
   console.log(chunk);
 }
 ```
@@ -46,16 +46,28 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
 <ProviderModelsTable
   models={[
   {
-    "model": "inceptron/deepseek-ai/DeepSeek-V4-Flash-0731",
-    "imageInput": false,
+    "model": "inceptron/deepseek-ai/DeepSeek-V4.1-Flash-1017",
+    "imageInput": true,
     "audioInput": false,
     "videoInput": false,
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 1048576,
-    "inputCost": 0.13,
-    "outputCost": 0.495
+    "inputCost": 0.3,
+    "outputCost": 0.45
+  },
+  {
+    "model": "inceptron/deepseek-ai/DeepSeek-V4.1-Flash-1214",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 1048576,
+    "inputCost": 0.12,
+    "outputCost": 0.5
   },
   {
     "model": "inceptron/moonshotai/Kimi-K2.6",
@@ -66,8 +78,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 262144,
     "maxOutput": 262144,
-    "inputCost": 0.78,
-    "outputCost": 3.75
+    "inputCost": 0.57,
+    "outputCost": 3.41
   },
   {
     "model": "inceptron/moonshotai/Kimi-K2.7-Code",
@@ -78,20 +90,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 262144,
     "maxOutput": 262144,
-    "inputCost": 0.6,
+    "inputCost": 0.63,
     "outputCost": 3.5
-  },
-  {
-    "model": "inceptron/zai-org/GLM-5.2",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1048576,
-    "maxOutput": 1048576,
-    "inputCost": 1.4,
-    "outputCost": 4.4
   },
   {
     "model": "inceptron/zai-org/GLM-5.3",
@@ -102,8 +102,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 1048576,
-    "inputCost": 1.4,
-    "outputCost": 3.96
+    "inputCost": 0.6,
+    "outputCost": 2
   },
   {
     "model": "inceptron/zai-org/GLM-5.3-Flash",
@@ -115,7 +115,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "contextWindow": 1048576,
     "maxOutput": 1048576,
     "inputCost": 0.16,
-    "outputCost": 0.6
+    "outputCost": 0.5
   }
 ]}
 />
@@ -132,9 +132,10 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "custom-agent",
   name: "custom-agent",
+  instructions: "You are a helpful assistant",
   model: {
     url: "https://api.inceptron.io/v1",
-    id: "inceptron/deepseek-ai/DeepSeek-V4-Flash-0731",
+    id: "inceptron/deepseek-ai/DeepSeek-V4.1-Flash-1017",
     apiKey: process.env.INCEPTRON_API_KEY,
     headers: {
       "X-Custom-Header": "value"
@@ -151,11 +152,12 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "dynamic-agent",
   name: "Dynamic Agent",
+  instructions: "You are a helpful assistant",
   model: ({ requestContext }) => {
-    const useAdvanced = requestContext.task === "complex";
+    const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
       ? "inceptron/zai-org/GLM-5.3-Flash"
-      : "inceptron/deepseek-ai/DeepSeek-V4-Flash-0731";
+      : "inceptron/deepseek-ai/DeepSeek-V4.1-Flash-1017";
   }
 });
 ```

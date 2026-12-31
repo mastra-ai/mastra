@@ -1,4 +1,4 @@
-import type { SpanSelection } from '@/domains/spans/components/span-detail-panel';
+import type { SpanSelection } from '@/domains/spans/span-selection';
 
 /** The open span, read from the same `traceId` + `spanId` params as the traces page. */
 export function readSpanSelection(params: URLSearchParams): SpanSelection | undefined {

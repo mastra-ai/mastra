@@ -49,6 +49,7 @@ describe('entry host sandbox (src/mastra/index.ts)', () => {
       'LINEAR_CLIENT_SECRET',
       'SLACK_APP_SIGNING_SECRET',
       'MASTRACODE_DISPATCH_MAX_IN_FLIGHT',
+      'MASTRACODE_DISPATCH_MAX_INTERACTIVE_IN_FLIGHT',
       'E2B_API_KEY',
       'SANDBOX_PROVIDER',
       'FACTORY_SANDBOX_PROVIDER',
@@ -131,25 +132,8 @@ describe('entry host sandbox (src/mastra/index.ts)', () => {
     expect(callback({ sessionId: 'session-no-env' })).toMatchObject({ provider: 'local' });
   });
 
-  it.each(['e2b', 'railway'])(
-    'preserves the PlatformSandbox %s backend selection',
-    { timeout: 60_000 },
-    async provider => {
-      vi.stubEnv('SANDBOX_PROVIDER', provider);
-      vi.stubEnv('MASTRA_PLATFORM_SECRET_KEY', 'sk_secret');
-      vi.stubEnv('MASTRA_ENVIRONMENT_ID', 'environment-1');
-      const callback = await importSandboxCallback();
-
-      expect(callback({ sessionId: 'session-platform-backend' })).toMatchObject({
-        provider: 'platform',
-        _client: { sandboxProvider: provider },
-      });
-    },
-  );
-
   it('honors the local override even with all cloud credentials configured', { timeout: 60_000 }, async () => {
     vi.stubEnv('FACTORY_SANDBOX_PROVIDER', 'local');
-    vi.stubEnv('SANDBOX_PROVIDER', 'railway');
     vi.stubEnv('MASTRA_PLATFORM_ACCESS_TOKEN', 'jwt_platform');
     vi.stubEnv('MASTRA_PLATFORM_SECRET_KEY', 'sk_secret');
     vi.stubEnv('MASTRA_ENVIRONMENT_ID', 'environment-1');
@@ -161,7 +145,6 @@ describe('entry host sandbox (src/mastra/index.ts)', () => {
 
   it('honors the local override when only direct E2B is configured', { timeout: 60_000 }, async () => {
     vi.stubEnv('FACTORY_SANDBOX_PROVIDER', 'local');
-    vi.stubEnv('SANDBOX_PROVIDER', 'railway');
     vi.stubEnv('E2B_API_KEY', 'direct-e2b');
     const callback = await importSandboxCallback();
 

@@ -1,9 +1,9 @@
 import { Spinner } from '@mastra/playground-ui/components/Spinner';
 import { Txt } from '@mastra/playground-ui/components/Txt';
+import { IconCheckmark2Medium } from '@mastra/playground-ui/icons/central/IconCheckmark2Medium';
 import { controlStateColorTransition } from '@mastra/playground-ui/primitives/transitions';
 import { quietTextHover } from '@mastra/playground-ui/primitives/typography';
 import { cn } from '@mastra/playground-ui/utils/cn';
-import { CheckIcon } from 'lucide-react';
 import type { AutosaveStatus } from '@/domains/agent-builder/hooks/use-autosave-agent';
 
 interface AutosaveIndicatorProps {
@@ -15,31 +15,23 @@ interface AutosaveIndicatorProps {
 export const AutosaveIndicator = ({ status, lastError, onRetry }: AutosaveIndicatorProps) => {
   if (status === 'saving') {
     return (
-      <Txt
-        as="span"
-        variant="caption"
-        tone="muted"
-        className="flex items-center gap-1.5"
-        data-testid="agent-builder-autosave-saving"
-      >
+      <span className="flex items-center gap-1.5" data-testid="agent-builder-autosave-saving">
         <Spinner size="sm" />
-        Saving…
-      </Txt>
+        <Txt as="span" variant="caption" tone="muted">
+          Saving…
+        </Txt>
+      </span>
     );
   }
 
   if (status === 'saved') {
     return (
-      <Txt
-        as="span"
-        variant="caption"
-        tone="muted"
-        className="flex items-center gap-1.5"
-        data-testid="agent-builder-autosave-saved"
-      >
-        <CheckIcon className="h-3.5 w-3.5" />
-        Saved
-      </Txt>
+      <span className="flex items-center gap-1.5" data-testid="agent-builder-autosave-saved">
+        <IconCheckmark2Medium tone="muted" className="size-icon-sm" />
+        <Txt as="span" variant="caption" tone="muted">
+          Saved
+        </Txt>
+      </span>
     );
   }
 

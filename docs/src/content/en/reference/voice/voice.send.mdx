@@ -26,10 +26,8 @@ const speaker = new Speaker({
 
 // Initialize a real-time voice provider
 const voice = new OpenAIRealtimeVoice({
-  realtimeConfig: {
-    model: 'gpt-5.1-realtime',
-    apiKey: process.env.OPENAI_API_KEY,
-  },
+  model: '__AI_SDK_OPENAI_MODEL_REALTIME__',
+  apiKey: process.env.OPENAI_API_KEY,
 })
 
 // Connect to the real-time service
@@ -61,14 +59,14 @@ await voice.send(audioBuffer)
 
 <PropertiesTable
   content={[
-  {
-    name: 'audioData',
-    type: 'NodeJS.ReadableStream | Int16Array',
-    description:
-      'Audio data to send to the voice provider. Can be a readable stream (like a microphone stream) or an Int16Array of audio samples.',
-    isOptional: false,
-  },
-]}
+    {
+      name: 'audioData',
+      type: 'NodeJS.ReadableStream | Int16Array',
+      description:
+        'Audio data to send to the voice provider. Can be a readable stream (like a microphone stream) or an Int16Array of audio samples.',
+      isOptional: false,
+    },
+  ]}
 />
 
 ## Return value

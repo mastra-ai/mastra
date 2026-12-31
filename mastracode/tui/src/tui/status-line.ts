@@ -6,9 +6,9 @@ import { visibleWidth } from '@earendil-works/pi-tui';
 import chalk from 'chalk';
 import { applyGradientSweep } from './components/obi-loader.js';
 import { formatOMContextIndicator } from './components/om-progress.js';
+import { formatDuration } from './format-duration.js';
 import { getEffectiveOMRoleModelId } from './om-model.js';
 import type { GithubPrSubscriptionBadge, TUIState } from './state.js';
-import { formatStatusDuration } from './status-duration.js';
 import { theme, mastra, displayModeColor, extendedColors, getContrastBg } from './theme.js';
 
 // Colors for OM modes — read from proxy at render time so they pick up contrast adaptation
@@ -57,16 +57,7 @@ function getGoalDurationMs(
 }
 
 function formatGoalDuration(goal: { startedAt: string; activeStartedAt?: string; activeDurationMs?: number }): string {
-  const elapsedMinutes = Math.floor(getGoalDurationMs(goal, Date.now()) / 60_000);
-  if (elapsedMinutes < 1) return '<1m';
-
-  const days = Math.floor(elapsedMinutes / 1_440);
-  const hours = Math.floor((elapsedMinutes % 1_440) / 60);
-  const minutes = elapsedMinutes % 60;
-
-  if (days > 0) return hours > 0 ? `${days}days${hours}hr` : `${days}days`;
-  if (hours > 0) return minutes > 0 ? `${hours}hr${minutes}m` : `${hours}hr`;
-  return `${minutes}m`;
+  return formatDuration(getGoalDurationMs(goal, Date.now()), { precision: 'm' });
 }
 
 /** Shorten a path under the home directory to ~/… */
@@ -242,7 +233,7 @@ export function updateStatusLine(state: TUIState): void {
     // Last run's duration stays beside the model once the run ends (the live timer is in the Working row).
     const lastRun =
       state.agentRunStartedAt === undefined && state.lastAgentRunDurationMs !== undefined
-        ? formatStatusDuration(state.lastAgentRunDurationMs, { includeSeconds: true })
+        ? formatDuration(state.lastAgentRunDurationMs)
         : '';
     if (!lastRun) return { plain: id, styled: theme.fg('secondary', id) };
     const reason = state.lastAgentRunEndReason;
@@ -350,13 +341,28 @@ export function updateStatusLine(state: TUIState): void {
   // --- Fit: one row when everything fits, else the location moves to a second row ---
   const width = (parts: Part[]) =>
     PAD + parts.reduce((sum, p, i) => sum + visibleWidth(p.plain) + (i > 0 ? SEP_WIDTH : 0), 0) + 1; // +1 buffer
+
+  // Input mouse mode state, right-aligned on the first row; only shown once opted in via /settings.
+  const mouseController = state.mouseController;
+  const mouseModeOn = mouseController?.isInputMouseMode() === true;
+  const mouseModePart: Part | null = mouseController?.isInputMouseModeEnabled()
+    ? {
+        plain: `mouse mode: ${mouseModeOn ? 'auto' : 'off'}`,
+        styled: theme.fg('dim', 'mouse mode: ') + (mouseModeOn ? theme.fg('accent', 'auto') : theme.fg('muted', 'off')),
+      }
+    : null;
+  // Keep at least two columns between the left parts and the indicator; drop it on very narrow terminals.
+  const mouseModeReserve = mouseModePart ? visibleWidth(mouseModePart.plain) + 2 : 0;
+  const showMouseMode = mouseModePart !== null && width(modePart ? [modePart] : []) + mouseModeReserve <= termWidth;
+  const rowWidth = showMouseMode ? termWidth - mouseModeReserve : termWidth;
+
   const fitsRow = (parts: Array<Part | null>): Part[] | null => {
     const present = parts.filter((p): p is Part => p !== null);
-    return width(present) <= termWidth ? present : null;
+    return width(present) <= rowWidth ? present : null;
   };
   const withLocation = (parts: Array<Part | null>, fit: Fit): Part[] | null => {
     const present = parts.filter((p): p is Part => p !== null);
-    const location = locationPart(termWidth - width(present) - SEP_WIDTH, fit);
+    const location = locationPart(rowWidth - width(present) - SEP_WIDTH, fit);
     return location ? fitsRow([...present, location]) : null;
   };
   const transient = [fallbackPart, goalPart, queuedPart];
@@ -384,7 +390,13 @@ export function updateStatusLine(state: TUIState): void {
   const secondRow = oneRow ? null : locationPart(termWidth - PAD - 1, 'any');
   if (secondRow) twoRowFooterWidth.set(state, termWidth);
   else twoRowFooterWidth.delete(state);
-  state.statusLine.setText(' '.repeat(PAD) + row.map(p => p.styled).join(SEP));
+  const left = ' '.repeat(PAD) + row.map(p => p.styled).join(SEP);
+  // Ends one column short of the edge, mirroring the left padding.
+  const right =
+    showMouseMode && mouseModePart
+      ? ' '.repeat(Math.max(2, termWidth - width(row) - visibleWidth(mouseModePart.plain))) + mouseModePart.styled
+      : '';
+  state.statusLine.setText(left + right);
   if (state.memoryStatusLine) state.memoryStatusLine.setText(secondRow ? ' '.repeat(PAD) + secondRow.styled : '');
 
   updateActivityLine(state, modeColor, now);
@@ -403,10 +415,10 @@ function updateActivityLine(state: TUIState, modeColor: string | undefined, now:
   }
   const color = modeColor ?? theme.getTheme().accent;
   const spinner = pulseDot(color, now);
-  const elapsed = formatStatusDuration(now - state.agentRunStartedAt, { includeSeconds: true });
+  const elapsed = formatDuration(now - state.agentRunStartedAt);
   const stale =
     state.agentRunLastStreamPartAt !== undefined && now - state.agentRunLastStreamPartAt > 3 * 60_000
-      ? formatStatusDuration(now - state.agentRunLastStreamPartAt, { includeSeconds: false })
+      ? formatDuration(now - state.agentRunLastStreamPartAt, { precision: 'm' })
       : null;
   const parts = [theme.fg(stale ? 'error' : 'dim', elapsed)];
   if (stale) parts.push(theme.fg('warning', `no output for ${stale}`));

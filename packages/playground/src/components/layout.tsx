@@ -7,13 +7,13 @@ import { Toaster } from '@mastra/playground-ui/components/Toaster';
 import { TooltipProvider } from '@mastra/playground-ui/components/Tooltip';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { useIsMobile } from '@mastra/playground-ui/hooks/use-is-mobile';
+import { IconMagnifyingGlass } from '@mastra/playground-ui/icons/central/IconMagnifyingGlass';
 import { useLinkComponent } from '@mastra/playground-ui/lib/framework';
 import { AppShell, MainCard } from '@mastra/playground-ui/new/layout/app-shell';
 import { CollapsiblePanel } from '@mastra/playground-ui/resize/collapsible-panel';
 import { PanelGroup } from '@mastra/playground-ui/resize/panel-group';
 import { PanelSeparator } from '@mastra/playground-ui/resize/separator';
 import { useAuthCapabilities, isAuthenticated } from '@mastra/react/hooks/auth';
-import { Search } from 'lucide-react';
 import type { CSSProperties } from 'react';
 import { Panel, useDefaultLayout } from 'react-resizable-panels';
 import { useLocation } from 'react-router';
@@ -22,6 +22,8 @@ import { AuthRequired } from '@/domains/auth/components/auth-required';
 import { ExperimentalUIProvider } from '@/domains/experimental-ui/experimental-ui-context';
 import { UI_EXPERIMENTS } from '@/domains/experimental-ui/experiments';
 import { useExperimentalUIEnabled } from '@/domains/experimental-ui/use-experimental-ui-enabled';
+import { ModelSetupGuide } from '@/domains/llm/components/model-setup-guide';
+import { StudioGatewayCredits } from '@/domains/llm/components/studio-gateway-credits';
 import { SidebarShortcuts } from '@/domains/navigation/components/sidebar-shortcuts';
 import { NavigationCommand, useNavigationCommand } from '@/lib/command';
 import { RouteSidePanelProvider, RouteSidePanelSlot, useRouteSidePanel } from '@/lib/route-side-panel';
@@ -42,7 +44,7 @@ function MobileNavbar() {
         <Sidebar.MobileTrigger />
         <span className="flex min-w-0 items-center gap-2">
           <LogoWithoutText className="size-[1.5rem] shrink-0" />
-          <Txt variant="body-sm" font="display" as="span" className="whitespace-nowrap">
+          <Txt variant="body-sm" font="display" as="span" wrap="nowrap">
             Mastra Studio
           </Txt>
         </span>
@@ -56,7 +58,7 @@ function MobileNavbar() {
         onClick={openNavigationCommand}
         className="shrink-0"
       >
-        <Search />
+        <IconMagnifyingGlass />
       </Button>
     </header>
   );
@@ -141,7 +143,9 @@ function LayoutContent({ children }: { children: React.ReactNode }) {
         <StudioFrame className="flex min-h-0 flex-1 flex-col">
           <MainCard>
             <AuthRequired>
-              <ErrorBoundary resetKeys={[pathname]}>{children}</ErrorBoundary>
+              <StudioGatewayCredits>
+                <ErrorBoundary resetKeys={[pathname]}>{children}</ErrorBoundary>
+              </StudioGatewayCredits>
             </AuthRequired>
           </MainCard>
         </StudioFrame>
@@ -159,6 +163,8 @@ export const Layout = ({ children }: { children: React.ReactNode }) => {
       <Toaster position="bottom-right" />
       <ThemeProvider defaultTheme="system">
         <TooltipProvider delayDuration={0}>
+          {/* Opened from any model picker's notice, so it outlives the picker. */}
+          <ModelSetupGuide />
           <ExperimentalUIProvider experiments={experimentalUIEnabled ? UI_EXPERIMENTS : []}>
             <Sidebar.Provider LinkComponent={Link}>
               <SidebarShortcuts />

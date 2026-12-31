@@ -23,33 +23,24 @@ import {
 // ---------------------------------------------------------------------------
 
 describe('stripAnsi', () => {
-  it('returns plain text unchanged', () => {
-    expect(stripAnsi('hello world')).toBe('hello world');
-  });
-
-  it('strips basic color codes', () => {
-    expect(stripAnsi('\u001b[31mred text\u001b[0m')).toBe('red text');
-  });
-
-  it('strips bold escape', () => {
-    expect(stripAnsi('\u001b[1mbold\u001b[0m')).toBe('bold');
+  it.each([
+    ['returns plain text unchanged', 'hello world', 'hello world'],
+    ['strips basic color codes', '\u001b[31mred text\u001b[0m', 'red text'],
+    ['strips bold escape', '\u001b[1mbold\u001b[0m', 'bold'],
+    ['strips cursor movement codes', '\u001b[2J\u001b[H', ''],
+    [
+      'handles multiple escape sequences in one string',
+      '\u001b[32mgreen\u001b[0m and \u001b[34mblue\u001b[0m',
+      'green and blue',
+    ],
+    ['returns empty string for empty input', '', ''],
+  ] as const)('%s', (_title, input, expected) => {
+    expect(stripAnsi(input)).toBe(expected);
   });
 
   it('strips OSC hyperlink sequences', () => {
     const hyperlink = '\u001b]8;;https://example.com\u0007click\u001b]8;;\u0007';
     expect(stripAnsi(hyperlink)).toBe('click');
-  });
-
-  it('strips cursor movement codes', () => {
-    expect(stripAnsi('\u001b[2J\u001b[H')).toBe('');
-  });
-
-  it('handles multiple escape sequences in one string', () => {
-    expect(stripAnsi('\u001b[32mgreen\u001b[0m and \u001b[34mblue\u001b[0m')).toBe('green and blue');
-  });
-
-  it('returns empty string for empty input', () => {
-    expect(stripAnsi('')).toBe('');
   });
 
   it('handles string with no escape sequences', () => {
@@ -72,18 +63,19 @@ describe('sandboxToModelOutput', () => {
     expect(sandboxToModelOutput('hello')).toEqual({ type: 'text', value: 'hello' });
   });
 
-  it('returns non-string values as-is', () => {
-    expect(sandboxToModelOutput(42)).toBe(42);
-    expect(sandboxToModelOutput(null)).toBeNull();
-    expect(sandboxToModelOutput({ key: 'val' })).toEqual({ key: 'val' });
-  });
-
-  it('returns undefined as-is', () => {
+  // Unrecognized values must not be returned as a model output: an untyped
+  // object in the prompt crashed TokenLimiterProcessor (#32867). Returning
+  // undefined keeps the raw result, which gets the default JSON mapping.
+  it('opts out of mapping for unrecognized values', () => {
+    expect(sandboxToModelOutput(42)).toBeUndefined();
+    expect(sandboxToModelOutput(null)).toBeUndefined();
     expect(sandboxToModelOutput(undefined)).toBeUndefined();
+    expect(sandboxToModelOutput([1, 2, 3])).toBeUndefined();
+    expect(sandboxToModelOutput({ key: 'val' })).toBeUndefined();
   });
 
-  it('returns an array as-is', () => {
-    expect(sandboxToModelOutput([1, 2, 3])).toEqual([1, 2, 3]);
+  it('opts out of mapping for a structured blocking-hook result (#32867)', () => {
+    expect(sandboxToModelOutput({ blocked: true, message: 'Blocked by application policy' })).toBeUndefined();
   });
 
   it('tags a validation-error envelope as error-json', () => {
@@ -104,12 +96,12 @@ describe('sandboxToModelOutput', () => {
 
   it('does not tag an object with error: true but no validationErrors', () => {
     const output = { error: true, message: 'something failed' };
-    expect(sandboxToModelOutput(output)).toBe(output);
+    expect(sandboxToModelOutput(output)).toBeUndefined();
   });
 
   it('does not tag an object with validationErrors but error not true', () => {
     const output = { error: false, validationErrors: { errors: [], fields: {} } };
-    expect(sandboxToModelOutput(output)).toBe(output);
+    expect(sandboxToModelOutput(output)).toBeUndefined();
   });
 });
 

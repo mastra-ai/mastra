@@ -1,7 +1,7 @@
 export { MastraWorker } from './worker';
 export type { WorkerDeps, WorkerStopOptions } from './worker';
 export { OrchestrationWorker } from './workers/orchestration-worker';
-export type { OrchestrationWorkerConfig } from './workers/orchestration-worker';
+export type { OrchestrationWorkerConfig, ResolvedMastra } from './workers/orchestration-worker';
 export { SchedulerWorker } from './workers/scheduler-worker';
 export { BackgroundTaskWorker } from './workers/background-task-worker';
 export type { BackgroundTaskWorkerConfig } from './workers/background-task-worker';

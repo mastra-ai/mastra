@@ -51,6 +51,8 @@ export const TABLE_CHANNEL_CONFIG = 'mastra_channel_config';
 
 // Tool provider connections
 export const TABLE_TOOL_PROVIDER_CONNECTIONS = 'mastra_tool_provider_connections';
+export const TABLE_VAULT_SESSIONS = 'mastra_vault_sessions';
+export const TABLE_VAULT_GRANTS = 'mastra_vault_grants';
 
 // Notifications
 export const TABLE_NOTIFICATIONS = 'mastra_notifications';
@@ -137,6 +139,8 @@ export type TABLE_NAMES =
   | typeof TABLE_CHANNEL_INSTALLATIONS
   | typeof TABLE_CHANNEL_CONFIG
   | typeof TABLE_TOOL_PROVIDER_CONNECTIONS
+  | typeof TABLE_VAULT_SESSIONS
+  | typeof TABLE_VAULT_GRANTS
   | typeof TABLE_NOTIFICATIONS
   | typeof TABLE_HARNESS_SESSIONS
   | typeof TABLE_THREAD_STATE
@@ -658,6 +662,8 @@ export const EXPERIMENTS_SCHEMA: Record<string, StorageColumn> = {
   targetId: { type: 'text', nullable: true },
   // Run-level scorer IDs pinned at create time for caller-driven experiments.
   scorerIds: { type: 'jsonb', nullable: true },
+  // Stored-scorer versions pinned at create time: { [scorerId]: versionId }.
+  scorerVersions: { type: 'jsonb', nullable: true },
   status: { type: 'text', nullable: false },
   totalItems: { type: 'integer', nullable: false },
   succeededCount: { type: 'integer', nullable: false },
@@ -907,6 +913,41 @@ export const KNOWLEDGE_PROPOSALS_SCHEMA: Record<string, StorageColumn> = {
   createdAt: { type: 'timestamp', nullable: false },
 };
 
+export const VAULT_SESSIONS_SCHEMA: Record<string, StorageColumn> = {
+  keyId: { type: 'text', nullable: false },
+  mac: { type: 'text', nullable: false },
+  expiresAt: { type: 'timestamp', nullable: false },
+  sessionId: { type: 'text', nullable: false, primaryKey: true },
+  orgId: { type: 'text', nullable: false },
+  projectId: { type: 'text', nullable: true },
+  environmentId: { type: 'text', nullable: true },
+  principal: { type: 'jsonb', nullable: false },
+  target: { type: 'jsonb', nullable: false },
+  bindingId: { type: 'text', nullable: true },
+  active: { type: 'boolean', nullable: false },
+  inactiveReason: { type: 'text', nullable: true },
+  metadata: { type: 'jsonb', nullable: true },
+  updatedAt: { type: 'timestamp', nullable: false },
+};
+
+export const VAULT_GRANTS_SCHEMA: Record<string, StorageColumn> = {
+  keyId: { type: 'text', nullable: false },
+  mac: { type: 'text', nullable: false },
+  id: { type: 'text', nullable: false, primaryKey: true },
+  orgId: { type: 'text', nullable: false },
+  projectId: { type: 'text', nullable: true },
+  environmentId: { type: 'text', nullable: true },
+  ownerKind: { type: 'text', nullable: false },
+  ownerId: { type: 'text', nullable: false },
+  label: { type: 'text', nullable: false },
+  hosts: { type: 'jsonb', nullable: false },
+  credential: { type: 'jsonb', nullable: false },
+  delegateAgentId: { type: 'text', nullable: true },
+  secretCiphertext: { type: 'text', nullable: true },
+  createdAt: { type: 'timestamp', nullable: false },
+  revokedAt: { type: 'timestamp', nullable: true },
+};
+
 /**
  * Schema definitions for all core tables.
  */
@@ -1031,6 +1072,9 @@ export const TABLE_SCHEMAS: Record<TABLE_NAMES, Record<string, StorageColumn>> =
     metadata: { type: 'jsonb', nullable: true },
     owner_type: { type: 'text', nullable: true },
     owner_id: { type: 'text', nullable: true },
+    run_at: { type: 'bigint', nullable: true },
+    end_at: { type: 'bigint', nullable: true },
+    tenant_id: { type: 'text', nullable: true },
   },
   [TABLE_SCHEDULE_TRIGGERS]: {
     id: { type: 'text', nullable: false, primaryKey: true },
@@ -1043,6 +1087,7 @@ export const TABLE_SCHEMAS: Record<TABLE_NAMES, Record<string, StorageColumn>> =
     trigger_kind: { type: 'text', nullable: false },
     parent_trigger_id: { type: 'text', nullable: true },
     metadata: { type: 'jsonb', nullable: true },
+    tenant_id: { type: 'text', nullable: true },
   },
   [TABLE_CHANNEL_INSTALLATIONS]: {
     id: { type: 'text', nullable: false, primaryKey: true },
@@ -1062,6 +1107,8 @@ export const TABLE_SCHEMAS: Record<TABLE_NAMES, Record<string, StorageColumn>> =
     updatedAt: { type: 'timestamp', nullable: false },
   },
   [TABLE_TOOL_PROVIDER_CONNECTIONS]: TOOL_PROVIDER_CONNECTIONS_SCHEMA,
+  [TABLE_VAULT_SESSIONS]: VAULT_SESSIONS_SCHEMA,
+  [TABLE_VAULT_GRANTS]: VAULT_GRANTS_SCHEMA,
   [TABLE_NOTIFICATIONS]: NOTIFICATIONS_SCHEMA,
   [TABLE_HARNESS_SESSIONS]: HARNESS_SESSIONS_SCHEMA,
   [TABLE_THREAD_STATE]: THREAD_STATE_SCHEMA,
@@ -1142,3 +1189,68 @@ export const RUN_FENCING_TABLE_SCHEMAS = {
   [TABLE_WORKFLOW_RUN_OWNERS]: WORKFLOW_RUN_OWNERS_SCHEMA,
   [TABLE_MEMORY_RUN_FENCES]: MEMORY_RUN_FENCES_SCHEMA,
 };
+
+export const TABLE_WORKFLOW_RUNS = 'mastra_workflow_runs';
+export const TABLE_WORKFLOW_RUN_ENTRIES = 'mastra_workflow_run_entries';
+
+/**
+ * Storage v2 run headers: the run's `WorkflowRunHeader` (its `WorkflowRunState` without
+ * `context` and `value`). `status` and `threadId` are copied out of the snapshot so they
+ * can be filtered and indexed. `lastSeq` is the highest `seq` the run's entries have used;
+ * it only increases, across checkpoints too. `startStateSeq` is the state version the run's
+ * current drive started from (see `StoredWorkflowRunHeader`). `stateShared` is set once another
+ * run's state builds on this run's state, so a checkpoint keeps the earlier state entries and a
+ * delete knows to detach the runs built on it. `stateSeq`, `statePatchCount`, `statePatchBytes`
+ * and `stateBytes` track where the run's state chain stands (see `StoredStateColumns`).
+ * @experimental
+ */
+export const WORKFLOW_RUNS_SCHEMA: Record<string, StorageColumn> = {
+  workflow_name: { type: 'text', nullable: false },
+  run_id: { type: 'text', nullable: false },
+  resourceId: { type: 'text', nullable: true },
+  threadId: { type: 'text', nullable: true },
+  status: { type: 'text', nullable: false },
+  header: { type: 'jsonb', nullable: false },
+  lastSeq: { type: 'integer', nullable: false },
+  startStateSeq: { type: 'integer', nullable: false },
+  stateShared: { type: 'boolean', nullable: false },
+  stateSeq: { type: 'integer', nullable: false },
+  statePatchCount: { type: 'integer', nullable: false },
+  statePatchBytes: { type: 'integer', nullable: false },
+  stateBytes: { type: 'integer', nullable: true },
+  /** Picked when the run is first stored, kept until it is deleted (see `StoredWorkflowRunHeader`). */
+  runToken: { type: 'text', nullable: false },
+  createdAt: { type: 'timestamp', nullable: false },
+  updatedAt: { type: 'timestamp', nullable: false },
+};
+
+/**
+ * Storage v2 run entries: one step result (`kind: 'step'`) or one state entry (`kind` `state`,
+ * `state-patch`, `state-base` or `state-draft`, `step_id` null; see `WorkflowRunEntry`) per row,
+ * ordered by `seq` within a run. `first_seq` is a step entry's `firstSeq`: the `seq` of the step's
+ * first entry, set when the entry replaced (deleted) the step's earlier ones.
+ * @experimental
+ */
+export const WORKFLOW_RUN_ENTRIES_SCHEMA: Record<string, StorageColumn> = {
+  workflow_name: { type: 'text', nullable: false },
+  run_id: { type: 'text', nullable: false },
+  seq: { type: 'integer', nullable: false },
+  kind: { type: 'text', nullable: false },
+  step_id: { type: 'text', nullable: true },
+  payload: { type: 'jsonb', nullable: true },
+  first_seq: { type: 'integer', nullable: true },
+};
+
+/**
+ * Table configs for the storage v2 run tables (`storageVersion: 2`).
+ * Exported separately because only adapters that support run journals create them,
+ * so they are not part of TABLE_NAMES.
+ * @experimental
+ */
+export const WORKFLOW_RUN_JOURNAL_TABLE_CONFIGS = {
+  [TABLE_WORKFLOW_RUNS]: { columns: WORKFLOW_RUNS_SCHEMA, compositePrimaryKey: ['workflow_name', 'run_id'] },
+  [TABLE_WORKFLOW_RUN_ENTRIES]: {
+    columns: WORKFLOW_RUN_ENTRIES_SCHEMA,
+    compositePrimaryKey: ['workflow_name', 'run_id', 'seq'],
+  },
+} satisfies Record<string, StorageTableConfig>;

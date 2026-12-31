@@ -4,7 +4,11 @@ import type { IMastraLogger } from '../logger';
 import type { RequestContext } from '../request-context';
 import { getRequestContextInputValues } from '../request-context/input-source';
 import type { StandardSchemaWithJSON } from '../schema';
+import { pickStateKeys } from '../storage/domains/workflows/journal';
+import { unwrapForeachIterationOutput } from '../storage/workflow-snapshot';
 import { removeUndefinedValues } from '../utils';
+import { waitMs } from '../utils/test-waits';
+import { MAX_DRAIN_TIMEOUT_MS as MAX_TIMER_DELAY_MS } from '../worker/drain-timeout';
 import type { ExecutionGraph } from './execution-engine';
 import { withoutNestedRunStartState } from './nested-state';
 import type { Step } from './step';
@@ -95,7 +99,7 @@ export async function validateStepResumeData({
   resumeData?: any;
   step: Partial<Pick<Step<string, any, any>, 'resumeSchema'>>;
 }) {
-  if (!resumeData) {
+  if (resumeData === undefined) {
     return { resumeData: undefined, validationError: undefined };
   }
 
@@ -160,7 +164,7 @@ export async function validateStepStateData({
   validateInputs,
 }: {
   stateData?: any;
-  step: Step<string, any, any>;
+  step: Partial<Pick<Step<string, any, any>, 'stateSchema'>>;
   validateInputs: boolean;
 }) {
   if (!stateData) {
@@ -225,6 +229,27 @@ export function getResumeLabelsByStepId(
     }, {});
 }
 
+/**
+ * Calls `callback` once `duration` ms have passed and returns a function that cancels it.
+ * Node and Bun fire a `setTimeout` delay above 2^31-1 ms after 1 ms, so a longer duration
+ * is waited out in consecutive timers. A duration that is not positive (including NaN)
+ * fires at once; `Infinity` never fires.
+ * @internal
+ */
+export function setLongTimeout(callback: () => void, duration: number): () => void {
+  let timer: ReturnType<typeof setTimeout>;
+  const arm = (remaining: number) => {
+    if (!(remaining > 0)) {
+      timer = setTimeout(callback, 0);
+      return;
+    }
+    const chunk = Math.min(remaining, MAX_TIMER_DELAY_MS);
+    timer = setTimeout(() => (chunk === remaining ? callback() : arm(remaining - chunk)), chunk);
+  };
+  arm(duration);
+  return () => clearTimeout(timer);
+}
+
 export function abortableSleep(duration: number, signal?: AbortSignal): Promise<void> {
   return new Promise(resolve => {
     if (signal?.aborted) {
@@ -233,16 +258,13 @@ export function abortableSleep(duration: number, signal?: AbortSignal): Promise<
     }
 
     const onAbort = () => {
-      clearTimeout(timeout);
+      cancel();
       resolve();
     };
-    const timeout = setTimeout(
-      () => {
-        signal?.removeEventListener('abort', onAbort);
-        resolve();
-      },
-      Math.max(0, duration),
-    );
+    const cancel = setLongTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, duration);
 
     signal?.addEventListener('abort', onAbort, { once: true });
   });
@@ -305,6 +327,71 @@ export function defineLazyWriter<T extends object, W>(
     configurable: true,
     get: () => (writer ??= createWriter()),
   }) as T & { writer: W };
+}
+
+/**
+ * Defines `getState` on step params, resolving to `view()` or only its named top-level keys. On storage
+ * v2 runs, reading `state` throws and points to `getState`, as sync `getStepResult` does. That getter
+ * isn't enumerable, so spreading the params still works.
+ */
+export function defineStateAccessors<T extends object>(
+  params: T,
+  view: () => Record<string, any>,
+  storageV2: boolean,
+): NoInfer<T> & { getState: (keys?: readonly string[]) => Promise<Record<string, any>> } {
+  Object.defineProperty(params, 'getState', {
+    enumerable: true,
+    configurable: true,
+    writable: true,
+    value: async (keys?: readonly string[]) => pickStateKeys(view(), keys),
+  });
+  if (storageV2) {
+    Object.defineProperty(params, 'state', {
+      enumerable: false,
+      configurable: true,
+      get: (): never => {
+        throw new MastraError({
+          id: 'WORKFLOW_STORAGE_V2_SYNC_STATE',
+          domain: ErrorDomain.MASTRA_WORKFLOW,
+          category: ErrorCategory.USER,
+          text: "`state` isn't available in workflows with storageVersion: 2. Use `await getState()` instead.",
+        });
+      },
+    });
+  }
+  return params as T & { getState: (keys?: readonly string[]) => Promise<Record<string, any>> };
+}
+
+/** Applies a storage v2 `setState` change set to `state`: a key set to `undefined` is deleted. */
+export function applyStateDelta(state: Record<string, any>, delta: Record<string, unknown>): void {
+  for (const [key, value] of Object.entries(delta)) {
+    if (value === undefined) delete state[key];
+    else state[key] = value;
+  }
+}
+
+/**
+ * A change set that crosses storage or a broker. JSON drops `undefined`, so the deleted keys travel
+ * as a list beside the written values, where no user value can be mistaken for a deletion.
+ * Stored deltas written before this format are plain change sets.
+ */
+export type PortableStateDelta = [set: Record<string, unknown>, deleted: string[]] | Record<string, unknown>;
+
+export function toPortableStateDelta(delta: Record<string, unknown>): PortableStateDelta {
+  const set: Record<string, unknown> = {};
+  const deleted: string[] = [];
+  for (const [key, value] of Object.entries(delta)) {
+    if (value === undefined) deleted.push(key);
+    else set[key] = value;
+  }
+  return [set, deleted];
+}
+
+export function applyPortableStateDelta(state: Record<string, any>, delta: PortableStateDelta): void {
+  if (!Array.isArray(delta)) return applyStateDelta(state, delta);
+  const [set, deleted] = delta;
+  Object.assign(state, set);
+  for (const key of deleted) delete state[key];
 }
 
 const SINGLE_STEP_TYPES = ['step', 'agent', 'tool', 'classifier', 'mapping'] as const;
@@ -434,6 +521,43 @@ export const assertTimeTravelGraphMatchesSnapshot = (params: {
   }
 };
 
+// Takes only the stored step result, so caller-supplied context cannot choose another run.
+const nestedRunIdentity = (stored: Record<string, any> | undefined, isForeach: boolean) => {
+  const metadata = stored?.metadata;
+  const foreachNestedRunIds =
+    metadata?.foreachNestedRunIds && typeof metadata.foreachNestedRunIds === 'object'
+      ? metadata.foreachNestedRunIds
+      : undefined;
+  // A foreach's `nestedRunId` names only its last-started iteration. Without per-iteration ids it is
+  // kept only when the stored foreach input has one item, so it can only be item 0's.
+  const keepNestedRunId =
+    !isForeach || (!foreachNestedRunIds && Array.isArray(stored?.payload) && stored.payload.length === 1);
+  const identity = removeUndefinedValues({
+    nestedRunId: keepNestedRunId && typeof metadata?.nestedRunId === 'string' ? metadata.nestedRunId : undefined,
+    foreachNestedRunIds,
+  });
+  return Object.keys(identity).length > 0 ? identity : undefined;
+};
+
+// The evented engine keeps each foreach iteration's output in its own slot, but concurrent
+// iterations rewrite the whole per-iteration record list and can drop each other's entries.
+// Time travel replays every iteration without a success record, so fill those gaps from the
+// slots: a settled slot that is neither empty nor suspended holds a successful iteration.
+const withSettledForeachRecords = (suspendPayload: any, output: unknown) => {
+  const records = suspendPayload?.__workflow_meta?.foreachOutput;
+  if (!Array.isArray(records) || !Array.isArray(output)) return suspendPayload;
+  let changed = false;
+  const foreachOutput = output.map((slot: any, index) => {
+    const record = records[index];
+    if (record || slot === null || slot === undefined || slot?.status === 'suspended') return record ?? null;
+    changed = true;
+    return { status: 'success', output: slot };
+  });
+  return changed
+    ? { ...suspendPayload, __workflow_meta: { ...suspendPayload.__workflow_meta, foreachOutput } }
+    : suspendPayload;
+};
+
 export const createTimeTravelExecutionParams = (params: {
   steps: string[];
   inputData?: any;
@@ -456,8 +580,8 @@ export const createTimeTravelExecutionParams = (params: {
 
   for (const [index, entry] of graph.steps.entries()) {
     const currentExecPathLength = executionPath.length;
-    //if there is resumeData, steps down the graph until the suspended step will have stepResult info to use
-    if (currentExecPathLength > 0 && !resumeData) {
+    //if resumeData was provided (any value but undefined), steps down the graph until the suspended step will have stepResult info to use
+    if (currentExecPathLength > 0 && resumeData === undefined) {
       break;
     }
     const stepIds = getStepIds(entry);
@@ -471,8 +595,10 @@ export const createTimeTravelExecutionParams = (params: {
 
     const prevStep = graph.steps[index - 1]!;
     let stepPayload = undefined;
+    let callerOverridesStepPayload = inputData !== undefined;
     if (prevStep) {
       const prevStepIds = getStepIds(prevStep);
+      callerOverridesStepPayload ||= prevStepIds.some(stepId => context?.[stepId]?.output !== undefined);
       if (prevStepIds.length > 0) {
         if (prevStepIds.length === 1) {
           stepPayload = (stepResults?.[prevStepIds[0]!] as any)?.output ?? {};
@@ -487,7 +613,12 @@ export const createTimeTravelExecutionParams = (params: {
 
     //the stepResult input is basically the payload of the first step
     if (index === 0 && stepIds.includes(firstStepId)) {
-      stepResults.input = (context?.[firstStepId]?.payload ?? inputData ?? snapshotContext?.input) as any;
+      // An explicit null inputData replaces the stored input; only an omitted one falls back (#29424).
+      // When the target is inside a nested workflow (steps.length > 1), inputData belongs to that
+      // nested step, so the parent keeps its stored input.
+      const replacesInput = steps.length === 1 && inputData !== undefined;
+      stepResults.input = (context?.[firstStepId]?.payload ??
+        (replacesInput ? inputData : snapshotContext?.input)) as any;
     } else if (index === 0) {
       stepResults.input =
         stepIds?.reduce((acc, stepId) => {
@@ -528,19 +659,62 @@ export const createTimeTravelExecutionParams = (params: {
         ? defaultStepStatus
         : (stepContext?.status ?? defaultStepStatus);
       const isCompleteStatus = ['success', 'failed', 'canceled'].includes(status);
+      // Carry an interrupted loop body's iteration count so a time-travelled loop continues counting instead of
+      // restarting at 1. A body recorded as finished replays the whole loop, and so does any loop the target
+      // comes before: only the target's own loop continues from the snapshot.
+      const callerIterationCount = entry.type === 'loop' ? context?.[stepId]?.metadata?.iterationCount : undefined;
+      if (
+        callerIterationCount !== undefined &&
+        !(Number.isInteger(callerIterationCount) && callerIterationCount >= 1)
+      ) {
+        throw new Error(
+          `timeTravel context for step "${stepId}" has an invalid metadata.iterationCount (${String(callerIterationCount)}): it must be a positive integer`,
+        );
+      }
+      const iterationCount =
+        callerIterationCount ??
+        (entry.type === 'loop' &&
+        isTargetEntry &&
+        ['failed', 'canceled', 'suspended'].includes(snapshotContext[stepId]?.status)
+          ? snapshotContext[stepId]?.metadata?.iterationCount
+          : undefined);
+      // The previous step's output is only the loop's first input, so a loop continuing mid-way must
+      // resume with the recorded iteration's input unless the caller supplied a new one.
+      const resumesRecordedIteration =
+        iterationCount !== undefined && steps.includes(stepId) && !callerOverridesStepPayload;
+      // Checked by presence, so a recorded null input stays null.
+      const replaysRecordedPayload =
+        resumesRecordedIteration &&
+        (context?.[stepId]?.payload ?? undefined) === undefined &&
+        'payload' in (snapshotContext[stepId] ?? {});
+      const nestedRunMetadata = nestedRunIdentity(snapshotContext[stepId], entry.type === 'foreach');
+      // A target in the first entry has no previous step, so it replays the workflow input the
+      // default engine also gives it, kept even when null or undefined instead of becoming {}
+      // (#29424). New inputData replaces it, except when the target is a nested workflow
+      // (steps.length > 1): there inputData belongs to the step inside it.
+      const isFirstEntryTarget = !prevStep && stepId === firstStepId;
+      const firstEntryInput =
+        steps.length === 1 ? stepResults.input : (context?.[stepId]?.payload ?? snapshotContext.input);
       result = {
         status,
-        payload: context?.[stepId]?.payload ?? stepPayload ?? snapshotContext[stepId]?.payload ?? {},
+        payload:
+          isFirstEntryTarget && !resumesRecordedIteration
+            ? firstEntryInput
+            : replaysRecordedPayload
+              ? snapshotContext[stepId].payload
+              : (context?.[stepId]?.payload ?? stepPayload ?? snapshotContext[stepId]?.payload ?? {}),
         output: isCompleteStatus
           ? (context?.[stepId]?.output ?? stepOutput ?? snapshotContext[stepId]?.output ?? {})
           : undefined,
         resumePayload: stepContext?.resumePayload,
-        suspendPayload: stepContext?.suspendPayload,
+        suspendPayload: withSettledForeachRecords(stepContext?.suspendPayload, stepContext?.output),
         suspendOutput: stepContext?.suspendOutput,
         startedAt: stepContext?.startedAt ?? Date.now(),
         endedAt: isCompleteStatus ? (stepContext?.endedAt ?? Date.now()) : undefined,
         suspendedAt: stepContext?.suspendedAt,
         resumedAt: stepContext?.resumedAt,
+        // The evented engine reuses the recorded nested run (and its snapshot) only when these ids survive.
+        metadata: iterationCount !== undefined ? { ...nestedRunMetadata, iterationCount } : nestedRunMetadata,
       };
       const execPathLengthToUse = perStep ? executionPath.length : currentExecPathLength;
       if (
@@ -598,7 +772,8 @@ export const createRestartExecutionParams = ({
       snapshot.status === 'pending' &&
       snapshot.context &&
       Object.prototype.hasOwnProperty.call(snapshot.context, 'input');
-    if (hasPendingInput) {
+    // An evented start no worker took yet is `pending` and marked as started, with or without input.
+    if (hasPendingInput || (snapshot.status === 'pending' && snapshot.startRequested === true)) {
       //possible the server died just before the nested workflow execution started.
       //only nested workflows have input data in context when it's still pending
       nestedWorkflowPending = true;
@@ -697,7 +872,8 @@ export function isEntryFinished(
 export function hydrateSerializedStepErrors(steps: WorkflowRunState['context']) {
   if (steps) {
     for (const step of Object.values(steps)) {
-      if (step.status === 'failed' && 'error' in step && step.error) {
+      // `context.input` holds the raw workflow input, which can be `null`.
+      if (step?.status === 'failed' && 'error' in step && step.error) {
         step.error = getErrorFromUnknown(step.error, { serializeStack: false });
       }
     }
@@ -787,8 +963,10 @@ export function cleanStepResult(stepResult: unknown): unknown {
 
   // If output is an array (forEach results), clean each iteration result
   // Iteration results can have __state (for suspended) or metadata.nestedRunId (for nested workflows)
+  // A running or suspended evented foreach keeps completed-null markers in its stored slots.
   if (Array.isArray(cleaned.output)) {
-    cleaned.output = cleaned.output.map((item: unknown) => {
+    cleaned.output = cleaned.output.map((slot: unknown) => {
+      const item = unwrapForeachIterationOutput(slot);
       if (item && typeof item === 'object' && !Array.isArray(item)) {
         return cleanSingleResult(item as Record<string, unknown>);
       }
@@ -841,6 +1019,13 @@ export function omitPriorCompletionFields<T extends Record<string, unknown>>(
     ...rest
   } = stepInfo;
   return rest;
+}
+
+/** Fails a `.foreach()` whose previous step returned nothing to iterate. */
+export function assertForeachInput(input: unknown): void {
+  if (input === null || input === undefined) {
+    throw new TypeError(`.foreach() needs an array, but the previous step returned ${input}`);
+  }
 }
 
 /**
@@ -905,7 +1090,7 @@ export async function waitForSuspendedSnapshot(
       return null;
     }
 
-    await new Promise(resolve => setTimeout(resolve, RESUME_SNAPSHOT_POLL_INTERVAL_MS));
+    await new Promise(resolve => setTimeout(resolve, waitMs(RESUME_SNAPSHOT_POLL_INTERVAL_MS, 1)));
   }
 
   return snapshot;

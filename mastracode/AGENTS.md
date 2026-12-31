@@ -1,8 +1,10 @@
 Packages: `mastracode/sdk` (`@mastra/code-sdk`), `mastracode/tui` (`mastracode`), `mastracode/factory-ui` (`@internal/factory-ui`), and standalone `mastracode/web`. Scope commands to the changed package.
 
-TUI: build deps with `pnpm build:mastracode`; test SDK+TUI with `pnpm test:mastracode`; typecheck with `pnpm --filter ./mastracode/tui check`; lint with `pnpm --filter ./mastracode/tui lint`. Build first before broad tests.
+TUI: build deps with `pnpm build:mastracode`; test SDK+TUI with `pnpm test:mastracode`; typecheck with `pnpm --filter ./mastracode/tui check`; lint with `pnpm --filter ./mastracode/tui lint`.
 
 Focused TUI test: `pnpm --filter ./mastracode/tui exec vitest run <test-file> --reporter=dot --bail 1`.
+
+Factory: full suite is too slow for foreground runs; see "Development" in `mastracode/factory/README.md` for focused tests.
 
 Factory UI is the independent React SPA and CLI UI artifact; see `mastracode/factory-ui/AGENTS.md`.
 

@@ -1,4 +1,3 @@
-export { useLogs } from '@mastra/react/hooks/logs';
 export {
   useLogsUrlState,
   type UseLogsUrlStateResult,

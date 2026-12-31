@@ -1,51 +1,26 @@
-import { Sidebar } from '@mastra/playground-ui/components/Sidebar';
-import { CircleDashed, GitPullRequest, MessageSquare, SquareKanban, UserRound } from 'lucide-react';
+import { SESSION_ROW_WINDOW, SESSION_ROW_WINDOW_MAX } from '@internal/factory-contract';
+import { SessionGroupList as SharedSessionGroupList } from '@mastra/playground-ui/domains/factory';
 import type { ReactNode } from 'react';
-import { Fragment, useState } from 'react';
 
-import { collapsedRowsKeepingActive } from '../services/sessionGroups';
-import type { SessionGroup, SessionGroupIcon } from '../services/sessionGroups';
+import { SESSION_GROUP_INCREMENT } from '../services/sessionGroups';
+import type { SessionGroup } from '../services/sessionGroups';
 import type { SessionListRow } from '../services/sessionRows';
 
-const GROUP_ICONS: Record<SessionGroupIcon, ReactNode> = {
-  board: <SquareKanban />,
-  review: <GitPullRequest />,
-  user: <MessageSquare />,
-  slack: <MessageSquare />,
-  status: <CircleDashed />,
-  owner: <UserRound />,
-  all: null,
-};
-
-export function SessionGroupList({
-  group,
-  showHeader,
-  renderRow,
-}: {
+/** The shared group list, paged by the windows Factory's session rows endpoint serves. */
+export function SessionGroupList(props: {
   group: SessionGroup;
   showHeader: boolean;
   renderRow: (row: SessionListRow) => ReactNode;
+  onShowMore: () => void;
+  onShowLess: () => void;
 }) {
-  const [expanded, setExpanded] = useState(false);
-  const collapsedRows = collapsedRowsKeepingActive(group.rows);
-
   return (
-    <section className="flex flex-col gap-1" aria-label={`${group.label} sessions`}>
-      {showHeader && (
-        <Sidebar.NavHeader className="mt-0" icon={GROUP_ICONS[group.icon]}>
-          {group.label}
-        </Sidebar.NavHeader>
-      )}
-      <Sidebar.NavList>
-        {(expanded ? group.rows : collapsedRows).map(row => (
-          <Fragment key={row.session.sessionId}>{renderRow(row)}</Fragment>
-        ))}
-      </Sidebar.NavList>
-      <Sidebar.NavShowMore
-        foldedCount={group.rows.length - collapsedRows.length}
-        expanded={expanded}
-        onExpandedChange={setExpanded}
-      />
-    </section>
+    <SharedSessionGroupList
+      {...props}
+      rowKey={row => row.session.sessionId}
+      window={SESSION_ROW_WINDOW}
+      windowMax={SESSION_ROW_WINDOW_MAX}
+      increment={SESSION_GROUP_INCREMENT}
+    />
   );
 }

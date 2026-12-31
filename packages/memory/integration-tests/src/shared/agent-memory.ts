@@ -3,7 +3,7 @@ import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openai } from '@ai-sdk/openai';
-import { openai as openaiV6 } from '@ai-sdk/openai-v6';
+import { openai as openaiV6 } from '@ai-sdk/openai-v7';
 import { agentGenerate } from '@internal/test-utils';
 import type { MastraDBMessage, UIMessageWithMetadata } from '@mastra/core/agent';
 import { Agent } from '@mastra/core/agent';

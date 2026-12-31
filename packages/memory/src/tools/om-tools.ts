@@ -112,7 +112,7 @@ export type RecallMemory = {
   listThreads: (args: {
     perPage?: number | false;
     page?: number;
-    orderBy?: { field: string; direction: 'ASC' | 'DESC' };
+    orderBy?: { field: 'createdAt' | 'updatedAt'; direction: 'ASC' | 'DESC' };
     filter?: { resourceId?: string; metadata?: Record<string, unknown> };
   }) => Promise<{ threads: RecallThread[]; total: number; hasMore: boolean; page: number }>;
   searchMessages?: (args: {
@@ -156,31 +156,50 @@ function parseRangeFormat(cursor: string): { startId: string; endId: string } | 
   return null;
 }
 
+// Message IDs may contain colons (e.g. "thread-history:<uuid>:<platformId>"), which makes the
+// start:end split ambiguous. Return endpoints only when every comma-separated segment has exactly one colon.
+function parseUnambiguousRange(range: string): { startId: string; endId: string } | null {
+  const segments = range
+    .split(',')
+    .map(s => s.trim())
+    .filter(Boolean);
+  if (segments.some(s => s.split(':').length !== 2)) {
+    return null;
+  }
+  return parseRangeFormat(range);
+}
+
 async function resolveCursorMessage(
   memory: RecallMemory,
   cursor: string,
   access?: { resourceId?: string; threadScope?: string; enforceThreadScope?: boolean },
-): Promise<MastraDBMessage | { hint: string; startId: string; endId: string }> {
+): Promise<MastraDBMessage | { hint: string }> {
   const normalized = cursor.trim();
 
   if (!normalized) {
     throw new Error('Cursor is required');
   }
 
-  const rangeIds = parseRangeFormat(normalized);
-  if (rangeIds) {
-    return {
-      hint: `The cursor "${cursor}" looks like a range. Use one of the individual message IDs as the cursor instead: start="${rangeIds.startId}" or end="${rangeIds.endId}".`,
-      ...rangeIds,
-    };
-  }
-
+  // Try direct storage lookup first — message IDs may contain colons (e.g.
+  // "thread-history:<threadId>:<platformMessageId>") which would otherwise
+  // be misinterpreted as a range delimiter by parseRangeFormat.
   const memoryStore = await memory.getMemoryStore();
   const result = await memoryStore.listMessagesById({ messageIds: [normalized] });
-  let message = result.messages.find(message => message.id === normalized) ?? null;
+  const message = result.messages.find(message => message.id === normalized) ?? null;
 
   if (!message) {
-    message = await resolveCursorMessageByRecall(memory, normalized, access);
+    // The cursor wasn't found as a literal message ID. Check whether it looks
+    // like a range string so we can return a helpful hint instead of a generic
+    // "not found" error. Never fall back to loading whole threads: the exact ID
+    // lookup above is authoritative, and a full-thread scan can exhaust the heap.
+    if (parseRangeFormat(normalized)) {
+      const rangeIds = parseUnambiguousRange(normalized);
+      return {
+        hint: rangeIds
+          ? `The cursor "${cursor}" looks like a range. Use one of the individual message IDs as the cursor instead: start="${rangeIds.startId}" or end="${rangeIds.endId}".`
+          : `The cursor "${cursor}" looks like a range, but it can't be split into a start and end ID unambiguously. Use one individual message ID from that range as the cursor instead.`,
+      };
+    }
   }
 
   if (!message) {
@@ -198,49 +217,6 @@ async function resolveCursorMessage(
   }
 
   return message;
-}
-
-async function resolveCursorMessageByRecall(
-  memory: RecallMemory,
-  cursor: string,
-  access?: { resourceId?: string; threadScope?: string; enforceThreadScope?: boolean },
-): Promise<MastraDBMessage | null> {
-  if (access?.enforceThreadScope && access.threadScope) {
-    const result = await memory.recall({
-      threadId: access.threadScope,
-      resourceId: access.resourceId,
-      page: 0,
-      perPage: false,
-    });
-
-    return result.messages.find(message => message.id === cursor) ?? null;
-  }
-
-  if (!access?.resourceId) {
-    return null;
-  }
-
-  const threads = await memory.listThreads({
-    page: 0,
-    perPage: 100,
-    orderBy: { field: 'updatedAt', direction: 'DESC' },
-    filter: { resourceId: access.resourceId },
-  });
-
-  for (const thread of threads.threads) {
-    const result = await memory.recall({
-      threadId: thread.id,
-      resourceId: access.resourceId,
-      page: 0,
-      perPage: false,
-    });
-    const message = result.messages.find(message => message.id === cursor);
-    if (message) {
-      return message;
-    }
-  }
-
-  return null;
 }
 
 // ── Thread listing ──────────────────────────────────────────────────
@@ -554,7 +530,11 @@ export async function searchMessagesForResource({
   if (compactCount > 0) {
     sections.push(
       `Showing ${freshCount} excerpts and ${compactCount} already-in-context references.` +
-        (freshCount < clampedTopK ? ' Backfill is bounded; fewer excerpts do not mean history is exhausted.' : ''),
+        (freshCount === 0
+          ? ' Every match this search found is already in context. Use those references or read their source messages before searching again.'
+          : freshCount < clampedTopK
+            ? ' Backfill is bounded; fewer excerpts do not mean history is exhausted.'
+            : ''),
     );
   }
   for (let i = 0; i < ordered.length; i++) {
@@ -570,9 +550,12 @@ export async function searchMessagesForResource({
     const observedLine = match.observedAt
       ? `- observed: ${formatTimestamp(match.observedAt)} (${formatRelativeTime(match.observedAt, now, timeZone)})`
       : undefined;
-    const sourceLine = match.range
-      ? `- source: raw messages from ID ${match.range.split(':')[0] ?? '(unknown)'} through ID ${match.range.split(':')[1] ?? '(unknown)'}`
-      : '- source: raw message range unavailable';
+    const rangeEndpoints = match.range ? parseUnambiguousRange(match.range) : null;
+    const sourceLine = rangeEndpoints
+      ? `- source: raw messages from ID ${rangeEndpoints.startId} through ID ${rangeEndpoints.endId}`
+      : match.range
+        ? `- source: raw message range: ${match.range}`
+        : '- source: raw message range unavailable';
     const groupLine = match.groupId ? `- observation group: ${groupCursor(match.groupId, match.recordId)}` : undefined;
     const scoreLine = `- score: ${match.score.toFixed(2)}`;
 
@@ -948,7 +931,11 @@ function recallAttachmentToModelOutput(output: unknown): unknown {
   };
 }
 
-export function formatMessageParts(msg: MastraDBMessage, detail: RecallDetail): FormattedPart[] {
+export function formatMessageParts(
+  msg: MastraDBMessage,
+  detail: RecallDetail,
+  maxToolResultTokens = HIGH_DETAIL_TOOL_RESULT_TOKENS,
+): FormattedPart[] {
   const parts: FormattedPart[] = [];
 
   if (typeof msg.content === 'string') {
@@ -991,7 +978,7 @@ export function formatMessageParts(msg: MastraDBMessage, detail: RecallDetail): 
               inv.result,
             );
             const resultStr = formatToolResultForObserver(omitInlineMediaPayloads(resultValue), {
-              maxTokens: HIGH_DETAIL_TOOL_RESULT_TOKENS,
+              maxTokens: maxToolResultTokens,
             });
             const fullText = `[Tool Result: ${inv.toolName}]\n${resultStr}`;
             parts.push(makePart(msg, i, 'tool-result', fullText, detail, inv.toolName));
@@ -1021,7 +1008,7 @@ export function formatMessageParts(msg: MastraDBMessage, detail: RecallDetail): 
         if (toolName) {
           const rawResult = (part as any).output ?? (part as any).result;
           const resultStr = formatToolResultForObserver(omitInlineMediaPayloads(rawResult), {
-            maxTokens: HIGH_DETAIL_TOOL_RESULT_TOKENS,
+            maxTokens: maxToolResultTokens,
           });
           const fullText = `[Tool Result: ${toolName}]\n${resultStr}`;
           parts.push(makePart(msg, i, 'tool-result', fullText, detail, toolName));
@@ -1257,7 +1244,8 @@ export async function recallPart({
     throw new Error(resolved.hint);
   }
 
-  const allParts = formatMessageParts(resolved, 'high');
+  // Paging needs the whole tool result: chunkTextByTokens applies the token budget.
+  const allParts = formatMessageParts(resolved, 'high', Infinity);
 
   if (allParts.length === 0) {
     throw new Error(
@@ -1268,7 +1256,7 @@ export async function recallPart({
   const target = [...allParts].reverse().find(p => p.partIndex === partIndex);
 
   if (!target) {
-    const availableIndices = allParts.map(p => p.partIndex).join(', ');
+    const availableIndices = [...new Set(allParts.map(p => p.partIndex))].join(', ');
     const highestVisiblePartIndex = Math.max(...allParts.map(p => p.partIndex));
 
     if (partIndex > highestVisiblePartIndex) {
@@ -1280,7 +1268,7 @@ export async function recallPart({
       });
 
       if (nextMessage) {
-        const nextParts = formatMessageParts(nextMessage, 'high');
+        const nextParts = formatMessageParts(nextMessage, 'high', Infinity);
         const firstNextPart = nextParts[0];
 
         if (firstNextPart) {
@@ -1760,19 +1748,16 @@ export const recallTool = (
               },
               threadId: {
                 type: 'string',
-                minLength: 1,
                 description:
                   'Browse a different thread, or "current" for the active thread. Use mode="threads" first to discover thread IDs.',
               },
               before: {
                 type: 'string',
-                description:
-                  'Only show results before this date. Applies to mode="threads" (thread creation date) and mode="search" (observation date). ISO 8601 or natural date string (e.g. "2026-03-15", "2026-03-10T00:00:00Z").',
+                description: `Only show results before this date. Applies to mode="threads" (thread creation date)${searchEnabled ? ' and mode="search" (observation date)' : ''}. ISO 8601 or natural date string (e.g. "2026-03-15", "2026-03-10T00:00:00Z").`,
               },
               after: {
                 type: 'string',
-                description:
-                  'Only show results after this date. Applies to mode="threads" (thread creation date) and mode="search" (observation date). ISO 8601 or natural date string (e.g. "2026-03-01", "2026-03-10T00:00:00Z").',
+                description: `Only show results after this date. Applies to mode="threads" (thread creation date)${searchEnabled ? ' and mode="search" (observation date)' : ''}. ISO 8601 or natural date string (e.g. "2026-03-01", "2026-03-10T00:00:00Z").`,
               },
             }
           : {
@@ -1798,12 +1783,10 @@ export const recallTool = (
                 : {}),
               query: {
                 type: 'string',
-                minLength: 1,
                 description: 'Search query for mode="search". Finds messages semantically similar to this text.',
               },
               groupId: {
                 type: 'string',
-                minLength: 1,
                 description:
                   'Observation group ID to page around, for mode="observations". Copy it exactly from the "observation group:" line of a search result or a continuation call.',
               },
@@ -1817,7 +1800,6 @@ export const recallTool = (
           : {}),
         cursor: {
           type: 'string',
-          minLength: 1,
           description:
             'A message ID to use as the pagination cursor. For mode="messages", omit both cursor and threadId to browse the current thread. If only cursor is provided, it must belong to the current thread. Extract it from the start or end of an observation group range.',
         },
@@ -1838,8 +1820,9 @@ export const recallTool = (
           type: 'integer',
           minimum: 1,
           maximum: 20,
-          description:
-            'Maximum items per page: defaults to 20 for messages, 5 for observations. For search, target number of excerpts (default 10), plus compact references for evidence already in context; bounded backfill may return fewer excerpts.',
+          description: searchEnabled
+            ? 'Maximum items per page: defaults to 20 for messages, 5 for observations. For search, target number of excerpts (default 10), plus compact references for evidence already in context; bounded backfill may return fewer excerpts.'
+            : 'Maximum items per page: defaults to 20 for messages.',
         },
         detail: {
           type: 'string',
@@ -1854,7 +1837,6 @@ export const recallTool = (
         },
         toolName: {
           type: 'string',
-          minLength: 1,
           description:
             'Filter results to only include tool-call and tool-result parts matching this tool name. Only applies to mode="messages".',
         },
@@ -1878,6 +1860,15 @@ export const recallTool = (
       },
     } satisfies JSONSchema7,
     execute: async (inputData, context) => {
+      if (typeof inputData !== 'object' || inputData === null) {
+        throw new Error('Recall arguments must be an object');
+      }
+      // Strict-schema callers can supply null; blank optional strings also mean absent.
+      const normalizedInput = Object.fromEntries(
+        Object.entries(inputData).filter(
+          ([, value]) => value != null && !(typeof value === 'string' && value.trim() === ''),
+        ),
+      );
       const {
         mode,
         query,
@@ -1896,7 +1887,7 @@ export const recallTool = (
         before,
         after,
         viewAttachment,
-      } = inputData as {
+      } = normalizedInput as {
         mode?: 'messages' | 'threads' | 'search' | 'observations';
         query?: string;
         groupId?: string;

@@ -23,6 +23,15 @@ export const controlHeight: Record<ControlSize, string> = {
   lg: 'h-control-lg',
 };
 
+// The same rung as a floor, for a wrapper that also grows (`flex-1`) to fill a row. In a column the
+// grow's zero basis replaces `height`, and the wrapper would shrink to its content (the 2px-shorter
+// control inside it); the floor holds it on the rung in both directions.
+export const controlMinHeight: Record<ControlSize, string> = {
+  sm: 'min-h-control-sm',
+  md: 'min-h-control-md',
+  lg: 'min-h-control-lg',
+};
+
 // Controls centre their label with flex, not with the line box, so `text-box-trim`
 // is inert here: it trims line boxes in a block container, and a control's label is
 // an anonymous flex item. Measured centring error is at most 0.6px, so the em box
@@ -58,9 +67,13 @@ export type ControlTriggerVisualVariant = 'default' | 'ghost';
 // layer its raised material expresses every other state in: its fill is a pinned card
 // colour, and swapping that would drop the control out of the material it shares with a
 // field. `ghost` has no material to wash, so it takes a fill rung.
+// `aria-expanded=false` is a closed trigger whose tooltip is open: Base UI sets `data-popup-open`
+// for that too. `:where` keeps the weight of the plain attribute, so a press still wins.
 export const controlTriggerOpenState: Record<ControlTriggerVisualVariant, string> = {
-  default: 'data-[popup-open]:[--surface-tint:var(--fill)] data-[popup-open]:text-foreground',
-  ghost: 'data-[popup-open]:bg-fill-subtle data-[popup-open]:text-foreground',
+  default:
+    '[&[data-popup-open]:where(:not([aria-expanded=false]))]:[--surface-tint:var(--field-open)] [&[data-popup-open]:where(:not([aria-expanded=false]))]:text-foreground',
+  ghost:
+    '[&[data-popup-open]:where(:not([aria-expanded=false]))]:bg-fill-subtle [&[data-popup-open]:where(:not([aria-expanded=false]))]:text-foreground',
 };
 
 // Open-state classes for a trigger rendered with any Button variant; only the

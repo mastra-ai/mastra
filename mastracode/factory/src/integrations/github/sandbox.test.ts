@@ -26,6 +26,7 @@ import {
   runTeardownCommand,
   shellQuote,
   SetupCommandError,
+  githubCredentialHelper,
   syncEnvironmentRepository,
 } from './sandbox.js';
 import type { RepoMaterializeInfo } from './sandbox.js';
@@ -417,6 +418,41 @@ describe('materializeRepo', () => {
     expect(sandbox.calls).toHaveLength(0);
   });
 
+  it('refuses a default branch git could read as an option', async () => {
+    const sandbox = new FakeSandbox();
+    const err = await materializeRepo(makeRow(), makeRepoInfo({ defaultBranch: '-main' }), sandbox, 'tok').catch(
+      e => e,
+    );
+    expect(err).toBeInstanceOf(MaterializeError);
+    expect(sandbox.calls).toHaveLength(0);
+  });
+
+  it('refuses a repository path that rewrites to a different repository', async () => {
+    const sandbox = new FakeSandbox();
+    const err = await materializeRepo(
+      makeRow(),
+      makeRepoInfo({ repoFullName: 'octocat/../secret' }),
+      sandbox,
+      'tok',
+    ).catch(e => e);
+    expect(err).toBeInstanceOf(MaterializeError);
+    expect(sandbox.calls).toHaveLength(0);
+  });
+
+  it('refuses a clone URL whose path rewrites to a different repository', async () => {
+    for (const cloneUrl of [
+      'https://github.com/octocat/../secret.git',
+      'https://github.com/octocat/%2e%2e/secret.git',
+      'https://github.com/octocat\\..\\secret.git',
+      'https://github.com\\octocat\\..\\secret.git',
+    ]) {
+      const sandbox = new FakeSandbox();
+      const err = await materializeRepo(makeRow(), makeRepoInfo({ cloneUrl }), sandbox, 'tok').catch(e => e);
+      expect(err).toBeInstanceOf(MaterializeError);
+      expect(sandbox.calls).toHaveLength(0);
+    }
+  });
+
   it('refuses to run git when the repo full name is not owner/name shaped', async () => {
     const sandbox = new FakeSandbox();
     const err = await materializeRepo(makeRow(), makeRepoInfo({ repoFullName: 'evil; whoami' }), sandbox, 'tok').catch(
@@ -429,6 +465,16 @@ describe('materializeRepo', () => {
 
 describe('checkoutSessionBranch', () => {
   const opts = { branch: 'factory/pr-1', baseBranch: 'main', token: 'tok-secret', repoFullName: 'octocat/hello' };
+
+  it('does not fetch a repository path that rewrites to a different repository', async () => {
+    const sandbox = new FakeSandbox();
+    const err = await checkoutSessionBranch(sandbox, '/workspace/repo', {
+      ...opts,
+      repoFullName: 'octocat/../secret',
+    }).catch(e => e);
+    expect(err).toBeInstanceOf(MaterializeError);
+    expect(sandbox.calls).toHaveLength(0);
+  });
 
   it('removes the legacy environment credential helper for GitLab sessions', async () => {
     const sandbox = new FakeSandbox(script => {
@@ -581,7 +627,9 @@ describe('checkoutSessionBranch', () => {
     expect(sandbox.calls).toContain('git -C /workspace/repo fetch --unshallow --filter=blob:none origin main');
     expect(sandbox.calls).toContain('git -C /workspace/repo fetch --filter=blob:none origin refs/pull/42/head');
     expect(sandbox.calls).toContain('git -C /workspace/repo checkout -b factory/pr-42 FETCH_HEAD');
-    expect(sandbox.calls).toContain('git -C /workspace/repo config credential.helper !gh auth git-credential');
+    expect(sandbox.calls).toContain(
+      'git -C /workspace/repo config --replace-all credential.helper !gh auth git-credential',
+    );
   });
 
   it('starts a GitLab merge-request session on the MR head using transient OAuth credentials', async () => {
@@ -643,8 +691,27 @@ describe('checkoutSessionBranch', () => {
       pullRequestNumber: 42,
     });
 
-    expect(sandbox.calls).toContain('git -C /workspace/repo config credential.helper !gh auth git-credential');
+    expect(sandbox.calls).toContain(
+      'git -C /workspace/repo config --replace-all credential.helper !gh auth git-credential',
+    );
     expect(sandbox.calls.join('\n')).not.toContain('fetch');
+  });
+
+  it('installs the credential helper when the checkout already has several helper values (#30685)', async () => {
+    const sandbox = new FakeSandbox(script => {
+      // Real git exits 5 when a plain `config <key> <value>` would overwrite multiple values.
+      if (script.includes('config credential.helper ')) {
+        return { exitCode: 5, stdout: '', stderr: 'error: cannot overwrite multiple values with a single value' };
+      }
+      if (script.includes('branch --show-current')) return { exitCode: 0, stdout: 'main\n', stderr: '' };
+      if (script.includes('show-ref')) return { exitCode: 1, stdout: '', stderr: '' };
+      return OK;
+    });
+
+    await expect(checkoutSessionBranch(sandbox, '/workspace/repo', opts)).resolves.not.toThrow();
+    expect(sandbox.calls).toContain(
+      'git -C /workspace/repo config --replace-all credential.helper !gh auth git-credential',
+    );
   });
 
   it('installs the credential helper on a non-PR session', async () => {
@@ -656,7 +723,9 @@ describe('checkoutSessionBranch', () => {
 
     await checkoutSessionBranch(sandbox, '/workspace/repo', opts);
 
-    expect(sandbox.calls).toContain('git -C /workspace/repo config credential.helper !gh auth git-credential');
+    expect(sandbox.calls).toContain(
+      'git -C /workspace/repo config --replace-all credential.helper !gh auth git-credential',
+    );
   });
 
   it('installs the credential helper on a non-PR session already on its branch', async () => {
@@ -667,7 +736,9 @@ describe('checkoutSessionBranch', () => {
 
     await checkoutSessionBranch(sandbox, '/workspace/repo', opts);
 
-    expect(sandbox.calls).toContain('git -C /workspace/repo config credential.helper !gh auth git-credential');
+    expect(sandbox.calls).toContain(
+      'git -C /workspace/repo config --replace-all credential.helper !gh auth git-credential',
+    );
     expect(sandbox.calls.join('\n')).not.toContain('fetch');
   });
 
@@ -694,6 +765,36 @@ describe('syncEnvironmentRepository', () => {
   const opts = { branch: 'factory/issue-7', defaultBranch: 'main', token: 'tok-secret', repoFullName: 'octocat/docs' };
   const authEnvOf = (sandbox: FakeSandbox, fragment: string) =>
     sandbox.executions.find(execution => execution.args.join(' ').includes(fragment))?.options?.env;
+
+  it('points the checkout credential helper at the sandbox token that covers the repository', async () => {
+    const sandbox = new FakeSandbox(() => OK);
+
+    await syncEnvironmentRepository(sandbox, '/workspace/docs', { ...opts, tokenEnvName: 'GH_TOKEN_2' });
+
+    expect(sandbox.calls).toContain(
+      'git -C /workspace/docs config --replace-all credential.helper !f() { GH_TOKEN="${GH_TOKEN_2:-$GH_TOKEN}" gh auth git-credential "$@"; }; f',
+    );
+  });
+
+  it('installs the plain gh credential helper for repositories GH_TOKEN covers, and none for non-GitHub hosts', async () => {
+    const github = new FakeSandbox(() => OK);
+    await syncEnvironmentRepository(github, '/workspace/docs', opts);
+    expect(github.calls).toContain(
+      'git -C /workspace/docs config --replace-all credential.helper !gh auth git-credential',
+    );
+
+    const gitlab = new FakeSandbox(() => OK);
+    await syncEnvironmentRepository(gitlab, '/workspace/docs', {
+      ...opts,
+      authUsername: 'oauth2',
+      tokenEnvName: 'GH_TOKEN_2',
+    });
+    expect(gitlab.calls.join('\n')).not.toContain('credential.helper');
+  });
+
+  it('refuses a token variable name it would have to quote into the helper', () => {
+    expect(() => githubCredentialHelper('GH_TOKEN_2; rm -rf /')).toThrow();
+  });
 
   it('resumes the session branch from the remote when the remote has it, authenticated with the repo token', async () => {
     const sandbox = new FakeSandbox(script => {
@@ -839,6 +940,16 @@ describe('syncEnvironmentRepository', () => {
     ).rejects.toBeInstanceOf(MaterializeError);
     expect(sandbox.calls).toHaveLength(0);
   });
+
+  it('does not fetch a repository path that rewrites to a different repository', async () => {
+    const sandbox = new FakeSandbox();
+    const err = await syncEnvironmentRepository(sandbox, '/workspace/docs', {
+      ...opts,
+      repoFullName: 'octocat/../secret',
+    }).catch(e => e);
+    expect(err).toBeInstanceOf(MaterializeError);
+    expect(sandbox.calls).toHaveLength(0);
+  });
 });
 
 describe('refreshMergeRequestCheckout', () => {
@@ -880,6 +991,16 @@ describe('refreshMergeRequestCheckout', () => {
     });
     await expect(refreshMergeRequestCheckout(sandbox, '/workspace/repo', input)).rejects.toThrow('local changes');
     expect(sandbox.calls.join('\n')).not.toContain('fetch origin');
+  });
+
+  it('does not fetch a clone URL whose path rewrites to a different repository', async () => {
+    const sandbox = new FakeSandbox();
+    const err = await refreshMergeRequestCheckout(sandbox, '/workspace/repo', {
+      ...input,
+      access: { ...input.access, cloneUrl: 'https://gitlab.com/acme/../secret.git' },
+    }).catch(e => e);
+    expect(err).toBeInstanceOf(MaterializeError);
+    expect(sandbox.calls).toHaveLength(0);
   });
 
   it('refuses a fetched head that differs from current provider metadata', async () => {
@@ -998,7 +1119,7 @@ describe('pushBranch', () => {
     await pushBranch(sandbox, '/workspace/hello', 'feat/cloud-agent', 'tok-secret', 'octocat/hello');
 
     const push = sandbox.executions.find(entry => entry.command === 'git' && entry.args.includes('push'))!;
-    expect(push.args).toEqual(['-C', '/workspace/hello', 'push', '-u', 'origin', 'feat/cloud-agent']);
+    expect(push.args).toEqual(['-C', '/workspace/hello', 'push', '--porcelain', '-u', 'origin', 'feat/cloud-agent']);
     expect(push.options?.env).toMatchObject({
       GIT_CONFIG_COUNT: '2',
       GIT_CONFIG_KEY_0: 'http.https://github.com/octocat/hello.git.extraHeader',
@@ -1008,6 +1129,14 @@ describe('pushBranch', () => {
     expect(JSON.stringify(push.args)).not.toContain('tok-secret');
     expect(sandbox.calls.join('\n')).not.toContain('tok-secret');
     expect(sandbox.calls.some(call => call.includes('remote set-url'))).toBe(false);
+  });
+
+  it('does not push a repository path that rewrites to a different repository', async () => {
+    const sandbox = new FakeSandbox();
+    const err = await pushBranch(sandbox, '/workspace/hello', 'feat/x', 'tok', 'octocat/../secret').catch(e => e);
+    expect(err).toBeInstanceOf(MaterializeError);
+    expect(err.code).toBe('push-failed');
+    expect(sandbox.calls).toHaveLength(0);
   });
 
   it('rejects an unsafe branch name before running git', async () => {
@@ -1020,7 +1149,7 @@ describe('pushBranch', () => {
 
   it('keeps push failures classified without mutating the remote', async () => {
     const sandbox = new FakeSandbox(script =>
-      script.includes('push -u origin')
+      script.includes('push --porcelain -u origin')
         ? { exitCode: 128, stdout: '', stderr: 'fatal: unable to access: Could not resolve host: github.com' }
         : OK,
     );
@@ -1043,7 +1172,7 @@ describe('pushRepositoryBranch', () => {
     await pushRepositoryBranch(sandbox, '/workspace/hello', 'feat/gitlab', access, 'acme/hello');
 
     const push = sandbox.executions.find(entry => entry.command === 'git' && entry.args.includes('push'))!;
-    expect(push.args).toEqual(['-C', '/workspace/hello', 'push', '-u', 'origin', 'feat/gitlab']);
+    expect(push.args).toEqual(['-C', '/workspace/hello', 'push', '--porcelain', '-u', 'origin', 'feat/gitlab']);
     expect(push.options?.env).toMatchObject({
       GIT_CONFIG_COUNT: '2',
       GIT_CONFIG_KEY_0: 'http.https://gitlab.com/acme/hello.git.extraHeader',
@@ -1054,9 +1183,48 @@ describe('pushRepositoryBranch', () => {
     expect(sandbox.calls.some(call => call.includes('remote set-url'))).toBe(false);
   });
 
+  it('reports the pushed commit and whether the remote already had it', async () => {
+    const result = (upToDate: boolean) => (script: string) =>
+      script.includes('rev-parse')
+        ? { exitCode: 0, stdout: 'abc123\n', stderr: '' }
+        : script.includes('push --porcelain')
+          ? {
+              exitCode: 0,
+              stdout: upToDate
+                ? 'To https://gitlab.com/acme/hello.git\n=\trefs/heads/feat/gitlab:refs/heads/feat/gitlab\t[up to date]\nDone\n'
+                : 'To https://gitlab.com/acme/hello.git\n \trefs/heads/feat/gitlab:refs/heads/feat/gitlab\t1111111..abc123\nDone\n',
+              stderr: '',
+            }
+          : OK;
+    await expect(
+      pushRepositoryBranch(new FakeSandbox(result(false)), '/workspace/hello', 'feat/gitlab', access, 'acme/hello'),
+    ).resolves.toEqual({ commit: 'abc123', upToDate: false });
+    await expect(
+      pushRepositoryBranch(new FakeSandbox(result(true)), '/workspace/hello', 'feat/gitlab', access, 'acme/hello'),
+    ).resolves.toEqual({ commit: 'abc123', upToDate: true });
+  });
+
+  it('reports an up-to-date push whose configured destination has another name', async () => {
+    const sandbox = new FakeSandbox(script =>
+      script.includes('rev-parse')
+        ? { exitCode: 0, stdout: 'abc123\n', stderr: '' }
+        : script.includes('push --porcelain')
+          ? {
+              exitCode: 0,
+              stdout:
+                'To https://gitlab.com/acme/hello.git\n=\trefs/heads/feat/gitlab:refs/heads/review\t[up to date]\nDone\n',
+              stderr: '',
+            }
+          : OK,
+    );
+    await expect(
+      pushRepositoryBranch(sandbox, '/workspace/hello', 'feat/gitlab', access, 'acme/hello'),
+    ).resolves.toEqual({ commit: 'abc123', upToDate: true });
+  });
+
   it('keeps a failed push credential-free in argv and persistent config', async () => {
     const sandbox = new FakeSandbox(script =>
-      script.includes('push -u origin') ? { exitCode: 1, stdout: '', stderr: 'rejected' } : OK,
+      script.includes('push --porcelain -u origin') ? { exitCode: 1, stdout: '', stderr: 'rejected' } : OK,
     );
     const error = await pushRepositoryBranch(sandbox, '/workspace/hello', 'feat/gitlab', access, 'acme/hello').catch(
       value => value,
@@ -1066,6 +1234,20 @@ describe('pushRepositoryBranch', () => {
     expect(error.code).toBe('push-failed');
     expect(sandbox.calls.join('\n')).not.toContain('glpat-secret');
     expect(sandbox.calls.some(call => call.includes('remote set-url'))).toBe(false);
+  });
+
+  it('does not push a clone URL whose path rewrites to a different repository', async () => {
+    const sandbox = new FakeSandbox();
+    const err = await pushRepositoryBranch(
+      sandbox,
+      '/workspace/hello',
+      'feat/gitlab',
+      { ...access, cloneUrl: 'https://gitlab.com/acme\\..\\secret.git' },
+      'acme/hello',
+    ).catch(e => e);
+    expect(err).toBeInstanceOf(MaterializeError);
+    expect(err.code).toBe('push-failed');
+    expect(sandbox.calls).toHaveLength(0);
   });
 
   it('rejects missing credentials before running git', async () => {
@@ -1123,7 +1305,7 @@ describe('runSetupCommand', () => {
     expect(err.message).toContain('ERR_PNPM_NO_LOCKFILE');
   });
 
-  it('fails with a phase-tagged timeout instead of hanging on a wedged sandbox', async () => {
+  it('fails as a setup failure with a phase-tagged timeout instead of hanging on a wedged sandbox', async () => {
     vi.useFakeTimers();
     try {
       const sandbox = new FakeSandbox();
@@ -1133,21 +1315,28 @@ describe('runSetupCommand', () => {
       const outcome = pending.catch(e => e);
       await vi.advanceTimersByTimeAsync(15 * 60_000 + 1_000);
       const err = await outcome;
-      expect(err).toBeInstanceOf(Error);
-      expect(err.message).toContain('timed out');
-      expect(err.message).toContain('setup command');
+      // The boot records only a SetupCommandError as failed, so the next start skips the command.
+      expect(err).toBeInstanceOf(SetupCommandError);
+      expect(err.code).toBe('setup-failed');
+      expect(err.message).toBe('Setup command timed out after 900s');
     } finally {
       vi.useRealTimers();
     }
   });
 
   it('forwards the hang-guard budget to the provider so it can kill the process', async () => {
-    const sandbox = new FakeSandbox();
-    const spy = vi.spyOn(sandbox, 'executeCommand');
+    // The budget is the deadline minus the clock, so a real clock ticking mid-call sends 899999.
+    vi.useFakeTimers();
+    try {
+      const sandbox = new FakeSandbox();
+      const spy = vi.spyOn(sandbox, 'executeCommand');
 
-    await runSetupCommand(sandbox, '/workspace/worktrees/feat-x', 'pnpm i');
+      await runSetupCommand(sandbox, '/workspace/worktrees/feat-x', 'pnpm i');
 
-    expect(spy).toHaveBeenCalledWith('sh', ['-c', expect.any(String)], { timeout: 15 * 60_000 });
+      expect(spy).toHaveBeenCalledWith('sh', ['-c', expect.any(String)], { timeout: 15 * 60_000 });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -1179,7 +1368,9 @@ describe('runTeardownCommand', () => {
       await vi.advanceTimersByTimeAsync(21);
 
       const err = await outcome;
-      expect(err.message).toContain('teardown command');
+      expect(err).toBeInstanceOf(SetupCommandError);
+      expect(err.code).toBe('teardown-failed');
+      expect(err.message).toContain('Teardown command timed out');
       expect(execute).toHaveBeenCalledWith('sh', ['-c', expect.any(String)], { timeout: 20 });
     } finally {
       vi.useRealTimers();
@@ -1205,6 +1396,32 @@ describe('sh transport retry', () => {
       await pending;
 
       expect(sandbox.calls).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('names the full budget when a setup command times out after a retried transport error', async () => {
+    vi.useFakeTimers();
+    try {
+      const sandbox = new FakeSandbox();
+      let attempts = 0;
+      // The proxy fails once while the VM comes up, then the command hangs.
+      sandbox.executeCommand = () => {
+        attempts += 1;
+        if (attempts === 1) {
+          return Promise.reject(Object.assign(new Error('Platform proxy request failed with 503'), { status: 503 }));
+        }
+        return new Promise<never>(() => {});
+      };
+
+      const outcome = runSetupCommand(sandbox, '/workspace/worktrees/feat-x', 'pnpm i').catch(e => e);
+      await vi.advanceTimersByTimeAsync(15 * 60_000 + 1_000);
+      const err = await outcome;
+
+      expect(attempts).toBe(2);
+      expect(err).toBeInstanceOf(SetupCommandError);
+      expect(err.message).toBe('Setup command timed out after 900s');
     } finally {
       vi.useRealTimers();
     }

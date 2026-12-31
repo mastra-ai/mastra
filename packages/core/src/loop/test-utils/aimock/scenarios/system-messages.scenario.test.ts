@@ -1,7 +1,6 @@
 import { it, expect } from 'vitest';
 import { MockMemory } from '../../../../memory/mock';
 import { createSharedAgent, describeForAllEngines, useLoopScenarioAimock } from '../aimock-scenario';
-import { isDurableEngineVariant } from '../types';
 
 /**
  * Regression class: where system text comes from and where it ends up.
@@ -15,6 +14,7 @@ const INSTR = 'BASE_INSTRUCTIONS';
 const SECOND_INSTR = 'SECOND_INSTRUCTION';
 const EXTRA = 'EXTRA_SYSTEM_LINE';
 const OVERRIDDEN = 'OVERRIDDEN_INSTRUCTIONS';
+const STEP_SYSTEM = 'STEP_SYSTEM_PROMPT';
 
 type Case = {
   name: string;
@@ -43,6 +43,16 @@ const CASES: Case[] = [
     ],
     expected: [INSTR, EXTRA],
   },
+  {
+    name: 'a per-call system message when prepareStep replaces the system prompt',
+    instructions: INSTR,
+    input: 'hi',
+    options: {
+      system: EXTRA,
+      prepareStep: () => ({ systemMessages: [{ role: 'system', content: STEP_SYSTEM }] }),
+    },
+    expected: [STEP_SYSTEM, EXTRA],
+  },
 ];
 
 describeForAllEngines('AIMock loop scenario: system messages', engine => {
@@ -61,7 +71,7 @@ describeForAllEngines('AIMock loop scenario: system messages', engine => {
         memory: { thread: threadId, resource: resourceId },
         ...c.options,
       });
-      const output = isDurableEngineVariant(engine) ? result.output : result;
+      const output = result.output ?? result;
       const fullStream = result.fullStream;
       for await (const _ of fullStream) {
         // drain
@@ -82,7 +92,9 @@ describeForAllEngines('AIMock loop scenario: system messages', engine => {
 
       const { messages: saved } = await memory.recall({ threadId, resourceId });
       expect(saved.map(m => m.role)).toEqual(['user', 'assistant']);
-      expect(JSON.stringify(saved)).not.toMatch(new RegExp([INSTR, SECOND_INSTR, EXTRA, OVERRIDDEN].join('|')));
+      expect(JSON.stringify(saved)).not.toMatch(
+        new RegExp([INSTR, SECOND_INSTR, EXTRA, OVERRIDDEN, STEP_SYSTEM].join('|')),
+      );
     });
   }
 });

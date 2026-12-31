@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { completeAnthropicLogin, loginAnthropic, refreshAnthropicToken, startAnthropicLogin } from './anthropic.js';
+import {
+  anthropicOAuthProvider,
+  completeAnthropicLogin,
+  loginAnthropic,
+  refreshAnthropicToken,
+  startAnthropicLogin,
+} from './anthropic.js';
 
 const fetchMock = vi.fn<typeof fetch>();
 
@@ -62,6 +68,24 @@ describe('completeAnthropicLogin', () => {
       state: 'the-verifier',
       code_verifier: 'the-verifier',
     });
+  });
+
+  it('keeps the Claude account the token response names', async () => {
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({
+        access_token: 'at',
+        refresh_token: 'rt',
+        expires_in: 3600,
+        account: { uuid: 'acc-uuid', email_address: 'me@example.com' },
+      }),
+    );
+
+    const creds = await completeAnthropicLogin('the-code#the-verifier', 'the-verifier');
+
+    expect(creds).toMatchObject({ accountId: 'acc-uuid', email: 'me@example.com' });
+    expect(anthropicOAuthProvider.getAccountIdentity?.(creds)).toBe('acc-uuid');
+    await expect(anthropicOAuthProvider.getAccountLabel?.(creds)).resolves.toBe('me@example.com');
+    expect(anthropicOAuthProvider.getAccountOwner?.(creds)).toBe('me@example.com');
   });
 
   it('accepts a full redirect URL paste', async () => {
@@ -129,6 +153,22 @@ describe('refreshAnthropicToken', () => {
 
     const body = JSON.parse((fetchMock.mock.calls[0]![1] as RequestInit).body as string);
     expect(body).toMatchObject({ grant_type: 'refresh_token', refresh_token: 'old-rt' });
+  });
+
+  it('keeps the account a sign-in named when the refresh names none', async () => {
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({ access_token: 'new-at', refresh_token: 'new-rt', expires_in: 3600 }),
+    );
+
+    const creds = await anthropicOAuthProvider.refreshToken({
+      refresh: 'old-rt',
+      access: 'old-at',
+      expires: 0,
+      accountId: 'acc-uuid',
+      email: 'me@example.com',
+    });
+
+    expect(creds).toMatchObject({ access: 'new-at', accountId: 'acc-uuid', email: 'me@example.com' });
   });
 
   it('throws without exposing the response body on failure', async () => {

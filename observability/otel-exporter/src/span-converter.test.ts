@@ -49,7 +49,7 @@ describe('SpanConverter', () => {
     converter = new SpanConverter({
       packageName: '@mastra/otel-exporter',
       serviceName: 'test-service',
-      format: 'GenAI_v1_38_0',
+      format: 'GenAI_v1_41_0',
     });
   });
 
@@ -393,7 +393,7 @@ describe('SpanConverter', () => {
 
       expect(attrs['gen_ai.usage.input_tokens']).toBe(100);
       expect(attrs['gen_ai.usage.output_tokens']).toBe(50);
-      expect(attrs['gen_ai.usage.reasoning_tokens']).toBe(20);
+      expect(attrs['gen_ai.usage.reasoning.output_tokens']).toBe(20);
       expect(attrs['gen_ai.usage.cache_read.input_tokens']).toBe(30);
 
       // Should NOT have old naming
@@ -501,8 +501,40 @@ describe('SpanConverter', () => {
       expect(attrs['gen_ai.request.top_k']).toBe(40);
       expect(attrs['gen_ai.request.presence_penalty']).toBe(0.1);
       expect(attrs['gen_ai.request.frequency_penalty']).toBe(0.2);
-      expect(attrs['gen_ai.request.stop_sequences']).toBe('["\\\\n","END"]');
-      expect(attrs['gen_ai.response.finish_reasons']).toBe('["stop"]');
+      expect(attrs['gen_ai.request.stop_sequences']).toEqual(['\\n', 'END']);
+      expect(attrs['gen_ai.response.finish_reasons']).toEqual(['stop']);
+    });
+
+    it('should export provider options and unmapped parameters as JSON, without request headers', async () => {
+      const span: ExportedSpan<SpanType.MODEL_INFERENCE> = {
+        id: 'span-1',
+        traceId: 'trace-1',
+        name: 'llm-gen',
+        type: SpanType.MODEL_INFERENCE,
+        startTime: new Date(),
+        endTime: new Date(),
+        isEvent: false,
+        isRootSpan: false,
+        attributes: {
+          model: 'gpt-4',
+          provider: 'openai',
+          parameters: {
+            temperature: 0.7,
+            maxRetries: 1,
+            headers: { 'x-api-key': 'secret' },
+            abortSignal: new AbortController().signal,
+          },
+          providerOptions: { openai: { reasoningEffort: 'low' } },
+        } as ModelInferenceAttributes,
+      };
+
+      const attrs = (await converter.convertSpan(span)).attributes;
+
+      expect(JSON.parse(attrs['mastra.model_inference.provider_options'] as string)).toEqual({
+        openai: { reasoningEffort: 'low' },
+      });
+      expect(JSON.parse(attrs['mastra.model_inference.parameters'] as string)).toEqual({ maxRetries: 1 });
+      expect(attrs['gen_ai.request.temperature']).toBe(0.7);
     });
 
     it('should include all OTEL Gen AI semantic conventions', async () => {
@@ -675,6 +707,9 @@ describe('SpanConverter', () => {
         entityId: 'test',
         attributes: {
           availableTools: ['tool1', 'tool2'],
+          instructions: 'Be brief.',
+          model: 'grok-4',
+          provider: 'x-ai',
         } as AgentRunAttributes,
       };
 
@@ -682,7 +717,14 @@ describe('SpanConverter', () => {
       const attrs = result.attributes;
 
       expect(attrs['gen_ai.agent.id']).toBe('test');
-      expect(attrs['gen_ai.tool.definitions']).toBe('["tool1","tool2"]');
+      expect(attrs['gen_ai.provider.name']).toBe('x_ai');
+      expect(JSON.parse(attrs['gen_ai.system_instructions'] as string)).toEqual([
+        { type: 'text', content: 'Be brief.' },
+      ]);
+      expect(JSON.parse(attrs['gen_ai.tool.definitions'] as string)).toEqual([
+        { type: 'function', name: 'tool1' },
+        { type: 'function', name: 'tool2' },
+      ]);
     });
   });
 
@@ -709,7 +751,13 @@ describe('SpanConverter', () => {
       const attrs = result.attributes;
 
       expect(attrs['gen_ai.input.messages']).toBe('What is the capital of France?');
-      expect(attrs['gen_ai.output.messages']).toBe('The capital of France is Paris.');
+      expect(JSON.parse(attrs['gen_ai.output.messages'] as string)).toEqual([
+        {
+          role: 'assistant',
+          parts: [{ type: 'text', content: 'The capital of France is Paris.' }],
+          finish_reason: 'unknown',
+        },
+      ]);
       expect(attrs['mastra.input']).toBeUndefined();
       expect(attrs['mastra.output']).toBeUndefined();
       expect(attrs['gen_ai.prompt']).toBeUndefined();
@@ -762,10 +810,13 @@ describe('SpanConverter', () => {
           role: 'assistant',
         },
       ]);
-      expect(JSON.parse(attrs['gen_ai.output.messages'] as string)).toEqual({
-        content: 'How can I help?',
-        role: 'assistant',
-      });
+      expect(JSON.parse(attrs['gen_ai.output.messages'] as string)).toEqual([
+        {
+          role: 'assistant',
+          parts: [{ type: 'text', content: '{"content":"How can I help?","role":"assistant"}' }],
+          finish_reason: 'unknown',
+        },
+      ]);
     });
 
     it('should include both generic and specific input/output attributes for LLM spans', async () => {

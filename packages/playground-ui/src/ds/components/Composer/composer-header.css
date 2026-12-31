@@ -1,11 +1,9 @@
-/* The composer covers the surface's square lower edge throughout the transition. */
+/* Anchored to the composer's top edge and grows upward, so it never pushes the content above. The composer covers
+   the surface's square lower edge. */
 .composer-header {
-  margin-bottom: 0;
-  transition: margin-bottom var(--duration-normal) var(--ease-out-custom);
-
-  &[data-open] {
-    margin-bottom: -24px;
-  }
+  position: absolute;
+  inset-inline: 0;
+  bottom: calc(100% - 24px);
 
   &:has([data-slot='composer-header-surface']:empty) {
     display: none;
@@ -27,7 +25,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .composer-header,
   .composer-header-panel {
     transition: none;
   }

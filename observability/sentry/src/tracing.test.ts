@@ -411,6 +411,7 @@ describe('SentryExporter', () => {
           model: 'gpt-4',
           provider: 'openai',
           streaming: false,
+          finishReason: 'stop',
           usage: {
             inputTokens: 10,
             outputTokens: 5,
@@ -420,6 +421,7 @@ describe('SentryExporter', () => {
             temperature: 0.7,
             maxOutputTokens: 100,
             topP: 0.9,
+            stopSequences: ['END'],
           },
         },
       });
@@ -438,6 +440,8 @@ describe('SentryExporter', () => {
           'gen_ai.request.temperature': 0.7,
           'gen_ai.request.max_tokens': 100,
           'gen_ai.request.top_p': 0.9,
+          'gen_ai.request.stop_sequences': '["END"]',
+          'gen_ai.response.finish_reasons': '["stop"]',
           'gen_ai.request.stream': false,
           'gen_ai.response.streaming': false,
         }),
@@ -505,7 +509,7 @@ describe('SentryExporter', () => {
 
       expect(mockSpan.setAttributes).toHaveBeenCalledWith(
         expect.objectContaining({
-          'gen_ai.usage.reasoning_tokens': 1000,
+          'gen_ai.usage.reasoning.output_tokens': 1000,
         }),
       );
     });
@@ -595,7 +599,11 @@ describe('SentryExporter', () => {
         expect.objectContaining({
           'gen_ai.agent.name': 'support-agent',
           'gen_ai.system_instructions': 'Help customers with support requests',
-          'gen_ai.tool.definitions': '["search","calculator","email"]',
+          'gen_ai.tool.definitions': JSON.stringify([
+            { type: 'function', name: 'search' },
+            { type: 'function', name: 'calculator' },
+            { type: 'function', name: 'email' },
+          ]),
         }),
       );
     });
@@ -939,6 +947,23 @@ describe('SentryExporter', () => {
       // Verify span is removed from map
       expect((exporter as any).spanMap.has('cleanup-span')).toBe(false);
     });
+
+    it('should end a span at its end time when the end of the span is dropped', async () => {
+      const span = createMockSpan({
+        id: 'filtered-end-span',
+        name: 'test',
+        type: SpanType.GENERIC,
+        isRoot: true,
+        attributes: {},
+      });
+      await exporter.exportTracingEvent({ type: TracingEventType.SPAN_STARTED, exportedSpan: span });
+
+      const endTime = new Date('2024-01-15T10:00:01.000Z');
+      await exporter.onSpanFilteredEvent({ type: 'span_filtered', traceId: span.traceId, spanId: span.id, endTime });
+
+      expect(mockSpan.end).toHaveBeenCalledWith(endTime.getTime());
+      expect((exporter as any).spanMap.has('filtered-end-span')).toBe(false);
+    });
   });
 
   describe('Token Usage Reporting', () => {
@@ -1008,7 +1033,33 @@ describe('SentryExporter', () => {
       expect(mockSpan.setAttribute).toHaveBeenCalledWith('gen_ai.usage.output_tokens', 50);
       expect(mockSpan.setAttribute).toHaveBeenCalledWith('gen_ai.usage.cache_read.input_tokens', 20);
       expect(mockSpan.setAttribute).toHaveBeenCalledWith('gen_ai.usage.cache_creation.input_tokens', 10);
-      expect(mockSpan.setAttribute).toHaveBeenCalledWith('gen_ai.usage.reasoning_tokens', 30);
+      expect(mockSpan.setAttribute).toHaveBeenCalledWith('gen_ai.usage.reasoning.output_tokens', 30);
+    });
+
+    it('should report the model that answered on the AGENT_RUN parent', async () => {
+      const agentSpan = createMockSpan({
+        id: 'agent-span',
+        name: 'test-agent',
+        type: SpanType.AGENT_RUN,
+        isRoot: true,
+        attributes: { agentId: 'test-agent' },
+      });
+      const llmSpan = createMockSpan({
+        id: 'llm-span',
+        name: 'gpt-4o',
+        type: SpanType.MODEL_GENERATION,
+        isRoot: false,
+        parentSpanId: 'agent-span',
+        attributes: { model: 'gpt-4o', responseModel: 'gpt-4o-2024-08-06', provider: 'openai' },
+      });
+
+      await exporter.exportTracingEvent({ type: TracingEventType.SPAN_STARTED, exportedSpan: agentSpan });
+      await exporter.exportTracingEvent({ type: TracingEventType.SPAN_STARTED, exportedSpan: llmSpan });
+      await exporter.exportTracingEvent({ type: TracingEventType.SPAN_ENDED, exportedSpan: llmSpan });
+      mockSpan.setAttribute.mockClear();
+      await exporter.exportTracingEvent({ type: TracingEventType.SPAN_ENDED, exportedSpan: agentSpan });
+
+      expect(mockSpan.setAttribute).toHaveBeenCalledWith('gen_ai.response.model', 'gpt-4o-2024-08-06');
     });
 
     it('should isolate token usage per AGENT_RUN (no cascading to parent agents)', async () => {

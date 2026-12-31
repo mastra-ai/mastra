@@ -28,19 +28,13 @@
     "typescript": "^5.9.3"
   },
   "pnpm": {
-    "packageExtensions": {
-      "@daytonaio/sdk": {
-        "dependencies": {
-          "tslib": "*"
-        }
-      }
-    },
     "overrides": {
       "@mastra/core": "link:../../packages/core",
       "@mastra/daytona": "link:../../workspaces/daytona",
       "@mastra/deployer-sandbox": "link:../../deployers/sandbox",
       "@mastra/e2b": "link:../../workspaces/e2b",
       "@mastra/vercel": "link:../../workspaces/vercel",
+      "es-toolkit@<1.53.2": "1.53.2",
       "mastra": "link:../../packages/cli"
     }
   },

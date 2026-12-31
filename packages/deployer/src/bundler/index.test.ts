@@ -359,15 +359,25 @@ describe('applySourceDependencyRange', () => {
     'workspace:*',
     'file:../vendor/zod.tgz',
     'link:../zod',
-    'github:colinhacks/zod#v4',
-    'git+ssh://git@github.com/colinhacks/zod.git',
-    'https://example.com/zod.tgz',
     'portal:../zod',
     'patch:zod@3.25.76#./p.patch',
   ])('keeps the resolved version when the declared specifier is %j', declared => {
     expect(
       applySourceDependencyRange('zod', { version: '3.25.76' }, constraints({ dependencies: { zod: declared } })),
     ).toEqual({ version: '3.25.76' });
+  });
+
+  // https://github.com/mastra-ai/mastra/issues/33452
+  it.each([
+    'https://example.com/zod-1.0.0.tgz',
+    'http://example.com/zod.tgz',
+    'github:colinhacks/zod#v4',
+    'git+ssh://git@github.com/colinhacks/zod.git',
+    'git+https://github.com/colinhacks/zod.git',
+  ])('writes the declared %j as-is, since the registry does not serve it', declared => {
+    expect(
+      applySourceDependencyRange('zod', { version: '1.0.0' }, constraints({ dependencies: { zod: declared } })),
+    ).toEqual({ version: '1.0.0', packageSpec: declared });
   });
 
   it('adopts the declared npm alias spec for an aliased dependency', () => {
@@ -455,6 +465,22 @@ describe('applySourceDependencyRange', () => {
     expect(
       applySourceDependencyRange('zod', { version: '3.25.76' }, constraints({ dependencies: { zod: '  ^4.3.6 ' } })),
     ).toEqual({ version: '^4.3.6' });
+  });
+
+  it.each(['^4.3.6 ||   *', '^4.3.6   || >=  0.0', '^4.3.6\t\tx'])(
+    'keeps the resolved version when whitespace pads an unbounded alternative in %j',
+    declared => {
+      expect(
+        applySourceDependencyRange('zod', { version: '3.25.76' }, constraints({ dependencies: { zod: declared } })),
+      ).toEqual({ version: '3.25.76' });
+    },
+  );
+
+  it('checks a declared range with a long whitespace run in linear time', () => {
+    const declared = `1${' '.repeat(200_000)}a`;
+    const started = performance.now();
+    applySourceDependencyRange('zod', { version: '3.25.76' }, constraints({ dependencies: { zod: declared } }));
+    expect(performance.now() - started).toBeLessThan(1_000);
   });
 
   it('keeps the resolved alias when the declared value is a bare range for a differently named package', () => {

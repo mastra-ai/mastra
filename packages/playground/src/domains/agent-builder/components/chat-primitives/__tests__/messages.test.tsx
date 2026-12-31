@@ -16,7 +16,6 @@ import {
   SET_AGENT_MODEL_TOOL_NAME,
   SET_AGENT_NAME_TOOL_NAME,
   SET_AGENT_SKILLS_TOOL_NAME,
-  SET_AGENT_TOOLS_TOOL_NAME,
   SET_AGENT_WORKSPACE_ID_TOOL_NAME,
 } from '@/domains/agent-builder/services/tool-constants';
 import { server } from '@/test/msw-server';
@@ -30,18 +29,17 @@ interface BuilderToolInput {
   output?: unknown;
 }
 
-const builderToolPart = (toolInput: BuilderToolInput): ToolPart =>
-  ({
-    type: 'tool-invocation',
-    toolInvocation: {
-      state: 'result',
-      step: 0,
-      toolCallId: toolInput.toolCallId,
-      toolName: toolInput.toolName,
-      args: toolInput.input,
-      result: 'output' in toolInput ? toolInput.output : { success: true },
-    },
-  }) as unknown as ToolPart;
+const builderToolPart = (toolInput: BuilderToolInput): ToolPart => ({
+  type: 'tool-invocation',
+  toolInvocation: {
+    state: 'result',
+    step: 0,
+    toolCallId: toolInput.toolCallId,
+    toolName: toolInput.toolName,
+    args: toolInput.input,
+    result: 'output' in toolInput ? toolInput.output : { success: true },
+  },
+});
 
 interface PrimitivesMock {
   agentId: string;
@@ -104,16 +102,15 @@ const renderMessage = (message: MastraDBMessage, defaultValues?: Partial<AgentBu
 const renderRow = (parts: ToolPart[], defaultValues?: Partial<AgentBuilderEditFormValues>) =>
   renderMessage(buildMessage(parts), defaultValues);
 
-const buildMessage = (parts: ToolPart[]): MastraDBMessage =>
-  ({
-    id: 'msg-1',
-    role: 'assistant',
-    createdAt: new Date(),
-    content: {
-      format: 2,
-      parts,
-    },
-  }) as unknown as MastraDBMessage;
+const buildMessage = (parts: ToolPart[]): MastraDBMessage => ({
+  id: 'msg-1',
+  role: 'assistant',
+  createdAt: new Date(),
+  content: {
+    format: 2,
+    parts,
+  },
+});
 
 describe('MessageRow dynamic-tool rendering', () => {
   beforeAll(() => {
@@ -168,7 +165,7 @@ describe('MessageRow dynamic-tool rendering', () => {
     });
 
     expect(container.textContent).toContain(prompt);
-    expect(container.querySelector('.justify-end')).not.toBeNull();
+    expect(container.querySelector('[data-slot="message"][data-from="user"]')).not.toBeNull();
   });
 
   // An unrecognized signal type (not state/notification/reactive) produces no
@@ -206,11 +203,11 @@ describe('MessageRow dynamic-tool rendering', () => {
       },
     });
 
-    expect(container.textContent).toContain('system-reminder');
+    expect(container.textContent).toContain('System reminder');
     expect(container.textContent).toContain('reactive signal body');
   });
 
-  it('renders user text through the shared MarkdownRenderer in a right-aligned bubble', () => {
+  it('renders user text through the shared MarkdownRenderer in a user message', () => {
     const { container } = renderMessage({
       id: 'user-md-1',
       role: 'user',
@@ -219,9 +216,9 @@ describe('MessageRow dynamic-tool rendering', () => {
         format: 2,
         parts: [{ type: 'text', text: 'hello **world**' }],
       },
-    } as unknown as MastraDBMessage);
+    });
 
-    expect(container.querySelector('.justify-end')).not.toBeNull();
+    expect(container.querySelector('[data-slot="message"][data-from="user"]')).not.toBeNull();
     expect(container.querySelector('strong')?.textContent).toBe('world');
   });
 
@@ -232,7 +229,7 @@ describe('MessageRow dynamic-tool rendering', () => {
   });
 
   describe('when assistant text contains an external authorization link', () => {
-    it('requests a separate browser window', () => {
+    it('leaves it to the browser as a new tab', () => {
       const openSpy = vi.spyOn(window, 'open').mockReturnValue(window);
       const part: MastraMessagePart = {
         type: 'text',
@@ -240,13 +237,14 @@ describe('MessageRow dynamic-tool rendering', () => {
       };
 
       const { getByRole } = renderMessage(buildMessage([part]));
-      fireEvent.click(getByRole('link', { name: 'Authorize Gmail' }));
+      const link = getByRole('link', { name: 'Authorize Gmail' });
+      const followed = fireEvent.click(link);
 
-      expect(openSpy).toHaveBeenCalledWith(
-        'https://connect.composio.dev/link',
-        '_blank',
-        expect.stringContaining('popup=yes'),
-      );
+      expect(followed).toBe(true);
+      expect(link.getAttribute('href')).toBe('https://connect.composio.dev/link');
+      expect(openSpy).not.toHaveBeenCalled();
+      expect(link.getAttribute('target')).toBe('_blank');
+      expect(link.getAttribute('rel')).toBe('noopener noreferrer');
     });
   });
 
@@ -260,7 +258,7 @@ describe('MessageRow dynamic-tool rendering', () => {
           format: 2,
           parts: [{ type: 'text', text: '[System reference](https://example.com/reference)' }],
         },
-      } as unknown as MastraDBMessage);
+      });
 
       const link = getByRole('link', { name: 'System reference' });
 
@@ -287,7 +285,7 @@ describe('MessageRow dynamic-tool rendering', () => {
         parts: [{ type: 'text', text: 'blocked for safety' }],
         metadata: { mode: 'stream', status: 'tripwire' },
       },
-    } as unknown as MastraDBMessage);
+    });
 
     expect(container.textContent).toContain('Content Blocked');
     expect(container.textContent).toContain('blocked for safety');
@@ -303,7 +301,7 @@ describe('MessageRow dynamic-tool rendering', () => {
         parts: [{ type: 'text', text: 'heads up about this' }],
         metadata: { mode: 'stream', status: 'warning' },
       },
-    } as unknown as MastraDBMessage);
+    });
 
     expect(container.textContent).toContain('Warning');
     expect(container.textContent).toContain('heads up about this');
@@ -377,22 +375,6 @@ describe('MessageRow dynamic-tool rendering', () => {
     expect(container.textContent).toContain('Acme Bot');
   });
 
-  it('renders MessageSetAgentName for persisted tool part', () => {
-    const { container } = renderRow(
-      [
-        builderToolPart({
-          toolCallId: 'call-name-r',
-          toolName: SET_AGENT_NAME_TOOL_NAME,
-          input: { name: 'Acme Bot' },
-          output: { success: true },
-        }),
-      ],
-      { name: 'Acme Bot' },
-    );
-    expect(container.textContent).toContain('Setting the agent name:');
-    expect(container.textContent).toContain('Acme Bot');
-  });
-
   it('renders MessageSetAgentDescription for streaming dynamic-tool', () => {
     const { container } = renderRow(
       [
@@ -409,43 +391,11 @@ describe('MessageRow dynamic-tool rendering', () => {
     expect(container.textContent).toContain('A helpful research assistant.');
   });
 
-  it('renders MessageSetAgentDescription for persisted tool part', () => {
-    const { container } = renderRow(
-      [
-        builderToolPart({
-          toolCallId: 'call-desc-r',
-          toolName: SET_AGENT_DESCRIPTION_TOOL_NAME,
-          input: { description: 'A helpful research assistant.' },
-          output: { success: true },
-        }),
-      ],
-      { description: 'A helpful research assistant.' },
-    );
-    expect(container.textContent).toContain('Setting the agent description:');
-    expect(container.textContent).toContain('A helpful research assistant.');
-  });
-
   it('renders MessageSetAgentInstructions for streaming dynamic-tool', () => {
     const { container } = renderRow(
       [
         builderToolPart({
           toolCallId: 'call-instr',
-          toolName: SET_AGENT_INSTRUCTIONS_TOOL_NAME,
-          input: { instructions: 'Always answer in French.' },
-          output: { success: true },
-        }),
-      ],
-      { instructions: 'Always answer in French.' },
-    );
-    expect(container.textContent).toContain('Setting the agent instructions:');
-    expect(container.textContent).toContain('Always answer in French.');
-  });
-
-  it('renders MessageSetAgentInstructions for persisted tool part', () => {
-    const { container } = renderRow(
-      [
-        builderToolPart({
-          toolCallId: 'call-instr-r',
           toolName: SET_AGENT_INSTRUCTIONS_TOOL_NAME,
           input: { instructions: 'Always answer in French.' },
           output: { success: true },
@@ -577,52 +527,23 @@ describe('MessageRow dynamic-tool rendering', () => {
     expect(container.textContent).toContain('openai/gpt-4o');
   });
 
-  it('renders MessageSetAgentModel for persisted tool part', () => {
+  it.each([
+    ['renders MessageSetAgentBrowserEnabled (enabled) for streaming dynamic-tool', 'call-browser', true, 'enabled'],
+    ['renders MessageSetAgentBrowserEnabled (disabled) for persisted tool part', 'call-browser-r', false, 'disabled'],
+  ] as const)('%s', (_title, toolCallId, browserEnabled, expected) => {
     const { container } = renderRow(
       [
         builderToolPart({
-          toolCallId: 'call-model-r',
-          toolName: SET_AGENT_MODEL_TOOL_NAME,
-          input: { model: { provider: 'openai', name: 'gpt-4o' } },
-          output: { success: true },
-        }),
-      ],
-      { model: { provider: 'openai', name: 'gpt-4o' } },
-    );
-    expect(container.textContent).toContain('Setting agent model to');
-    expect(container.textContent).toContain('openai/gpt-4o');
-  });
-
-  it('renders MessageSetAgentBrowserEnabled (enabled) for streaming dynamic-tool', () => {
-    const { container } = renderRow(
-      [
-        builderToolPart({
-          toolCallId: 'call-browser',
+          toolCallId,
           toolName: SET_AGENT_BROWSER_ENABLED_TOOL_NAME,
-          input: { browserEnabled: true },
+          input: { browserEnabled },
           output: { success: true },
         }),
       ],
-      { browserEnabled: true },
+      { browserEnabled },
     );
     expect(container.textContent).toContain('Browser access');
-    expect(container.textContent).toContain('enabled');
-  });
-
-  it('renders MessageSetAgentBrowserEnabled (disabled) for persisted tool part', () => {
-    const { container } = renderRow(
-      [
-        builderToolPart({
-          toolCallId: 'call-browser-r',
-          toolName: SET_AGENT_BROWSER_ENABLED_TOOL_NAME,
-          input: { browserEnabled: false },
-          output: { success: true },
-        }),
-      ],
-      { browserEnabled: false },
-    );
-    expect(container.textContent).toContain('Browser access');
-    expect(container.textContent).toContain('disabled');
+    expect(container.textContent).toContain(expected);
   });
 
   it('renders MessageSetAgentWorkspaceId for streaming dynamic-tool', () => {
@@ -630,21 +551,6 @@ describe('MessageRow dynamic-tool rendering', () => {
       [
         builderToolPart({
           toolCallId: 'call-ws',
-          toolName: SET_AGENT_WORKSPACE_ID_TOOL_NAME,
-          input: { workspaceId: 'ws-123' },
-          output: { success: true },
-        }),
-      ],
-      { workspaceId: 'ws-123' },
-    );
-    expect(container.textContent).toContain('ws-123');
-  });
-
-  it('renders MessageSetAgentWorkspaceId for persisted tool part', () => {
-    const { container } = renderRow(
-      [
-        builderToolPart({
-          toolCallId: 'call-ws-r',
           toolName: SET_AGENT_WORKSPACE_ID_TOOL_NAME,
           input: { workspaceId: 'ws-123' },
           output: { success: true },

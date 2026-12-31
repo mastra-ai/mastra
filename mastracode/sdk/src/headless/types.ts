@@ -36,10 +36,14 @@ export interface ResolutionPolicy {
    * Called for every `tool_suspended` event. Return `resumeData` to resume the
    * tool, or `{ abort: true }` to abort the run.
    */
-  onSuspension(
-    event: Extract<AgentControllerEvent, { type: 'tool_suspended' }>,
-  ): { resumeData: unknown } | { abort: true };
+  onSuspension(event: Extract<AgentControllerEvent, { type: 'tool_suspended' }>): SuspensionOutcome;
 }
+
+/**
+ * How to settle a suspension: resume the tool with `resumeData`, or abort the run. An abort's
+ * `reason` becomes the run result's `error.message`.
+ */
+export type SuspensionOutcome = { resumeData: unknown } | { abort: true; reason?: string };
 
 /** Thread selection / mutation options resolved up front by `runMC`. */
 export interface RunMCThreadOptions {

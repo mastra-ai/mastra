@@ -1,9 +1,12 @@
 import type { StoredSkillResponse } from '@mastra/client-js';
+import { Badge } from '@mastra/playground-ui/components/Badge';
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@mastra/playground-ui/components/Tooltip';
 import { Txt } from '@mastra/playground-ui/components/Txt';
+import { IconArrowInbox } from '@mastra/playground-ui/icons/central/IconArrowInbox';
+import { IconLock } from '@mastra/playground-ui/icons/central/IconLock';
+import { IconSquareBehindSquare1 } from '@mastra/playground-ui/icons/central/IconSquareBehindSquare1';
 import { Icon } from '@mastra/playground-ui/icons/Icon';
-import { CopyIcon, DownloadIcon, LockIcon } from 'lucide-react';
 import { useMemo } from 'react';
 import { SkillFavoriteButton } from './skill-favorite-button';
 import { getSkillOrigin } from '@/domains/agent-builder/utils/skill-origin';
@@ -41,7 +44,7 @@ export function SkillBuilderList({ skills, search, onSkillClick, showFavorites =
           <>
             <div className="min-w-0 flex-1">
               <div className="flex min-w-0 items-center gap-2">
-                <Txt as="p" variant="body" tone="ink" className="truncate">
+                <Txt as="p" variant="body" tone="ink" truncate>
                   {skill.name}
                 </Txt>
                 {skill.visibility === 'private' && (
@@ -53,7 +56,7 @@ export function SkillBuilderList({ skills, search, onSkillClick, showFavorites =
                         data-testid="skill-builder-private-visibility-icon"
                       >
                         <Icon size="xs">
-                          <LockIcon />
+                          <IconLock />
                         </Icon>
                       </span>
                     </TooltipTrigger>
@@ -67,17 +70,16 @@ export function SkillBuilderList({ skills, search, onSkillClick, showFavorites =
                   return (
                     <Tooltip>
                       <TooltipTrigger asChild>
-                        <Txt
-                          as="span"
-                          variant="meta"
-                          tone="muted"
-                          className="inline-flex shrink-0 items-center gap-1 rounded bg-card px-1.5 py-0.5"
+                        <Badge
+                          variant="neutral"
+                          emphasis="subtle"
+                          size="sm"
+                          icon={isCopy ? <IconSquareBehindSquare1 /> : <IconArrowInbox />}
                           aria-label={isCopy ? 'Copied skill' : 'Imported skill'}
                           data-testid="skill-builder-origin-badge"
                         >
-                          {isCopy ? <CopyIcon className="h-2.5 w-2.5" /> : <DownloadIcon className="h-2.5 w-2.5" />}
                           {origin.type === 'skills-sh' ? 'skills.sh' : isCopy ? 'copied' : 'imported'}
-                        </Txt>
+                        </Badge>
                       </TooltipTrigger>
                       <TooltipContent>
                         {origin.type === 'skills-sh'
@@ -91,7 +93,7 @@ export function SkillBuilderList({ skills, search, onSkillClick, showFavorites =
                 })()}
               </div>
               <div className="mt-0.5 flex items-center gap-2">
-                <Txt as="span" variant="caption" tone="muted" className="line-clamp-1">
+                <Txt as="span" variant="caption" tone="muted" lines={1}>
                   {skill.description || 'No description'}
                 </Txt>
               </div>

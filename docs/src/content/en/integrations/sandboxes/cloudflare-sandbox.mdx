@@ -5,7 +5,7 @@ packages:
   - "@mastra/cloudflare-sandbox"
 ---
 
-# Cloudflare Sandbox
+# Cloudflare sandbox
 
 `CloudflareSandbox` executes commands and manages files in a remote [Cloudflare Sandbox](https://developers.cloudflare.com/sandbox/) through the [Sandbox Bridge HTTP API](https://developers.cloudflare.com/sandbox/bridge/http-api/).
 
@@ -39,20 +39,69 @@ const workspace = new Workspace({
   }),
 })
 
-export const agent = new Agent({
+export const devAgent = new Agent({
   id: 'dev-agent',
   name: 'Development agent',
   instructions: 'You are a helpful development assistant.',
-  model: 'anthropic/claude-sonnet-4-6',
+  model: '__ROUTER_ANTHROPIC_MODEL_SONNET__',
   workspace,
+})
+```
+
+Register the agent on the Mastra instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { devAgent } from './agents/dev-agent'
+
+export const mastra = new Mastra({
+  agents: { devAgent },
 })
 ```
 
 The provider creates a remote sandbox when the workspace starts. Pass `sandboxId` to reconnect to an existing sandbox instead.
 
+## Verify the setup
+
+Run one command in the sandbox through the registered agent's workspace.
+
+Add the credentials to `.env`:
+
+```bash title=".env"
+CLOUDFLARE_SANDBOX_BRIDGE_URL=https://your-bridge.your-subdomain.workers.dev
+CLOUDFLARE_SANDBOX_API_KEY=your-bridge-api-key
+```
+
+Create a script next to the `src/mastra` directory:
+
+```typescript title="src/verify-sandbox.ts"
+import { mastra } from './mastra'
+
+const workspace = await mastra.getAgent('devAgent').getWorkspace()
+if (!workspace?.sandbox?.executeCommand) {
+  throw new Error('The agent has no sandbox')
+}
+
+await workspace.init()
+try {
+  const result = await workspace.sandbox.executeCommand('echo', ['Sandbox works'])
+  console.log(result.stdout.trim())
+} finally {
+  await workspace.destroy()
+}
+```
+
+Run it:
+
+```bash
+npx tsx --env-file=.env src/verify-sandbox.ts
+```
+
+The script prints `Sandbox works`. `workspace.init()` starts the sandbox and `workspace.destroy()` removes it afterward.
+
 ## Execute commands
 
-Pass command arguments, environment variables, a working directory, and streaming callbacks through `executeCommand()`. The provider sends the command as an `argv` array, so the bridge handles shell escaping:
+Pass command arguments, environment variables, a working directory, and streaming callbacks through `executeCommand()`. Because the provider sends the command as an `argv` array, the bridge handles shell escaping:
 
 ```typescript
 const result = await workspace.sandbox?.executeCommand?.('npm', ['test'], {
@@ -69,7 +118,7 @@ const result = await workspace.sandbox?.executeCommand?.('npm', ['test'], {
 
 Relative paths are resolved under `/workspace`. Absolute paths must also resolve within `/workspace`. Each file is sent as its own bridge request, and the bridge caps a single file at 32 MiB.
 
-The Cloudflare sandbox cannot set per-file permissions, so a `writeFiles` call that includes a `mode` is rejected rather than silently ignored.
+The Cloudflare sandbox can't set per-file permissions, so a `writeFiles` call that includes a `mode` is rejected rather than silently ignored.
 
 ```typescript
 await workspace.sandbox?.writeFiles?.([
@@ -117,11 +166,11 @@ const workspace = new Workspace({
 
 The bridge mounts buckets with s3fs, so only `type: 's3'` mount configs are accepted. GCS and Azure filesystems, and S3 credentials that include a `sessionToken`, return a failed `MountResult` without contacting the bridge.
 
-The default `getInstructions()` text tells the model that `/workspace` does not survive between commands and lists the mounted paths to write to instead.
+The default `getInstructions()` text tells the model that `/workspace` doesn't survive between commands and lists the mounted paths to write to instead.
 
 ## Persist and restore the workspace
 
-`persistWorkspace()` archives `/workspace` and returns the raw tar bytes; `hydrateWorkspace()` restores it from those bytes. Use this for one-off backups. It is not a substitute for mounts: restoring must happen before the first command after a wake, and a persist taken from a freshly woken container overwrites the archive with an empty workspace.
+`persistWorkspace()` archives `/workspace` and returns the raw tar bytes. `hydrateWorkspace()` restores it from those bytes. Use this for one-off backups. It's not a substitute for mounts: restoring must happen before the first command after a wake, and a persist taken from a freshly woken container overwrites the archive with an empty workspace.
 
 ```typescript
 // Back up before the container can sleep
@@ -139,63 +188,63 @@ For execution sessions, use the `CloudflareSandboxBridgeClient` methods (`create
 
 <PropertiesTable
   content={[
-  {
-    name: 'baseUrl',
-    type: 'string',
-    description: 'URL of the deployed Cloudflare Sandbox Bridge Worker.',
-  },
-  {
-    name: 'apiToken',
-    type: 'string',
-    description: "Bearer token matching the Worker's SANDBOX_API_KEY secret.",
-    isOptional: true,
-  },
-  {
-    name: 'sandboxId',
-    type: 'string',
-    description: 'Existing Cloudflare sandbox ID to reconnect to instead of creating a sandbox.',
-    isOptional: true,
-  },
-  {
-    name: 'id',
-    type: 'string',
-    description: 'Stable Mastra identifier. Defaults to a generated UUID-based value.',
-    isOptional: true,
-  },
-  {
-    name: 'name',
-    type: 'string',
-    description: 'Human-readable sandbox name.',
-    isOptional: true,
-    defaultValue: 'Cloudflare Sandbox',
-  },
-  {
-    name: 'env',
-    type: 'Record<string, string>',
-    description: 'Environment variables applied to every command.',
-    isOptional: true,
-  },
-  {
-    name: 'workingDirectory',
-    type: 'string',
-    description:
-      'Default directory for command execution when no per-command `cwd` is given. A per-command `cwd` always wins.',
-    isOptional: true,
-  },
-  {
-    name: 'commandTimeout',
-    type: 'number',
-    description: 'Default command timeout in milliseconds.',
-    isOptional: true,
-    defaultValue: '300000',
-  },
-  {
-    name: 'instructions',
-    type: 'string | ((options) => string)',
-    description: 'Custom instructions returned by getInstructions().',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'baseUrl',
+      type: 'string',
+      description: 'URL of the deployed Cloudflare Sandbox Bridge Worker.',
+    },
+    {
+      name: 'apiToken',
+      type: 'string',
+      description: "Bearer token matching the Worker's SANDBOX_API_KEY secret.",
+      isOptional: true,
+    },
+    {
+      name: 'sandboxId',
+      type: 'string',
+      description: 'Existing Cloudflare sandbox ID to reconnect to instead of creating a sandbox.',
+      isOptional: true,
+    },
+    {
+      name: 'id',
+      type: 'string',
+      description: 'Stable Mastra identifier. Defaults to a generated UUID-based value.',
+      isOptional: true,
+    },
+    {
+      name: 'name',
+      type: 'string',
+      description: 'Human-readable sandbox name.',
+      isOptional: true,
+      defaultValue: 'Cloudflare Sandbox',
+    },
+    {
+      name: 'env',
+      type: 'Record<string, string>',
+      description: 'Environment variables applied to every command.',
+      isOptional: true,
+    },
+    {
+      name: 'workingDirectory',
+      type: 'string',
+      description:
+        'Default directory for command execution when no per-command `cwd` is given. A per-command `cwd` always wins.',
+      isOptional: true,
+    },
+    {
+      name: 'commandTimeout',
+      type: 'number',
+      description: 'Default command timeout in milliseconds.',
+      isOptional: true,
+      defaultValue: '300000',
+    },
+    {
+      name: 'instructions',
+      type: 'string | ((options) => string)',
+      description: 'Custom instructions returned by getInstructions().',
+      isOptional: true,
+    },
+  ]}
 />
 
 ## Lifecycle behavior
@@ -206,4 +255,4 @@ For execution sessions, use the `CloudflareSandboxBridgeClient` methods (`create
 
 ## Limitations
 
-The provider surfaces command execution, streamed output, file reads and writes, S3-compatible bucket mounts, and workspace persistence directly on the sandbox. Sessions are available on the bridge client (`CloudflareSandboxBridgeClient`) but not on the `CloudflareSandbox` surface. PTY terminals are not exposed, and the provider doesn't support background process management, stdin, snapshots, or port URLs.
+The provider surfaces command execution, streamed output, file reads and writes, S3-compatible bucket mounts, and workspace persistence directly on the sandbox. Sessions are available on the bridge client (`CloudflareSandboxBridgeClient`) but not on the `CloudflareSandbox` surface. PTY terminals aren't exposed, and the provider doesn't support background process management, stdin, snapshots, or port URLs.

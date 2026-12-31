@@ -1,7 +1,7 @@
 import { DataPanel } from '@mastra/playground-ui/components/DataPanel';
-import { SpanDetailPanel } from '@mastra/playground-ui/domains/spans/components/span-detail-panel';
-import type { SpanSelection } from '@mastra/playground-ui/domains/spans/components/span-detail-panel';
+import type { SpanSelection } from '@mastra/playground-ui/domains/spans/span-selection';
 import { useIsMobile } from '@mastra/playground-ui/hooks/use-is-mobile';
+import { SpanDetailPanel } from '@/domains/spans/components/span-detail-panel';
 import { RouteSidePanel, useSelectedItemSidePanel } from '@/lib/route-side-panel';
 
 export type { SpanSelection };

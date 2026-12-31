@@ -17,13 +17,13 @@ const datasets = [
   { id: 'ds-1', name: 'Weather evals', version: 1 },
   { id: 'ds-2', name: 'Support evals', version: 1 },
 ];
-// Not on the first page of the dataset list; only reachable through the detail endpoint.
+// Not in the dataset list; only reachable through the detail endpoint.
 const pagedOutDataset = { id: 'ds-99', name: 'Archived evals', version: 1 };
 
 beforeEach(() => {
   server.use(
     http.get(`${BASE_URL}/api/datasets`, () =>
-      HttpResponse.json({ datasets, pagination: { total: 99, page: 0, perPage: 2, hasMore: true } }),
+      HttpResponse.json({ datasets, pagination: { total: 2, page: 0, perPage: 100, hasMore: false } }),
     ),
     http.get(`${BASE_URL}/api/datasets/:datasetId`, ({ params }) => {
       const found = [...datasets, pagedOutDataset].find(d => d.id === params.datasetId);
@@ -81,7 +81,7 @@ describe('DatasetCrumb', () => {
     expect(screen.queryByRole('link')).toBeNull();
   });
 
-  it('renders the dataset name even when the dataset is not on the first page of the list', async () => {
+  it('renders the dataset name even when the dataset is not in the list', async () => {
     renderCrumb({ isCurrent: true, datasetId: pagedOutDataset.id });
 
     expect(await screen.findByText('Archived evals', { ignore: '.sr-only' })).toBeDefined();

@@ -1,6 +1,5 @@
-import { createClient } from '@libsql/client';
-import { MastraBase } from '@mastra/core/base';
 import { ErrorCategory, ErrorDomain, MastraError } from '@mastra/core/error';
+import type { IMastraLogger } from '@mastra/core/logger';
 import {
   createStorageErrorId,
   getSqlType,
@@ -13,9 +12,18 @@ import type {
   TABLE_NAMES,
   TABLE_MEMORY_RUN_FENCES,
   TABLE_WORKFLOW_RUN_OWNERS,
+  TABLE_WORKFLOW_RUNS,
   StorageColumn,
 } from '@mastra/core/storage';
 import { parseSqlIdentifier } from '@mastra/core/utils';
+import { createClient } from '../../shared/create-client';
+import { gateIfLocalFile } from '../../shared/file-transaction-gate';
+import { resetConnectionsAfterBusy } from '../../shared/reset-after-busy-client';
+import {
+  gateSingleConnectionClient,
+  isSingleConnectionDatabase,
+  markReadsGated,
+} from '../../shared/single-connection-client';
 import type { SqliteClient as Client, SqliteInValue as InValue } from './client';
 import { withRunFence } from './run-fencing';
 import type { RunFenceCheck } from './run-fencing';
@@ -28,8 +36,12 @@ import {
 } from './utils';
 import { withClientWriteLock } from './write-lock';
 
-/** Tables retention can prune: the core tables plus the run fencing tables, which aren't in TABLE_NAMES. */
-export type PrunableTable = TABLE_NAMES | typeof TABLE_WORKFLOW_RUN_OWNERS | typeof TABLE_MEMORY_RUN_FENCES;
+/** Tables retention can prune: the core tables plus the run fencing and storage v2 run tables, which aren't in TABLE_NAMES. */
+export type PrunableTable =
+  | TABLE_NAMES
+  | typeof TABLE_WORKFLOW_RUN_OWNERS
+  | typeof TABLE_WORKFLOW_RUNS
+  | typeof TABLE_MEMORY_RUN_FENCES;
 
 /**
  * Base configuration options shared across LibSQL domain configurations
@@ -43,6 +55,11 @@ export type LibSQLDomainBaseConfig = {
    * @internal Set by `LibSQLStore`.
    */
   embeddedReplica?: boolean;
+  /**
+   * Whether every process that opens this database reads and writes the same rows.
+   * @internal Set by `LibSQLStore`, which sees the whole connection config.
+   */
+  sharedAcrossProcesses?: boolean;
   /**
    * Maximum number of retries for write operations if an SQLITE_BUSY error occurs.
    * @default 5
@@ -100,13 +117,21 @@ export function resolveClient(config: LibSQLDomainConfig): Client {
   }
   const isLocal = config.url.startsWith('file:') || config.url.includes(':memory:');
   const timeout = config.connectionTimeoutMs ?? DEFAULT_CONNECTION_TIMEOUT_MS;
-  return createClient({
+  const client = createClient({
     url: config.url,
     ...(config.authToken ? { authToken: config.authToken } : {}),
     // Only local sqlite3 connections honor `busy_timeout`; remote contention is
     // resolved server-side, so passing it there is meaningless.
     ...(isLocal ? { timeout } : {}),
   });
+  if (!isLocal) return markReadsGated(client);
+  // Wrap a local client the way `LibSQLStore` wraps the one it builds from a url. Another client in
+  // this process can open the same file, and a write transaction held here across awaits would
+  // otherwise stall it in SQLite's synchronous busy handler: that blocks the event loop, so the
+  // transaction holding the lock cannot commit and the blocked call fails on its timeout.
+  return isSingleConnectionDatabase({ url: config.url })
+    ? gateSingleConnectionClient(client)
+    : gateIfLocalFile(resetConnectionsAfterBusy(client, { maxWaitMs: timeout }), config.url, { maxWaitMs: timeout });
 }
 
 /**
@@ -140,7 +165,11 @@ function parseJsonColumns(tableName: TABLE_NAMES, row: Record<string, unknown>):
   );
 }
 
-export class LibSQLDB extends MastraBase {
+/**
+ * Shared database layer for the LibSQL domains. It has no logger of its own: every log goes
+ * through the owning domain's logger via `getLogger`, so the logger Mastra sets applies here.
+ */
+export class LibSQLDB {
   private client: Client;
   maxRetries: number;
   initialBackoffMs: number;
@@ -149,29 +178,39 @@ export class LibSQLDB extends MastraBase {
   /** Cache of actual table columns: tableName -> Promise<Set<columnName>> (stores in-flight promise to coalesce concurrent calls) */
   private tableColumnsCache = new Map<string, Promise<Set<string>>>();
 
+  /** Returns the owning domain's current logger; see the constructor's `getLogger`. */
+  readonly #getLogger: () => IMastraLogger;
+
+  /**
+   * @param getLogger - Returns the logger of the domain that owns this layer. It is read on
+   * every log call, so a logger set on the domain later (by `new Mastra({ logger })` or
+   * `mastra.setLogger()`) also covers write retries and failures here (#29885).
+   */
   constructor({
     client,
     maxRetries,
     initialBackoffMs,
+    getLogger,
   }: {
     client: Client;
     maxRetries?: number;
     initialBackoffMs?: number;
+    getLogger: () => IMastraLogger;
   }) {
-    super({
-      component: 'STORAGE',
-      name: 'LIBSQL_DB_LAYER',
-    });
-
     this.client = client;
     this.maxRetries = maxRetries ?? 5;
     this.initialBackoffMs = initialBackoffMs ?? 100;
+    this.#getLogger = getLogger;
 
     this.executeWriteOperationWithRetry = createExecuteWriteOperationWithRetry({
-      logger: this.logger,
+      getLogger,
       maxRetries: this.maxRetries,
       initialBackoffMs: this.initialBackoffMs,
     });
+  }
+
+  get #logger(): IMastraLogger {
+    return this.#getLogger();
   }
 
   /**
@@ -278,6 +317,42 @@ export class LibSQLDB extends MastraBase {
     return this.executeWriteOperationWithRetry(() => this.doInsert(args), `insert into table ${args.tableName}`);
   }
 
+  /**
+   * `insert` for a table keyed by `id`, except that an existing row keeps its values in the
+   * `preserve` columns. `INSERT OR REPLACE` deletes the old row first, which resets them.
+   * Every other column is written as `insert` writes it, so columns missing from `record`
+   * get their default.
+   */
+  public insertPreserving(args: {
+    tableName: TABLE_NAMES;
+    record: Record<string, any>;
+    preserve: string[];
+    check?: RunFenceCheck;
+  }): Promise<void> {
+    return this.executeWriteOperationWithRetry(async () => {
+      const filteredRecord = await this.filterRecordToKnownColumns(args.tableName, args.record);
+      if (Object.keys(filteredRecord).length === 0) return;
+      const knownColumns = await this.getTableColumns(args.tableName);
+      const columns = knownColumns.size > 0 ? [...knownColumns] : Object.keys(filteredRecord);
+      // Names come from the table's catalog, which can hold columns a user added under any name, so
+      // they are quoted rather than validated.
+      const updates = columns
+        .filter(column => column !== 'id' && !args.preserve.includes(column))
+        .map(column => {
+          const quoted = `"${column.replaceAll('"', '""')}"`;
+          return `${quoted} = excluded.${quoted}`;
+        });
+      const statement = prepareStatement({ tableName: args.tableName, record: filteredRecord });
+      if (!statement.sql.startsWith('INSERT OR REPLACE')) {
+        throw new Error(`Unexpected insert statement generated for table ${args.tableName}`);
+      }
+      statement.sql = `${statement.sql.replace('INSERT OR REPLACE', 'INSERT')} ON CONFLICT(id) DO ${
+        updates.length > 0 ? `UPDATE SET ${updates.join(', ')}` : 'NOTHING'
+      }`;
+      await withRunFence(this.client, args.check, writer => writer.execute(statement));
+    }, `insert into table ${args.tableName}`);
+  }
+
   /** Inserts a record without replacing an existing primary key. */
   public insertOnly(args: { tableName: TABLE_NAMES; record: Record<string, any> }): Promise<void> {
     return this.executeWriteOperationWithRetry(async () => {
@@ -290,6 +365,30 @@ export class LibSQLDB extends MastraBase {
       statement.sql = statement.sql.replace('INSERT OR REPLACE', 'INSERT');
       await withClientWriteLock(this.client, () => this.client.execute(statement));
     }, `insert into table ${args.tableName}`);
+  }
+
+  /**
+   * `insertOnly`, except that a row with the same `conflictColumns` values is left alone instead
+   * of failing the insert. Reports whether a row was written. The columns need a primary key or
+   * unique index; without one SQLite rejects the statement.
+   */
+  public insertIfAbsent(args: {
+    tableName: TABLE_NAMES;
+    record: Record<string, any>;
+    conflictColumns: string[];
+  }): Promise<boolean> {
+    return this.executeWriteOperationWithRetry(async () => {
+      const filteredRecord = await this.filterRecordToKnownColumns(args.tableName, args.record);
+      if (Object.keys(filteredRecord).length === 0) return false;
+      const statement = prepareStatement({ tableName: args.tableName, record: filteredRecord });
+      if (!statement.sql.startsWith('INSERT OR REPLACE')) {
+        throw new Error(`Unexpected insert statement generated for table ${args.tableName}`);
+      }
+      const conflictList = args.conflictColumns.map(column => `"${column}"`).join(', ');
+      statement.sql = `${statement.sql.replace('INSERT OR REPLACE', 'INSERT')} ON CONFLICT(${conflictList}) DO NOTHING`;
+      const result = await withClientWriteLock(this.client, () => this.client.execute(statement));
+      return result.rowsAffected > 0;
+    }, `insert if absent into table ${args.tableName}`);
   }
 
   /**
@@ -783,7 +882,7 @@ export class LibSQLDB extends MastraBase {
       const sql = `CREATE TABLE IF NOT EXISTS ${parsedTableName} (\n  ${allDefinitions}\n)`;
 
       await executor.execute(sql);
-      this.logger.debug(`LibSQLDB: Created table ${tableName}`);
+      this.#logger.debug(`LibSQLDB: Created table ${tableName}`);
 
       // Run migrations for Spans table to add any new columns
       if (tableName === TABLE_SPANS) {
@@ -827,7 +926,7 @@ export class LibSQLDB extends MastraBase {
           const alterSql = `ALTER TABLE "${TABLE_SPANS}" ADD COLUMN "${columnName}" ${sqlType}`;
           await this.client.execute(alterSql);
           addedColumns = true;
-          this.logger.debug(`LibSQLDB: Added column '${columnName}' to ${TABLE_SPANS}`);
+          this.#logger.debug(`LibSQLDB: Added column '${columnName}' to ${TABLE_SPANS}`);
         }
       }
       if (addedColumns) {
@@ -875,7 +974,7 @@ export class LibSQLDB extends MastraBase {
           await this.client.execute(
             `CREATE UNIQUE INDEX IF NOT EXISTS "mastra_ai_spans_spanid_traceid_idx" ON "${TABLE_SPANS}" ("spanId", "traceId")`,
           );
-          this.logger.debug(`LibSQLDB: Created unique index on (spanId, traceId) for ${TABLE_SPANS}`);
+          this.#logger.debug(`LibSQLDB: Created unique index on (spanId, traceId) for ${TABLE_SPANS}`);
         }
       }
 
@@ -885,23 +984,28 @@ export class LibSQLDB extends MastraBase {
       // them. Without these, the default trace-list query
       // (WHERE parentSpanId IS NULL ORDER BY startedAt DESC) and the trace-detail query
       // (WHERE traceId = ? ORDER BY startedAt ASC) full-scan the table and build a
-      // temporary B-tree for ordering.
+      // temporary B-tree for ordering. The thread index serves the trace list filtered
+      // by thread, which otherwise scans every root span to find one thread's traces.
       await this.client.execute(
         `CREATE INDEX IF NOT EXISTS "mastra_ai_spans_roots_started_at_idx" ON "${TABLE_SPANS}" ("startedAt" DESC) WHERE "parentSpanId" IS NULL`,
       );
       await this.client.execute(
         `CREATE INDEX IF NOT EXISTS "mastra_ai_spans_trace_started_at_idx" ON "${TABLE_SPANS}" ("traceId", "startedAt")`,
       );
-      this.logger.debug(`LibSQLDB: Ensured trace read indexes for ${TABLE_SPANS}`);
+      // Last, so a failed build of this newer index cannot skip the ones above.
+      await this.client.execute(
+        `CREATE INDEX IF NOT EXISTS "mastra_ai_spans_roots_thread_started_at_idx" ON "${TABLE_SPANS}" ("threadId", "startedAt" DESC) WHERE "parentSpanId" IS NULL`,
+      );
+      this.#logger.debug(`LibSQLDB: Ensured trace read indexes for ${TABLE_SPANS}`);
 
-      this.logger.info(`LibSQLDB: Migration completed for ${TABLE_SPANS}`);
+      this.#logger.info(`LibSQLDB: Migration completed for ${TABLE_SPANS}`);
     } catch (error) {
       // Rethrow MastraError (especially for migration required errors) - these must stop init
       if (error instanceof MastraError) {
         throw error;
       }
       // Log warning but don't fail for other errors - schema migrations should be best-effort
-      this.logger.warn(`LibSQLDB: Failed to migrate spans table ${TABLE_SPANS}:`, error);
+      this.#logger.warn(`LibSQLDB: Failed to migrate spans table ${TABLE_SPANS}:`, error);
     }
   }
 
@@ -946,7 +1050,7 @@ export class LibSQLDB extends MastraBase {
       };
     } catch (error) {
       // If table doesn't exist or other error, assume no duplicates
-      this.logger.debug(`LibSQLDB: Could not check for duplicates: ${error}`);
+      this.#logger.debug(`LibSQLDB: Could not check for duplicates: ${error}`);
       return { hasDuplicates: false, duplicateCount: 0 };
     }
   }
@@ -978,14 +1082,14 @@ export class LibSQLDB extends MastraBase {
     const duplicateInfo = await this.checkForDuplicateSpans();
 
     if (duplicateInfo.hasDuplicates) {
-      this.logger.info(
+      this.#logger.info(
         `Found ${duplicateInfo.duplicateCount} duplicate (traceId, spanId) combinations. Starting deduplication...`,
       );
 
       // Run deduplication
       await this.deduplicateSpans();
     } else {
-      this.logger.info(`No duplicate spans found.`);
+      this.#logger.info(`No duplicate spans found.`);
     }
 
     // Add unique index
@@ -1057,11 +1161,11 @@ export class LibSQLDB extends MastraBase {
 
       const duplicateCount = Number(duplicateCheck.rows?.[0]?.duplicate_count ?? 0);
       if (duplicateCount === 0) {
-        this.logger.debug(`LibSQLDB: No duplicate spans found, skipping deduplication`);
+        this.#logger.debug(`LibSQLDB: No duplicate spans found, skipping deduplication`);
         return;
       }
 
-      this.logger.warn(`LibSQLDB: Found ${duplicateCount} duplicate (spanId, traceId) combinations, deduplicating...`);
+      this.#logger.warn(`LibSQLDB: Found ${duplicateCount} duplicate (spanId, traceId) combinations, deduplicating...`);
 
       // Delete duplicate spans, keeping the "best" record for each (spanId, traceId) pair.
       // Priority: completed spans > most recently updated > most recently created
@@ -1095,10 +1199,10 @@ export class LibSQLDB extends MastraBase {
       `);
 
       const deletedCount = deleteResult.rowsAffected ?? 0;
-      this.logger.warn(`LibSQLDB: Deleted ${deletedCount} duplicate span records`);
+      this.#logger.warn(`LibSQLDB: Deleted ${deletedCount} duplicate span records`);
     } catch (error) {
       // Log but continue - deduplication should be best-effort
-      this.logger.warn(`LibSQLDB: Failed to deduplicate spans:`, error);
+      this.#logger.warn(`LibSQLDB: Failed to deduplicate spans:`, error);
     }
   }
 
@@ -1161,10 +1265,15 @@ export class LibSQLDB extends MastraBase {
           // Nullable columns use DEFAULT NULL; non-nullable use the type's default.
           const defaultValue = columnDef.nullable ? 'DEFAULT NULL' : this.getDefaultValue(columnDef.type);
 
-          // SQLite doesn't support ADD COLUMN IF NOT EXISTS, but we checked above
+          // SQLite has no ADD COLUMN IF NOT EXISTS. Another connection can add the column
+          // between the check above and this ALTER, in which case the column exists.
           const alterSql = `ALTER TABLE ${parsedTableName} ADD COLUMN "${columnName}" ${sqlType} ${defaultValue}`;
-          await this.client.execute(alterSql);
-          this.logger.debug(`LibSQLDB: Added column ${columnName} to table ${tableName}`);
+          try {
+            await this.client.execute(alterSql);
+            this.#logger.debug(`LibSQLDB: Added column ${columnName} to table ${tableName}`);
+          } catch (error) {
+            if (!(error instanceof Error && /duplicate column name/i.test(error.message))) throw error;
+          }
         }
       }
     } catch (error) {
@@ -1206,8 +1315,8 @@ export class LibSQLDB extends MastraBase {
         },
         e,
       );
-      this.logger?.trackException?.(mastraError);
-      this.logger?.error?.(mastraError.toString());
+      this.#logger.trackException?.(mastraError);
+      this.#logger.error?.(mastraError.toString());
     }
   }
 

@@ -16,12 +16,14 @@ import type {
   ObservabilityEvent,
   ObservabilityDropEvent,
   SerializationOptions,
+  SpanFilteredEvent,
 } from '@mastra/core/observability';
 
 import type { DeepCleanOptions } from '../spans/serialization';
 import { deepClean, mergeSerializationOptions } from '../spans/serialization';
 import { BaseObservabilityEventBus } from './base';
-import { routeDropToHandler, routeToHandler } from './route-event';
+import type { ObservabilityHandler } from './route-event';
+import { routeDropToHandler, routeSpanFilteredToHandler, routeToHandler } from './route-event';
 
 /**
  * Apply deepClean() to non-tracing observability events. Tracing events are
@@ -47,6 +49,10 @@ function cleanEvent(event: ObservabilityEvent, options: DeepCleanOptions): Obser
       return { type: 'metric', metric: deepClean(event.metric, options) };
     case 'score':
       return { type: 'score', score: deepClean(event.score, options) };
+    case 'feedback_review_status':
+      return { type: event.type, feedback: deepClean(event.feedback, options) };
+    case 'feedback_replacement':
+      return { type: event.type, feedback: deepClean(event.feedback, options) };
     case 'feedback':
       return { type: 'feedback', feedback: deepClean(event.feedback, options) };
     default:
@@ -68,6 +74,13 @@ export class ObservabilityBus extends BaseObservabilityEventBus<ObservabilityEve
 
   /** In-flight handler promises from routeToHandler. Self-cleaning via .finally(). */
   private pendingHandlers: Set<Promise<void>> = new Set();
+
+  /**
+   * Tracing events an exporter still handles, by traceId. A span_filtered event
+   * waits for the ones of its trace, so it cannot reach the exporter before an
+   * earlier event of that trace.
+   */
+  private pendingTracing = new WeakMap<ObservabilityExporter, Map<string, Set<Promise<void>>>>();
 
   private handlerBufferFlushDepth = 0;
   private dropEventsEmittedDuringHandlerFlush = 0;
@@ -156,7 +169,7 @@ export class ObservabilityBus extends BaseObservabilityEventBus<ObservabilityEve
    * emit() is synchronous — async handler promises are tracked internally
    * and can be drained via flush().
    */
-  emit(event: ObservabilityEvent): void {
+  emit(event: ObservabilityEvent, shouldHandle?: (handler: ObservabilityHandler) => boolean): void {
     // Sanitize free-form payload fields on non-tracing signals before
     // fanning out. Tracing events are already deep-cleaned at span
     // construction, so cleanEvent() returns them unchanged.
@@ -164,11 +177,17 @@ export class ObservabilityBus extends BaseObservabilityEventBus<ObservabilityEve
 
     // Route to appropriate handler on each registered exporter
     for (const exporter of this.exporters) {
-      this.trackPromise(routeToHandler(exporter, cleaned, this.logger));
+      if (!shouldHandle || shouldHandle(exporter)) {
+        const result = routeToHandler(exporter, cleaned, this.logger);
+        this.trackPromise(result);
+        if (result && 'exportedSpan' in cleaned && exporter.onSpanFilteredEvent) {
+          this.trackTracing(exporter, cleaned.exportedSpan.traceId, result);
+        }
+      }
     }
 
     // Route to bridge (same routing logic as exporters)
-    if (this.bridge) {
+    if (this.bridge && (!shouldHandle || shouldHandle(this.bridge))) {
       this.trackPromise(routeToHandler(this.bridge, cleaned, this.logger));
     }
 
@@ -197,6 +216,34 @@ export class ObservabilityBus extends BaseObservabilityEventBus<ObservabilityEve
   }
 
   /**
+   * Tell exporters to close a span whose start they received and whose end was
+   * not exported. Only exporters with `onSpanFilteredEvent` receive it. The
+   * bridge is told through `releaseSpan`, and subscribers get no event.
+   */
+  emitSpanFilteredEvent(event: SpanFilteredEvent): void {
+    for (const exporter of this.exporters) {
+      const inFlight = this.pendingTracing.get(exporter)?.get(event.traceId);
+      this.trackPromise(
+        inFlight?.size
+          ? Promise.all([...inFlight]).then(() => routeSpanFilteredToHandler(exporter, event, this.logger))
+          : routeSpanFilteredToHandler(exporter, event, this.logger),
+      );
+    }
+  }
+
+  private trackTracing(exporter: ObservabilityExporter, traceId: string, handled: Promise<void>): void {
+    const traces = this.pendingTracing.get(exporter) ?? new Map<string, Set<Promise<void>>>();
+    this.pendingTracing.set(exporter, traces);
+    const inFlight = traces.get(traceId) ?? new Set<Promise<void>>();
+    traces.set(traceId, inFlight);
+    inFlight.add(handled);
+    void handled.finally(() => {
+      inFlight.delete(handled);
+      if (inFlight.size === 0 && traces.get(traceId) === inFlight) traces.delete(traceId);
+    });
+  }
+
+  /**
    * Track an async handler promise so flush() can await it.
    * No-ops for sync (void) results.
    */
@@ -209,7 +256,7 @@ export class ObservabilityBus extends BaseObservabilityEventBus<ObservabilityEve
   }
 
   /** Await in-flight routed handler promises, draining until empty. */
-  private async drainPendingHandlers(): Promise<void> {
+  async drainPendingHandlers(): Promise<void> {
     let iterations = 0;
     while (this.pendingHandlers.size > 0) {
       await Promise.allSettled([...this.pendingHandlers]);

@@ -1,18 +1,32 @@
 import { Readable } from 'node:stream';
 import { Agent } from '@mastra/core/agent';
 import { Mastra } from '@mastra/core/mastra';
+import { MASTRA_RESOURCE_ID_KEY } from '@mastra/core/request-context';
 import type { MastraVoice } from '@mastra/core/voice';
 import { CompositeVoice } from '@mastra/core/voice';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { createTestServerContext } from './test-utils';
 import {
+  GET_LISTENER_ROUTE,
   GET_SPEAKERS_ROUTE,
   GENERATE_SPEECH_DEPRECATED_ROUTE,
   GENERATE_SPEECH_ROUTE,
   TRANSCRIBE_SPEECH_ROUTE,
 } from './voice';
 
-vi.mock('@mastra/core/voice');
+// Stub only CompositeVoice's methods (they resolve to undefined). Automocking the whole module would also
+// replace the default voice that Agent builds internally when core is loaded from source.
+vi.mock('@mastra/core/voice', async importOriginal => {
+  const actual = await importOriginal<typeof import('@mastra/core/voice')>();
+  class CompositeVoice extends actual.CompositeVoice {}
+  for (const key of Object.getOwnPropertyNames(actual.CompositeVoice.prototype)) {
+    const descriptor = Object.getOwnPropertyDescriptor(actual.CompositeVoice.prototype, key);
+    if (key !== 'constructor' && typeof descriptor?.value === 'function') {
+      Object.defineProperty(CompositeVoice.prototype, key, { ...descriptor, value: vi.fn() });
+    }
+  }
+  return { ...actual, CompositeVoice };
+});
 
 function createAgentWithVoice({
   name,
@@ -48,6 +62,26 @@ describe('Voice Handlers', () => {
       agents: {
         'test-agent': mockAgent,
       },
+    });
+  });
+
+  describe('getListenerHandler', () => {
+    it('discovers transcription for a stored agent only when the caller can read it (#32979)', async () => {
+      const voice = new CompositeVoice({});
+      vi.mocked(voice.getListener).mockResolvedValue({ enabled: true });
+      const agent = createAgentWithVoice({ name: 'stored-listener', voice });
+      agent.__setRawConfig({ authorId: 'owner', visibility: 'private' });
+      // Resolve through the editor without registering the agent in Mastra's code registry.
+      vi.spyOn(mastra, 'getEditor').mockReturnValue({
+        agent: { getById: async (id: string) => (id === agent.id ? agent : null) },
+      } as ReturnType<Mastra['getEditor']>);
+
+      const context = { ...createTestServerContext({ mastra }), agentId: agent.id };
+      context.requestContext.set(MASTRA_RESOURCE_ID_KEY, 'other-user');
+      await expect(GET_LISTENER_ROUTE.handler(context)).rejects.toMatchObject({ status: 404 });
+
+      context.requestContext.set(MASTRA_RESOURCE_ID_KEY, 'owner');
+      await expect(GET_LISTENER_ROUTE.handler(context)).resolves.toEqual({ enabled: true });
     });
   });
 

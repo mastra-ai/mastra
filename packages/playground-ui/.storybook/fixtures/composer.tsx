@@ -1,30 +1,27 @@
-import { ArrowUp, Hammer, Map, Mic, Paperclip, Square, Zap } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { Button } from '@/ds/components/Button';
 import { ButtonsGroup } from '@/ds/components/ButtonsGroup';
-import {
-  Composer,
-  ComposerActions,
-  ComposerBox,
-  ComposerInput,
-  ComposerToneLabel,
-  ComposerRing,
-} from '@/ds/components/Composer';
-import type { ComposerInputProps, ComposerTone } from '@/ds/components/Composer';
+import { Composer, ComposerActions, ComposerBox, ComposerInput, ComposerRing } from '@/ds/components/Composer';
 import { Select, SelectContent, SelectItem, SelectTrigger } from '@/ds/components/Select';
+import { IconArrowUp } from '@/ds/icons/central/IconArrowUp';
+import { IconHammer } from '@/ds/icons/central/IconHammer';
+import { IconMap } from '@/ds/icons/central/IconMap';
+import { IconMicrophone } from '@/ds/icons/central/IconMicrophone';
+import { IconPaperclip1 } from '@/ds/icons/central/IconPaperclip1';
+import { IconStop } from '@/ds/icons/central/IconStop';
+import { IconZap } from '@/ds/icons/central/IconZap';
 
 const modes = [
-  { id: 'build', label: 'Build', Icon: Hammer, tone: 'green' },
-  { id: 'plan', label: 'Plan', Icon: Map, tone: 'purple' },
-  { id: 'fast', label: 'Fast', Icon: Zap, tone: 'orange' },
-] satisfies { id: string; label: string; Icon: typeof Hammer; tone: ComposerTone }[];
+  { id: 'build', label: 'Build', Icon: IconHammer },
+  { id: 'plan', label: 'Plan', Icon: IconMap },
+  { id: 'fast', label: 'Fast', Icon: IconZap },
+] satisfies { id: string; label: string; Icon: typeof IconHammer }[];
 
 export interface ComposerPreviewProps {
   mode?: string;
   busy?: boolean;
   disabled?: boolean;
   controls?: 'mode' | 'model';
-  variant?: ComposerInputProps['variant'];
 }
 
 export function ComposerPreview({
@@ -32,14 +29,12 @@ export function ComposerPreview({
   busy = false,
   disabled = false,
   controls = 'mode',
-  variant = 'inline',
 }: ComposerPreviewProps) {
   const [selectedMode, setSelectedMode] = useState(mode);
   const [running, setRunning] = useState(busy);
   const [text, setText] = useState('');
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const modeOption = modes.find(option => option.id === selectedMode);
-  const tone = modeOption?.tone ?? 'default';
 
   function submitMessage() {
     if (disabled || running || !text.trim()) return;
@@ -56,13 +51,12 @@ export function ComposerPreview({
         submitMessage();
       }}
     >
-      <ComposerRing tone={tone} busy={running}>
+      <ComposerRing busy={running}>
         <ComposerBox>
           <ComposerInput
             ref={inputRef}
             aria-label="Message"
             placeholder="Ask a question"
-            variant={variant}
             disabled={disabled}
             value={text}
             onChange={event => setText(event.target.value)}
@@ -77,10 +71,10 @@ export function ComposerPreview({
             {controls === 'mode' ? (
               <Select value={selectedMode} onValueChange={setSelectedMode} disabled={disabled}>
                 <SelectTrigger variant="ghost" size="sm" aria-label="Session mode" className="w-auto">
-                  <ComposerToneLabel tone={tone} className="inline-flex items-center gap-1.5">
+                  <span className="inline-flex items-center gap-1.5">
                     {modeOption && <modeOption.Icon size={12} aria-hidden />}
                     {modeOption?.label ?? selectedMode}
-                  </ComposerToneLabel>
+                  </span>
                 </SelectTrigger>
                 <SelectContent>
                   {modes.map(option => (
@@ -93,10 +87,10 @@ export function ComposerPreview({
             ) : (
               <ButtonsGroup size="sm" aria-label="Input controls">
                 <Button type="button" size="icon-sm" aria-label="Attach file" disabled={disabled}>
-                  <Paperclip />
+                  <IconPaperclip1 />
                 </Button>
                 <Button type="button" size="icon-sm" aria-label="Voice input" disabled={disabled}>
-                  <Mic />
+                  <IconMicrophone />
                 </Button>
                 <Select defaultValue="default" disabled={disabled}>
                   <SelectTrigger aria-label="Model" className="w-auto">
@@ -120,11 +114,11 @@ export function ComposerPreview({
                     inputRef.current?.focus();
                   }}
                 >
-                  <Square />
+                  <IconStop />
                 </Button>
               ) : (
                 <Button type="submit" size="icon-sm" aria-label="Send message" disabled={disabled || !text.trim()}>
-                  <ArrowUp />
+                  <IconArrowUp />
                 </Button>
               )}
             </div>

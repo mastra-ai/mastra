@@ -6,9 +6,10 @@ import fastStringWidth from 'fast-string-width';
 import pc from 'picocolors';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { MASTRA_PROJECTS_URL } from '../auth/client.js';
+import { API_TOKEN_REJECTED_MESSAGE, MASTRA_PROJECTS_URL } from '../auth/client.js';
 import * as credentials from '../auth/credentials.js';
 import type { ProjectDatabase } from '../db/platform-api.js';
+import { getProjectConfigToSave } from '../studio/project-config.js';
 
 const {
   confirmMock,
@@ -33,6 +34,9 @@ vi.mock('@clack/prompts', () => ({
   select: selectMock,
   isCancel: vi.fn(() => false),
   cancel: vi.fn(),
+  intro: vi.fn(),
+  outro: vi.fn(),
+  note: vi.fn(),
   log: { warn: vi.fn(), info: vi.fn(), step: vi.fn(), success: vi.fn() },
   S_BAR: '│',
 }));
@@ -65,6 +69,7 @@ import {
   renderDeploymentArchitecture,
   resolveEnvironment,
   resolveProject,
+  configLinksResolvedProject,
   resolveWorkersDeployMode,
   uploadToEnvironment,
   WorkersRedisRequirementError,
@@ -93,6 +98,96 @@ describe('project resolution', () => {
       projectName: 'Worker Factory',
       projectSlug: 'worker-factory',
     });
+  });
+
+  describe('project saved in the deploy config', () => {
+    const linked = {
+      projectId: 'project-1',
+      projectName: 'my-app',
+      projectSlug: 'my-app',
+      organizationId: 'org-1',
+    };
+    const savedResolution = {
+      existing: true,
+      projectId: 'project-1',
+      projectName: 'my-app',
+      projectSlug: 'my-app',
+    };
+
+    it('keeps the saved link when the project still exists', async () => {
+      fetchProjectsMock.mockResolvedValue([
+        { id: 'project-1', name: 'my-app', slug: 'my-app', organizationId: 'org-1' },
+      ]);
+
+      await expect(resolveProject('token', 'org-1', linked)).resolves.toMatchObject(savedResolution);
+    });
+
+    it.each([false, true])('reports a deleted saved project instead of switching projects (yes: %s)', async yes => {
+      selectMock.mockClear();
+      createProjectMock.mockClear();
+      fetchProjectsMock.mockResolvedValue([
+        { id: 'project-2', name: 'my-app', slug: 'my-app', organizationId: 'org-1' },
+      ]);
+
+      await expect(resolveProject('token', 'org-1', linked, undefined, 'my-app', yes)).rejects.toThrow(
+        /\.mastra-project\.json \(project-1\).*Delete.*--project/,
+      );
+      expect(selectMock).not.toHaveBeenCalled();
+      expect(createProjectMock).not.toHaveBeenCalled();
+    });
+
+    it('keeps the saved link when the project list cannot be fetched', async () => {
+      fetchProjectsMock.mockRejectedValue(new Error('temporary API failure'));
+
+      await expect(resolveProject('token', 'org-1', linked)).resolves.toMatchObject(savedResolution);
+    });
+  });
+
+  it('treats a linked config with a stale name as already linked', async () => {
+    fetchProjectsMock.mockResolvedValue([
+      { id: 'project-1', name: 'platform-name', slug: 'platform-name', organizationId: 'org-1' },
+    ]);
+    // Stale local name: warn, but don't rewrite the config.
+    const config = {
+      projectId: 'project-1',
+      projectName: 'stale-name',
+      projectSlug: 'platform-name',
+      organizationId: 'org-1',
+    };
+
+    const resolution = await resolveProject('token', 'org-1', config);
+
+    expect(resolution).toMatchObject({ existing: true, projectId: 'project-1', projectName: 'stale-name' });
+    expect(
+      configLinksResolvedProject(config, resolution as Extract<typeof resolution, { existing: true }>, 'org-1'),
+    ).toBe(true);
+    expect(
+      configLinksResolvedProject(
+        config,
+        { projectId: 'project-1', projectName: 'platform-name', projectSlug: 'platform-name' },
+        'org-1',
+      ),
+    ).toBe(false);
+  });
+
+  it('does not rewrite a stale local name when --project resolves to the platform name', () => {
+    const config = {
+      projectId: 'project-1',
+      projectName: 'stale-name',
+      projectSlug: 'platform-name',
+      organizationId: 'org-1',
+    };
+    // What the deploy would save: the local name stays.
+    const toSave = getProjectConfigToSave('project-1', 'platform-name', 'platform-name', 'org-1', config);
+
+    expect(toSave.projectName).toBe('stale-name');
+    expect(
+      configLinksResolvedProject(
+        config,
+        { projectId: 'project-1', projectName: toSave.projectName, projectSlug: 'platform-name' },
+        'org-1',
+      ),
+    ).toBe(true);
   });
 
   it('keeps the project ID fallback when metadata lookup fails', async () => {
@@ -156,6 +251,190 @@ describe('deploy option validation', () => {
     await expect(unifiedDeployAction(undefined, { workers: 'sometimes' as never })).rejects.toThrow(
       '--workers must be "dedicated" or "in-process"',
     );
+  });
+});
+
+describe('deploy organization and linked config', () => {
+  const linkedConfig = {
+    projectId: 'proj_1',
+    projectName: 'my-app',
+    projectSlug: 'my-app',
+    organizationId: 'org_01LINKED',
+  };
+  let dir: string;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'mastra-deploy-org-'));
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'my-app' }));
+    writeFileSync(join(dir, '.mastra-project.json'), JSON.stringify(linkedConfig, null, 2) + '\n');
+    vi.stubEnv('MASTRA_API_TOKEN', 'sk_test');
+    // dotenv never overrides an inherited value, so clear any from the shell.
+    vi.stubEnv('MASTRA_ORG_ID', undefined);
+    vi.stubEnv('MASTRA_PROJECT_ID', undefined);
+    fetchProjectsMock.mockReset();
+    fetchEnvironmentsMock.mockReset();
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  // The platform accepted the deploy for the token's org but the CLI saved the malformed ID. (#32508)
+  it('refuses a MASTRA_ORG_ID that is not an organization ID and leaves the project link alone', async () => {
+    writeFileSync(join(dir, '.env'), 'MASTRA_PROJECT_ID=proj_1\nMASTRA_ORG_ID=2027\n');
+
+    await expect(unifiedDeployAction(dir, { yes: true })).rejects.toThrow(
+      'MASTRA_ORG_ID must be an organization ID starting with "org_" (got "2027")',
+    );
+    expect(fetchProjectsMock).not.toHaveBeenCalled();
+    expect(JSON.parse(readFileSync(join(dir, '.mastra-project.json'), 'utf-8'))).toEqual(linkedConfig);
+  });
+
+  // A signed-in deploy verified the stored session first, so an expired session hid the format error.
+  it('refuses a malformed MASTRA_ORG_ID before checking a signed-in session', async () => {
+    vi.stubEnv('MASTRA_API_TOKEN', undefined);
+    const getTokenSpy = vi.spyOn(credentials, 'getToken').mockRejectedValue(new Error('Session expired'));
+    writeFileSync(join(dir, '.env'), 'MASTRA_ORG_ID=2027\n');
+
+    await expect(unifiedDeployAction(dir, { yes: true })).rejects.toThrow(
+      'MASTRA_ORG_ID must be an organization ID starting with "org_" (got "2027")',
+    );
+    expect(getTokenSpy).not.toHaveBeenCalled();
+    getTokenSpy.mockRestore();
+  });
+
+  it.each([
+    {
+      config: 'production-project.json',
+      projectId: 'proj_1',
+      shownConfig: 'production-project.json',
+      shownId: 'proj_1',
+    },
+    {
+      config: 'production\u0085project.json',
+      projectId: 'proj\t1',
+      shownConfig: 'production\\u0085project.json',
+      shownId: 'proj\\u00091',
+    },
+  ])(
+    'names the custom config and deleted project ID safely: $shownConfig',
+    async ({ config, projectId, shownConfig, shownId }) => {
+      const configOnDisk = { ...linkedConfig, projectId };
+      writeFileSync(join(dir, config), JSON.stringify(configOnDisk));
+      vi.stubEnv('MASTRA_API_TOKEN', undefined);
+      vi.stubEnv('MASTRA_ORG_ID', linkedConfig.organizationId);
+      const getTokenSpy = vi.spyOn(credentials, 'getToken').mockResolvedValue('signed-in-token');
+      const loadCredentialsSpy = vi.spyOn(credentials, 'loadCredentials').mockResolvedValue(null);
+      fetchProjectsMock.mockResolvedValue([]);
+      fetchEnvironmentsMock.mockRejectedValue(new Error('Project not found'));
+
+      try {
+        await expect(unifiedDeployAction(dir, { config, yes: true })).rejects.toThrow(
+          `The project saved in ${join(dir, shownConfig)} (${shownId}) no longer exists in this organization. ` +
+            `Delete ${join(dir, shownConfig)} to pick or create a project, or pass --project <id-or-slug>`,
+        );
+        expect(fetchEnvironmentsMock).not.toHaveBeenCalled();
+        expect(JSON.parse(readFileSync(join(dir, config), 'utf-8'))).toEqual(configOnDisk);
+      } finally {
+        getTokenSpy.mockRestore();
+        loadCredentialsSpy.mockRestore();
+      }
+    },
+  );
+
+  it('still warns when the saved project has been renamed on the platform', async () => {
+    vi.stubEnv('MASTRA_API_TOKEN', undefined);
+    vi.stubEnv('MASTRA_ORG_ID', linkedConfig.organizationId);
+    const getTokenSpy = vi.spyOn(credentials, 'getToken').mockResolvedValue('signed-in-token');
+    const loadCredentialsSpy = vi.spyOn(credentials, 'loadCredentials').mockResolvedValue(null);
+    vi.mocked(p.log.warn).mockClear();
+    fetchProjectsMock.mockResolvedValueOnce([{ ...linkedConfig, id: 'proj_1', name: 'renamed-app' }]);
+    const stopAtEnvironments = new Error('reached saved project environments');
+    fetchEnvironmentsMock.mockRejectedValue(stopAtEnvironments);
+
+    try {
+      await expect(unifiedDeployAction(dir, { yes: true })).rejects.toBe(stopAtEnvironments);
+      expect(p.log.warn).toHaveBeenCalledWith(expect.stringContaining('this deploy keeps "renamed-app"'));
+    } finally {
+      getTokenSpy.mockRestore();
+      loadCredentialsSpy.mockRestore();
+    }
+  });
+
+  it('continues deploying to the saved project when the project list stalls', async () => {
+    vi.stubEnv('MASTRA_API_TOKEN', undefined);
+    vi.stubEnv('MASTRA_ORG_ID', linkedConfig.organizationId);
+    const getTokenSpy = vi.spyOn(credentials, 'getToken').mockResolvedValue('signed-in-token');
+    const loadCredentialsSpy = vi.spyOn(credentials, 'loadCredentials').mockResolvedValue(null);
+    fetchProjectsMock.mockImplementation(() => new Promise(() => {}));
+    const stopAtEnvironments = new Error('reached saved project environments');
+    fetchEnvironmentsMock.mockRejectedValue(stopAtEnvironments);
+    let watchdog: ReturnType<typeof setTimeout> | undefined;
+
+    try {
+      const stalled = new Promise<never>((_, reject) => {
+        watchdog = setTimeout(() => reject(new Error('deploy is still waiting on the project list')), 7_000);
+      });
+      await expect(Promise.race([unifiedDeployAction(dir, { yes: true }), stalled])).rejects.toBe(stopAtEnvironments);
+      expect(fetchEnvironmentsMock).toHaveBeenCalledWith('signed-in-token', linkedConfig.organizationId, 'proj_1');
+    } finally {
+      clearTimeout(watchdog);
+      getTokenSpy.mockRestore();
+      loadCredentialsSpy.mockRestore();
+    }
+  }, 10_000);
+
+  it('deploys to the organization a canonical MASTRA_ORG_ID names', async () => {
+    writeFileSync(join(dir, '.env'), 'MASTRA_PROJECT_ID=proj_1\nMASTRA_ORG_ID=org_01ABC\n');
+    fetchProjectsMock.mockResolvedValue([
+      { id: 'proj_1', name: 'my-app', slug: 'my-app', organizationId: 'org_01ABC' },
+    ]);
+    fetchEnvironmentsMock.mockRejectedValue(new Error('stop after project resolution'));
+
+    await expect(unifiedDeployAction(dir, { yes: true })).rejects.toThrow('stop after project resolution');
+    expect(fetchProjectsMock).toHaveBeenCalledWith('sk_test', 'org_01ABC');
+    expect(fetchEnvironmentsMock).toHaveBeenCalledWith('sk_test', 'org_01ABC', 'proj_1');
+  });
+});
+
+describe('headless deploy without org or project ID', () => {
+  let projectDir: string;
+
+  beforeEach(() => {
+    projectDir = mkdtempSync(join(tmpdir(), 'mastra-headless-ids-test-'));
+    vi.stubEnv('MASTRA_API_TOKEN', 'sk_env_token');
+    vi.stubEnv('MASTRA_ORG_ID', undefined);
+    vi.stubEnv('MASTRA_PROJECT_ID', undefined);
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    rmSync(projectDir, { recursive: true, force: true });
+  });
+
+  it('names both IDs, says where to find each, and links the docs', async () => {
+    const error = await unifiedDeployAction(projectDir, {}).catch((e: Error) => e);
+
+    expect(error).toBeInstanceOf(Error);
+    const message = (error as Error).message;
+    expect(message.split('\n')[0]).toBe(
+      'MASTRA_ORG_ID and MASTRA_PROJECT_ID are required when MASTRA_API_TOKEN is set.',
+    );
+    expect(message).toContain('mastra auth orgs');
+    expect(message).toContain('mastra projects list');
+    expect(message).toContain('https://mastra.ai/reference/cli/mastra#cicd-usage');
+  });
+
+  it('names only the org ID when the project ID is set', async () => {
+    vi.stubEnv('MASTRA_PROJECT_ID', 'project-1');
+
+    const error = await unifiedDeployAction(projectDir, {}).catch((e: Error) => e);
+
+    expect(error).toBeInstanceOf(Error);
+    const message = (error as Error).message;
+    expect(message.split('\n')[0]).toBe('MASTRA_ORG_ID is required when MASTRA_API_TOKEN is set.');
+    expect(message).not.toContain('MASTRA_PROJECT_ID');
   });
 });
 
@@ -310,6 +589,21 @@ describe('environment deploy upload', () => {
     });
   });
 
+  it("leaves out x-project-name when the platform name can't be a header", async () => {
+    fetchMock
+      .mockResolvedValueOnce(new Response(JSON.stringify({ deploy: { id: 'deploy-1', uploadUrl: 'https://u' } })))
+      .mockResolvedValueOnce(new Response(null, { status: 200 }))
+      .mockResolvedValueOnce(new Response(null, { status: 200 }));
+
+    await uploadToEnvironment('token', 'org-1', 'project-1', 'environment-1', Buffer.from('zip'), {
+      projectName: '应用',
+    });
+
+    const headers = fetchMock.mock.calls[0]![1].headers as Record<string, string>;
+    expect(headers).not.toHaveProperty('x-project-name');
+    expect(() => new Headers(headers)).not.toThrow();
+  });
+
   it('surfaces a 413 detail verbatim and does not upload', async () => {
     const detail = 'Deploy bundle is 662 MB, over the 500 MB limit. Check .mastra/output for stray files.';
     fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ detail }), { status: 413 }));
@@ -318,6 +612,37 @@ describe('environment deploy upload', () => {
       uploadToEnvironment('token', 'org-1', 'project-1', 'environment-1', Buffer.from('zip'), { projectName: 'App' }),
     ).rejects.toThrow(new Error(detail));
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['enabling workers', true],
+    ['creating the deploy', false],
+  ])('reports a rejected MASTRA_API_TOKEN when %s returns 401', async (_step, dedicatedWorkersEnabled) => {
+    vi.stubEnv('MASTRA_API_TOKEN', 'sk_env_token');
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ detail: 'Unauthorized' }), { status: 401 }));
+
+    const error = await uploadToEnvironment('sk_env_token', 'org-1', 'project-1', 'environment-1', Buffer.from('zip'), {
+      projectName: 'App',
+      dedicatedWorkersEnabled,
+    }).catch(e => e as Error);
+
+    expect(error.message).toBe(API_TOKEN_REJECTED_MESSAGE);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    vi.unstubAllEnvs();
+  });
+
+  it('keeps the existing message for a 401 with a login session token', async () => {
+    vi.stubEnv('MASTRA_API_TOKEN', 'sk_env_token');
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ detail: 'Unauthorized' }), { status: 401, statusText: 'Unauthorized' }),
+    );
+
+    await expect(
+      uploadToEnvironment('session-token', 'org-1', 'project-1', 'environment-1', Buffer.from('zip'), {
+        projectName: 'App',
+      }),
+    ).rejects.toThrow('Failed to create deploy: Unauthorized');
+    vi.unstubAllEnvs();
   });
 });
 
@@ -1002,6 +1327,19 @@ describe('pollEnvironmentDeploy', () => {
     await expect(promise).resolves.toMatchObject({ status: 'running' });
   });
 
+  it.each(['sleeping', 'crashed', 'cancelled'])('stops polling once the deploy is %s', async status => {
+    statusResponses.push(
+      () => statusResponse('deploying'),
+      () => statusResponse(status),
+    );
+
+    const promise = run();
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    await expect(promise).resolves.toMatchObject({ status });
+    expect(pollCount()).toBe(2);
+  });
+
   it('announces the first retry, rate-limits reminders and reports recovery once', async () => {
     statusResponses.push(
       ...Array.from({ length: 6 }, () => () => errorResponse(504, 'Gateway Timeout')),
@@ -1261,6 +1599,21 @@ describe('pollEnvironmentDeploy', () => {
       }),
     );
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('stops with token guidance when MASTRA_API_TOKEN is rejected', async () => {
+    vi.stubEnv('MASTRA_API_TOKEN', 'sk_env_token');
+    statusResponses.push(() => errorResponse(401, 'Unauthorized'));
+
+    const promise = pollEnvironmentDeploy('sk_env_token', 'org-1', 'proj-1', 'env-1', 'dep-1');
+    const assertion = expect(promise).rejects.toThrow(
+      /Unable to confirm deployment status.*MASTRA_API_TOKEN was rejected \(401\)/,
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    await assertion;
+    expect(credentials.getToken).not.toHaveBeenCalled();
+    expect(pollCount()).toBe(1);
+    vi.unstubAllEnvs();
   });
 
   it('cancels pending authentication at the polling deadline', async () => {

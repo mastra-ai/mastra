@@ -1,17 +1,4 @@
-import {
-  Equal,
-  EqualNot,
-  Text,
-  TextSearch,
-  ChevronRight,
-  ChevronLeft,
-  ChevronsRight,
-  ChevronsLeft,
-  List,
-  ListX,
-  Check,
-  Ban,
-} from 'lucide-react';
+import { EqualNot, ListChecks, ListFilter } from 'lucide-react';
 import * as React from 'react';
 
 import type { ConditionOperator } from '../types';
@@ -19,24 +6,37 @@ import type { RuleOperatorSelectProps } from './types';
 import { OPERATOR_LABELS, OPERATORS } from './types';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/ds/components/Select/select';
 import { Icon } from '@/ds/icons';
+import { IconAlignmentLeft } from '@/ds/icons/central/IconAlignmentLeft';
+import { IconCheckmark2Medium } from '@/ds/icons/central/IconCheckmark2Medium';
+import { IconChevronDoubleLeft } from '@/ds/icons/central/IconChevronDoubleLeft';
+import { IconChevronDoubleRight } from '@/ds/icons/central/IconChevronDoubleRight';
+import { IconChevronLeftMedium } from '@/ds/icons/central/IconChevronLeftMedium';
+import { IconChevronRightMedium } from '@/ds/icons/central/IconChevronRightMedium';
+import { IconCircleBanSign } from '@/ds/icons/central/IconCircleBanSign';
+import { IconListBullets } from '@/ds/icons/central/IconListBullets';
+import { IconMathEquals } from '@/ds/icons/central/IconMathEquals';
+import { IconPageCross } from '@/ds/icons/central/IconPageCross';
+import { IconPageTextSearch } from '@/ds/icons/central/IconPageTextSearch';
 import { cn } from '@/lib/utils';
 
 /**
  * Icons for each operator type
  */
 const OPERATOR_ICONS: Record<ConditionOperator, React.ReactNode> = {
-  equals: <Equal />,
+  equals: <IconMathEquals />,
   not_equals: <EqualNot />,
-  contains: <TextSearch />,
-  not_contains: <Text />,
-  greater_than: <ChevronRight />,
-  less_than: <ChevronLeft />,
-  greater_than_or_equal: <ChevronsRight />,
-  less_than_or_equal: <ChevronsLeft />,
-  in: <List />,
-  not_in: <ListX />,
-  exists: <Check />,
-  not_exists: <Ban />,
+  contains: <IconPageTextSearch />,
+  not_contains: <IconAlignmentLeft />,
+  greater_than: <IconChevronRightMedium />,
+  less_than: <IconChevronLeftMedium />,
+  greater_than_or_equal: <IconChevronDoubleRight />,
+  less_than_or_equal: <IconChevronDoubleLeft />,
+  in: <IconListBullets />,
+  not_in: <IconPageCross />,
+  exists: <IconCheckmark2Medium />,
+  not_exists: <IconCircleBanSign />,
+  some: <ListFilter />,
+  every: <ListChecks />,
 };
 
 /**
@@ -45,25 +45,22 @@ const OPERATOR_ICONS: Record<ConditionOperator, React.ReactNode> = {
 export const RuleOperatorSelect: React.FC<RuleOperatorSelectProps> = ({ value, onChange, operators, className }) => {
   const operatorList = operators ?? OPERATORS;
 
+  // The select reports no value while its items change under it (a field switch swaps the operator list).
   return (
-    <div className={cn('relative', className)}>
-      <Select value={value} onValueChange={onChange}>
-        <SelectTrigger className="bg-muted text-foreground" size="sm">
-          <SelectValue placeholder="Select operator" />
-        </SelectTrigger>
-        <SelectContent>
-          {operatorList.map(operator => (
-            <SelectItem key={operator} value={operator}>
-              <span className="flex items-center gap-2">
-                <Icon size="xs" className="text-muted-foreground">
-                  {OPERATOR_ICONS[operator]}
-                </Icon>
-                {OPERATOR_LABELS[operator]}
-              </span>
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-    </div>
+    <Select value={value} onValueChange={next => next && next !== value && onChange(next)}>
+      <SelectTrigger size="sm" aria-label="Operator" className={cn('w-fit max-w-full min-w-0', className)}>
+        <SelectValue placeholder="Select operator" />
+      </SelectTrigger>
+      <SelectContent>
+        {operatorList.map(operator => (
+          <SelectItem key={operator} value={operator}>
+            <span className="flex items-center gap-2">
+              <Icon size="xs">{OPERATOR_ICONS[operator]}</Icon>
+              {OPERATOR_LABELS[operator]}
+            </span>
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
   );
 };

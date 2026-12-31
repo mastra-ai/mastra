@@ -229,6 +229,61 @@ describe('GCSFilesystem', () => {
 
       expect(config.prefix).toBeUndefined();
     });
+
+    it('includes owner if set', () => {
+      const fs = new GCSFilesystem({
+        bucket: 'test',
+        owner: { uid: 3001, gid: 3002 },
+      });
+
+      const config = fs.getMountConfig();
+
+      expect(config.owner).toEqual({ uid: 3001, gid: 3002 });
+    });
+
+    it('copies owner so later mutation cannot rewrite the mount config', () => {
+      const owner = { uid: 3001, gid: 3002 };
+      const fs = new GCSFilesystem({ bucket: 'test', owner });
+
+      const config = fs.getMountConfig();
+      owner.uid = 9999;
+
+      expect(config.owner).toEqual({ uid: 3001, gid: 3002 });
+    });
+
+    it('copies the owner ids from an owner backed by prototype getters', () => {
+      class OwnerWithGetters {
+        #uid: number;
+        #gid: number;
+
+        constructor(uid: number, gid: number) {
+          this.#uid = uid;
+          this.#gid = gid;
+        }
+
+        get uid() {
+          return this.#uid;
+        }
+
+        get gid() {
+          return this.#gid;
+        }
+      }
+
+      const fs = new GCSFilesystem({ bucket: 'test', owner: new OwnerWithGetters(3001, 3002) });
+
+      const config = fs.getMountConfig();
+
+      expect(config.owner).toEqual({ uid: 3001, gid: 3002 });
+    });
+
+    it('excludes owner if not set', () => {
+      const fs = new GCSFilesystem({ bucket: 'test' });
+
+      const config = fs.getMountConfig();
+
+      expect(config.owner).toBeUndefined();
+    });
   });
 
   describe('getInfo()', () => {
@@ -695,15 +750,36 @@ describe('GCSFilesystem SDK Operations', () => {
       const mockFile = mockBucket.file();
       // copy
       mockFile.copy.mockResolvedValueOnce(undefined);
-      // deleteFile → isDirectory check
-      mockBucket.getFiles.mockResolvedValueOnce([[]]);
-      // deleteFile → file.delete (with force: true)
+      // file.delete (with force: true)
       mockFile.delete.mockResolvedValueOnce(undefined);
 
       await fs.moveFile('/src.txt', '/dest.txt');
 
       expect(mockFile.copy).toHaveBeenCalled();
       expect(mockFile.delete).toHaveBeenCalled();
+    });
+
+    it('refuses to move a file onto itself', async () => {
+      mockFile.exists.mockResolvedValueOnce([true]);
+
+      await expect(fs.moveFile('/a.txt', 'a.txt')).rejects.toMatchObject({ name: 'FileExistsError' });
+      expect(mockFile.delete).not.toHaveBeenCalled();
+    });
+
+    it('throws FileNotFoundError when only keys under the path exist', async () => {
+      mockFile.exists.mockResolvedValue([false]);
+      mockBucket.getFiles.mockResolvedValue([[{ name: 'a/keep.txt' }]]);
+
+      await expect(fs.moveFile('/a', 'a')).rejects.toMatchObject({ name: 'FileNotFoundError' });
+    });
+
+    it('deletes only the source key when other keys share its prefix', async () => {
+      mockBucket.getFiles.mockResolvedValue([[{ name: 'a/keep.txt' }]]);
+
+      await fs.moveFile('/a', '/z');
+
+      expect(mockBucket.deleteFiles).not.toHaveBeenCalled();
+      expect(mockFile.delete).toHaveBeenCalledOnce();
     });
   });
 

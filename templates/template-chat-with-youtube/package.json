@@ -25,7 +25,7 @@
     "@mastra/memory": "^1.5.2",
     "@mastra/observability": "^1.2.1",
     "youtube-transcript-scraper": "^1.0.0",
-    "zod": "^4.3.6"
+    "zod": "^4.5.0"
   },
   "devDependencies": {
     "@types/node": "^25.3.0",

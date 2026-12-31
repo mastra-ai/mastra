@@ -11,12 +11,13 @@ import {
   reconcileChatBoundarySpacers,
 } from './chat-boundary-reconciliation.js';
 import type { ChatSpacingKind } from './components/chat-spacing.js';
+import { formatDuration } from './format-duration.js';
 import type { NotificationMode, NotificationReason } from './notify.js';
 import { sendNotification } from './notify.js';
 import type { TUIState } from './state.js';
 import { theme } from './theme.js';
 
-class InfoMessageComponent extends Container {
+export class InfoMessageComponent extends Container {
   constructor(lines: Text[]) {
     super();
     for (const line of lines) {
@@ -75,8 +76,8 @@ export function showProgress(state: TUIState, label: string): () => void {
   const started = Date.now();
   let frame = 0;
   const draw = () => {
-    const seconds = Math.floor((Date.now() - started) / 1000);
-    text.setText(`${theme.fg('accent', PROGRESS_FRAMES[frame]!)} ${label}  ${theme.fg('muted', `${seconds}s`)}`);
+    const elapsed = formatDuration(Date.now() - started);
+    text.setText(`${theme.fg('accent', PROGRESS_FRAMES[frame]!)} ${label}  ${theme.fg('muted', elapsed)}`);
     frame = (frame + 1) % PROGRESS_FRAMES.length;
     state.ui.requestRender();
   };
@@ -120,11 +121,13 @@ export function showFormattedError(
   const retryable = 'error' in event && event.retryable === true;
   const retryDelay = 'error' in event ? event.retryDelay : undefined;
   if (retryable && retryDelay) {
-    const seconds = retryDelay / 1000;
     const retryAttempt = 'retryAttempt' in event ? event.retryAttempt : undefined;
     const maxRetries = 'maxRetries' in event ? event.maxRetries : undefined;
     const retryProgress = retryAttempt && maxRetries ? ` ${retryAttempt}/${maxRetries}` : '';
-    errorText += theme.fg('muted', ` (retry${retryProgress} in ${seconds}s)`);
+    errorText += theme.fg(
+      'muted',
+      ` (retry${retryProgress} in ${formatDuration(retryDelay, { precision: retryDelay % 1000 ? 'ms' : 's' })})`,
+    );
   }
 
   const lines: Text[] = [new Text(theme.fg('error', errorText), 1, 0)];
@@ -162,6 +165,8 @@ function getErrorHint(errorType: string): string | null {
       return 'Use /model to select a different model';
     case 'context_length':
       return 'Use /new to start a fresh conversation';
+    case 'content_filter':
+      return 'Retry, rephrase, or use /model to switch models';
     case 'rate_limit':
       return 'Wait a moment and try again';
     case 'quota':
@@ -281,6 +286,8 @@ export function runPermissionHooksForEvent(state: TUIState, event: AgentControll
       // Sandbox check first, mirroring the dispatch routing order.
       if (event.toolName === 'request_access' || payload.kind === 'sandbox_access_request') {
         hookMgr.runPermissionRequest('sandbox_access', event.toolCallId, event.toolName, payload).catch(() => {});
+      } else if (event.toolName === 'ask_user') {
+        hookMgr.runPermissionRequest('ask_question', event.toolCallId, event.toolName, payload).catch(() => {});
       } else if (event.toolName === 'submit_plan') {
         hookMgr.runPermissionRequest('plan_approval', event.toolCallId, event.toolName, payload).catch(() => {});
       }

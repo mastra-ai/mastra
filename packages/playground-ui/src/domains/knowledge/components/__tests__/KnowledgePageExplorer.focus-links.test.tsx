@@ -1,5 +1,4 @@
 // @vitest-environment jsdom
-import { screen } from '@testing-library/react';
 import { beforeAll, describe, expect, it } from 'vitest';
 
 import { renderWithProviders } from '../../../../test/render';
@@ -200,13 +199,9 @@ describe('KnowledgePageExplorer focused page links to pages the graph has not lo
       container.querySelector(`[data-testid="knowledge-page-node"][data-page-id="${id}"] .knowledge-circle`);
     for (const id of ['far-out', 'other-out', 'note-target', 'note-source']) {
       expect(circle(id)?.getAttribute('data-far'), id).toBe('true');
-      // The farther-page variant: the legend dot's solid grey, no "Page" caption, no fade, name readable on it.
-      expect((circle(id) as HTMLElement).style.background, id).toBe('var(--muted-foreground)');
-      expect((circle(id) as HTMLElement).style.opacity, id).toBe('');
+      // The farther-page variant: an ordinary surface, no caption, no fade.
+      expect(circle(id)?.getAttribute('style') ?? '', id).not.toMatch(/background|opacity/);
       expect(circle(id)?.querySelector('[data-testid="knowledge-page-caption"]'), id).toBeNull();
-      expect((circle(id)?.querySelector('[data-testid="knowledge-circle-name"]') as HTMLElement).style.color, id).toBe(
-        'var(--background)',
-      );
       // Long names are cut to fit the circle, so only the start is compared.
       expect(circle(id)?.querySelector('[data-testid="knowledge-circle-name"]')?.textContent, id).toContain(
         id.slice(0, 4),
@@ -214,7 +209,11 @@ describe('KnowledgePageExplorer focused page links to pages the graph has not lo
     }
     for (const id of ['ward', 'authors']) {
       expect(circle(id)?.getAttribute('data-far'), id).toBeNull();
-      expect(circle(id)?.querySelector('[data-testid="knowledge-page-caption"]'), id).not.toBeNull();
+      expect(circle(id)?.getAttribute('style') ?? '', id).not.toMatch(/background/);
+      expect(
+        circle(id)?.querySelector('[data-testid="knowledge-circle-name"]')?.getAttribute('style') ?? '',
+        id,
+      ).not.toMatch(/color/);
     }
   });
 
@@ -242,7 +241,7 @@ describe('KnowledgePageExplorer focused page links to pages the graph has not lo
       reachable,
     });
     expect(container.querySelector('[data-testid="knowledge-page-dot"]')).toBeNull();
-    expect(container.querySelector('[data-testid="knowledge-legend-dot"]')?.textContent).toBe('Page in another branch');
+    expect(container.querySelector('[data-testid="knowledge-legend-dot"]')?.textContent).toBe('Pages farther out');
   });
 
   it('says nothing is left out when every link end is drawn', () => {
@@ -257,15 +256,14 @@ describe('KnowledgePageExplorer focused page links to pages the graph has not lo
     expect(drawnIds(container)).not.toContain('other-out');
   });
 
-  it(`draws at most ${FOCUS_LINK_CAP} links each way and counts the rest as more`, () => {
+  it(`fetches every link end but draws at most ${FOCUS_LINK_CAP} links out of the focus`, () => {
     const many = Array.from({ length: FOCUS_LINK_CAP + 5 }, (_, index) => `site:mastra#blog/ref-${index}`);
     const heavy = page('ward', 'authors', { body: many.map(ref => `[[${ref}]]`).join(' ') });
     const requested: string[][] = [];
     const reachableMany = Object.fromEntries(many.map(ref => [ref, page(`id-${ref}`, 'blog')]));
     const { container } = render({ wardPage: heavy, reachable: reachableMany, requested });
     expect((requested[requested.length - 1] ?? []).length).toBe(FOCUS_LINK_CAP + 5);
-    expect(screen.queryByTestId('knowledge-graph-more-links')).toBeNull();
-    expect(container.textContent ?? '').not.toMatch(/more links of this page not drawn/);
+    expect(edgeIds(container).filter(id => id.startsWith('link:ward->'))).toHaveLength(FOCUS_LINK_CAP);
   });
 
   it('counts a page linked by both a note and the body once, not once per kind', () => {

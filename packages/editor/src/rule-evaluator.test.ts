@@ -1,6 +1,6 @@
+import type { Rule, RuleGroup } from '@mastra/core/storage';
 import { describe, it, expect } from 'vitest';
 import { evaluateRuleGroup } from './rule-evaluator';
-import type { Rule, RuleGroup } from '@mastra/core/storage';
 
 describe('evaluateRuleGroup', () => {
   describe('empty conditions', () => {
@@ -14,46 +14,32 @@ describe('evaluateRuleGroup', () => {
   });
 
   describe('equals / not_equals', () => {
-    it('should pass for equals match', () => {
+    it.each([
+      ['should pass for equals match', 'equals', 'admin', true],
+      ['should fail for equals mismatch', 'equals', 'user', false],
+      ['should pass for not_equals mismatch', 'not_equals', 'user', true],
+      ['should fail for not_equals match', 'not_equals', 'admin', false],
+    ] as const)('%s', (_title, operator, role, expected) => {
       const group: RuleGroup = {
         operator: 'AND',
-        conditions: [{ field: 'role', operator: 'equals', value: 'admin' }],
+        conditions: [{ field: 'role', operator, value: 'admin' }],
       };
-      expect(evaluateRuleGroup(group, { role: 'admin' })).toBe(true);
-    });
-
-    it('should fail for equals mismatch', () => {
-      const group: RuleGroup = {
-        operator: 'AND',
-        conditions: [{ field: 'role', operator: 'equals', value: 'admin' }],
-      };
-      expect(evaluateRuleGroup(group, { role: 'user' })).toBe(false);
-    });
-
-    it('should pass for not_equals mismatch', () => {
-      const group: RuleGroup = {
-        operator: 'AND',
-        conditions: [{ field: 'role', operator: 'not_equals', value: 'admin' }],
-      };
-      expect(evaluateRuleGroup(group, { role: 'user' })).toBe(true);
-    });
-
-    it('should fail for not_equals match', () => {
-      const group: RuleGroup = {
-        operator: 'AND',
-        conditions: [{ field: 'role', operator: 'not_equals', value: 'admin' }],
-      };
-      expect(evaluateRuleGroup(group, { role: 'admin' })).toBe(false);
+      expect(evaluateRuleGroup(group, { role })).toBe(expected);
     });
   });
 
   describe('contains / not_contains', () => {
-    it('should pass for string contains', () => {
+    it.each([
+      ['should pass for string contains', 'contains', 'lic', true],
+      ['should fail for string not containing', 'contains', 'xyz', false],
+      ['should pass for not_contains when absent from string', 'not_contains', 'xyz', true],
+      ['should fail for not_contains when present', 'not_contains', 'lic', false],
+    ] as const)('%s', (_title, operator, value, expected) => {
       const group: RuleGroup = {
         operator: 'AND',
-        conditions: [{ field: 'name', operator: 'contains', value: 'lic' }],
+        conditions: [{ field: 'name', operator, value }],
       };
-      expect(evaluateRuleGroup(group, { name: 'Alice' })).toBe(true);
+      expect(evaluateRuleGroup(group, { name: 'Alice' })).toBe(expected);
     });
 
     it('should pass for array contains', () => {
@@ -64,44 +50,15 @@ describe('evaluateRuleGroup', () => {
       expect(evaluateRuleGroup(group, { tags: ['vip', 'active'] })).toBe(true);
     });
 
-    it('should fail for string not containing', () => {
+    it.each([
+      ['should return false for contains on non-string/non-array', 'contains', false],
+      ['should return true for not_contains on non-string/non-array', 'not_contains', true],
+    ] as const)('%s', (_title, operator, expected) => {
       const group: RuleGroup = {
         operator: 'AND',
-        conditions: [{ field: 'name', operator: 'contains', value: 'xyz' }],
+        conditions: [{ field: 'count', operator, value: 1 }],
       };
-      expect(evaluateRuleGroup(group, { name: 'Alice' })).toBe(false);
-    });
-
-    it('should pass for not_contains when absent from string', () => {
-      const group: RuleGroup = {
-        operator: 'AND',
-        conditions: [{ field: 'name', operator: 'not_contains', value: 'xyz' }],
-      };
-      expect(evaluateRuleGroup(group, { name: 'Alice' })).toBe(true);
-    });
-
-    it('should fail for not_contains when present', () => {
-      const group: RuleGroup = {
-        operator: 'AND',
-        conditions: [{ field: 'name', operator: 'not_contains', value: 'lic' }],
-      };
-      expect(evaluateRuleGroup(group, { name: 'Alice' })).toBe(false);
-    });
-
-    it('should return false for contains on non-string/non-array', () => {
-      const group: RuleGroup = {
-        operator: 'AND',
-        conditions: [{ field: 'count', operator: 'contains', value: 1 }],
-      };
-      expect(evaluateRuleGroup(group, { count: 42 })).toBe(false);
-    });
-
-    it('should return true for not_contains on non-string/non-array', () => {
-      const group: RuleGroup = {
-        operator: 'AND',
-        conditions: [{ field: 'count', operator: 'not_contains', value: 1 }],
-      };
-      expect(evaluateRuleGroup(group, { count: 42 })).toBe(true);
+      expect(evaluateRuleGroup(group, { count: 42 })).toBe(expected);
     });
   });
 
@@ -156,70 +113,41 @@ describe('evaluateRuleGroup', () => {
   });
 
   describe('in / not_in', () => {
-    it('should pass when value is in array', () => {
+    it.each([
+      ['should pass when value is in array', 'in', 'admin', true],
+      ['should fail when value is not in array', 'in', 'viewer', false],
+      ['should pass not_in when value absent', 'not_in', 'viewer', true],
+      ['should fail not_in when value present', 'not_in', 'admin', false],
+    ] as const)('%s', (_title, operator, role, expected) => {
       const group: RuleGroup = {
         operator: 'AND',
-        conditions: [{ field: 'role', operator: 'in', value: ['admin', 'editor'] }],
+        conditions: [{ field: 'role', operator, value: ['admin', 'editor'] }],
       };
-      expect(evaluateRuleGroup(group, { role: 'admin' })).toBe(true);
-    });
-
-    it('should fail when value is not in array', () => {
-      const group: RuleGroup = {
-        operator: 'AND',
-        conditions: [{ field: 'role', operator: 'in', value: ['admin', 'editor'] }],
-      };
-      expect(evaluateRuleGroup(group, { role: 'viewer' })).toBe(false);
-    });
-
-    it('should pass not_in when value absent', () => {
-      const group: RuleGroup = {
-        operator: 'AND',
-        conditions: [{ field: 'role', operator: 'not_in', value: ['admin', 'editor'] }],
-      };
-      expect(evaluateRuleGroup(group, { role: 'viewer' })).toBe(true);
-    });
-
-    it('should fail not_in when value present', () => {
-      const group: RuleGroup = {
-        operator: 'AND',
-        conditions: [{ field: 'role', operator: 'not_in', value: ['admin', 'editor'] }],
-      };
-      expect(evaluateRuleGroup(group, { role: 'admin' })).toBe(false);
+      expect(evaluateRuleGroup(group, { role })).toBe(expected);
     });
   });
 
   describe('exists / not_exists', () => {
-    it('should pass exists when field has a value', () => {
+    it.each([
+      ['should pass exists when field has a value', 'Alice', true],
+      ['should fail exists when field is null', null, false],
+    ] as const)('%s', (_title, name, expected) => {
       const group: RuleGroup = {
         operator: 'AND',
         conditions: [{ field: 'name', operator: 'exists', value: null }],
       };
-      expect(evaluateRuleGroup(group, { name: 'Alice' })).toBe(true);
+      expect(evaluateRuleGroup(group, { name })).toBe(expected);
     });
 
-    it('should fail exists when field is undefined', () => {
+    it.each([
+      ['should fail exists when field is undefined', 'exists', false],
+      ['should pass not_exists when field is undefined', 'not_exists', true],
+    ] as const)('%s', (_title, operator, expected) => {
       const group: RuleGroup = {
         operator: 'AND',
-        conditions: [{ field: 'name', operator: 'exists', value: null }],
+        conditions: [{ field: 'name', operator, value: null }],
       };
-      expect(evaluateRuleGroup(group, {})).toBe(false);
-    });
-
-    it('should fail exists when field is null', () => {
-      const group: RuleGroup = {
-        operator: 'AND',
-        conditions: [{ field: 'name', operator: 'exists', value: null }],
-      };
-      expect(evaluateRuleGroup(group, { name: null })).toBe(false);
-    });
-
-    it('should pass not_exists when field is undefined', () => {
-      const group: RuleGroup = {
-        operator: 'AND',
-        conditions: [{ field: 'name', operator: 'not_exists', value: null }],
-      };
-      expect(evaluateRuleGroup(group, {})).toBe(true);
+      expect(evaluateRuleGroup(group, {})).toBe(expected);
     });
   });
 
@@ -242,7 +170,10 @@ describe('evaluateRuleGroup', () => {
   });
 
   describe('AND grouping', () => {
-    it('should pass when all conditions pass', () => {
+    it.each([
+      ['should pass when all conditions pass', true],
+      ['should fail when one condition fails', false],
+    ] as const)('%s', (_title, active) => {
       const group: RuleGroup = {
         operator: 'AND',
         conditions: [
@@ -250,23 +181,15 @@ describe('evaluateRuleGroup', () => {
           { field: 'active', operator: 'equals', value: true },
         ],
       };
-      expect(evaluateRuleGroup(group, { role: 'admin', active: true })).toBe(true);
-    });
-
-    it('should fail when one condition fails', () => {
-      const group: RuleGroup = {
-        operator: 'AND',
-        conditions: [
-          { field: 'role', operator: 'equals', value: 'admin' },
-          { field: 'active', operator: 'equals', value: true },
-        ],
-      };
-      expect(evaluateRuleGroup(group, { role: 'admin', active: false })).toBe(false);
+      expect(evaluateRuleGroup(group, { role: 'admin', active })).toBe(active);
     });
   });
 
   describe('OR grouping', () => {
-    it('should pass when at least one condition passes', () => {
+    it.each([
+      ['should pass when at least one condition passes', 'editor', true],
+      ['should fail when no conditions pass', 'viewer', false],
+    ] as const)('%s', (_title, role, expected) => {
       const group: RuleGroup = {
         operator: 'OR',
         conditions: [
@@ -274,18 +197,7 @@ describe('evaluateRuleGroup', () => {
           { field: 'role', operator: 'equals', value: 'editor' },
         ],
       };
-      expect(evaluateRuleGroup(group, { role: 'editor' })).toBe(true);
-    });
-
-    it('should fail when no conditions pass', () => {
-      const group: RuleGroup = {
-        operator: 'OR',
-        conditions: [
-          { field: 'role', operator: 'equals', value: 'admin' },
-          { field: 'role', operator: 'equals', value: 'editor' },
-        ],
-      };
-      expect(evaluateRuleGroup(group, { role: 'viewer' })).toBe(false);
+      expect(evaluateRuleGroup(group, { role })).toBe(expected);
     });
   });
 
@@ -333,6 +245,185 @@ describe('evaluateRuleGroup', () => {
       expect(evaluateRuleGroup(group, { a: 1, b: 2, c: 0, d: 0 })).toBe(true);
       expect(evaluateRuleGroup(group, { a: 0, b: 0, c: 3, d: 4 })).toBe(true);
       expect(evaluateRuleGroup(group, { a: 1, b: 0, c: 3, d: 0 })).toBe(false);
+    });
+  });
+
+  describe('some / every', () => {
+    const pullRequest = {
+      labels: [{ name: 'bug' }, { name: 'docs' }],
+      reviews: [
+        { state: 'commented', user: { login: 'alice' } },
+        { state: 'approved', user: { login: 'bob' } },
+      ],
+      sizes: [3, 5],
+    };
+    const on = (field: string, operator: 'some' | 'every', ...conditions: Rule[]): RuleGroup => ({
+      operator: 'AND',
+      conditions: [{ field, operator, value: { operator: 'AND', conditions } }],
+    });
+
+    it('passes some when one element matches', () => {
+      expect(
+        evaluateRuleGroup(on('labels', 'some', { field: 'name', operator: 'equals', value: 'bug' }), pullRequest),
+      ).toBe(true);
+      expect(
+        evaluateRuleGroup(on('labels', 'some', { field: 'name', operator: 'equals', value: 'wontfix' }), pullRequest),
+      ).toBe(false);
+    });
+
+    it('tests every element condition against the same element', () => {
+      const approvedBy = (login: string) =>
+        on(
+          'reviews',
+          'some',
+          { field: 'state', operator: 'equals', value: 'approved' },
+          { field: 'user.login', operator: 'equals', value: login },
+        );
+      expect(evaluateRuleGroup(approvedBy('bob'), pullRequest)).toBe(true);
+      // alice reviewed and someone approved, but alice didn't approve.
+      expect(evaluateRuleGroup(approvedBy('alice'), pullRequest)).toBe(false);
+    });
+
+    it('passes every only when all elements match', () => {
+      expect(evaluateRuleGroup(on('labels', 'every', { field: 'name', operator: 'exists' }), pullRequest)).toBe(true);
+      expect(
+        evaluateRuleGroup(on('labels', 'every', { field: 'name', operator: 'equals', value: 'bug' }), pullRequest),
+      ).toBe(false);
+    });
+
+    it('negates every with a negative element condition, so no element matches', () => {
+      const noWontfix = on('labels', 'every', { field: 'name', operator: 'not_equals', value: 'wontfix' });
+      expect(evaluateRuleGroup(noWontfix, pullRequest)).toBe(true);
+      expect(evaluateRuleGroup(noWontfix, { labels: [{ name: 'wontfix' }] })).toBe(false);
+    });
+
+    it('tests plain values with an empty field', () => {
+      expect(
+        evaluateRuleGroup(on('sizes', 'every', { field: '', operator: 'greater_than', value: 2 }), pullRequest),
+      ).toBe(true);
+      expect(
+        evaluateRuleGroup(on('sizes', 'some', { field: '', operator: 'greater_than', value: 5 }), pullRequest),
+      ).toBe(false);
+    });
+
+    it('fails some and passes every on an empty array', () => {
+      const name = { field: 'name', operator: 'equals', value: 'bug' } as const;
+      expect(evaluateRuleGroup(on('labels', 'some', name), { labels: [] })).toBe(false);
+      expect(evaluateRuleGroup(on('labels', 'every', name), { labels: [] })).toBe(true);
+    });
+
+    it('fails both on a field that is missing or not an array', () => {
+      const name = { field: 'name', operator: 'exists' } as const;
+      for (const context of [{}, { labels: null }, { labels: 'bug' }, { labels: { name: 'bug' } }]) {
+        expect(evaluateRuleGroup(on('labels', 'some', name), context)).toBe(false);
+        expect(evaluateRuleGroup(on('labels', 'every', name), context)).toBe(false);
+      }
+    });
+
+    it('passes an OR element group when any of its conditions matches the element', () => {
+      const docsOrWontfix = (operator: 'some' | 'every'): RuleGroup => ({
+        operator: 'AND',
+        conditions: [
+          {
+            field: 'labels',
+            operator,
+            value: {
+              operator: 'OR',
+              conditions: [
+                { field: 'name', operator: 'equals', value: 'docs' },
+                { field: 'name', operator: 'equals', value: 'wontfix' },
+              ],
+            },
+          },
+        ],
+      });
+      expect(evaluateRuleGroup(docsOrWontfix('some'), pullRequest)).toBe(true);
+      expect(evaluateRuleGroup(docsOrWontfix('every'), pullRequest)).toBe(false);
+      expect(evaluateRuleGroup(docsOrWontfix('every'), { labels: [{ name: 'docs' }, { name: 'wontfix' }] })).toBe(true);
+    });
+
+    // Stored rules don't always pass the server schema: element conditions are leaves, and anything else fails.
+    describe('malformed element conditions fail without throwing', () => {
+      const withElement = (...conditions: unknown[]): RuleGroup => ({
+        operator: 'AND',
+        conditions: [{ field: 'labels', operator: 'some', value: { operator: 'AND', conditions } }],
+      });
+      const featureOnly = { labels: [{ name: 'feature' }] };
+
+      it('a leaf with a stray empty conditions key', () => {
+        const stray = withElement({ field: 'name', operator: 'equals', value: 'bug', conditions: [] });
+        expect(evaluateRuleGroup(stray, featureOnly)).toBe(false);
+      });
+
+      it('a some nested inside an element condition', () => {
+        const nested = withElement({
+          field: 'aliases',
+          operator: 'some',
+          value: { operator: 'AND', conditions: [{ field: '', operator: 'exists' }] },
+        });
+        expect(evaluateRuleGroup(nested, { labels: [{ aliases: ['x'] }] })).toBe(false);
+      });
+
+      it('a group nested inside an element condition, conditions null, or a non-object', () => {
+        expect(() =>
+          evaluateRuleGroup(withElement({ field: 'name', operator: 'exists', conditions: null }), featureOnly),
+        ).not.toThrow();
+        expect(
+          evaluateRuleGroup(withElement({ field: 'name', operator: 'exists', conditions: null }), featureOnly),
+        ).toBe(false);
+        expect(evaluateRuleGroup(withElement({ operator: 'AND', conditions: [] }), featureOnly)).toBe(false);
+        expect(evaluateRuleGroup(withElement(null), featureOnly)).toBe(false);
+      });
+
+      it('an element group without an AND or OR operator', () => {
+        const group: RuleGroup = {
+          operator: 'AND',
+          conditions: [
+            {
+              field: 'labels',
+              operator: 'some',
+              value: { operator: 'XOR', conditions: [{ field: 'name', operator: 'exists' }] },
+            },
+          ],
+        };
+        expect(evaluateRuleGroup(group, featureOnly)).toBe(false);
+      });
+    });
+
+    it('counts an empty array as present for exists and not_exists', () => {
+      const exists = (operator: 'exists' | 'not_exists'): RuleGroup => ({
+        operator: 'AND',
+        conditions: [{ field: 'labels', operator }],
+      });
+      expect(evaluateRuleGroup(exists('exists'), { labels: [] })).toBe(true);
+      expect(evaluateRuleGroup(exists('not_exists'), { labels: [] })).toBe(false);
+      expect(evaluateRuleGroup(exists('exists'), {})).toBe(false);
+      expect(evaluateRuleGroup(exists('not_exists'), {})).toBe(true);
+    });
+
+    it('fails without element conditions', () => {
+      const group: RuleGroup = { operator: 'AND', conditions: [{ field: 'labels', operator: 'some', value: 'bug' }] };
+      expect(evaluateRuleGroup(group, pullRequest)).toBe(false);
+    });
+
+    it('works inside nested groups', () => {
+      const group: RuleGroup = {
+        operator: 'OR',
+        conditions: [
+          { field: 'draft', operator: 'equals', value: true },
+          {
+            operator: 'AND',
+            conditions: [
+              {
+                field: 'labels',
+                operator: 'some',
+                value: { operator: 'AND', conditions: [{ field: 'name', operator: 'equals', value: 'docs' }] },
+              },
+            ],
+          },
+        ],
+      };
+      expect(evaluateRuleGroup(group, pullRequest)).toBe(true);
     });
   });
 

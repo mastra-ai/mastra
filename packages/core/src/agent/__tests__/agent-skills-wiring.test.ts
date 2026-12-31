@@ -182,6 +182,80 @@ describe('Agent-level skills wiring', () => {
       const allSystem = systemMsgs.join('\n');
       expect(allSystem).toContain('testing');
     });
+
+    it('lets the model read bundled references, scripts, and assets of a code-defined skill', async () => {
+      // 1x1 transparent PNG
+      const png = Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
+        'base64',
+      );
+      const reads = [
+        { skillName: 'release', path: 'references/checks/preflight.md' },
+        { skillName: 'release', path: 'scripts/publish.sh' },
+        { skillName: 'release', path: 'assets/logo.png' },
+      ];
+      const prompts: any[] = [];
+      const model = new MockLanguageModelV2({
+        doGenerate: async ({ prompt }) => {
+          prompts.push(prompt);
+          const first = prompts.length === 1;
+          return {
+            content: first
+              ? [
+                  { type: 'tool-call', toolCallId: 'activate', toolName: 'skill', input: '{"name":"release"}' },
+                  ...reads.map((input, i) => ({
+                    type: 'tool-call' as const,
+                    toolCallId: `read-${i}`,
+                    toolName: 'skill_read',
+                    input: JSON.stringify(input),
+                  })),
+                ]
+              : [{ type: 'text', text: 'done' }],
+            finishReason: first ? 'tool-calls' : 'stop',
+            usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+            rawCall: { rawPrompt: prompt, rawSettings: {} },
+            warnings: [],
+          };
+        },
+      });
+
+      const agent = new Agent({
+        id: 'inline-skill-files',
+        instructions: 'You release packages.',
+        model,
+        skills: [
+          createSkill({
+            name: 'release',
+            description: 'Publishes a release.',
+            instructions: 'Run the preflight checks, then publish.',
+            references: { 'checks/preflight.md': '# Preflight\n- changelog updated' },
+            scripts: { 'publish.sh': '#!/bin/sh\npnpm publish -r' },
+            assets: { 'logo.png': png },
+          }),
+        ],
+      });
+
+      await agent.generate('Ship it', { maxSteps: 2 });
+
+      const toolResults = new Map<string, any>(
+        prompts[1]
+          .filter((m: any) => m.role === 'tool')
+          .flatMap((m: any) => m.content)
+          .map((part: any) => [part.toolCallId, part.output]),
+      );
+      const activation = JSON.stringify(toolResults.get('activate'));
+      expect(activation).toContain('references/checks/preflight.md');
+      expect(activation).toContain('scripts/publish.sh');
+      expect(activation).toContain('assets/logo.png');
+      expect(JSON.stringify(toolResults.get('read-0'))).toContain('- changelog updated');
+      expect(JSON.stringify(toolResults.get('read-1'))).toContain('pnpm publish -r');
+      expect(toolResults.get('read-2')).toMatchObject({
+        type: 'content',
+        value: expect.arrayContaining([
+          expect.objectContaining({ type: 'media', mediaType: 'image/png', data: png.toString('base64') }),
+        ]),
+      });
+    });
   });
 
   describe('agent with both inline skills and workspace', () => {

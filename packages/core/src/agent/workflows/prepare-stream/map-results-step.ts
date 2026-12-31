@@ -2,30 +2,42 @@ import { APICallError } from '@internal/ai-sdk-v5';
 import { MastraFGAPermissions } from '../../../auth/ee';
 import type { MastraFGAPermissionInput } from '../../../auth/ee';
 import { MastraError, ErrorDomain, ErrorCategory } from '../../../error';
+import { providerErrorLogArgs, providerModelId, singleLineLogText } from '../../../error/provider-error';
 import { getModelMethodFromAgentMethod } from '../../../llm/model/model-method-from-agent';
 import type { ModelLoopStreamArgs, ModelMethodType } from '../../../llm/model/model.loop.types';
-import { CONTINUATION_STOP_CAUSE_KEY, DELEGATION_FAILURE_KEY } from '../../../loop/run-scope-keys';
+import {
+  CONTINUATION_STOP_CAUSE_KEY,
+  DELEGATION_FAILURE_KEY,
+  FAILED_STEP_USAGE_KEY,
+  UPSTREAM_ERROR_MODEL_KEY,
+} from '../../../loop/run-scope-keys';
 import { agentLoopTermination, executionFailureTermination } from '../../../loop/shared/execution-outcome';
-import { isMastraTimeoutError } from '../../../loop/timeout';
 import type { MastraMemory } from '../../../memory/memory';
-import { normalizeMessageHistoryConfig } from '../../../memory/message-history-config';
-import { isObservationalMemoryEnabled } from '../../../memory/types';
+import { isObservationalMemoryEnabled, parseMemoryRequestContext } from '../../../memory/types';
 import type { MemoryConfigInternal } from '../../../memory/types';
 import { createObservabilityContext } from '../../../observability';
 import type { Span, SpanType } from '../../../observability';
 import { compactStopReasonContext } from '../../../observability/outcome-schema';
 import { StructuredOutputProcessor } from '../../../processors';
-import type { OutputProcessorOrWorkflow } from '../../../processors';
-import { isProcessorWorkflow } from '../../../processors/is-processor-workflow';
-import type { MessageHistory } from '../../../processors/memory/message-history';
 import type { RequestContext } from '../../../request-context';
 import type { StepTripwireData, MastraOnFinishCallbackContext } from '../../../stream/types';
 import type { Step } from '../../../workflows/step';
 import type { InnerAgentExecutionOptions } from '../../agent.types';
-import { filterMessagesForPersistence } from '../../filter-messages-for-persistence';
 import type { MastraDBMessage, MessageList } from '../../message-list';
+import {
+  addRunHookUsage,
+  fireRunHooks,
+  runHookError,
+  runHookEventId,
+  runHookLevels,
+  runHookToolCalls,
+  runHookToolResults,
+  runHookUsage,
+} from '../../run-hooks';
+import type { RunHookEvent, RunHookUsage } from '../../run-hooks';
 import type { SaveQueueManager } from '../../save-queue';
 import { undoSavedResponseMessages } from '../../save-queue/undo-saved-response-messages';
+import { agentThreadStreamRuntime } from '../../thread-stream-runtime';
 import { getModelOutputForTripwire } from '../../trip-wire';
 import type { AgentMethodType } from '../../types';
 import { isSupportedLanguageModel } from '../../utils';
@@ -57,6 +69,8 @@ interface MapResultsStepOptions<OUTPUT = undefined> {
   saveQueueManager?: SaveQueueManager;
   authorizeMemory: (permission: MastraFGAPermissionInput, threadId: string) => Promise<void>;
   runScope: PrepareStreamRunScope<OUTPUT>;
+  /** The usage a resumed run had counted before it suspended, from its saved stream state. */
+  resumedUsage?: RunHookUsage;
 }
 
 export function createMapResultsStep<OUTPUT = undefined>({
@@ -76,6 +90,7 @@ export function createMapResultsStep<OUTPUT = undefined>({
   saveQueueManager,
   authorizeMemory,
   runScope,
+  resumedUsage,
 }: MapResultsStepOptions<OUTPUT>): Step<
   string,
   unknown,
@@ -98,6 +113,7 @@ export function createMapResultsStep<OUTPUT = undefined>({
     // Output only ever merges into the latest message, so that is the only earlier-turn message
     // snapshotted for undoSavedResponseMessages, after client tool output mapping has enriched it.
     let earlierTurnSnapshot: MastraDBMessage | undefined;
+    let onErrorReported = false;
 
     const ensureThreadExists = async () => {
       if (!memoryData.threadExists && !threadCreatedByStep && memory && memoryData.thread) {
@@ -113,43 +129,50 @@ export function createMapResultsStep<OUTPUT = undefined>({
       }
     };
 
-    // Configured output processors as resolved for this run, captured before execution so the
-    // total-timeout save sees the same selection the run used.
-    let configuredOutputProcessors: OutputProcessorOrWorkflow[] = [];
-
-    const saveInputAfterTotalTimeout = async () => {
-      if (!memory || !memoryData.thread?.id) return;
-      // Mirror the finish path: only a MessageHistory output processor saves the turn. An explicitly
-      // configured one always runs; memory adds one only when history is enabled and observational
-      // memory does not own the writes (see Memory.getOutputProcessors).
-      const effectiveConfig = memory.getMergedThreadConfig(memoryConfig);
-      if (effectiveConfig.readOnly) return;
-      const hasConfiguredProcessor = (id: string) =>
-        configuredOutputProcessors.some(p => !isProcessorWorkflow(p) && p.id === id);
-      const configuredHistory = configuredOutputProcessors.find(
-        p => !isProcessorWorkflow(p) && p.id === 'message-history',
-      ) as Partial<Pick<MessageHistory, 'persistMessages'>> | undefined;
-      const memoryAddsMessageHistory =
-        normalizeMessageHistoryConfig(effectiveConfig.lastMessages, effectiveConfig.messageHistory).enabled &&
-        !hasConfiguredProcessor('observational-memory') &&
-        !isObservationalMemoryEnabled(effectiveConfig.observationalMemory);
-      if (!configuredHistory && !memoryAddsMessageHistory) return;
-      // A custom processor using the message-history id replaces the built-in one, and the finish path
-      // only saves through it. Without persistMessages there is nothing equivalent to call here.
-      if (configuredHistory && typeof configuredHistory.persistMessages !== 'function') return;
-      const input = filterMessagesForPersistence(messageList.get.input.db());
-      if (input.length === 0) return;
-
-      await authorizeMemory(MastraFGAPermissions.MEMORY_WRITE, memoryData.thread.id);
-      const messages = messageList.transformMessagesForTranscript(input);
-      // A configured MessageHistory may use its own storage and creates its own thread there; save
-      // where the finish path would.
-      if (configuredHistory?.persistMessages) {
-        await configuredHistory.persistMessages({ messages, threadId: memoryData.thread.id, resourceId });
-        return;
-      }
-      await ensureThreadExists();
-      await memory.saveMessages({ messages, memoryConfig });
+    // Run hooks fire where the per-call callbacks do; this engine runs every step in this process.
+    const runHooks = runHookLevels(capabilities.mastra, capabilities.agent, requestContext);
+    const runHookEvent = (kind: string): RunHookEvent => ({
+      eventId: runHookEventId(runId, kind, globalThis.crypto.randomUUID()),
+      mastra: capabilities.mastra,
+      agentId,
+      runId,
+      threadId: memoryData.thread?.id ?? threadIdFromArgs,
+      resourceId,
+      requestContext,
+    });
+    // Undefined until a step is counted.
+    let runUsage: RunHookUsage | undefined = resumedUsage;
+    let errorReported = false;
+    let abortReported = false;
+    let abortReport: Promise<void> | undefined;
+    const reportAbort = async () => {
+      // A run that failed at its deadline ended there; a caller abort after that doesn't end it again.
+      if (abortReported || errorReported) return;
+      abortReported = true;
+      const event = { ...runHookEvent('abort'), eventId: runHookEventId(runId, 'abort') };
+      await fireRunHooks(runHooks, 'onAbort', event, capabilities.logger);
+    };
+    const reportError = async (error: unknown) => {
+      // A run the caller aborted ended there; a deadline its own onAbort outlasted doesn't fail it again.
+      if (errorReported || abortReported) return;
+      errorReported = true;
+      // The failed step's usage is added to runUsage only after onError returns. A step that
+      // reported no usage adds nothing; it must not leave earlier totals unknown.
+      const failedStepUsage = runHookUsage(runScope.get(FAILED_STEP_USAGE_KEY));
+      const totalUsage = Object.keys(failedStepUsage).length
+        ? addRunHookUsage(runUsage, failedStepUsage)
+        : (runUsage ?? {});
+      await fireRunHooks(
+        runHooks,
+        'onError',
+        {
+          ...runHookEvent('error'),
+          error: runHookError(error),
+          ...(Object.keys(failedStepUsage).length ? { usage: failedStepUsage } : {}),
+          totalUsage,
+        },
+        capabilities.logger,
+      );
     };
 
     const result = {
@@ -168,8 +191,15 @@ export function createMapResultsStep<OUTPUT = undefined>({
       messageList,
       onStepFinish: async (props: any) => {
         // When OM is enabled saving per step corrupts things because OM handles its own saving
+        // A call-level OM opt-in counts only if it is still on after merging with the Memory instance's config.
         const shouldSavePerStep =
-          options.savePerStep && !isObservationalMemoryEnabled(memoryConfig?.observationalMemory);
+          options.savePerStep &&
+          !(
+            isObservationalMemoryEnabled(memoryConfig?.observationalMemory) &&
+            isObservationalMemoryEnabled(
+              (memory ? memory.getMergedThreadConfig(memoryConfig) : memoryConfig)?.observationalMemory,
+            )
+          );
         if (shouldSavePerStep && !memoryConfig?.readOnly) {
           if (memoryData.thread?.id) {
             await authorizeMemory(MastraFGAPermissions.MEMORY_WRITE, memoryData.thread.id);
@@ -179,6 +209,27 @@ export function createMapResultsStep<OUTPUT = undefined>({
           if (saveQueueManager && memoryData.thread?.id) {
             await saveQueueManager.flushMessages(messageList, memoryData.thread.id, memoryConfig);
           }
+        }
+
+        const usage = runHookUsage(props.usage);
+        runUsage = addRunHookUsage(runUsage, usage);
+        // A failed step is reported by onError, which has already fired.
+        if (props.finishReason !== 'error') {
+          await fireRunHooks(
+            runHooks,
+            'onStepFinish',
+            {
+              ...runHookEvent('step-finish'),
+              finishReason: props.finishReason ?? 'unknown',
+              text: props.text ?? '',
+              toolCalls: runHookToolCalls(props.toolCalls),
+              toolResults: runHookToolResults(props.toolResults),
+              usage,
+              totalUsage: { ...runUsage },
+              ...(props.model && { model: { provider: props.model.provider, modelId: props.model.modelId } }),
+            },
+            capabilities.logger,
+          );
         }
 
         return options.onStepFinish?.({ ...props, runId });
@@ -287,21 +338,12 @@ export function createMapResultsStep<OUTPUT = undefined>({
     const latestMessage = messageList.get.all.db().at(-1);
     earlierTurnSnapshot = latestMessage?.role === 'assistant' ? structuredClone(latestMessage) : undefined;
 
-    // The total-timeout save needs the configured processors. Resolve them once
-    // and pass them on as overrides so a function-form resolver runs only once.
-    let outputProcessorOverrides = options.outputProcessors;
-    if (memory && memoryData.thread?.id && options.modelSettings?.timeout?.totalMs) {
-      configuredOutputProcessors =
-        options.outputProcessors ?? (await capabilities.agent.listConfiguredOutputProcessors(result.requestContext));
-      outputProcessorOverrides = configuredOutputProcessors;
-    }
-
     // Resolve output processors - overrides replace user-configured but auto-derived (memory) are kept
     let effectiveOutputProcessors = capabilities.outputProcessors
       ? typeof capabilities.outputProcessors === 'function'
         ? await capabilities.outputProcessors({
             requestContext: result.requestContext!,
-            overrides: outputProcessorOverrides,
+            overrides: options.outputProcessors,
           })
         : options.outputProcessors || capabilities.outputProcessors
       : options.outputProcessors || [];
@@ -397,6 +439,37 @@ export function createMapResultsStep<OUTPUT = undefined>({
       hideSignals: options.hideSignals,
       options: {
         ...(options.prepareStep && { prepareStep: options.prepareStep }),
+        // The deadline pass saves the turn through MessageHistory, so it needs write access. Check the
+        // thread MessageHistory will write to: it reads the request context first, and can save
+        // without a Memory instance or a thread option.
+        beforeDeadlineSave: async () => {
+          const memoryContext = parseMemoryRequestContext(requestContext);
+          // A read-only run saves nothing at the deadline. MessageHistory only reads the request
+          // context's config, so a per-run readOnly has to stop the pass here.
+          if (memoryConfig?.readOnly || memoryContext?.memoryConfig?.readOnly) return false;
+          // MessageHistory creates the request context's thread, but the saved rows keep the thread
+          // they were added under, so check every thread the pass can write. This is strict on purpose:
+          // a denial on any of them skips the whole save, even if another thread would have been allowed.
+          const threadIds = new Set(
+            [memoryContext?.thread?.id, memoryData.thread?.id, result.threadId].filter((id): id is string => !!id),
+          );
+          for (const threadId of threadIds) {
+            await authorizeMemory(MastraFGAPermissions.MEMORY_WRITE, threadId);
+          }
+        },
+        // Like the finish path, a tripwire at the deadline removes what was already saved. Undo from the
+        // deadline turn: it holds the streamed text a processor before the tripwire may have saved.
+        onDeadlineTripwire: (turn: MessageList) =>
+          undoSavedResponseMessages({
+            memory,
+            threadId: memoryData.thread?.id ?? threadIdFromArgs,
+            memoryConfig,
+            messageList: turn,
+            saveQueueManager,
+            earlierTurnSnapshot,
+            logger: capabilities.logger,
+            runId,
+          }),
         onFinish: async (payload: any, context?: MastraOnFinishCallbackContext) => {
           if (payload.finishReason === 'error') {
             const provider = payload.model?.provider;
@@ -424,12 +497,16 @@ export function createMapResultsStep<OUTPUT = undefined>({
             const isUpstreamError = APICallError.isInstance(error);
 
             if (isUpstreamError) {
-              capabilities.logger.error('Upstream LLM API error', {
-                error,
-                runId,
-                ...(provider && { provider }),
-                ...(modelId && { modelId }),
-              });
+              // The finish payload can still name the configured model after a step override.
+              const upstreamModel = runScope.get(UPSTREAM_ERROR_MODEL_KEY);
+              const failedModel = upstreamModel?.error === error ? upstreamModel : payload.model;
+              const providerInfo = failedModel?.provider ? ` from ${singleLineLogText(failedModel.provider, 100)}` : '';
+              const requestedModelId = providerModelId(error) ?? failedModel?.modelId;
+              const modelInfo = requestedModelId ? ` (model: ${singleLineLogText(requestedModelId, 100)})` : '';
+              capabilities.logger.error(
+                ...providerErrorLogArgs(`Upstream LLM API error${providerInfo}${modelInfo}`, error, runId),
+              );
+              capabilities.logger.debug('Upstream LLM API error details', { error, runId });
             } else {
               capabilities.logger.error('Error in agent stream', {
                 error,
@@ -443,6 +520,18 @@ export function createMapResultsStep<OUTPUT = undefined>({
             // root would orphan still-open descendants, and exporters that wait
             // for every span to finish (e.g. Datadog) retain the trace forever.
             agentSpan?.error({ error, ...executionFailureTermination(error), endTree: true });
+            await reportError(error);
+            // Failures after the model finished, like a memory save in an output processor, only arrive
+            // here. Report them to the caller unless onError already saw this run fail.
+            if (!onErrorReported) {
+              onErrorReported = true;
+              // A throwing caller callback must not replace the run's own failure.
+              try {
+                await options.onError?.({ error });
+              } catch (callbackError) {
+                capabilities.logger.error('onError callback threw', { error: callbackError });
+              }
+            }
             return;
           }
 
@@ -467,6 +556,17 @@ export function createMapResultsStep<OUTPUT = undefined>({
                 toolCallId: payload.toolCallId,
               },
             });
+            await fireRunHooks(
+              runHooks,
+              'onSuspend',
+              {
+                ...runHookEvent('suspend'),
+                toolCallId: payload.toolCallId,
+                toolName: payload.toolName,
+                kind: payload.suspendReason === 'tool-call-approval' ? 'approval' : 'suspend',
+              },
+              capabilities.logger,
+            );
             return;
           }
 
@@ -481,10 +581,14 @@ export function createMapResultsStep<OUTPUT = undefined>({
                 output: { status: 'aborted', reason: 'abort' },
               });
               // The aborted finish payload is synthetic; the caller already received onAbort.
+              // The run's stream ends here, past its deadline's reach, so it waits for the abort report.
+              await abortReport;
               return;
             }
 
             agentSpan?.end({ outcome: 'abort', stopReason: 'caller_cancelled', endTree: true });
+            // Aborted after its last step: no loop iteration is left to report it.
+            await reportAbort();
           } else {
             if (context?.outputResultTripwire) {
               await undoSavedResponseMessages({
@@ -533,7 +637,18 @@ export function createMapResultsStep<OUTPUT = undefined>({
                 // Only streaming runs can deliver a `data-thread-title` chunk; `generate()` returns JSON.
                 writer: modelMethodType === 'stream' ? context?.writer : undefined,
                 abortSignal: options.abortSignal,
-                onTitleGenerated: options.memory?.onTitleGenerated,
+                onTitleGenerated: async (title: string) => {
+                  const threadId = result.threadId;
+                  if (threadId) {
+                    await fireRunHooks(
+                      runHooks,
+                      'onTitleGenerated',
+                      { ...runHookEvent('title'), threadId, title },
+                      capabilities.logger,
+                    );
+                  }
+                  await options.memory?.onTitleGenerated?.(title);
+                },
                 waitUntil: options.serverless?.waitUntil,
               });
             } catch (e) {
@@ -557,6 +672,18 @@ export function createMapResultsStep<OUTPUT = undefined>({
 
               agentSpan?.error({ error: spanError, ...executionFailureTermination(spanError), endTree: true });
             }
+
+            await fireRunHooks(
+              runHooks,
+              'onFinish',
+              {
+                ...runHookEvent('finish'),
+                finishReason: payload.finishReason ?? 'unknown',
+                text: payload.text ?? '',
+                totalUsage: payload.totalUsage ? runHookUsage(payload.totalUsage) : (runUsage ?? {}),
+              },
+              capabilities.logger,
+            );
           }
 
           await options?.onFinish?.({
@@ -570,17 +697,7 @@ export function createMapResultsStep<OUTPUT = undefined>({
         onStepFinish: result.onStepFinish,
         onChunk: options.onChunk,
         onError: async ({ error }: { error: Error | string }) => {
-          // A run that hits `timeout.totalMs` ends without a `finish` chunk, so the output
-          // processors that normally persist the turn never run. Save the accepted user
-          // message; completed steps are only saved by `savePerStep`, and the unfinished
-          // step is never saved after the deadline.
-          if (isMastraTimeoutError(error) && error.timeoutType === 'total') {
-            try {
-              await saveInputAfterTotalTimeout();
-            } catch (e) {
-              capabilities.logger.error('Error saving memory after total timeout', { error: e, runId });
-            }
-          }
+          onErrorReported = true;
           const spanError = error instanceof Error ? error : new Error(String(error));
           // Record the failure without preempting model usage/output finalization.
           // The stream owner notifies tracing separately if no finish will follow.
@@ -589,10 +706,19 @@ export function createMapResultsStep<OUTPUT = undefined>({
             ...executionFailureTermination(error),
             endSpan: false,
           });
+          await reportError(error);
           await options.onError?.({ error });
         },
-        onAbort: options.onAbort,
+        onAbort: async (event: { steps: any[]; text?: string }) => {
+          // The loop also calls onAbort when the run's deadline passes; that run failed, and onError reports it.
+          // The run's deadline still runs while onAbort does, so a slow hook must not hold the run up.
+          if (options.abortSignal?.aborted) abortReport = reportAbort();
+          await options.onAbort?.(event);
+        },
         abortSignal: options.abortSignal,
+        stepOwner: options.stepOwner,
+        whileSavingReply: <T>(save: () => Promise<T>) =>
+          agentThreadStreamRuntime.whileSavingReply(options.stepOwner as AbortSignal | undefined, save),
       },
       activeTools: options.activeTools,
       structuredOutput: options.structuredOutput,

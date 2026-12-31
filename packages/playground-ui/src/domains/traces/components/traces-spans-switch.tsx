@@ -1,8 +1,9 @@
-import { ChartNoAxesGantt, MessagesSquare } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { Skeleton } from '@/ds/components/Skeleton';
 import { Tab, TabList, Tabs } from '@/ds/components/Tabs';
 import { Txt } from '@/ds/components/Txt';
+import { IconChatBubbles } from '@/ds/icons/central/IconChatBubbles';
+import { IconGanttChart } from '@/ds/icons/central/IconGanttChart';
 import { Icon } from '@/ds/icons/Icon';
 import { TraceIcon } from '@/ds/icons/TraceIcon';
 
@@ -12,8 +13,8 @@ const DEFAULT_VIEWS: ObservabilityView[] = ['traces', 'spans'];
 
 const VIEW_TABS: Record<ObservabilityView, { icon: ReactNode; label: string }> = {
   traces: { icon: <TraceIcon />, label: 'Traces' },
-  spans: { icon: <ChartNoAxesGantt />, label: 'Spans' },
-  threads: { icon: <MessagesSquare />, label: 'Threads' },
+  spans: { icon: <IconGanttChart />, label: 'Spans' },
+  threads: { icon: <IconChatBubbles />, label: 'Threads' },
 };
 
 export interface TracesSpansSwitchProps {
@@ -32,9 +33,7 @@ export function TracesSpansSwitch({ current, views = DEFAULT_VIEWS, onViewChange
           {views.map(view => (
             <Tab key={view} value={view}>
               <Icon size="xs">{VIEW_TABS[view].icon}</Icon>
-              <Txt variant="caption" className="text-inherit">
-                {VIEW_TABS[view].label}
-              </Txt>
+              <Txt variant="caption">{VIEW_TABS[view].label}</Txt>
             </Tab>
           ))}
         </TabList>
@@ -47,8 +46,8 @@ export function TracesSpansSwitch({ current, views = DEFAULT_VIEWS, onViewChange
 export function TracesSpansSwitchSkeleton() {
   return (
     <div role="status" aria-label="Loading views" className="flex min-h-control-md items-center gap-0.5">
-      <Skeleton className="h-control-md w-20 rounded-full" />
-      <Skeleton className="h-control-md w-20 rounded-full" />
+      <Skeleton shape="pill" className="h-control-md w-20" />
+      <Skeleton shape="pill" className="h-control-md w-20" />
     </div>
   );
 }

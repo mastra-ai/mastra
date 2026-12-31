@@ -1,0 +1,22 @@
+{
+  "on_http_request": [
+    {
+      "expressions": [
+        "!(req.url.scheme == 'https' && (req.method == 'GET' || (req.method == 'POST' && 'content-type' in req.headers && size(req.headers['content-type']) == 1 && req.headers['content-type'][0].matches('(?i)^application/vnd[.]mastra[.]approval[+]json$'))) && req.url.raw_path == req.url.path && req.url.path.matches('^/approvals/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/(approve|decline)$'))"
+      ],
+      "actions": [
+        {
+          "type": "custom-response",
+          "config": {
+            "status_code": 404,
+            "body": "Not found",
+            "headers": {
+              "content-type": "text/plain; charset=utf-8",
+              "cache-control": "no-store"
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

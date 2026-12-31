@@ -256,6 +256,7 @@ export function createMultipartTestSuite(config: MultipartTestSuiteConfig) {
                   'registeredTools',
                   'routePrefix',
                   'request',
+                  'waitUntil',
                 ].includes(k),
             ),
           };
@@ -381,6 +382,7 @@ export function createMultipartTestSuite(config: MultipartTestSuiteConfig) {
                   'registeredTools',
                   'routePrefix',
                   'request',
+                  'waitUntil',
                 ].includes(k),
             ),
           };

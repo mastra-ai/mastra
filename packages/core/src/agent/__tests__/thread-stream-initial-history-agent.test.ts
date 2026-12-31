@@ -3,7 +3,7 @@
  * and a retaining pubsub: stored history must cover everything a finished run
  * published, so nothing from it replays after the `thread-history` chunk.
  */
-import { afterEach, describe, expect, expectTypeOf, it } from 'vitest';
+import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { z } from 'zod/v4';
 
 import { Mastra } from '../../mastra';
@@ -20,10 +20,13 @@ const usage = { inputTokens: 1, outputTokens: 1, totalTokens: 2 };
 const threadId = 'history-agent-thread';
 const resourceId = 'history-agent-user';
 
+const OVERLOADED = 'The model is overloaded, try again later';
+
 function model() {
   return new MockLanguageModelV2({
     doStream: async ({ prompt }) => {
       const text = JSON.stringify(prompt);
+      if (text.includes('fail please')) throw new Error(OVERLOADED);
       const callTool = text.includes('use the tool') && !text.includes('"type":"tool-result"');
       const parts = callTool
         ? [
@@ -81,21 +84,24 @@ async function drain(stream: { fullStream: AsyncIterable<any> }) {
   return types;
 }
 
-async function historyThenParts(
+async function historyThenChunks(
   agent: Agent<any, any, any, any>,
   withInitialHistory: boolean | { perPage?: number } = true,
   withRunStatus = true,
 ) {
   const subscription = await agent.subscribeToThread({ threadId, resourceId, withInitialHistory, withRunStatus });
-  const types: string[] = [];
+  const chunks: Array<{ type: string; runId?: string; payload?: any }> = [];
   const consumed = (async () => {
-    for await (const chunk of subscription.stream) types.push((chunk as { type: string }).type);
+    for await (const chunk of subscription.stream) chunks.push(chunk as (typeof chunks)[number]);
   })();
   await nextTicks(20);
   subscription.unsubscribe();
   await consumed;
-  return types;
+  return chunks;
 }
+
+const historyThenParts = async (...args: Parameters<typeof historyThenChunks>) =>
+  (await historyThenChunks(...args)).map(chunk => chunk.type);
 
 afterEach(() => {
   agentThreadStreamRuntime.resetForTests();
@@ -160,6 +166,87 @@ describe.each([
     expect(await historyThenParts(agent, { perPage: 1 })).toEqual([
       'thread-history',
       'thread-run-status',
+      'thread-run-status',
+    ]);
+  });
+
+  // A phone that lost its network while a reply failed reopens the thread stream once it is back: the outcome alone
+  // said the reply failed, not why, so the app could only show a failed reply, never what to do about it.
+  it('tells a subscriber that reopens after a run failed why it failed, then its outcome', async () => {
+    const { agent } = setup(delayBacklog);
+    const failed = await agent.stream('fail please', { memory, maxRetries: 0 });
+    await drain(failed);
+
+    const chunks = await historyThenChunks(agent);
+
+    expect(chunks.map(chunk => chunk.type)).toEqual(['thread-history', 'error', 'thread-run-status']);
+    expect(chunks[1]).toMatchObject({ runId: failed.runId });
+    expect(String(chunks[1]!.payload.error?.message ?? chunks[1]!.payload.error)).toContain(OVERLOADED);
+    expect(chunks[2]).toMatchObject({ runId: failed.runId, payload: { status: 'failed' } });
+  });
+
+  // Core trims a failed run's unsaved output 30 seconds after it ends and keeps only its outcome. A phone offline for
+  // longer, or a stream reopened after a minute of silence, reopened after that: it learned the reply failed, not why.
+  it('tells a subscriber that reopens once the failed run output was trimmed why it failed', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const { agent, pubsub } = setup(delayBacklog);
+      const failed = await agent.stream('fail please', { memory, maxRetries: 0 });
+      await drain(failed);
+
+      await vi.advanceTimersByTimeAsync(31_000);
+      const retained = pubsub.retainedTopics().flatMap(topic => pubsub.retainedEvents(topic));
+      expect(
+        retained.filter(event => event.data?.type === 'stream-part' && event.data?.runId === failed.runId),
+      ).toEqual([]);
+      const chunks = await historyThenChunks(agent);
+
+      expect(chunks.map(chunk => chunk.type)).toEqual(['thread-history', 'error', 'thread-run-status']);
+      expect(chunks[1]).toMatchObject({ runId: failed.runId });
+      expect(JSON.stringify(chunks[1]!.payload)).toContain(OVERLOADED);
+      expect(chunks[2]).toMatchObject({ runId: failed.runId, payload: { status: 'failed' } });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('tells a subscriber that followed the run live why it failed only once', async () => {
+    const { agent } = setup(delayBacklog);
+    const subscription = await agent.subscribeToThread({ threadId, resourceId, withRunStatus: true });
+    const types: string[] = [];
+    const consumed = (async () => {
+      for await (const chunk of subscription.stream) types.push((chunk as { type: string }).type);
+    })();
+    await nextTicks(5);
+
+    await drain(await agent.stream('fail please', { memory, maxRetries: 0 }));
+    await nextTicks(20);
+    subscription.unsubscribe();
+    await consumed;
+
+    expect(types.filter(type => type === 'error')).toHaveLength(1);
+    expect(types.at(-1)).toBe('thread-run-status');
+  });
+
+  it('tells why a run failed only once to a subscriber that reopens without history', async () => {
+    const { agent } = setup(delayBacklog);
+    await drain(await agent.stream('fail please', { memory, maxRetries: 0 }));
+
+    const types = await historyThenParts(agent, false);
+
+    expect(types.filter(type => type === 'error')).toHaveLength(1);
+    expect(types.at(-1)).toBe('thread-run-status');
+  });
+
+  it('replays nothing else of a failed run than why it failed', async () => {
+    const { agent } = setup(delayBacklog);
+    await drain(await agent.stream('hello', { memory }));
+    await drain(await agent.stream('fail please', { memory, maxRetries: 0 }));
+
+    expect(await historyThenParts(agent)).toEqual([
+      'thread-history',
+      'thread-run-status',
+      'error',
       'thread-run-status',
     ]);
   });

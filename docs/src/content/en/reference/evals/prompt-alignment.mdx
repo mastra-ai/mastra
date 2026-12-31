@@ -15,58 +15,58 @@ The `createPromptAlignmentScorerLLM()` function creates a scorer that evaluates 
 
 <PropertiesTable
   content={[
-  {
-    name: 'model',
-    type: 'MastraModelConfig',
-    description: 'The language model to use for evaluating prompt-response alignment',
-    required: true,
-  },
-  {
-    name: 'options',
-    type: 'PromptAlignmentOptions',
-    description: 'Configuration options for the scorer',
-    required: false,
-    children: [
-      {
-        name: 'scale',
-        type: 'number',
-        description: 'Scale factor to multiply the final score (default: 1)',
-        required: false,
-      },
-      {
-        name: 'evaluationMode',
-        type: "'user' | 'system' | 'both'",
-        description:
-          "Evaluation mode - 'user' evaluates user prompt alignment only, 'system' evaluates system compliance only, 'both' evaluates both with weighted scoring (default: 'both')",
-        required: false,
-      },
-      {
-        name: 'includeConversationHistory',
-        type: 'boolean | { maxMessages?: number }',
-        description:
-          'Include prior conversation turns from the agent memory in the judge prompt so short replies are scored in context (default: false). Pass an object to cap how many recent messages are included (default: 10). Only applies to agent runs that carry remembered messages.',
-        required: false,
-      },
-    ],
-  },
-]}
+    {
+      name: 'model',
+      type: 'MastraModelConfig',
+      description: 'The language model to use for evaluating prompt-response alignment',
+      required: true,
+    },
+    {
+      name: 'options',
+      type: 'PromptAlignmentOptions',
+      description: 'Configuration options for the scorer',
+      required: false,
+      children: [
+        {
+          name: 'scale',
+          type: 'number',
+          description: 'Scale factor to multiply the final score (default: 1)',
+          required: false,
+        },
+        {
+          name: 'evaluationMode',
+          type: "'user' | 'system' | 'both'",
+          description:
+            "Evaluation mode - 'user' evaluates user prompt alignment only, 'system' evaluates system compliance only, 'both' evaluates both with weighted scoring (default: 'both')",
+          required: false,
+        },
+        {
+          name: 'includeConversationHistory',
+          type: 'boolean | { maxMessages?: number }',
+          description:
+            'Include prior conversation turns from the agent memory in the judge prompt so short replies are scored in context (default: false). Pass an object to cap how many recent messages are included (default: 10). Only applies to agent runs that carry remembered messages.',
+          required: false,
+        },
+      ],
+    },
+  ]}
 />
 
 ## `.run()` returns
 
 <PropertiesTable
   content={[
-  {
-    name: 'score',
-    type: 'number',
-    description: 'Multi-dimensional alignment score between 0 and scale (default 0-1)',
-  },
-  {
-    name: 'reason',
-    type: 'string',
-    description: 'Human-readable explanation of the prompt alignment evaluation with detailed breakdown',
-  },
-]}
+    {
+      name: 'score',
+      type: 'number',
+      description: 'Multi-dimensional alignment score between 0 and scale (default 0-1)',
+    },
+    {
+      name: 'reason',
+      type: 'string',
+      description: 'Human-readable explanation of the prompt alignment evaluation with detailed breakdown',
+    },
+  ]}
 />
 
 `.run()` returns a result in the following shape:
@@ -115,7 +115,7 @@ You can customize the Prompt Alignment Scorer by adjusting the scale parameter a
 
 ```typescript
 const scorer = createPromptAlignmentScorerLLM({
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   options: {
     scale: 10, // Score from 0-10 instead of 0-1
     evaluationMode: 'both', // 'user', 'system', or 'both' (default)
@@ -131,7 +131,7 @@ Set `includeConversationHistory` to give the judge the prior turns from the agen
 
 ```typescript
 const scorer = createPromptAlignmentScorerLLM({
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   options: {
     evaluationMode: 'user',
     includeConversationHistory: { maxMessages: 6 }, // or `true` for the last 10 messages
@@ -141,11 +141,11 @@ const scorer = createPromptAlignmentScorerLLM({
 
 This only affects agent runs, where the scorer receives the remembered messages. Runs scored from a plain prompt string are unchanged.
 
-### Multi-Dimensional Analysis
+### Multi-dimensional analysis
 
 Prompt Alignment evaluates responses across four key dimensions with weighted scoring that adapts based on the evaluation mode:
 
-#### User Mode ('user')
+#### User mode ('user')
 
 Evaluates alignment with user prompts only:
 
@@ -154,7 +154,7 @@ Evaluates alignment with user prompts only:
 1. **Completeness** (20% weight): Whether the response is detailed for user needs
 1. **Response Appropriateness** (10% weight): If format and tone match user expectations
 
-#### System Mode ('system')
+#### System mode ('system')
 
 Evaluates compliance with system guidelines only:
 
@@ -163,7 +163,7 @@ Evaluates compliance with system guidelines only:
 1. **Completeness** (15% weight): Whether the response adheres to all system rules
 1. **Response Appropriateness** (15% weight): If format and tone match system specifications
 
-#### Both Mode ('both' - default)
+#### Both mode ('both' - default)
 
 Evaluates user and system alignment together in a single analysis:
 
@@ -171,11 +171,11 @@ Evaluates user and system alignment together in a single analysis:
 - The resulting dimension scores are combined using the user mode weights
 - The scorer computes no separate system score, so the result isn't a blend of user mode and system mode scores
 
-### Scoring Formula
+### Scoring formula
 
 **User Mode:**
 
-```
+```text
 Weighted Score = (intent_score × 0.4) + (requirements_score × 0.3) +
                  (completeness_score × 0.2) + (appropriateness_score × 0.1)
 Final Score = Weighted Score × scale
@@ -183,7 +183,7 @@ Final Score = Weighted Score × scale
 
 **System Mode:**
 
-```
+```text
 Weighted Score = (intent_score × 0.35) + (requirements_score × 0.35) +
                  (completeness_score × 0.15) + (appropriateness_score × 0.15)
 Final Score = Weighted Score × scale
@@ -191,7 +191,7 @@ Final Score = Weighted Score × scale
 
 **Both Mode (default):**
 
-```
+```text
 Weighted Score = (intent_score × 0.4) + (requirements_score × 0.3) +
                  (completeness_score × 0.2) + (appropriateness_score × 0.1)
 Final Score = Weighted Score × scale
@@ -205,16 +205,16 @@ In both mode, each dimension score comes from the combined analysis of the user 
 - **System Mode**: Balances behavioral compliance (35%) and constraints (35%) equally
 - **Both Mode**: Uses the user mode weights over a combined analysis, so user needs stay primary while system guidelines are still assessed
 
-### Score Interpretation
+### Score interpretation
 
-- **0.9-1.0** = Excellent alignment across all dimensions
-- **0.8-0.9** = Very good alignment with minor gaps
+- **0.9-1.0** = Strong alignment across all dimensions
+- **0.8-0.9** = Good alignment with minor gaps
 - **0.7-0.8** = Good alignment but missing some requirements or completeness
 - **0.6-0.7** = Moderate alignment with noticeable gaps
 - **0.4-0.6** = Poor alignment with substantial issues
-- **0.0-0.4** = Very poor alignment, response doesn't address the prompt effectively
+- **0.0-0.4** = Poor alignment, response doesn't address the prompt
 
-### When to Use Each Mode
+### When to use each mode
 
 **User Mode (`'user'`)** - Use when:
 
@@ -237,7 +237,7 @@ In both mode, each dimension score comes from the combined analysis of the user 
 
 ## Common use cases
 
-### Code Generation Evaluation
+### Code generation evaluation
 
 Ideal for evaluating:
 
@@ -253,7 +253,7 @@ const codePrompt = 'Create a REST API endpoint with authentication and rate limi
 // completeness (full implementation), format (code structure)
 ```
 
-### Instruction Following Assessment
+### Instruction following assessment
 
 Perfect for:
 
@@ -269,7 +269,7 @@ const taskPrompt =
 // Scorer tracks each requirement individually and provides detailed breakdown
 ```
 
-### Content Format Validation
+### Content format validation
 
 Useful for:
 
@@ -285,7 +285,7 @@ const formatPrompt =
 // Scorer evaluates content accuracy AND format compliance
 ```
 
-### Agent Response Quality
+### Agent response quality
 
 Measure how well your AI agents follow user instructions:
 
@@ -294,31 +294,31 @@ const agent = new Agent({
   id: 'coding-assistant',
   name: 'CodingAssistant',
   instructions: 'You are a helpful coding assistant. Always provide working code examples.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
 })
 
 // Evaluate comprehensive alignment (default)
 const scorer = createPromptAlignmentScorerLLM({
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   options: { evaluationMode: 'both' }, // Evaluates both user intent and system guidelines
 })
 
 // Evaluate just user satisfaction
 const userScorer = createPromptAlignmentScorerLLM({
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   options: { evaluationMode: 'user' }, // Focus only on user request fulfillment
 })
 
 // Evaluate system compliance
 const systemScorer = createPromptAlignmentScorerLLM({
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   options: { evaluationMode: 'system' }, // Check adherence to system instructions
 })
 
 const result = await scorer.run(agentRun)
 ```
 
-### Prompt Engineering Optimization
+### Prompt engineering optimization
 
 Test different prompts to improve alignment:
 
@@ -336,7 +336,7 @@ for (const prompt of prompts) {
 }
 ```
 
-### Multi-Agent System Evaluation
+### Multi-agent system evaluation
 
 Compare different agents or models:
 
@@ -357,13 +357,13 @@ for (const agent of agents) {
 
 ## Examples
 
-### Basic Configuration
+### Basic configuration
 
 ```typescript
 import { createPromptAlignmentScorerLLM } from '@mastra/evals/scorers/prebuilt'
 
 const scorer = createPromptAlignmentScorerLLM({
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
 })
 
 // Evaluate a code generation task
@@ -387,12 +387,12 @@ const result = await scorer.run({
 // Result: { score: 0.95, reason: "Excellent alignment - function addresses intent, includes error handling..." }
 ```
 
-### Custom Configuration Examples
+### Custom configuration examples
 
 ```typescript
 // Configure scale and evaluation mode
 const scorer = createPromptAlignmentScorerLLM({
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   options: {
     scale: 10, // Score from 0-10 instead of 0-1
     evaluationMode: 'both', // 'user', 'system', or 'both' (default)
@@ -401,13 +401,13 @@ const scorer = createPromptAlignmentScorerLLM({
 
 // User-only evaluation - focus on user satisfaction
 const userScorer = createPromptAlignmentScorerLLM({
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   options: { evaluationMode: 'user' },
 })
 
 // System-only evaluation - focus on compliance
 const systemScorer = createPromptAlignmentScorerLLM({
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   options: { evaluationMode: 'system' },
 })
 
@@ -415,7 +415,7 @@ const result = await scorer.run(testRun)
 // Result: { score: 8.5, reason: "Score: 8.5 out of 10 - Good alignment with both user intent and system guidelines..." }
 ```
 
-### Format-Specific Evaluation
+### Format-specific evaluation
 
 ```typescript
 // Evaluate bullet point formatting
@@ -434,7 +434,7 @@ const result = await scorer.run({
 // Result: Lower appropriateness score due to format mismatch (paragraph vs bullet points)
 ```
 
-### Excellent alignment example
+### Strong alignment example
 
 In this example, the response fully addresses the user's prompt with all requirements met.
 
@@ -442,7 +442,7 @@ In this example, the response fully addresses the user's prompt with all require
 import { createPromptAlignmentScorerLLM } from '@mastra/evals/scorers/prebuilt'
 
 const scorer = createPromptAlignmentScorerLLM({
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
 })
 
 const inputMessages = [
@@ -471,7 +471,7 @@ const result = await scorer.run({
 console.log(result)
 ```
 
-### Excellent alignment output
+### Strong alignment output
 
 In this example, the response receives a high score because it provides the requested Python factorial function with error handling for negative numbers.
 
@@ -490,7 +490,7 @@ In this example, the response addresses the core intent but misses some requirem
 import { createPromptAlignmentScorerLLM } from '@mastra/evals/scorers/prebuilt'
 
 const scorer = createPromptAlignmentScorerLLM({
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
 })
 
 const inputMessages = [
@@ -531,7 +531,7 @@ In this example, the response fails to address the user's specific requirements.
 import { createPromptAlignmentScorerLLM } from '@mastra/evals/scorers/prebuilt'
 
 const scorer = createPromptAlignmentScorerLLM({
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
 })
 
 const inputMessages = [
@@ -567,15 +567,15 @@ The output receives a low score because it only partially fulfills the requireme
 }
 ```
 
-### Evaluation Mode Examples
+### Evaluation mode examples
 
-#### User Mode - Focus on User Prompt Only
+#### User mode - focus on user prompt only
 
 Evaluates how well the response addresses the user's request, ignoring system instructions:
 
 ```typescript title="src/example-user-mode.ts"
 const scorer = createPromptAlignmentScorerLLM({
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   options: { evaluationMode: 'user' },
 })
 
@@ -601,13 +601,13 @@ const result = await scorer.run({
 // Scores high for addressing user request, even without Python code
 ```
 
-#### System Mode - Focus on System Guidelines Only
+#### System mode - focus on system guidelines only
 
 Evaluates compliance with system behavioral guidelines and constraints:
 
 ```typescript title="src/example-system-mode.ts"
 const scorer = createPromptAlignmentScorerLLM({
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   options: { evaluationMode: 'system' },
 })
 
@@ -633,13 +633,13 @@ const result = await scorer.run({
 // Evaluates politeness, conciseness, and example provision
 ```
 
-#### Both Mode - Combined Evaluation (Default)
+#### Both mode - combined evaluation (default)
 
 Evaluates user intent fulfillment and system compliance together in a single analysis:
 
 ```typescript title="src/example-both-mode.ts"
 const scorer = createPromptAlignmentScorerLLM({
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   options: { evaluationMode: 'both' }, // This is the default
 })
 

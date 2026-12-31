@@ -6,6 +6,7 @@ export default defineConfig({
     'src/index.ts',
     'src/build/index.ts',
     'src/server/index.ts',
+    'src/server/shutdown.ts',
     'src/services/index.ts',
     'src/bundler/index.ts',
     'src/build/analyze.ts',
@@ -19,7 +20,6 @@ export default defineConfig({
   clean: true,
   dts: false,
   treeshake: true,
-  sourcemap: true,
   deps: {
     alwaysBundle: [
       '@hono/node-server',

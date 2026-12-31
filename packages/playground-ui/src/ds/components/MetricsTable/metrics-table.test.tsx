@@ -184,6 +184,64 @@ describe('MetricsTable', () => {
     expect(screen.queryByRole('button', { name: /About/ })).toBeNull();
   });
 
+  describe("a host's header actions", () => {
+    const withActions = (onSettings: (column: string) => void = () => {}): MetricsTableColumn<Row>[] =>
+      columns.map(column => ({
+        ...column,
+        headerActions: (
+          <button type="button" aria-label={`${column.header} settings`} onClick={() => onSettings(column.id)}>
+            ⚙
+          </button>
+        ),
+      }));
+    const buttonsIn = (header: string) =>
+      within(screen.getByRole('columnheader', { name: new RegExp(header) }))
+        .getAllByRole('button')
+        .map(b => b.getAttribute('aria-label') ?? b.textContent);
+
+    it('sits after the label, or before it in a figures column so the label stays over the values', () => {
+      render(<MetricsTable columns={withActions()} rows={rows} getRowKey={r => r.name} />);
+      // DOM order is reading and Tab order, so it matches what's on screen.
+      expect(buttonsIn('Model')).toEqual(['Model', 'Model settings']);
+      expect(buttonsIn('Spend')).toEqual(['Spend settings', 'Spend']);
+    });
+
+    it("runs the host's action without sorting, and the label still sorts", () => {
+      const onSettings = vi.fn();
+      const onSortChange = vi.fn();
+      render(
+        <MetricsTable
+          columns={withActions(onSettings)}
+          rows={rows}
+          getRowKey={r => r.name}
+          onSortChange={onSortChange}
+        />,
+      );
+      const spend = () => screen.getByRole('columnheader', { name: /Spend/ });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Spend settings' }));
+      expect(onSettings).toHaveBeenCalledWith('spend');
+      expect(onSortChange).not.toHaveBeenCalled();
+      expect(names()).toEqual(['gpt-5', 'claude-sonnet-4.5', 'gemini-2.5-pro']);
+      expect(spend().hasAttribute('aria-sort')).toBe(false);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Spend' }));
+      expect(onSortChange).toHaveBeenCalledWith({ column: 'spend', direction: 'desc' });
+      expect(names()).toEqual(['claude-sonnet-4.5', 'gpt-5', 'gemini-2.5-pro']);
+      expect(spend().getAttribute('aria-sort')).toBe('descending');
+    });
+
+    it('leaves the header of a column without one as it was', () => {
+      const [model] = withActions();
+      render(<MetricsTable columns={[model, columns[1]]} rows={rows} getRowKey={r => r.name} />);
+      const mixed = screen.getByRole('columnheader', { name: 'Spend' }).outerHTML;
+      cleanup();
+
+      render(<MetricsTable columns={columns} rows={rows} getRowKey={r => r.name} />);
+      expect(screen.getByRole('columnheader', { name: 'Spend' }).outerHTML).toBe(mixed);
+    });
+  });
+
   it('highlights the active row', () => {
     render(
       <MetricsTable columns={columns} rows={rows} getRowKey={r => r.name} isRowActive={r => r.name === 'gpt-5'} />,

@@ -489,6 +489,121 @@ describe('Mastra Studio "studioBase" functionality', () => {
     });
   });
 
+  describe('unmatched /web JSON requests (#30943)', () => {
+    // Factory mounts optional JSON APIs under /web and only when credentials exist. An unmatched
+    // /web GET that explicitly accepts JSON must not fall through to the Studio/welcome HTML catch-all
+    // (a false 200), so the client sees a 404 and hides the unavailable feature instead of retrying.
+    it('returns 404 instead of HTML for unmatched /web JSON GETs under the root studio base', async () => {
+      vi.mocked(mockMastra.getServer).mockReturnValue({});
+      const app = await createHonoServer(mockMastra, { tools: {}, studio: true });
+
+      for (const path of ['/web', '/web/integrations/platform/jira/connections']) {
+        const response = await app.request(path, { headers: { Accept: 'application/json' } });
+        expect(response.status).toBe(404);
+        expect(response.headers.get('Content-Type') ?? '').not.toContain('text/html');
+        const body = await response.text();
+        expect(body).not.toContain('Welcome to Mastra');
+        expect(body).not.toContain('<!DOCTYPE html>');
+      }
+    });
+
+    it('returns 404 instead of HTML for unmatched /web JSON GETs under a non-root studio base', async () => {
+      // With studioBase '/studio', unmatched /web would otherwise serve the welcome HTML branch.
+      vi.mocked(mockMastra.getServer).mockReturnValue({ studioBase: '/studio' });
+      const app = await createHonoServer(mockMastra, { tools: {}, studio: true });
+
+      for (const path of ['/web', '/web/integrations/platform/jira/connections']) {
+        const response = await app.request(path, { headers: { Accept: 'application/json' } });
+        expect(response.status).toBe(404);
+        expect(response.headers.get('Content-Type') ?? '').not.toContain('text/html');
+      }
+    });
+
+    it.each([
+      { accept: 'application/json', desc: 'plain JSON' },
+      { accept: 'Application/JSON', desc: 'JSON with different casing' },
+      { accept: 'application/json; charset=utf-8', desc: 'JSON with a parameter' },
+      { accept: 'application/json;q=0.9', desc: 'JSON with a positive quality' },
+      { accept: 'text/html, application/json;q=0.5', desc: 'HTML alongside acceptable JSON' },
+      {
+        accept: 'application/json;profile="x;q=0;y"',
+        desc: 'JSON whose quoted parameter contains q=0',
+      },
+      {
+        accept: 'text/html;profile="x, application/json, y", application/json',
+        desc: 'a real JSON range after a quoted one',
+      },
+    ])('returns 404 for an unmatched /web request with $desc', async ({ accept }) => {
+      vi.mocked(mockMastra.getServer).mockReturnValue({ studioBase: '/studio' });
+      const app = await createHonoServer(mockMastra, { tools: {}, studio: true });
+
+      const response = await app.request('/web', { headers: { Accept: accept } });
+      expect(response.status).toBe(404);
+      expect(response.headers.get('Content-Type') ?? '').not.toContain('text/html');
+      expect(await response.text()).not.toContain('Welcome to Mastra');
+    });
+
+    it.each([
+      { accept: 'text/html', desc: 'HTML only' },
+      { accept: '*/*', desc: 'a wildcard' },
+      { accept: 'text/html, application/json;q=0', desc: 'HTML alongside JSON rejected with q=0' },
+      { accept: 'application/json-seq', desc: 'the distinct application/json-seq media type' },
+      {
+        accept: 'text/html;profile="x, application/json, y"',
+        desc: 'HTML whose quoted parameter contains a JSON range',
+      },
+      {
+        accept: 'text/html;profile="x, application/json',
+        desc: 'HTML with an unterminated quoted parameter',
+      },
+    ])('keeps the HTML fallback for an unmatched /web request with $desc', async ({ accept }) => {
+      // Only an explicit application/json media range may skip the HTML fallback: wildcards, a
+      // rejected (q=0) JSON range, lookalike media types and quoted parameter values that merely
+      // contain `application/json` must still reach the Studio/welcome HTML.
+      vi.mocked(mockMastra.getServer).mockReturnValue({ studioBase: '/studio' });
+      const app = await createHonoServer(mockMastra, { tools: {}, studio: true });
+
+      const response = await app.request('/web', { headers: { Accept: accept } });
+      expect(response.status).toBe(200);
+      expect(response.headers.get('Content-Type')).toBe('text/html');
+      expect(await response.text()).toContain('Welcome to Mastra');
+    });
+
+    it('still serves HTML for an unmatched /web browser request without a JSON Accept', async () => {
+      vi.mocked(mockMastra.getServer).mockReturnValue({ studioBase: '/studio' });
+      const app = await createHonoServer(mockMastra, { tools: {}, studio: true });
+
+      const response = await app.request('/web', { headers: { Accept: 'text/html' } });
+      expect(response.status).toBe(200);
+      expect(response.headers.get('Content-Type')).toBe('text/html');
+      expect(await response.text()).toContain('Welcome to Mastra');
+    });
+
+    it('classifies a long, delimiter-heavy Accept header without stalling', async () => {
+      // The Accept header is client-controlled, so the quoted-string scan has to stay linear. This
+      // header is a few dozen kilobytes of ranges whose quoted parameters are packed with the very
+      // delimiters the parser splits on; a quadratic split would not finish inside the timeout.
+      vi.mocked(mockMastra.getServer).mockReturnValue({ studioBase: '/studio' });
+      const app = await createHonoServer(mockMastra, { tools: {}, studio: true });
+
+      const quotedNoise = `text/html;profile="${'x, y; q=0, '.repeat(200)}"`;
+      const accept = `${Array.from({ length: 20 }, () => quotedNoise).join(', ')}, application/json`;
+
+      const response = await app.request('/web', { headers: { Accept: accept } });
+      expect(response.status).toBe(404);
+      expect(response.headers.get('Content-Type') ?? '').not.toContain('text/html');
+    }, 15_000);
+
+    it('does not treat /webhooks as a /web JSON API path', async () => {
+      vi.mocked(mockMastra.getServer).mockReturnValue({ studioBase: '/studio' });
+      const app = await createHonoServer(mockMastra, { tools: {}, studio: true });
+
+      const response = await app.request('/webhooks', { headers: { Accept: 'application/json' } });
+      expect(response.status).toBe(200);
+      expect(response.headers.get('Content-Type')).toBe('text/html');
+    });
+  });
+
   describe('Deep nested studioBase paths', () => {
     it('should handle deep nested studioBase paths with studioBase tag replacement', async () => {
       vi.mocked(mockMastra.getServer).mockReturnValue({ studioBase: '/studio/v1/app' });

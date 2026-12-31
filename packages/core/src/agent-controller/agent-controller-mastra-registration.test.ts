@@ -75,6 +75,21 @@ describe('AgentController ↔ Mastra registration', () => {
     expect(agent).toBeDefined();
   });
 
+  it('keeps backing agents off the parent Mastra when registerAgents is false', async () => {
+    const storage = new InMemoryStore();
+    const agent = createTestAgent();
+    const controller = createTestController({ agent, storage, registerAgents: false });
+    const mastra = new Mastra({ logger: false, storage, agentControllers: { code: controller } });
+
+    await controller.init();
+    const session = await controller.createSession({ id: 'test-session', ownerId: 'test-owner' });
+    await session.thread.create();
+
+    expect(mastra.listAgents()).toEqual({});
+    expect(() => mastra.getAgentById('test-agent')).toThrow();
+    expect(agent.getMastraInstance()).toBe(mastra);
+  });
+
   it("keeps an application's agent on the application's pubsub when a standalone controller takes it", async () => {
     const agent = createTestAgent();
     const app = new Mastra({ logger: false, agents: { agent }, pubsub: new EventEmitterPubSub() });
@@ -165,6 +180,31 @@ describe('AgentController ↔ Mastra registration', () => {
     expect(mastra.getAgentController('code')).toBeUndefined();
     expect(mastra.getAgentControllerById('code-controller')).toBeUndefined();
     expect(mastra.listAgentControllers()).toEqual({});
+  });
+
+  it('does not resolve inherited Object.prototype names as controllers', () => {
+    const controller = createTestController({ id: 'code-controller', storage: new InMemoryStore() });
+    const mastra = new Mastra({ agentControllers: { code: controller } });
+
+    for (const key of ['toString', 'constructor', 'hasOwnProperty', '__proto__']) {
+      expect(mastra.getAgentController(key)).toBeUndefined();
+      expect(mastra.getAgentControllerById(key)).toBeUndefined();
+      expect(mastra.getHarness(key)).toBeUndefined();
+    }
+
+    // Registered keys and ids keep resolving.
+    expect(mastra.getAgentController('code')).toBe(controller);
+    expect(mastra.getAgentControllerById('code-controller')).toBe(controller);
+    expect(mastra.getAgentControllerById('code')).toBe(controller);
+  });
+
+  it.each(['toString', '__proto__'])('resolves a controller registered under the inherited name %s', key => {
+    const controller = createTestController({ id: 'code-controller', storage: new InMemoryStore() });
+    const mastra = new Mastra({ agentControllers: { [key]: controller } });
+
+    expect(mastra.getAgentController(key)).toBe(controller);
+    expect(mastra.getAgentControllerById(key)).toBe(controller);
+    expect(Object.keys(mastra.listAgentControllers())).toEqual([key]);
   });
 
   it('inherits the parent Mastra storage when registered', async () => {

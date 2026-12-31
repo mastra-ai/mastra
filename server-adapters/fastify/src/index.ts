@@ -6,7 +6,10 @@ import type { InMemoryTaskStore } from '@mastra/server/a2a/store';
 import type { MCPHttpTransportResult, MCPSseTransportResult } from '@mastra/server/handlers/mcp';
 import type { ParsedRequestParams, ServerRoute } from '@mastra/server/server-adapter';
 import {
+  BUILTIN_MCP_SERVER_CARD_ROUTE,
   MastraServer as MastraServerBase,
+  applyMcpRequestAuth,
+  cancelReaderOnResponseClose,
   checkRouteFGA,
   getCustomHTTPExceptionResponse,
   getHTTPErrorResponse,
@@ -15,26 +18,12 @@ import {
   normalizeQueryParams,
   redactStreamChunk,
   serializeStreamChunk,
+  writeWithBackpressure,
 } from '@mastra/server/server-adapter';
 import type { FastifyInstance, FastifyReply, FastifyRequest, preHandlerHookHandler, RouteHandlerMethod } from 'fastify';
+import { getAuthPath } from './auth-middleware';
 export { createAuthMiddleware } from './auth-middleware';
 export type { FastifyAuthMiddlewareOptions } from './auth-middleware';
-
-type HasPermissionFn = (userPerms: string[], required: string) => boolean;
-let _hasPermissionPromise: Promise<HasPermissionFn | undefined> | undefined;
-function loadHasPermission(): Promise<HasPermissionFn | undefined> {
-  if (!_hasPermissionPromise) {
-    _hasPermissionPromise = import('@mastra/core/auth/ee')
-      .then(m => m.hasPermission)
-      .catch(() => {
-        console.error(
-          '[@mastra/fastify] Auth features require @mastra/core >= 1.6.0. Please upgrade: npm install @mastra/core@latest',
-        );
-        return undefined;
-      });
-  }
-  return _hasPermissionPromise;
-}
 
 /**
  * Convert Fastify request to Web API Request for cookie-based auth providers.
@@ -81,6 +70,9 @@ declare module 'fastify' {
 }
 
 export class MastraServer extends MastraServerBase<FastifyInstance, FastifyRequest, FastifyReply> {
+  // Fastify parses JSON before the route handler runs, so the route's error handler answers these.
+  #jsonParseErrors = new WeakSet<Error>();
+
   createContextMiddleware(): preHandlerHookHandler {
     return async (request: FastifyRequest, reply: FastifyReply) => {
       // Parse request context from request body and add to context
@@ -154,6 +146,12 @@ export class MastraServer extends MastraServerBase<FastifyInstance, FastifyReque
           controller.abort();
         }
       });
+      // A client that dropped while an earlier hook ran (for example async auth in onRequest) fired 'close' before
+      // these listeners existed.
+      if (reply.raw.destroyed) {
+        controller.abort();
+      }
+
       request.abortSignal = controller.signal;
     };
   }
@@ -210,20 +208,12 @@ export class MastraServer extends MastraServerBase<FastifyInstance, FastifyReque
 
     const readableStream = result instanceof ReadableStream ? result : result.fullStream;
     const reader = readableStream.getReader();
-
-    let readerCanceled = false;
-    const cancelReader = (reason: string) => {
-      if (readerCanceled) return;
-      readerCanceled = true;
-      void reader.cancel(reason).catch(() => {});
-    };
-    const cancelReaderOnResponseClose = () => cancelReader('request aborted');
+    const readerCancel = cancelReaderOnResponseClose(reader, reply.raw);
     const cancelReaderOnRequestClose = () => {
       if (request && isRequestAborted(request.raw)) {
-        cancelReader('request aborted');
+        readerCancel.cancel('request aborted');
       }
     };
-    reply.raw.on('close', cancelReaderOnResponseClose);
     request?.raw.on('close', cancelReaderOnRequestClose);
 
     try {
@@ -233,7 +223,7 @@ export class MastraServer extends MastraServerBase<FastifyInstance, FastifyReque
 
         if (value) {
           if (streamFormat === 'sse' && typeof value === 'string' && value.startsWith(':')) {
-            reply.raw.write(value);
+            await writeWithBackpressure(reply.raw, value);
             continue;
           }
 
@@ -251,9 +241,9 @@ export class MastraServer extends MastraServerBase<FastifyInstance, FastifyReque
             continue;
           }
           if (streamFormat === 'sse') {
-            reply.raw.write(`data: ${serialized.json}\n\n`);
+            await writeWithBackpressure(reply.raw, `data: ${serialized.json}\n\n`);
           } else {
-            reply.raw.write(serialized.json + '\x1E');
+            await writeWithBackpressure(reply.raw, serialized.json + '\x1E');
           }
         }
       }
@@ -262,7 +252,7 @@ export class MastraServer extends MastraServerBase<FastifyInstance, FastifyReque
         error: error instanceof Error ? { message: error.message, stack: error.stack } : error,
       });
     } finally {
-      reply.raw.off('close', cancelReaderOnResponseClose);
+      readerCancel.dispose();
       request?.raw.off('close', cancelReaderOnRequestClose);
       if (!reply.raw.writableEnded && !reply.raw.destroyed) {
         reply.raw.end();
@@ -371,6 +361,11 @@ export class MastraServer extends MastraServerBase<FastifyInstance, FastifyReque
     });
   }
 
+  /** Adapter `mcpOptions` win; otherwise use `server.mcpOptions` from the Mastra config. */
+  private resolveMcpOptions() {
+    return this.mcpOptions ?? this.mastra.getServer()?.mcpOptions;
+  }
+
   async sendResponse(
     route: ServerRoute,
     reply: FastifyReply,
@@ -415,18 +410,10 @@ export class MastraServer extends MastraServerBase<FastifyInstance, FastifyReque
       reply.raw.writeHead(fetchResponse.status, headers);
       if (fetchResponse.body) {
         const reader = fetchResponse.body.getReader();
-        let readerCanceled = false;
-
-        const cancelReader = (reason: string) => {
-          if (readerCanceled) return;
-          readerCanceled = true;
-          void reader.cancel(reason).catch(() => {});
-        };
-
-        const cancelReaderOnResponseClose = () => cancelReader('request aborted');
+        const readerCancel = cancelReaderOnResponseClose(reader, reply.raw);
         const cancelReaderOnRequestClose = () => {
           if (request && isRequestAborted(request.raw)) {
-            cancelReader('request aborted');
+            readerCancel.cancel('request aborted');
           }
         };
 
@@ -434,17 +421,16 @@ export class MastraServer extends MastraServerBase<FastifyInstance, FastifyReque
           this.mastra.getLogger()?.error('Error writing datastream response', {
             error: err instanceof Error ? { message: err.message, stack: err.stack } : err,
           });
-          cancelReader('response write error');
+          readerCancel.cancel('response write error');
         };
         reply.raw.once('error', onResError);
-        reply.raw.on('close', cancelReaderOnResponseClose);
         request?.raw.on('close', cancelReaderOnRequestClose);
 
         try {
           while (true) {
             const { done, value } = await reader.read();
             if (done) break;
-            reply.raw.write(value);
+            await writeWithBackpressure(reply.raw, value);
           }
         } catch (error) {
           this.mastra.getLogger()?.error('Error in datastream processing', {
@@ -452,7 +438,7 @@ export class MastraServer extends MastraServerBase<FastifyInstance, FastifyReque
           });
         } finally {
           reply.raw.off('error', onResError);
-          reply.raw.off('close', cancelReaderOnResponseClose);
+          readerCancel.dispose();
           request?.raw.off('close', cancelReaderOnRequestClose);
           if (!reply.raw.writableEnded && !reply.raw.destroyed) {
             reply.raw.end();
@@ -483,7 +469,9 @@ export class MastraServer extends MastraServerBase<FastifyInstance, FastifyReque
         }
 
         // Merge class-level mcpOptions with route-specific options (route takes precedence)
-        const options = { ...this.mcpOptions, ...routeMcpOptions };
+        const { setRequestAuth, ...options } = { ...this.resolveMcpOptions(), ...routeMcpOptions };
+
+        await applyMcpRequestAuth({ req: rawReq, requestContext: request.requestContext, setRequestAuth });
 
         await server.startHTTP({
           url: new URL(request.url, `http://${request.headers.host}`),
@@ -526,6 +514,12 @@ export class MastraServer extends MastraServerBase<FastifyInstance, FastifyReque
           rawReq.body = request.body;
         }
 
+        await applyMcpRequestAuth({
+          req: rawReq,
+          requestContext: request.requestContext,
+          setRequestAuth: this.resolveMcpOptions()?.setRequestAuth,
+        });
+
         await server.startSSE({
           url: new URL(request.url, `http://${request.headers.host}`),
           ssePath: `${resolvedPrefix}${ssePath}`,
@@ -558,11 +552,12 @@ export class MastraServer extends MastraServerBase<FastifyInstance, FastifyReque
     // Convert Express-style :param to Fastify-style :param (they're the same, but ensure consistency)
     const fastifyPath = fullPath;
 
-    // Define the route handler
     const handler: RouteHandlerMethod = async (request: FastifyRequest, reply: FastifyReply) => {
-      // Check route-level authentication/authorization
+      const path = getAuthPath(request);
+      if (!path) return reply.code(400).send({ error: 'Invalid URL encoding' });
+
       const authError = await this.checkRouteAuth(route, {
-        path: String(request.url.split('?')[0] || '/'),
+        path,
         method: String(request.method || 'GET'),
         getHeader: name => request.headers[name.toLowerCase()] as string | undefined,
         getQuery: name => (request.query as Record<string, string>)[name],
@@ -589,10 +584,8 @@ export class MastraServer extends MastraServerBase<FastifyInstance, FastifyReque
 
       // Return 400 Bad Request if body parsing failed (e.g., malformed multipart data)
       if (params.bodyParseError) {
-        return reply.status(400).send({
-          error: 'Invalid request body',
-          issues: [{ field: 'body', message: params.bodyParseError.message }],
-        });
+        const { status, body } = this.resolveBodyParseError(route, params.bodyParseError);
+        return reply.status(status).send(body);
       }
 
       if (params.queryParams) {
@@ -621,7 +614,7 @@ export class MastraServer extends MastraServerBase<FastifyInstance, FastifyReque
             error: error instanceof Error ? { message: error.message, stack: error.stack } : error,
           });
           if (isZodError(error)) {
-            const { status, body } = this.resolveValidationError(route, error, 'body');
+            const { status, body } = this.resolveValidationError(route, error, 'body', params.body);
             return reply.status(status).send(body);
           }
           return reply.status(400).send({
@@ -663,35 +656,18 @@ export class MastraServer extends MastraServerBase<FastifyInstance, FastifyReque
         request: toWebRequest(request),
       };
 
-      // Check route permission requirement (EE feature)
-      // Uses convention-based permission derivation: permissions are auto-derived
-      // from route path/method unless explicitly set or route is public
-      const requestContext = request.requestContext;
-      // Check if any auth is configured (studio or server) for RBAC
-      const hasAuth = this.mastra.getStudio?.()?.auth || this.mastra.getServer()?.auth;
-      if (hasAuth) {
-        const hasPermission = await loadHasPermission();
-        if (hasPermission) {
-          const userPermissions = requestContext.get('mastra__userPermissions') as string[] | undefined;
-          const permissionError = this.checkRoutePermission(route, userPermissions, hasPermission, requestContext);
-
-          if (permissionError) {
-            return reply.status(permissionError.status).send({
-              error: permissionError.error,
-              message: permissionError.message,
-            });
-          }
-        }
-      }
-
-      // Check FGA authorization (EE feature)
-      const fgaError = await checkRouteFGA(this.mastra, route, requestContext, {
-        ...params.urlParams,
-        ...params.queryParams,
-        ...(typeof params.body === 'object' ? params.body : {}),
-      });
-      if (fgaError) {
-        return reply.status(fgaError.status).send({ error: fgaError.error, message: fgaError.message });
+      // Check route permission (RBAC) and FGA authorization (EE features)
+      const authzError = await this.authorizeRoute(
+        route,
+        {
+          ...params.urlParams,
+          ...params.queryParams,
+          ...(typeof params.body === 'object' ? params.body : {}),
+        },
+        request.requestContext,
+      );
+      if (authzError) {
+        return reply.status(authzError.status).send({ error: authzError.error, message: authzError.message });
       }
 
       try {
@@ -730,11 +706,15 @@ export class MastraServer extends MastraServerBase<FastifyInstance, FastifyReque
     // not `config` (which is arbitrary metadata exposed as request.routeOptions.config
     // and is never read by Fastify's body-parsing pipeline).
     const bodyLimit = isBodyMethod ? maxSize : undefined;
-    const bodyLimitErrorHandler =
-      route.maxBodySize !== undefined
+    const bodyErrorHandler =
+      route.maxBodySize !== undefined || route.onBodyParseError
         ? (error: Error & { code?: string }, _request: FastifyRequest, reply: FastifyReply) => {
-            if (error.code === 'FST_ERR_CTP_BODY_TOO_LARGE') {
+            if (route.maxBodySize !== undefined && error.code === 'FST_ERR_CTP_BODY_TOO_LARGE') {
               return reply.status(413).send({ error: 'Request body too large' });
+            }
+            if (route.onBodyParseError && this.#jsonParseErrors.has(error)) {
+              const { status, body } = this.resolveBodyParseError(route, error);
+              return reply.status(status).send(body);
             }
             throw error;
           }
@@ -744,8 +724,12 @@ export class MastraServer extends MastraServerBase<FastifyInstance, FastifyReque
     // Fastify doesn't support 'ALL' method natively like Express
     if (route.method.toUpperCase() === 'ALL') {
       // Only register the main HTTP methods that MCP actually uses
-      // Skip HEAD/OPTIONS to avoid potential conflicts with Fastify's auto-generated routes
-      const methods = ['GET', 'POST', 'PUT', 'DELETE', 'PATCH'] as const;
+      // Skip HEAD/OPTIONS to avoid potential conflicts with Fastify's auto-generated routes, except on the MCP
+      // Server Card, which answers its own CORS preflight
+      const methods =
+        route.handler === BUILTIN_MCP_SERVER_CARD_ROUTE.handler
+          ? (['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'] as const)
+          : (['GET', 'POST', 'PUT', 'DELETE', 'PATCH'] as const);
       for (const method of methods) {
         try {
           app.route({
@@ -753,7 +737,7 @@ export class MastraServer extends MastraServerBase<FastifyInstance, FastifyReque
             url: fastifyPath,
             handler,
             bodyLimit,
-            errorHandler: bodyLimitErrorHandler,
+            errorHandler: bodyErrorHandler,
           });
         } catch (err) {
           // Skip duplicate route errors - can happen if route is registered multiple times
@@ -769,7 +753,7 @@ export class MastraServer extends MastraServerBase<FastifyInstance, FastifyReque
         url: fastifyPath,
         handler,
         bodyLimit,
-        errorHandler: bodyLimitErrorHandler,
+        errorHandler: bodyErrorHandler,
       });
     }
   }
@@ -779,27 +763,31 @@ export class MastraServer extends MastraServerBase<FastifyInstance, FastifyReque
     if (!(await this.buildCustomRouteHandler(routes))) return;
 
     for (const route of routes) {
-      // Create pseudo ServerRoute for auth checking
-      const serverRoute: ServerRoute = {
-        method: route.method as any,
-        path: route.path,
-        responseType: 'json',
-        handler: async () => {},
-        requiresAuth: route.requiresAuth,
-        requiresPermission: route.requiresPermission,
-        fga: route.fga,
-      };
-
       const fastifyHandler: RouteHandlerMethod = async (request: FastifyRequest, reply: FastifyReply) => {
+        // Fastify prefers static paths, but the custom-route app may dispatch the request
+        // to a different route. Check auth against the route that will actually run for
+        // the URL it's forwarded.
+        const requestPath = getAuthPath(request, 'hono');
+        if (!requestPath) return reply.code(400).send({ error: 'Invalid URL encoding' });
+        const requestMethod = String(request.method || 'GET');
+        const dispatchUrl = `http://${request.headers.host}${request.url}`;
+        const { match, serverRoute, customRouteAuthConfig } = this.resolveCustomRouteAuth(
+          dispatchUrl,
+          requestMethod,
+          requestPath,
+          route,
+        );
+
         // Per-route auth check (same pattern as registerRoute)
         const authError = await this.checkRouteAuth(serverRoute, {
-          path: String(request.url.split('?')[0] || '/'),
-          method: String(request.method || 'GET'),
+          path: requestPath,
+          method: requestMethod,
           getHeader: name => request.headers[name.toLowerCase()] as string | undefined,
           getQuery: name => (request.query as Record<string, string>)[name],
           requestContext: request.requestContext,
           request: toWebRequest(request),
           buildAuthorizeContext: () => toWebRequest(request),
+          customRouteAuthConfig,
         });
 
         if (authError) {
@@ -814,33 +802,12 @@ export class MastraServer extends MastraServerBase<FastifyInstance, FastifyReque
         }
 
         const requestContext = request.requestContext;
-        // Check if any auth is configured (studio or server) for RBAC
-        const hasAuth = this.mastra.getStudio?.()?.auth || this.mastra.getServer()?.auth;
-        if (hasAuth) {
-          let hasPermission: ((userPerms: string[], required: string) => boolean) | undefined;
-          try {
-            ({ hasPermission } = await import('@mastra/core/auth/ee'));
-          } catch {
-            console.error(
-              '[@mastra/fastify] Auth features require @mastra/core >= 1.6.0. Please upgrade: npm install @mastra/core@latest',
-            );
-          }
-
-          if (hasPermission) {
-            const userPermissions = requestContext.get('mastra__userPermissions') as string[] | undefined;
-            const permissionError = this.checkRoutePermission(
-              serverRoute,
-              userPermissions,
-              hasPermission,
-              requestContext,
-            );
-            if (permissionError) {
-              return reply.status(permissionError.status).send({
-                error: permissionError.error,
-                message: permissionError.message,
-              });
-            }
-          }
+        const permissionError = this.checkRouteRBAC(serverRoute, requestContext);
+        if (permissionError) {
+          return reply.status(permissionError.status).send({
+            error: permissionError.error,
+            message: permissionError.message,
+          });
         }
 
         // Check FGA authorization (EE feature)
@@ -851,14 +818,15 @@ export class MastraServer extends MastraServerBase<FastifyInstance, FastifyReque
           ...(typeof request.body === 'object' && request.body !== null
             ? (request.body as Record<string, unknown>)
             : {}),
-          ...(request.params as Record<string, string>),
+          // Use the dispatched route's params; Fastify's may belong to a different route.
+          ...(match ? match.params : (request.params as Record<string, string>)),
         });
         if (fgaError) {
           return reply.status(fgaError.status).send({ error: fgaError.error, message: fgaError.message });
         }
 
         const response = await this.handleCustomRouteRequest(
-          `http://${request.headers.host}${request.url}`,
+          dispatchUrl,
           request.method,
           request.headers as Record<string, string | string[] | undefined>,
           request.body,
@@ -926,7 +894,10 @@ export class MastraServer extends MastraServerBase<FastifyInstance, FastifyReque
         const parsed = JSON.parse(body as string);
         done(null, parsed);
       } catch (err) {
-        done(err as Error, undefined);
+        // Fastify answers 500 for parser errors without a status code.
+        const error = Object.assign(err as Error, { statusCode: 400 });
+        this.#jsonParseErrors.add(error);
+        done(error, undefined);
       }
     });
 

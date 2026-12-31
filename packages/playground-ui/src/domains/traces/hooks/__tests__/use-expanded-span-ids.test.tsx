@@ -7,7 +7,6 @@ import { traceASpans, traceBSpans } from '../../components/thread-trace/__tests_
 import { useExpandedSpanIds } from '../use-expanded-span-ids';
 
 const treeA = formatHierarchicalSpans(traceASpans.spans);
-const treeB = formatHierarchicalSpans(traceBSpans.spans);
 const idsA = traceASpans.spans.map(span => span.spanId);
 
 afterEach(() => cleanup());
@@ -31,15 +30,25 @@ describe('useExpandedSpanIds', () => {
     expect(result.current.expandedSpanIds).toEqual(idsA.filter(id => id !== idsA[0]));
   });
 
-  it('keeps the user choice when the tree re-renders, and accepts a plain value update', () => {
+  it('keeps the rows the user collapsed when the tree changes, and opens the spans that arrive later', () => {
     const { result, rerender } = renderHook(({ tree }) => useExpandedSpanIds(tree), {
       initialProps: { tree: treeA },
     });
+    act(() => result.current.setExpandedSpanIds(current => current.filter(id => id !== idsA[0])));
+
+    // The rest of the trace lands: its spans start open, the collapsed one stays collapsed.
+    const treeAB = formatHierarchicalSpans([...traceASpans.spans, ...traceBSpans.spans]);
+    rerender({ tree: treeAB });
+
+    const idsAB = [...traceASpans.spans, ...traceBSpans.spans].map(span => span.spanId);
+    expect(result.current.expandedSpanIds.toSorted()).toEqual(idsAB.filter(id => id !== idsA[0]).toSorted());
+  });
+
+  it('accepts a plain value update', () => {
+    const { result } = renderHook(() => useExpandedSpanIds(treeA));
 
     act(() => result.current.setExpandedSpanIds([]));
-    expect(result.current.expandedSpanIds).toEqual([]);
 
-    rerender({ tree: treeB });
     expect(result.current.expandedSpanIds).toEqual([]);
   });
 });

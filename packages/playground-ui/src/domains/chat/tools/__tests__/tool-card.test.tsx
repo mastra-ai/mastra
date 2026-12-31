@@ -10,6 +10,8 @@ import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { MessageRow } from '../../messages/message-row';
 import { AgentBadge } from '../badges/agent-badge';
+import type { AgentMessage } from '../badges/agent-badge';
+import type { SubAgentResult } from '../badges/recorded-sub-agent-messages';
 import { ToolCard, ToolCardInner } from '../tool-card';
 import type { ToolCardProps } from '../tool-card';
 import { failedParentMessages, partialChildMessages, resumedChildMessages } from './fixtures/failed-delegation';
@@ -73,6 +75,14 @@ const Providers = ({ children }: { children: ReactNode }) => {
 };
 
 const renderToolCard = (props: ToolCardProps) => render(<ToolCard {...props} />, { wrapper: Providers });
+const renderInRunningChat = (props: ToolCardProps) =>
+  render(
+    <ChatRunningContext.Provider value={{ isRunning: true, cancelRun: () => {}, canSendWhileStreaming: false }}>
+      <ToolCard {...props} />
+    </ChatRunningContext.Provider>,
+    { wrapper: Providers },
+  );
+const renderLiveToolCard = (props: ToolCardProps) => <ToolCard {...props} />;
 
 const ToolPartCard = ({ part }: { part: ToolPart }) => <ToolCard {...readToolPart(part)} />;
 
@@ -98,6 +108,17 @@ const baseProps = (over: Partial<ToolCardProps>): ToolCardProps => ({
   metadata: { mode: 'stream' },
   ...over,
 });
+
+/** A delegation as it streams: the sub-agent's messages grow in the output of a call that has not returned. */
+const delegation = (output: SubAgentResult): ToolCardProps =>
+  baseProps({ toolName: 'agent-head', state: 'partial-call', output });
+
+const agentBody = () => {
+  const badge = screen.getByTestId('agent-badge');
+  const fold = within(badge).queryByRole('button', { name: /head/, expanded: false });
+  if (fold) fireEvent.click(fold);
+  return badge.textContent;
+};
 
 describe('ToolCard dispatch', () => {
   it('hides updateWorkingMemory tool calls', () => {
@@ -304,17 +325,6 @@ describe('ToolCard dispatch', () => {
     expect(screen.getByRole('button', { name: /extractions.*1 extracted/i })).toBeTruthy();
   });
 
-  it('routes agent-* tools to the agent badge wrapper', () => {
-    renderToolCard(
-      baseProps({
-        toolName: 'agent-weatherAgent',
-        output: { text: 'sunny' },
-      }),
-    );
-    // Display name strips the agent- prefix.
-    expect(screen.queryByText(/agent-weatherAgent/)).toBeNull();
-  });
-
   it('routes workflow-* tools to the workflow badge', async () => {
     server.use(
       http.get(`${BASE_URL}/api/workflows/myFlow`, () =>
@@ -350,6 +360,60 @@ describe('ToolCard dispatch', () => {
       }),
     );
     expect(screen.getByTestId('sandbox-execution-badge')).toBeTruthy();
+  });
+
+  describe('when a command exits non-zero after printing output', () => {
+    it('reads as failed, says how it exited, and shows the error only its result carries', () => {
+      renderToolCard(
+        baseProps({
+          toolName: WORKSPACE_TOOLS.SANDBOX.EXECUTE_COMMAND,
+          input: { command: 'pnpm build' },
+          output: 'building\n\nError: sandbox connection lost\nExit code: -1',
+          dataParts: [
+            {
+              type: 'data',
+              name: 'sandbox-stdout',
+              data: { output: 'building\n', timestamp: Date.now(), toolCallId: 'call-1' },
+            },
+            { type: 'data', name: 'sandbox-exit', data: { exitCode: -1, success: false, toolCallId: 'call-1' } },
+          ],
+        }),
+      );
+      const line = screen.getByTestId('sandbox-execution-badge');
+
+      expect(within(line).getByRole('img', { name: 'Failed' })).toBeTruthy();
+      expect(within(line).getByText('exit -1')).toBeTruthy();
+      fireEvent.click(within(line).getByRole('button', { name: /Run/ }));
+      expect(within(line).getByText(/Error: sandbox connection lost/)).toBeTruthy();
+    });
+  });
+
+  describe('when the sandbox could not run a command after it printed output', () => {
+    it('says it errored and shows the whole error, even one with blank lines in it', () => {
+      const error = 'Request failed with status 502\n\n<html>Bad Gateway</html>';
+      renderToolCard(
+        baseProps({
+          toolName: WORKSPACE_TOOLS.SANDBOX.EXECUTE_COMMAND,
+          input: { command: 'pnpm build' },
+          output: `building\n\nError: ${error}\nExit code: -1`,
+          dataParts: [
+            {
+              type: 'data',
+              name: 'sandbox-stdout',
+              data: { output: 'building\n', timestamp: Date.now(), toolCallId: 'call-1' },
+            },
+            { type: 'data', name: 'sandbox-exit', data: { exitCode: -1, success: false, error, toolCallId: 'call-1' } },
+          ],
+        }),
+      );
+      const line = screen.getByTestId('sandbox-execution-badge');
+
+      expect(within(line).getByRole('img', { name: 'Failed' })).toBeTruthy();
+      expect(within(line).getByText('error')).toBeTruthy();
+      expect(within(line).queryByText('exit -1')).toBeNull();
+      fireEvent.click(within(line).getByRole('button', { name: /Run/ }));
+      expect(within(line).getByText(/Error: Request failed with status 502/)).toBeTruthy();
+    });
   });
 
   it('routes code-mode calls to the code mode badge', () => {
@@ -519,6 +583,7 @@ describe('ToolCard dispatch', () => {
     it('keeps the badge expanded with the approval controls visible', () => {
       render(
         <AgentBadge
+          renderToolCard={renderLiveToolCard}
           agentId="head"
           messages={[]}
           toolCallId="approval-call"
@@ -546,12 +611,80 @@ describe('ToolCard dispatch', () => {
         isNetwork: false,
         toolApprovalMetadata: undefined,
       };
-      const { rerender } = render(<AgentBadge {...props} messages={[]} />, { wrapper: Providers });
+      const { rerender } = render(<AgentBadge renderToolCard={renderLiveToolCard} {...props} messages={[]} />, {
+        wrapper: Providers,
+      });
       expect(screen.getByText('head')).not.toBeNull();
       expect(screen.queryByRole('button', { name: 'head' })).toBeNull();
 
-      rerender(<AgentBadge {...props} messages={[{ type: 'text', content: 'Checking the forecast.' }]} />);
+      rerender(
+        <AgentBadge
+          renderToolCard={renderLiveToolCard}
+          {...props}
+          messages={[{ type: 'text', content: 'Checking the forecast.' }]}
+        />,
+      );
       expect(screen.getByRole('button', { name: 'head' }).getAttribute('aria-expanded')).toBe('true');
+    });
+  });
+
+  describe('when a sub-agent answers with a table', () => {
+    it('draws the table', () => {
+      renderInRunningChat(
+        delegation({ childMessages: [{ type: 'text', content: '| Order | Amount |\n| - | - |\n| ord_8812 | $42 |' }] }),
+      );
+
+      expect(screen.getByRole('cell', { name: 'ord_8812' })).toBeTruthy();
+    });
+  });
+
+  describe('when a sub-agent is still writing its answer', () => {
+    it('never shows the marker of a bold word it has not finished', () => {
+      renderInRunningChat(delegation({ childMessages: [{ type: 'text', content: 'Refunded **ord_88' }] }));
+
+      expect(agentBody()).toContain('Refunded ord_88');
+    });
+  });
+
+  // An unclosed marker the sub-agent will not come back to is its own text, not one on its way.
+  describe('when a sub-agent has stopped writing', () => {
+    const halfWritten: AgentMessage[] = [{ type: 'text', content: 'Refunded **ord_88' }];
+    const parked = { toolCallId: 'call-1', toolName: 'agent-head', args: {} };
+
+    it.each<[string, Partial<ToolCardProps>]>([
+      ['the call returned', { state: 'result' }],
+      ['the call failed', { state: 'output-error', errorText: 'Provider failed' }],
+      [
+        'the call waits for an approval',
+        { metadata: { mode: 'stream', requireApprovalMetadata: { 'call-1': parked } } },
+      ],
+      [
+        'the call waits for an answer',
+        {
+          metadata: {
+            mode: 'stream',
+            suspendedTools: { 'agent-head': { ...parked, suspendPayload: { question: 'Refund both?' } } },
+          },
+        },
+      ],
+      [
+        'the sub-agent moved on to a tool',
+        {
+          output: {
+            childMessages: [...halfWritten, { type: 'tool', toolName: 'refund', toolCallId: 'child-1', args: {} }],
+          },
+        },
+      ],
+    ])('leaves its text as written when %s', (_, call) => {
+      renderInRunningChat({ ...delegation({ childMessages: halfWritten }), ...call });
+
+      expect(agentBody()).toContain('Refunded **ord_88');
+    });
+
+    it('leaves its text as written when the chat no longer runs', () => {
+      renderToolCard(delegation({ childMessages: halfWritten }));
+
+      expect(agentBody()).toContain('Refunded **ord_88');
     });
   });
 
@@ -566,9 +699,12 @@ describe('ToolCard dispatch', () => {
         toolApprovalMetadata: undefined,
         isComplete: true,
       };
-      const { rerender } = render(<AgentBadge {...props} keepOpenForStreamingChildMessages />, { wrapper: Providers });
+      const { rerender } = render(
+        <AgentBadge renderToolCard={renderLiveToolCard} {...props} keepOpenForStreamingChildMessages />,
+        { wrapper: Providers },
+      );
       expect(screen.getByRole('button', { name: 'head' }).getAttribute('aria-expanded')).toBe('true');
-      rerender(<AgentBadge {...props} keepOpenForStreamingChildMessages={false} />);
+      rerender(<AgentBadge renderToolCard={renderLiveToolCard} {...props} keepOpenForStreamingChildMessages={false} />);
       expect(screen.getByRole('button', { name: 'head' }).getAttribute('aria-expanded')).toBe('false');
     });
   });
@@ -577,6 +713,7 @@ describe('ToolCard dispatch', () => {
     it.each([false, 0, '', null])('treats %j as complete instead of asking for approval again', toolOutput => {
       render(
         <AgentBadge
+          renderToolCard={renderLiveToolCard}
           agentId="head"
           messages={[{ type: 'tool', toolName: 'search', toolCallId: 'child-call', toolOutput }]}
           toolCallId="approval-call"
@@ -596,6 +733,7 @@ describe('ToolCard dispatch', () => {
     it('does not show an error slot even if stale error text is supplied', () => {
       render(
         <AgentBadge
+          renderToolCard={renderLiveToolCard}
           agentId="head"
           messages={[{ type: 'text', content: 'Done.' }]}
           toolCallId="successful-delegation"
@@ -632,9 +770,18 @@ describe('ToolCard dispatch', () => {
         toolApprovalMetadata: undefined,
         isComplete: true,
       };
-      const { rerender } = render(<AgentBadge {...props} />, { wrapper: Providers });
+      const { rerender } = render(<AgentBadge renderToolCard={renderLiveToolCard} {...props} />, {
+        wrapper: Providers,
+      });
       expect(screen.getByTestId('agent-badge').querySelector('button')?.getAttribute('aria-expanded')).toBe('false');
-      rerender(<AgentBadge {...props} status="error" errorText="Provider rejected the request" />);
+      rerender(
+        <AgentBadge
+          renderToolCard={renderLiveToolCard}
+          {...props}
+          status="error"
+          errorText="Provider rejected the request"
+        />,
+      );
       expect(screen.getByRole('img', { name: 'Failed' })).not.toBeNull();
       expect(screen.getByTestId('agent-badge').querySelector('button')?.getAttribute('aria-expanded')).toBe('true');
       expect(screen.getByTestId('agent-error').textContent).toBe('Provider rejected the request');

@@ -407,6 +407,66 @@ describe('S3Filesystem', () => {
 
       expect(config.prefix).toBeUndefined();
     });
+
+    it('includes owner if set', () => {
+      const fs = new S3Filesystem({
+        bucket: 'test',
+        region: 'us-east-1',
+        owner: { uid: 2001, gid: 2002 },
+      });
+
+      const config = fs.getMountConfig();
+
+      expect(config.owner).toEqual({ uid: 2001, gid: 2002 });
+    });
+
+    it('copies owner so later mutation cannot rewrite the mount config', () => {
+      const owner = { uid: 2001, gid: 2002 };
+      const fs = new S3Filesystem({ bucket: 'test', region: 'us-east-1', owner });
+
+      const config = fs.getMountConfig();
+      owner.uid = 9999;
+
+      expect(config.owner).toEqual({ uid: 2001, gid: 2002 });
+    });
+
+    it('copies the owner ids from an owner backed by prototype getters', () => {
+      class OwnerWithGetters {
+        #uid: number;
+        #gid: number;
+
+        constructor(uid: number, gid: number) {
+          this.#uid = uid;
+          this.#gid = gid;
+        }
+
+        get uid() {
+          return this.#uid;
+        }
+
+        get gid() {
+          return this.#gid;
+        }
+      }
+
+      const fs = new S3Filesystem({
+        bucket: 'test',
+        region: 'us-east-1',
+        owner: new OwnerWithGetters(2001, 2002),
+      });
+
+      const config = fs.getMountConfig();
+
+      expect(config.owner).toEqual({ uid: 2001, gid: 2002 });
+    });
+
+    it('excludes owner if not set', () => {
+      const fs = new S3Filesystem({ bucket: 'test', region: 'us-east-1' });
+
+      const config = fs.getMountConfig();
+
+      expect(config.owner).toBeUndefined();
+    });
   });
 
   describe('getInfo()', () => {
@@ -1136,14 +1196,40 @@ describe('S3Filesystem SDK Operations', () => {
     it('copies then deletes source', async () => {
       // CopyObjectCommand
       mockSend.mockResolvedValueOnce({});
-      // isDirectory check for deleteFile
-      mockSend.mockResolvedValueOnce({ Contents: [] });
       // DeleteObjectCommand (with force: true, so no throw on error)
       mockSend.mockResolvedValueOnce({});
 
       await fs.moveFile('/src.txt', '/dest.txt');
 
-      expect(mockSend).toHaveBeenCalledTimes(3);
+      expect(mockSend).toHaveBeenCalledTimes(2);
+    });
+
+    it('refuses to move a file onto itself', async () => {
+      const { DeleteObjectCommand } = await import('@aws-sdk/client-s3');
+      vi.mocked(DeleteObjectCommand).mockClear();
+      mockSend.mockResolvedValue({});
+
+      await expect(fs.moveFile('/a.txt', 'a.txt')).rejects.toMatchObject({ name: 'FileExistsError' });
+      expect(DeleteObjectCommand).not.toHaveBeenCalled();
+    });
+
+    it('throws FileNotFoundError when only keys under the path exist', async () => {
+      mockSend.mockRejectedValueOnce({ name: 'NotFound' }); // HeadObject: no file at this path
+      mockSend.mockResolvedValue({ Contents: [{ Key: 'a/keep.txt' }] });
+
+      await expect(fs.moveFile('/a', 'a')).rejects.toMatchObject({ name: 'FileNotFoundError' });
+    });
+
+    it('deletes only the source key when other keys share its prefix', async () => {
+      const { DeleteObjectCommand, DeleteObjectsCommand } = await import('@aws-sdk/client-s3');
+      vi.mocked(DeleteObjectCommand).mockClear();
+      vi.mocked(DeleteObjectsCommand).mockClear();
+      mockSend.mockResolvedValue({ Contents: [{ Key: 'a/keep.txt' }] });
+
+      await fs.moveFile('/a', '/z');
+
+      expect(DeleteObjectsCommand).not.toHaveBeenCalled();
+      expect(DeleteObjectCommand).toHaveBeenCalledExactlyOnceWith({ Bucket: 'test-bucket', Key: 'a' });
     });
   });
 

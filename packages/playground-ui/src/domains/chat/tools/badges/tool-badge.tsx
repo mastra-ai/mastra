@@ -1,7 +1,11 @@
+import type { ReactNode } from 'react';
 import type { McpInputRequestPayload } from '../mcp-input-request';
 import { isDeferredCall } from '../tool-card-kind';
 import { BackgroundTaskMetadataDialogTrigger } from './background-task-metadata-dialog';
 import { BackgroundMcpTaskChip, McpTaskChip } from './mcp-task-chip';
+import { ToolResumeQuestion } from './tool-resume-question';
+import { ToolResumeRoot } from './tool-resume-root';
+import { resumeSchemaOf, withoutResumeSchema } from './tool-resume-schema';
 import { useMcpTaskProgress } from './use-mcp-task-progress';
 import type { MessageMetadata } from '@/domains/chat';
 import { NetworkChoiceMetadataDialogTrigger } from '@/domains/chat/components/network-choice-metadata-dialog';
@@ -11,13 +15,13 @@ import type { ToolApprovalRequest } from '@/domains/chat/tools/badges/tool-appro
 import { ToolApprovalBadge } from '@/domains/chat/tools/badges/tool-approval-badge';
 import type { ActivityStatus } from '@/ds/components/ai/activity';
 import {
-  hasToolArguments,
   presentTool,
   stringifyToolValue,
-  stripSerializedAnsi,
-  ToolCallArguments,
+  ToolCallBody,
+  toolCallHasBody,
   ToolCallOutput,
 } from '@/ds/components/ai/tool-call';
+import type { ToolCallView } from '@/ds/components/ai/tool-call';
 import { CodeEditor } from '@/ds/components/CodeEditor';
 
 function formatArgs(args: Record<string, unknown> | string): { pretty: string; parsed?: Record<string, unknown> } {
@@ -36,6 +40,14 @@ export interface ToolBadgeProps extends Omit<ToolApprovalRequest, 'toolCalled'> 
   metadata?: MessageMetadata;
   toolOutput: Array<{ toolId: string }>;
   suspendPayload?: any;
+  /** The resume schema core stored with the call's suspension (JSON text); the payload's own `resumeSchema` wins. */
+  resumeSchema?: unknown;
+  /**
+   * Draws the answer form for the suspended call (`ToolResumeAnswer`), given its resume schema. Set only
+   * while the call can be answered; with it and a resume schema, the card asks through that form. Passed
+   * in, not imported, so read-only cards (traces, MCP apps) don't bundle the form stack.
+   */
+  resumeAnswer?: (schema: Record<string, unknown>) => ReactNode;
   toolCalled?: boolean;
   withoutArgs?: boolean;
   status?: ActivityStatus;
@@ -56,6 +68,8 @@ export const ToolBadge = ({
   toolCallId,
   toolApprovalMetadata,
   suspendPayload,
+  resumeSchema,
+  resumeAnswer,
   isNetwork,
   toolCalled: toolCalledProp,
   withoutArgs,
@@ -66,8 +80,14 @@ export const ToolBadge = ({
 }: ToolBadgeProps) => {
   const { pretty: argsPretty, parsed: argsObject } = formatArgs(args);
   const { icon: ToolIcon, label, detail, description } = presentTool(toolName, argsObject);
-  const resultPretty =
-    result !== undefined && result !== null ? stripSerializedAnsi(stringifyToolValue(result)) : undefined;
+  const view: ToolCallView = {
+    toolName,
+    args: argsObject,
+    argsText: argsPretty,
+    hideArguments: withoutArgs,
+    status,
+    result,
+  };
 
   const routingDecision = metadata?.mode === 'network' ? metadata.routingDecision : undefined;
   const selectionReason =
@@ -76,12 +96,11 @@ export const ToolBadge = ({
 
   const toolCalled = toolCalledProp ?? (result || toolOutput.length > 0);
   const needsApproval = awaitsToolApproval({ toolApprovalMetadata, toolCalled });
+  // A suspension that says what answer it takes gets a form, payload or not; any other shows its payload as
+  // before. `resumeAnswer` is only set while this call is suspended.
+  const answerSchema = resumeAnswer ? resumeSchemaOf(suspendPayload, resumeSchema) : undefined;
   const hasBody =
-    hasToolArguments({ toolName, args: argsObject, argsText: argsPretty, hideArguments: withoutArgs }) ||
-    Boolean(suspendPayload) ||
-    Boolean(resultPretty) ||
-    toolOutput.length > 0 ||
-    needsApproval;
+    toolCallHasBody(view) || Boolean(suspendPayload) || Boolean(answerSchema) || toolOutput.length > 0 || needsApproval;
 
   const deferred = isDeferredCall(backgroundTaskId, backgroundTaskStatus);
   const mcpTask = useMcpTaskProgress(result, status, { deferred, request: mcpInputRequest });
@@ -125,31 +144,30 @@ export const ToolBadge = ({
           </>
         ) : null
       }
-      initialCollapsed={!(toolApprovalMetadata ?? suspendPayload)}
+      initialCollapsed={!(toolApprovalMetadata ?? suspendPayload ?? answerSchema)}
     >
       {hasBody && (
         <>
-          <ToolCallArguments
-            toolName={toolName}
-            args={argsObject}
-            showFullContent={needsApproval}
-            argsText={argsPretty}
-            hideArguments={withoutArgs}
-            data-testid="tool-args"
-          />
+          <ToolCallBody {...view} showFullArguments={needsApproval} />
 
-          {suspendPayload !== undefined && suspendPayload && (
-            <div>
-              <SectionLabel>Suspend payload</SectionLabel>
-              {typeof suspendPayload === 'string' ? (
-                <ToolCallOutput text={suspendPayload} />
-              ) : (
-                <CodeEditor data={suspendPayload} data-testid="tool-suspend-payload" />
-              )}
-            </div>
+          {answerSchema && resumeAnswer ? (
+            <ToolResumeRoot tool={label}>
+              <ToolResumeQuestion payload={withoutResumeSchema(suspendPayload)} />
+              {resumeAnswer(answerSchema)}
+            </ToolResumeRoot>
+          ) : (
+            suspendPayload !== undefined &&
+            suspendPayload && (
+              <div>
+                <SectionLabel>Suspend payload</SectionLabel>
+                {typeof suspendPayload === 'string' ? (
+                  <ToolCallOutput text={suspendPayload} />
+                ) : (
+                  <CodeEditor data={suspendPayload} data-testid="tool-suspend-payload" />
+                )}
+              </div>
+            )
           )}
-
-          {resultPretty && <ToolCallOutput text={resultPretty} error={status === 'error'} data-testid="tool-result" />}
 
           {toolOutput.length > 0 && (
             <div>

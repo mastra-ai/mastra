@@ -69,6 +69,16 @@ describe('createDurableAgenticWorkflow', () => {
     expect(resolveWith(undefined)).toBe(DurableAgentDefaults.TOOL_CALL_CONCURRENCY);
   });
 
+  // Runs that keep toolsMetadata in workflow state, where the resolver can't read it.
+  it('follows the side-by-side mark extract-tool-calls sets when the state has no toolsMetadata', () => {
+    const resolver = foreachEntry.opts.concurrency;
+    const state = { options: { toolCallConcurrency: 5 } };
+    const calls = [{ toolName: 'a' }, { toolName: 'b' }];
+    const marked = calls.map(call => ({ ...call, sideBySide: true }));
+    expect(resolver({ inputData: calls, getInitData: () => state })).toBe(1);
+    expect(resolver({ inputData: marked, getInitData: () => state })).toBe(5);
+  });
+
   it('forces sequential execution when requireToolApproval is set globally', () => {
     expect(
       resolveWith({

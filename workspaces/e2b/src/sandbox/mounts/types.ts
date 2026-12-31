@@ -26,6 +26,17 @@ export interface MountContext {
     warn: (message: string, ...args: unknown[]) => void;
     error: (message: string, ...args: unknown[]) => void;
   };
+  /**
+   * Called immediately before the provider issues its FUSE mount command, and
+   * throws when the mount() call that started this provider mount no longer owns
+   * the path (a newer mount() or an explicit unmount() took it, or the sandbox
+   * stopped while this call was preparing).
+   *
+   * The provider has to ask at this point because it runs several remote commands
+   * of its own before the mount command: a call that lost the path during them
+   * must not issue a stale FUSE mount after a newer mount has already succeeded.
+   */
+  assertMountStillOwned?: () => void;
 }
 
 /**
@@ -34,6 +45,18 @@ export interface MountContext {
 export interface MountOperationResult {
   success: boolean;
   error?: string;
+}
+
+/**
+ * Owner of the files inside a FUSE mount, as numeric uid/gid.
+ *
+ * Set this when commands run as a different OS user than the one the sandbox
+ * mounts as, so that user can read and write the mounted files. Without it the
+ * mount probes `id -u && id -g` and the files are owned by the default user.
+ */
+export interface MountOwner {
+  uid: number;
+  gid: number;
 }
 
 const SAFE_S3_BUCKET_NAME = /^[a-z0-9][a-z0-9.\-]{1,61}[a-z0-9]$/;
@@ -76,6 +99,21 @@ export function validateRegion(region: unknown): asserts region is string {
   if (typeof region !== 'string' || !SAFE_REGION.test(region)) {
     throw new Error(
       `Invalid region: ${JSON.stringify(region)}. Region must be a string of lowercase alphanumeric or hyphens (e.g., "us-east-1", "ap-northeast-1", "auto").`,
+    );
+  }
+}
+
+/**
+ * Validate a mount owner before interpolating uid/gid into shell commands.
+ */
+export function validateOwner(owner: unknown): asserts owner is MountOwner {
+  if (owner === undefined) {
+    throw new Error('Invalid mount owner: expected an object with numeric "uid" and "gid".');
+  }
+  const { uid, gid } = owner as { uid?: unknown; gid?: unknown };
+  if (!Number.isInteger(uid) || (uid as number) < 0 || !Number.isInteger(gid) || (gid as number) < 0) {
+    throw new Error(
+      `Invalid mount owner: ${JSON.stringify(owner)}. "uid" and "gid" must both be non-negative integers.`,
     );
   }
 }

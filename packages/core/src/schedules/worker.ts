@@ -4,10 +4,12 @@ import type { Mastra } from '../mastra';
 import { resolveAgentById } from '../mastra/resolve-agent';
 import { RequestContext } from '../request-context';
 import type { ScheduleTarget } from '../storage/domains/schedules/base';
+import { waitMs } from '../utils/test-waits';
+import { assertDrainTimeout } from '../worker/drain-timeout';
 import { PullTransport } from '../worker/transport/pull-transport';
 import type { WorkerTransport } from '../worker/transport/transport';
 import { MastraWorker } from '../worker/worker';
-import type { WorkerDeps } from '../worker/worker';
+import type { WorkerDeps, WorkerStopOptions } from '../worker/worker';
 import { parseFsAgentScheduleRowId } from './define';
 import type {
   ScheduleEffective,
@@ -22,6 +24,8 @@ import type {
 export const TOPIC_AGENT_SCHEDULES = 'agent-schedules';
 
 const DEFAULT_GROUP = 'mastra-agent-schedules';
+/** Matches PullTransport's default so both subscription modes drain for the same time. */
+const DEFAULT_DRAIN_TIMEOUT_MS = 5_000;
 
 export interface AgentScheduleWorkerConfig {
   group?: string;
@@ -34,6 +38,8 @@ export interface AgentScheduleFireEventData {
   target: Extract<ScheduleTarget, { type: 'agent' }>;
   /** Defaults to `'schedule-fire'`. `'manual'` for fire-now invocations. */
   triggerKind?: 'schedule-fire' | 'manual';
+  /** True when the fired schedule is a one-off (`runAt`) schedule. */
+  oneOff?: boolean;
 }
 
 /**
@@ -52,6 +58,9 @@ export class AgentScheduleWorker extends MastraWorker {
   #config: AgentScheduleWorkerConfig;
   #transport?: WorkerTransport;
   #pushCb?: EventCallback;
+  // Push-mode dispatches that have not settled yet. stop() waits for these
+  // (bounded) so a fire mid-dispatch is not abandoned.
+  #pushInFlight = new Set<Promise<void>>();
   #running = false;
 
   constructor(config: AgentScheduleWorkerConfig = {}) {
@@ -79,7 +88,9 @@ export class AgentScheduleWorker extends MastraWorker {
     const modes = this.deps.pubsub.supportedModes ?? ['pull'];
     if (!modes.includes('pull')) {
       const cb: EventCallback = (event, ack, nack) => {
-        void this.#handleEvent(event, ack, nack);
+        const inFlight = this.#handleEvent(event, ack, nack);
+        this.#pushInFlight.add(inFlight);
+        void inFlight.finally(() => this.#pushInFlight.delete(inFlight));
       };
       this.#pushCb = cb;
       await this.deps.pubsub.subscribe(TOPIC_AGENT_SCHEDULES, cb);
@@ -102,16 +113,23 @@ export class AgentScheduleWorker extends MastraWorker {
     this.#running = true;
   }
 
-  async stop(): Promise<void> {
+  async stop(options?: WorkerStopOptions): Promise<void> {
     if (!this.#running) return;
+    // Validate before touching lifecycle state so a rejected stop() leaves the worker running and stoppable.
+    const drainTimeout = assertDrainTimeout(
+      options?.drainTimeout ?? waitMs(DEFAULT_DRAIN_TIMEOUT_MS, 50),
+      'AgentScheduleWorker.stop()',
+    );
     try {
       if (this.#transport) {
-        await this.#transport.stop();
+        await this.#transport.stop(options);
         this.#transport = undefined;
       }
       if (this.#pushCb && this.deps) {
+        const deadline = Date.now() + drainTimeout;
         await this.deps.pubsub.unsubscribe(TOPIC_AGENT_SCHEDULES, this.#pushCb);
         this.#pushCb = undefined;
+        await this.#drainPushInFlight(Math.max(0, deadline - Date.now()));
       }
     } finally {
       this.#running = false;
@@ -120,6 +138,27 @@ export class AgentScheduleWorker extends MastraWorker {
 
   get isRunning(): boolean {
     return this.#running;
+  }
+
+  async #drainPushInFlight(drainTimeout: number): Promise<void> {
+    if (this.#pushInFlight.size === 0) return;
+    const pending = this.#pushInFlight.size;
+    let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const timedOut = await Promise.race([
+        Promise.allSettled([...this.#pushInFlight]).then(() => false),
+        new Promise<boolean>(resolve => {
+          timeoutHandle = setTimeout(() => resolve(true), drainTimeout);
+        }),
+      ]);
+      if (timedOut) {
+        this.deps?.logger?.warn(
+          `AgentScheduleWorker: stop() timed out after ${drainTimeout}ms waiting for ${pending} in-flight schedule fire(s)`,
+        );
+      }
+    } finally {
+      if (timeoutHandle) clearTimeout(timeoutHandle);
+    }
   }
 
   async #handleEvent(event: Event, ack?: () => Promise<void>, nack?: () => Promise<void>): Promise<void> {
@@ -150,6 +189,7 @@ export class AgentScheduleWorker extends MastraWorker {
 
     const result = await executeAgentSchedule(mastra, scheduleId, target, {
       triggerKind: data.triggerKind ?? 'schedule-fire',
+      oneOff: data.oneOff,
       firedAt: new Date(actualFireAt),
       logger: this.deps?.logger,
     });
@@ -230,6 +270,7 @@ type LooseLogger = {
 /** Optional context the `AgentScheduleWorker` passes to `executeAgentSchedule`. */
 export interface ExecuteAgentScheduleContext {
   triggerKind?: 'schedule-fire' | 'manual';
+  oneOff?: boolean;
   firedAt?: Date;
   logger?: LooseLogger;
 }
@@ -253,7 +294,7 @@ export async function executeAgentSchedule(
 ): Promise<{ status: ScheduleRunStatus; outcome: ScheduleTriggerOutcome; reason?: string; runId?: string }> {
   const { agentId } = target;
   const trigger: ScheduleTriggerInfo = {
-    kind: ctx.triggerKind === 'manual' ? 'manual' : 'cron',
+    kind: ctx.triggerKind === 'manual' ? 'manual' : ctx.oneOff ? 'once' : 'cron',
     firedAt: ctx.firedAt ?? new Date(),
   };
   const log = ctx.logger ?? mastra.getLogger?.();

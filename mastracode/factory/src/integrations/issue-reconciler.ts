@@ -1,6 +1,8 @@
 import type { Intake, IntakeIssue, ResolvedIntakeDispatch } from '../capabilities/intake.js';
 import type { FactoryProject, FactoryProjectsStorage } from '../storage/domains/projects/base.js';
 import type { Card, WorkItemsStorage } from '../storage/domains/work-items/base.js';
+import { storageCards } from './kept-cards.js';
+import type { CardSource } from './kept-cards.js';
 
 export const EXTERNAL_SOURCE_MISSING_KEY = 'externalSourceMissingAt';
 const MISSING_RECHECK_MS = 24 * 60 * 60_000;
@@ -31,6 +33,12 @@ export interface IssueReconcilerOptions<TScope = void> {
   intake: Intake;
   projects: Pick<FactoryProjectsStorage, 'listAll'>;
   storage: WorkItemsStorage;
+  /**
+   * Every project's provider-backed cards, kept between sweeps. With it a sweep
+   * that finds nothing to change reads nothing from storage. Without it every
+   * sweep lists the projects and reads each board.
+   */
+  cards?: CardSource;
   externalSource?(item: Card): { type: string; externalId: string };
   issueId(item: Card): string | undefined;
   metadata(
@@ -38,6 +46,12 @@ export interface IssueReconcilerOptions<TScope = void> {
     issue: IntakeIssue,
     dispatch: ResolvedIntakeDispatch,
   ): Record<string, unknown> | Promise<Record<string, unknown>>;
+  /**
+   * The title the stored card should take, or undefined to keep its own. Asked
+   * only when the metadata from `metadata` or `onClosed` changed, so both must
+   * include the issue's title.
+   */
+  title?(card: Card, issue: IntakeIssue): string | undefined;
   /**
    * Called when a closed issue (stateType 'completed' or 'canceled') is detected
    * on a non-terminal work item. Use this to replay the close event through
@@ -109,13 +123,32 @@ function withoutMissingMarker(record: Record<string, unknown> | null): Record<st
   return metadata;
 }
 
-function issueItems(project: FactoryProject, items: Card[], integrationId: string): Card[] {
+function issueItems(project: FactoryProject, items: readonly Card[], integrationId: string): Card[] {
   return items.filter(
     item =>
       item.factoryProjectId === project.id &&
       item.externalSource?.integrationId === integrationId &&
       item.externalSource.type === 'issue',
   );
+}
+
+function cardMetadata(item: Card): Record<string, unknown> {
+  return withoutMissingMarker({ ...item.workItem.metadata, ...item.metadata });
+}
+
+/**
+ * The card a write of `item` builds on. A kept card may be older than the
+ * stored one, and writing its metadata back would undo what changed since, so
+ * the card is read again. So is one whose title may be written, since a user can
+ * retitle it while the issue is fetched. Null when the card is gone.
+ */
+async function storedCard<TScope>(
+  options: IssueReconcilerOptions<TScope>,
+  project: FactoryProject,
+  item: Card,
+): Promise<Card | null> {
+  if (!options.cards && !options.title) return item;
+  return options.storage.get({ orgId: project.orgId, id: item.id });
 }
 
 export function createIssueReconciler<TScope = void>(options: IssueReconcilerOptions<TScope>): IssueReconciler<TScope> {
@@ -135,9 +168,17 @@ export function createIssueReconciler<TScope = void>(options: IssueReconcilerOpt
     // there are no configured repositories to consider.
     if (scope && scope.scopes.length === 0) return summary;
 
-    const projects = await options.projects.listAll();
-    for (const project of projects) {
-      const all = await options.storage.list({ orgId: project.orgId, factoryProjectId: project.id });
+    const cards = options.cards ?? storageCards({ projects: options.projects, workItems: options.storage });
+    for (const project of await cards.projects()) {
+      let all: readonly Card[];
+      try {
+        all = await cards.cards({ orgId: project.orgId, factoryProjectId: project.id });
+      } catch (error) {
+        // One project's unreadable cards must not end the sweep for every other project.
+        summary.failed += 1;
+        summary.errors.push({ projectId: project.id, error: error instanceof Error ? error.message : String(error) });
+        continue;
+      }
       const candidates = issueItems(project, all, options.integrationId);
       const items = scope
         ? candidates.filter(item => scope.scopes.some(target => scope.matches(item, target)))
@@ -184,19 +225,25 @@ export function createIssueReconciler<TScope = void>(options: IssueReconcilerOpt
           }
 
           const hadMissingMarker = typeof missingAt === 'string';
-          const baseMetadata = withoutMissingMarker({ ...item.workItem.metadata, ...item.metadata });
+          const baseMetadata = cardMetadata(item);
           // Close detection for Linear: replay through rules ingress if closed
           const isClosed = issue.stateType === 'completed' || issue.stateType === 'canceled';
           if (isClosed && !options.isTerminal(item) && options.onClosed) {
             const closedMetadata = withoutUndefined((await options.onClosed(item, issue, project, resolved)) ?? {});
             if (hadMissingMarker || !metadataMatches(baseMetadata, closedMetadata)) {
+              const stored = await storedCard(options, project, item);
+              if (!stored) continue;
+              const title = options.title?.(stored, issue);
               await options.storage.syncCard({
                 orgId: project.orgId,
                 id: item.id,
                 userId: 'factory-rule-dispatcher',
+                // A title the user edits before this write lands is kept.
+                ...(title !== undefined ? { expectedTitle: stored.title } : {}),
                 patch: {
+                  ...(title !== undefined ? { title } : {}),
                   metadata: {
-                    ...baseMetadata,
+                    ...cardMetadata(stored),
                     ...closedMetadata,
                     ...(hadMissingMarker ? { [EXTERNAL_SOURCE_MISSING_KEY]: undefined } : {}),
                   },
@@ -210,13 +257,19 @@ export function createIssueReconciler<TScope = void>(options: IssueReconcilerOpt
 
           const metadata = withoutUndefined(await options.metadata(item, issue, resolved));
           if (!hadMissingMarker && metadataMatches(baseMetadata, metadata)) continue;
+          const stored = await storedCard(options, project, item);
+          if (!stored) continue;
+          const title = options.title?.(stored, issue);
           await options.storage.syncCard({
             orgId: project.orgId,
             id: item.id,
             userId: 'factory-rule-dispatcher',
+            // A title the user edits before this write lands is kept.
+            ...(title !== undefined ? { expectedTitle: stored.title } : {}),
             patch: {
+              ...(title !== undefined ? { title } : {}),
               metadata: {
-                ...baseMetadata,
+                ...cardMetadata(stored),
                 ...metadata,
                 ...(hadMissingMarker ? { [EXTERNAL_SOURCE_MISSING_KEY]: undefined } : {}),
               },

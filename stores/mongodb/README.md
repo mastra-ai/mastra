@@ -41,6 +41,10 @@ const ids = await vectorDB.upsert({
   metadata: [{ text: 'doc1' }, { text: 'doc2' }],
 });
 
+// MongoDB indexes in the background: new vectors are searchable after about a second
+await vectorDB.waitForIndexReady({ indexName: 'my_vectors' });
+await new Promise(resolve => setTimeout(resolve, 2000));
+
 // Query vectors
 const results = await vectorDB.query({
   indexName: 'my_vectors',

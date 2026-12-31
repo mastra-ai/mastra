@@ -1,4 +1,3 @@
-import { describe, it, expect, beforeAll, beforeEach } from 'vitest';
 import type {
   MastraStorage,
   DatasetsStorage,
@@ -6,6 +5,7 @@ import type {
   DatasetRecord,
   DatasetItem,
 } from '@mastra/core/storage';
+import { describe, it, expect, beforeAll, beforeEach } from 'vitest';
 import type { TestCapabilities } from '../../factory';
 
 export function createDatasetsTests({
@@ -824,6 +824,25 @@ export function createDatasetsTests({
         ).rejects.toThrow();
       });
 
+      if (capabilities.datasetItemVersionCheck === false) {
+        it('rejects a conditional update when storage cannot enforce it', async () => {
+          const ds = await datasetsStorage.createDataset({ name: 'Review' });
+          const item = await datasetsStorage.addItem({ datasetId: ds.id, input: '2 + 2?' });
+          await expect(
+            datasetsStorage.updateItem({
+              datasetId: ds.id,
+              id: item.id,
+              groundTruth: '4',
+              expectedItemVersion: item.datasetVersion,
+            }),
+          ).rejects.toMatchObject({ id: 'DATASET_ITEM_VERSION_UNSUPPORTED' });
+          expect(await datasetsStorage.getItemHistory(item.id)).toHaveLength(1);
+          expect((await datasetsStorage.getDatasetById({ id: ds.id }))?.version).toBe(item.datasetVersion);
+        });
+      } else {
+        createDatasetItemVersionTests(() => datasetsStorage);
+      }
+
       it('updateItem creates new version row', async () => {
         const ds = await datasetsStorage.createDataset({ name: 'item-update' });
         const item = await datasetsStorage.addItem({ datasetId: ds.id, input: { q: 'v1' } });
@@ -1591,6 +1610,21 @@ export function createDatasetsTests({
         expect(page1.items).toHaveLength(1);
         expect(page1.pagination.hasMore).toBe(false);
       });
+
+      it('listItems with perPage 0 returns only the total at a version', async () => {
+        await datasetsStorage.addItem({ datasetId: ds.id, input: { q: 'second' } });
+        await datasetsStorage.deleteItem({ id: item1.id, datasetId: ds.id });
+        // v1: item1, v2: item1 (updated), v3: item1 + second, v4: second
+
+        for (const [version, total] of [0, 1, 1, 2, 1].entries()) {
+          const result = await datasetsStorage.listItems({
+            datasetId: ds.id,
+            version,
+            pagination: { page: 0, perPage: 0 },
+          });
+          expect(result).toMatchObject({ items: [], pagination: { total, hasMore: total > 0 } });
+        }
+      });
     });
 
     // ---------------------------------------------------------------------------
@@ -1917,4 +1951,60 @@ export function createDatasetsTests({
       });
     });
   }); // describeDatasets
+}
+
+export function createDatasetItemVersionTests(getStorage: () => DatasetsStorage) {
+  it('rejects an answer based on an outdated question without creating another version', async () => {
+    const datasetsStorage = getStorage();
+    const ds = await datasetsStorage.createDataset({ name: 'Review' });
+    const first = await datasetsStorage.addItem({ datasetId: ds.id, input: '2 + 2?' });
+    const key = { datasetId: ds.id, id: first.id };
+    const edited = await datasetsStorage.updateItem({ ...key, input: '3 + 3?' });
+
+    await expect(
+      datasetsStorage.updateItem({ ...key, groundTruth: '4', expectedItemVersion: first.datasetVersion }),
+    ).rejects.toMatchObject({
+      id: 'DATASET_ITEM_VERSION_CONFLICT',
+    });
+
+    const current = await datasetsStorage.getItemById({ id: first.id });
+    expect(current?.input).toBe('3 + 3?');
+    expect(current?.groundTruth).toBeUndefined();
+    expect(await datasetsStorage.getItemHistory(first.id)).toHaveLength(2);
+    expect((await datasetsStorage.getDatasetById({ id: ds.id }))?.version).toBe(edited.datasetVersion);
+  });
+
+  it('checks the item version independently of edits to other items', async () => {
+    const datasetsStorage = getStorage();
+    const ds = await datasetsStorage.createDataset({ name: 'Review' });
+    const first = await datasetsStorage.addItem({ datasetId: ds.id, input: '2 + 2?' });
+    await datasetsStorage.addItem({ datasetId: ds.id, input: '3 + 3?' });
+    const update = datasetsStorage.updateItem({
+      datasetId: ds.id,
+      id: first.id,
+      expectedItemVersion: first.datasetVersion,
+      groundTruth: '4',
+    });
+    await expect(update).resolves.toMatchObject({ input: '2 + 2?', groundTruth: '4' });
+  });
+
+  it('accepts only one of two saves based on the same item version', async () => {
+    const datasetsStorage = getStorage();
+    const ds = await datasetsStorage.createDataset({ name: 'Review' });
+    const item = await datasetsStorage.addItem({ datasetId: ds.id, input: '2 + 2?' });
+    const edit = { datasetId: ds.id, id: item.id, expectedItemVersion: item.datasetVersion };
+    const results = await Promise.allSettled([
+      datasetsStorage.updateItem({ ...edit, input: '3 + 3?' }),
+      datasetsStorage.updateItem({ ...edit, groundTruth: '4' }),
+    ]);
+    expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(1);
+    expect(results).toContainEqual(
+      expect.objectContaining({
+        status: 'rejected',
+        reason: expect.objectContaining({ id: 'DATASET_ITEM_VERSION_CONFLICT' }),
+      }),
+    );
+    expect(await datasetsStorage.getItemHistory(item.id)).toHaveLength(2);
+    expect((await datasetsStorage.getDatasetById({ id: ds.id }))?.version).toBe(item.datasetVersion + 1);
+  });
 }

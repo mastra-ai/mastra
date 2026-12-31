@@ -1,8 +1,6 @@
 ---
 title: "Agent class | v1 Migration Guide"
 description: "The Agent class has been updated with reorganized voice methods and property access patterns, plus streamlined streaming APIs."
-packages:
-  - "@mastra/core"
 ---
 
 # Agent class
@@ -238,7 +236,7 @@ To migrate, add an `id` field to all Agent configurations.
 +   id: 'my-agent',
     name: 'My Agent',
     instructions: 'You are a helpful assistant',
-    model: '__GATEWAY_OPENAI_MODEL__',
+    model: '__ROUTER_OPENAI_MODEL__',
   });
 ```
 

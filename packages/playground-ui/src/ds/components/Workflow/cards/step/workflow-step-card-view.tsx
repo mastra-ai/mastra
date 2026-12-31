@@ -9,6 +9,7 @@ import { WorkflowTypeBadge } from '../workflow-type-badge';
 import { ActivityWick } from '@/ds/components/Activity';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/ds/components/Collapsible';
 import { DisclosureChevron } from '@/ds/components/DisclosureChevron';
+import { Metadata } from '@/ds/components/Metadata';
 import { Shimmer } from '@/ds/components/Shimmer';
 import { Txt } from '@/ds/components/Txt';
 import { raisedSurfaceStyle, surfaceStateLayerStyle } from '@/ds/primitives/raised-surface';
@@ -123,13 +124,13 @@ export function WorkflowStepCardView(props: WorkflowStepCardViewProps) {
             aria-pressed={onSelect ? Boolean(isSelected) : undefined}
             onClick={onSelect}
           >
-            <span className="flex items-start justify-between gap-2.5 rounded-(--card-radius) px-3.5 py-3 group-hover:bg-fill-subtle">
+            <span className="flex items-start justify-between gap-2 rounded-(--card-radius) p-3 group-hover:bg-fill-subtle">
               <Txt as="span" variant="column" tone="ink" className="min-w-0 wrap-anywhere" title={label}>
                 <Shimmer active={isRunning}>{label}</Shimmer>
               </Txt>
               <WorkflowTypeBadge {...props} />
             </span>
-            <span className="flex flex-col gap-2 rounded-t-(--card-radius) bg-card px-3.5 py-3 empty:py-1.5">
+            <span className="flex flex-col gap-2 rounded-t-(--card-radius) bg-card p-3 empty:py-1.5">
               {description && (
                 <Txt as="span" variant="caption" tone="muted" className="wrap-anywhere">
                   {description}
@@ -160,14 +161,18 @@ export function WorkflowStepCardView(props: WorkflowStepCardViewProps) {
               )}
               {capabilities.length > 0 && (
                 <Txt as="span" variant="meta" tone="muted">
-                  {capabilities.join(' · ')}
+                  <Metadata>
+                    {capabilities.map(capability => (
+                      <Metadata.Item key={capability}>{capability}</Metadata.Item>
+                    ))}
+                  </Metadata>
                 </Txt>
               )}
             </span>
           </Summary>
           <div
             className={cn(
-              'nodrag nopan flex min-h-7 items-center justify-between gap-2 bg-card px-3.5 pb-2.5 text-meta text-muted-foreground',
+              'nodrag nopan flex min-h-7 items-center justify-between gap-2 bg-card px-3 pb-3 text-meta text-muted-foreground',
               displayStatus && footerStatusClasses[displayStatus],
             )}
           >
@@ -192,7 +197,7 @@ export function WorkflowStepCardView(props: WorkflowStepCardViewProps) {
               <CollapsibleTrigger
                 className={cn(
                   surfaceStateLayerStyle,
-                  'nodrag nopan flex min-h-11 w-full items-center justify-between border-t border-border bg-card px-3.5 py-2.5 text-caption focus-visible:outline-hidden',
+                  'nodrag nopan flex min-h-11 w-full items-center justify-between border-t border-border bg-card p-3 text-caption focus-visible:outline-hidden',
                 )}
               >
                 <span>

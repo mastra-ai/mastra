@@ -1,3 +1,4 @@
+import { v4 as uuid } from '@lukeed/uuid';
 import type { SpanType } from '@mastra/core/observability';
 import type {
   QueryThreadsInput,
@@ -8,11 +9,19 @@ import type {
   SpanQueryResponse,
   TraceQueryPredicate,
 } from '@mastra/core/storage';
-import type { ClientOptions, GetObservabilityCapabilitiesResponse, ListFeedbackResponse } from '../types';
+import type {
+  GetScoreResponse,
+  GetFeedbackResponse,
+  ClientOptions,
+  GetObservabilityCapabilitiesResponse,
+  ListFeedbackResponse,
+} from '../types';
 import { toQueryParams } from '../utils';
 import { BaseResource } from './base';
 import type {
   TraceRecord,
+  GetTracePageArgs,
+  TracePageResponse,
   GetTraceLightResponse,
   GetSpanResponse,
   ListTracesArgs,
@@ -44,6 +53,7 @@ import type {
   DeleteTracesRequest,
   DeleteTracesResponse,
   ListScoresResponse,
+  GetTraceScoreResponse,
   Trajectory,
   ListLogsArgs,
   ListLogsResponse,
@@ -63,6 +73,7 @@ import type {
   GetScorePercentilesResponse,
   ListFeedbackArgs,
   CreateFeedbackBody,
+  ReplaceFeedbackBody,
   CreateFeedbackResponse,
   DeleteFeedbackArgs,
   DeleteFeedbackResponse,
@@ -98,6 +109,8 @@ import type {
   GetTagsArgs,
   GetTagsResponse,
 } from './observability-route-types.js';
+import { writeSignal } from './signal-writes';
+import type { SignalWriteOptions } from './signal-writes';
 
 // ============================================================================
 // Legacy Types (for backward compatibility with main branch API)
@@ -140,6 +153,8 @@ export interface LegacyGetTracesResponse {
 }
 
 export type ListScoresBySpanParams = SpanIds & PaginationArgs;
+export type ListScoresByTraceParams = Pick<SpanIds, 'traceId'> & PaginationArgs;
+export type GetTraceScoreParams = Pick<SpanIds, 'traceId'> & { scoreId: string };
 
 type QueryTracesBaseInput = Omit<
   TraceQueryRequest,
@@ -221,6 +236,20 @@ export class Observability extends BaseResource {
    */
   getTrace(traceId: string): Promise<TraceRecord> {
     return this.request(`/observability/traces/${traceId}`);
+  }
+
+  /**
+   * Retrieves a bounded trace page from Platform. OSS servers do not serve this endpoint.
+   * Check `capabilities.tracePage` before calling.
+   * @experimental This Platform integration may change or be removed.
+   */
+  getTracePage(request: GetTracePageArgs): Promise<TracePageResponse> {
+    const { traceId, ...body } = request;
+    return this.request(`/observability/traces/${encodeURIComponent(traceId)}/page`, {
+      method: 'POST',
+      body,
+      retries: this.readRetries(),
+    });
   }
 
   /**
@@ -333,7 +362,12 @@ export class Observability extends BaseResource {
    * Check `capabilities.traceAggregate` from `getObservabilityCapabilities()` first; servers without it return 404 or 501.
    */
   aggregateTraces(params: AggregateTracesArgs, options?: { signal?: AbortSignal }): Promise<AggregateTracesResponse> {
-    return this.request('/observability/traces/aggregate', { method: 'POST', body: params, signal: options?.signal });
+    return this.request('/observability/traces/aggregate', {
+      method: 'POST',
+      body: params,
+      retries: this.readRetries(),
+      signal: options?.signal,
+    });
   }
 
   /**
@@ -342,7 +376,11 @@ export class Observability extends BaseResource {
    * `getObservabilityCapabilities()` first; servers without it return 404 or 501.
    */
   aggregateSpans(params: AggregateSpansArgs): Promise<AggregateSpansResponse> {
-    return this.request('/observability/spans/aggregate', { method: 'POST', body: params });
+    return this.request('/observability/spans/aggregate', {
+      method: 'POST',
+      body: params,
+      retries: this.readRetries(),
+    });
   }
 
   /** Returns canonical and observed fields available to the advanced trace-query grammar. */
@@ -378,7 +416,7 @@ export class Observability extends BaseResource {
    * @returns Matching thread rows. Legacy requests retain their identity-only response.
    */
   queryTraceThreads<T extends QueryTraceThreadsInput>(params: T): Promise<QueryTraceThreadsResult<T>> {
-    return this.request('/observability/threads/query', { method: 'POST', body: params });
+    return this.request('/observability/threads/query', { method: 'POST', body: params, retries: this.readRetries() });
   }
 
   /**
@@ -388,7 +426,7 @@ export class Observability extends BaseResource {
    * @returns Matching span rows with model/provider fields and input/output/error previews
    */
   querySpans(params: QuerySpansInput): Promise<QuerySpansResult> {
-    return this.request('/observability/spans/query', { method: 'POST', body: params });
+    return this.request('/observability/spans/query', { method: 'POST', body: params, retries: this.readRetries() });
   }
 
   /**
@@ -453,6 +491,27 @@ export class Observability extends BaseResource {
   }
 
   /**
+   * Retrieves a trace's scores, whichever of its spans they were saved on
+   * @param params - Parameters containing trace ID and pagination options
+   * @returns Promise containing scores and pagination info
+   */
+  listScoresByTrace(params: ListScoresByTraceParams): Promise<ListScoresResponse> {
+    const { traceId, ...pagination } = params;
+    const queryString = toQueryParams(pagination);
+    return this.request(
+      `/observability/traces/${encodeURIComponent(traceId)}/scores${queryString ? `?${queryString}` : ''}`,
+    );
+  }
+
+  /**
+   * Retrieves one of a trace's scores by ID, whichever of its spans it was saved on.
+   * @returns Promise containing the score, `null` when the trace has no score with that ID
+   */
+  getTraceScore({ traceId, scoreId }: GetTraceScoreParams): Promise<GetTraceScoreResponse> {
+    return this.request(`/observability/traces/${encodeURIComponent(traceId)}/scores/${encodeURIComponent(scoreId)}`);
+  }
+
+  /**
    * Scores one or more traces using a specified scorer.
    * @param params - Scorer name and targets to score
    * @returns Promise containing the scoring status
@@ -471,7 +530,9 @@ export class Observability extends BaseResource {
    * On ClickHouse-backed stores, reads may briefly return deleted rows until
    * the lightweight delete is fully applied.
    * @param params - IDs of the traces to delete
-   * @returns Promise resolving to `{ success: true }` once the delete is issued
+   * @returns `{ success: true }` after OSS deletion, or `{ accepted: true }`
+   * when a supporting Platform backend queues cleanup. Acceptance does not
+   * mean records have disappeared from reads.
    */
   deleteTraces(params: DeleteTracesRequest): Promise<DeleteTracesResponse> {
     return this.request(`/observability/traces/delete`, {
@@ -496,6 +557,11 @@ export class Observability extends BaseResource {
   // Scores (observability storage)
   // --------------------------------------------------------------------------
 
+  /** Retrieves one score by ID; the response contains null when it is missing. */
+  getScore(id: string): Promise<GetScoreResponse> {
+    return this.request(`/observability/scores/${encodeURIComponent(id)}`);
+  }
+
   /**
    * Retrieves a paginated list of scores with optional filtering and sorting.
    */
@@ -506,19 +572,28 @@ export class Observability extends BaseResource {
 
   /**
    * Creates a single score record in the observability store.
-   * Timestamp is set server-side.
+   * Missing IDs and timestamps are generated once, before retries.
    */
-  createScore(params: CreateScoreBody): Promise<CreateScoreResponse> {
-    return this.request(`/observability/scores`, {
-      method: 'POST',
-      body: params,
-    });
+  createScore(params: CreateScoreBody, options?: SignalWriteOptions): Promise<CreateScoreResponse> {
+    const body = {
+      ...params,
+      ...(params?.score && {
+        score: {
+          ...params.score,
+          scoreId: params.score.scoreId ?? uuid(),
+          timestamp: params.score.timestamp ?? new Date().toISOString(),
+        },
+      }),
+    };
+    return writeSignal(this, '/observability/scores', 'POST', body, options);
   }
 
   /**
    * Deletes score records by scoreId, optionally scoped to a tenant.
    * Idempotent: deleting missing ids succeeds. Depending on the storage
    * backend (e.g. ClickHouse), deletion may be eventually consistent.
+   * A supporting Platform backend returns `{ accepted: true }` after queueing
+   * cleanup; OSS returns `{ success: boolean }` after deletion.
    */
   deleteScores(params: DeleteScoresArgs): Promise<DeleteScoresResponse> {
     return this.request(`/observability/scores`, {
@@ -571,6 +646,11 @@ export class Observability extends BaseResource {
   // Feedback
   // --------------------------------------------------------------------------
 
+  /** Retrieves one feedback by ID; the response contains null when it is missing. */
+  getFeedback(id: string): Promise<GetFeedbackResponse> {
+    return this.request(`/observability/feedback/${encodeURIComponent(id)}`);
+  }
+
   /**
    * Retrieves a paginated list of feedback with optional filtering and sorting.
    */
@@ -581,13 +661,31 @@ export class Observability extends BaseResource {
 
   /**
    * Creates a single feedback record in the observability store.
-   * Timestamp is set server-side.
+   * Missing IDs and timestamps are generated once, before retries.
    */
-  createFeedback(params: CreateFeedbackBody): Promise<CreateFeedbackResponse> {
-    return this.request(`/observability/feedback`, {
-      method: 'POST',
-      body: params,
-    });
+  createFeedback(params: CreateFeedbackBody, options?: SignalWriteOptions): Promise<CreateFeedbackResponse> {
+    const body = {
+      ...params,
+      ...(params?.feedback && {
+        feedback: {
+          ...params.feedback,
+          feedbackId: params.feedback.feedbackId ?? uuid(),
+          timestamp: params.feedback.timestamp ?? new Date().toISOString(),
+        },
+      }),
+    };
+    return writeSignal(this, '/observability/feedback', 'POST', body, options);
+  }
+
+  /** Replaces Platform feedback using its original identity and timestamp. Each accepted PUT retry is a new replacement. */
+  replaceFeedback(params: ReplaceFeedbackBody, options?: SignalWriteOptions): Promise<CreateFeedbackResponse> {
+    return writeSignal(
+      this,
+      `/observability/feedback/${encodeURIComponent(params.feedback.feedbackId)}`,
+      'PUT',
+      params,
+      options,
+    );
   }
 
   /** Updates a feedback record's review workflow status. */
@@ -602,6 +700,8 @@ export class Observability extends BaseResource {
    * Deletes feedback records by feedbackId, optionally scoped to a tenant.
    * Idempotent: deleting missing ids succeeds. Depending on the storage
    * backend (e.g. ClickHouse), deletion may be eventually consistent.
+   * A supporting Platform backend returns `{ accepted: true }` after queueing
+   * cleanup; OSS returns `{ success: boolean }` after deletion.
    */
   deleteFeedback(params: DeleteFeedbackArgs): Promise<DeleteFeedbackResponse> {
     return this.request(`/observability/feedback`, {

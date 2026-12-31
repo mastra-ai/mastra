@@ -117,9 +117,7 @@ export class LicenseClient {
       const timer = setTimeout(() => controller.abort(), this.REQUEST_TIMEOUT_MS);
       timer.unref?.();
       try {
-        const signal = options.signal
-          ? AbortSignal.any([options.signal as AbortSignal, controller.signal])
-          : controller.signal;
+        const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal;
         const response = await fetch(url, { ...options, signal });
         if (response.status === 429 || response.status >= 500) {
           if (i === retries - 1) return response;
@@ -516,4 +514,18 @@ export function isEEEnabled(): boolean {
     return true;
   }
   return isLicenseValid();
+}
+
+/**
+ * Throws when agent identity is configured in production without a valid EE license.
+ * Development and test environments stay enabled, matching the other EE features.
+ */
+export function assertAgentIdentityLicensed(): void {
+  if (isEEEnabled()) return;
+  throw new Error(
+    '[mastra/auth-ee] Agent identity is configured but no valid EE license was found.\n' +
+      'Agent identity requires a Mastra Enterprise License for production use.\n' +
+      'Set the MASTRA_EE_LICENSE environment variable with your license key.\n' +
+      'Learn more: https://github.com/mastra-ai/mastra/blob/main/ee/LICENSE',
+  );
 }

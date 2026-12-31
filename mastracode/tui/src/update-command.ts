@@ -6,6 +6,7 @@ import {
   planUpdate,
 } from '@mastra/code-sdk/utils/update-check';
 import { Chalk } from 'chalk';
+import { formatDuration } from './tui/format-duration.js';
 import {
   formatInstallingLabel,
   formatRegistryError,
@@ -15,17 +16,11 @@ import {
 } from './update-output.js';
 import type { UpdateStyle } from './update-output.js';
 
-const UPDATE_COMMANDS = new Set(['update', 'upgrade']);
 const USAGE =
   'Usage: mastracode update\n\nInstall the latest version of Mastra Code. `mastracode upgrade` is an alias.';
 const SPINNER_FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 
 type OutputStream = NodeJS.WritableStream & { isTTY?: boolean };
-
-/** Arguments after `mastracode update`/`mastracode upgrade`, or undefined for any other invocation. */
-export function getUpdateCommandArgs(argv: string[]): string[] | undefined {
-  return UPDATE_COMMANDS.has(argv[2] ?? '') ? argv.slice(3) : undefined;
-}
 
 /** Terminal colors, so the output reads well on light and dark terminals; none when the stream isn't a terminal. */
 function styleFor(stream: OutputStream): UpdateStyle {
@@ -42,8 +37,8 @@ function startSpinner(stream: OutputStream, style: UpdateStyle, label: string, {
   const started = Date.now();
   let frame = 0;
   const draw = () => {
-    const seconds = Math.floor((Date.now() - started) / 1000);
-    stream.write(`\r\x1b[2K${style.accent(SPINNER_FRAMES[frame]!)} ${label}  ${style.muted(`${seconds}s`)}`);
+    const elapsed = formatDuration(Date.now() - started);
+    stream.write(`\r\x1b[2K${style.accent(SPINNER_FRAMES[frame]!)} ${label}  ${style.muted(elapsed)}`);
     frame = (frame + 1) % SPINNER_FRAMES.length;
   };
   draw();

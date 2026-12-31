@@ -27,31 +27,31 @@ if (skill) {
 
 <PropertiesTable
   content={[
-  {
-    name: 'skillName',
-    type: 'string',
-    description: 'The name of the skill to retrieve.',
-  },
-  {
-    name: 'options',
-    type: 'object',
-    isOptional: true,
-    description: 'Options for skill resolution.',
-    properties: [
-      {
-        type: 'object',
-        parameters: [
-          {
-            name: 'requestContext',
-            type: 'RequestContext',
-            isOptional: true,
-            description: 'Request context passed to dynamic skill resolvers.',
-          },
-        ],
-      },
-    ],
-  },
-]}
+    {
+      name: 'skillName',
+      type: 'string',
+      description: 'The name of the skill to retrieve.',
+    },
+    {
+      name: 'options',
+      type: 'object',
+      isOptional: true,
+      description: 'Options for skill resolution.',
+      properties: [
+        {
+          type: 'object',
+          parameters: [
+            {
+              name: 'requestContext',
+              type: 'RequestContext',
+              isOptional: true,
+              description: 'Request context passed to dynamic skill resolvers.',
+            },
+          ],
+        },
+      ],
+    },
+  ]}
 />
 
 ## Return value
@@ -80,7 +80,7 @@ interface Skill {
 }
 ```
 
-`source` describes where Mastra discovered the skill. Skills from a path with a `node_modules` segment are `external`, skills under `.mastra/skills` are `managed`, and all other skills, including those created with [`createSkill()`](/reference/agents/createSkill), are `local`.
+`source` describes where Mastra discovered the skill. Skills from a path with a `node_modules` segment are `external`, skills from a path under `.mastra/skills` are `managed`, and all other skills, including those created with [`createSkill()`](/reference/agents/createSkill), are `local`.
 
 ## Merging behavior
 

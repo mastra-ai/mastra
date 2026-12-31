@@ -1,9 +1,10 @@
+import { createNotificationPaginationTests } from '@internal/storage-test-utils';
 import { TABLE_NOTIFICATIONS, TABLE_SCHEMAS } from '@mastra/core/storage';
 import { Pool } from 'pg';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { exportSchemas, PostgresStore } from '../..';
 import { generateTableSQL } from '../../db';
+import { exportSchemas, PostgresStore } from '../../index';
 import { connectionString } from '../../test-utils';
 import { NotificationsPG } from './index';
 
@@ -12,6 +13,8 @@ const createTestPool = () => new Pool({ connectionString });
 describe('NotificationsPG', () => {
   let pool: Pool;
   let store: NotificationsPG;
+
+  createNotificationPaginationTests(() => store);
 
   beforeEach(async () => {
     pool = createTestPool();
@@ -151,6 +154,28 @@ describe('NotificationsPG', () => {
     expect(await store.listNotifications({ threadId: 'thread-1', limit: 1 })).toHaveLength(1);
   });
 
+  it.each([{ dedupeKey: 'same' }, { coalesceKey: 'same' }])(
+    'keeps one pending record and counts every call when creates run at once (%o)',
+    async keys => {
+      const create = () =>
+        store.createNotification({
+          threadId: 'thread-1',
+          source: 'github',
+          kind: 'comment',
+          summary: 'Comment',
+          ...keys,
+        });
+
+      const results = await Promise.all(Array.from({ length: 8 }, create));
+      expect(new Set(results.map(result => result.id)).size).toBe(1);
+
+      await Promise.all(Array.from({ length: 8 }, create));
+      const pending = await store.listNotifications({ threadId: 'thread-1', status: 'pending' });
+      expect(pending).toHaveLength(1);
+      expect(pending[0]?.coalescedCount).toBe(16);
+    },
+  );
+
   it('coalesces pending notifications by dedupeKey or coalesceKey within matching scope', async () => {
     const first = await store.createNotification({
       id: 'dedupe-original',
@@ -268,6 +293,8 @@ describe('NotificationsPG', () => {
     expect(updated.summarySignalId).toBe('summary-1');
   });
 
+  // 1,200 sequential inserts: ~0.4 s alone, up to ~1.8 s (once >5 s) while other
+  // files hit the same server in parallel, so the default timeout is load-dependent.
   it('bulk status update accepts more ids than one statement can bind and returns each record once', async () => {
     const ids = Array.from({ length: 1200 }, (_, index) => `n-${index}`);
     for (const id of ids) {
@@ -287,7 +314,7 @@ describe('NotificationsPG', () => {
     expect(new Set(updated.map(notification => notification.id)).size).toBe(ids.length);
     expect(updated.every(notification => notification.status === 'seen')).toBe(true);
     await expect(store.listNotifications({ threadId: 'thread-1', status: 'pending' })).resolves.toEqual([]);
-  });
+  }, 20_000);
 
   it('updates the status of many notifications in one write, scoped to the thread', async () => {
     for (const id of ['a', 'b', 'c']) {
@@ -400,11 +427,13 @@ describe('NotificationsPG', () => {
       deliverAt,
       summaryAt,
     });
+    const claim = () => store.claimNotificationSummary({ threadId: 'thread-1', id: 'summary-then-deliver', now });
+    // Of overlapping claims, only one clears the due summary.
+    expect((await Promise.all([claim(), claim()])).filter(Boolean)).toHaveLength(1);
 
     const updated = await store.updateNotification({
       id: 'summary-then-deliver',
       threadId: 'thread-1',
-      summaryAt: null,
       summarySignalId: 'summary-signal-1',
     });
 
@@ -521,6 +550,62 @@ describe('NotificationsPG primary key', () => {
 
     expect(await primaryKeyColumns()).toEqual([]);
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('ADD PRIMARY KEY ("threadId", "id")'));
+  });
+
+  // The duplicates keep init from adding the primary key, so `ON CONFLICT ("threadId", "id")`
+  // has no constraint to match (42P10) and the store falls back to the base-class default.
+  it('stores a keyed notification once and warns once when the table has no primary key', async () => {
+    await createLegacyTable();
+    await insertRaw('dup', 't1');
+    await insertRaw('dup', 't1');
+    const store = new NotificationsPG({ pool });
+    const warn = vi.fn();
+    store.__setLogger({ warn, info: vi.fn(), debug: vi.fn(), error: vi.fn() } as any);
+    await store.init();
+    expect(await primaryKeyColumns()).toEqual([]);
+    warn.mockClear();
+    const input = { id: 'idem-1', threadId: 't2', source: 'jobs', kind: 'finished', summary: 'Export finished.' };
+
+    const first = await store.createNotificationOnce(input);
+    const second = await store.createNotificationOnce({ ...input, summary: 'Export finished again.' });
+
+    expect([first.created, second.created]).toEqual([true, false]);
+    expect(second.record.summary).toBe('Export finished.');
+    await expect(store.listNotifications({ threadId: 't2' })).resolves.toHaveLength(1);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('no PRIMARY KEY on ("threadId", "id")'));
+  });
+
+  // A read replica that hasn't caught up must not make the fallback miss a row just stored, or two
+  // sends in sequence would both insert. Shared suites always have the key, so only this test
+  // reaches the fallback with a stale reader.
+  it('stores a keyed notification once without the primary key while the read pool is stale', async () => {
+    await new NotificationsPG({ pool }).init();
+    const { rows } = await pool.query<{ conname: string }>(
+      `SELECT conname FROM pg_constraint WHERE conrelid = '"${TABLE_NOTIFICATIONS}"'::regclass AND contype = 'p'`,
+    );
+    await pool.query(`ALTER TABLE "${TABLE_NOTIFICATIONS}" DROP CONSTRAINT "${rows[0]!.conname}"`);
+    expect(await primaryKeyColumns()).toEqual([]);
+    // A real read view fixed before the inserts, so this pool never sees them.
+    const readPool = new Pool({ connectionString, max: 1 });
+    try {
+      await readPool.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+      await readPool.query(`SELECT count(*) FROM "${TABLE_NOTIFICATIONS}"`);
+      const store = new NotificationsPG({ pool, readPool });
+      store.__setLogger({ warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() } as any);
+      const input = { id: 'idem-1', threadId: 't2', source: 'jobs', kind: 'finished', summary: 'Export finished.' };
+
+      const first = await store.createNotificationOnce(input);
+      const second = await store.createNotificationOnce({ ...input, summary: 'Export finished again.' });
+
+      expect([first.created, second.created]).toEqual([true, false]);
+      await expect(store.getNotification({ threadId: 't2', id: 'idem-1' })).resolves.toBeNull();
+      const stored = await pool.query(`SELECT summary FROM "${TABLE_NOTIFICATIONS}" WHERE "threadId" = 't2'`);
+      expect(stored.rows.map(row => row.summary)).toEqual(['Export finished.']);
+    } finally {
+      await readPool.query('ROLLBACK').catch(() => {});
+      await readPool.end();
+    }
   });
 
   const rejectAlterTable = (error: Error) => {

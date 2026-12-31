@@ -605,7 +605,7 @@ export class WeaviateVector extends MastraVector<WeaviateVectorFilter> {
         return;
       }
 
-      const filters = this.transformFilter(collection, filter!);
+      const filters = this.transformFilter(collection, filter);
       // Page through the full match set so large filters don't silently update
       // only the first page and report success. Collect all uuids first, then
       // apply, so mutations can't shift the pagination window mid-iteration.

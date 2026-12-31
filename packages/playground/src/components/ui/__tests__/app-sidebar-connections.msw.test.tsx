@@ -34,7 +34,8 @@ describe('AppSidebar connections entry', () => {
     it('excludes Connections from navigation', async () => {
       renderSidebar();
 
-      fireEvent.click(await screen.findByRole('button', { name: 'More' }));
+      await screen.findByRole('link', { name: 'Agents' });
+      fireEvent.click(screen.getByRole('button', { name: 'More' }));
       await screen.findByRole('menuitem', { name: 'Tools' });
       expect(screen.queryByRole('menuitem', { name: 'Connections' })).toBeNull();
       expect(screen.queryByRole('link', { name: 'Connections' })).toBeNull();
@@ -49,7 +50,8 @@ describe('AppSidebar connections entry', () => {
     it('provides the Connections destination', async () => {
       renderSidebar();
 
-      fireEvent.click(await screen.findByRole('button', { name: 'More' }));
+      await screen.findByRole('link', { name: 'Agents' });
+      fireEvent.click(screen.getByRole('button', { name: 'More' }));
       expect((await screen.findByRole('menuitem', { name: 'Connections' })).getAttribute('href')).toBe('/connections');
     });
   });
@@ -62,7 +64,8 @@ describe('AppSidebar connections entry', () => {
     it('keeps the Connections destination for setup guidance', async () => {
       renderSidebar();
 
-      fireEvent.click(await screen.findByRole('button', { name: 'More' }));
+      await screen.findByRole('link', { name: 'Agents' });
+      fireEvent.click(screen.getByRole('button', { name: 'More' }));
       expect((await screen.findByRole('menuitem', { name: 'Connections' })).getAttribute('href')).toBe('/connections');
     });
   });

@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { MastraError } from '../../error';
 import { isProviderTool } from '../toolchecks';
-import { createWebSearchProviderTool, isWebSearchTool, normalizeWebSearchProvider, webSearchTool } from './web-search';
+import {
+  createWebSearchProviderTool,
+  isWebSearchTool,
+  normalizeWebSearchProvider,
+  resolveWebSearchProviderTool,
+  webSearchTool,
+} from './web-search';
 
 describe('webSearchTool', () => {
   it('identifies only the web search sentinel', () => {
@@ -41,6 +47,36 @@ describe('webSearchTool', () => {
     expect(() => normalizeWebSearchProvider('custom-provider/model')).toThrow(MastraError);
     expect(() => normalizeWebSearchProvider({ provider: 'openai-compatible', modelId: 'custom-model' })).toThrow(
       MastraError,
+    );
+  });
+
+  it('resolves a Mastra gateway model without a native web search to the gateway web search', () => {
+    // `gatewayId` is what a router model reports; `provider: 'mastra'` is a host gateway forwarding a `mastra/...` id.
+    for (const model of [
+      { gatewayId: 'mastra', provider: 'deepseek', modelId: 'deepseek-v4-flash-latest' },
+      { gatewayId: 'mastra', provider: '~deepseek', modelId: 'deepseek-flash-latest' },
+      { gatewayId: 'mastracode', provider: 'mastra', modelId: 'deepseek/deepseek-v4-flash-latest' },
+    ]) {
+      const tool = resolveWebSearchProviderTool(model);
+      expect(tool).toMatchObject({ type: 'provider-defined', id: 'openrouter.web_search', name: 'web_search' });
+      expect(isProviderTool(tool)).toBe(true);
+    }
+  });
+
+  it('keeps the native web search for gateway models that have one, and for direct models', () => {
+    expect(resolveWebSearchProviderTool({ gatewayId: 'mastra', provider: 'anthropic', modelId: 'x' })).toMatchObject({
+      id: 'anthropic.web_search_20250305',
+    });
+    expect(resolveWebSearchProviderTool({ gatewayId: 'models.dev', provider: 'openai', modelId: 'x' })).toMatchObject({
+      id: 'openai.web_search',
+    });
+  });
+
+  it('throws for a model without a native web search that is not on the Mastra gateway', () => {
+    expect(() =>
+      resolveWebSearchProviderTool({ gatewayId: 'models.dev', provider: 'deepseek', modelId: 'deepseek-chat' }),
+    ).toThrow(
+      'The built-in webSearchTool supports OpenAI, Anthropic, Google, and xAI models. Could not infer a supported provider from "deepseek".',
     );
   });
 

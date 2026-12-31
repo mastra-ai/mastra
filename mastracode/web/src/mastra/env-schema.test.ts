@@ -32,4 +32,25 @@ describe('.env.schema', () => {
       }),
     ).not.toThrow();
   });
+
+  it.each([
+    ['', true],
+    ['dispatcher', true],
+    ['workflow', true],
+    ['workflows', false],
+  ])('checks FACTORY_BOARD_ENGINE=%j (accepted: %s)', (value, accepted) => {
+    const cwd = mkdtempSync(join(tmpdir(), 'mastracode-web-env-'));
+    tempDirectories.push(cwd);
+    copyFileSync(join(packageRoot, '.env.schema'), join(cwd, '.env.schema'));
+
+    const run = () =>
+      execFileSync(join(packageRoot, 'node_modules/.bin/varlock'), ['run', '--', process.execPath, '-e', ''], {
+        cwd,
+        env: { ...process.env, FACTORY_BOARD_ENGINE: value },
+        stdio: 'pipe',
+      });
+
+    if (accepted) expect(run).not.toThrow();
+    else expect(run).toThrow(/FACTORY_BOARD_ENGINE/);
+  });
 });

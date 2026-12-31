@@ -154,4 +154,66 @@ describe('messageHistory history', () => {
       counter.mockRestore();
     }
   });
+
+  it('lets a caller write back the limiter boundary it read, but not change it', async () => {
+    const storage = new InMemoryStore();
+    const memory = new Memory({ storage, options: { messageHistory: { maxTokens: 500, atMaxRemoveTokens: 100 } } });
+    const thread = await memory.saveThread({
+      thread: { id: 'thread', resourceId: 'resource', createdAt: new Date(), updatedAt: new Date() },
+    });
+    await (await storage.getStore('memory'))!.saveMessages({ messages });
+    const requestContext = new RequestContext();
+    requestContext.set('MastraMemory', { thread, resourceId: 'resource' });
+    const messageList = new MessageList();
+    for (const processor of await memory.getInputProcessors([], requestContext)) {
+      await processor.processInput?.({
+        messageList,
+        messages: messageList.get.all.db(),
+        requestContext,
+        systemMessages: [],
+        state: {},
+        retryCount: 0,
+        abort: reason => {
+          throw new Error(reason);
+        },
+      });
+    }
+    const read = (await memory.getThreadById({ threadId: 'thread' }))!;
+    const boundary = read.metadata?.memoryTokenLimiter as Record<string, unknown>;
+    expect(boundary).toBeDefined();
+
+    await memory.updateThread({ id: 'thread', title: 'renamed', metadata: { ...read.metadata, topic: 'a' } });
+    await memory.saveThread({ thread: { ...read, title: 'saved', metadata: { ...read.metadata, topic: 'b' } } });
+    const written = (await memory.getThreadById({ threadId: 'thread' }))!;
+    expect(written.title).toBe('saved');
+    expect(written.metadata).toMatchObject({ topic: 'b', memoryTokenLimiter: boundary });
+
+    await expect(
+      memory.updateThread({
+        id: 'thread',
+        title: 'forged',
+        metadata: { ...written.metadata, memoryTokenLimiter: { ...boundary, messageIds: ['message-0'] } },
+      }),
+    ).rejects.toMatchObject({ id: 'BRANCH_MUTATION_CONFLICT' });
+    await expect(
+      memory.saveThread({
+        thread: { ...written, metadata: { ...written.metadata, memoryTokenLimiter: { ...boundary, maxTokens: 1 } } },
+      }),
+    ).rejects.toMatchObject({ id: 'BRANCH_MUTATION_CONFLICT' });
+    await expect(
+      memory.saveThread({
+        thread: {
+          id: 'other',
+          resourceId: 'resource',
+          createdAt: new Date(),
+          updatedAt: new Date(),
+          metadata: { memoryTokenLimiter: boundary },
+        },
+      }),
+    ).rejects.toMatchObject({ id: 'BRANCH_MUTATION_CONFLICT' });
+    const after = (await memory.getThreadById({ threadId: 'thread' }))!;
+    expect(after.title).toBe('saved');
+    expect(after.metadata?.memoryTokenLimiter).toEqual(boundary);
+    expect(await memory.getThreadById({ threadId: 'other' })).toBeNull();
+  });
 });

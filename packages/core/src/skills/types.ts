@@ -44,6 +44,17 @@ export interface InlineSkillInput {
    * ```
    */
   references?: Record<string, string>;
+  /**
+   * Optional bundled script files, keyed by path relative to `scripts/`.
+   * Served in-memory via skill_read as `scripts/<path>`.
+   */
+  scripts?: Record<string, string>;
+  /**
+   * Optional bundled asset files, keyed by path relative to `assets/`.
+   * Values can be text or binary content; supported images and PDFs are
+   * returned to the model as media by skill_read.
+   */
+  assets?: Record<string, string | Uint8Array>;
 }
 
 /**
@@ -53,8 +64,12 @@ export interface InlineSkillInput {
 export interface InlineSkill extends Skill {
   /** Marker to distinguish inline skills from filesystem-discovered skills */
   readonly __inline: true;
-  /** Bundled reference file contents (keyed by relative path) */
+  /** Bundled reference file contents (keyed by path relative to `references/`) */
   readonly __referenceContents: Record<string, string>;
+  /** Bundled script file contents (keyed by path relative to `scripts/`); absent on skills from earlier versions */
+  readonly __scriptContents?: Record<string, string>;
+  /** Bundled asset file contents (keyed by path relative to `assets/`); absent on skills from earlier versions */
+  readonly __assetContents?: Record<string, string | Uint8Array>;
 }
 
 // =============================================================================

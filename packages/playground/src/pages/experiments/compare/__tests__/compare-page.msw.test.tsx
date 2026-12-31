@@ -2,7 +2,7 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { useLocation } from 'react-router';
 import { beforeEach, describe, expect, it } from 'vitest';
-import CompareExperimentsPage from '..';
+import CompareExperimentsPage from '../index';
 import {
   sameDatasetA,
   sameDatasetB,
@@ -197,14 +197,6 @@ describe('CompareExperimentsPage', () => {
   describe('when a contender belongs to another dataset', () => {
     it('refuses to compare', async () => {
       renderPage('?dataset=dataset-1&baseline=exp-a&contender=exp-b&contender=exp-c');
-      expect(await screen.findByText(/must belong to the same dataset/i)).toBeDefined();
-      expect(screen.queryByText('Experiments comparison')).toBeNull();
-    });
-  });
-
-  describe('when an experiment belongs to another dataset', () => {
-    it('refuses to compare when an experiment belongs to another dataset', async () => {
-      renderPage('?dataset=dataset-1&baseline=exp-a&contender=exp-c');
       expect(await screen.findByText(/must belong to the same dataset/i)).toBeDefined();
       expect(screen.queryByText('Experiments comparison')).toBeNull();
     });

@@ -404,6 +404,39 @@ describe('TestLangSmithExporter', () => {
     });
   });
 
+  describe('Spans rebuilt from another process', () => {
+    it('posts the children of a rebuilt root under the run the other process posted', async () => {
+      const root = createMockSpan({
+        id: 'parent-id',
+        name: 'workflow run',
+        type: SpanType.WORKFLOW_RUN,
+        isRoot: true,
+        attributes: {},
+        traceId: 'parent-trace-id',
+      });
+      const child = createMockSpan({
+        id: 'child-span-id',
+        name: 'workflow step',
+        type: SpanType.WORKFLOW_STEP,
+        isRoot: false,
+        attributes: {},
+      });
+
+      await exporter.onSpanRebuilt(root);
+      await exporter.exportTracingEvent({ type: TracingEventType.SPAN_STARTED, exportedSpan: child });
+
+      // The root's run is rebuilt with the id and start time the other process used, and not posted again
+      expect(MockRunTreeClass).toHaveBeenCalledTimes(1);
+      expect(MockRunTreeClass).toHaveBeenCalledWith(
+        expect.objectContaining({ id: langsmithRunIdFor('parent-id'), start_time: root.startTime.getTime() }),
+      );
+      expect(mockRunTree.createChild).toHaveBeenCalledWith(
+        expect.objectContaining({ id: langsmithRunIdFor('child-span-id') }),
+      );
+      expect(mockRunTree.postRun).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('Span Type Mappings', () => {
     it('should map MODEL_GENERATION to "llm" type', async () => {
       const llmSpan = createMockSpan({
@@ -616,6 +649,7 @@ describe('TestLangSmithExporter', () => {
           mastra_span_type: 'model_generation',
           mastra_span_id: 'llm-span',
           mastra_trace_id: 'llm-span',
+          ls_message_format: 'completions',
           ls_model_name: 'gpt-4',
           ls_provider: 'openai',
           usage_metadata: {
@@ -659,6 +693,7 @@ describe('TestLangSmithExporter', () => {
           mastra_span_type: 'model_generation',
           mastra_span_id: 'minimal-llm',
           mastra_trace_id: 'minimal-llm',
+          ls_message_format: 'completions',
           ls_model_name: 'gpt-3.5-turbo',
           usage_metadata: {},
         },
@@ -905,7 +940,7 @@ describe('TestLangSmithExporter', () => {
       );
 
       // Should end the RunTree
-      expect(mockRunTree.end).toHaveBeenCalledWith({ endTime: span.endTime.getTime() });
+      expect(mockRunTree.end).toHaveBeenCalledWith(undefined, undefined, span.endTime.getTime());
       expect(mockRunTree.patchRun).toHaveBeenCalled();
     });
 
@@ -949,7 +984,7 @@ describe('TestLangSmithExporter', () => {
         }),
       );
 
-      expect(mockRunTree.end).toHaveBeenCalledWith({ endTime: errorSpan.endTime.getTime() });
+      expect(mockRunTree.end).toHaveBeenCalledWith(undefined, undefined, errorSpan.endTime.getTime());
       expect(mockRunTree.patchRun).toHaveBeenCalled();
     });
 
@@ -1026,7 +1061,7 @@ describe('TestLangSmithExporter', () => {
       expect(mockRunTree.postRun).toHaveBeenCalled();
 
       // Should immediately end with same timestamp
-      expect(mockRunTree.end).toHaveBeenCalledWith({ endTime: eventSpan.startTime.getTime() });
+      expect(mockRunTree.end).toHaveBeenCalledWith(undefined, undefined, eventSpan.startTime.getTime());
       expect(mockRunTree.patchRun).toHaveBeenCalled();
     });
 
@@ -1088,7 +1123,7 @@ describe('TestLangSmithExporter', () => {
 
       // Should post and immediately end the child
       expect(mockRunTree.postRun).toHaveBeenCalledTimes(2);
-      expect(mockRunTree.end).toHaveBeenCalledWith({ endTime: childEventSpan.startTime.getTime() });
+      expect(mockRunTree.end).toHaveBeenCalledWith(undefined, undefined, childEventSpan.startTime.getTime());
       expect(mockRunTree.patchRun).toHaveBeenCalled();
     });
 
@@ -1365,6 +1400,31 @@ describe('TestLangSmithExporter', () => {
 
       release();
       await shutdown;
+    });
+
+    it('should end a run at its end time, with no error, when the end of its span is dropped', async () => {
+      const exportedSpan = createMockSpan({
+        id: 'root-span',
+        name: 'root',
+        type: SpanType.AGENT_RUN,
+        isRoot: true,
+        attributes: {},
+      });
+      await exporter.exportTracingEvent({ type: TracingEventType.SPAN_STARTED, exportedSpan });
+
+      const endTime = new Date('2024-01-15T10:00:01.000Z');
+      await exporter.onSpanFilteredEvent({
+        type: 'span_filtered',
+        traceId: exportedSpan.traceId,
+        spanId: exportedSpan.id,
+        endTime,
+      });
+      await exporter.shutdown();
+
+      expect(mockRunTree.end).toHaveBeenCalledTimes(1);
+      expect(mockRunTree.end).toHaveBeenCalledWith(undefined, undefined, endTime.getTime());
+      expect(mockRunTree.patchRun).toHaveBeenCalledTimes(1);
+      expect(mockRunTree.error).toBeUndefined();
     });
   });
 

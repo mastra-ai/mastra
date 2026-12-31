@@ -39,13 +39,13 @@ voice.on('speaker', stream => {
 
 <PropertiesTable
   content={[
-  {
-    name: 'options',
-    type: 'Record<string, unknown>',
-    description: 'Provider-specific connection options',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'options',
+      type: 'Record<string, unknown>',
+      description: 'Provider-specific connection options',
+      isOptional: true,
+    },
+  ]}
 />
 
 ## Return value
@@ -62,13 +62,13 @@ Connection configuration depends on the real-time voice provider.
 
 <PropertiesTable
   content={[
-  {
-    name: 'options.requestContext',
-    type: 'RequestContext',
-    description: 'Runtime context passed to tools called during the session.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'options.requestContext',
+      type: 'RequestContext',
+      description: 'Runtime context passed to tools called during the session.',
+      isOptional: true,
+    },
+  ]}
 />
 
 See [Request context](/docs/server/request-context) for how to populate runtime values.
@@ -77,15 +77,15 @@ Set `connectTimeoutMs` in the `OpenAIRealtimeVoice` constructor, not in the `con
 
 <PropertiesTable
   content={[
-  {
-    name: 'connectTimeoutMs',
-    type: 'number',
-    description:
-      'Connection handshake deadline in milliseconds. Must be a positive, finite number no greater than 2,147,483,647. Applies only to connection setup, not to an established session.',
-    isOptional: true,
-    defaultValue: '15000',
-  },
-]}
+    {
+      name: 'connectTimeoutMs',
+      type: 'number',
+      description:
+        'Connection handshake deadline in milliseconds. Must be a positive, finite number no greater than 2,147,483,647. Applies only to connection setup, not to an established session.',
+      isOptional: true,
+      defaultValue: '15000',
+    },
+  ]}
 />
 
 ## Connection failures
@@ -131,7 +131,7 @@ await voice.connect()
 - This method is only implemented by real-time voice providers that support speech-to-speech capabilities
 - Providers that inherit the base `connect()` implementation log a debug message and resolve without establishing a connection
 - The connection must be established before using other real-time methods like `send()` or `answer()`
-- When you're done with the voice instance, call `close()` to properly clean up resources
+- When you're done with the voice instance, call `close()` to clean up resources
 - Some providers may automatically reconnect on connection loss, depending on their implementation
 - Connection errors will typically be thrown as exceptions that should be caught and handled
 

@@ -10,7 +10,8 @@ export const StringField: React.FC<AutoFormFieldProps> = ({ inputProps, field })
     <Textarea
       {...props}
       rows={1}
-      className={cn('field-sizing-content max-h-48 min-h-control-md resize-none overflow-y-auto', className)}
+      autoGrow
+      className={cn('max-h-48 min-h-control-md', className)}
       defaultValue={field.default}
     />
   );

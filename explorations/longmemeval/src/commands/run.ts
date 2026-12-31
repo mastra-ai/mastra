@@ -1,7 +1,8 @@
+import { MastraCompositeStore } from '@mastra/core/storage';
 import { Agent } from '@mastra/core/agent';
 import { RequestContext } from '@mastra/core/request-context';
 import { Memory } from '@mastra/memory';
-import { ObservationalMemory, OBSERVATIONAL_MEMORY_DEFAULTS } from '@mastra/memory/processors';
+import { OBSERVATIONAL_MEMORY_DEFAULTS } from '@mastra/memory/processors';
 import { cachedOpenAI } from '../embeddings/cached-openai-provider';
 import chalk from 'chalk';
 import ora, { Ora } from 'ora';
@@ -41,7 +42,7 @@ interface FailuresFile {
   totalQuestions: number;
 }
 
-import { BenchmarkStore, BenchmarkVectorStore, PersistableInMemoryMemory } from '../storage';
+import { BenchmarkOMMemory, BenchmarkVectorStore, PersistableInMemoryMemory } from '../storage';
 import { LongMemEvalMetric } from '../evaluation/longmemeval-metric';
 import type { EvaluationResult, BenchmarkMetrics, QuestionType, MemoryConfigType, DatasetType } from '../data/types';
 import {
@@ -865,11 +866,10 @@ Active evaluations:`;
     const memoryOptions = getMemoryOptions(options.memoryConfig);
     const usesObservationalMemory = configDef.usesObservationalMemory;
 
-    // Only load BenchmarkStore for non-OM configs (OM uses PersistableInMemoryMemory)
-    let benchmarkStore: BenchmarkStore | undefined;
+    // Only load stored messages for non-OM configs (OM hydrates its own storage below)
+    let benchmarkStore: PersistableInMemoryMemory | undefined;
     if (!usesObservationalMemory) {
-      benchmarkStore = new BenchmarkStore('read');
-      await benchmarkStore.init();
+      benchmarkStore = new PersistableInMemoryMemory({ readOnly: true });
       await benchmarkStore.hydrate(join(questionDir, 'db.json'));
     }
 
@@ -881,24 +881,21 @@ Active evaluations:`;
     }
 
     // Create memory with the hydrated stores (for non-OM configs)
-    // Note: BenchmarkStore is outdated and doesn't fully implement MastraStorage
-    // Using 'as any' as a workaround since OM configs use PersistableInMemoryMemory instead
     const memory = usesObservationalMemory
       ? undefined
       : new Memory({
-          storage: benchmarkStore as any,
+          storage: new MastraCompositeStore({ id: 'benchmark', domains: { memory: benchmarkStore! } }),
           vector: benchmarkVectorStore,
           embedder: cachedOpenAI.embedding('text-embedding-3-small'),
           options: memoryOptions.options,
         });
 
-    // Create observational memory processor if using OM config
-    let observationalMemory: ObservationalMemory | undefined;
-    let omStorage: PersistableInMemoryMemory | undefined;
+    // Create observational memory if using OM config
+    let omMemory: BenchmarkOMMemory | undefined;
 
     if (usesObservationalMemory) {
       // Use PersistableInMemoryMemory for ObservationalMemory
-      omStorage = new PersistableInMemoryMemory({ readOnly: true });
+      const omStorage = new PersistableInMemoryMemory({ readOnly: true });
 
       // Hydrate OM storage from prepared data
       const omPath = join(questionDir, 'om.json');
@@ -907,18 +904,15 @@ Active evaluations:`;
         updateStatus(`Loaded OM data for ${meta.questionId}...`);
       }
 
-      observationalMemory = new ObservationalMemory({
+      omMemory = new BenchmarkOMMemory(omStorage, {
         obscureThreadIds: true, // can't show answer_x in context when we put the thread id in xml tags
-        storage: omStorage,
         observation: {
           // model: retry4o.model,
           messageTokens: OBSERVATIONAL_MEMORY_DEFAULTS.observation.messageTokens,
-          recognizePatterns: false,
         },
         reflection: {
           // model: retry4o.model,
           observationTokens: OBSERVATIONAL_MEMORY_DEFAULTS.reflection.observationTokens,
-          recognizePatterns: false,
         },
         scope: 'resource',
       });
@@ -933,7 +927,7 @@ Active evaluations:`;
       // Subdirectory by model name for future multi-model support
       const embeddingsCacheDir = join(preparedDir, '..', '.embeddings-cache', 'fastembed-small');
       observationRagFilter = new ObservationSemanticFilter({
-        embedder: fastembed.small,
+        embedder: fastembed.smallV2,
         topK: configDef.ragTopK ?? 50,
         // minSimilarity: 0.4,
         includeCurrentTask: false,
@@ -977,13 +971,11 @@ cache: ${Math.random()}`,
       //       recall: observationalMemory?.getRecallTool(),
       //     }
       //   : undefined,
-      memory,
-      // For OM, use processors instead of memory
-      // OM handles message loading itself via cursor-based loadUnobservedMessages
-      // MessageHistory must come first in output to save messages before OM observes them
+      // OM memory loads unobserved messages and injects observations through its own processor,
+      // which runs before the input processors below
+      memory: omMemory ?? memory,
       inputProcessors: usesObservationalMemory
         ? [
-            observationalMemory!,
             // Add RAG filter after OM if enabled - it will filter OM's injected observations
             ...(observationRagFilter ? [observationRagFilter] : []),
             // Inject date into user message in official LongMemEval format
@@ -1069,19 +1061,14 @@ ${JSON.stringify(responses, null, 2)}`,
     }
 
     // Create request context with currentDate for OM relative time annotations
-    // Also set MastraMemory context so ObservationalMemory processor can find threadId/resourceId
-    const requestContext = new RequestContext([
-      ['currentDate', questionDate ?? new Date()],
-      ['MastraMemory', { thread: { id: evalThreadId }, resourceId: meta.resourceId }],
-    ]);
+    const requestContext = new RequestContext([['currentDate', questionDate ?? new Date()]]);
 
     updateStatus(`${meta.threadIds.length} sessions, ${options.memoryConfig}`);
 
     let response = await withRateLimitRetry(
       () =>
         agent.generate(meta.question, {
-          threadId: evalThreadId,
-          resourceId: meta.resourceId,
+          memory: { thread: evalThreadId, resource: meta.resourceId },
           requestContext,
           modelSettings: {
             temperature: 0,
@@ -1142,8 +1129,7 @@ ${JSON.stringify(responses, null, 2)}`,
       const retryResponse = await withRateLimitRetry(
         () =>
           agent.generate(meta.question, {
-            threadId: retryThreadId,
-            resourceId: meta.resourceId,
+            memory: { thread: retryThreadId, resource: meta.resourceId },
             requestContext,
             modelSettings: {
               temperature: 0,
@@ -1191,8 +1177,7 @@ ${JSON.stringify(responses, null, 2)}`,
         const improvedResponse = await withRateLimitRetry(
           () =>
             agent.generate(improvedQuestion, {
-              threadId: improvedThreadId,
-              resourceId: meta.resourceId,
+              memory: { thread: improvedThreadId, resource: meta.resourceId },
               requestContext,
               modelSettings: {
                 temperature: 0,
@@ -1227,8 +1212,7 @@ ${JSON.stringify(responses, null, 2)}`,
         const retryResponse = await withRateLimitRetry(
           () =>
             agent.generate(improvedQuestion, {
-              threadId: retryThreadId,
-              resourceId: meta.resourceId,
+              memory: { thread: retryThreadId, resource: meta.resourceId },
               requestContext,
               modelSettings: {
                 temperature: 0,
@@ -1372,7 +1356,6 @@ ${JSON.stringify(responses, null, 2)}`,
             scope: 'resource',
             messageTokens: OBSERVATIONAL_MEMORY_DEFAULTS.observation.messageTokens,
             observationTokens: OBSERVATIONAL_MEMORY_DEFAULTS.reflection.observationTokens,
-            recognizePatterns: false,
           },
         }),
       },

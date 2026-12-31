@@ -11,6 +11,7 @@ import { formatTemporalGap, formatTemporalTimestamp } from '../date-utils';
 import { ObservationalMemory } from '../observational-memory';
 import type { MemoryContextProvider } from '../processor';
 import { ObservationalMemoryProcessor } from '../processor';
+import { getTemporalGapReminder } from '../temporal-markers';
 
 function createMessage(params: {
   id: string;
@@ -305,6 +306,142 @@ describe('ObservationalMemoryProcessor temporal markers', () => {
         }),
       }),
     ]);
+  });
+
+  it("shows the reminder's time in the user's time zone when a host passes one", () => {
+    const threadId = 'temporal-gap-time-zone-thread';
+    const resourceId = 'temporal-gap-time-zone-resource';
+    const previous = createMessage({
+      id: 'previous',
+      text: 'Earlier answer',
+      role: 'assistant',
+      timestamp: '2025-01-15T08:00:00.000Z',
+      threadId,
+      resourceId,
+    });
+    const message = createMessage({
+      id: 'next',
+      text: 'Back again',
+      timestamp: '2025-01-15T10:00:00.000Z',
+      threadId,
+      resourceId,
+    });
+
+    const saoPaulo = getTemporalGapReminder(previous, message, 'America/Sao_Paulo');
+    const tokyo = getTemporalGapReminder(previous, message, 'Asia/Tokyo');
+
+    expect(saoPaulo?.contents).toMatch(/^2 hours later — 01\/15\/2025, 7:00\sAM GMT-3$/);
+    expect(saoPaulo?.attributes).toMatchObject({ gapText: '2 hours later', precedesMessageId: 'next' });
+    expect(saoPaulo?.attributes.timestamp).toMatch(/^01\/15\/2025, 7:00\sAM GMT-3$/);
+    expect(saoPaulo?.metadata.systemReminder.message).toBe(saoPaulo?.contents);
+    expect(tokyo?.contents).toMatch(/^2 hours later — 01\/15\/2025, 7:00\sPM GMT\+9$/);
+    expect(tokyo?.metadata.timestamp).toMatch(/^01\/15\/2025, 7:00\sPM GMT\+9$/);
+    expect(getTemporalGapReminder(previous, { ...message, content: previous.content }, 'Asia/Tokyo')).toBeUndefined();
+
+    // A zone the runtime does not know falls back to the process zone instead of throwing.
+    const unknownZone = getTemporalGapReminder(previous, message, 'Mars/Olympus_Mons');
+    expect(unknownZone?.contents).toBe(getTemporalGapReminder(previous, message)?.contents);
+    expect(unknownZone?.attributes.timestamp).toBe(formatTemporalTimestamp(new Date('2025-01-15T10:00:00.000Z')));
+  });
+
+  it('gives no reminder when either message has an invalid time', () => {
+    const threadId = 'temporal-gap-invalid-thread';
+    const resourceId = 'temporal-gap-invalid-resource';
+    const valid = (id: string, timestamp: string) =>
+      createMessage({ id, text: 'Hello', timestamp, threadId, resourceId });
+    const invalid = (id: string, partTimestamp: number) =>
+      createMessage({
+        id,
+        text: 'Hello',
+        timestamp: '2025-01-15T08:00:00.000Z',
+        partTimestamps: [partTimestamp],
+        threadId,
+        resourceId,
+      });
+
+    expect(
+      getTemporalGapReminder(invalid('previous', Number.NaN), valid('next', '2025-01-15T10:00:00.000Z')),
+    ).toBeUndefined();
+    // Finite but past the Date range: formatting it would print "Invalid Date".
+    expect(
+      getTemporalGapReminder(valid('previous', '2025-01-15T08:00:00.000Z'), invalid('next', 1e17)),
+    ).toBeUndefined();
+  });
+
+  it('inserts no marker when the previous message has an invalid time', async () => {
+    const threadId = 'temporal-markers-invalid-thread';
+    const resourceId = 'temporal-markers-invalid-resource';
+    const history = [
+      createMessage({
+        id: 'history-1',
+        text: 'Earlier answer',
+        role: 'assistant',
+        timestamp: '2025-01-01T08:00:00.000Z',
+        partTimestamps: [Number.NaN],
+        threadId,
+        resourceId,
+      }),
+    ];
+    const inputMessage = createMessage({
+      id: 'input-1',
+      text: 'Current user message',
+      timestamp: '2025-01-01T10:00:00.000Z',
+      threadId,
+      resourceId,
+    });
+
+    const storage = new InMemoryMemory({ db: new InMemoryDB() });
+    await storage.saveThread({
+      thread: {
+        id: threadId,
+        resourceId,
+        title: 'Temporal markers invalid time',
+        createdAt: new Date('2025-01-01T08:00:00.000Z'),
+        updatedAt: new Date('2025-01-01T08:00:00.000Z'),
+        metadata: {},
+      },
+    });
+    const model = new MockLanguageModelV2({
+      doGenerate: async () => ({
+        rawCall: { rawPrompt: null, rawSettings: {} },
+        finishReason: 'stop' as const,
+        usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+        content: [{ type: 'text' as const, text: 'ok' }],
+        warnings: [],
+      }),
+    });
+    const om = new ObservationalMemory({
+      storage,
+      scope: 'thread',
+      model: model as any,
+      observation: { messageTokens: 500_000 },
+      reflection: { observationTokens: 500_000 },
+    });
+    const processor = new ObservationalMemoryProcessor(om, createMemoryProvider(history), { temporalMarkers: true });
+    const messageList = new MessageList({ threadId, resourceId });
+    messageList.add(inputMessage, 'input');
+    const requestContext = new RequestContext();
+    requestContext.set('MastraMemory', { thread: { id: threadId }, resourceId });
+    const capturedParts: unknown[] = [];
+
+    await processor.processInputStep({
+      messageList,
+      messages: [inputMessage],
+      requestContext,
+      stepNumber: 0,
+      state: {},
+      steps: [],
+      systemMessages: [],
+      model: model as any,
+      retryCount: 0,
+      sendSignal: createTestSendSignal(messageList, capturedParts),
+      abort: (() => {
+        throw new Error('aborted');
+      }) as any,
+    });
+
+    expect(messageList.get.all.db().map(message => message.id)).toEqual(['history-1', 'input-1']);
+    expect(capturedParts.filter((part: any) => part.type === 'data-signal')).toEqual([]);
   });
 
   it('does not insert duplicate markers when step 0 is rerun for the same input', async () => {

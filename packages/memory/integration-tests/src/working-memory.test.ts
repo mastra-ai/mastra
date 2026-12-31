@@ -1,5 +1,5 @@
 import { openai } from '@ai-sdk/openai';
-import { openai as openaiV6 } from '@ai-sdk/openai-v6';
+import { openai as openaiV6 } from '@ai-sdk/openai-v7';
 import { getLLMTestMode } from '@internal/llm-recorder';
 import { createGatewayMock, setupDummyApiKeys } from '@internal/test-utils';
 import { describe, beforeAll, afterAll } from 'vitest';

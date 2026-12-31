@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PlatformApiError } from './client.js';
 import { PlatformClient, resolvePlatformOptions } from './client.js';
 
@@ -7,10 +7,6 @@ function response(body: string, init?: ResponseInit) {
 }
 
 describe('PlatformClient', () => {
-  beforeEach(() => {
-    vi.stubEnv('SANDBOX_PROVIDER', 'railway');
-  });
-
   afterEach(() => {
     vi.unstubAllEnvs();
   });
@@ -28,83 +24,79 @@ describe('PlatformClient', () => {
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url, init] = fetchMock.mock.calls[0]!;
-    expect(String(url)).toBe('https://proxy.test/v1/railway/projects/proj_123/sandbox?dryRun=true');
+    expect(String(url)).toBe('https://proxy.test/v1/e2b/projects/proj_123/sandbox?dryRun=true');
     expect((init.headers as Headers).get('authorization')).toBe('Bearer sk_test');
     expect((init.headers as Headers).get('x-acting-user-id')).toBeNull();
     expect(init.method).toBe('POST');
   });
 
-  it('uses E2B provider routes when SANDBOX_PROVIDER is unset', async () => {
-    vi.stubEnv('SANDBOX_PROVIDER', undefined);
-    vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
-    const fetchMock = vi.fn().mockResolvedValue(response('{}', { status: 200 }));
+  it('calls an access token getter before every request', async () => {
+    vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test/');
+    const fetchMock = vi.fn().mockImplementation(async () => response('{}', { status: 200 }));
+    let minted = 0;
     const client = new PlatformClient({
-      accessToken: 'sk_test',
+      accessToken: async () => `tok_${++minted}`,
       projectId: 'proj_123',
       fetch: fetchMock,
     });
 
     await client.request('/sandbox');
+    await client.request('/sandbox');
 
-    expect(client.sandboxProvider).toBe('e2b');
-    expect(String(fetchMock.mock.calls[0]![0])).toBe('https://proxy.test/v1/e2b/projects/proj_123/sandbox');
+    const auth = fetchMock.mock.calls.map(([, init]) => (init.headers as Headers).get('authorization'));
+    expect(auth).toEqual(['Bearer tok_1', 'Bearer tok_2']);
   });
 
-  it('uses E2B provider routes when SANDBOX_PROVIDER is e2b', async () => {
-    vi.stubEnv('SANDBOX_PROVIDER', 'e2b');
-    vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
-    const fetchMock = vi.fn().mockResolvedValue(response('{}', { status: 200 }));
-    const client = new PlatformClient({
-      accessToken: 'sk_test',
-      projectId: 'proj_123',
-      fetch: fetchMock,
-    });
+  it.each(['already canceled', 'caller cancels', 'default timeout'] as const)(
+    'does not send a request when %s during token resolution',
+    async scenario => {
+      const controller = new AbortController();
+      const reason = new DOMException('Canceled', scenario === 'default timeout' ? 'TimeoutError' : 'AbortError');
+      const timeout =
+        scenario === 'default timeout'
+          ? vi.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal)
+          : undefined;
+      const { promise: token, resolve: releaseToken } = Promise.withResolvers<string>();
+      const accessToken = vi.fn(() => token);
+      const fetch = vi
+        .fn<NonNullable<ConstructorParameters<typeof PlatformClient>[0]['fetch']>>()
+        .mockResolvedValue(response('{}'));
+      const client = new PlatformClient({ accessToken, projectId: 'proj_123', fetch });
 
-    await client.request('/fs/bucket/path');
+      try {
+        if (scenario === 'already canceled') controller.abort(reason);
+        const outcome = client
+          .request('/sandbox', { signal: timeout ? undefined : controller.signal })
+          .catch(error => error);
+        if (scenario !== 'already canceled') controller.abort(reason);
+        // The request must settle while the getter is still pending, not when it finishes.
+        expect(await Promise.race([outcome, new Promise(resolve => setImmediate(resolve))])).toBe(reason);
+        expect(accessToken).toHaveBeenCalledTimes(scenario === 'already canceled' ? 0 : 1);
+        if (timeout) expect(timeout).toHaveBeenCalledWith(60_000);
+      } finally {
+        releaseToken('late_token');
+        timeout?.mockRestore();
+      }
+      await new Promise(resolve => setImmediate(resolve));
+      expect(fetch).not.toHaveBeenCalled();
+    },
+  );
 
-    expect(String(fetchMock.mock.calls[0]![0])).toBe('https://proxy.test/v1/e2b/projects/proj_123/fs/bucket/path');
-  });
-
-  it('prefers an explicit sandboxProvider over SANDBOX_PROVIDER', async () => {
+  it('routes sandbox, template, and bucket requests through E2B even when a stale SANDBOX_PROVIDER is set', async () => {
     vi.stubEnv('SANDBOX_PROVIDER', 'railway');
     vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
-    const fetchMock = vi.fn().mockResolvedValue(response('{}', { status: 200 }));
-    const client = new PlatformClient({
-      accessToken: 'sk_test',
-      projectId: 'proj_123',
-      sandboxProvider: 'e2b',
-      fetch: fetchMock,
-    });
-
-    await client.request('/sandbox');
-
-    expect(client.sandboxProvider).toBe('e2b');
-    expect(String(fetchMock.mock.calls[0]![0])).toBe('https://proxy.test/v1/e2b/projects/proj_123/sandbox');
-  });
-
-  it('uses the default E2B provider for sandbox and template requests', async () => {
-    vi.stubEnv('SANDBOX_PROVIDER', undefined);
-    vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
-    const fetchMock = vi.fn().mockResolvedValue(response('{}', { status: 200 }));
+    const fetchMock = vi.fn().mockImplementation(async () => response('{}', { status: 200 }));
     const client = new PlatformClient({ accessToken: 'sk_test', projectId: 'proj_123', fetch: fetchMock });
 
     await client.request('/sandbox');
-    await client.requestProvider('/templates/builds');
+    await client.request('/templates/builds');
+    await client.request('/fs/bucket/path');
 
-    expect(String(fetchMock.mock.calls[0]![0])).toBe('https://proxy.test/v1/e2b/projects/proj_123/sandbox');
-    expect(String(fetchMock.mock.calls[1]![0])).toBe('https://proxy.test/v1/e2b/projects/proj_123/templates/builds');
-  });
-
-  it('rejects unsupported SANDBOX_PROVIDER values', () => {
-    vi.stubEnv('SANDBOX_PROVIDER', 'unknown');
-
-    expect(
-      () =>
-        new PlatformClient({
-          accessToken: 'sk_test',
-          projectId: 'proj_123',
-        }),
-    ).toThrow('SANDBOX_PROVIDER must be either "railway" or "e2b"');
+    expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual([
+      'https://proxy.test/v1/e2b/projects/proj_123/sandbox',
+      'https://proxy.test/v1/e2b/projects/proj_123/templates/builds',
+      'https://proxy.test/v1/e2b/projects/proj_123/fs/bucket/path',
+    ]);
   });
 
   it('sends an opaque acting-user subject on every request', async () => {

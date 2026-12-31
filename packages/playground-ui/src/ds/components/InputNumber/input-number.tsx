@@ -1,11 +1,12 @@
 import { NumberField as NumberFieldPrimitive } from '@base-ui/react/number-field';
-import { MinusIcon, PlusIcon } from 'lucide-react';
 import * as React from 'react';
 
 import { buttonVariants } from '@/ds/components/Button/Button';
 import { inputGroupClassName, inputGroupControlClassName } from '@/ds/components/InputGroup/input-group';
+import { IconMinusMedium } from '@/ds/icons/central/IconMinusMedium';
+import { IconPlusMedium } from '@/ds/icons/central/IconPlusMedium';
 import { Icon } from '@/ds/icons/Icon';
-import { ControlSizeContext, controlHeight } from '@/ds/primitives/control-size';
+import { ControlSizeContext, controlHeight, controlMinHeight } from '@/ds/primitives/control-size';
 import type { ControlSize } from '@/ds/primitives/control-size';
 import { textFieldAutofillProps } from '@/ds/primitives/password-manager-autofill';
 import { cn } from '@/lib/utils';
@@ -33,6 +34,7 @@ function InputNumberGroup({ className, size, ...props }: InputNumberGroupProps) 
       className={cn(
         inputGroupClassName,
         controlHeight[resolved],
+        controlMinHeight[resolved],
         'has-[>[data-slot=input-number-decrement]]:[&>[data-slot=input-number-input]]:pl-0',
         'has-[>[data-slot=input-number-increment]]:[&>[data-slot=input-number-input]]:pr-0',
         className,
@@ -70,7 +72,7 @@ function InputNumberDecrement({ className, children, ...props }: InputNumberDecr
       className={cn(inputNumberButtonClassName, className)}
       {...props}
     >
-      <Icon size="sm">{children ?? <MinusIcon />}</Icon>
+      <Icon size="sm">{children ?? <IconMinusMedium />}</Icon>
     </NumberFieldPrimitive.Decrement>
   );
 }
@@ -86,7 +88,7 @@ function InputNumberIncrement({ className, children, ...props }: InputNumberIncr
       className={cn(inputNumberButtonClassName, className)}
       {...props}
     >
-      <Icon size="sm">{children ?? <PlusIcon />}</Icon>
+      <Icon size="sm">{children ?? <IconPlusMedium />}</Icon>
     </NumberFieldPrimitive.Increment>
   );
 }

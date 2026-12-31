@@ -233,7 +233,7 @@ export const testAgent = new Agent({
   id: 'test-agent',
   name: 'Test Agent',
   instructions: 'You are a weather agent.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   tools: { testTool },
 })
 ```
@@ -285,14 +285,14 @@ export const testTool = createTool({
 
     await context?.writer?.custom({
       type: 'data-tool-progress',
-      status: 'pending',
+      data: { status: 'pending' },
     })
 
     const response = await fetch()
 
     await context?.writer?.custom({
       type: 'data-tool-progress',
-      status: 'success',
+      data: { status: 'success' },
     })
 
     return {

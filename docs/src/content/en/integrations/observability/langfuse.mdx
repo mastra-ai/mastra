@@ -13,7 +13,7 @@ packages:
 ## Installation
 
 ```bash npm2yarn
-npm install @mastra/langfuse@latest
+npm install @mastra/langfuse@latest @mastra/observability@latest
 ```
 
 ## Configuration
@@ -30,7 +30,7 @@ LANGFUSE_SECRET_KEY=sk-lf-xxxxxxxxxxxx
 LANGFUSE_BASE_URL=https://cloud.langfuse.com  # Or your self-hosted URL
 ```
 
-### Zero-Config Setup
+### Zero-config setup
 
 With environment variables set, use the exporter with no configuration:
 
@@ -51,7 +51,7 @@ export const mastra = new Mastra({
 })
 ```
 
-### Explicit Configuration
+### Explicit configuration
 
 You can also pass credentials directly (takes precedence over environment variables):
 
@@ -80,13 +80,27 @@ export const mastra = new Mastra({
 })
 ```
 
+## Verify the setup
+
+1. Start the Mastra development server:
+
+   ```bash npm2yarn
+   npm run dev
+   ```
+
+1. Open [Studio](http://localhost:4111), choose an agent, and send it a message.
+
+1. Open your Langfuse project and confirm you can see a trace for the agent run, with generations and tool calls nested under the agent span.
+
+Exporters send spans in batches, so a trace can take a few seconds to arrive. In a short-lived script or serverless function, call `await mastra.observability.flush()` before the process exits so buffered spans are sent.
+
 ## Configuration options
 
-### Realtime vs Batch Mode
+### Realtime vs batch mode
 
 The Langfuse exporter supports two modes for sending traces:
 
-#### Realtime Mode (Development)
+#### Realtime mode (development)
 
 Traces appear immediately in Langfuse dashboard, ideal for debugging:
 
@@ -98,7 +112,7 @@ new LangfuseExporter({
 })
 ```
 
-#### Batch Mode (Production)
+#### Batch mode (production)
 
 Better performance with automatic batching:
 
@@ -110,7 +124,7 @@ new LangfuseExporter({
 })
 ```
 
-#### Batch Tuning for High-Volume Traces
+#### Batch tuning for high-volume traces
 
 For self-hosted Langfuse deployments or streamed runs that produce many spans per second, you can tune the OTEL batch size and flush interval to reduce request pressure on the Langfuse ingestion endpoint:
 
@@ -139,7 +153,7 @@ new Observability({
 })
 ```
 
-### Complete Configuration
+### Complete configuration
 
 ```typescript
 new LangfuseExporter({
@@ -181,7 +195,7 @@ The trace name dropdown in Langfuse evaluator filters lists every distinct value
 
 If you set a custom `traceName` via `mastra.metadata.traceName`, your value takes precedence over the default agent name.
 
-A run started with `tracingOptions.nestUnderParent` doesn't own the trace, so the exporter doesn't write the trace name, input, output, metadata, user, or session from it. See [Nesting a run under an earlier Mastra run](/docs/observability/tracing/overview#nesting-a-run-under-an-earlier-mastra-run).
+A run started with `tracingOptions.nestUnderParent` doesn't own the trace, and the exporter doesn't write the trace name, input, output, metadata, user, or session from it. See [Nesting a run under an earlier run](/docs/observability/tracing/overview#nesting-a-run-under-an-earlier-mastra-run).
 
 ## Filtering observations by span attributes
 
@@ -210,11 +224,12 @@ const tracingOptions = {
 
 This example produces `langfuse.trace.metadata.customerId` and `langfuse.trace.metadata.tier`.
 
-Metadata on the root span is also forwarded. Mastra sets `runId` and `resourceId` on every agent and workflow root span, and you can add your own keys through `tracingOptions.metadata`. The exporter forwards each of these root span keys to `langfuse.trace.metadata.<key>`. Keys that map to a dedicated Langfuse field (`userId`, `sessionId`, `threadId`, `traceName`, and `version`) are not duplicated as trace metadata. Other metadata on child spans stays on the observation. Dedicated fields such as session IDs follow their own mapping rules.
+Metadata on the root span is also forwarded. Mastra sets `runId` and `resourceId` on every agent and workflow root span, and you can add your own keys through `tracingOptions.metadata`. The exporter forwards each of these root span keys to `langfuse.trace.metadata.<key>`. Keys that map to a dedicated Langfuse field (`userId`, `sessionId`, `threadId`, `traceName`, and `version`) aren't duplicated as trace metadata. Other metadata on child spans stays on the observation. Dedicated fields such as session IDs follow their own mapping rules.
 
 Notes:
 
 - The reserved `prompt` key is used for [prompt linking](#prompt-linking) and isn't forwarded as trace metadata.
+- The reserved `skills` key is used for [skill tracing](#skill-tracing) when its value is a list of objects with a `name`, and isn't forwarded as trace metadata. Any other `skills` value is forwarded like a custom key.
 - The reserved identity keys `agentId`, `agentName`, `workflowId`, and `workflowName` are set from the root span and take precedence over custom values with the same name.
 - Keys under `langfuse` take precedence over root span metadata with the same name.
 - Values are sent as strings, because Langfuse maps trace metadata attributes as strings. Numbers, booleans, and objects are serialized with JSON. Langfuse Cloud restores them to their original types on ingestion.
@@ -225,7 +240,7 @@ The exporter maps span metadata to Langfuse sessions using `sessionId`, or `thre
 
 For [Observational Memory](/docs/memory/observational-memory), the Langfuse exporter keeps observer and reflector spans in the caller's session, even when child spans arrive before their parents. An explicit `sessionId`, including an empty string, takes precedence. Otherwise, the exporter uses the original caller thread carried by Observational Memory before falling back to the span's own `threadId`. Observational Memory captures that caller identity from the caller span's non-empty `threadId`, or the original request's thread ID. Nested observation preserves the outer caller identity.
 
-This thread-to-session fallback is specific to Langfuse. Observational Memory doesn't synthesize generic `sessionId` metadata from a thread ID for other exporters.
+This thread-to-session fallback is specific to Langfuse, and Observational Memory doesn't synthesize generic `sessionId` metadata from a thread ID for other exporters.
 
 Internal observer and reflector execution threads remain separate. Multi-thread observation uses the invoking caller's session, not the first thread in the batch. This session behavior applies regardless of the `bufferOnIdle` setting and doesn't change buffering or span parentage.
 
@@ -246,7 +261,7 @@ See the [`LangfuseExporter` reference](/reference/observability/tracing/exporter
 
 You can link LLM generations to prompts stored in [Langfuse Prompt Management](https://langfuse.com/docs/prompt-management). It enables version tracking and metrics for your prompts.
 
-### Using the Helper (Recommended)
+### Using the helper (recommended)
 
 Use `withLangfusePrompt` with `buildTracingOptions` for the cleanest API:
 
@@ -264,7 +279,7 @@ export const supportAgent = new Agent({
   id: 'support-agent',
   name: 'support-agent',
   instructions: prompt.compile(), // Use the prompt text from Langfuse
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   defaultGenerateOptions: {
     tracingOptions: buildTracingOptions(
       withLangfusePrompt({ name: prompt.name, version: prompt.version }),
@@ -275,7 +290,7 @@ export const supportAgent = new Agent({
 
 The `withLangfusePrompt` helper accepts `name` and `version` fields for prompt linking. Langfuse v5 requires both fields.
 
-### Manual Fields
+### Manual fields
 
 You can also pass manual fields if you're not using the Langfuse SDK:
 
@@ -283,7 +298,7 @@ You can also pass manual fields if you're not using the Langfuse SDK:
 const tracingOptions = buildTracingOptions(withLangfusePrompt({ name: 'my-prompt', version: 1 }))
 ```
 
-### Prompt Object Fields
+### Prompt object fields
 
 The prompt object requires both `name` and `version`:
 
@@ -294,9 +309,29 @@ The prompt object requires both `name` and `version`:
 
 When set on a `MODEL_GENERATION` span, the Langfuse exporter automatically links the generation to the corresponding prompt.
 
+## Skill tracing
+
+[Langfuse Skill Management](https://langfuse.com/docs/skill-management/overview) shows which skills a model call could use. To report them, set a `skills` array under `langfuse` in your tracing metadata:
+
+```typescript
+const result = await agent.generate('Can I get a refund?', {
+  tracingOptions: {
+    metadata: {
+      langfuse: {
+        skills: [{ name: 'refund-policy', version: 2 }],
+      },
+    },
+  },
+})
+```
+
+The exporter sends the list to Langfuse as `langfuse.observation.skills_available` on each span of the run. Add `version` to link a skill to a saved Langfuse skill version. A skill without `version` is reported by name only.
+
+Langfuse detects loaded skills from the tool calls in the trace. The `skill` and `skill_read` tools of [workspace skills](/docs/sandbox/skills) use the tool names and inputs that Langfuse recognizes.
+
 ## Import existing traces into Mastra Platform
 
-The Mastra CLI can import historical trace observations from Langfuse Cloud or a self-hosted Langfuse v4 or later instance. This is separate from configuring the exporter on this page. See [Import existing traces](/docs/mastra-platform/observability#import-existing-traces) for credentials, dry runs, resume, verification, and current limits.
+The Mastra CLI can import historical trace observations from Langfuse Cloud or a self-hosted Langfuse v4 or later instance. This is separate from configuring the exporter on this page. See [Import existing traces](/docs/mastra-platform/observability/import-traces) for credentials, dry runs, resume, verification, and current limits.
 
 ## Related
 

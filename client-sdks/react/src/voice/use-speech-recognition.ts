@@ -1,10 +1,11 @@
+import { parseClientRequestContext } from '@mastra/client-js';
 import type { MastraClient } from '@mastra/client-js';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useMastraClient } from '../mastra-client-context';
 import { recordMicrophoneToFile } from './record-mic-to-file';
 
 type Agent = ReturnType<MastraClient['getAgent']>;
-type VoiceRequestContext = Parameters<Agent['voice']['getSpeakers']>[0];
+type VoiceRequestContext = Parameters<Agent['voice']['getListener']>[0];
 
 export interface SpeechRecognitionState {
   isListening: boolean;
@@ -19,9 +20,40 @@ export interface UseSpeechRecognitionArgs {
 }
 
 type SpeechRecognitionResult = SpeechRecognitionState & {
-  start: () => void;
+  start: (onTranscript?: (transcript: string) => void) => void;
   stop: () => void;
 };
+
+interface VoiceAgentCheck {
+  agentId: string;
+  agent?: Agent;
+  contextKey?: string;
+}
+
+// Compare the JSON values sent over the wire, independent of object key order.
+const serializeVoiceContext = (requestContext: VoiceRequestContext): string | undefined | null => {
+  try {
+    return JSON.stringify(parseClientRequestContext(requestContext), (_key, value) => {
+      if (value && Object.getPrototypeOf(value) === Object.prototype) {
+        return Object.fromEntries(
+          Object.keys(value)
+            .sort()
+            .map(key => [key, value[key]]),
+        );
+      }
+      return value;
+    });
+  } catch {
+    // An unserializable context cannot be sent to the server; keep browser recognition available.
+    return null;
+  }
+};
+
+const UNSUPPORTED_ERROR = 'Speech Recognition not supported in this browser';
+
+const browserSupportsSpeechRecognition = () => 'SpeechRecognition' in window || 'webkitSpeechRecognition' in window;
+const subscribeToNothing = () => () => {};
+const assumeSupportedOnServer = () => true;
 
 export const useSpeechRecognition = ({
   language = 'en-US',
@@ -29,29 +61,25 @@ export const useSpeechRecognition = ({
   requestContext,
 }: UseSpeechRecognitionArgs): SpeechRecognitionResult => {
   const client = useMastraClient();
-  const [agent, setAgent] = useState<Agent | null>(null);
+  const contextKey = agentId ? serializeVoiceContext(requestContext) : undefined;
+  const [voiceAgentCheck, setVoiceAgentCheck] = useState<VoiceAgentCheck>();
 
   useEffect(() => {
+    if (!agentId || contextKey === null) return;
     let cancelled = false;
-
-    if (!agentId) {
-      setAgent(null);
-      return () => {
-        cancelled = true;
-      };
-    }
-
-    const agent = client.getAgent(agentId);
+    const candidate = client.getAgent(agentId);
 
     const check = async () => {
       try {
-        const speakers = await agent.voice.getSpeakers(requestContext);
+        const { enabled } = await candidate.voice.getListener(
+          contextKey === undefined ? undefined : JSON.parse(contextKey),
+        );
         if (!cancelled) {
-          setAgent(speakers.length > 0 ? agent : null);
+          setVoiceAgentCheck({ agentId, agent: enabled ? candidate : undefined, contextKey });
         }
       } catch {
         if (!cancelled) {
-          setAgent(null);
+          setVoiceAgentCheck({ agentId, contextKey });
         }
       }
     };
@@ -61,10 +89,14 @@ export const useSpeechRecognition = ({
     return () => {
       cancelled = true;
     };
-  }, [agentId, client, requestContext]);
+  }, [agentId, client, contextKey]);
+
+  const checkedContext =
+    voiceAgentCheck?.agentId === agentId && voiceAgentCheck?.contextKey === contextKey ? voiceAgentCheck : undefined;
+  const agent = checkedContext?.agent;
 
   const browserSpeechRecognition = useBrowserSpeechRecognition({ language });
-  const mastraSpeechRecognition = useMastraSpeechToText({ agent, language });
+  const mastraSpeechRecognition = useMastraSpeechToText({ agent, language, contextKey: checkedContext?.contextKey });
 
   if (!agent) {
     return browserSpeechRecognition;
@@ -75,39 +107,19 @@ export const useSpeechRecognition = ({
 
 const useBrowserSpeechRecognition = ({ language = 'en-US' }: { language?: string }): SpeechRecognitionResult => {
   const speechRecognitionRef = useRef<any>(null);
+  const supported = useSyncExternalStore(subscribeToNothing, browserSupportsSpeechRecognition, assumeSupportedOnServer);
   const [state, setState] = useState<SpeechRecognitionState>({
     isListening: false,
     transcript: '',
     error: null,
   });
 
-  const start = () => {
-    if (!speechRecognitionRef.current) return;
-    speechRecognitionRef.current.start();
-  };
+  const start = (onTranscript?: (transcript: string) => void) => {
+    const recognition = speechRecognitionRef.current;
+    if (!recognition) return;
+    recognition.start();
 
-  const stop = () => {
-    if (!speechRecognitionRef.current) return;
-    speechRecognitionRef.current.stop();
-  };
-
-  useEffect(() => {
-    if (!('webkitSpeechRecognition' in window) && !('SpeechRecognition' in window)) {
-      setState(prev => ({ ...prev, error: 'Speech Recognition not supported in this browser' }));
-      return;
-    }
-
-    const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-    const recognition = new SpeechRecognition();
-    speechRecognitionRef.current = recognition;
-
-    recognition.continuous = true;
-    recognition.lang = language;
-
-    recognition.onstart = () => {
-      setState(prev => ({ ...prev, isListening: true, error: null, transcript: '' }));
-    };
-
+    let sessionTranscript = '';
     recognition.onresult = (event: any) => {
       let finalTranscript = '';
 
@@ -121,7 +133,29 @@ const useBrowserSpeechRecognition = ({ language = 'en-US' }: { language?: string
       if (!finalTranscript) return;
       // Continuous mode emits one event per finalized phrase with an advancing
       // resultIndex, so append to the session transcript instead of replacing it.
-      setState(prev => ({ ...prev, transcript: prev.transcript + finalTranscript }));
+      sessionTranscript += finalTranscript;
+      setState(prev => ({ ...prev, transcript: sessionTranscript }));
+      onTranscript?.(sessionTranscript);
+    };
+  };
+
+  const stop = () => {
+    if (!speechRecognitionRef.current) return;
+    speechRecognitionRef.current.stop();
+  };
+
+  useEffect(() => {
+    if (!browserSupportsSpeechRecognition()) return;
+
+    const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    const recognition = new SpeechRecognition();
+    speechRecognitionRef.current = recognition;
+
+    recognition.continuous = true;
+    recognition.lang = language;
+
+    recognition.onstart = () => {
+      setState(prev => ({ ...prev, isListening: true, error: null, transcript: '' }));
     };
 
     recognition.onerror = (event: any) => {
@@ -146,6 +180,7 @@ const useBrowserSpeechRecognition = ({ language = 'en-US' }: { language?: string
 
   return {
     ...state,
+    error: supported ? state.error : UNSUPPORTED_ERROR,
     start,
     stop,
   };
@@ -154,9 +189,11 @@ const useBrowserSpeechRecognition = ({ language = 'en-US' }: { language?: string
 const useMastraSpeechToText = ({
   agent,
   language,
+  contextKey,
 }: {
-  agent: Agent | null;
+  agent?: Agent;
   language: string;
+  contextKey?: string;
 }): SpeechRecognitionResult => {
   const [state, setState] = useState<SpeechRecognitionState>({
     isListening: false,
@@ -176,17 +213,18 @@ const useMastraSpeechToText = ({
     };
   }, [agent]);
 
-  const handleFinish = (session: number) => (file: File) => {
+  const handleFinish = (session: number, onTranscript?: (transcript: string) => void) => (file: File) => {
     if (!agent || session !== sessionRef.current) return;
 
     recorderRef.current = null;
     setState(prev => ({ ...prev, isListening: false }));
 
     void agent.voice
-      .listen(file, { language })
+      .listen(file, { language }, contextKey === undefined ? undefined : JSON.parse(contextKey))
       .then(res => {
         if (session !== sessionRef.current) return;
         setState(prev => ({ ...prev, transcript: res.text, error: null }));
+        onTranscript?.(res.text);
       })
       .catch(error => {
         if (session !== sessionRef.current) return;
@@ -195,7 +233,7 @@ const useMastraSpeechToText = ({
       });
   };
 
-  const start = () => {
+  const start = (onTranscript?: (transcript: string) => void) => {
     if (!agent || startInFlightRef.current || recorderRef.current) return;
 
     startInFlightRef.current = true;
@@ -206,7 +244,7 @@ const useMastraSpeechToText = ({
     sessionRef.current += 1;
     const session = sessionRef.current;
 
-    void recordMicrophoneToFile(handleFinish(session))
+    void recordMicrophoneToFile(handleFinish(session, onTranscript))
       .then(recorder => {
         startInFlightRef.current = false;
         if (session !== sessionRef.current) {

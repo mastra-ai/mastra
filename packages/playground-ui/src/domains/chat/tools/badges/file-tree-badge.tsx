@@ -1,4 +1,3 @@
-import { HardDrive } from 'lucide-react';
 import type { DataMessagePart } from '../tool-card';
 import { parseToolArgs, workspaceMetadata } from './workspace-data-parts';
 import { WorkspaceLink } from './workspace-link';
@@ -9,6 +8,7 @@ import { ToolApprovalBadge } from '@/domains/chat/tools/badges/tool-approval-bad
 import type { ActivityStatus } from '@/ds/components/ai/activity';
 import { presentTool, ToolCallArguments, ToolCallOutput } from '@/ds/components/ai/tool-call';
 import { Txt } from '@/ds/components/Txt';
+import { IconStorage } from '@/ds/icons/central/IconStorage';
 
 export interface FileTreeBadgeProps extends Omit<ToolApprovalRequest, 'toolCalled'> {
   toolName: string;
@@ -78,14 +78,15 @@ export const FileTreeBadge = ({
         (summary || workspace?.filesystem) && (
           <>
             {summary && (
-              <Txt as="span" variant="meta" tone="muted" className="truncate">
+              <Txt as="span" variant="meta" tone="muted" truncate>
                 {summary}
               </Txt>
             )}
             {workspace?.filesystem && (
               <WorkspaceLink
-                href={workspace.id ? `/workspaces/${workspace.id}?path=${encodeURIComponent(path)}` : '/workspaces'}
-                icon={<HardDrive className="size-3 shrink-0" aria-hidden />}
+                workspaceId={workspace.id}
+                path={path}
+                icon={<IconStorage className="size-icon-xs shrink-0" aria-hidden />}
               >
                 {workspace.name || workspace.filesystem.name}
               </WorkspaceLink>

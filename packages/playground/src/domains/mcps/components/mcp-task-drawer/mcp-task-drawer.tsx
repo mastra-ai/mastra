@@ -6,9 +6,9 @@ import { DataPanel } from '@mastra/playground-ui/components/DataPanel';
 import { Notice } from '@mastra/playground-ui/components/Notice';
 import { RelativeTimestamp } from '@mastra/playground-ui/components/RelativeTimestamp';
 import { Txt } from '@mastra/playground-ui/components/Txt';
+import { IconChecklist } from '@mastra/playground-ui/icons/central/IconChecklist';
 import { Icon } from '@mastra/playground-ui/icons/Icon';
 import { DynamicForm } from '@mastra/playground-ui/lib/form/dynamic-form';
-import { ListChecksIcon } from 'lucide-react';
 import { z } from 'zod';
 import { eventRequestErrorMessage } from '../../hooks/use-mcp-server-events';
 import {
@@ -31,8 +31,8 @@ export function McpTaskDrawer({ serverId }: { serverId: string }) {
     <DataPanel open={taskKey !== undefined} onClose={close} title={task?.surface ?? 'Task'}>
       <DataPanel.Header>
         <DataPanel.Heading>
-          <Icon size="sm" className="text-muted-foreground">
-            <ListChecksIcon />
+          <Icon size="sm" tone="muted">
+            <IconChecklist />
           </Icon>
           <span className="truncate">{task ? `${task.surface} task` : 'Task'}</span>
         </DataPanel.Heading>
@@ -40,7 +40,7 @@ export function McpTaskDrawer({ serverId }: { serverId: string }) {
           <DataPanel.CloseButton icon="x" tooltip="Close task" onClick={close} />
         </DataPanel.HeaderActions>
       </DataPanel.Header>
-      <DataPanel.Content className="flex flex-col gap-4 px-3">
+      <DataPanel.Content blocks>
         {task ? (
           <McpTaskDrawerBody key={task.taskKey} serverId={serverId} task={task} />
         ) : (
@@ -128,7 +128,7 @@ function McpTaskDrawerBody({ serverId, task }: { serverId: string; task: McpServ
           <Button
             variant="destructive-ghost"
             className="self-start"
-            disabled={cancel.isPending}
+            loading={cancel.isPending}
             onClick={() => cancel.mutate(task.taskKey)}
           >
             Cancel task

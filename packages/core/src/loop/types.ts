@@ -15,6 +15,7 @@ import type { IsTaskCompleteConfig, OnIterationCompleteHandler } from '../agent/
 import type { MessageInput, MessageList } from '../agent/message-list';
 import type { SaveQueueManager } from '../agent/save-queue';
 import type { PendingSignalListener, AgentSignalType, CreatedAgentSignal } from '../agent/signals';
+import type { AgentStreamPublisher } from '../agent/streams/publisher';
 import type { GoalConfig, StructuredOutputOptions } from '../agent/types';
 import type { ActorSignal } from '../auth/ee';
 import type { AgentBackgroundConfig, BackgroundTaskManager, BackgroundTaskManagerConfig } from '../background-tasks';
@@ -163,6 +164,8 @@ export type StreamInternal = {
   // Transform policy for display/transcript tool payloads.
   /** @deprecated Use `runScope.get(TOOL_PAYLOAD_TRANSFORM_KEY)` from `loop/run-scope-keys`. */
   toolPayloadTransform?: ToolPayloadTransformPolicy;
+  /** `false` when the agent sends tool schemas without provider schema compat. Read `runScope.get(TOOL_SCHEMA_COMPAT_KEY)`. */
+  toolSchemaCompat?: boolean;
   // Manager-level background task config
   /** @deprecated Use `runScope.get(BACKGROUND_TASK_MANAGER_CONFIG_KEY)` from `loop/run-scope-keys`. */
   backgroundTaskManagerConfig?: BackgroundTaskManagerConfig;
@@ -212,8 +215,22 @@ export type LoopConfig<OUTPUT = undefined> = {
    */
   onAbort?: (event: { steps: any[]; text?: string }) => Promise<void> | void;
   abortSignal?: AbortSignal;
+  /**
+   * @internal The object this run's steps report themselves as running under: the signal the thread runtime prepared
+   * for the run. Later replacements of `abortSignal` — the publisher's signal, then a total timeout — are derived from
+   * it and the runtime never asks about those, so they must not stand in for it.
+   */
+  stepOwner?: object;
   returnScorerData?: boolean;
   prepareStep?: PrepareStepFunction;
+  /**
+   * @internal Runs before the total-deadline output pass saves the turn. Throwing or resolving `false` skips that pass.
+   */
+  beforeDeadlineSave?: () => Promise<boolean | void>;
+  /** @internal Runs when an output processor trips during the total-deadline pass. */
+  onDeadlineTripwire?: (turn: MessageList) => Promise<void>;
+  /** @internal Wraps the output processors that run once the model is done. They also save the reply. */
+  whileSavingReply?: <T>(save: () => Promise<T>) => Promise<T>;
 };
 
 /**
@@ -248,6 +265,8 @@ export type LoopOptions<TOOLS extends ToolSet = ToolSet, OUTPUT = undefined> = {
     text: string,
   ) => void;
   mastra?: Mastra;
+  /** @internal Holds the loop's suspended-run snapshots when `mastra` is unset. */
+  snapshotMastra?: Mastra;
   resumeContext?: {
     resumeData: any;
     snapshot: any;
@@ -308,6 +327,8 @@ export type LoopOptions<TOOLS extends ToolSet = ToolSet, OUTPUT = undefined> = {
    * which is the caller's own signal and may be reused across many runs.
    */
   runAbortSignal?: AbortSignal;
+  /** @internal Publishes the run's chunks on its agent stream topic for resumable readers. */
+  streamPublisher?: AgentStreamPublisher;
   agentName?: string;
   requestContext?: RequestContext;
   /** Trusted server-side signal for this loop's FGA checks. */
@@ -369,6 +390,8 @@ export type LoopRun<Tools extends ToolSet = ToolSet, OUTPUT = undefined> = LoopO
     /** Pass a suspension chunk the step just emitted so the state reflects it. */
     serialize: (pendingSuspension?: { usage?: LanguageModelUsage }) => any;
     deserialize: (state: any) => void;
+    /** Untagged system messages every step starts from, before `processInputStep` adds its own. */
+    initialUntaggedSystemMessages?: ReturnType<MessageList['getSystemMessages']>;
   };
   methodType: ModelMethodType;
 };

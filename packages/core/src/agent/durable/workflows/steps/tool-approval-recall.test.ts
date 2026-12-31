@@ -31,6 +31,9 @@ vi.mock('../../utils/resolve-runtime', async () => ({
   resolveTool: vi.fn(),
   toolRequiresApproval: vi.fn().mockResolvedValue(true),
   rebuildRunToolsFromMastra: vi.fn().mockResolvedValue(undefined),
+  restoreWorkerApprovalPolicy: (
+    await vi.importActual<typeof import('../../utils/resolve-runtime')>('../../utils/resolve-runtime')
+  ).restoreWorkerApprovalPolicy,
 }));
 
 vi.mock('../../stream-adapter', () => ({
@@ -72,6 +75,7 @@ function setupRegistry(execute: (...args: any[]) => any) {
 function runToolCallStep(resumeData: unknown, args = TOOL_ARGS, suspend = vi.fn()) {
   const step = createDurableToolCallStep();
   return (step as any).execute({
+    getState: async () => ({}),
     inputData: { toolCallId: TOOL_CALL_ID, toolName: TOOL_NAME, args },
     mastra: { getLogger: () => undefined },
     suspend,
@@ -109,6 +113,7 @@ function seedMessageListState() {
 async function runMappingStep(toolResults: unknown[]) {
   const step = createDurableLLMMappingStep();
   const output = await (step as any).execute({
+    getState: async () => ({}),
     inputData: {
       llmOutput: {
         messageListState: seedMessageListState(),
@@ -201,7 +206,7 @@ describe('issue #17218 (durable engine): tool-call step records the approval dec
           resumeData: { approved: true },
           requestContext: new Map(),
           getInitData: () => makeInitData(),
-          state: { messageListState },
+          getState: async () => ({ messageListState }),
           getStepResultAsync: async () => undefined,
           [PUBSUB_SYMBOL]: mockPubsub(),
         });
@@ -218,8 +223,10 @@ describe('issue #17218 (durable engine): tool-call step records the approval dec
         ['call-1'],
         ['call-2'],
       ]);
+      // The tool reads the run's conversation from the replayed transcript.
+      const conversation = messageList.get.all.db().map(m => m.id);
       for (const [, context] of execute.mock.calls) {
-        expect(context.getMessages).toBeUndefined();
+        expect(context.getMessages().map((m: MastraDBMessage) => m.id)).toEqual(conversation);
       }
       expect(globalRunRegistry.has(RUN_ID)).toBe(false);
       expect(messageList.serialize()).toEqual(messageListState);

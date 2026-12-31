@@ -22,99 +22,99 @@ const { runId } = await run.startAsync({
 })
 
 // Optionally poll for completion later
-const result = await workflow.getWorkflowRunExecutionResult(runId)
+const state = await workflow.getWorkflowRunById(runId)
 ```
 
 ## Parameters
 
 <PropertiesTable
   content={[
-  {
-    name: 'inputData',
-    type: 'z.infer<TInput>',
-    description: "Input data that matches the workflow's input schema",
-    isOptional: true,
-  },
-  {
-    name: 'requestContext',
-    type: 'RequestContext',
-    description: 'Request Context data to use during workflow execution',
-    isOptional: true,
-  },
-  {
-    name: 'initialState',
-    type: 'z.infer<TState>',
-    description: 'Initial state to use for the workflow execution',
-    isOptional: true,
-  },
-  {
-    name: 'tracingOptions',
-    type: 'TracingOptions',
-    isOptional: true,
-    description: 'Options for Tracing configuration.',
-    properties: [
-      {
-        parameters: [
-          {
-            name: 'rootSpanName',
-            type: 'string',
-            isOptional: true,
-            description:
-              "Display name for the root span of this trace, replacing the default `workflow run: '<id>'` or `agent run: '<id>'` name. Use it to tell runs apart in trace lists.",
-          },
-          {
-            name: 'metadata',
-            type: 'Record<string, any>',
-            isOptional: true,
-            description:
-              'Metadata to add to the root trace span. Useful for adding custom attributes like user IDs, session IDs, or feature flags.',
-          },
-        ],
-      },
-      {
-        parameters: [
-          {
-            name: 'traceId',
-            type: 'string',
-            isOptional: true,
-            description:
-              'Trace ID to use for this execution (1-32 hexadecimal characters). If provided, this trace will be part of the specified trace.',
-          },
-        ],
-      },
-    ],
-  },
-  {
-    name: 'outputOptions',
-    type: 'OutputOptions',
-    isOptional: true,
-    description: 'Options for output configuration.',
-    properties: [
-      {
-        parameters: [
-          {
-            name: 'includeState',
-            type: 'boolean',
-            isOptional: true,
-            description: 'Whether to include the workflow run state in the result.',
-          },
-        ],
-      },
-    ],
-  },
-]}
+    {
+      name: 'inputData',
+      type: 'z.infer<TInput>',
+      description: "Input data that matches the workflow's input schema",
+      isOptional: true,
+    },
+    {
+      name: 'requestContext',
+      type: 'RequestContext',
+      description: 'Request Context data to use during workflow execution',
+      isOptional: true,
+    },
+    {
+      name: 'initialState',
+      type: 'z.infer<TState>',
+      description: 'Initial state to use for the workflow execution',
+      isOptional: true,
+    },
+    {
+      name: 'tracingOptions',
+      type: 'TracingOptions',
+      isOptional: true,
+      description: 'Options for Tracing configuration.',
+      properties: [
+        {
+          parameters: [
+            {
+              name: 'rootSpanName',
+              type: 'string',
+              isOptional: true,
+              description:
+                "Display name for the root span of this trace, replacing the default `workflow run: '<id>'` or `agent run: '<id>'` name. Use it to tell runs apart in trace lists.",
+            },
+            {
+              name: 'metadata',
+              type: 'Record<string, any>',
+              isOptional: true,
+              description:
+                'Metadata to add to the root trace span. Useful for adding custom attributes like user IDs, session IDs, or feature flags.',
+            },
+          ],
+        },
+        {
+          parameters: [
+            {
+              name: 'traceId',
+              type: 'string',
+              isOptional: true,
+              description:
+                'Trace ID to use for this execution (1-32 hexadecimal characters). If provided, this trace will be part of the specified trace.',
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: 'outputOptions',
+      type: 'OutputOptions',
+      isOptional: true,
+      description: 'Options for output configuration.',
+      properties: [
+        {
+          parameters: [
+            {
+              name: 'includeState',
+              type: 'boolean',
+              isOptional: true,
+              description: 'Whether to include the workflow run state in the result.',
+            },
+          ],
+        },
+      ],
+    },
+  ]}
 />
 
 ## Returns
 
 <PropertiesTable
   content={[
-  {
-    name: 'runId',
-    type: 'string',
-    description: 'The unique identifier for this workflow run. Use this to check status or retrieve results later.',
-  },
-]}
+    {
+      name: 'runId',
+      type: 'string',
+      description: 'The unique identifier for this workflow run. Use this to check status or retrieve results later.',
+    },
+  ]}
 />
 
 ## When to use `startAsync()`
@@ -128,18 +128,21 @@ Use `startAsync()` instead of `start()` when:
 
 ## Checking workflow status
 
-After calling `startAsync()`, you can check the workflow status using:
+After calling `startAsync()`, check the workflow status with `workflow.getWorkflowRunById()`. It returns the run state, including `status`, `steps`, `result`, and `error`, or `null` if the run isn't found.
+
+Without configured [storage](/docs/storage), or before the run is persisted, the method returns an in-memory state with `isFromInMemory: true`, empty `steps`, and no `result` or `error`. Configure storage to read a run's result after it finishes.
 
 ```typescript
-// Get the execution result (including step outputs)
-const result = await workflow.getWorkflowRunExecutionResult(runId)
+const state = await workflow.getWorkflowRunById(runId)
 
-if (result?.status === 'success') {
-  console.log('Workflow completed:', result.steps)
-} else if (result?.status === 'failed') {
-  console.log('Workflow failed:', result.error)
-} else if (result?.status === 'running') {
-  console.log('Workflow still running...')
+if (!state) {
+  console.log('Workflow run not found')
+} else if (state.status === 'success') {
+  console.log('Workflow completed:', state.result)
+} else if (state.status === 'failed') {
+  console.log('Workflow failed:', state.error)
+} else {
+  console.log('Workflow status:', state.status)
 }
 ```
 

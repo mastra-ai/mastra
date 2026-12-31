@@ -6,17 +6,18 @@ import type { RequestContext } from '@mastra/core/request-context';
 import { UUID_PATTERN } from '../routes/contracts.js';
 import { tenantOrgId } from '../routes/provider-credentials.js';
 import type { ModelDefaultRecord, ModelDefaultsStorage } from '../storage/domains/model-defaults/base.js';
-import { effectiveModelScope } from '../storage/domains/projects/base.js';
+import { effectiveModelScope, isFactoryPrincipalId } from '../storage/domains/projects/base.js';
 import type { FactoryProjectsStorage } from '../storage/domains/projects/base.js';
-import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import type { SourceControlSessionLookup } from './factory-session.js';
+import { threadRunBinding } from './session-threads.js';
+import type { ThreadRunBindings } from './session-threads.js';
 
 const FACTORY_PROJECT_ID = new RegExp(UUID_PATTERN);
 
 export interface FactoryModelPolicyDependencies {
   projects: Pick<FactoryProjectsStorage, 'getById'>;
   sourceControl: Pick<SourceControlSessionLookup, 'getBySessionId'>;
-  workItems: Pick<WorkItemsStorage, 'findRunBindingByThread'>;
+  workItems: ThreadRunBindings;
 }
 
 /** Resolve billing authority from authenticated identity and durable bindings, never session state. */
@@ -27,7 +28,15 @@ export async function resolveFactoryCredentialTenant(
   return (await resolveFactoryModelPolicy(requestContext, deps))?.tenant;
 }
 
-/** Shared invocation and model-picker policy; no client-supplied owner or scope is trusted. */
+/**
+ * Shared invocation and model-picker policy; no client-supplied owner or scope is trusted.
+ *
+ * Factory registers this with the SDK's `reusePolicy`. That is valid only while the request context
+ * values read here are the signed-in user and organization and the controller's session, resource
+ * and thread, all read before the first await: reading any other context value, or reading one
+ * later, means removing that opt-in. A change to a row read here (the session, its run binding, the
+ * project) is seen by the next preparation of a context that starts 15 s or more after its last lookup.
+ */
 export async function resolveFactoryModelPolicy(
   requestContext: RequestContext,
   deps: FactoryModelPolicyDependencies,
@@ -36,19 +45,14 @@ export async function resolveFactoryModelPolicy(
   if (!principal) return undefined;
   const controller = requestContext.get('controller') as AgentControllerRequestContext | undefined;
   if (!controller?.sessionId || !controller.resourceId) return { tenant: principal };
-  const { sessionId, resourceId } = controller;
+  // Read before the first await, with the user above: the SDK reuses this policy for the values the
+  // context held when the lookup started, so a thread switched during the lookup must not be read.
+  const { sessionId, resourceId, threadId } = controller;
 
   const sourceSession = await deps.sourceControl.getBySessionId(sessionId);
-  const binding =
-    principal.orgId && controller.threadId
-      ? await deps.workItems.findRunBindingByThread({
-          orgId: principal.orgId,
-          resourceId,
-          sessionId,
-          threadId: controller.threadId,
-          rejectAmbiguous: true,
-        })
-      : null;
+  const binding = principal.orgId
+    ? await threadRunBinding(deps.workItems, { orgId: principal.orgId, resourceId, sessionId, threadId })
+    : null;
   if (!sourceSession) {
     if (!binding && (resourceId === principal.userId || resourceId.startsWith('channel:')))
       return { tenant: principal };
@@ -85,6 +89,8 @@ export async function resolveFactoryModelPolicy(
       orgId: project.orgId,
       userId: sourceSession.userId,
       credentialScope: effectiveModelScope(project.modelScope, binding ? 'run' : 'session'),
+      // The Factory started this session itself, and nobody can sign in as the Factory.
+      ...(isFactoryPrincipalId(sourceSession.userId) ? { noPersonalCredentials: true as const } : {}),
     },
   };
 }

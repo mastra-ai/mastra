@@ -14,7 +14,8 @@ import { createTool } from '../../../tools';
 import { Agent } from '../../agent';
 import { AGENT_STREAM_TOPIC, AgentStreamEventTypes } from '../constants';
 import { createDurableAgent } from '../create-durable-agent';
-import { globalRunRegistry } from '../run-registry';
+import { DurableAgent } from '../durable-agent';
+import { ExtendedRunRegistry, globalRunRegistry } from '../run-registry';
 import type { AgentStreamEvent } from '../types';
 
 // ============================================================================
@@ -265,6 +266,52 @@ describe('DurableAgent streaming execution', () => {
       await output.consumeStream();
       cleanup();
       expect(durableAgent.runRegistry.has(runId)).toBe(false);
+    });
+
+    it('registers runs in the registry a subclass declares', async () => {
+      const ownRegistry = new ExtendedRunRegistry();
+      class OwnRegistryDurableAgent extends DurableAgent {
+        protected override readonly executionRunRegistry = ownRegistry;
+      }
+      const baseAgent = new Agent({
+        id: 'own-registry-agent',
+        name: 'Own Registry Agent',
+        instructions: 'Test',
+        model: createTextStreamModel('Test response') as LanguageModelV2,
+      });
+      const durableAgent = new OwnRegistryDurableAgent({ agent: baseAgent, pubsub });
+
+      const { runId, cleanup, output } = await durableAgent.stream('Test');
+
+      expect(durableAgent.runRegistry).toBe(ownRegistry);
+      expect(ownRegistry.has(runId)).toBe(true);
+      await output.consumeStream();
+      cleanup();
+    });
+
+    it('registers runs in the registry a subclass declares after observing in an earlier field', async () => {
+      const ownRegistry = new ExtendedRunRegistry();
+      class EarlyObserverDurableAgent extends DurableAgent {
+        readonly startupObservation = this.observe('startup-probe').then(
+          observation => observation.detach(),
+          () => undefined,
+        );
+        protected override readonly executionRunRegistry = ownRegistry;
+      }
+      const baseAgent = new Agent({
+        id: 'early-observer-agent',
+        name: 'Early Observer Agent',
+        instructions: 'Test',
+        model: createTextStreamModel('Test response') as LanguageModelV2,
+      });
+      const durableAgent = new EarlyObserverDurableAgent({ agent: baseAgent, pubsub });
+
+      const { runId, cleanup, output } = await durableAgent.stream('Test');
+
+      expect(durableAgent.runRegistry).toBe(ownRegistry);
+      expect(ownRegistry.has(runId)).toBe(true);
+      await output.consumeStream();
+      cleanup();
     });
   });
 

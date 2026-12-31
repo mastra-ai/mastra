@@ -22,6 +22,9 @@ vi.mock('../../utils/resolve-runtime', async () => ({
   resolveTool: vi.fn(),
   toolRequiresApproval: vi.fn().mockResolvedValue(false),
   rebuildRunToolsFromMastra: vi.fn().mockResolvedValue(undefined),
+  restoreWorkerApprovalPolicy: (
+    await vi.importActual<typeof import('../../utils/resolve-runtime')>('../../utils/resolve-runtime')
+  ).restoreWorkerApprovalPolicy,
 }));
 
 const toolRequiresApproval = vi.mocked(resolveRuntime.toolRequiresApproval);
@@ -29,6 +32,7 @@ const resolveTool = vi.mocked(resolveRuntime.resolveTool);
 
 function makeParams(runId: string, overrides: Record<string, any> = {}) {
   return {
+    getState: async () => ({}),
     inputData: { toolCallId: 'call-1', toolName: 'gatedTool', args: { q: 1 } },
     mastra: { getLogger: () => undefined },
     suspend: vi.fn(),

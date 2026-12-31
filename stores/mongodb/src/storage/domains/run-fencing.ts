@@ -44,7 +44,8 @@ export function isDuplicateKeyError(error: unknown): boolean {
  * update waits until the transaction commits. Updating the claim document,
  * rather than reading it, is what makes concurrent claims conflict.
  *
- * Fencing is declared only on deployments that support transactions.
+ * Fencing is declared only on deployments that support transactions. A fenced write rejects when it
+ * can't get one, rather than run unfenced.
  */
 export async function withRunFence<T>(
   connector: MongoDBConnector,
@@ -54,7 +55,7 @@ export async function withRunFence<T>(
   if (!check) return write();
   const { claims, fence, operation } = check;
   const collection = await getRunClaims(connector, claims);
-  return connector.withTransaction(async session => {
+  return connector.runTransaction(async session => {
     const touched = await collection.updateOne(
       { _id: fence.runId, generation: fence.generation, ownerId: fence.ownerId },
       { $inc: { fencedWrites: 1 } },

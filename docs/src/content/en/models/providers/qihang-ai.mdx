@@ -7,7 +7,7 @@ description: "Browse QiHang model IDs, capabilities, context windows, and pricin
 
 # <img src="https://models.dev/logos/qihang-ai.svg" alt="QiHang logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />QiHang
 
-Access 9 QiHang models through Mastra's model router. Authentication is handled automatically using the `QIHANG_API_KEY` environment variable.
+Access 5 QiHang models through Mastra's model router. Authentication is handled automatically using the `QIHANG_API_KEY` environment variable.
 
 Learn more in the [QiHang documentation](https://www.qhaigc.net/docs).
 
@@ -30,7 +30,7 @@ const response = await agent.generate("Hello!");
 
 // Stream a response
 const stream = await agent.stream("Tell me a story");
-for await (const chunk of stream) {
+for await (const chunk of stream.textStream) {
   console.log(chunk);
 }
 ```
@@ -120,6 +120,7 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "custom-agent",
   name: "custom-agent",
+  instructions: "You are a helpful assistant",
   model: {
     url: "https://api.qhaigc.net/v1",
     id: "qihang-ai/claude-haiku-4-5-20251001",
@@ -139,10 +140,11 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "dynamic-agent",
   name: "Dynamic Agent",
+  instructions: "You are a helpful assistant",
   model: ({ requestContext }) => {
-    const useAdvanced = requestContext.task === "complex";
+    const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
-      ? "qihang-ai/gpt-5.2-codex"
+      ? "qihang-ai/gpt-5-mini"
       : "qihang-ai/claude-haiku-4-5-20251001";
   }
 });

@@ -68,12 +68,12 @@ export function WorkflowPanelResizeHandle() {
       aria-valuenow={resize.width}
       aria-valuemin={LEFT_PANEL_MIN_WIDTH}
       tabIndex={0}
-      className="group/resize pointer-events-auto absolute inset-y-0 left-full flex w-2 cursor-col-resize touch-none items-center justify-center outline-hidden"
+      className="group/resize-handle pointer-events-auto absolute inset-y-0 left-full flex w-2 cursor-col-resize touch-none items-center justify-center outline-hidden"
       onPointerDown={beginResize}
       onPointerMove={followPointer}
       onKeyDown={nudgeWithArrows}
     >
-      <ResizeHandleIndicator className="group-hover/resize:opacity-100 group-focus-visible/resize:via-border-focus group-focus-visible/resize:opacity-100 group-active/resize:via-foreground/45 group-active/resize:opacity-100" />
+      <ResizeHandleIndicator />
     </div>
   );
 }

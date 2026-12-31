@@ -1,4 +1,5 @@
-import { join } from 'node:path';
+import { realpathSync } from 'node:fs';
+import { isAbsolute, join, relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { optimizeLodashImports } from '@optimize-lodash/rollup-plugin';
 import commonjs from '@rollup/plugin-commonjs';
@@ -33,6 +34,10 @@ export function mastraInternalAliasPlugin(entryFile: string): Plugin {
           return slash(fileURLToPath(import.meta.resolve('@mastra/deployer/server')));
         }
 
+        if (id === '#server/shutdown') {
+          return slash(fileURLToPath(import.meta.resolve('@mastra/deployer/server/shutdown')));
+        }
+
         if (id.startsWith('@mastra/server/')) {
           return fileURLToPath(import.meta.resolve(id));
         }
@@ -59,6 +64,19 @@ export function mastraToolsAliasPlugin(): Plugin {
   };
 }
 
+function isProjectFile(id: string, roots: string[]): boolean {
+  const path = id.startsWith('file:') ? fileURLToPath(id) : id;
+  if (!isAbsolute(path) || path.includes('\0')) return false;
+  return roots.some(root => {
+    const rel = relative(root, path);
+    const segments = rel.split(/[\\/]/);
+    // `.mastra` holds optimized dependency modules (`.mastra/.build`), not project source.
+    return (
+      !rel.startsWith('..') && !isAbsolute(rel) && !segments.includes('node_modules') && !segments.includes('.mastra')
+    );
+  });
+}
+
 export async function getInputOptions(
   entryFile: string,
   analyzedBundleInfo: {
@@ -79,6 +97,7 @@ export async function getInputOptions(
     externalsPreset = false,
     explicitExternals = [],
     alias = {},
+    configEntryFile = entryFile,
   }: {
     sourcemap?: boolean;
     minify?: boolean;
@@ -89,6 +108,8 @@ export async function getInputOptions(
     externalsPreset?: boolean;
     explicitExternals?: string[];
     alias?: Record<string, string>;
+    /** File holding `new Mastra({...})`, when `entryFile` is a generated wrapper that imports it */
+    configEntryFile?: string;
   },
 ): Promise<InputOptions> {
   const nodeResolvePlugin = nodeResolve({
@@ -102,9 +123,18 @@ export async function getInputOptions(
   const aliasSources = new Set(Object.keys(alias));
   const rollupExternals = externals.filter(external => !aliasSources.has(external));
 
+  // Module ids are real paths; the root may sit behind a symlink (macOS /var -> /private/var).
+  const sourceRoot = workspaceRoot || projectRoot;
+  const sourceRoots = [sourceRoot, realpathSync(sourceRoot)];
+
   return {
     logLevel: process.env.MASTRA_BUNDLER_DEBUG === 'true' ? 'debug' : 'silent',
-    treeshake: 'smallest',
+    treeshake: {
+      preset: 'smallest',
+      // `smallest` assumes no module has side effects, which drops the user's
+      // own side-effect imports (`import './setup'`). Keep them for project files.
+      moduleSideEffects: (id, external) => !external && isProjectFile(id, sourceRoots),
+    },
     preserveSymlinks: true,
     external: externalsPreset ? [] : rollupExternals,
     plugins: [
@@ -145,6 +175,8 @@ export async function getInputOptions(
       }),
       optimizeLodashImports({
         include: '**/*.{js,ts,mjs,cjs}',
+        // v6 rewrites lodash.<method> imports to lodash/<method>, which breaks projects that don't install lodash.
+        optimizeModularizedImports: false,
       }),
       commonjs({
         extensions: ['.js', '.ts', '.cjs'],
@@ -171,10 +203,10 @@ export async function getInputOptions(
       // },
       json(),
       localStorageDetector(workspaceRoot || projectRoot),
-      removeDeployer(entryFile, { sourcemap }),
+      removeDeployer(configEntryFile, { sourcemap }),
       // treeshake unused imports
       esbuild({
-        include: entryFile,
+        include: configEntryFile,
         platform,
       }),
       // Runs at renderChunk, so the emitted chunks are minified as a whole rather

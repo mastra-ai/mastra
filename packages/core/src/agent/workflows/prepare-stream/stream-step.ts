@@ -14,6 +14,7 @@ import { createStep } from '../../../workflows/workflow';
 import type { Workspace } from '../../../workspace/workspace';
 import type { SaveQueueManager } from '../../save-queue';
 import type { PendingSignalListener, CreatedAgentSignal } from '../../signals';
+import type { AgentStreamPublisher } from '../../streams/publisher';
 import type { AgentMethodType } from '../../types';
 import type { PrepareStreamRunScope } from './run-scope';
 import { LOOP_OPTIONS_KEY } from './run-scope-keys';
@@ -26,6 +27,7 @@ interface StreamStepOptions<OUTPUT = undefined> {
   requireToolApproval?: RequireToolApproval;
   toolCallConcurrency?: ToolCallConcurrency;
   eagerToolExecution?: boolean;
+  streamPublisher?: AgentStreamPublisher;
   resumeContext?: {
     resumeData: any;
     snapshot: any;
@@ -48,6 +50,7 @@ interface StreamStepOptions<OUTPUT = undefined> {
   backgroundTaskManager?: BackgroundTaskManager;
   agentBackgroundConfig?: AgentBackgroundConfig;
   toolPayloadTransform?: ToolPayloadTransformPolicy;
+  toolSchemaCompat?: boolean;
   /**
    * When true, the in-loop `backgroundTaskCheckStep` skips its wait for
    * running tasks. Used when an outer caller (e.g. `agent.streamUntilIdle`)
@@ -66,6 +69,7 @@ export function createStreamStep<OUTPUT = undefined>({
   requireToolApproval,
   toolCallConcurrency,
   eagerToolExecution,
+  streamPublisher,
   resumeContext,
   getResumeSnapshot,
   agentId,
@@ -83,6 +87,7 @@ export function createStreamStep<OUTPUT = undefined>({
   backgroundTaskManager,
   agentBackgroundConfig,
   toolPayloadTransform,
+  toolSchemaCompat,
   skipBgTaskWait,
   drainPendingSignals,
   subscribePendingSignals,
@@ -114,14 +119,18 @@ export function createStreamStep<OUTPUT = undefined>({
 
       const resumeSnapshot = resumeContext && (await getResumeSnapshot?.());
 
+      const snapshotMastra = loopOptions.mastra ? undefined : await capabilities.getSnapshotMastra?.();
+
       const streamResult = capabilities.llm.stream({
         ...loopOptions,
+        snapshotMastra,
         outputProcessors: processors,
         returnScorerData,
         ...resolveObservabilityContext({ tracing, tracingContext, loggerVNext, metrics }),
         requireToolApproval,
         toolCallConcurrency,
         eagerToolExecution,
+        streamPublisher,
         resumeContext: resumeContext && { ...resumeContext, snapshot: resumeSnapshot },
         _internal: {
           generateId: capabilities.generateMessageId,
@@ -135,6 +144,7 @@ export function createStreamStep<OUTPUT = undefined>({
           agentBackgroundConfig,
           backgroundTaskManagerConfig: backgroundTaskManager?.config,
           toolPayloadTransform,
+          toolSchemaCompat,
           skipBgTaskWait,
           drainPendingSignals,
           subscribePendingSignals,

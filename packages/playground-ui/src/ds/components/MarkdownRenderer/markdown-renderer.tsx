@@ -1,35 +1,55 @@
+import type { Root } from 'mdast';
 import { memo, useMemo } from 'react';
-import type { MouseEvent, MouseEventHandler, ReactNode } from 'react';
+import type { ComponentProps, ReactNode } from 'react';
 import Markdown from 'react-markdown';
 import type { Components, ExtraProps, Options } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remend from 'remend';
 
 import { rehypeArriving } from './arriving';
-import { splitBlocks } from './blocks';
+import { splitBlocks, splitList } from './blocks';
+import type { ListBlock } from './blocks';
+import { remarkKeepLineBreaks } from './line-breaks';
 import { MarkdownTable } from './markdown-table';
 import { remarkTableMarkdown } from './table-markdown';
 import { useSettledWords } from './use-settled';
 import { CodeBlock } from '@/ds/components/CodeBlock';
+import { InlineCode } from '@/ds/components/InlineCode';
 import { cn } from '@/lib/utils';
 
 import './markdown-renderer.css';
 
-export type MarkdownExternalLinkTarget = 'tab' | 'window';
-
 type RemarkPlugins = NonNullable<Options['remarkPlugins']>;
+type RehypePlugins = NonNullable<Options['rehypePlugins']>;
+type ListItem = 'tight' | 'loose';
+type MarkdownChild = NonNullable<ExtraProps['node']>['children'][number];
+
+const markdownTones = {
+  ink: '',
+  muted: 'text-muted-foreground',
+  /** The ink of the surface it sits on (a Notice, a tinted bubble). */
+  inherit: 'text-current',
+};
 
 export interface MarkdownRendererProps {
   children: string;
-  className?: string;
-  externalLinkTarget?: MarkdownExternalLinkTarget;
+  /** Text size of the prose. `body` is the `body-sm` role, the size of regular UI text; `caption` for markdown set
+   * inside a detail or a fold. Defaults to `body`. */
+  size?: 'body' | 'caption';
+  /** Ink of the prose. `muted` for text that steps back (a thought, a suggestion); `inherit` takes the ink of the
+   * surface it sits on. Defaults to `ink`. Headings, bold text and links keep their own ink. */
+  tone?: keyof typeof markdownTones;
   /** The text is a prefix of one still being written: close the markers the stream has not reached. */
   streaming?: boolean;
-  /** Opt in to table copy/download controls; disabled while this text is streaming. */
-  tableActions?: boolean;
-  /** Remark plugins run after the built-in ones, e.g. to turn a syntax of the host's into elements. Keep it stable. */
+  /** The text is cut at a column width, as in a README or a SKILL.md: a single newline joins its two lines, and only
+   * two spaces or a backslash before it break them. Defaults to `false`: each newline shows, as its author saw it. */
+  hardWrapped?: boolean;
+  /** For this package's own domains, which give markdown a syntax or an element of theirs: a caller elsewhere needs
+   * neither. Remark plugins run after the built-in ones, e.g. to turn a syntax into elements. Keep it stable.
+   * Each run sees one block, or one item of a list: to change a list itself, override `ul` or `ol` in `components`. */
   remarkPlugins?: RemarkPlugins;
-  /** Element overrides merged over the built-in ones. Keep it stable: a new object re-renders every block. */
+  /** For this package's own domains too. Element overrides merged over the built-in ones. Keep it stable: a new
+   * object re-renders every block. */
   components?: Components;
 }
 
@@ -40,9 +60,9 @@ export interface MarkdownRendererProps {
  *
  * react-markdown re-parses on every render, and a streaming reply re-renders
  * its whole transcript on every delta. Memoizing spares the settled messages;
- * rendering block by block — streaming or not — spares every block of the live
- * one but the last, and lets a reply settle without remounting what is already
- * on screen.
+ * rendering block by block, and a list item by item — streaming or not — spares
+ * every block of the live one but the last, and lets a reply settle without
+ * remounting what is already on screen.
  *
  * The text is drawn as given: pacing a stream is `useRevealedText`, and belongs to
  * whoever owns the whole of what is being laid down — a reply is prose, tool rows
@@ -54,23 +74,28 @@ export interface MarkdownRendererProps {
  */
 export const MarkdownRenderer = memo(function MarkdownRenderer({
   children,
-  className,
-  externalLinkTarget = 'tab',
+  size = 'body',
+  tone = 'ink',
   streaming = false,
-  tableActions = false,
+  hardWrapped = false,
   remarkPlugins: extraRemarkPlugins,
   components: extraComponents,
 }: MarkdownRendererProps) {
   const shown = decodeEscapedNewlines(children);
-  const blocks = useMemo(() => splitBlocks(shown), [shown]);
-  const last = blocks.length - 1;
-  const baseComponents = (tableActions ? TABLE_COMPONENTS : DEFAULT_COMPONENTS)[externalLinkTarget];
   const components = useMemo(
-    () => (extraComponents ? { ...baseComponents, ...extraComponents } : baseComponents),
-    [baseComponents, extraComponents],
+    () => (extraComponents ? { ...COMPONENTS, ...extraComponents } : COMPONENTS),
+    [extraComponents],
   );
+  // A list cut into items draws its own `<ul>`/`<ol>`, which an override of either would not reach.
+  const listsWhole = Boolean(components.ul ?? components.ol);
+  const blocks = useMemo(
+    () => splitBlocks(shown).map(block => (listsWhole ? block : (splitList(block) ?? block))),
+    [shown, listsWhole],
+  );
+  const pieces = blocks.flatMap(block => (typeof block === 'string' ? block : block.items));
+  const last = pieces.length - 1;
 
-  const spans = wordSpans(blocks);
+  const spans = wordSpans(pieces);
   const settled = useSettledWords(spans.at(-1)?.end ?? 0, streaming);
 
   // A block whose words have all finished their entrance has nothing left to play,
@@ -78,50 +103,101 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
   const settledWords = (span: WordSpan | undefined): number | undefined =>
     !span || settled >= span.end ? undefined : Math.max(0, settled - span.start);
 
-  const tail = blocks[last] ?? '';
-  const mended = useMemo(() => (streaming ? remend(tail, REMEND_OPTIONS) : tail), [streaming, tail]);
+  const tail = pieces[last] ?? '';
+  const tailIsItem = typeof blocks.at(-1) === 'object';
+  const mended = useMemo(() => {
+    if (!streaming) return tail;
+    if (!tailIsItem) return remend(tail, REMEND_OPTIONS);
+    // Closed after the blank lines, a marker would start a paragraph outside the item, inside the list.
+    const body = tail.replace(/\n\s*$/, '');
+    return remend(body, REMEND_OPTIONS) + tail.slice(body.length);
+  }, [streaming, tail, tailIsItem]);
+
+  const piece = (content: string, at: number, key: number, listItem?: ListItem) => (
+    <MarkdownBlock
+      key={key}
+      content={at === last ? mended : content}
+      settledWords={settledWords(spans[at])}
+      listItem={listItem}
+      components={components}
+      unfinished={streaming && at === last}
+      hardWrapped={hardWrapped}
+      extraRemarkPlugins={extraRemarkPlugins}
+    />
+  );
+  let next = 0;
 
   return (
-    <div className={cn('mastra-markdown', className)}>
-      {blocks.map((block, index) => (
-        <MarkdownBlock
-          key={index}
-          content={index === last ? mended : block}
-          settledWords={settledWords(spans[index])}
-          components={components}
-          streaming={streaming}
-          tableActions={tableActions}
-          extraRemarkPlugins={extraRemarkPlugins}
-        />
-      ))}
+    <div data-size={size} className={cn('mastra-markdown', markdownTones[tone])}>
+      {blocks.map((block, index) => {
+        const first = next;
+
+        if (typeof block === 'string') {
+          next += 1;
+          return piece(block, first, index);
+        }
+
+        next += block.items.length;
+        const listItem = block.loose ? 'loose' : 'tight';
+
+        return (
+          <MarkdownList key={index} list={block}>
+            {block.items.map((item, position) => piece(item, first + position, position, listItem))}
+          </MarkdownList>
+        );
+      })}
     </div>
   );
 });
+
+/** The list element itself, drawn once around items that were each parsed alone. */
+function MarkdownList({ list, children }: { list: ListBlock; children: ReactNode[] }) {
+  // react-markdown puts a line break on each side of every item; keeping them keeps the markup identical.
+  const items = ['\n', ...children.flatMap(child => [child, '\n'])];
+  const className = list.tasks ? 'contains-task-list' : undefined;
+
+  if (!list.ordered) return <ul className={className}>{items}</ul>;
+
+  return (
+    <ol start={list.start === 1 ? undefined : list.start} className={className}>
+      {items}
+    </ol>
+  );
+}
 
 /** Keyed by position at the call site: a content key remounts on every character. */
 const MarkdownBlock = memo(function MarkdownBlock({
   components,
   content,
   settledWords,
-  streaming,
-  tableActions,
+  listItem,
+  unfinished,
+  hardWrapped,
   extraRemarkPlugins,
 }: {
   components: Components;
   content: string;
   settledWords?: number;
-  streaming: boolean;
-  tableActions: boolean;
+  /** The content is one item of a list drawn by `MarkdownList`, which says whether that list is loose. */
+  listItem?: ListItem;
+  /** Still being written: exporting a table now would hand over part of it. */
+  unfinished: boolean;
+  hardWrapped: boolean;
   extraRemarkPlugins?: RemarkPlugins;
 }) {
   const remarkPlugins = useMemo(() => {
-    const builtIn = tableActions && !streaming ? COPYABLE_REMARK_PLUGINS : REMARK_PLUGINS;
-    return extraRemarkPlugins ? [...builtIn, ...extraRemarkPlugins] : builtIn;
-  }, [tableActions, streaming, extraRemarkPlugins]);
-  const rehypePlugins = useMemo(
-    () => (settledWords === undefined ? SETTLED : [rehypeArriving(settledWords)]),
-    [settledWords],
-  );
+    // The exports are for the built-in table: a host's own would only pass them on to the page.
+    const exporting = !unfinished && components.table === MarkdownTable;
+    const plugins = [...(exporting ? EXPORTING_REMARK_PLUGINS : REMARK_PLUGINS), ...(extraRemarkPlugins ?? [])];
+    if (listItem === 'loose') plugins.push(remarkLooseList);
+    // Last: a host's syntax can span two lines, and would not be found in text already cut at the newline.
+    if (!hardWrapped) plugins.push(remarkKeepLineBreaks);
+    return plugins;
+  }, [unfinished, components.table, extraRemarkPlugins, listItem, hardWrapped]);
+  const rehypePlugins = useMemo(() => {
+    const arriving = settledWords === undefined ? SETTLED : [rehypeArriving(settledWords)];
+    return listItem ? [rehypeListItem, ...arriving] : arriving;
+  }, [settledWords, listItem]);
 
   return (
     <Markdown remarkPlugins={remarkPlugins} rehypePlugins={rehypePlugins} components={components}>
@@ -130,7 +206,25 @@ const MarkdownBlock = memo(function MarkdownBlock({
   );
 });
 
-const SETTLED: Options['rehypePlugins'] = [];
+/** An item parsed alone sits in a list of one; the list it belongs to is loose. */
+function remarkLooseList() {
+  return (tree: Root) => {
+    for (const node of tree.children) if (node.type === 'list') node.spread = true;
+  };
+}
+
+/** Keeps the item and drops the list of one around it: `MarkdownList` draws the real one. */
+function rehypeListItem() {
+  return (tree: { children: MarkdownChild[] }) => {
+    tree.children = tree.children.flatMap(node =>
+      node.type === 'element' && (node.tagName === 'ul' || node.tagName === 'ol')
+        ? node.children.filter(child => child.type === 'element')
+        : [node],
+    );
+  };
+}
+
+const SETTLED: RehypePlugins = [];
 
 interface WordSpan {
   start: number;
@@ -198,69 +292,46 @@ function MarkdownCodeBlock({
       code={fenced.code}
       lang={fenced.language}
       overflow="scroll"
-      className={cn('my-3 bg-sidebar', className)}
+      className={className}
       copyMessage="Copied code to clipboard"
     />
   );
 }
 
-const POPUP_WINDOW_FEATURES = 'popup=yes,width=720,height=800,resizable=yes,scrollbars=yes';
+function MarkdownLink({ href, title, children }: ComponentProps<'a'>) {
+  const isExternal = /^https?:\/\//i.test(href ?? '');
 
-function isPlainLeftClick(event: MouseEvent): boolean {
-  return event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
-}
-
-function markdownLink(externalLinkTarget: MarkdownExternalLinkTarget): NonNullable<Components['a']> {
-  return function MarkdownLink({ href, title, children }) {
-    const isExternal = /^https?:\/\//i.test(href ?? '');
-
-    const openInPopup: MouseEventHandler<HTMLAnchorElement> = event => {
-      if (!isExternal || externalLinkTarget !== 'window' || !isPlainLeftClick(event)) return;
-
-      const popup = window.open(href, '_blank', POPUP_WINDOW_FEATURES);
-      if (!popup) return;
-
-      popup.opener = null;
-      event.preventDefault();
-    };
-
-    return (
-      <a
-        href={href}
-        title={title}
-        onClick={openInPopup}
-        target={isExternal ? '_blank' : undefined}
-        rel={isExternal ? 'noopener noreferrer' : undefined}
-      >
-        {children}
-      </a>
-    );
-  };
+  return (
+    <a
+      href={href}
+      title={title}
+      target={isExternal ? '_blank' : undefined}
+      rel={isExternal ? 'noopener noreferrer' : undefined}
+    >
+      {children}
+    </a>
+  );
 }
 
 const REMARK_PLUGINS = [remarkGfm];
-const COPYABLE_REMARK_PLUGINS = [remarkGfm, remarkTableMarkdown];
+const EXPORTING_REMARK_PLUGINS = [remarkGfm, remarkTableMarkdown];
 
 // Links stay text until their URL lands: remend's placeholder href would render
 // a live anchor to nowhere. No math is rendered here, so pairing `$$` would only
 // turn one literal into another.
 const REMEND_OPTIONS = { katex: false, linkMode: 'text-only' } as const;
 
+// `pre` draws fenced code as a CodeBlock from its node, so `code` only ever renders inline.
+function MarkdownInlineCode({ children, className }: { children?: ReactNode; className?: string }) {
+  return <InlineCode className={className}>{children}</InlineCode>;
+}
+
 // Elements are listed one by one: react-markdown also passes its `node`, which
 // React would forward to the DOM as a stray attribute. Everything else is
 // styled from markdown-renderer.css.
 const COMPONENTS: Components = {
   pre: MarkdownCodeBlock,
-  a: markdownLink('tab'),
-};
-
-const WINDOW_COMPONENTS: Components = {
-  ...COMPONENTS,
-  a: markdownLink('window'),
-};
-
-const DEFAULT_COMPONENTS = { tab: COMPONENTS, window: WINDOW_COMPONENTS };
-const TABLE_COMPONENTS = {
-  tab: { ...COMPONENTS, table: MarkdownTable },
-  window: { ...WINDOW_COMPONENTS, table: MarkdownTable },
+  code: MarkdownInlineCode,
+  a: MarkdownLink,
+  table: MarkdownTable,
 };

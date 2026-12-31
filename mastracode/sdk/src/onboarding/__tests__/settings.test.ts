@@ -1,12 +1,16 @@
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
+import { basename, join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
 import { resolveExperimentalAgent } from '../../experimental-agent.js';
 import { applyOMDefaultIfUnconfigured, hasExplicitOMConfiguration } from '../om-settings.js';
 import {
   createBrowserFromSettings,
+  checkProfileProviderMismatch,
+  expandHome,
+  getProfileProvider,
+  setProfileProvider,
   getCustomProviderId,
   loadSettings,
   migrateAccountPreferences,
@@ -325,7 +329,7 @@ describe('packAccountPreferences parsing', () => {
     withTempSettingsFile(filePath => {
       const settings = createSettings();
       settings.models.packAccountPreferences = {
-        anthropic: { 'anthropic/claude-fable-5': 'anthropic:account-a' },
+        anthropic: { 'anthropic/claude-fable-5-2': 'anthropic:account-a' },
         'custom:My Pack': { 'openai/gpt-5.4': 'openai-codex:account-b' },
       };
       saveSettings(settings, filePath);
@@ -342,7 +346,7 @@ describe('packAccountPreferences parsing', () => {
           models: {
             packAccountPreferences: {
               anthropic: {
-                'anthropic/claude-fable-5': 'anthropic:account-a',
+                'anthropic/claude-fable-5-2': 'anthropic:account-a',
                 'anthropic/not-in-pack': 'anthropic:stale',
                 'anthropic/claude-haiku-4-5': 42,
               },
@@ -363,7 +367,7 @@ describe('packAccountPreferences parsing', () => {
       );
 
       expect(loadSettings(filePath).models.packAccountPreferences).toEqual({
-        anthropic: { 'anthropic/claude-fable-5': 'anthropic:account-a' },
+        anthropic: { 'anthropic/claude-fable-5-2': 'anthropic:account-a' },
         'custom:My Pack': { 'openai/gpt-5.4': 'openai-codex:account-b' },
       });
     });
@@ -413,11 +417,11 @@ describe('packAccountPreferences parsing', () => {
         filePath,
         JSON.stringify({
           models: {
-            modePackOverrides: { anthropic: { fast: 'anthropic/claude-opus-4-6' } },
+            modePackOverrides: { anthropic: { fast: 'anthropic/claude-haiku-4-5' } },
             packAccountPreferences: {
               anthropic: {
-                'anthropic/claude-opus-4-6': 'anthropic:account-a',
-                'anthropic/claude-haiku-4-5': 'anthropic:account-b',
+                'anthropic/claude-haiku-4-5': 'anthropic:account-a',
+                'anthropic/claude-haiku-5-5': 'anthropic:account-b',
               },
             },
           },
@@ -426,7 +430,7 @@ describe('packAccountPreferences parsing', () => {
       );
 
       expect(loadSettings(filePath).models.packAccountPreferences).toEqual({
-        anthropic: { 'anthropic/claude-opus-4-6': 'anthropic:account-a' },
+        anthropic: { 'anthropic/claude-haiku-4-5': 'anthropic:account-a' },
       });
     });
   });
@@ -651,6 +655,21 @@ describe('customProviders parsing/persistence', () => {
         'utf-8',
       );
       expect(loadSettings(filePath).backgroundTools.enabled).toBe(false);
+    });
+  });
+
+  it('keeps experimental Code Mode off unless the setting is exactly true, and persists it', () => {
+    withTempSettingsFile(filePath => {
+      writeFileSync(filePath, JSON.stringify({ onboarding: {}, models: {}, preferences: {}, storage: {} }), 'utf-8');
+      expect(loadSettings(filePath).experimentalCodeMode).toBe(false);
+
+      const settings = loadSettings(filePath);
+      settings.experimentalCodeMode = true;
+      saveSettings(settings, filePath);
+      expect(loadSettings(filePath).experimentalCodeMode).toBe(true);
+
+      writeFileSync(filePath, JSON.stringify({ onboarding: {}, experimentalCodeMode: 'yes' }), 'utf-8');
+      expect(loadSettings(filePath).experimentalCodeMode).toBe(false);
     });
   });
 
@@ -1156,6 +1175,45 @@ describe('customProviders parsing/persistence', () => {
       ]);
     });
   });
+
+  it('keeps the auth scheme and valid headers, and drops an unknown scheme and each bad header', () => {
+    const saved: CustomProviderSetting = {
+      name: 'Gateway',
+      url: 'https://gateway.example.com/v1',
+      authScheme: 'x-api-key',
+      headers: [
+        { name: 'X-Org-Id', value: 'org-1', secret: false },
+        { name: 'X-Tenant-Token', value: 'tenant-secret', secret: true },
+      ],
+      models: ['model-1'],
+    };
+
+    const providers = parseCustomProviders([
+      JSON.parse(JSON.stringify(saved)),
+      {
+        name: 'Hand Edited',
+        url: 'https://edited.example.com/v1',
+        authScheme: 'basic',
+        headers: [
+          { name: 'Authorization', value: 'Basic abc' },
+          { name: 'X-Split', value: 'a\nInjected: 1' },
+          { name: 'X-No-Value' },
+          { name: 'X-Kept', value: 'kept' },
+        ],
+        models: ['model-1'],
+      },
+    ]);
+
+    expect(providers).toEqual([
+      saved,
+      {
+        name: 'Hand Edited',
+        url: 'https://edited.example.com/v1',
+        headers: [{ name: 'X-Kept', value: 'kept' }],
+        models: ['model-1'],
+      },
+    ]);
+  });
 });
 
 describe('parseThreadSettings', () => {
@@ -1453,6 +1511,79 @@ describe('createBrowserFromSettings — stagehand model', () => {
     const settings = stagehandSettings({ env: 'LOCAL', model: 'anthropic/claude-sonnet-4-5' });
     const browser = await createBrowserFromSettings({ ...settings, cdpUrl: 'ws://localhost:9222/devtools/browser/x' });
     expect(configuredModel(browser)).toBe('anthropic/claude-sonnet-4-5');
+  });
+});
+
+describe('expandHome', () => {
+  it.each([
+    ['~', homedir()],
+    ['~/profile', `${homedir()}/profile`],
+    ['~\\profile', `${homedir()}\\profile`],
+    ['~another-user/profile', '~another-user/profile'],
+    ['/tmp/~profile', '/tmp/~profile'],
+  ])('expands only the current user home in %s', (path, expected) => {
+    expect(expandHome(path)).toBe(expected);
+  });
+});
+
+describe('profile provider markers with saved home paths', () => {
+  it('reads and writes the marker under the home directory for a saved ~/ profile', () => {
+    const dir = mkdtempSync(join(homedir(), 'mc-profile-marker-'));
+    const profile = `~/${basename(dir)}/browser-profile`;
+    try {
+      setProfileProvider(profile, 'stagehand');
+      expect(readFileSync(join(dir, 'browser-profile', '.mastra-provider'), 'utf-8')).toBe('stagehand');
+      expect(getProfileProvider(profile)).toBe('stagehand');
+      expect(checkProfileProviderMismatch(profile, 'agent-browser')).toBe('stagehand');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('createBrowserFromSettings — saved browser paths', () => {
+  it('expands persisted Stagehand profile and executable paths before browser creation', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'mc-browser-paths-'));
+    const file = join(dir, 'settings.json');
+    writeFileSync(
+      file,
+      JSON.stringify({
+        browser: { enabled: true, provider: 'stagehand', profile: '~/profile', executablePath: '~/chrome' },
+      }),
+    );
+    try {
+      const browser = await createBrowserFromSettings(loadSettings(file).browser);
+      const config = (browser as unknown as { stagehandConfig: { profile: string; executablePath: string } })
+        .stagehandConfig;
+      expect(config.profile).toBe(`${homedir()}/profile`);
+      expect(config.executablePath).toBe(`${homedir()}/chrome`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('expands persisted AgentBrowser storage state and profile paths before browser creation', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'mc-browser-paths-'));
+    const file = join(dir, 'settings.json');
+    writeFileSync(
+      file,
+      JSON.stringify({
+        browser: {
+          enabled: true,
+          provider: 'agent-browser',
+          profile: '~/profile',
+          agentBrowser: { storageState: '~/state.json' },
+        },
+      }),
+    );
+    try {
+      const browser = await createBrowserFromSettings(loadSettings(file).browser);
+      const config = (browser as unknown as { browserConfig: { profile: string; storageState: string } }).browserConfig;
+      expect(config.profile).toBe(`${homedir()}/profile`);
+      expect(config.storageState).toBe(`${homedir()}/state.json`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

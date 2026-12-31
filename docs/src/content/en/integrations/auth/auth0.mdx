@@ -16,7 +16,7 @@ The `@mastra/auth-auth0` package provides authentication for Mastra using Auth0.
 
 ## Prerequisites
 
-This example uses Auth0 authentication. Make sure to:
+This example uses Auth0 authentication. Ensure you have:
 
 1. Create an Auth0 account at [auth0.com](https://auth0.com/)
 1. Set up an Application in your Auth0 Dashboard
@@ -77,11 +77,11 @@ export const mastra = new Mastra({
 
 ## Configuration
 
-### User Authorization
+### User authorization
 
 By default, `MastraAuthAuth0` allows all authenticated users who have valid Auth0 tokens for the specified audience. The token verification ensures that:
 
-1. The token is properly signed by Auth0
+1. The token is signed by Auth0
 1. The token isn't expired
 1. The token audience matches your configured audience
 1. The token issuer matches your Auth0 domain
@@ -100,6 +100,18 @@ const auth0Provider = new MastraAuthAuth0({
 ```
 
 Visit [MastraAuthAuth0](/reference/auth/auth0) for all available configuration options.
+
+### Studio sign-in
+
+To sign in to Studio with Auth0, add the OAuth credentials of your Auth0 application. Mastra enables the sign-in flow when both `AUTH0_CLIENT_ID` and `AUTH0_CLIENT_SECRET` are set:
+
+```env title=".env"
+AUTH0_CLIENT_ID=your-client-id
+AUTH0_CLIENT_SECRET=your-client-secret
+AUTH0_COOKIE_PASSWORD=a-random-string-at-least-32-characters-long
+```
+
+Add `http://localhost:4111/api/auth/sso/callback` to the application's **Allowed Callback URLs** in Auth0. In production, use your server's public HTTPS origin. `AUTH0_COOKIE_PASSWORD` encrypts the session cookie. Without it, sessions don't survive a server restart.
 
 ## Client-side setup
 
@@ -244,3 +256,30 @@ Once `MastraClient` is configured with the Auth0 access token, you can send auth
     ```
   </TabItem>
 </Tabs>
+
+## Verify the setup
+
+1. Start the Mastra development server:
+
+   ```bash npm2yarn
+   npm run dev
+   ```
+
+1. Call a protected route without credentials:
+
+   ```bash
+   curl -i http://localhost:4111/api/agents
+   ```
+
+   The response is `401 Unauthorized`.
+
+1. Repeat the request with an Auth0 access token issued for your API audience (see [Retrieving access tokens](#retrieving-access-tokens)):
+
+   ```bash
+   curl -i http://localhost:4111/api/agents \
+     -H "Authorization: Bearer <token>"
+   ```
+
+   The response is `200 OK` with a JSON object of your agents.
+
+1. If you configured [Studio sign-in](#studio-sign-in), open [Studio](http://localhost:4111) in a signed-out browser session, select the Auth0 sign-in option, and confirm Studio loads after Auth0 redirects back.

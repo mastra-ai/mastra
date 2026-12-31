@@ -37,6 +37,7 @@
 import * as path from 'node:path';
 import type { MastraBrowser } from '../browser';
 import type { IMastraLogger } from '../logger';
+import type { DefinitionSource } from '../observability';
 import { RequestContext } from '../request-context';
 import type { MastraVector } from '../vector';
 
@@ -138,7 +139,7 @@ export interface WorkspaceConfig<
   /**
    * Filesystem provider instance, or a resolver function for dynamic per-request filesystems.
    *
-   * Static: Pass a LocalFilesystem, AgentFS, or any WorkspaceFilesystem instance.
+   * Static: Pass a LocalFilesystem, AgentFSFilesystem, or any WorkspaceFilesystem instance.
    * Dynamic: Pass a function `({ requestContext }) => WorkspaceFilesystem` to resolve
    * a different filesystem per request. The resolver is called at tool execution time.
    *
@@ -149,7 +150,7 @@ export interface WorkspaceConfig<
   /**
    * Sandbox provider instance, or a resolver function for dynamic per-request sandboxes.
    *
-   * Static: Pass a LocalSandbox, ComputeSDKSandbox, or any WorkspaceSandbox instance.
+   * Static: Pass a LocalSandbox, E2BSandbox, or any WorkspaceSandbox instance.
    * Dynamic: Pass a function `({ requestContext }) => WorkspaceSandbox` to resolve
    * a different sandbox per request. The resolver is called at tool execution time.
    *
@@ -473,6 +474,8 @@ export interface RegisteredWorkspace {
   source: 'mastra' | 'agent';
   agentId?: string;
   agentName?: string;
+  /** Where the registering agent is defined, for agent workspaces. */
+  agentSource?: DefinitionSource;
 }
 
 // =============================================================================
@@ -886,8 +889,15 @@ export class Workspace<
     if (!this._filesystemResolver) return this._fs;
     let pending = this._filesystemRequestCache.get(requestContext);
     if (!pending) {
-      pending = Promise.resolve(this._filesystemResolver({ requestContext }));
+      pending = Promise.resolve().then(() => this._filesystemResolver!({ requestContext }));
       this._filesystemRequestCache.set(requestContext, pending);
+      // Don't keep a failure around: a transient resolver error would otherwise
+      // disable filesystem and skill tools for the rest of the request.
+      pending.catch(() => {
+        if (this._filesystemRequestCache.get(requestContext) === pending) {
+          this._filesystemRequestCache.delete(requestContext);
+        }
+      });
     }
     return pending;
   }

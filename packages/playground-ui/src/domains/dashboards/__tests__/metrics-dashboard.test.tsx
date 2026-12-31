@@ -9,17 +9,17 @@ import { act, fireEvent, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import type { ReactNode } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AgentRuns } from '../../metrics/components/__tests__/fixtures/hosts/agent-runs';
+import { Breakdown } from '../../metrics/components/__tests__/fixtures/hosts/breakdown';
+import { DistinctIds } from '../../metrics/components/__tests__/fixtures/hosts/distinct-ids';
+import { Latency } from '../../metrics/components/__tests__/fixtures/hosts/latency';
+import { TokenUsage } from '../../metrics/components/__tests__/fixtures/hosts/token-usage';
 import {
   distinctIdsSeriesFixture,
   distinctIdsTotalsFixture,
 } from '../../metrics/components/__tests__/fixtures/trace-aggregate';
 import { seedMetrics, TRACE_AGGREGATE_API } from '../../metrics/components/__tests__/metrics-msw';
-import { AgentRunsCard } from '../../metrics/components/agent-runs-card';
-import { BreakdownCard } from '../../metrics/components/breakdown-card';
-import { DistinctIdsCard } from '../../metrics/components/distinct-ids-card';
-import { LatencyCard } from '../../metrics/components/latency-card';
 import { MetricsGrid } from '../../metrics/components/metrics-grid/metrics-grid';
-import { TokenUsageCard } from '../../metrics/components/token-usage-card';
 import { buildLogsDrilldownUrl, buildTracesDrilldownUrl } from '../../metrics/drilldown';
 import type { DrilldownScope } from '../../metrics/drilldown';
 import { MetricsProvider, useMetrics } from '../../metrics/hooks/use-metrics';
@@ -31,15 +31,16 @@ import {
   SCOPES,
   TEST_NOW,
   expectSame,
+  expectSameMarkup,
   expectSameView,
   expectSameViewFromCache,
   find,
-  normalise,
   recordRequests,
   serveBreakdown,
   settle,
 } from './equality-harness';
 import type { Rendered } from './equality-harness';
+import { DashboardHostWidget } from './fixtures/dashboard-host-widget';
 import { useFixedChartSize } from '@/test/chart-size';
 import { server } from '@/test/msw-server';
 import { renderWithProviders } from '@/test/render';
@@ -86,18 +87,18 @@ function ComposedMetricsPage({ project, urls }: { project: boolean; urls: string
   const agent = EntityType.AGENT;
   return (
     <>
+      <Card id="breakdown">
+        <Breakdown onRowClick={openTraces} />
+      </Card>
       <MetricsGrid columns={2}>
         <MetricsGrid.Item>
           <Card id="token-usage">
-            <TokenUsageCard
-              onViewTraces={() => openTraces()}
-              onTimeRangeClick={range => openTraces({ window: range })}
-            />
+            <TokenUsage onViewTraces={() => openTraces()} onTimeRangeClick={range => openTraces({ window: range })} />
           </Card>
         </MetricsGrid.Item>
         <MetricsGrid.Item>
           <Card id="agent-runs">
-            <AgentRunsCard
+            <AgentRuns
               onTimeRangeClick={range => openTraces({ rootEntityType: agent, window: range })}
               onViewErrors={() => openLogs({ rootEntityType: agent, status: 'error' })}
               onFailureTimeRangeClick={range => openTraces({ rootEntityType: agent, status: 'error', window: range })}
@@ -106,7 +107,7 @@ function ComposedMetricsPage({ project, urls }: { project: boolean; urls: string
         </MetricsGrid.Item>
         <MetricsGrid.Item>
           <Card id="latency">
-            <LatencyCard
+            <Latency
               onViewTraces={rootEntityType => openTraces({ rootEntityType })}
               onTimeRangeClick={range => openTraces({ window: range })}
             />
@@ -114,13 +115,10 @@ function ComposedMetricsPage({ project, urls }: { project: boolean; urls: string
         </MetricsGrid.Item>
         <MetricsGrid.Item>
           <Card id="distinct-ids">
-            <DistinctIdsCard onTimeRangeClick={openTraces} />
+            <DistinctIds onTimeRangeClick={openTraces} />
           </Card>
         </MetricsGrid.Item>
       </MetricsGrid>
-      <Card id="breakdown">
-        <BreakdownCard onRowClick={openTraces} />
-      </Card>
     </>
   );
 }
@@ -130,6 +128,7 @@ function DefinedMetricsPage({ project, urls }: { project: boolean; urls: string[
   const { openTraces, openLogs } = useOpen(project, urls);
   return (
     <DashboardRenderer
+      renderWidget={widget => <DashboardHostWidget {...widget} />}
       definition={METRICS_DASHBOARD}
       scope={project ? 'project' : 'org'}
       onDrilldown={(page, scope) => {
@@ -250,8 +249,8 @@ describe('METRICS_DASHBOARD', () => {
 
 /** Views with no data in the fixtures, and the message both pages show there (see `expectSameView`). */
 const EMPTY: Record<string, string> = {
-  'latency/Workflow latency': 'No workflow runs in this range.',
-  'latency/Tool latency': 'No tool calls in this range.',
+  'latency/Workflow latency': 'No data in this range',
+  'latency/Tool latency': 'No data in this range',
 };
 
 /** Opens a card's view on both pages and compares them. */
@@ -274,24 +273,24 @@ describe.each(Object.entries(SCOPES))('the Metrics page from METRICS_DASHBOARD a
 
   it('sends the same requests and renders the same cards, in order', async () => {
     const pages = await renderBoth(scope);
-    expect(pages.composed.ids).toEqual(['token-usage', 'agent-runs', 'latency', 'distinct-ids', 'breakdown']);
+    expect(pages.composed.ids).toEqual(['breakdown', 'token-usage', 'agent-runs', 'latency', 'distinct-ids']);
     expect(pages.defined.ids).toEqual(pages.composed.ids);
     expect(pages.defined.sent.length).toBeGreaterThan(0);
     expect(pages.defined.sent.toSorted()).toEqual(pages.composed.sent.toSorted());
     for (const id of pages.composed.ids) {
       const [card, widget] = pair(pages, id);
-      expect(normalise(widget.root.innerHTML), id).toBe(normalise(card.root.innerHTML));
+      expectSameMarkup(card.root, widget.root, id);
     }
   });
 
-  it('lays out four charts in two rows, then the breakdown', async () => {
+  it('lays out the breakdown, then four charts in two rows', async () => {
     const { defined } = await renderBoth(scope);
     const grid = defined.cards['token-usage']?.root.parentElement?.parentElement;
     if (!grid) throw new Error('No dashboard grid');
     const rows = [...grid.children].map(row =>
       [...row.querySelectorAll('[data-widget-id]')].map(cell => cell.getAttribute('data-widget-id')),
     );
-    expect(rows).toEqual([['token-usage', 'agent-runs'], ['latency', 'distinct-ids'], ['breakdown']]);
+    expect(rows).toEqual([['breakdown'], ['token-usage', 'agent-runs'], ['latency', 'distinct-ids']]);
   });
 
   it('sends the same requests and shows the same markup on every view', async () => {

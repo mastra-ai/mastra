@@ -1,65 +1,49 @@
-import { Notice } from '@mastra/playground-ui/components/Notice';
-import { Txt } from '@mastra/playground-ui/components/Txt';
+import {
+  FactorySettingsHostContext,
+  RepositoriesSection as SharedRepositoriesSection,
+} from '@mastra/playground-ui/domains/factory';
+import type { SettingsRepositories } from '@mastra/playground-ui/domains/factory';
+import type { AnchorHTMLAttributes } from 'react';
 import { Link, useParams } from 'react-router';
 
-import { useApiConfig } from '../../../../api/config';
 import { useFactoryQuery } from '../../../../hooks/useFactories';
 import { useGithubStatusQuery } from '../../../../hooks/useGithubStatus';
-import { SettingsRowsSkeleton } from '../../../ui/SettingsRowsSkeleton';
-import { SettingsContainer } from '@mastra/playground-ui/new/settings';
 import { ConnectRepositoriesPanel } from '../../workspaces';
-import { manageGithubConnection } from '../../workspaces/services/github';
 import { settingsSectionPath } from '../settingsSections';
-import { SettingsSubsection } from './SettingsSubsection';
-import { ConnectionManagementButton } from './common/ConnectionManagementButton';
+import { GithubPatBlock } from './GithubPatBlock';
+import { SourceControlConnections } from './SourceControlConnections';
 
-export function RepositoriesSection() {
+function RouterLink({ href = '', ...props }: AnchorHTMLAttributes<HTMLAnchorElement>) {
+  return <Link to={href} {...props} />;
+}
+
+function useFactoryRepositories(): SettingsRepositories {
   const { factoryId } = useParams<{ factoryId: string }>();
-  const { baseUrl } = useApiConfig();
   const factoryQuery = useFactoryQuery(factoryId);
   const githubConnected = useGithubStatusQuery().data?.connected === true;
   const activeFactory = factoryQuery.data;
 
-  if (factoryQuery.isLoading) {
-    return (
-      <SettingsSubsection scope="factory" title="Added to this Factory">
-        <SettingsContainer>
-          <SettingsRowsSkeleton label="Loading repositories" />
-        </SettingsContainer>
-      </SettingsSubsection>
-    );
-  }
-  if (factoryQuery.isError && !activeFactory) {
-    return <Notice variant="destructive">{factoryQuery.error.message}</Notice>;
-  }
-  if (!activeFactory) {
-    return <Notice variant="info">Select a factory to manage its repositories.</Notice>;
-  }
+  if (factoryQuery.isLoading) return { status: 'pending' };
+  if (factoryQuery.isError && !activeFactory) return { status: 'error', message: factoryQuery.error.message };
+  if (!activeFactory) return { status: 'empty', message: 'Select a factory to manage its repositories.' };
 
+  const githubRelevant =
+    githubConnected || activeFactory.repositories.some(repository => repository.provider !== 'gitlab');
+  return {
+    status: 'success',
+    ownerName: activeFactory.name,
+    connections: <SourceControlConnections />,
+    panel: <ConnectRepositoriesPanel key={activeFactory.id} factory={activeFactory} />,
+    extras: githubRelevant ? <GithubPatBlock /> : undefined,
+    setup: { href: settingsSectionPath(activeFactory.id, 'factory'), label: 'Manage Factory' },
+  };
+}
+
+export function RepositoriesSection() {
+  const repositories = useFactoryRepositories();
   return (
-    <div className="flex min-w-0 flex-col gap-8">
-      <SettingsSubsection
-        scope="factory"
-        title="Added to this Factory"
-        description={`Repositories agents in ${activeFactory.name} can edit. Pre-cloned repositories are set up in this order.`}
-        action={
-          githubConnected && (
-            <ConnectionManagementButton onClick={() => manageGithubConnection(baseUrl)}>
-              Manage GitHub connection
-            </ConnectionManagementButton>
-          )
-        }
-      >
-        <ConnectRepositoriesPanel key={activeFactory.id} factory={activeFactory} />
-      </SettingsSubsection>
-
-      <Txt as="p" variant="meta" tone="muted">
-        Configure sandbox resources and workspace setup in{' '}
-        <Link to={settingsSectionPath(activeFactory.id, 'factory')} className="underline">
-          Manage Factory
-        </Link>
-        .
-      </Txt>
-    </div>
+    <FactorySettingsHostContext.Provider value={{ repositories: { repositories, LinkComponent: RouterLink } }}>
+      <SharedRepositoriesSection />
+    </FactorySettingsHostContext.Provider>
   );
 }

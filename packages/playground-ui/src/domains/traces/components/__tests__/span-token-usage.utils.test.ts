@@ -20,8 +20,8 @@ describe('getTokenUsageRows', () => {
         outputDetails: { reasoning: 256, text: 109 },
       }),
     ).toEqual([
-      { label: 'Input', total: 6606, breakdown: '5,632 cached · 974 text' },
-      { label: 'Output', total: 365, breakdown: '256 reasoning · 109 text' },
+      { label: 'Input', total: 6606, breakdown: '5,632 cached, 974 text' },
+      { label: 'Output', total: 365, breakdown: '256 reasoning, 109 text' },
     ]);
   });
 
@@ -46,12 +46,12 @@ describe('getModelFacts', () => {
     },
   };
 
-  it('reads the model, how it finished, the time to first token and the output speed', () => {
+  it('reads the model, how it finished, the time to first chunk and the output speed', () => {
     expect(getModelFacts(modelSpan)).toEqual({
       model: 'gpt-5-mini',
       provider: 'openai',
       finishReason: 'stop',
-      firstToken: '1.45s',
+      firstChunk: '1.45s',
       speed: '88 tok/s',
     });
   });
@@ -62,7 +62,7 @@ describe('getModelFacts', () => {
       model: 'gpt-5-mini',
       provider: 'openai',
       finishReason: 'stop',
-      firstToken: undefined,
+      firstChunk: undefined,
       speed: undefined,
     });
   });

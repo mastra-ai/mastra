@@ -1,6 +1,6 @@
 import { DataPanel } from '@mastra/playground-ui/components/DataPanel';
+import { IconSignalTower } from '@mastra/playground-ui/icons/central/IconSignalTower';
 import { Icon } from '@mastra/playground-ui/icons/Icon';
-import { RadioIcon } from 'lucide-react';
 import { useEventDrawerParam } from '../../hooks/use-event-drawer-param';
 import { McpEventDrawerBody } from './mcp-event-drawer-body';
 
@@ -12,8 +12,8 @@ export function McpEventDrawer({ serverId }: { serverId: string }) {
     <DataPanel open={eventName !== undefined} onClose={close} title={eventName ?? ''}>
       <DataPanel.Header>
         <DataPanel.Heading>
-          <Icon size="sm" className="text-muted-foreground">
-            <RadioIcon />
+          <Icon size="sm" tone="muted">
+            <IconSignalTower />
           </Icon>
           <span className="truncate">{eventName}</span>
         </DataPanel.Heading>
@@ -21,7 +21,7 @@ export function McpEventDrawer({ serverId }: { serverId: string }) {
           <DataPanel.CloseButton icon="x" tooltip="Close event" onClick={close} />
         </DataPanel.HeaderActions>
       </DataPanel.Header>
-      <DataPanel.Content className="flex flex-col gap-4 px-3">
+      <DataPanel.Content blocks>
         {/* Keyed by event, so switching events closes the previous stream and starts the body fresh. */}
         {eventName && <McpEventDrawerBody key={eventName} serverId={serverId} eventName={eventName} />}
       </DataPanel.Content>

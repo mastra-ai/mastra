@@ -1,6 +1,7 @@
 import { MastraA2AError } from '@mastra/core/a2a/client';
 import type {
   AgentCard,
+  CancelTaskResponse,
   DeleteTaskPushNotificationConfigParams,
   DeleteTaskPushNotificationConfigResponse,
   GetAuthenticatedExtendedCardResponse,
@@ -126,6 +127,10 @@ async function requireResponseBody(response: Response, method: string): Promise<
   throw new MastraClientErrorClass(response.status, response.statusText, details);
 }
 
+async function* streamResponseEvents<T = A2AStreamEventData>(response: Response, method: string) {
+  yield* processA2AStream<T>(await requireResponseBody(response, method), response.headers.get('content-type'));
+}
+
 /**
  * Class for interacting with an agent via the A2A protocol
  */
@@ -212,7 +217,7 @@ export class A2A extends BaseResource {
       stream: true,
     });
 
-    yield* processA2AStream(await requireResponseBody(response, 'message/stream'));
+    yield* streamResponseEvents(response, 'message/stream');
   }
 
   /**
@@ -254,7 +259,7 @@ export class A2A extends BaseResource {
    * @returns Promise containing the task response
    */
   async cancelTask(params: TaskQueryParams): Promise<Task> {
-    return this.request(`/a2a/${this.agentId}`, {
+    const response = await this.request<CancelTaskResponse>(`/a2a/${this.agentId}`, {
       method: 'POST',
       body: {
         jsonrpc: '2.0',
@@ -263,6 +268,13 @@ export class A2A extends BaseResource {
         params,
       },
     });
+
+    if ('error' in response && response.error) {
+      throw createA2AJsonRpcError(response as JSONRPCErrorResponse);
+    }
+
+    // Legacy compatibility: preserve the successful JSON-RPC response envelope.
+    return response as unknown as Task;
   }
 
   /**
@@ -282,7 +294,7 @@ export class A2A extends BaseResource {
       stream: true,
     });
 
-    yield* processA2AStream(await requireResponseBody(response, 'tasks/resubscribe'));
+    yield* streamResponseEvents(response, 'tasks/resubscribe');
   }
 
   /**
@@ -450,7 +462,7 @@ export class A2AV1 extends BaseResource {
       stream: true,
     });
 
-    for await (const event of processA2AStream<unknown>(await requireResponseBody(response, 'message/stream'))) {
+    for await (const event of streamResponseEvents<unknown>(response, 'message/stream')) {
       yield StreamResponseV1Codec.fromJSON(event);
     }
   }
@@ -483,7 +495,7 @@ export class A2AV1 extends BaseResource {
       stream: true,
     });
 
-    for await (const event of processA2AStream<unknown>(await requireResponseBody(response, 'tasks/resubscribe'))) {
+    for await (const event of streamResponseEvents<unknown>(response, 'tasks/resubscribe')) {
       yield StreamResponseV1Codec.fromJSON(event);
     }
   }

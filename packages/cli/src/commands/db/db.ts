@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import * as p from '@clack/prompts';
 import type { Command } from 'commander';
+import { isInteractive } from '../../utils/interactive.js';
 import { getToken } from '../auth/credentials.js';
 import { resolveCurrentOrg } from '../auth/orgs.js';
 import type { Environment, Project } from '../env/platform-api.js';
@@ -336,10 +337,6 @@ async function createDatabaseAction(
     wait: options.wait,
     json: options.json,
   });
-}
-
-function isInteractive(): boolean {
-  return Boolean(process.stdin.isTTY && process.stdout.isTTY) && !process.env.CI;
 }
 
 /**

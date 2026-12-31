@@ -18,8 +18,8 @@ function createOm(storage: InMemoryMemory, scope: 'thread' | 'resource' = 'threa
   return new ObservationalMemory({
     storage,
     scope,
-    model: new MockLanguageModelV2({}) as any,
-    observation: { messageTokens: 100, bufferTokens: false },
+    model: new MockLanguageModelV2({}),
+    observation: { messageTokens: 10000, bufferTokens: false },
     reflection: { observationTokens: 50_000 },
   });
 }
@@ -38,8 +38,6 @@ function createMessages(count: number): MastraDBMessage[] {
 describe('message-only Observational Memory reads do not create a record', () => {
   for (const scope of ['thread', 'resource'] as const) {
     describe(`${scope} scope`, () => {
-      const ids = scope === 'thread' ? [THREAD_ID, undefined] : [null, RESOURCE_ID];
-
       it('loadUnobservedMessages returns the stored history without persisting', async () => {
         const { storage, initialize } = createStorage();
         const om = createOm(storage, scope);
@@ -49,6 +47,7 @@ describe('message-only Observational Memory reads do not create a record', () =>
 
         expect(loaded.map(m => m.id)).toEqual(['msg-0', 'msg-1', 'msg-2', 'msg-3', 'msg-4', 'msg-5']);
         expect(initialize).not.toHaveBeenCalled();
+        expect(await om.getRecord(THREAD_ID, RESOURCE_ID)).toBeNull();
       });
 
       it('pruneObserved returns every message when nothing is observed, without persisting', async () => {
@@ -60,6 +59,7 @@ describe('message-only Observational Memory reads do not create a record', () =>
 
         expect(pruned.map(m => m.id)).toEqual(messages.map(m => m.id));
         expect(initialize).not.toHaveBeenCalled();
+        expect(await om.getRecord(THREAD_ID, RESOURCE_ID)).toBeNull();
       });
     });
   }
@@ -70,9 +70,13 @@ describe('message-only Observational Memory reads do not create a record', () =>
     const created = await om.getOrCreateRecord(THREAD_ID, RESOURCE_ID);
     await storage.saveMessages({ messages: createMessages(3) });
 
-    const status = await om.getStatus({ threadId: THREAD_ID, resourceId: RESOURCE_ID });
-
-    expect(status.record.id).toBe(created.id);
+    const read = vi.spyOn(storage, 'getObservationalMemory');
+    const opts = { threadId: THREAD_ID, resourceId: RESOURCE_ID };
+    const loaded = await om.loadUnobservedMessages({ ...opts, record: created });
+    expect(read).not.toHaveBeenCalled();
+    expect(loaded).toHaveLength(3);
+    expect(await om.pruneObserved({ ...opts, messages: loaded })).toEqual(loaded);
+    expect(read).toHaveBeenCalledTimes(1);
   });
 
   it('write paths still create the record', async () => {
@@ -82,7 +86,7 @@ describe('message-only Observational Memory reads do not create a record', () =>
     const record = await om.getOrCreateRecord(THREAD_ID, RESOURCE_ID);
 
     expect(initialize).toHaveBeenCalledTimes(1);
-    expect(await storage.getObservationalMemory(THREAD_ID, null as any)).not.toBeNull();
+    expect(await storage.getObservationalMemory(THREAD_ID, RESOURCE_ID)).not.toBeNull();
     expect(record.id).not.toMatch(/^unpersisted:/);
   });
 });

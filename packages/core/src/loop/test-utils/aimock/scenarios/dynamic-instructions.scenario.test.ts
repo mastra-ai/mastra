@@ -1,7 +1,7 @@
 import type { JournalEntry } from '@copilotkit/aimock';
 import { it, expect } from 'vitest';
 import { RequestContext } from '../../../../request-context';
-import { runLoopScenario, useLoopScenarioAimock, describeForAllEngines } from '../aimock-scenario';
+import { createSharedAgent, runLoopScenario, useLoopScenarioAimock, describeForAllEngines } from '../aimock-scenario';
 
 /**
  * Concept: dynamic configuration (instructions resolved from request context).
@@ -81,6 +81,42 @@ describeForAllEngines(
       expect(freePrompt).toContain('free customer');
       expect(freePrompt).not.toContain('enterprise customer');
     });
+
+    // #33681: a per-call `instructions` replaces the default; `''` clears it rather than falling back.
+    it.each([
+      ['omitted', undefined, 'DEFAULT INSTRUCTIONS'],
+      ['an explicit string', 'CALL INSTRUCTIONS', 'CALL INSTRUCTIONS'],
+      ['empty', '', undefined],
+    ] as const)(
+      'uses the right instructions when the per-call override is %s',
+      async (_label, instructions, expected) => {
+        const llm = getMock();
+        llm.onMessage(/.*/, { content: 'ok' });
+        const { agent } = await createSharedAgent(llm, { engine, instructions: 'DEFAULT INSTRUCTIONS' });
+        const callOptions = instructions === undefined ? {} : { instructions };
+
+        for (const call of ['generate', 'stream'] as const) {
+          const prompt = `Hello from ${call}.`;
+          if (call === 'generate') {
+            await agent.generate(prompt, callOptions);
+          } else {
+            // Durable engines wrap the stream in `{ output, cleanup }`.
+            const result: any = await agent.stream(prompt, callOptions);
+            for await (const _chunk of (result.output ?? result).fullStream) {
+              // drain
+            }
+            result.cleanup?.();
+          }
+
+          // Find this call's own request so a call that sends none cannot pass on the other call's request.
+          const request = llm.getRequests().find(r => JSON.stringify(r.body?.messages).includes(prompt));
+          expect(request, call).toBeDefined();
+          const systemPrompt = systemPromptOf(request!);
+          expect(systemPrompt.includes('DEFAULT INSTRUCTIONS'), call).toBe(expected === 'DEFAULT INSTRUCTIONS');
+          expect(systemPrompt.includes('CALL INSTRUCTIONS'), call).toBe(expected === 'CALL INSTRUCTIONS');
+        }
+      },
+    );
   },
   { skip: ['fs'] },
 ); // dynamic-function instructions cannot be modeled by an instructions.md body

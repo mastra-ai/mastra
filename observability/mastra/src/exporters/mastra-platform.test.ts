@@ -2772,4 +2772,161 @@ describe('MastraPlatformExporter', () => {
       expect(loggerInfoSpy).toHaveBeenCalledWith('MastraPlatformExporter shutdown complete');
     });
   });
+
+  describe('accessToken getter', () => {
+    const span = getMockSpan({
+      id: 'span-token-getter',
+      traceId: 'trace-token-getter',
+      name: 'token-getter',
+      type: SpanType.GENERIC,
+    });
+
+    async function exportOne(instance: MastraPlatformExporter) {
+      await instance.exportTracingEvent({
+        type: TracingEventType.SPAN_ENDED,
+        exportedSpan: span,
+      });
+      await instance.flush();
+    }
+
+    function authorizationOf(callIndex: number) {
+      const requestOptions = mockFetchWithRetry.mock.calls[callIndex][1] as RequestInit;
+      return (requestOptions.headers as Record<string, string>).Authorization;
+    }
+
+    it('calls the getter once per upload and sends its return value', async () => {
+      const getter = vi.fn(async () => 'rotated-token');
+      const instance = new MastraPlatformExporter({
+        accessToken: getter,
+        endpoint: 'http://localhost:3000',
+      });
+
+      try {
+        await exportOne(instance);
+
+        expect(getter).toHaveBeenCalledTimes(1);
+        expect(authorizationOf(0)).toBe('Bearer rotated-token');
+        expect(instance.isDisabled).toBe(false);
+      } finally {
+        await instance.shutdown();
+      }
+    });
+
+    it('sends a rotated token on the next batch', async () => {
+      let token = 'token-a';
+      const instance = new MastraPlatformExporter({
+        accessToken: () => token,
+        endpoint: 'http://localhost:3000',
+      });
+
+      try {
+        await exportOne(instance);
+        token = 'token-b';
+        await exportOne(instance);
+
+        expect(authorizationOf(0)).toBe('Bearer token-a');
+        expect(authorizationOf(1)).toBe('Bearer token-b');
+      } finally {
+        await instance.shutdown();
+      }
+    });
+
+    it('uses the newer token when a feedback publish retries', async () => {
+      let token = 'token-a';
+      const instance = new MastraPlatformExporter({
+        accessToken: () => token,
+        endpoint: 'http://localhost:3000',
+        projectId: 'project-456',
+      });
+      const authorizations: string[] = [];
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+        authorizations.push((init?.headers as Record<string, string>).Authorization);
+        if (authorizations.length === 1) {
+          token = 'token-b';
+          return new Response(JSON.stringify({ code: 'FEEDBACK_NOT_FOUND' }), {
+            status: 404,
+            headers: { 'content-type': 'application/json', 'retry-after': '0' },
+          });
+        }
+        return new Response(null, { status: 204 });
+      });
+
+      try {
+        instance.onFeedbackReviewStatusEvent({
+          type: 'feedback_review_status',
+          feedback: { feedbackId: 'fb-rotate', reviewStatus: 'reviewed' },
+        });
+
+        await vi.waitFor(() => {
+          expect(authorizations).toEqual(['Bearer token-a', 'Bearer token-b']);
+        });
+      } finally {
+        fetchSpy.mockRestore();
+        await instance.shutdown();
+      }
+    });
+
+    it('drops a batch when the getter throws, then sends a later batch', async () => {
+      let fail = true;
+      const getter = vi.fn(async () => {
+        if (fail) throw new Error('token expired');
+        return 'token-ok';
+      });
+      const instance = new MastraPlatformExporter({
+        accessToken: getter,
+        endpoint: 'http://localhost:3000',
+      });
+      const warn = vi.spyOn((instance as any).logger, 'warn');
+
+      try {
+        await exportOne(instance);
+
+        expect(mockFetchWithRetry).not.toHaveBeenCalled();
+        expect(warn).toHaveBeenCalledWith('Dropping batch: access token unavailable', expect.any(Object));
+        expect(instance.isDisabled).toBe(false);
+
+        fail = false;
+        await exportOne(instance);
+
+        expect(authorizationOf(0)).toBe('Bearer token-ok');
+        expect(instance.isDisabled).toBe(false);
+      } finally {
+        await instance.shutdown();
+      }
+    });
+
+    it('drops a batch when the getter returns an empty string without disabling', async () => {
+      const instance = new MastraPlatformExporter({
+        accessToken: () => '',
+        endpoint: 'http://localhost:3000',
+      });
+      const warn = vi.spyOn((instance as any).logger, 'warn');
+
+      try {
+        await exportOne(instance);
+
+        expect(mockFetchWithRetry).not.toHaveBeenCalled();
+        expect(warn).toHaveBeenCalledWith('Dropping batch: access token unavailable', expect.any(Object));
+        expect(instance.isDisabled).toBe(false);
+      } finally {
+        await instance.shutdown();
+      }
+    });
+
+    it('does not fall back to an environment token when a getter is configured', async () => {
+      vi.stubEnv('MASTRA_PLATFORM_ACCESS_TOKEN', 'env-token');
+      const instance = new MastraPlatformExporter({
+        accessToken: () => 'getter-token',
+        endpoint: 'http://localhost:3000',
+      });
+
+      try {
+        await exportOne(instance);
+        expect(authorizationOf(0)).toBe('Bearer getter-token');
+      } finally {
+        await instance.shutdown();
+        vi.unstubAllEnvs();
+      }
+    });
+  });
 });

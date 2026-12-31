@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import { logger } from '../logger';
-import { fromPackageRoot, getMatchingPaths } from '../utils';
+import { fromPackageRoot, getMatchingPaths, resolveInside } from '../utils';
 
 const migrationsBaseDir = fromPackageRoot('.docs/reference/migrations');
 
@@ -113,12 +113,8 @@ async function discoverMigrations(
 // Helper function to list directory contents at a specific path
 async function listDirectoryContents(dirPath: string = ''): Promise<string> {
   try {
-    const fullPath = path.join(migrationsBaseDir, dirPath);
-
-    // Security check
-    const resolvedPath = path.resolve(fullPath);
-    const resolvedBaseDir = path.resolve(migrationsBaseDir);
-    if (!resolvedPath.startsWith(resolvedBaseDir)) {
+    const fullPath = resolveInside(migrationsBaseDir, dirPath);
+    if (!fullPath) {
       return 'Invalid path';
     }
 
@@ -185,13 +181,9 @@ async function readMigrationContent(migrationPath: string): Promise<string | nul
     // Strip any trailing .mdx or .md extension if provided
     const cleanPath = migrationPath.replace(/\.(mdx|md)$/, '');
     // Try to read the file with .md extension
-    const filePath = path.join(migrationsBaseDir, cleanPath + '.md');
-
-    // Security check: ensure path doesn't escape base directory
-    const resolvedPath = path.resolve(filePath);
-    const resolvedBaseDir = path.resolve(migrationsBaseDir);
-    if (!resolvedPath.startsWith(resolvedBaseDir)) {
-      void logger.error('Path traversal attempt detected');
+    const filePath = resolveInside(migrationsBaseDir, cleanPath + '.md');
+    if (!filePath) {
+      void logger.error('Migration path is outside the migrations directory');
       return null;
     }
 

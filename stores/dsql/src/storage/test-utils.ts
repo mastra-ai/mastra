@@ -6,7 +6,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { getEffectiveRegion, DSQL_POOL_DEFAULTS } from '../shared/config';
 import type { HostConfig } from '../shared/config';
 import { DsqlDB } from './db';
-import { DSQLStore } from '.';
+import { DSQLStore } from './index';
 
 export const TEST_CONFIG: HostConfig = {
   id: 'test-dsql-store',

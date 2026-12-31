@@ -6,7 +6,7 @@ import type { Theme } from '../ThemeProvider';
 import { ThemeToggle } from './theme-toggle';
 
 const meta: Meta<typeof ThemeToggle> = {
-  title: 'Elements/ThemeToggle',
+  title: 'Design System/Elements/ThemeToggle',
   component: ThemeToggle,
   parameters: {
     layout: 'centered',

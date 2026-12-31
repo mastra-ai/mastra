@@ -2,51 +2,35 @@ import { expect, test } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
 import { http, HttpResponse } from 'msw';
 
-import { workItem } from '../src/ui/__tests__/workBoardStubs';
+import type { VoiceSettingsResponse } from '../src/api/types';
 import { DRAFT_SESSION_ID, FACTORY_ID, stubDraftRoute } from '../src/ui/pages/__tests__/fixtures/draftRoute';
-import { server } from './ui/msw-server';
-import { TEST_BASE_URL } from './ui/render';
+import { server, TEST_BASE_URL } from './ui/msw-server';
 
 const NEW_SESSION = `/factories/${FACTORY_ID}/user/new/${DRAFT_SESSION_ID}`;
 const CREATED = '2026-10-01T00:00:00.000Z';
 
-const intake = Array.from({ length: 7 }, (_, index) => ({
-  ...workItem(`intake-${index}`, `Intake card ${index}`, CREATED, CREATED),
-  stages: ['intake'],
-}));
-
-const fiveKinds = [
-  ...intake,
-  ...['leak', 'recall', 'threads'].map(id => ({
-    ...workItem(`area-${id}`, `Area card ${id}`, CREATED, CREATED),
-    triageType: 'feature request',
-    metadata: { labels: ['Observability, tracing and evaluation scorers'] },
-  })),
-  { ...workItem('bug', 'Crash on save', CREATED, CREATED), triageType: 'bug' },
-  { ...workItem('stuck', 'Stuck card', CREATED, CREATED), stages: ['execute'] },
-];
-
-const failedRun = {
-  id: 'decision-stuck',
-  evaluationId: 'evaluation-1',
-  workItemId: 'stuck',
-  type: 'startSession',
-  role: 'work',
-  source: null,
-  status: 'failed',
-  attempts: 3,
-  failureOccurrence: 1,
-  failureCode: null,
-  canRetry: true,
-  lastError: 'Sandbox quota exceeded',
-  createdAt: CREATED,
-  updatedAt: CREATED,
-  completedAt: CREATED,
+/** A board with five kinds of work waiting, one of them an area with a long name. */
+const fiveKinds = {
+  failed: 1,
+  undecided: 4,
+  untriaged: 7,
+  unplannedBugs: 1,
+  sweep: { area: 'Observability, tracing and evaluation scorers', count: 3 },
 };
 
+const noVoice: VoiceSettingsResponse = {
+  scope: 'user',
+  selected: null,
+  canEdit: true,
+  effective: null,
+  models: [],
+  keys: [],
+};
+
+const tallDraft = Array.from({ length: 8 }, (_, line) => `my idea ${line}`).join('\n');
 const drafts = [
   ['an empty composer', ''],
-  ['a draft taller than the empty composer', Array.from({ length: 8 }, (_, line) => `my idea ${line}`).join('\n')],
+  ['a draft taller than the empty composer', tallDraft],
 ];
 
 function settle(page: Page) {
@@ -69,7 +53,9 @@ async function snapshot(message: Locator, suggestion: Locator) {
     };
     return {
       value: input instanceof HTMLTextAreaElement ? input.value : undefined,
-      edges: [...edges(input), ...edges(other)],
+      clipped: input.scrollHeight > input.clientHeight || input.scrollWidth > input.clientWidth,
+      composer: edges(input),
+      starter: edges(other),
     };
   }, row);
 }
@@ -132,7 +118,16 @@ test.describe('New session page', () => {
   test.afterEach(() => server.resetHandlers());
 
   test.beforeEach(async ({ context, baseURL }) => {
-    stubDraftRoute({ workItems: intake });
+    stubDraftRoute({ starters: { untriaged: 7 } });
+    // The whole app runs here: its layout opens the feed and its composer reads the voice settings.
+    server.use(
+      http.get(
+        `${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}/feed-events`,
+        () => new HttpResponse(null, { status: 404 }),
+      ),
+      http.get(`${TEST_BASE_URL}/web/voice/settings`, () => HttpResponse.json(noVoice)),
+      http.get(`${TEST_BASE_URL}/web/config/providers/mastra/credits`, () => new HttpResponse(null, { status: 404 })),
+    );
     await context.route(
       url => url.origin === baseURL && /^\/(web|auth|api)\//.test(url.pathname),
       async route => {
@@ -147,40 +142,66 @@ test.describe('New session page', () => {
     );
   });
 
+  test.describe('when a prompt grows to several lines', () => {
+    test('keeps the starters in place as the composer expands and shrinks', async ({ page }) => {
+      stubDraftRoute({ starters: fiveKinds, cards: [{ createdAt: CREATED }] });
+      await page.goto(NEW_SESSION);
+      const message = page.getByRole('textbox', { name: 'Message' });
+      const suggestion = page.getByRole('button', { name: 'Triage the 5 newest' });
+      await expect(suggestion).toBeVisible();
+      await expect(page.getByRole('region', { name: 'This week' })).toBeVisible();
+      await settle(page);
+      const before = await snapshot(message, suggestion);
+
+      await message.fill(tallDraft);
+      await settle(page);
+      const expanded = await snapshot(message, suggestion);
+      expect(expanded.composer[0]).toBeLessThan(before.composer[0]);
+      expectUnmoved(expanded.starter, before.starter);
+
+      await message.clear();
+      await settle(page);
+      const cleared = await snapshot(message, suggestion);
+      expectUnmoved(cleared.starter, before.starter);
+      expectUnmoved(cleared.composer, before.composer);
+    });
+  });
+
   for (const [name, draft] of drafts) {
-    test(`previews a suggestion over ${name} without moving anything under the pointer`, async ({ page }) => {
+    test(`previews a full suggestion over ${name} without moving the card under the pointer`, async ({ page }) => {
+      stubDraftRoute({ starters: fiveKinds });
       await page.goto(NEW_SESSION);
       const message = page.getByRole('textbox', { name: 'Message' });
       await expect(message).toBeEnabled();
       await message.fill(draft);
-      const suggestion = page.getByRole('button', { name: 'Triage the 5 newest' });
+      const suggestion = page.getByRole('button', { name: 'Group by root cause' });
       await expect(suggestion).toBeVisible();
       await settle(page);
       const before = await snapshot(message, suggestion);
 
       await suggestion.hover();
       await expect(message).not.toHaveValue(draft);
+      await settle(page);
 
       const previewing = await snapshot(message, suggestion);
       expect(previewing.value).not.toBe(draft);
-      expectUnmoved(previewing.edges, before.edges);
+      expect(previewing.clipped).toBe(false);
+      expectUnmoved(previewing.starter, before.starter);
 
       await page.mouse.move(0, 0);
       await expect(message).toHaveValue(draft);
+      await settle(page);
 
-      expectUnmoved((await snapshot(message, suggestion)).edges, before.edges);
+      const restored = await snapshot(message, suggestion);
+      expectUnmoved(restored.starter, before.starter);
+      expectUnmoved(restored.composer, before.composer);
     });
   }
 
   test('lays five cards out three over two, two by two on a phone, with no text drawn over the art', async ({
     page,
   }) => {
-    stubDraftRoute({ workItems: fiveKinds });
-    server.use(
-      http.get(`${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}/decisions`, () =>
-        HttpResponse.json({ decisions: [failedRun] }),
-      ),
-    );
+    stubDraftRoute({ starters: fiveKinds });
     await page.clock.setFixedTime(new Date('2026-10-27T12:00:00Z'));
     await page.goto(NEW_SESSION);
     const list = page.getByRole('list', { name: 'Start from the board' });
@@ -200,9 +221,10 @@ test.describe('New session page', () => {
     const busySlot = 23;
     const arrived = '2026-10-24T09:00:00.000Z';
     stubDraftRoute({
-      workItems: [
-        ...intake,
-        ...['a', 'b'].map(id => ({ ...workItem(`new-${id}`, `New card ${id}`, arrived, arrived), stages: ['intake'] })),
+      cards: [
+        ...Array.from({ length: 7 }, () => ({ createdAt: CREATED })),
+        { createdAt: arrived },
+        { createdAt: arrived },
       ],
     });
     await page.clock.setFixedTime(new Date('2026-10-27T12:00:00Z'));

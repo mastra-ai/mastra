@@ -2,10 +2,11 @@ import { Badge } from '@mastra/playground-ui/components/Badge';
 import { Button } from '@mastra/playground-ui/components/Button';
 import { Skeleton } from '@mastra/playground-ui/components/Skeleton';
 import { Txt } from '@mastra/playground-ui/components/Txt';
+import { IconPlugin1 } from '@mastra/playground-ui/icons/central/IconPlugin1';
 import { toast } from '@mastra/playground-ui/utils/toast';
 import { useChannelPlatforms, useChannelInstallations, useDisconnectChannel } from '@mastra/react/hooks/agents';
 import type { ChannelPlatformInfo } from '@mastra/react/hooks/agents';
-import { Plug, Unplug } from 'lucide-react';
+import { Unplug } from 'lucide-react';
 import { PlatformIcon } from './platform-icons';
 import { useConnectChannelAction } from '@/domains/agents/hooks/use-connect-channel-action';
 import { useReconcilePendingInstallOnFocus } from '@/domains/agents/hooks/use-reconcile-pending-install-on-focus';
@@ -73,15 +74,15 @@ function ChannelRow({ platform, agentId }: ChannelRowProps) {
   };
 
   return (
-    <li className="flex items-center gap-3 py-2.5">
+    <li className="flex items-center gap-3 py-3">
       <PlatformIcon platform={platform.id} className="h-5 w-5 shrink-0" />
 
       <span className="flex min-w-0 flex-1 flex-col">
-        <Txt as="span" variant="body" tone="ink" className="truncate">
+        <Txt as="span" variant="body" tone="ink" truncate>
           {platform.name}
         </Txt>
         {activeInstallation ? (
-          <Txt variant="meta" tone="muted" className="truncate">
+          <Txt as="span" variant="meta" tone="muted" truncate>
             {activeInstallation.displayName || 'Workspace'}
           </Txt>
         ) : null}
@@ -103,14 +104,14 @@ function ChannelRow({ platform, agentId }: ChannelRowProps) {
           size="sm"
           variant="ghost"
           onClick={handleDisconnect}
-          disabled={isDisconnecting}
           className="shrink-0"
+          loading={isDisconnecting}
         >
-          {isDisconnecting ? 'Removing...' : 'Remove'}
+          Remove
         </Button>
       ) : platform.isConfigured ? (
-        <Button icon={<Plug />} size="sm" variant="default" onClick={handleConnect} disabled={isConnecting}>
-          {isConnecting ? 'Connecting...' : 'Connect'}
+        <Button icon={<IconPlugin1 />} size="sm" variant="default" onClick={handleConnect} loading={isConnecting}>
+          Connect
         </Button>
       ) : null}
     </li>

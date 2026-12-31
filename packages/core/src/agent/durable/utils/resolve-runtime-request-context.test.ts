@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ProcessorState } from '../../../processors/runner';
 import { MASTRA_AUTH_TOKEN_KEY, RequestContext } from '../../../request-context';
-import { globalRunRegistry } from '../run-registry';
+import { DURABLE_CONTEXT_SEGMENT_KEY, globalRunRegistry } from '../run-registry';
 import { rebuildRunToolsFromMastra } from './resolve-runtime';
 
 /**
@@ -48,20 +48,28 @@ describe('rebuildRunToolsFromMastra request context', () => {
       if (registryState === 'placeholder') {
         globalRunRegistry.set(runId, { isPlaceholder: true, tools: {} } as any);
       }
-      // Sibling steps of one run share the same Mastra instance.
+      // Sibling steps of one run share the same Mastra instance. Steps of one segment share one build,
+      // so these come from two segments, which build separately.
       const mastra = makeMastra(agent);
-      const rebuild = () =>
+      const rebuild = (segment: string) =>
         rebuildRunToolsFromMastra({
           mastra,
           runId,
           agentId: 'agent-1',
           state: {} as any,
+          requestContext: new RequestContext([[DURABLE_CONTEXT_SEGMENT_KEY, segment]]),
           rehydrateProcessors: true,
         });
-      const firstCall = rebuild();
-      const secondCall = rebuild();
+      const firstCall = rebuild('segment-1');
+      const secondCall = rebuild('segment-2');
       try {
-        await bothStarted.promise;
+        // Two segments build separately; if they were to share one build the second never starts.
+        await Promise.race([
+          bothStarted.promise,
+          new Promise((_, reject) =>
+            setTimeout(() => reject(new Error('the second build never started: the two segments shared one')), 5000),
+          ),
+        ]);
         if (registryState === 'authoritative') {
           globalRunRegistry.set(runId, { model: {}, tools: snapshot } as any);
         }

@@ -1,26 +1,14 @@
 import fs from 'node:fs/promises';
-import { realpathSync } from 'node:fs';
 import path, { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import ts from 'typescript';
-import { defineConfig, loadEnv, searchForWorkspaceRoot } from 'vite';
+import { defineConfig, loadEnv } from 'vite';
 import type { Plugin } from 'vite';
 
 const here = dirname(fileURLToPath(import.meta.url));
-
-/**
- * Resolve the mona-sans font package root. In the monorepo workspace the
- * package is a pnpm symlink into the virtual store; in the standalone web
- * host (linked via `link:`) it sits in the host's node_modules. realpathSync
- * resolves the symlink so Vite can serve font files in dev without exposing
- * the entire pnpm store.
- */
-const monaSansEntry = resolve(here, '../node_modules/@fontsource-variable/mona-sans');
-const monaSansPackageRoot = realpathSync(monaSansEntry);
-const fsAllow = [searchForWorkspaceRoot(here), monaSansPackageRoot];
 
 /**
  * Dev-proxy target for the API server and the UI dev-server port. Overridable
@@ -28,28 +16,6 @@ const fsAllow = [searchForWorkspaceRoot(here), monaSansPackageRoot];
  */
 const apiTarget = process.env.MASTRACODE_API_TARGET ?? 'http://localhost:4111';
 const uiPort = Number(process.env.MASTRACODE_UI_PORT ?? 5173);
-
-/**
- * Dev-only injection of `window.__MASTRACODE_CONFIG__` into index.html.
- * `mastra factory dev` is auth-less by default. Production builds are
- * untouched (`apply: 'serve'`) and probe `/auth/me` at runtime instead.
- */
-function runtimeConfigPlugin(): Plugin {
-  return {
-    name: 'mastracode-runtime-config',
-    apply: 'serve',
-    transformIndexHtml() {
-      const authEnabled = false;
-      return [
-        {
-          tag: 'script',
-          children: `window.__MASTRACODE_CONFIG__ = ${JSON.stringify({ authEnabled })};`,
-          injectTo: 'head-prepend',
-        },
-      ];
-    },
-  };
-}
 
 /** Green mark while developing Factory itself, so the dev tab is easy to tell apart from a deployed one. */
 function devFaviconPlugin(): Plugin {
@@ -321,14 +287,7 @@ export default defineConfig(({ mode }) => {
   return {
     root: resolve(here, 'ui'),
     envDir,
-    plugins: [
-      waitForPlaygroundUiWatchPlugin(),
-      react(),
-      tailwindcss(),
-      runtimeConfigPlugin(),
-      devFaviconPlugin(),
-      routesManifestPlugin(),
-    ],
+    plugins: [waitForPlaygroundUiWatchPlugin(), react(), tailwindcss(), devFaviconPlugin(), routesManifestPlugin()],
     resolve: {
       // Monorepo packages arrive via `link:`/`workspace:` and would otherwise
       // resolve their own react copy from the monorepo store — force a single
@@ -342,11 +301,6 @@ export default defineConfig(({ mode }) => {
     server: {
       host: uiHost,
       port: uiPort,
-      fs: {
-        // Linked font files resolve outside the workspace; expose only that
-        // package instead of pnpm's entire global store.
-        allow: fsAllow,
-      },
       // OAuth callback URLs (WorkOS/GitHub/Linear) are registered against the
       // configured UI origin ahead of time. Silently hopping to a free port
       // would keep the UI working while every OAuth redirect breaks — fail

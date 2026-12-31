@@ -8,6 +8,8 @@ import {
   Workflow,
   Vector,
   Knowledge,
+  Factory,
+  FactoryWeb,
   BaseResource,
   A2A,
   A2AV1,
@@ -28,11 +30,13 @@ import {
   Channels,
   AgentController,
 } from './resources';
-import type { KnowledgeInstanceSummary } from './resources';
+import type { FactoryOptions, FactoryWebOptions, KnowledgeInstanceSummary } from './resources';
 import type {
   LegacyGetTracesResponse,
   LegacyTracesPaginatedArg,
   ListScoresBySpanParams,
+  ListScoresByTraceParams,
+  GetTraceScoreParams,
   QuerySpansInput,
   QuerySpansResult,
   QueryTraceThreadsInput,
@@ -45,6 +49,8 @@ import type {
 } from './resources/observability';
 import type {
   TraceRecord,
+  GetTracePageArgs,
+  TracePageResponse,
   GetTraceLightResponse,
   GetSpanResponse,
   ListTracesArgs,
@@ -74,6 +80,7 @@ import type {
   DeleteTracesRequest,
   DeleteTracesResponse,
   ListScoresResponse,
+  GetTraceScoreResponse,
   Trajectory,
   ListLogsArgs,
   ListLogsResponse,
@@ -93,6 +100,7 @@ import type {
   GetScorePercentilesResponse,
   ListFeedbackArgs,
   CreateFeedbackBody,
+  ReplaceFeedbackBody,
   CreateFeedbackResponse,
   DeleteFeedbackArgs,
   DeleteFeedbackResponse,
@@ -128,8 +136,11 @@ import type {
   GetTagsArgs,
   GetTagsResponse,
 } from './resources/observability-route-types.js';
+import type { SignalWriteOptions } from './resources/signal-writes';
 import type { Body, PathParams, QueryParams, RouteResponse } from './route-types.generated.js';
 import type {
+  GetScoreResponse,
+  GetFeedbackResponse,
   ListFeedbackResponse,
   ClientOptions,
   McpServerEventStreamFrame,
@@ -147,6 +158,7 @@ import type {
   SaveMessageToMemoryParams,
   SaveMessageToMemoryResponse,
   McpServerListResponse,
+  GetBuiltinMcpServerResponse,
   McpServerToolListResponse,
   GetScorerResponse,
   GetScorersResponse,
@@ -252,6 +264,8 @@ import type {
   ListSchedulesParams,
   ListSchedulesResponse,
   ScheduleResponse,
+  SubmitVaultCredentialRequestParams,
+  SubmitVaultCredentialRequestResponse,
   ListScheduleTriggersParams,
   ListScheduleTriggersResponse,
   CreateScheduleInput,
@@ -298,6 +312,7 @@ export class MastraClient extends BaseResource {
   /**
    * Retrieves all available agents
    * @param requestContext - Optional request context to pass as query parameter
+   * @param partial - Leave the tool schemas out of the entries
    * @returns Promise containing map of agent IDs to agent details
    */
   public listAgents(
@@ -318,6 +333,34 @@ export class MastraClient extends BaseResource {
 
     const queryString = searchParams.toString();
     return this.request(`/agents${queryString ? `?${queryString}` : ''}`);
+  }
+
+  /**
+   * Retrieves every available agent as the list fields, without building any of them
+   *
+   * Answers with what a list, a picker or a sidebar reads — the id, name, description and metadata
+   * of every agent, code-defined and stored alike — and reads no instructions, tools, workflows,
+   * memory or model list to do it. A stored agent is reported from its latest version, the one
+   * `listAgents()` shows for it. `listAgents()` itself is unchanged.
+   *
+   * @param requestContext - Optional request context to pass as query parameter
+   * @returns Promise containing map of agent IDs to their list fields
+   */
+  public listAgentsLight(
+    requestContext?: RequestContext | Record<string, any>,
+  ): Promise<RouteResponse<'GET /agents/list/light'>> {
+    const requestContextParam = base64RequestContext(parseClientRequestContext(requestContext));
+
+    const searchParams = new URLSearchParams();
+
+    if (requestContextParam) {
+      searchParams.set('requestContext', requestContextParam);
+    }
+
+    const queryString = searchParams.toString();
+    return this.request<RouteResponse<'GET /agents/list/light'>>(
+      `/agents/list/light${queryString ? `?${queryString}` : ''}`,
+    );
   }
 
   public listAgentsModelProviders(): Promise<ListAgentsModelProvidersResponse> {
@@ -710,6 +753,26 @@ export class MastraClient extends BaseResource {
   }
 
   /**
+   * Gets a Factory project's board: cards, phases, moves, decisions and run queue
+   * @param factoryProjectId - The Factory project
+   * @param options - `basePath` where the host serves Factory's routes (default `/web/factory`)
+   * @returns Factory resource
+   */
+  public getFactory(factoryProjectId: string, options?: FactoryOptions) {
+    return new Factory(this.options, factoryProjectId, options);
+  }
+
+  /**
+   * Gets the routes a Factory session reads outside Factory's own prefix: model config, provider credentials,
+   * voice and the session workspace
+   * @param options - `webBasePath` where the host serves them (default `/web`)
+   * @returns FactoryWeb resource
+   */
+  public getFactoryWeb(options?: FactoryWebOptions) {
+    return new FactoryWeb(this.options, options);
+  }
+
+  /**
    * Retrieves logs
    * @param params - Parameters for filtering logs
    * @returns Promise containing array of log messages
@@ -838,6 +901,14 @@ export class MastraClient extends BaseResource {
     }
     const queryString = searchParams.toString();
     return this.request(`/mcp/v0/servers${queryString ? `?${queryString}` : ''}`);
+  }
+
+  /**
+   * Describes the built-in Mastra MCP server: whether it is served, its endpoint path, toolsets, and auth mode.
+   * Requires `mcp:read`. Its tools depend on the caller, so connect an MCP client to `path` to list them.
+   */
+  public getBuiltinMcpServer(): Promise<GetBuiltinMcpServerResponse> {
+    return this.request('/mcp/builtin');
   }
 
   /**
@@ -1270,6 +1341,15 @@ export class MastraClient extends BaseResource {
     return this.observability.getTrace(traceId);
   }
 
+  /**
+   * Retrieves a bounded trace page from Platform. OSS servers do not serve this endpoint.
+   * Check `capabilities.tracePage` before calling.
+   * @experimental This Platform integration may change or be removed.
+   */
+  getTracePage(request: GetTracePageArgs): Promise<TracePageResponse> {
+    return this.observability.getTracePage(request);
+  }
+
   /** Retrieves a lightweight trace by ID (timeline fields only, excludes heavy fields). */
   getTraceLight(traceId: string): Promise<GetTraceLightResponse> {
     return this.observability.getTraceLight(traceId);
@@ -1398,11 +1478,20 @@ export class MastraClient extends BaseResource {
     return this.observability.listScoresBySpan(params);
   }
 
+  listScoresByTrace(params: ListScoresByTraceParams): Promise<ListScoresResponse> {
+    return this.observability.listScoresByTrace(params);
+  }
+
+  getTraceScore(params: GetTraceScoreParams): Promise<GetTraceScoreResponse> {
+    return this.observability.getTraceScore(params);
+  }
+
   /**
    * Deletes traces by ID, cascading to all associated spans and trace-linked
    * signal events (scores, feedback, metrics, logs). Signals without a trace ID
    * are untouched. On ClickHouse-backed stores, reads may briefly return
-   * deleted rows until the delete is fully applied.
+   * deleted rows until the delete is fully applied. A supporting Platform backend
+   * returns `{ accepted: true }` after queueing cleanup, before records disappear.
    */
   deleteTraces(params: DeleteTracesRequest): Promise<DeleteTracesResponse> {
     return this.observability.deleteTraces(params);
@@ -1426,17 +1515,25 @@ export class MastraClient extends BaseResource {
   // Scores
   // --------------------------------------------------------------------------
 
+  /** Retrieves one score by ID; the response contains null when it is missing. */
+  getScore(id: string): Promise<GetScoreResponse> {
+    return this.observability.getScore(id);
+  }
+
   /** Retrieves a paginated list of observability scores. */
   listScores(params: ListScoresArgs = {}): Promise<ListScoresResponseNew> {
     return this.observability.listScores(params);
   }
 
   /** Creates a single score record in the observability store. */
-  createScore(params: CreateScoreBody): Promise<CreateScoreResponse> {
-    return this.observability.createScore(params);
+  createScore(params: CreateScoreBody, options?: SignalWriteOptions): Promise<CreateScoreResponse> {
+    return this.observability.createScore(params, options);
   }
 
-  /** Deletes score records by scoreId, optionally scoped to a tenant. */
+  /**
+   * Deletes score records by scoreId, optionally scoped to a tenant.
+   * Returns OSS success or Platform acceptance; accepted cleanup is asynchronous.
+   */
   deleteScores(params: DeleteScoresArgs): Promise<DeleteScoresResponse> {
     return this.observability.deleteScores(params);
   }
@@ -1465,17 +1562,30 @@ export class MastraClient extends BaseResource {
   // Feedback
   // --------------------------------------------------------------------------
 
+  /** Retrieves one feedback by ID; the response contains null when it is missing. */
+  getFeedback(id: string): Promise<GetFeedbackResponse> {
+    return this.observability.getFeedback(id);
+  }
+
   /** Retrieves a paginated list of feedback records. */
   listFeedback(params: ListFeedbackArgs = {}): Promise<ListFeedbackResponse> {
     return this.observability.listFeedback(params);
   }
 
   /** Creates a single feedback record in the observability store. */
-  createFeedback(params: CreateFeedbackBody): Promise<CreateFeedbackResponse> {
-    return this.observability.createFeedback(params);
+  createFeedback(params: CreateFeedbackBody, options?: SignalWriteOptions): Promise<CreateFeedbackResponse> {
+    return this.observability.createFeedback(params, options);
   }
 
-  /** Deletes feedback records by feedbackId, optionally scoped to a tenant. */
+  /** Full replacement on Platform. Preserve the original identity/timestamp; each accepted retry is a new replacement. */
+  replaceFeedback(params: ReplaceFeedbackBody, options?: SignalWriteOptions): Promise<CreateFeedbackResponse> {
+    return this.observability.replaceFeedback(params, options);
+  }
+
+  /**
+   * Deletes feedback records by feedbackId, optionally scoped to a tenant.
+   * Returns OSS success or Platform acceptance; accepted cleanup is asynchronous.
+   */
   deleteFeedback(params: DeleteFeedbackArgs): Promise<DeleteFeedbackResponse> {
     return this.observability.deleteFeedback(params);
   }
@@ -2584,6 +2694,7 @@ export class MastraClient extends BaseResource {
     if (options?.page !== undefined) searchParams.set('page', String(options.page));
     if (options?.perPage !== undefined) searchParams.set('perPage', String(options.perPage));
     for (const tag of options?.tags ?? []) searchParams.append('tags', tag);
+    if (options?.status) searchParams.set('status', options.status);
     if (options?.orderBy) {
       searchParams.set('orderBy[field]', options.orderBy.field);
       searchParams.set('orderBy[direction]', options.orderBy.direction);
@@ -2804,6 +2915,11 @@ export class MastraClient extends BaseResource {
     if (params.name) searchParams.set('name', params.name);
     const qs = searchParams.toString();
     return this.request(`/schedules${qs ? `?${qs}` : ''}`);
+  }
+
+  /** Stores what the user entered for a credential request. `ticket` comes from the suspended tool call. */
+  public submitVaultRequest(body: SubmitVaultCredentialRequestParams): Promise<SubmitVaultCredentialRequestResponse> {
+    return this.request('/vault/requests/submit', { method: 'POST', body });
   }
 
   /**

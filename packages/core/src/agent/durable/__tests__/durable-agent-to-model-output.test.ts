@@ -17,7 +17,7 @@ import { createTool } from '../../../tools';
 import { Agent } from '../../agent';
 import { createDurableAgent } from '../create-durable-agent';
 import { createEventedAgent } from '../create-evented-agent';
-import { globalRunRegistry } from '../run-registry';
+import { getRunRegistryEntry } from '../run-registry';
 
 function createToolCallingModel(
   toolName: string,
@@ -268,6 +268,80 @@ describe('DurableAgent toModelOutput parity', () => {
     expect(callArg).toBeDefined();
   });
 
+  it.each([
+    ['DurableAgent', 'undefined', (agent: Agent<any, any, any>) => createDurableAgent({ agent, pubsub }), undefined],
+    ['EventedAgent', 'undefined', (agent: Agent<any, any, any>) => createEventedAgent({ agent }), undefined],
+    [
+      'DurableAgent',
+      'a pending placeholder',
+      (agent: Agent<any, any, any>) => createDurableAgent({ agent, pubsub }),
+      { status: 'pending' },
+    ],
+    [
+      'EventedAgent',
+      'a pending placeholder',
+      (agent: Agent<any, any, any>) => createEventedAgent({ agent }),
+      { status: 'pending' },
+    ],
+  ] as const)(
+    'does not run toModelOutput on a suspended %s tool call that returns %s',
+    async (_agentType, _returnLabel, createAgent, suspendedReturn) => {
+      const prompts: unknown[] = [];
+      const toModelOutputSpy = vi.fn((result: { status: string }) => ({
+        type: 'text',
+        value: `Mapped: ${result.status}`,
+      }));
+      const suspendingTool = createTool({
+        id: 'suspending-tool',
+        description: 'Waits for confirmation',
+        inputSchema: z.object({ query: z.string() }),
+        resumeSchema: z.object({ confirmed: z.boolean() }),
+        execute: async (_input, context) => {
+          if (!context?.agent?.resumeData) {
+            await context?.agent?.suspend?.({ awaiting: 'confirmation' });
+            return suspendedReturn as any;
+          }
+          return { status: 'confirmed' };
+        },
+        toModelOutput: toModelOutputSpy,
+      });
+      const baseAgent = new Agent({
+        name: 'suspending-agent',
+        instructions: 'Use the tool.',
+        model: createToolCallingModel('suspending-tool', { query: 'test' }, prompt => prompts.push(prompt)),
+        tools: { 'suspending-tool': suspendingTool },
+      });
+      const agent = createAgent(baseAgent);
+
+      new Mastra({
+        agents: { 'suspending-agent': agent as any },
+        logger: false,
+        storage: new InMemoryStore(),
+      });
+
+      const first = await agent.stream('Use the tool');
+      let runId: string | undefined;
+      for await (const chunk of first.fullStream) {
+        runId ??= (chunk as any).runId;
+        if (chunk.type === 'tool-call-suspended') break;
+      }
+      expect(runId).toBeDefined();
+      expect(toModelOutputSpy).not.toHaveBeenCalled();
+      first.cleanup();
+
+      const resumed = await agent.resume(runId!, { confirmed: true }, { toolCallId: 'tc-1' });
+      for await (const chunk of resumed.output.fullStream) {
+        if (chunk.type === 'finish') break;
+      }
+      resumed.cleanup();
+
+      expect(toModelOutputSpy).toHaveBeenCalledTimes(1);
+      expect(toModelOutputSpy).toHaveBeenCalledWith({ status: 'confirmed' });
+      expect(JSON.stringify(prompts.at(-1))).toContain('Mapped: confirmed');
+    },
+    30_000,
+  );
+
   it('computes toModelOutput before non-enumerable execution metadata crosses the durable boundary', async () => {
     const metadataSymbol = Symbol.for('test.durable.tool.metadata');
     const toModelOutputSpy = vi.fn((result: Record<PropertyKey, unknown>) => ({
@@ -449,7 +523,7 @@ describe('DurableAgent toModelOutput parity', () => {
 
       const durableAgent = createDurableAgent({ agent: baseAgent, pubsub, cleanupTimeoutMs: 0 });
 
-      new Mastra({
+      const mastra = new Mastra({
         agents: { 'text-agent': durableAgent as any },
         storage,
       });
@@ -466,7 +540,7 @@ describe('DurableAgent toModelOutput parity', () => {
 
       expect(toModelOutputSpy).toHaveBeenCalledTimes(1);
 
-      const entry = globalRunRegistry.get(result.runId);
+      const entry = getRunRegistryEntry(result.runId, mastra);
       const messageList = entry?.messageList;
       expect(messageList).toBeDefined();
       const messages = messageList!.get.all.db();

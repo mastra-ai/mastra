@@ -1,5 +1,4 @@
 import type { SpanInputMessage } from '@mastra/core/observability';
-import { MessagesSquareIcon, ScrollTextIcon } from 'lucide-react';
 import { useState } from 'react';
 import type { ReactNode } from 'react';
 import type { SpanRecord } from '../types';
@@ -9,7 +8,10 @@ import { getPromptChanges, touchesSystemPrompt } from './span-prompt-impact';
 import { CollapsibleBox, useCollapsibleBox } from '@/ds/components/CollapsibleBox';
 import { DiffStat } from '@/ds/components/DiffStat';
 import { DisclosureChevron } from '@/ds/components/DisclosureChevron';
+import { Metadata } from '@/ds/components/Metadata';
 import { Txt } from '@/ds/components/Txt';
+import { IconChatBubbles } from '@/ds/icons/central/IconChatBubbles';
+import { IconScript } from '@/ds/icons/central/IconScript';
 import { focusRing } from '@/ds/primitives/transitions';
 import { formatCompactNumber } from '@/lib/cost';
 import { pluralize } from '@/lib/string';
@@ -41,12 +43,20 @@ function textOf(message: unknown): string {
 }
 
 /** A one-line name for a message: what it is when we can tell (a skills catalog), else its first line. */
-function describeMessage(message: unknown): { title: string; meta: string } {
+function describeMessage(message: unknown): { title: string; meta: ReactNode } {
   const text = textOf(message);
   const size = `${formatCompactNumber(text.length)} chars`;
   const catalog = parseAvailableSkills(text);
   if (catalog && !catalog.before.trim() && !catalog.after.trim()) {
-    return { title: 'Skills catalog', meta: `${pluralize(catalog.skills.length, 'skill')} · ${size}` };
+    return {
+      title: 'Skills catalog',
+      meta: (
+        <Metadata>
+          <Metadata.Item>{pluralize(catalog.skills.length, 'skill')}</Metadata.Item>
+          <Metadata.Item>{size}</Metadata.Item>
+        </Metadata>
+      ),
+    };
   }
   const firstLine = text
     .split('\n')
@@ -120,7 +130,7 @@ function DiffRow({
 }: {
   sign: Sign;
   title: ReactNode;
-  meta?: string;
+  meta?: ReactNode;
   defaultOpen?: boolean;
   children?: ReactNode;
 }) {
@@ -134,20 +144,18 @@ function DiffRow({
         aria-hidden
         variant="body-sm"
         font="mono"
-        className={cn(
-          'w-3 shrink-0 text-center',
-          sign === '+' && 'text-success-indicator',
-          sign === '−' && 'text-destructive-foreground',
-        )}
+        tone={sign === '+' ? 'success' : sign === '−' ? 'destructive' : undefined}
+        align="center"
+        className="w-3 shrink-0"
       >
         {sign}
       </Txt>
-      <Txt as="span" variant="body-sm" tone={sign === ' ' ? 'muted' : 'ink'} className="min-w-0 truncate">
+      <Txt as="span" variant="body-sm" tone={sign === ' ' ? 'muted' : 'ink'} truncate className="min-w-0">
         <span className="sr-only">{SIGN_LABEL[sign]}</span>
         {title}
       </Txt>
       {meta && (
-        <Txt as="span" variant="meta" tone="faint" className="ml-auto shrink-0 tabular-nums">
+        <Txt as="span" variant="meta" tone="faint" numeric className="ml-auto shrink-0">
           {meta}
         </Txt>
       )}
@@ -170,17 +178,15 @@ function DiffRow({
           type="button"
           aria-expanded={open}
           onClick={() => setOpen(current => !current)}
-          className={cn(
-            'flex w-full min-w-0 items-center gap-2 py-2 pr-3 pl-2.5 text-left hover:bg-fill-subtle',
-            focusRing,
-          )}
+          className={cn('flex w-full min-w-0 items-center gap-2 px-3 py-2 text-left hover:bg-fill-subtle', focusRing)}
         >
           {header}
         </button>
       ) : (
-        <div className="flex min-w-0 items-center gap-2 py-2 pr-3 pl-2.5">{header}</div>
+        <div className="flex min-w-0 items-center gap-2 px-3 py-2">{header}</div>
       )}
-      {expandable && open && <div className="min-w-0 pr-3 pb-3 pl-7.5">{children}</div>}
+      {/* Under the title: the header's px-3, the sign's w-3 and the gap-2 after it. */}
+      {expandable && open && <div className="min-w-0 pr-3 pb-3 pl-8">{children}</div>}
     </li>
   );
 }
@@ -197,7 +203,20 @@ function Clipped({ children }: { children: ReactNode }) {
 function MessageRow({ sign, message, tag }: { sign: Sign; message: SpanInputMessage; tag?: string }) {
   const { title, meta } = describeMessage(message);
   return (
-    <DiffRow sign={sign} title={tag ? `${title} · ${tag}` : title} meta={meta}>
+    <DiffRow
+      sign={sign}
+      title={
+        tag ? (
+          <Metadata singleLine>
+            <Metadata.Item>{title}</Metadata.Item>
+            <Metadata.Item className="shrink-0">{tag}</Metadata.Item>
+          </Metadata>
+        ) : (
+          title
+        )
+      }
+      meta={meta}
+    >
       <Clipped>
         <SpanPayloadMessages value={[message]} />
       </Clipped>
@@ -251,21 +270,23 @@ function DiffCard({
     <div data-slot="prompt-diff" className="min-w-0 overflow-clip rounded-md border border-border bg-card">
       <header className="flex min-w-0 flex-col gap-0.5 border-b border-border px-3 py-2">
         <div className="flex min-w-0 items-center gap-2">
-          <span aria-hidden className="flex shrink-0 text-muted-foreground [&_svg]:size-4">
+          <span aria-hidden className="flex shrink-0 text-muted-foreground [&_svg]:size-icon-md">
             {icon}
           </span>
-          <Txt as="h4" variant="label" tone="ink" className="truncate">
+          <Txt as="h4" variant="label" tone="ink" truncate>
             {title}
           </Txt>
-          <Txt as="span" variant="meta" font="mono" className="ml-auto flex shrink-0 items-center gap-1.5">
-            <DiffStat additions={additions} deletions={deletions} />
+          <span className="ml-auto flex shrink-0 items-center gap-1.5">
+            <Txt as="span" variant="meta" font="mono">
+              <DiffStat additions={additions} deletions={deletions} />
+            </Txt>
             <Txt as="span" variant="meta" tone="faint">
               {additions + deletions === 1 ? 'message' : 'messages'}
             </Txt>
-          </Txt>
+          </span>
         </div>
         {/* Says in words what the +/− rows below mean, for anyone reading a prompt diff for the first time. */}
-        <Txt as="p" variant="body-sm" tone="muted" className="pl-6">
+        <Txt as="p" variant="body-sm" tone="muted" className="ml-6">
           Changed by this processor: {summary}
         </Txt>
       </header>
@@ -298,15 +319,13 @@ export function SpanPromptChanges({ span }: { span: SpanRecord }) {
     <div className="flex min-w-0 flex-col gap-3">
       {system.length > 0 && (
         <DiffCard
-          icon={<ScrollTextIcon />}
+          icon={<IconScript />}
           title="System prompt"
           changes={system}
           kept={keptSystemMessages(span, system)}
         />
       )}
-      {conversation.length > 0 && (
-        <DiffCard icon={<MessagesSquareIcon />} title="Conversation" changes={conversation} />
-      )}
+      {conversation.length > 0 && <DiffCard icon={<IconChatBubbles />} title="Conversation" changes={conversation} />}
     </div>
   );
 }

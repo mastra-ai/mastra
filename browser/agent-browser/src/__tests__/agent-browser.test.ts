@@ -115,7 +115,7 @@ const { mockPage, mockLocator, mockContext, mockManager } = vi.hoisted(() => {
   return { mockPage, mockLocator, mockContext, mockManager };
 });
 
-vi.mock('agent-browser', () => ({
+vi.mock('../browser-manager', () => ({
   BrowserManager: class {
     launch = mockManager.launch;
     close = mockManager.close;
@@ -391,6 +391,22 @@ describe('AgentBrowser', () => {
       closeHandler?.();
 
       expect(browser.getLastBrowserState()).toEqual(expect.objectContaining({ closeReason: 'user' }));
+    });
+
+    it("does not compare a thread's URL with another thread's last URL (#34368)", async () => {
+      const threaded = new AgentBrowser({ scope: 'thread' });
+      threaded.setCurrentThread('thread-a');
+      await threaded.ensureReady();
+      await threaded.getBrowserState('thread-a');
+
+      threaded.setCurrentThread('thread-b');
+      await threaded.ensureReady();
+      mockPage.url.mockReturnValue('https://thread-b.example/');
+      const state = await threaded.getBrowserState('thread-b');
+      await threaded.close();
+
+      expect(state?.tabs[0]?.url).toBe('https://thread-b.example/');
+      expect(state?.activeUrlChangeSource).toBeUndefined();
     });
 
     it('does not reuse stale close reasons after relaunch', async () => {

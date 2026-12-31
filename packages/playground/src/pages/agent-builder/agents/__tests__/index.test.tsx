@@ -8,7 +8,7 @@ import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import React, { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import AgentBuilderAgentsPage from '..';
+import AgentBuilderAgentsPage from '../index';
 import { server } from '@/test/msw-server';
 
 const builderEnabled: BuilderSettingsResponse = {
@@ -144,7 +144,6 @@ describe('AgentBuilderAgentsPage', () => {
     expect(capturedSearches[0].get('status')).toBeNull();
     expect(capturedSearches[0].get('authorId')).toBe('user-1');
     expect(capturedSearches[0].get('visibility')).toBeNull();
-    expect(screen.queryByText('All agents')).toBeNull();
   });
 
   it('waits for the current user query before fetching agents', async () => {

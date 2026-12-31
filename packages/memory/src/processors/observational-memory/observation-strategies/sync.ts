@@ -138,10 +138,12 @@ export class SyncObservationStrategy extends ObservationStrategy {
       failures: result.extractionFailures,
       previousValues: this.priorExtractedValues,
       rawObservations: result.observations,
-      recentMessages: formatMessagesForObserver(this.opts.messages, {
-        maxPartLength: 500,
-        timeZone: this.opts.record.observedTimezone,
-      }),
+      recentMessages: () =>
+        formatMessagesForObserver(this.opts.messages, {
+          maxPartLength: 500,
+          timeZone: this.opts.record.observedTimezone,
+          includeReasoning: this.observationConfig.observeReasoning,
+        }),
       threadId: this.opts.threadId,
       resourceId: this.opts.resourceId,
       mainAgent: this.opts.agent,

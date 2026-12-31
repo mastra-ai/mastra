@@ -1,10 +1,12 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { GlobeIcon, LockKeyhole, ZapIcon } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { useState } from 'react';
 import { Field, FieldContent, FieldDescription, FieldLabel } from '../Field';
 import type { SwitchProps } from './switch';
 import { Switch } from './switch';
+import { IconGlobe } from '@/ds/icons/central/IconGlobe';
+import { IconLock } from '@/ds/icons/central/IconLock';
+import { IconZap } from '@/ds/icons/central/IconZap';
 
 const SURFACES: { token: string; label: string; className: string }[] = [
   { token: 'sidebar', label: 'sidebar · the recessed shell', className: 'bg-sidebar' },
@@ -16,8 +18,8 @@ const SURFACES: { token: string; label: string; className: string }[] = [
 type SwitchIconProps = Pick<SwitchProps, 'checkedIcon' | 'icon' | 'uncheckedIcon'>;
 
 const visibilityIcons: SwitchIconProps = {
-  checkedIcon: <LockKeyhole />,
-  uncheckedIcon: <GlobeIcon />,
+  checkedIcon: <IconLock />,
+  uncheckedIcon: <IconGlobe />,
 };
 
 const withIconSource = `import { Switch } from '@mastra/playground-ui/components/Switch';
@@ -34,7 +36,7 @@ function RepositoryVisibilitySwitch() {
   const [isPrivate, setIsPrivate] = useState(true);
 
   return (
- <Field orientation="horizontal" className="gap-4">
+ <Field orientation="horizontal">
  <FieldLabel>Repository visibility</FieldLabel>
  <span className="inline-flex items-center gap-2">
  <span>{isPrivate ? 'Private' : 'Public'}</span>
@@ -52,7 +54,7 @@ function RepositoryVisibilitySwitch() {
 
 function SurfaceFrame({ className, label, children }: { className: string; label: string; children: ReactNode }) {
   return (
-    <div className={`rounded-2xl border border-surface-rim p-5 ${className}`}>
+    <div className={`rounded-2xl border border-surface-rim p-4 ${className}`}>
       <p className="mb-4 text-meta tracking-wide text-muted-foreground uppercase">{label}</p>
       {children}
     </div>
@@ -82,7 +84,7 @@ function RepositoryVisibilitySwitch() {
 
   return (
     <div className="grid gap-4 rounded-lg bg-background p-4">
-      <Field orientation="horizontal" className="gap-4">
+      <Field orientation="horizontal">
         <FieldLabel>Repository visibility</FieldLabel>
         <span className="inline-flex items-center gap-2">
           <span className="text-column text-foreground">{isPrivate ? 'Private' : 'Public'}</span>
@@ -100,7 +102,7 @@ function RepositoryVisibilitySwitch() {
 }
 
 const meta: Meta<typeof Switch> = {
-  title: 'Elements/Switch',
+  title: 'Design System/Elements/Switch',
   component: Switch,
   parameters: {
     layout: 'centered',
@@ -155,7 +157,7 @@ export const DisabledChecked: Story = {
 
 export const WithIcon: Story = {
   args: {
-    icon: <ZapIcon />,
+    icon: <IconZap />,
   },
   parameters: {
     docs: {
@@ -183,7 +185,7 @@ export const AllStates: Story = {
   },
   render: () => (
     <div className="grid min-w-108 gap-4 rounded-lg bg-background p-4">
-      <div className="grid grid-cols-[9rem_repeat(3,minmax(0,1fr))] items-center gap-x-5 gap-y-3 text-caption text-muted-foreground">
+      <div className="grid grid-cols-[9rem_repeat(3,minmax(0,1fr))] items-center gap-x-4 gap-y-3 text-caption text-muted-foreground">
         <span />
         <span>Default</span>
         <span>On</span>
@@ -192,26 +194,20 @@ export const AllStates: Story = {
         <span className="text-foreground">Enabled</span>
         <Switch aria-label="enabled off" />
         <Switch aria-label="enabled on" checked onCheckedChange={() => {}} />
-        <Switch
-          aria-label="focused on"
-          checked
-          onCheckedChange={() => {}}
-          className="outline-1 outline-offset-2 outline-border-focus outline-solid"
-        />
+        <Switch aria-label="focused on" checked onCheckedChange={() => {}} />
 
         <span className="text-foreground">Disabled</span>
         <Switch aria-label="disabled off" disabled />
         <Switch aria-label="disabled on" checked disabled onCheckedChange={() => {}} />
-        <Switch
-          aria-label="disabled focus preview"
-          checked
-          disabled
-          onCheckedChange={() => {}}
-          className="outline-1 outline-offset-2 outline-border-focus outline-solid"
-        />
+        {/* A disabled switch can't take focus. */}
+        <span />
       </div>
     </div>
   ),
+  // The Focus column is the switch's own focus ring, on real keyboard focus.
+  play: async ({ canvasElement }) => {
+    canvasElement.querySelector<HTMLElement>('[role="switch"][aria-label="focused on"]')?.focus();
+  },
 };
 
 export const OnSurfaces: Story = {
@@ -259,10 +255,10 @@ export const SettingsList: Story = {
 
 export const WithDescription: Story = {
   render: () => (
-    <Field orientation="horizontal" className="w-[350px] items-start gap-4">
-      <FieldContent className="gap-1">
+    <Field orientation="horizontal" className="w-[350px]">
+      <FieldContent>
         <FieldLabel>Dark mode</FieldLabel>
-        <FieldDescription className="mt-0">Switch to a darker color scheme</FieldDescription>
+        <FieldDescription>Switch to a darker color scheme</FieldDescription>
       </FieldContent>
       <Switch />
     </Field>

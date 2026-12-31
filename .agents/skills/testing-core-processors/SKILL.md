@@ -1,6 +1,6 @@
 ---
 name: testing-core-processors
-description: Use when writing or debugging integration tests for error processors in packages/core/src/processors/. Covers the MockLanguageModelV2 pattern for simulating API errors and verifying retry behavior, plus the build prerequisites for focused vitest runs.
+description: Use when writing or debugging integration tests for error processors in packages/core/src/processors/. Covers the MockLanguageModelV2 pattern for simulating API errors and verifying retry behavior, plus how to run focused vitest runs.
 ---
 
 # Testing Core Error Processors
@@ -9,8 +9,7 @@ How to write integration tests for error processors in `packages/core/src/proces
 
 ## Prerequisites
 
-- Build core before running tests: `pnpm build:core` (from repo root)
-- If focused vitest runs fail to resolve `@internal/test-utils/setup`, the build step was skipped
+- No build needed: Vitest resolves `@mastra/core` and `@internal/test-utils` from source
 
 ## Mock Model Pattern
 

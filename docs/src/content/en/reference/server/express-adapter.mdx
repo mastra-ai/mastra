@@ -15,7 +15,7 @@ The `@mastra/express` package provides a server adapter for running Mastra with 
 
 ## Installation
 
-Install the Express adapter and Express framework:
+Install the Express adapter and Express framework. The adapter requires Express 5 (`express@^5.1.0` peer dependency) and doesn't support Express 4:
 
 ```bash npm2yarn
 npm install @mastra/express@latest express
@@ -45,74 +45,74 @@ Express requires `express.json()` middleware for JSON body parsing. Add it befor
 
 <PropertiesTable
   content={[
-  {
-    name: 'app',
-    type: 'Application',
-    description: 'Express app instance',
-    isOptional: false,
-  },
-  {
-    name: 'mastra',
-    type: 'Mastra',
-    description: 'Mastra instance',
-    isOptional: false,
-  },
-  {
-    name: 'prefix',
-    type: 'string',
-    description: 'Route path prefix (e.g., `/api/v2`)',
-    isOptional: true,
-    defaultValue: "'/api'",
-  },
-  {
-    name: 'openapiPath',
-    type: 'string',
-    description: 'Path to serve OpenAPI spec (e.g., `/openapi.json`)',
-    isOptional: true,
-    defaultValue: "''",
-  },
-  {
-    name: 'bodyLimitOptions',
-    type: '{ maxSize: number, onError: (err) => unknown }',
-    description: 'Request body size limits',
-    isOptional: true,
-  },
-  {
-    name: 'streamOptions',
-    type: '{ redact?: boolean }',
-    description: 'Stream redaction config. When true, redacts sensitive data from streams.',
-    isOptional: true,
-    defaultValue: '{ redact: true }',
-  },
-  {
-    name: 'customRouteAuthConfig',
-    type: 'Map<string, boolean>',
-    description:
-      'Per-route auth overrides. Keys are `METHOD:PATH` (e.g., `GET:/api/health`). Value `false` makes route public, `true` requires auth.',
-    isOptional: true,
-  },
-  {
-    name: 'tools',
-    type: 'Record<string, Tool>',
-    description: 'Available tools for the server',
-    isOptional: true,
-  },
-  {
-    name: 'taskStore',
-    type: 'InMemoryTaskStore',
-    description: 'Task store for A2A (Agent-to-Agent) operations',
-    isOptional: true,
-  },
-  {
-    name: 'mcpOptions',
-    type: 'MCPOptions',
-    typeDescription:
-      '{ setRequestAuth?: (req, requestContext) => void | Promise<void>, serverless?: boolean, sessionIdGenerator?: () => string }',
-    description:
-      'MCP transport options, such as `setRequestAuth` to control what tools see as `context.mcp.extra.authInfo`.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'app',
+      type: 'Application',
+      description: 'Express app instance',
+      isOptional: false,
+    },
+    {
+      name: 'mastra',
+      type: 'Mastra',
+      description: 'Mastra instance',
+      isOptional: false,
+    },
+    {
+      name: 'prefix',
+      type: 'string',
+      description: 'Route path prefix (e.g., `/api/v2`)',
+      isOptional: true,
+      defaultValue: "'/api'",
+    },
+    {
+      name: 'openapiPath',
+      type: 'string',
+      description: 'Path to serve OpenAPI spec (e.g., `/openapi.json`)',
+      isOptional: true,
+      defaultValue: "''",
+    },
+    {
+      name: 'bodyLimitOptions',
+      type: '{ maxSize: number, onError: (err) => unknown }',
+      description: 'Request body size limits',
+      isOptional: true,
+    },
+    {
+      name: 'streamOptions',
+      type: '{ redact?: boolean }',
+      description: 'Stream redaction config. When true, redacts sensitive data from streams.',
+      isOptional: true,
+      defaultValue: '{ redact: true }',
+    },
+    {
+      name: 'customRouteAuthConfig',
+      type: 'Map<string, boolean>',
+      description:
+        'Per-route auth overrides. Keys are `METHOD:PATH` (e.g., `GET:/api/health`). Value `false` makes route public, `true` requires auth.',
+      isOptional: true,
+    },
+    {
+      name: 'tools',
+      type: 'Record<string, Tool>',
+      description: 'Available tools for the server',
+      isOptional: true,
+    },
+    {
+      name: 'taskStore',
+      type: 'InMemoryTaskStore',
+      description: 'Task store for A2A (Agent-to-Agent) operations',
+      isOptional: true,
+    },
+    {
+      name: 'mcpOptions',
+      type: 'MCPOptions',
+      typeDescription:
+        '{ setRequestAuth?: (req, requestContext) => void | Promise<void>, serverless?: boolean, sessionIdGenerator?: () => string }',
+      description:
+        'MCP transport options, such as `setRequestAuth` to control what tools see as `context.mcp.extra.authInfo`. Defaults to `server.mcpOptions` from your `Mastra` config.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ## Differences from Hono
@@ -169,7 +169,10 @@ const server = new MastraServer({ app, mastra })
 await server.init()
 
 app.get('/custom/protected', createAuthMiddleware({ mastra }), (req, res) => {
-  const user = res.locals.requestContext.get('user')
+  const user = res.locals.requestContext?.get('mastra__user')
+  if (!user) {
+    return res.status(401).json({ error: 'Unauthorized' })
+  }
   res.json({ user })
 })
 
@@ -177,6 +180,8 @@ app.get('/custom/public', createAuthMiddleware({ mastra, requiresAuth: false }),
   res.json({ ok: true })
 })
 ```
+
+`createAuthMiddleware()` calls the next handler without authenticating when the Mastra server has no `auth` config, or when the route matches a public pattern. Public patterns include the built-in defaults (`/api` and `/api/auth/*`) and any `auth.public` patterns you configure. In those cases `mastra__user` isn't set, so protected handlers should reject requests without it, as the example above does.
 
 ## Accessing context
 
@@ -203,7 +208,8 @@ Available properties on `res.locals`:
 | `registeredTools` | Tools registered with the adapter |
 | `taskStore` | Task store for A2A operations |
 | `customRouteAuthConfig` | Per-route auth overrides |
-| `user` | Authenticated user (if auth configured) |
+
+When auth is configured, read the authenticated user with `res.locals.requestContext.get('mastra__user')`. Clients can't set the reserved `mastra__user` key through the `requestContext` query parameter or body. On raw Express routes, the value is only populated after [`createAuthMiddleware()`](#adding-custom-routes) runs, so apply it before trusting the user. Don't rely on the legacy `user` key for authorization. A client can supply it on routes without auth middleware.
 
 ## Adding middleware
 

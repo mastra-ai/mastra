@@ -1,7 +1,9 @@
+import type { ReactNode } from 'react';
 import { BreakdownChangeDescription } from '../../../metrics/components/breakdown/breakdown-change-description';
 import { BreakdownFigure } from '../../../metrics/components/breakdown/breakdown-figure';
 import type { Change, TableColumn, TableRow, ValueColumn } from '../../lib/table';
 import { TableChangeCell, TableDimensionCell, TableNameCell, TableValueCell } from './table-cells';
+import type { ProjectLabel } from './table-cells';
 import type { MetricsTableColumn } from '@/ds/components/MetricsTable';
 
 /** The MetricsTable column for one of the view's columns. */
@@ -10,9 +12,16 @@ export function tableColumn(
   window: { start: Date; end: Date },
   compared: ValueColumn | undefined,
   changeOf: (row: TableRow) => Change | undefined,
+  projectLabel: ProjectLabel,
+  columnActions?: (columnId: string) => ReactNode,
 ): MetricsTableColumn<TableRow> {
   const o = column.options;
-  const base = { id: column.id, header: column.label, description: o.description };
+  const base = {
+    id: column.id,
+    header: column.label,
+    description: o.description,
+    headerActions: columnActions?.(column.id),
+  };
   switch (o.type) {
     case 'name':
       return {
@@ -20,7 +29,7 @@ export function tableColumn(
         width: o.width,
         sortValue: o.sortable ? (row: TableRow) => row.name : undefined,
         firstDirection: 'asc',
-        cell: row => <TableNameCell options={o} row={row} />,
+        cell: row => <TableNameCell options={o} row={row} projectLabel={projectLabel} />,
       };
     case 'dimension':
       return {
@@ -30,7 +39,7 @@ export function tableColumn(
           ? (row: TableRow) => (o.query === undefined ? row.dimensions[o.dimension] : row.lookups[column.id])
           : undefined,
         firstDirection: 'asc',
-        cell: row => <TableDimensionCell id={column.id} options={o} row={row} />,
+        cell: row => <TableDimensionCell id={column.id} options={o} row={row} projectLabel={projectLabel} />,
       };
     case 'value': {
       const value: ValueColumn = { id: column.id, label: column.label, options: o };
@@ -44,8 +53,7 @@ export function tableColumn(
     }
     case 'change':
       return {
-        id: column.id,
-        header: column.label,
+        ...base,
         align: 'end',
         description: o.description ?? <BreakdownChangeDescription window={window} label={compared?.label ?? ''} />,
         // Sorted by the change shown: biggest rise first, biggest fall first the other way. New rows

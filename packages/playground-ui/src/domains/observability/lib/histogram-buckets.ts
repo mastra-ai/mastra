@@ -2,8 +2,14 @@
  * Buckets for the Traces and Spans histograms: up to `MAX_HISTOGRAM_BARS` thin bars over the list's
  * window. `count` and `errorCount` are sums, so the API's buckets merge exactly into each bar.
  */
+import {
+  countTraceAggregateBuckets,
+  TRACE_AGGREGATE_MAX_BUCKETS,
+  TRACE_AGGREGATE_MAX_TIME_RANGE_DAYS,
+} from '@mastra/core/storage/trace-aggregate-limits';
 import { bucketLabels, isMultiDay } from '@/domains/metrics/lib/bucket-labels';
 import type { BucketLabels } from '@/domains/metrics/lib/bucket-labels';
+import { formatClock } from '@/utils/date-format';
 
 type TimeRange = { from: string; to: string };
 
@@ -28,19 +34,6 @@ const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 
-/** Mirrors `TRACE_AGGREGATE_MAX_TIME_RANGE_DAYS` in `@mastra/core/storage` (trace-aggregate.ts), which isn't browser-safe to import. */
-const MAX_TIME_RANGE_MS = 365 * DAY;
-/** Mirrors `TRACE_AGGREGATE_MAX_BUCKETS` in `@mastra/core/storage` (trace-aggregate-planner.ts). */
-const MAX_API_BUCKETS = 1000;
-
-const INTERVAL_MS: Record<HistogramInterval, number> = {
-  '1m': MINUTE,
-  '5m': 5 * MINUTE,
-  '15m': 15 * MINUTE,
-  '1h': HOUR,
-  '1d': DAY,
-};
-
 /** 365 days (the widest window) fits under the bar cap at this step. */
 const COARSEST_STEP: HistogramPlan = { stepMs: 30 * DAY, interval: '1d' };
 
@@ -58,10 +51,6 @@ const STEPS: HistogramPlan[] = [
   COARSEST_STEP,
 ];
 
-/** The server's bucket count for `[from, to)`: its buckets are UTC-aligned. */
-const apiBuckets = (fromMs: number, toMs: number, intervalMs: number) =>
-  Math.floor((toMs - 1) / intervalMs) - Math.floor(fromMs / intervalMs) + 1;
-
 /** The finest step whose bars (an unaligned window touches one extra) and API buckets both fit. */
 export function histogramPlan({ from, to }: TimeRange): HistogramPlan {
   const fromMs = Date.parse(from);
@@ -71,14 +60,14 @@ export function histogramPlan({ from, to }: TimeRange): HistogramPlan {
     STEPS.find(
       ({ stepMs, interval }) =>
         Math.ceil(span / stepMs) + 1 <= MAX_HISTOGRAM_BARS &&
-        apiBuckets(fromMs, toMs, INTERVAL_MS[interval]) <= MAX_API_BUCKETS,
+        countTraceAggregateBuckets(fromMs, toMs, interval) <= TRACE_AGGREGATE_MAX_BUCKETS,
     ) ?? COARSEST_STEP
   );
 }
 
 /** The server rejects aggregates over a wider window than this. */
 export const exceedsAggregateWindow = ({ from, to }: TimeRange) =>
-  Date.parse(to) - Date.parse(from) > MAX_TIME_RANGE_MS;
+  Date.parse(to) - Date.parse(from) > TRACE_AGGREGATE_MAX_TIME_RANGE_DAYS * DAY;
 
 /**
  * The start of the bar holding `ms`, on the same UTC grid as the API's buckets: every bar holds
@@ -86,9 +75,8 @@ export const exceedsAggregateWindow = ({ from, to }: TimeRange) =>
  */
 const barStart = (ms: number, stepMs: number) => Math.floor(ms / stepMs) * stepMs;
 
-const fmtDay = (d: Date) => d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-const fmtClock = (d: Date) =>
-  d.toLocaleTimeString('en-US', d.getMinutes() === 0 ? { hour: 'numeric' } : { hour: 'numeric', minute: '2-digit' });
+const fmtDay = (d: Date) => d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+const fmtClock = (d: Date) => formatClock(d) ?? '';
 
 function barLabels(ts: number, stepMs: number, multiDay: boolean): BucketLabels {
   if (stepMs >= DAY) return bucketLabels(ts, stepMs / HOUR, multiDay);

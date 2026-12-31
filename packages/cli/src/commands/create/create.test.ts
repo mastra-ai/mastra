@@ -100,7 +100,9 @@ vi.mock('./utils', () => ({
   createOwnedStagingDirectory: vi.fn(),
   cleanupOwnedStagingDirectory: vi.fn(),
   publishStagedProject: vi.fn(),
+  writeAgentsMd: vi.fn(),
   writeEmptyScaffold: vi.fn(),
+  writePreviewRegistryConfig: vi.fn(),
 }));
 
 vi.mock('../../utils/template-utils', () => ({
@@ -242,6 +244,9 @@ describe('create preflight and mode orchestration', () => {
       apiKey: undefined,
       versionTag: 'latest',
     });
+    const { writeAgentsMd } = await import('./utils');
+    expect(writeAgentsMd).toHaveBeenCalledWith('/tmp/.my-project.mastra-create-test/my-project');
+    expect(writeAgentsMd).toHaveBeenCalledAfter(vi.mocked(adaptDefaultTemplate));
   });
 
   it('prompts for name, provider, then optional API key in managed mode', async () => {
@@ -321,6 +326,9 @@ describe('create preflight and mode orchestration', () => {
     expect(JSON.stringify(trackEvent.mock.calls)).not.toContain(mockTemplate.githubUrl);
     const { adaptDefaultTemplate } = await import('./provider-adapter');
     expect(adaptDefaultTemplate).not.toHaveBeenCalled();
+    const { writeAgentsMd } = await import('./utils');
+    expect(writeAgentsMd).toHaveBeenCalledWith('/tmp/.my-project.mastra-create-test/my-project');
+    expect(writeAgentsMd).toHaveBeenCalledAfter(vi.mocked(cloneTemplate));
   });
 
   it('bare template mode prompts for the project name before loading and selecting templates', async () => {
@@ -875,6 +883,10 @@ describe('managed observability', () => {
     await vi.waitFor(() => {
       expect(spinnerStart).toHaveBeenCalledWith('Cloning template and installing dependencies...');
     });
+    expect(prompts.log.info).toHaveBeenCalledWith(
+      'Preparing files in a temporary folder. Your project will appear at ./my-project when setup finishes.',
+    );
+    expect(prompts.log.info).toHaveBeenCalledBefore(spinnerStart);
     expect(spinnerStop).not.toHaveBeenCalled();
     finishInstall?.();
     await createPromise;
@@ -1087,7 +1099,13 @@ describe('create materialization lifecycle', () => {
   it('installs in staging with the configured timeout before publishing and cleans staging last', async () => {
     const { create } = await import('./create');
     const { installDependencies } = await import('../../utils/clone-template');
-    const { cleanupOwnedStagingDirectory, publishStagedProject, writeEmptyScaffold } = await import('./utils');
+    const {
+      cleanupOwnedStagingDirectory,
+      publishStagedProject,
+      writeAgentsMd,
+      writeEmptyScaffold,
+      writePreviewRegistryConfig,
+    } = await import('./utils');
 
     await create({
       projectName: 'my-project',
@@ -1097,6 +1115,11 @@ describe('create materialization lifecycle', () => {
     });
 
     expect(writeEmptyScaffold).toHaveBeenCalledBefore(vi.mocked(installDependencies));
+    expect(writePreviewRegistryConfig).toHaveBeenCalledWith('/tmp/.my-project.mastra-create-test/my-project');
+    expect(writePreviewRegistryConfig).toHaveBeenCalledBefore(vi.mocked(installDependencies));
+    expect(writeAgentsMd).toHaveBeenCalledWith('/tmp/.my-project.mastra-create-test/my-project');
+    expect(writeAgentsMd).toHaveBeenCalledAfter(vi.mocked(writeEmptyScaffold));
+    expect(writeAgentsMd).toHaveBeenCalledBefore(vi.mocked(publishStagedProject));
     expect(installDependencies).toHaveBeenCalledWith(
       '/tmp/.my-project.mastra-create-test/my-project',
       'npm',
@@ -1110,6 +1133,22 @@ describe('create materialization lifecycle', () => {
       projectName: 'my-project',
     });
     expect(publishStagedProject).toHaveBeenCalledBefore(vi.mocked(cleanupOwnedStagingDirectory));
+  });
+
+  it('says where the project will appear before installing in a non-interactive empty run', async () => {
+    const { create } = await import('./create');
+    const prompts = await import('@clack/prompts');
+    const { installDependencies } = await import('../../utils/clone-template');
+    const { createOwnedStagingDirectory } = await import('./utils');
+
+    await create({ projectName: 'demo', empty: true, resolveVersionTag: vi.fn().mockResolvedValue('latest') });
+
+    const notice = 'Preparing files in a temporary folder. Your project will appear at ./demo when setup finishes.';
+    expect(prompts.log.info).toHaveBeenCalledWith(notice);
+    expect(prompts.log.info).toHaveBeenCalledAfter(vi.mocked(createOwnedStagingDirectory));
+    expect(prompts.log.info).toHaveBeenCalledBefore(vi.mocked(installDependencies));
+    expect(prompts.text).not.toHaveBeenCalled();
+    expect(prompts.select).not.toHaveBeenCalled();
   });
 
   it('warns once and continues install and publication after partial managed adaptation', async () => {
@@ -1389,6 +1428,8 @@ describe('create skills and git automation', () => {
       error: 'skills unavailable',
       agents: ['universal'],
     });
+    // A partial install can leave files behind; a failed install still shouldn't be advertised.
+    fsMocks.existsSync.mockImplementation((file: unknown) => String(file).endsWith('SKILL.md'));
 
     await create({
       projectName: 'my-project',
@@ -1399,6 +1440,46 @@ describe('create skills and git automation', () => {
     expect(commandUtils.gitInit).toHaveBeenCalledOnce();
     expect(prompts.log.warn).toHaveBeenCalledWith('Could not install skills for Universal. Initialized git.');
     expect(prompts.outro).toHaveBeenCalledOnce();
+    expect(vi.mocked(prompts.outro).mock.calls[0]![0]).not.toContain('Coding agents:');
+  });
+
+  it.each([
+    { installed: '.agents/skills/mastra/SKILL.md', agents: [['', 'universal']] },
+    { installed: '.claude/skills/mastra/SKILL.md', agents: [['claude', 'claude-code']] },
+  ] as const)('points coding agents to $installed in the outro', async ({ installed, agents }) => {
+    const { create } = await import('./create');
+    const prompts = await import('@clack/prompts');
+    const codingAgents = await import('./coding-agents');
+    const projectPath = path.resolve(process.cwd(), 'my-project');
+    vi.mocked(codingAgents.detectCodingAgentSkills).mockResolvedValueOnce(agents.map(agent => [...agent]));
+    fsMocks.existsSync.mockImplementation((file: unknown) => file === path.join(projectPath, installed));
+
+    await create({
+      projectName: 'my-project',
+      empty: true,
+      resolveVersionTag: vi.fn().mockResolvedValue('latest'),
+    });
+
+    expect(prompts.outro).toHaveBeenCalledOnce();
+    expect(vi.mocked(prompts.outro).mock.calls[0]![0]).toContain(
+      `Coding agents: read my-project/${installed} before writing Mastra code.`,
+    );
+  });
+
+  it('does not mention skills in the outro with --no-skills', async () => {
+    const { create } = await import('./create');
+    const prompts = await import('@clack/prompts');
+    fsMocks.existsSync.mockImplementation((file: unknown) => String(file).endsWith('SKILL.md'));
+
+    await create({
+      projectName: 'my-project',
+      empty: true,
+      skills: false,
+      resolveVersionTag: vi.fn().mockResolvedValue('latest'),
+    });
+
+    expect(prompts.outro).toHaveBeenCalledOnce();
+    expect(vi.mocked(prompts.outro).mock.calls[0]![0]).not.toContain('Coding agents:');
   });
 
   it('honors --no-git after capturing the invocation worktree state', async () => {
@@ -1628,15 +1709,251 @@ describe('GitHub template validation', () => {
   });
 
   it.each([
-    'https://github.com/example/repo/tree/main',
-    'https://github.com/example/repo?token=secret',
-    'https://user:secret@github.com/example/repo',
-  ])('rejects non-canonical GitHub URL %s before network or staging work', async template => {
+    {
+      template: 'example/repo',
+      fetched: ['example/repo/main/package.json', 'example/repo/main/src/mastra/index.ts'],
+      source: { owner: 'example', repo: 'repo' },
+      title: 'example/repo',
+      slug: 'repo',
+    },
+    {
+      template: 'mastra-ai/mastra/templates/template-agent-harness',
+      fetched: [
+        'mastra-ai/mastra/main/templates/template-agent-harness/package.json',
+        'mastra-ai/mastra/main/templates/template-agent-harness/src/mastra/index.ts',
+      ],
+      source: { owner: 'mastra-ai', repo: 'mastra', path: 'templates/template-agent-harness', ref: 'main' },
+      title: 'mastra-ai/mastra/templates/template-agent-harness',
+      slug: 'template-agent-harness',
+    },
+    {
+      template: 'example/repo/a/b/c',
+      fetched: ['example/repo/main/a/b/c/package.json', 'example/repo/main/a/b/c/src/mastra/index.ts'],
+      source: { owner: 'example', repo: 'repo', path: 'a/b/c', ref: 'main' },
+      title: 'example/repo/a/b/c',
+      slug: 'c',
+    },
+    {
+      template: 'example/repo/templates/agent#v1',
+      fetched: ['example/repo/v1/templates/agent/package.json', 'example/repo/v1/templates/agent/src/mastra/index.ts'],
+      source: { owner: 'example', repo: 'repo', path: 'templates/agent', ref: 'v1' },
+      title: 'example/repo/templates/agent',
+      slug: 'agent',
+    },
+    {
+      template: 'example/repo/x#feature/foo',
+      fetched: ['example/repo/feature/foo/x/package.json', 'example/repo/feature/foo/x/src/mastra/index.ts'],
+      source: { owner: 'example', repo: 'repo', path: 'x', ref: 'feature/foo' },
+      title: 'example/repo/x',
+      slug: 'x',
+    },
+    {
+      template: 'github:example/repo/x',
+      fetched: ['example/repo/main/x/package.json', 'example/repo/main/x/src/mastra/index.ts'],
+      source: { owner: 'example', repo: 'repo', path: 'x', ref: 'main' },
+      title: 'example/repo/x',
+      slug: 'x',
+    },
+    {
+      template: 'example/repo/',
+      fetched: ['example/repo/main/package.json', 'example/repo/main/src/mastra/index.ts'],
+      source: { owner: 'example', repo: 'repo' },
+      title: 'example/repo',
+      slug: 'repo',
+    },
+    {
+      template: 'mastra-ai/mastra/templates/template-agent-harness/',
+      fetched: [
+        'mastra-ai/mastra/main/templates/template-agent-harness/package.json',
+        'mastra-ai/mastra/main/templates/template-agent-harness/src/mastra/index.ts',
+      ],
+      source: { owner: 'mastra-ai', repo: 'mastra', path: 'templates/template-agent-harness', ref: 'main' },
+      title: 'mastra-ai/mastra/templates/template-agent-harness',
+      slug: 'template-agent-harness',
+    },
+    {
+      template: 'example/repo/sub/#v1',
+      fetched: ['example/repo/v1/sub/package.json', 'example/repo/v1/sub/src/mastra/index.ts'],
+      source: { owner: 'example', repo: 'repo', path: 'sub', ref: 'v1' },
+      title: 'example/repo/sub',
+      slug: 'sub',
+    },
+  ])('installs the GitHub source $template after validating it at its path and ref', async testCase => {
+    const { create } = await import('./create');
+    const { cloneTemplate } = await import('../../utils/clone-template');
+    const { loadTemplates } = await import('../../utils/template-utils');
+    mockValidGitHubProject();
+
+    await create({ projectName: 'github-project', template: testCase.template });
+
+    expect(vi.mocked(global.fetch).mock.calls.map(([input]) => String(input))).toEqual(
+      testCase.fetched.map(file => `https://raw.githubusercontent.com/${file}`),
+    );
+    expect(loadTemplates).not.toHaveBeenCalled();
+    expect(cloneTemplate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        template: expect.objectContaining({
+          githubUrl: `https://github.com/${testCase.source.owner}/${testCase.source.repo}`,
+          source: testCase.source,
+          title: testCase.title,
+          slug: testCase.slug,
+        }),
+      }),
+    );
+  });
+
+  it('falls back from main to master and clones the subfolder from the ref it validated', async () => {
+    const { create } = await import('./create');
+    const { cloneTemplate } = await import('../../utils/clone-template');
+    vi.mocked(global.fetch).mockImplementation(async input => {
+      const url = String(input);
+      if (url === 'https://raw.githubusercontent.com/example/repo/master/x/package.json') {
+        return {
+          ok: true,
+          text: async () => JSON.stringify({ dependencies: { '@mastra/core': 'latest' } }),
+        } as Response;
+      }
+      if (url === 'https://raw.githubusercontent.com/example/repo/master/x/src/mastra/index.ts') {
+        return { ok: true, text: async () => 'export const mastra = new Mastra({});' } as Response;
+      }
+      return { ok: false } as Response;
+    });
+
+    await create({ projectName: 'github-project', template: 'example/repo/x' });
+
+    expect(cloneTemplate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        template: expect.objectContaining({ source: { owner: 'example', repo: 'repo', path: 'x', ref: 'master' } }),
+      }),
+    );
+  });
+
+  it('rejects a template that depends on monorepo-only packages before cloning', async () => {
+    const { create } = await import('./create');
+    const { cloneTemplate } = await import('../../utils/clone-template');
+    const prompts = await import('@clack/prompts');
+    const { createOwnedStagingDirectory } = await import('./utils');
+    vi.mocked(global.fetch).mockImplementation(async input => {
+      const url = String(input);
+      if (url.endsWith('/package.json')) {
+        return {
+          ok: true,
+          text: async () =>
+            JSON.stringify({
+              dependencies: { '@mastra/core': 'workspace:*', zod: 'catalog:' },
+              devDependencies: { 'local-tool': 'file:../local-tool', linked: 'link:../linked' },
+            }),
+        } as Response;
+      }
+      return { ok: true, text: async () => 'export const mastra = new Mastra({});' } as Response;
+    });
+
+    await expect(
+      create({ projectName: 'github-project', template: 'example/monorepo/examples/agent' }),
+    ).rejects.toThrow('Invalid Mastra project');
+
+    const logged = vi
+      .mocked(prompts.log.error)
+      .mock.calls.map(([message]) => String(message))
+      .join('\n');
+    expect(logged).toContain(
+      'examples/agent/package.json uses monorepo-only dependency specifiers: @mastra/core@workspace:*, zod@catalog:, local-tool@file:../local-tool, linked@link:../linked',
+    );
+    expect(cloneTemplate).not.toHaveBeenCalled();
+    expect(createOwnedStagingDirectory).not.toHaveBeenCalled();
+  });
+
+  it('rejects a template whose pnpm overrides link to monorepo packages before cloning', async () => {
+    const { create } = await import('./create');
+    const { cloneTemplate } = await import('../../utils/clone-template');
+    const prompts = await import('@clack/prompts');
+    vi.mocked(global.fetch).mockImplementation(async input => {
+      const url = String(input);
+      if (url.endsWith('/package.json')) {
+        return {
+          ok: true,
+          text: async () =>
+            JSON.stringify({
+              dependencies: { '@mastra/core': 'latest' },
+              pnpm: { overrides: { '@mastra/core': 'link:../../packages/core', zod: '4.6.7' } },
+            }),
+        } as Response;
+      }
+      return { ok: true, text: async () => 'export const mastra = new Mastra({});' } as Response;
+    });
+
+    await expect(
+      create({ projectName: 'github-project', template: 'example/monorepo/examples/agent' }),
+    ).rejects.toThrow('Invalid Mastra project');
+
+    const logged = vi
+      .mocked(prompts.log.error)
+      .mock.calls.map(([message]) => String(message))
+      .join('\n');
+    expect(logged).toContain('monorepo-only dependency specifiers: @mastra/core@link:../../packages/core.');
+    expect(cloneTemplate).not.toHaveBeenCalled();
+  });
+
+  it('names the path and refs it checked when a subfolder does not exist', async () => {
+    const { create } = await import('./create');
+    const { cloneTemplate } = await import('../../utils/clone-template');
+    const prompts = await import('@clack/prompts');
+    vi.mocked(global.fetch).mockResolvedValue({ ok: false } as Response);
+
+    await expect(create({ projectName: 'github-project', template: 'example/repo/missing' })).rejects.toThrow(
+      'Invalid Mastra project',
+    );
+
+    expect(prompts.log.error).toHaveBeenCalledWith(
+      '  - Could not fetch missing/package.json from example/repo at main or master',
+    );
+    expect(cloneTemplate).not.toHaveBeenCalled();
+  });
+
+  it('keeps looking up names without a slash in the template catalog', async () => {
+    const { create } = await import('./create');
+    const { findTemplateByName, loadTemplates } = await import('../../utils/template-utils');
+
+    await create({ projectName: 'catalog-project', template: 'agent-harness' });
+
+    expect(loadTemplates).toHaveBeenCalled();
+    expect(findTemplateByName).toHaveBeenCalledWith(expect.any(Array), 'agent-harness');
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      'https://github.com/mastra-ai/mastra/tree/main/templates/template-agent-harness',
+      'Use mastra-ai/mastra/templates/template-agent-harness#main instead',
+    ],
+    ['https://github.com/example/repo/tree/main', 'Use example/repo#main instead'],
+    ['https://github.com/example/repo?token=secret', 'Invalid GitHub repository URL'],
+    ['https://user:secret@github.com/example/repo', 'Invalid GitHub repository URL'],
+    ['https://gitlab.com/example/repo', 'Invalid GitHub repository URL'],
+    ['https://github.com/example/repo/blob/main/x', 'Invalid GitHub repository URL'],
+    ['gitlab:example/repo', 'only GitHub template sources are supported'],
+    ['git@github.com:example/repo', 'owner "git@github.com:example" contains unsupported characters'],
+    ['example/repo/../secret', 'path segment ".." is not allowed'],
+    ['example/repo/./x', 'path segment "." is not allowed'],
+    ['example//repo', 'repository is empty'],
+    ['example/repo//', 'path segment is empty'],
+    ['example/repo/sub//', 'path segment is empty'],
+    ['example/repo//sub', 'path segment is empty'],
+    ['example/repo//#main', 'path segment is empty'],
+    ['example/repo#', 'the ref after "#" is empty'],
+    ['-example/repo', 'owner "-example" must not start with "-"'],
+    ['example/-repo', 'repository "-repo" must not start with "-"'],
+    ['example/repo/-x', 'path segment "-x" must not start with "-"'],
+    ['example/repo#-b', 'ref segment "-b" must not start with "-"'],
+    ['example/repo#a..b', 'ref "a..b" is not allowed'],
+    ['example/re po', 'repository "re po" contains unsupported characters'],
+    ['example/repo;rm', 'repository "repo;rm" contains unsupported characters'],
+  ])('rejects template source %s before network or staging work', async (template, message) => {
     const { create } = await import('./create');
     const { loadTemplates } = await import('../../utils/template-utils');
     const { createOwnedStagingDirectory } = await import('./utils');
 
-    await expect(create({ projectName: 'github-project', template })).rejects.toThrow('Invalid GitHub repository URL');
+    await expect(create({ projectName: 'github-project', template })).rejects.toThrow(message);
     expect(global.fetch).not.toHaveBeenCalled();
     expect(loadTemplates).not.toHaveBeenCalled();
     expect(createOwnedStagingDirectory).not.toHaveBeenCalled();

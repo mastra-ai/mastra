@@ -1,4 +1,9 @@
-import { createApiClient, extractApiErrorDetail } from '../commands/auth/client.js';
+import {
+  API_TOKEN_REJECTED_MESSAGE,
+  createApiClient,
+  extractApiErrorDetail,
+  isEnvApiToken,
+} from '../commands/auth/client.js';
 import { getToken } from '../commands/auth/credentials.js';
 import { isRetryablePollingError } from './polling.js';
 
@@ -30,12 +35,15 @@ export async function bestEffortCancel(opts: {
  * On exhaustion, cancels the orphaned deploy and throws.
  *
  * Retries on: 5xx, 401 (with token refresh), and transient network errors.
- * Does NOT retry other 4xx (e.g. 404 = deploy not found).
+ * Does NOT retry other 4xx (e.g. 404 = deploy not found), or a 401 for a
+ * rejected MASTRA_API_TOKEN, since refreshing would return the same token.
  */
 export async function confirmUploadWithRetry(opts: {
   postUploadComplete: (client: ApiClient) => Promise<{ error?: unknown; response: { status: number } }>;
   cancelDeploy: (client: ApiClient) => Promise<void>;
   client: ApiClient;
+  /** The token `client` sends; a 401 for MASTRA_API_TOKEN stops without retrying. */
+  token?: string;
   orgId: string;
   maxRetries?: number;
   /** Override for testing — refresh the client with a new token. */
@@ -65,6 +73,11 @@ export async function confirmUploadWithRetry(opts: {
     } catch (networkError) {
       // Network-level failure (ECONNRESET, ETIMEDOUT, fetch failed, etc.)
       completeError = networkError;
+    }
+
+    if (status === 401 && isEnvApiToken(opts.token)) {
+      lastError = new Error(API_TOKEN_REJECTED_MESSAGE);
+      break;
     }
 
     // Determine if we should retry

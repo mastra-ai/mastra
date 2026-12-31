@@ -52,6 +52,8 @@ export type EagerSuspensionIntent = {
     resumeSchema?: unknown;
     runId?: string;
     requireToolApproval?: boolean | { toolName?: string; args?: unknown };
+    /** Set when `resumeSchema` is only the tool's own default, which is not persisted. (#33166) */
+    __toolResumeSchema?: boolean;
   };
 };
 

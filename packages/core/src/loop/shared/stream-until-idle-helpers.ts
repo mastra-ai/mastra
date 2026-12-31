@@ -28,9 +28,22 @@ import { deepMerge } from '../../utils';
 
 /** Upper bound on the startup task-adoption lookup; past it the wrapper tracks events only. */
 const ADOPT_LOOKUP_TIMEOUT_MS = 5_000;
+/** Bound on waiting for the background-result subscription before the first turn. */
+const SUBSCRIBE_READY_TIMEOUT_MS = 5_000;
 
 /** Inner-run chunks after which the run is parked, waiting to be resumed. */
 const PARKING_CHUNKS = new Set(['tool-call-approval', 'tool-call-suspended']);
+
+/** Step finish reasons after which the model may not have answered the background results it was sent. */
+const UNANSWERED_STEP_REASONS = new Set([
+  'tool-calls',
+  'error',
+  'tripwire',
+  'retry',
+  'abort',
+  'length',
+  'content-filter',
+]);
 
 export const TERMINAL_BG_CHUNKS = new Set([
   'background-task-completed',
@@ -260,28 +273,33 @@ export function getScopeStreamSlot(
  */
 type StreamSlotCloseReason = 'replaced' | 'sameRun';
 
+/** Closes a wrapper. A newer wrapper passes `takeTasks` to receive the tasks the closed one was waiting for. */
+type StreamSlotCloser = (reason?: StreamSlotCloseReason, takeTasks?: Set<string>) => void;
+
 /** Register the active wrapper for a memory scope, aborting the prior wrapper for that scope. */
 export function acquireStreamSlot(
-  activeStreams: Map<string, (reason?: StreamSlotCloseReason) => void>,
+  activeStreams: Map<string, StreamSlotCloser>,
   scopeKey: string | null,
-  closer: (reason?: StreamSlotCloseReason) => void,
+  closer: StreamSlotCloser,
+  takeTasks?: Set<string>,
 ): void {
   if (!scopeKey) return;
   const priorClose = activeStreams.get(scopeKey);
-  priorClose?.('replaced');
+  priorClose?.('replaced', takeTasks);
   activeStreams.set(scopeKey, closer);
 }
 
 /** Register the active wrapper under its caller-visible run ID, replacing an older wrapper for that ID. */
 export function acquireRunStreamSlot(
-  activeStreams: Map<string, (reason?: StreamSlotCloseReason) => void>,
+  activeStreams: Map<string, StreamSlotCloser>,
   runId: string | undefined,
-  closer: (reason?: StreamSlotCloseReason) => void,
+  closer: StreamSlotCloser,
+  takeTasks?: Set<string>,
 ): void {
   if (!runId) return;
   const key = runStreamSlotKey(runId);
   const priorClose = activeStreams.get(key);
-  priorClose?.('sameRun');
+  priorClose?.('sameRun', takeTasks);
   activeStreams.set(key, closer);
 }
 
@@ -335,6 +353,15 @@ export function untilIdleHandlesBackgroundTask(
 export interface IdleLoopDeps {
   activeStreams: Map<string, () => void>;
   bgManager: BackgroundTaskManager | undefined;
+  /**
+   * The call's options merged with the agent's default options, used to pick the thread to watch. When set, the
+   * loop does not read `defaultOptions` again.
+   */
+  resolvedOptions?: Record<string, any>;
+  /** The thread to watch, when the caller already knows it. */
+  scope?: ResolvedScope;
+  /** Options every continuation turn gets on top of the caller's, e.g. to keep it on the watched thread. */
+  continuationOptions?: Record<string | symbol, unknown>;
 }
 
 /**
@@ -405,15 +432,13 @@ export async function runIdleLoop<
   // Inner calls re-merge defaultOptions; force false so an inherited default cannot re-enter the wrapper.
   (restStreamOptions as Record<string, any>).untilIdle = false;
 
-  const defaultOptions = await agent.getDefaultOptions({
-    requestContext: streamOptions?.requestContext,
-  });
-  const mergedOptions = deepMerge(
-    defaultOptions as Record<string, unknown>,
-    (restStreamOptions ?? {}) as Record<string, unknown>,
-  ) as Record<string, any>;
-
-  const scope = await resolveScope(agent, mergedOptions);
+  const effectiveOptions =
+    deps.resolvedOptions ??
+    (deepMerge(
+      (await agent.getDefaultOptions({ requestContext: streamOptions?.requestContext })) as Record<string, unknown>,
+      restStreamOptions as Record<string, unknown>,
+    ) as Record<string, any>);
+  const scope = deps.scope ?? (await resolveScope(agent, effectiveOptions));
 
   // Without a background task manager or memory, there's no continuation to
   // orchestrate — fall through to the plain underlying call with no wrapping.
@@ -423,6 +448,9 @@ export async function runIdleLoop<
 
   const { threadId, resourceId, scopeKey } = scope;
   const maxIdleMs = _maxIdleMs ?? deps.bgManager.config.untilIdleMaxIdleMs ?? 5 * 60_000;
+  // The caller's signal, or else the default one. Each inner call gets it combined with its own signal, which
+  // would otherwise replace the default when the call merges defaultOptions.
+  const abortSignal = effectiveOptions.abortSignal as AbortSignal | undefined;
 
   // Continuation calls reuse the memory thread but drop segment-scoped options.
   // Omitting runId lets durable agents start a fresh stream segment instead of
@@ -430,15 +458,16 @@ export async function runIdleLoop<
   const { runId: _runId, ...continuationStreamOptions } = restStreamOptions as Record<string, any>;
   const baseContinuationOpts = {
     ...continuationStreamOptions,
+    ...deps.continuationOptions,
+    abortSignal,
     onFinish: undefined,
     _skipBgTaskWait: true,
   } as Record<string, any>;
 
   const initialAbort = new AbortController();
-  const callerAbortSignal = restStreamOptions.abortSignal as AbortSignal | undefined;
   const initialStreamOpts = {
     ...(restStreamOptions ?? {}),
-    abortSignal: callerAbortSignal ? AbortSignal.any([callerAbortSignal, initialAbort.signal]) : initialAbort.signal,
+    abortSignal: abortSignal ? AbortSignal.any([abortSignal, initialAbort.signal]) : initialAbort.signal,
     _skipBgTaskWait: true,
   } as Record<string, any>;
 
@@ -449,6 +478,14 @@ export async function runIdleLoop<
   /** Tasks whose terminal bg chunk this wrapper already saw — the startup
    * adoption lookup must not re-add them from a stale storage snapshot. */
   const settledTaskIds = new Set<string>();
+  /** Tasks whose outcome the model already answered in this stream, so no follow-up is sent for them. */
+  const deliveredTaskIds = new Set<string>();
+  /** Tasks whose outcome the inner run's current model request carries, until its step finishes. */
+  let requestTaskIds: string[] = [];
+  /** Whether the current step made a client tool call or reported an error. */
+  let requestUnanswered = false;
+  /** Whether the current step produced text or object output. */
+  let requestReplied = false;
   let isProcessing = false;
   let closed = false;
   let idleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -476,7 +513,8 @@ export async function runIdleLoop<
   };
 
   // --- Close / idle timer ---
-  const forceClose = (opts?: { keepInnerRuns?: boolean }) => {
+  let settledWithInnerRuns = false;
+  const forceClose = (opts?: { keepInnerRuns?: boolean; settled?: boolean }) => {
     if (closed) return;
     detached = opts?.keepInnerRuns === true;
     closed = true;
@@ -495,12 +533,14 @@ export async function runIdleLoop<
       // Cancelling the inner reader only unsubscribes this wrapper; the
       // parked run and its registry entry stay in place for the resume.
       void innerReader?.cancel().catch(() => {});
+    } else if (opts?.settled) {
+      settledWithInnerRuns = true;
     } else {
       hooks?.onForceClose?.();
     }
   };
 
-  const abortWrapper = (reason?: StreamSlotCloseReason) => {
+  const abortWrapper: StreamSlotCloser = (reason, takeTasks) => {
     if ((closed && !detached) || aborting) return;
     // A wrapper taking over this run resumes it, so a parked run must stay resumable.
     if (parked && (reason === 'sameRun' || (reason === 'replaced' && hooks?.detachOnCancel))) {
@@ -509,11 +549,14 @@ export async function runIdleLoop<
     }
     aborting = true;
     // The caller stopped waiting, so a task this stream was waiting for must not wake the agent later.
-    if (runningTaskIds.size > 0) {
+    // A newer wrapper closing this one isn't a caller stop: it takes over waiting for the tasks, so its own
+    // caller stop still covers them.
+    if (reason === undefined && runningTaskIds.size > 0) {
       let stopped = callerStoppedTasks.get(deps.activeStreams);
       if (!stopped) callerStoppedTasks.set(deps.activeStreams, (stopped = new Set()));
       for (const taskId of runningTaskIds) stopped.add(taskId);
     }
+    if (takeTasks) for (const taskId of runningTaskIds) takeTasks.add(taskId);
     // External engines route abortRunStream back through this registry; release before forwarding.
     releaseWrapperSlots();
     initialAbort.abort();
@@ -531,8 +574,9 @@ export async function runIdleLoop<
     if (isProcessing) return;
     if (runningTaskIds.size > 0) return;
     if (pendingCompletions.length > 0) return;
-    // Detached observers may reattach after completion; retain the inner run's replay cache.
-    forceClose(observerDetached ? { keepInnerRuns: true } : undefined);
+    // Every inner run has finished and scheduled its own delayed cleanup, so leave their replay
+    // history in place for observers that reattach after completion.
+    forceClose(observerDetached ? { keepInnerRuns: true } : { settled: true });
   };
 
   const clearIdleTimer = () => {
@@ -555,6 +599,65 @@ export async function runIdleLoop<
     idleTimer = setTimeout(() => forceClose(), maxIdleMs);
   };
 
+  /**
+   * Records that the model answered with these tasks' outcomes in its prompt, and drops their
+   * queued completions. The completion usually arrives before the request that reports it, while the
+   * turn is still running.
+   */
+  const markDelivered = (taskIds: string[]) => {
+    if (taskIds.length === 0) return;
+    for (const taskId of taskIds) deliveredTaskIds.add(taskId);
+    for (let i = pendingCompletions.length - 1; i >= 0; i--) {
+      const taskId = (pendingCompletions[i]?.payload as { taskId?: string } | undefined)?.taskId;
+      if (taskId && deliveredTaskIds.has(taskId)) pendingCompletions.splice(i, 1);
+    }
+  };
+
+  /**
+   * Tracks which background outcomes the model answered. The inner run lists them on `step-start`.
+   * They count only when that step ends in a final reply: some text or object output, no error, no
+   * client tool call and none of {@link UNANSWERED_STEP_REASONS}. After a tool call the run can hit
+   * its step limit before the model answers, even when the provider reports `stop`, and an empty,
+   * errored, filtered or cut off reply may be unusable. The list is internal, so it is removed
+   * before the chunk reaches the caller.
+   *
+   * @returns The chunk to forward to the caller.
+   */
+  const trackDelivery = (value: any) => {
+    switch (value?.type) {
+      case 'step-start': {
+        const { backgroundResultTaskIds, ...payload } = value.payload ?? {};
+        requestTaskIds = Array.isArray(backgroundResultTaskIds) ? backgroundResultTaskIds : [];
+        requestUnanswered = false;
+        requestReplied = false;
+        return backgroundResultTaskIds === undefined ? value : { ...value, payload };
+      }
+      case 'text-delta':
+        if (value.payload?.text) requestReplied = true;
+        return value;
+      case 'object':
+        requestReplied = true;
+        return value;
+      case 'tool-call':
+        // Provider-executed calls (e.g. web search) run inside the same reply.
+        if (!value.payload?.providerExecuted) requestUnanswered = true;
+        return value;
+      case 'error':
+        requestUnanswered = true;
+        return value;
+      case 'step-finish':
+        if (requestReplied && !requestUnanswered && !UNANSWERED_STEP_REASONS.has(value.payload?.stepResult?.reason)) {
+          markDelivered(requestTaskIds);
+        }
+        requestTaskIds = [];
+        requestUnanswered = false;
+        requestReplied = false;
+        return value;
+      default:
+        return value;
+    }
+  };
+
   // --- Stream plumbing ---
   const pipeInner = async (inner: ReadableStream<any>) => {
     const reader = inner.getReader();
@@ -562,8 +665,9 @@ export async function runIdleLoop<
     try {
       while (true) {
         if (outerAbort.signal.aborted) break;
-        const { done, value } = await reader.read();
-        if (done) break;
+        const result = await reader.read();
+        if (result.done) break;
+        const value = trackDelivery(result.value);
         clearIdleTimer();
         if (value && typeof value === 'object' && PARKING_CHUNKS.has((value as any).type)) {
           parked = true;
@@ -579,6 +683,8 @@ export async function runIdleLoop<
           const taskId = (value as any).payload?.taskId;
           if (taskId) {
             runningTaskIds.add(taskId);
+            // A late subscription may have connected after this task finished.
+            if (subscribeTimedOut) recheckWhenSubscribed(() => [taskId]);
           }
         }
       }
@@ -655,10 +761,14 @@ export async function runIdleLoop<
 
   // --- Setup ---
   // Take the run slot first: a resume detaches its parked predecessor, which frees the scope slot too.
-  acquireRunStreamSlot(deps.activeStreams, wrapperRunId, abortWrapper);
-  acquireStreamSlot(deps.activeStreams, scopeKey, abortWrapper);
+  acquireRunStreamSlot(deps.activeStreams, wrapperRunId, abortWrapper, runningTaskIds);
+  acquireStreamSlot(deps.activeStreams, scopeKey, abortWrapper, runningTaskIds);
+  // Tasks taken over from a replaced wrapper. They can finish before this
+  // wrapper's live-only subscription is in place, so they are checked against
+  // storage once it is.
+  const inheritedTaskIds = [...runningTaskIds];
 
-  streamOptions?.abortSignal?.addEventListener('abort', detachOrAbort, { once: true });
+  abortSignal?.addEventListener('abort', detachOrAbort, { once: true });
 
   const combinedStream = new ReadableStream<any>({
     start(controller) {
@@ -673,12 +783,130 @@ export async function runIdleLoop<
   });
 
   // --- Subscribe to background task events ---
-  const bgStream = deps.bgManager.stream({
+  // The subscription only sees events published after it is in place, so the
+  // first turn waits for it: a task dispatched and finished before then would
+  // otherwise never reach this wrapper.
+  let markSubscribed!: () => void;
+  const subscribed = new Promise<void>(resolve => {
+    markSubscribed = resolve;
+  });
+  const bgManager = deps.bgManager;
+  const bgStream = bgManager.stream({
     agentId: agent.id,
     threadId,
     resourceId,
     abortSignal: outerAbort.signal,
     includeExisting: false,
+    onSubscribed: () => markSubscribed(),
+  });
+  // Bounded so a hung pubsub cannot block the turn; past the bound the
+  // wrapper behaves as if subscribed, and checks its tracked tasks against
+  // storage once the subscription does arrive.
+  let subscribeTimedOut = false;
+  const subscriptionReady = Promise.race([
+    subscribed,
+    new Promise<void>(resolve => {
+      const timer = setTimeout(() => {
+        subscribeTimedOut = true;
+        resolve();
+      }, SUBSCRIBE_READY_TIMEOUT_MS);
+      (timer as { unref?: () => void }).unref?.();
+      void subscribed.finally(() => clearTimeout(timer));
+    }),
+  ]);
+
+  const TERMINAL_STATUS_CHUNKS: Partial<Record<string, string>> = {
+    completed: 'background-task-completed',
+    failed: 'background-task-failed',
+    cancelled: 'background-task-cancelled',
+    suspended: 'background-task-suspended',
+  };
+  // Terminal events already handled, by task and event type, whether they
+  // arrived live or were read from storage. A task can suspend and later
+  // finish, so the task id alone is not enough.
+  const seenTerminalKeys = new Set<string>();
+  // Live resumes per task, so a storage read that started before a resume
+  // does not report the suspension that resume ended.
+  const resumeCounts = new Map<string, number>();
+  const scheduleIdle = () => {
+    if (isProcessing || closed) return;
+    if (runningTaskIds.size === 0 && pendingCompletions.length > 0) void processIfIdle();
+    else {
+      tryClose();
+      updateIdleTimer();
+    }
+  };
+  /**
+   * Settles tracked tasks that already finished in storage, for terminal
+   * events published before the live subscription was in place. Each outcome
+   * takes the same path as a live terminal event.
+   */
+  const reconcileFromStorage = async (taskIds: string[]) => {
+    for (const taskId of taskIds) {
+      if (closed || !runningTaskIds.has(taskId)) continue;
+      const resumesBefore = resumeCounts.get(taskId) ?? 0;
+      let task;
+      try {
+        task = await bgManager.getTask(taskId);
+      } catch {
+        continue;
+      }
+      if (closed || !runningTaskIds.has(taskId)) continue;
+      if (!task) {
+        runningTaskIds.delete(taskId);
+        continue;
+      }
+      // Storage reads bypass the subscription's scope filter, so apply the
+      // same agent/thread/resource filter here before reporting anything.
+      if (
+        task.agentId !== agent.id ||
+        (threadId && task.threadId !== threadId) ||
+        (resourceId !== undefined ? task.resourceId !== resourceId : task.resourceId != null)
+      ) {
+        runningTaskIds.delete(taskId);
+        continue;
+      }
+      if (task.status === 'suspended' && (resumeCounts.get(taskId) ?? 0) !== resumesBefore) continue;
+      const type = TERMINAL_STATUS_CHUNKS[task.status];
+      const key = `${taskId}:${type}`;
+      if (!type || seenTerminalKeys.has(key) || processedTerminalKeys.has(key)) continue;
+      seenTerminalKeys.add(key);
+      const chunk = {
+        type,
+        payload: {
+          taskId,
+          toolName: task.toolName,
+          toolCallId: task.toolCallId,
+          agentId: task.agentId,
+          runId: task.runId,
+          ...(task.status === 'suspended'
+            ? { suspendPayload: task.suspendPayload, suspendedAt: task.suspendedAt, args: task.args }
+            : { completedAt: task.completedAt }),
+          ...(task.status === 'completed' ? { result: task.result } : {}),
+          ...(task.status === 'failed' ? { error: task.error } : {}),
+        },
+      };
+      settledTaskIds.add(taskId);
+      runningTaskIds.delete(taskId);
+      if (!observerDetached) {
+        try {
+          outerController.enqueue(chunk);
+        } catch {
+          // already closed
+        }
+      }
+      if (!deliveredTaskIds.has(taskId)) pendingCompletions.push(chunk);
+    }
+  };
+  // A subscription that arrives after the bound missed whatever finished
+  // before it; recheck everything still tracked.
+  const recheckWhenSubscribed = (taskIds: () => string[]) =>
+    void subscribed.then(async () => {
+      await reconcileFromStorage(taskIds());
+      scheduleIdle();
+    });
+  void subscriptionReady.then(() => {
+    if (subscribeTimedOut) recheckWhenSubscribed(() => [...runningTaskIds]);
   });
   const bgReader = bgStream.getReader();
   void (async () => {
@@ -703,9 +931,11 @@ export async function runIdleLoop<
         }
 
         const terminalKey = taskId && TERMINAL_BG_CHUNKS.has(chunk.type) ? `${taskId}:${chunk.type}` : undefined;
-        if (terminalKey && processedTerminalKeys.has(terminalKey)) {
+        // A task settled from storage may still deliver its live event.
+        if (terminalKey && (processedTerminalKeys.has(terminalKey) || seenTerminalKeys.has(terminalKey))) {
           continue;
         }
+        if (terminalKey) seenTerminalKeys.add(terminalKey);
 
         updateIdleTimer();
 
@@ -720,11 +950,19 @@ export async function runIdleLoop<
         if (!taskId) continue;
         if (chunk.type === 'background-task-running' || chunk.type === 'background-task-resumed') {
           runningTaskIds.add(taskId);
+          if (chunk.type === 'background-task-resumed') {
+            seenTerminalKeys.delete(`${taskId}:background-task-suspended`);
+            resumeCounts.set(taskId, (resumeCounts.get(taskId) ?? 0) + 1);
+          }
         } else if (TERMINAL_BG_CHUNKS.has(chunk.type)) {
           settledTaskIds.add(taskId);
           runningTaskIds.delete(taskId);
-          pendingCompletions.push(chunk);
-          if (runningTaskIds.size === 0) void processIfIdle();
+          if (!deliveredTaskIds.has(taskId)) pendingCompletions.push(chunk);
+          if (runningTaskIds.size === 0) {
+            if (pendingCompletions.length > 0) void processIfIdle();
+            // Nothing left to report: close now instead of waiting for the idle timer.
+            else tryClose();
+          }
         }
       }
     } catch {
@@ -746,7 +984,6 @@ export async function runIdleLoop<
   // first turn (isProcessing blocks continuations and tryClose until both
   // settle); `settledTaskIds` keeps a task whose terminal chunk already
   // arrived from being re-added off a stale storage snapshot.
-  const bgManager = deps.bgManager;
   // The storage contract defines no timeout for listTasks; a hung adapter
   // must not hold isProcessing forever (blocking continuations and the idle
   // timer). After the bound, continue with event-only tracking and ignore a
@@ -754,6 +991,11 @@ export async function runIdleLoop<
   let adoptionAbandoned = false;
   const adoptPriorTasks = (async () => {
     try {
+      await subscriptionReady;
+      if (adoptionAbandoned) return;
+      await reconcileFromStorage(inheritedTaskIds);
+      // Past the adoption bound the first idle evaluation has already run.
+      if (adoptionAbandoned) scheduleIdle();
       // Adoption requires an authorized scope. Task filters drop undefined
       // keys, so without a thread or resource id the lookup would return
       // EVERY running/pending task for the agent — adopting them would let
@@ -761,6 +1003,8 @@ export async function runIdleLoop<
       // stream and disclose its result. An unscoped stream therefore adopts
       // nothing: it only tracks tasks whose events it observes itself.
       if (!threadId && !resourceId) return;
+      // Read storage only once the subscription is in place, so a task that
+      // finishes after this snapshot still reaches the wrapper as an event.
       const { tasks } = await bgManager.listTasks({
         agentId: agent.id,
         threadId,
@@ -768,9 +1012,11 @@ export async function runIdleLoop<
         status: ['running', 'pending'],
       });
       if (adoptionAbandoned) return;
-      for (const task of tasks) {
-        if (!settledTaskIds.has(task.id)) runningTaskIds.add(task.id);
-      }
+      const adopted = tasks.filter(task => !settledTaskIds.has(task.id)).map(task => task.id);
+      for (const taskId of adopted) runningTaskIds.add(taskId);
+      // Read while the subscription was still connecting: an adopted task may
+      // have finished before it did.
+      if (subscribeTimedOut) recheckWhenSubscribed(() => adopted);
     } catch {
       // Best-effort: on a failed lookup the wrapper behaves as before the
       // adoption pass (tracks only tasks whose events it sees itself).
@@ -779,6 +1025,7 @@ export async function runIdleLoop<
 
   let first: TFirstResult;
   try {
+    await subscriptionReady;
     first = await firstTurn(initialStreamOpts);
   } catch (err) {
     forceClose();
@@ -827,7 +1074,15 @@ export async function runIdleLoop<
 
   return buildResult(first, {
     combinedStream,
-    forceClose: () => forceClose(),
+    forceClose: () => {
+      // Settling left the inner runs to their scheduled cleanup; an explicit call still releases them now.
+      if (closed && settledWithInnerRuns) {
+        settledWithInnerRuns = false;
+        hooks?.onForceClose?.();
+        return;
+      }
+      forceClose();
+    },
     abort: () => abortWrapper(),
     threadId,
     resourceId,

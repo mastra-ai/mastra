@@ -1,9 +1,6 @@
 ---
 title: "Migration: AgentNetwork to .network() | Migration Guide"
 description: "Migrate deprecated AgentNetwork usage to supervisor agents and the standard Agent.generate() or Agent.stream() APIs in current Mastra releases."
-packages:
-  - "@mastra/core"
-  - "@mastra/memory"
 ---
 
 # Migrate from AgentNetwork to `.network()`
@@ -22,7 +19,7 @@ This will ensure that they're all v5 models now.
 
 ## Memory is required
 
-- Memory is now required for the agent network to function properly.
+- Memory is now required for the agent network to function.
 
 :::note
 
@@ -43,7 +40,7 @@ const agent = new AgentNetwork({
   name: 'agent-network',
   agents: [agent1, agent2],
   tools: { tool1, tool2 },
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   instructions: 'You are a network agent that can help users with a variety of tasks.',
 })
 
@@ -63,7 +60,7 @@ const agent = new Agent({
   name: 'agent-network',
   agents: { agent1, agent2 },
   tools: { tool1, tool2 },
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   instructions: 'You are a network agent that can help users with a variety of tasks.',
   memory,
 })
@@ -84,7 +81,7 @@ const agent = new NewAgentNetwork({
   agents: { agent1, agent2 },
   workflows: { workflow1 },
   tools: { tool1, tool2 },
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   instructions: 'You are a network agent that can help users with a variety of tasks.',
 })
 
@@ -105,7 +102,7 @@ const agent = new Agent({
   agents: { agent1, agent2 },
   workflows: { workflow1 },
   tools: { tool1, tool2 },
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   instructions: 'You are a network agent that can help users with a variety of tasks.',
   memory,
 })

@@ -57,11 +57,12 @@
  * default and reach for `viaPublish` only where a case has to match the
  * harness exactly.
  *
- * Redelivering the step.run of a step that already *completed* re-executes it
- * (F4). The only thing dropping a duplicate today is the id-keyed step lease
- * (`STEP_FENCE_TTL_MS`), which covers an immediate redelivery but not a late
- * one. That is owned by COR-1307 and is red until the fix lands, so only use
- * the driver for completed-step outcome assertions alongside it.
+ * Redelivering the step.run of a step that already *completed* is dropped, or
+ * continues the run from the saved result, when the processor checks for
+ * finished steps (see `#finishedCheckStore` in the processor: the store
+ * supports run fencing, and the workflow is not a processor workflow and
+ * keeps `autoRestartActiveRuns`). Otherwise, as for durable agent workflows,
+ * it re-executes the step (F4, COR-1307), whatever its id.
  */
 import EventEmitter from 'node:events';
 import { vi } from 'vitest';
@@ -235,6 +236,16 @@ export class RedeliveryDriver {
   stepRuns(match: RedeliveryMatch): Event[] {
     const parsed = parseSpec(match.spec);
     return this.events.filter(e => e.type === 'workflow.step.run' && matches(e, parsed, match.runId));
+  }
+
+  /**
+   * Captured original (`deliveryAttempt` 1) events of `type` for `workflowId`, such as a nested
+   * run's `workflow.start` or `workflow.end`, to hand to `redeliverEvent`.
+   */
+  workflowEvents(type: string, workflowId: string): Event[] {
+    return this.events.filter(
+      e => e.type === type && e.deliveryAttempt === 1 && (e.data as { workflowId?: string })?.workflowId === workflowId,
+    );
   }
 
   /** How many times a matching `workflow.step.run` was delivered, including redeliveries. */

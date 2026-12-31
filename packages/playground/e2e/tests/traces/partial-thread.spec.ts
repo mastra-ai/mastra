@@ -102,41 +102,54 @@ async function openPartialThread(page: Page) {
   await mockTraceQueryCapabilities(page);
   await mockPartialThread(page);
   await page.goto(`/traces?traceId=${TRACE_ID}`);
-  await expect(page.getByTestId('messages-panel')).toBeVisible();
+  await expect(page.getByRole('tab', { name: 'Messages' })).toBeVisible();
 }
 
 /**
- * FEATURE: Messages trace column
- * USER STORY: A trace reviewer can inspect an agent turn as chat beside its trace and leave a trace comment.
- * BEHAVIOR UNDER TEST: Stored spans become a read-only chat column beside the span tree, shown by default in the
- * side column's Messages tab (no tab click required), the side panel widens to fit it, while feedback stays in
- * its dedicated tab.
+ * FEATURE: Messages trace tab
+ * USER STORY: A trace reviewer can inspect an agent turn as chat in the trace drawer and leave a trace comment.
+ * BEHAVIOR UNDER TEST: The drawer opens sized to its header on the Span tree tab. Stored spans become a read-only chat
+ * in the main column's Messages tab, and feedback is sent from the toolbar's Feedback popover.
  */
-test.describe('Messages trace column', () => {
+test.describe('Messages trace tab', () => {
   test.afterEach(async () => {
     await resetStorage();
   });
 
   test.describe('when an agent trace with a thread is selected', () => {
-    test('renders the user input, assistant response, and tool execution beside the trace', async ({ page }) => {
+    test('opens on the span tree in a drawer sized to its header', async ({ page }) => {
       await openPartialThread(page);
 
-      await expect(page.getByRole('tab', { name: 'Messages' })).toHaveAttribute('aria-selected', 'true');
-      await expect(page.getByRole('dialog', { name: 'Trace details' })).toHaveClass(/w-4\/5/);
+      await expect(page.getByRole('tab', { name: 'Span tree' })).toHaveAttribute('aria-selected', 'true');
+      // 56rem: wide enough for the trace's metadata on one row, and no wider.
+      const drawer = page.getByRole('dialog', { name: 'Trace details' });
+      await expect.poll(async () => (await drawer.boundingBox())?.width).toBe(896);
+      await expect(page.getByTestId('messages-panel')).toHaveCount(0);
+    });
+
+    test('renders the user input, assistant response, and tool execution in the Messages tab', async ({ page }) => {
+      await openPartialThread(page);
+
+      await page.getByRole('tab', { name: 'Messages' }).click();
+
+      await expect(page.getByTestId('messages-panel')).toBeVisible();
       await expect(page.getByText(USER_INPUT)).toBeVisible();
       await expect(page.getByText(ASSISTANT_OUTPUT)).toBeVisible();
       await expect(page.getByRole('button', { name: 'weatherInfo' })).toBeVisible();
     });
 
-    test('keeps feedback submission in the dedicated Feedback tab', async ({ page }) => {
+    test('sends feedback from the toolbar Feedback popover', async ({ page }) => {
       await openPartialThread(page);
 
-      await expect(page.getByPlaceholder('Leave feedback')).toHaveCount(0);
-      await page.getByRole('tab', { name: /^Feedback/ }).click();
-      await page.getByPlaceholder('Leave feedback').fill(COMMENT);
-      await page.getByRole('button', { name: 'Send feedback' }).click();
+      await page
+        .getByRole('toolbar', { name: 'Trace actions' })
+        .getByRole('button', { name: /^Feedback/ })
+        .click();
+      const feedback = page.getByRole('dialog', { name: 'Trace feedback' });
+      await feedback.getByPlaceholder('Leave feedback').fill(COMMENT);
+      await feedback.getByRole('button', { name: 'Send feedback' }).click();
 
-      await expect(page.getByText(COMMENT)).toBeVisible();
+      await expect(feedback.getByText(COMMENT)).toBeVisible();
     });
   });
 });

@@ -3,13 +3,13 @@ import { Field, FieldError, FieldLabel, Fieldset, FieldsetLegend } from '@mastra
 import { Input } from '@mastra/playground-ui/components/Input';
 import { ScrollArea } from '@mastra/playground-ui/components/ScrollArea';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@mastra/playground-ui/components/Select';
-import { Spinner } from '@mastra/playground-ui/components/Spinner';
 import { Textarea } from '@mastra/playground-ui/components/Textarea';
-import { Icon } from '@mastra/playground-ui/icons/Icon';
-import { Check, PlusIcon, XIcon } from 'lucide-react';
+import { IconCheckmark2Medium } from '@mastra/playground-ui/icons/central/IconCheckmark2Medium';
+
+import { IconCrossMedium } from '@mastra/playground-ui/icons/central/IconCrossMedium';
+import { IconPlusMedium } from '@mastra/playground-ui/icons/central/IconPlusMedium';
 import { Controller, useWatch } from 'react-hook-form';
 import type { UseFormReturn } from 'react-hook-form';
-
 import { MCPServerCombobox } from '../mcp-server-combobox';
 import type { MCPClientFormValues } from './use-mcp-client-form';
 import { SectionHeader } from '@/domains/cms';
@@ -26,11 +26,6 @@ interface MCPClientFormSidebarProps {
   onTryConnect?: () => void;
   isTryingConnect?: boolean;
 }
-
-// Pin these fields to a solid surface. The filled Input/Textarea default otherwise swaps the
-// background to a translucent overlay on hover/focus, which leaks through the forced solid bg —
-// re-stating it for hover/focus-visible keeps the whole form a uniform card (incl. the Select).
-const SOLID_FIELD = 'bg-card hover:bg-card focus-visible:bg-card';
 
 export function MCPClientFormSidebar({
   form,
@@ -77,17 +72,13 @@ export function MCPClientFormSidebar({
 
           <Field invalid={Boolean(errors.name)} disabled={readOnly}>
             <FieldLabel required>Name</FieldLabel>
-            <Input placeholder="My MCP Client" className={SOLID_FIELD} {...register('name')} />
+            <Input placeholder="My MCP Client" {...register('name')} />
             <FieldError>{errors.name?.message}</FieldError>
           </Field>
 
           <Field disabled={readOnly}>
             <FieldLabel>Description</FieldLabel>
-            <Textarea
-              placeholder="Describe what this MCP client connects to"
-              className={SOLID_FIELD}
-              {...register('description')}
-            />
+            <Textarea placeholder="Describe what this MCP client connects to" {...register('description')} />
           </Field>
 
           {!readOnly && (
@@ -113,7 +104,7 @@ export function MCPClientFormSidebar({
 
           <Field invalid={Boolean(errors.serverName)} disabled={readOnly}>
             <FieldLabel required>Server Name</FieldLabel>
-            <Input placeholder="default" className={SOLID_FIELD} {...register('serverName')} />
+            <Input placeholder="default" {...register('serverName')} />
             <FieldError>{errors.serverName?.message}</FieldError>
           </Field>
 
@@ -124,7 +115,7 @@ export function MCPClientFormSidebar({
               control={control}
               render={({ field }) => (
                 <Select value={field.value} onValueChange={field.onChange}>
-                  <SelectTrigger className="bg-card">
+                  <SelectTrigger>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -140,22 +131,13 @@ export function MCPClientFormSidebar({
             <>
               <Field invalid={Boolean(errors.url)} disabled={readOnly}>
                 <FieldLabel required>URL</FieldLabel>
-                <Input
-                  placeholder="http://localhost:4111/api/mcp/server/mcp"
-                  className={SOLID_FIELD}
-                  {...register('url')}
-                />
+                <Input placeholder="http://localhost:4111/api/mcp/server/mcp" {...register('url')} />
                 <FieldError>{errors.url?.message}</FieldError>
               </Field>
 
               <Field disabled={readOnly}>
                 <FieldLabel>Timeout (ms)</FieldLabel>
-                <Input
-                  type="number"
-                  placeholder="30000"
-                  className={SOLID_FIELD}
-                  {...register('timeout', { valueAsNumber: true })}
-                />
+                <Input type="number" placeholder="30000" {...register('timeout', { valueAsNumber: true })} />
               </Field>
             </>
           )}
@@ -164,33 +146,29 @@ export function MCPClientFormSidebar({
             <>
               <Field invalid={Boolean(errors.command)} disabled={readOnly}>
                 <FieldLabel required>Command</FieldLabel>
-                <Input placeholder="npx" className={SOLID_FIELD} {...register('command')} />
+                <Input placeholder="npx" {...register('command')} />
                 <FieldError>{errors.command?.message}</FieldError>
               </Field>
 
               <Field disabled={readOnly}>
                 <FieldLabel>Arguments (one per line)</FieldLabel>
-                <Textarea
-                  placeholder={'-y\n@modelcontextprotocol/server'}
-                  className={SOLID_FIELD}
-                  {...register('args')}
-                />
+                <Textarea placeholder={'-y\n@modelcontextprotocol/server'} {...register('args')} />
               </Field>
 
-              <Fieldset disabled={readOnly} className="gap-1.5">
+              <Fieldset disabled={readOnly}>
                 <FieldsetLegend>Environment Variables</FieldsetLegend>
                 <div className="flex flex-col gap-2">
                   {env.map((_, index) => (
                     <div key={index} className="flex items-center gap-2">
                       <Input
                         placeholder="KEY"
-                        className={`${SOLID_FIELD} flex-1`}
+                        className="flex-1"
                         disabled={readOnly}
                         {...register(`env.${index}.key`)}
                       />
                       <Input
                         placeholder="VALUE"
-                        className={`${SOLID_FIELD} flex-1`}
+                        className="flex-1"
                         disabled={readOnly}
                         {...register(`env.${index}.value`)}
                       />
@@ -201,13 +179,13 @@ export function MCPClientFormSidebar({
                           aria-label="Remove variable"
                           onClick={() => removeEnvVar(index)}
                         >
-                          <XIcon />
+                          <IconCrossMedium />
                         </Button>
                       )}
                     </div>
                   ))}
                   {!readOnly && (
-                    <Button size="sm" onClick={addEnvVar} className="w-fit" icon={<PlusIcon />}>
+                    <Button size="sm" onClick={addEnvVar} className="w-fit" icon={<IconPlusMedium />}>
                       Add variable
                     </Button>
                   )}
@@ -231,43 +209,29 @@ export function MCPClientFormSidebar({
                     : undefined;
 
               return tooltipContent ? (
-                <Button onClick={onTryConnect} disabled={isDisabled} className="w-full" tooltip={tooltipContent}>
-                  {isTryingConnect ? (
-                    <>
-                      <Spinner className="h-4 w-4" />
-                      Connecting...
-                    </>
-                  ) : (
-                    'Try to connect'
-                  )}
+                <Button
+                  onClick={onTryConnect}
+                  disabled={isDisabled}
+                  className="w-full"
+                  tooltip={tooltipContent}
+                  loading={isTryingConnect}
+                >
+                  Try to connect
                 </Button>
               ) : (
-                <Button onClick={onTryConnect} disabled={isDisabled} className="w-full">
-                  {isTryingConnect ? (
-                    <>
-                      <Spinner className="h-4 w-4" />
-                      Connecting...
-                    </>
-                  ) : (
-                    'Try to connect'
-                  )}
+                <Button onClick={onTryConnect} disabled={isDisabled} className="w-full" loading={isTryingConnect}>
+                  Try to connect
                 </Button>
               );
             })()}
-          <Button variant="primary" onClick={onPublish} disabled={isSubmitting} className="w-full">
-            {isSubmitting ? (
-              <>
-                <Spinner className="h-4 w-4" />
-                Creating...
-              </>
-            ) : (
-              <>
-                <Icon>
-                  <Check />
-                </Icon>
-                {submitLabel}
-              </>
-            )}
+          <Button
+            variant="primary"
+            onClick={onPublish}
+            className="w-full"
+            icon={<IconCheckmark2Medium />}
+            loading={isSubmitting}
+          >
+            {submitLabel}
           </Button>
         </div>
       )}

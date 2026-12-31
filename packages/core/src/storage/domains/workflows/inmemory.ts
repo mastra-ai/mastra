@@ -18,21 +18,28 @@ import type {
   UpdateWorkflowStateOptions,
 } from '../../types';
 import { matchesExpectedWorkflowStatus } from '../../types';
-import { createEmptyWorkflowSnapshot, mergeWorkflowStepResult } from '../../workflow-snapshot';
+import { createEmptyWorkflowSnapshot, mergeStepResult, mergeWorkflowStepResult } from '../../workflow-snapshot';
 import type { InMemoryDB } from '../inmemory-db';
 import { WorkflowsStorage } from './base';
 import {
+  applyStateColumnsWrite,
   latestStepResults,
   materializeState,
   materializeWorkflowRun,
+  pickStateKeys,
   stateBaseOf,
+  stateColumnsWrite,
   summarizeStepResult,
+  unusedStateEntries,
 } from './journal';
 import type {
   StateRef,
   StateVersion,
+  StoredStateColumns,
   StoredWorkflowRun,
   StoredWorkflowRunHeader,
+  WorkflowRunAppendHeader,
+  WorkflowRunAppendResult,
   WorkflowRunEntry,
   WorkflowRunHeader,
 } from './journal';
@@ -66,6 +73,23 @@ import type { StatePatchOp } from './state-patch';
 /** @internal Exported for testing only. */
 export function cloneRunData<T>(value: T): T {
   return deepCloneForRun(value, new WeakMap()) as T;
+}
+
+/**
+ * A storage v2 run's state (or state patch) as stored: its JSON form, as the SQL stores keep it, so
+ * every store loads the same state (the evented engine diffs against it as JSON).
+ */
+function storedJson<T>(state: T): T {
+  return JSON.parse(JSON.stringify(state));
+}
+
+/**
+ * A storage v2 run's header as stored. Its request context is kept as JSON, like the SQL stores
+ * keep it: request contexts can hold live objects (a chat thread referencing this store, say), which
+ * every later write and read would otherwise copy.
+ */
+function storedRunHeader({ requestContext, ...header }: WorkflowRunHeader): WorkflowRunHeader {
+  return { ...cloneRunData(header), ...(requestContext && { requestContext: storedJson(requestContext) }) };
 }
 
 function deepCloneForRun(value: unknown, seen: WeakMap<object, unknown>): unknown {
@@ -195,6 +219,48 @@ function deepCloneForRun(value: unknown, seen: WeakMap<object, unknown>): unknow
   return out;
 }
 
+function storedHeader(
+  record: { header: WorkflowRunHeader; lastSeq: number; runToken?: string; startStateSeq: number } & StoredStateColumns,
+): StoredWorkflowRunHeader {
+  return {
+    header: cloneRunData(record.header),
+    lastSeq: record.lastSeq,
+    runToken: record.runToken,
+    startStateSeq: record.startStateSeq,
+    stateSeq: record.stateSeq,
+    statePatchCount: record.statePatchCount,
+    statePatchBytes: record.statePatchBytes,
+    stateBytes: record.stateBytes,
+  };
+}
+
+/**
+ * A snapshot reduced to what `listWorkflowRuns({ summary: true })` returns: `status` and
+ * `timestamp` when set, and `parentWorkflow` only when both of its IDs are non-empty strings.
+ * A missing snapshot reduces to `{}`.
+ */
+function summarySnapshot(snapshot: unknown): WorkflowRunState {
+  const source = (snapshot !== null && typeof snapshot === 'object' ? snapshot : {}) as Partial<WorkflowRunState>;
+  const { status, timestamp, parentWorkflow } = source;
+  const summary: Record<string, unknown> = {};
+
+  if (status !== undefined && status !== null) {
+    summary.status = status;
+  }
+
+  if (timestamp !== undefined && timestamp !== null) {
+    summary.timestamp = timestamp;
+  }
+
+  const workflowId = parentWorkflow?.workflowId;
+  const runId = parentWorkflow?.runId;
+  if (typeof workflowId === 'string' && workflowId !== '' && typeof runId === 'string' && runId !== '') {
+    summary.parentWorkflow = { workflowId, runId };
+  }
+
+  return summary as unknown as WorkflowRunState;
+}
+
 export class WorkflowsInMemory extends WorkflowsStorage {
   private db: InMemoryDB;
 
@@ -203,11 +269,24 @@ export class WorkflowsInMemory extends WorkflowsStorage {
     this.db = db;
   }
 
+  /** @internal See `InMemoryMemory.__inMemoryDb`. */
+  get __inMemoryDb(): InMemoryDB {
+    return this.db;
+  }
+
   supportsConcurrentUpdates(): boolean {
     return true;
   }
 
   supportsRunJournal(): boolean {
+    return true;
+  }
+
+  supportsVersionedRunStatus(): boolean {
+    return true;
+  }
+
+  supportsAppendHeaderPatch(): boolean {
     return true;
   }
 
@@ -230,17 +309,30 @@ export class WorkflowsInMemory extends WorkflowsStorage {
    * A storage v2 run's state, latest or as of `at`, with its `state-base` resolved recursively.
    * `{}` when the run isn't stored. Not cloned.
    */
-  private stateOf(
-    workflowName: string,
-    runId: string,
-    at?: StateVersion,
-  ): { state: Record<string, any>; statePatchBytes: number } {
+  private stateOf(workflowName: string, runId: string, at?: StateVersion): Record<string, any> {
     const key = this.getWorkflowKey(workflowName, runId);
-    if (!this.db.workflowRunHeaders.has(key)) return { state: {}, statePatchBytes: 0 };
+    if (!this.db.workflowRunHeaders.has(key)) return {};
     const entries = this.db.workflowRunEntries.get(key) ?? [];
     const ref = stateBaseOf(entries, at);
-    const base = ref ? this.stateOf(ref.workflowName, ref.runId, ref).state : undefined;
+    const base = ref ? this.stateOf(ref.workflowName, ref.runId, ref) : undefined;
     return materializeState(entries, { at, base });
+  }
+
+  /**
+   * Whether a run's state version is still stored: its draft entry, or for a stored version a
+   * full state or state base at or below it (a checkpoint drops the old ones unless `stateShared`).
+   * A version past the run's `lastSeq` isn't written yet, so a run can only build on state that
+   * existed before it, and state bases can't form a loop.
+   */
+  private hasStateVersion(ref: StateRef): boolean {
+    const key = this.getWorkflowKey(ref.workflowName, ref.runId);
+    const header = this.db.workflowRunHeaders.get(key);
+    if (!header || ref.seq > header.lastSeq) return false;
+    return (this.db.workflowRunEntries.get(key) ?? []).some(entry =>
+      ref.draft
+        ? entry.kind === 'state-draft' && entry.seq === ref.seq
+        : (entry.kind === 'state' || entry.kind === 'state-base') && entry.seq <= ref.seq,
+    );
   }
 
   /**
@@ -252,7 +344,7 @@ export class WorkflowsInMemory extends WorkflowsStorage {
       entries.forEach((entry, i) => {
         if (entry.kind !== 'state-base') return;
         if (entry.base.workflowName !== workflowName || entry.base.runId !== runId) return;
-        const state = cloneRunData(this.stateOf(workflowName, runId, entry.base).state);
+        const state = cloneRunData(this.stateOf(workflowName, runId, entry.base));
         entries[i] = { seq: entry.seq, kind: 'state', state };
       });
     }
@@ -266,7 +358,7 @@ export class WorkflowsInMemory extends WorkflowsStorage {
     if (!record) return null;
     const entries = this.db.workflowRunEntries.get(key) ?? [];
     const ref = stateBaseOf(entries);
-    const base = ref ? this.stateOf(ref.workflowName, ref.runId, ref).state : undefined;
+    const base = ref ? this.stateOf(ref.workflowName, ref.runId, ref) : undefined;
     return {
       workflow_name: record.workflow_name,
       run_id: record.run_id,
@@ -307,6 +399,7 @@ export class WorkflowsInMemory extends WorkflowsStorage {
       ownerId: owner.ownerId,
       leaseExpiresAt: owner.leaseExpiresAt ? new Date(owner.leaseExpiresAt) : null,
       live: !!owner.leaseExpiresAt && owner.leaseExpiresAt.getTime() > Date.now(),
+      updatedAt: new Date(owner.updatedAt),
     };
   }
 
@@ -331,10 +424,12 @@ export class WorkflowsInMemory extends WorkflowsStorage {
     if (current?.live && !force) {
       return { acquired: false, record: current };
     }
+    const now = Date.now();
     this.db.runOwners.set(runId, {
-      generation: current ? current.generation + 1 : Math.max(1, Date.now()),
+      generation: current ? current.generation + 1 : Math.max(1, now),
       ownerId,
-      leaseExpiresAt: new Date(Date.now() + leaseMs),
+      leaseExpiresAt: new Date(now + leaseMs),
+      updatedAt: new Date(now),
     });
     return { acquired: true, record: this.ownershipRecord(runId)! };
   }
@@ -344,7 +439,9 @@ export class WorkflowsInMemory extends WorkflowsStorage {
     if (!owner?.leaseExpiresAt || !matchesRunFence(owner, fence)) {
       return { renewed: false, record: this.ownershipRecord(fence.runId) };
     }
-    owner.leaseExpiresAt = new Date(Date.now() + leaseMs);
+    const now = Date.now();
+    owner.leaseExpiresAt = new Date(now + leaseMs);
+    owner.updatedAt = new Date(now);
     return { renewed: true, record: this.ownershipRecord(fence.runId)! };
   }
 
@@ -352,6 +449,7 @@ export class WorkflowsInMemory extends WorkflowsStorage {
     const owner = this.db.runOwners.get(fence.runId);
     if (!owner || !matchesRunFence(owner, fence)) return false;
     owner.leaseExpiresAt = null;
+    owner.updatedAt = new Date();
     return true;
   }
 
@@ -359,6 +457,23 @@ export class WorkflowsInMemory extends WorkflowsStorage {
     return this.ownershipRecord(runId);
   }
 
+  /** Reads every record in one pass, so the batch sees a single moment of the store. */
+  async getRunOwnerships({ runIds }: { runIds: string[] }): Promise<Map<string, RunOwnershipRecord>> {
+    const records = new Map<string, RunOwnershipRecord>();
+    for (const runId of runIds) {
+      const record = this.ownershipRecord(runId);
+      if (record) {
+        records.set(runId, record);
+      }
+    }
+
+    return records;
+  }
+
+  /**
+   * Merges one step's result into a v1 run's snapshot and returns the run's step results.
+   * Moves the run's `updatedAt`.
+   */
   async updateWorkflowResults({
     workflowName,
     runId,
@@ -405,14 +520,21 @@ export class WorkflowsInMemory extends WorkflowsStorage {
 
     const context = mergeWorkflowStepResult({ snapshot, stepId, result, requestContext, state });
 
+    // Like the persistent stores, this write moves `updatedAt`, so it tells when the run last made progress.
     this.db.workflows.set(key, {
       ...run,
       snapshot: snapshot,
+      updatedAt: new Date(),
     });
 
     return cloneRunData(context);
   }
 
+  /**
+   * Patches a run's state, v1 or storage v2. With `opts.expectedStatus`, only when the stored
+   * status matches. Returns the updated snapshot, or undefined when nothing was written. A write
+   * moves the run's `updatedAt`.
+   */
   async updateWorkflowState({
     workflowName,
     runId,
@@ -436,6 +558,7 @@ export class WorkflowsInMemory extends WorkflowsStorage {
         return;
       }
       record.header = { ...record.header, ...cloneRunData(patch) };
+      record.updatedAt = new Date();
       return cloneRunData(this.materializedRow(key)!.snapshot);
     }
     if (storageVersion === 2) {
@@ -472,7 +595,14 @@ export class WorkflowsInMemory extends WorkflowsStorage {
     snapshot = { ...snapshot, ...state };
     this.db.workflows.set(key, {
       ...run,
-      snapshot: snapshot,
+      // The engine keeps changing its routing objects after the write; a persistent store keeps
+      // them as they were when written.
+      snapshot: {
+        ...snapshot,
+        ...(state.activePaths && { activePaths: [...state.activePaths] }),
+        ...(state.activeStepsPath && { activeStepsPath: cloneRunData(state.activeStepsPath) }),
+      },
+      updatedAt: new Date(),
     });
 
     return snapshot;
@@ -486,14 +616,8 @@ export class WorkflowsInMemory extends WorkflowsStorage {
     runId: string;
   }): Promise<StoredWorkflowRunHeader | null> {
     const record = this.db.workflowRunHeaders.get(this.getWorkflowKey(workflowName, runId));
-    return record
-      ? {
-          header: cloneRunData(record.header),
-          lastSeq: record.lastSeq,
-          runToken: record.runToken,
-          startStateSeq: record.startStateSeq,
-        }
-      : null;
+    if (!record) return null;
+    return { ...storedHeader(record), ...(record.resourceId !== undefined && { resourceId: record.resourceId }) };
   }
 
   async loadWorkflowRun({
@@ -510,7 +634,6 @@ export class WorkflowsInMemory extends WorkflowsStorage {
     if (!record) return null;
 
     const latest: Map<string, any> = latestStepResults(this.db.workflowRunEntries.get(key) ?? []);
-    const { state, statePatchBytes } = this.stateOf(workflowName, runId);
 
     const steps: StoredWorkflowRun['steps'] = {};
     const summarizedStepIds: string[] = [];
@@ -525,12 +648,8 @@ export class WorkflowsInMemory extends WorkflowsStorage {
       }
     }
     return {
-      header: cloneRunData(record.header),
-      lastSeq: record.lastSeq,
-      runToken: record.runToken,
-      startStateSeq: record.startStateSeq,
-      state: cloneRunData(state),
-      statePatchBytes,
+      ...storedHeader(record),
+      state: cloneRunData(this.stateOf(workflowName, runId)),
       steps,
       summarizedStepIds,
     };
@@ -540,12 +659,14 @@ export class WorkflowsInMemory extends WorkflowsStorage {
     workflowName,
     runId,
     stepIds,
+    upToSeq,
     expectedLastSeq,
     expectedRunToken,
   }: {
     workflowName: string;
     runId: string;
     stepIds: string[];
+    upToSeq?: number;
     expectedLastSeq?: number;
     expectedRunToken?: string;
   }): Promise<Record<string, StepResult<any, any, any, any>> | null> {
@@ -557,11 +678,38 @@ export class WorkflowsInMemory extends WorkflowsStorage {
       (expectedRunToken !== undefined && record.runToken !== expectedRunToken)
     )
       return null;
-    const entries = this.db.workflowRunEntries.get(key) ?? [];
+    let entries = this.db.workflowRunEntries.get(key) ?? [];
+    if (upToSeq !== undefined) entries = entries.filter(entry => entry.seq <= upToSeq);
     const steps = Object.fromEntries(latestStepResults(entries, new Set(stepIds)));
     return cloneRunData(steps as Record<string, StepResult<any, any, any, any>>);
   }
 
+  /** One method body with no awaits, so no write lands between the header and the step read. */
+  async loadWorkflowRunStep({
+    workflowName,
+    runId,
+    stepId,
+  }: {
+    workflowName: string;
+    runId: string;
+    stepId: string;
+  }): Promise<(StoredWorkflowRunHeader & { steps: Record<string, StepResult<any, any, any, any>> }) | null> {
+    const key = this.getWorkflowKey(workflowName, runId);
+    const record = this.db.workflowRunHeaders.get(key);
+    if (!record) return null;
+    const steps = Object.fromEntries(latestStepResults(this.db.workflowRunEntries.get(key) ?? [], new Set([stepId])));
+    return {
+      ...storedHeader(record),
+      ...(record.resourceId !== undefined && { resourceId: record.resourceId }),
+      steps: cloneRunData(steps as Record<string, StepResult<any, any, any, any>>),
+    };
+  }
+
+  /**
+   * Patches a storage v2 run's header. With `opts.expectedStatus`, only when the stored status
+   * matches. Returns the updated header, or undefined when the run isn't stored or the status
+   * didn't match. A write moves the run's `updatedAt`.
+   */
   async updateWorkflowRunHeader({
     workflowName,
     runId,
@@ -579,12 +727,8 @@ export class WorkflowsInMemory extends WorkflowsStorage {
     const { expectedStatus, ...patch } = opts;
     if (!matchesExpectedWorkflowStatus(record.header.status, expectedStatus)) return;
     record.header = { ...record.header, ...cloneRunData(patch) };
-    return {
-      header: cloneRunData(record.header),
-      lastSeq: record.lastSeq,
-      runToken: record.runToken,
-      startStateSeq: record.startStateSeq,
-    };
+    record.updatedAt = new Date();
+    return storedHeader(record);
   }
 
   async writeWorkflowRunCheckpoint(args: {
@@ -600,37 +744,117 @@ export class WorkflowsInMemory extends WorkflowsStorage {
     expectedStatus?: WorkflowRunStatus | WorkflowRunStatus[];
   }): Promise<{ lastSeq: number; runToken?: string } | null> {
     this.assertFence(args.fence, args.runId, 'writeWorkflowRunCheckpoint');
-    return this.writeRunEntries({ ...args, append: false });
+    const record = this.writeRunEntries({ ...args, append: false });
+    return record && { lastSeq: record.lastSeq, runToken: record.runToken };
   }
 
-  async appendWorkflowRunEntries(args: {
+  async appendWorkflowRunEntries(
+    args: {
+      workflowName: string;
+      runId: string;
+      steps: Record<string, StepResult<any, any, any, any>>;
+      stepPatches?: Record<string, StatePatchOp[]>;
+      state?: Record<string, any>;
+      statePatch?: StatePatchOp[];
+      startStateSeq?: number;
+      fence?: RunFence;
+      expectedStatus?: WorkflowRunStatus | WorkflowRunStatus[];
+    } & WorkflowRunAppendHeader,
+  ): Promise<WorkflowRunAppendResult | null> {
+    this.assertFence(args.fence, args.runId, 'appendWorkflowRunEntries');
+    const { headerPatch, ...write } = args;
+    if (headerPatch && write.header) throw new Error('A header patch applies to header-less appends');
+    const record = this.writeRunEntries({ ...write, append: true });
+    if (!record) return null;
+    const { lastSeq, runToken } = record;
+    // Applied before the next await, so no other write lands between the append and the patch.
+    let patched: Pick<WorkflowRunAppendResult, 'headerApplied' | 'header'> = {};
+    if (headerPatch) {
+      const { expectedStatus, ...patch } = headerPatch;
+      const headerApplied = matchesExpectedWorkflowStatus(record.header.status, expectedStatus);
+      if (headerApplied) record.header = { ...record.header, ...cloneRunData(patch) };
+      patched = { headerApplied, header: cloneRunData(record.header) };
+    }
+    if (!write.header) {
+      await this.checkpointStateIfDue({ workflowName: args.workflowName, runId: args.runId, columns: { ...record } });
+    }
+    return { lastSeq, runToken, ...patched };
+  }
+
+  async mergeWorkflowRunStepResult({
+    workflowName,
+    runId,
+    stepId,
+    result,
+    requestContext,
+    statePatch,
+    fence,
+  }: {
     workflowName: string;
     runId: string;
-    resourceId?: string;
-    header: WorkflowRunHeader;
-    steps: Record<string, StepResult<any, any, any, any>>;
-    stepPatches?: Record<string, StatePatchOp[]>;
-    state?: Record<string, any>;
+    stepId: string;
+    result: StepResult<any, any, any, any>;
+    requestContext?: Record<string, any>;
     statePatch?: StatePatchOp[];
-    startStateSeq?: number;
     fence?: RunFence;
-    expectedStatus?: WorkflowRunStatus | WorkflowRunStatus[];
-  }): Promise<{ lastSeq: number; runToken?: string } | null> {
-    this.assertFence(args.fence, args.runId, 'appendWorkflowRunEntries');
-    return this.writeRunEntries({ ...args, append: true });
+  }): Promise<{ lastSeq: number; result: StepResult<any, any, any, any> } | null> {
+    this.assertFence(fence, runId, 'mergeWorkflowRunStepResult');
+    const key = this.getWorkflowKey(workflowName, runId);
+    if (!this.db.workflowRunHeaders.has(key)) return null;
+    const existing = latestStepResults(this.db.workflowRunEntries.get(key) ?? [], new Set([stepId])).get(stepId) as
+      | StepResult<any, any, any, any>
+      | undefined;
+    const merged = cloneRunData(mergeStepResult(existing, result));
+    // Reads and writes without awaiting in between, so concurrent merges into one step serialize.
+    const record = this.writeRunEntries({
+      workflowName,
+      runId,
+      steps: { [stepId]: merged },
+      statePatch,
+      requestContext,
+      append: true,
+    })!;
+    const { lastSeq } = record;
+    await this.checkpointStateIfDue({ workflowName, runId, columns: { ...record } });
+    return { lastSeq, result: cloneRunData(merged) };
   }
 
   async loadWorkflowRunState({
     workflowName,
     runId,
     seq,
+    keys,
   }: {
     workflowName: string;
     runId: string;
-    seq: number;
+    seq?: number;
+    keys?: string[];
   }): Promise<Record<string, any> | null> {
     if (!this.db.workflowRunHeaders.has(this.getWorkflowKey(workflowName, runId))) return null;
-    return cloneRunData(this.stateOf(workflowName, runId, { seq }).state);
+    const state = this.stateOf(workflowName, runId, seq === undefined ? undefined : { seq });
+    // Clone only the picked keys, never the ones left out.
+    return cloneRunData(pickStateKeys(state, keys));
+  }
+
+  protected async writeStateCheckpoint({
+    workflowName,
+    runId,
+    stateSeq,
+    state,
+  }: {
+    workflowName: string;
+    runId: string;
+    stateSeq: number;
+    state: Record<string, any>;
+  }): Promise<void> {
+    const key = this.getWorkflowKey(workflowName, runId);
+    const record = this.db.workflowRunHeaders.get(key);
+    if (record?.stateSeq !== stateSeq) return;
+    const seq = ++record.lastSeq;
+    const entries = this.db.workflowRunEntries.get(key) ?? [];
+    entries.push({ seq, kind: 'state', state: storedJson(state) });
+    this.db.workflowRunEntries.set(key, entries);
+    Object.assign(record, applyStateColumnsWrite(record, stateColumnsWrite({ state }, false), seq));
   }
 
   async appendWorkflowRunStateDraft(
@@ -648,25 +872,63 @@ export class WorkflowsInMemory extends WorkflowsStorage {
     const entries = this.db.workflowRunEntries.get(key) ?? [];
     entries.push(
       'state' in args
-        ? { seq, kind: 'state-draft', state: cloneRunData(args.state) }
-        : { seq, kind: 'state-draft', on: { ...args.on }, ops: cloneRunData(args.ops) },
+        ? { seq, kind: 'state-draft', state: storedJson(args.state) }
+        : { seq, kind: 'state-draft', on: { ...args.on }, ops: storedJson(args.ops) },
     );
     this.db.workflowRunEntries.set(key, entries);
     return { seq };
   }
 
+  async dropUnusedStateEntries({
+    workflowName,
+    runId,
+    expectedLastSeq,
+    expectedRunToken,
+    protectDraftSeqs,
+  }: {
+    workflowName: string;
+    runId: string;
+    expectedLastSeq: number;
+    expectedRunToken?: string;
+    protectDraftSeqs?: readonly number[];
+  }): Promise<void> {
+    const key = this.getWorkflowKey(workflowName, runId);
+    const record = this.db.workflowRunHeaders.get(key);
+    if (!record || record.lastSeq !== expectedLastSeq) return;
+    if (expectedRunToken !== undefined && record.runToken !== expectedRunToken) return;
+    // A protected draft counts as referenced: its child's linking write may not have landed yet.
+    const refs: StateVersion[] = (protectDraftSeqs ?? []).map(seq => ({ seq, draft: true }));
+    for (const entries of this.db.workflowRunEntries.values()) {
+      for (const entry of entries) {
+        if (entry.kind === 'state-base' && entry.base.workflowName === workflowName && entry.base.runId === runId) {
+          refs.push(entry.base);
+        }
+      }
+    }
+    const entries = this.db.workflowRunEntries.get(key) ?? [];
+    const unused = new Set(unusedStateEntries(entries, record.startStateSeq, refs));
+    if (unused.size)
+      this.db.workflowRunEntries.set(
+        key,
+        entries.filter(entry => !unused.has(entry.seq)),
+      );
+  }
+
   /**
-   * Writes the header and one entry per step and step patch, then the state, state base or state
-   * patch. A checkpoint first drops the old step entries and starts the state over (`{}` when it
-   * carries none). It drops the old state entries too, unless another run's state builds on this
-   * run's (`stateShared`), which can name an earlier version. Writes nothing, returning null, when
-   * the stored run's status doesn't match `expectedStatus`.
+   * Writes the header (or with none, merges `requestContext` into the stored one) and one entry per
+   * step and step patch, then the state, state base or state patch. A checkpoint first drops the old
+   * step entries and starts the state over (`{}` when it carries none). It drops the old state
+   * entries too, unless another run's state builds on this run's (`stateShared`), which can name an
+   * earlier version. Returns the stored record. Writes nothing, returning null, without a header
+   * when the run isn't stored, or when the stored run's status doesn't match `expectedStatus`.
+   * Throws when the state base isn't stored.
    */
   private writeRunEntries({
     workflowName,
     runId,
     resourceId,
     header,
+    requestContext,
     steps,
     stepPatches,
     state,
@@ -678,8 +940,6 @@ export class WorkflowsInMemory extends WorkflowsStorage {
   }: {
     workflowName: string;
     runId: string;
-    resourceId?: string;
-    header: WorkflowRunHeader;
     steps: Record<string, StepResult<any, any, any, any>>;
     stepPatches?: Record<string, StatePatchOp[]>;
     state?: Record<string, any>;
@@ -688,42 +948,83 @@ export class WorkflowsInMemory extends WorkflowsStorage {
     startStateSeq?: number;
     expectedStatus?: WorkflowRunStatus | WorkflowRunStatus[];
     append: boolean;
-  }): { lastSeq: number; runToken: string } | null {
+  } & WorkflowRunAppendHeader) {
     const key = this.getWorkflowKey(workflowName, runId);
     const existing = this.db.workflowRunHeaders.get(key);
+    if (!existing && !header) return null;
     if (existing && !matchesExpectedWorkflowStatus(existing.header.status, expectedStatus)) return null;
+    if (state === undefined && stateBase !== undefined && !this.hasStateVersion(stateBase)) {
+      throw new Error(
+        `Workflow run ${workflowName}/${runId} builds on state version ${stateBase.seq} of ${stateBase.workflowName}/${stateBase.runId}, which is not stored`,
+      );
+    }
     const now = new Date();
     let seq = existing?.lastSeq ?? 0;
     const previous = this.db.workflowRunEntries.get(key) ?? [];
-    const entries: WorkflowRunEntry[] = append
-      ? previous
+    // An appended step entry replaces the step's earlier entries, so they are deleted; it keeps the
+    // step's first-write position as `firstSeq`.
+    const firstSeqs = new Map<string, number>();
+    const kept: WorkflowRunEntry[] = append
+      ? previous.filter(entry => {
+          if ((entry.kind !== 'step' && entry.kind !== 'step-patch') || !Object.hasOwn(steps, entry.stepId))
+            return true;
+          if (entry.kind === 'step') {
+            firstSeqs.set(entry.stepId, Math.min(entry.firstSeq ?? entry.seq, firstSeqs.get(entry.stepId) ?? Infinity));
+          }
+          return false;
+        })
       : existing?.stateShared
         ? previous.filter(entry => entry.kind !== 'step' && entry.kind !== 'step-patch')
         : [];
+    // Build the new entries, the header and the state columns before storing any of them: cloning a
+    // step result or serializing the state or a patch can throw, and a throw must not leave the
+    // journal holding entries the header doesn't count, whose sequence numbers the next append
+    // would hand out again.
+    const added: WorkflowRunEntry[] = [];
     for (const [stepId, result] of Object.entries(steps)) {
-      entries.push({ seq: ++seq, kind: 'step', stepId, result: cloneRunData(result) });
+      const firstSeq = firstSeqs.get(stepId);
+      added.push({
+        seq: ++seq,
+        kind: 'step',
+        stepId,
+        result: cloneRunData(result),
+        ...(firstSeq !== undefined && { firstSeq }),
+      });
     }
     for (const [stepId, ops] of Object.entries(stepPatches ?? {})) {
-      entries.push({ seq: ++seq, kind: 'step-patch', stepId, ops: cloneRunData(ops) });
+      added.push({ seq: ++seq, kind: 'step-patch', stepId, ops: cloneRunData(ops) });
     }
+    let sharedBase: ReturnType<InMemoryDB['workflowRunHeaders']['get']>;
     if (state !== undefined) {
-      entries.push({ seq: ++seq, kind: 'state', state: cloneRunData(state) });
+      added.push({ seq: ++seq, kind: 'state', state: storedJson(state) });
     } else if (stateBase !== undefined) {
-      entries.push({ seq: ++seq, kind: 'state-base', base: { ...stateBase } });
-      const base = this.db.workflowRunHeaders.get(this.getWorkflowKey(stateBase.workflowName, stateBase.runId));
-      if (base) base.stateShared = true;
+      added.push({ seq: ++seq, kind: 'state-base', base: { ...stateBase } });
+      sharedBase = this.db.workflowRunHeaders.get(this.getWorkflowKey(stateBase.workflowName, stateBase.runId));
     } else if (!append) {
-      entries.push({ seq: ++seq, kind: 'state', state: {} });
+      added.push({ seq: ++seq, kind: 'state', state: {} });
     }
     if (state === undefined && statePatch !== undefined) {
-      entries.push({ seq: ++seq, kind: 'state-patch', ops: cloneRunData(statePatch) });
+      added.push({ seq: ++seq, kind: 'state-patch', ops: storedJson(statePatch) });
     }
+    const storedHeader = header
+      ? storedRunHeader(header)
+      : {
+          ...existing!.header,
+          ...(requestContext && {
+            requestContext: { ...existing!.header.requestContext, ...storedJson(requestContext) },
+          }),
+        };
+    const stateColumns = applyStateColumnsWrite(
+      existing,
+      stateColumnsWrite({ state, stateBase, statePatch }, !append),
+      seq,
+    );
     const runToken = existing?.runToken ?? randomUUID();
-    this.db.workflowRunHeaders.set(key, {
+    const record = {
       workflow_name: workflowName,
       run_id: runId,
       resourceId: resourceId ?? existing?.resourceId,
-      header: cloneRunData(header),
+      header: storedHeader,
       lastSeq: seq,
       runToken,
       // A checkpoint's state entries come last, so its start state is the state as of its last entry.
@@ -731,9 +1032,13 @@ export class WorkflowsInMemory extends WorkflowsStorage {
       stateShared: existing?.stateShared,
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
-    });
-    this.db.workflowRunEntries.set(key, entries);
-    return { lastSeq: seq, runToken };
+      ...stateColumns,
+    };
+    kept.push(...added);
+    if (sharedBase) sharedBase.stateShared = true;
+    this.db.workflowRunHeaders.set(key, record);
+    this.db.workflowRunEntries.set(key, kept);
+    return record;
   }
 
   async persistWorkflowSnapshot({
@@ -783,14 +1088,19 @@ export class WorkflowsInMemory extends WorkflowsStorage {
   async loadWorkflowRunStatus({
     workflowName,
     runId,
+    storageVersion,
   }: {
     workflowName: string;
     runId: string;
+    /** @experimental Limits the lookup to one store, as on `loadWorkflowSnapshot`. */
+    storageVersion?: 1 | 2;
   }): Promise<WorkflowRunStatus | null> {
     const key = this.getWorkflowKey(workflowName, runId);
     // Looks in both stores, storage v2 first, as `loadWorkflowSnapshot` does.
-    const record = this.db.workflowRunHeaders.get(key);
-    if (record) return record.header.status ?? null;
+    if (storageVersion !== 1) {
+      const record = this.db.workflowRunHeaders.get(key);
+      if (record || storageVersion === 2) return record?.header.status ?? null;
+    }
     const run = this.db.workflows.get(key);
     return run?.snapshot ? (this.snapshotStatus(run) ?? null) : null;
   }
@@ -825,6 +1135,10 @@ export class WorkflowsInMemory extends WorkflowsStorage {
     return snapshot ? cloneRunData(snapshot) : null;
   }
 
+  /**
+   * Lists v1 and v2 runs, newest first. With `summary`, each returned snapshot keeps only its
+   * status, timestamp and parent run, and the stored snapshot is not cloned.
+   */
   async listWorkflowRuns({
     workflowName,
     fromDate,
@@ -834,6 +1148,7 @@ export class WorkflowsInMemory extends WorkflowsStorage {
     resourceId,
     threadId,
     status,
+    summary,
   }: StorageListWorkflowRunsInput = {}): Promise<WorkflowRuns> {
     if (page !== undefined && page < 0) {
       throw new Error('page must be >= 0');
@@ -910,16 +1225,26 @@ export class WorkflowsInMemory extends WorkflowsStorage {
       runs = runs.slice(start, end);
     }
 
-    // Deserialize snapshot if it's a string
-    const parsedRuns = runs.map((run: any) => ({
-      ...run,
-      snapshot: typeof run.snapshot === 'string' ? JSON.parse(run.snapshot) : cloneRunData(run.snapshot),
-      createdAt: new Date(run.createdAt),
-      updatedAt: new Date(run.updatedAt),
-      runId: run.run_id,
-      workflowName: run.workflow_name,
-      resourceId: run.resourceId,
-    }));
+    const parsedRuns = runs.map((run: any) => {
+      // A parsed string is already a copy; a stored object is cloned unless summary mode reduces
+      // it. The reduction comes last because the status and thread filters read the full snapshot.
+      let snapshot = typeof run.snapshot === 'string' ? JSON.parse(run.snapshot) : run.snapshot;
+      if (summary) {
+        snapshot = summarySnapshot(snapshot);
+      } else if (typeof run.snapshot !== 'string') {
+        snapshot = cloneRunData(snapshot);
+      }
+
+      return {
+        ...run,
+        snapshot,
+        createdAt: new Date(run.createdAt),
+        updatedAt: new Date(run.updatedAt),
+        runId: run.run_id,
+        workflowName: run.workflow_name,
+        resourceId: run.resourceId,
+      };
+    });
 
     return { runs: parsedRuns as WorkflowRun[], total };
   }
@@ -956,19 +1281,45 @@ export class WorkflowsInMemory extends WorkflowsStorage {
     return parsedRun as WorkflowRun;
   }
 
+  supportsGuardedRunDeletes(): boolean {
+    return true;
+  }
+
   async deleteWorkflowRunById({
     runId,
     workflowName,
+    storageVersion,
     fence,
+    expectedStatus,
+    expectedGuardedOnlySnapshotId,
   }: {
     runId: string;
     workflowName: string;
+    storageVersion?: 1 | 2;
     fence?: RunFence;
+    expectedStatus?: WorkflowRunStatus | WorkflowRunStatus[];
+    expectedGuardedOnlySnapshotId?: string;
   }): Promise<void> {
     this.assertFence(fence, runId, 'deleteWorkflowRunById');
     const key = this.getWorkflowKey(workflowName, runId);
+    if (expectedStatus !== undefined || expectedGuardedOnlySnapshotId !== undefined) {
+      const header = storageVersion === 1 ? undefined : this.db.workflowRunHeaders.get(key)?.header;
+      const stored = storageVersion === 2 ? undefined : this.db.workflows.get(key)?.snapshot;
+      const snapshot = typeof stored === 'string' ? (JSON.parse(stored) as WorkflowRunState) : stored;
+      for (const record of [header, snapshot]) {
+        if (!record) continue;
+        if (expectedStatus !== undefined && !matchesExpectedWorkflowStatus(record.status, expectedStatus)) return;
+        if (
+          expectedGuardedOnlySnapshotId !== undefined &&
+          record.guardedOnlySnapshotId !== expectedGuardedOnlySnapshotId
+        ) {
+          return;
+        }
+      }
+    }
+    if (storageVersion !== 2) this.db.workflows.delete(key);
+    if (storageVersion === 1) return;
     this.detachStateChildren(workflowName, runId);
-    this.db.workflows.delete(key);
     this.db.workflowRunHeaders.delete(key);
     this.db.workflowRunEntries.delete(key);
   }

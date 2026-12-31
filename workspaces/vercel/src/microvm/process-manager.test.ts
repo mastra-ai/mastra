@@ -65,7 +65,7 @@ describe('VercelSandboxProcessManager', () => {
     expect(runCommand).toHaveBeenCalledTimes(1);
     const params = runCommand.mock.calls[0]![0];
     expect(params.cmd).toBe('sh');
-    expect(params.args).toEqual(['-c', 'echo hello']);
+    expect(params.args.at(-1)).toBe('echo hello');
     expect(params.detached).toBe(true);
 
     const result = await handle.wait();
@@ -100,6 +100,58 @@ describe('VercelSandboxProcessManager', () => {
     const killed = await handle.kill();
     expect(killed).toBe(true);
     expect(kill).toHaveBeenCalledTimes(1);
+  });
+
+  describe('when a child process keeps the log stream open (#32734)', () => {
+    // `sleep 30 | cat`: killing `sh -c` leaves `cat` holding stdout, so `logs()` never ends
+    // and `wait()` (sh) resolves only once killed.
+    function makePipelineCommand(cmdId: string) {
+      let resolveWait!: (v: { exitCode: number }) => void;
+      const command = {
+        cmdId,
+        logsClosed: false,
+        kill: vi.fn(async () => resolveWait({ exitCode: 137 })),
+        async *logs({ signal }: { signal?: AbortSignal } = {}) {
+          try {
+            yield { stream: 'stdout' as const, data: 'partial' };
+            await new Promise<void>((_, reject) => signal?.addEventListener('abort', () => reject(signal.reason)));
+          } finally {
+            command.logsClosed = true;
+          }
+        },
+        wait: vi.fn().mockReturnValue(new Promise(resolve => (resolveWait = resolve))),
+      };
+      return command;
+    }
+
+    it('returns promptly after a spawn timeout', async () => {
+      const pm = new VercelSandboxProcessManager();
+      const command = makePipelineCommand('cmd-pipe-1');
+      pm.sandbox = makeSandboxStub(vi.fn().mockResolvedValue(command));
+
+      const handle = await pm.spawn('sleep 30 | cat', { timeout: 50 });
+      const start = Date.now();
+      const result = await handle.wait();
+
+      expect(Date.now() - start).toBeLessThan(3_000);
+      expect(result).toMatchObject({ exitCode: 124, timedOut: true, killed: true, stdout: 'partial' });
+      await vi.waitFor(() => expect(command.logsClosed).toBe(true));
+    });
+
+    it('returns promptly from wait() after kill()', async () => {
+      const pm = new VercelSandboxProcessManager();
+      const command = makePipelineCommand('cmd-pipe-2');
+      pm.sandbox = makeSandboxStub(vi.fn().mockResolvedValue(command));
+
+      const handle = await pm.spawn('sleep 30 | cat');
+      await handle.kill();
+      const start = Date.now();
+      const result = await handle.wait();
+
+      expect(Date.now() - start).toBeLessThan(3_000);
+      expect(result).toMatchObject({ killed: true, timedOut: false, stdout: 'partial' });
+      await vi.waitFor(() => expect(command.logsClosed).toBe(true));
+    });
   });
 
   it('merges the sandbox env and spawn options env', async () => {

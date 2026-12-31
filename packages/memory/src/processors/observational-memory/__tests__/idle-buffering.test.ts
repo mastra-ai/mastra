@@ -78,7 +78,8 @@ function createMockOM(opts: { asyncEnabled: boolean; bufferOnIdle?: boolean; uno
     },
     getObservationConfig: vi.fn(() => ({ bufferOnIdle: opts.bufferOnIdle ?? true })),
     getOrCreateRecord: vi.fn(async () => record),
-    getUnobservedMessages: vi.fn(() => opts.unobservedMessages ?? []),
+    getUnobservedMessages: vi.fn((..._args: unknown[]) => opts.unobservedMessages ?? []),
+    getBoundaryCursor: vi.fn(async () => ({ createdAt: '2026-01-01T00:00:00.000Z', id: 'cursor-msg' })),
     persistMessages: vi.fn(async () => {}),
     buffer: vi.fn(async () => ({ buffered: true, record })),
     trackBackgroundWork: vi.fn(<T>(work: Promise<T>) => work),
@@ -160,8 +161,16 @@ describe('turn.end() idle buffering', () => {
     await turn.end(finalMessageList);
 
     expect(mockOM.persistMessages).toHaveBeenCalledTimes(1);
-    expect(mockOM.persistMessages).toHaveBeenCalledWith(finalMessageList.get.response.db(), threadId, resourceId);
-    expect(mockOM.getUnobservedMessages).toHaveBeenCalledWith(finalMessageList.get.all.db(), mockOM._mockRecord);
+    expect(mockOM.persistMessages).toHaveBeenCalledWith(
+      finalMessageList.get.response.db(),
+      threadId,
+      resourceId,
+      new Set(),
+      ['final-response'],
+    );
+    expect(mockOM.getUnobservedMessages).toHaveBeenCalledWith(finalMessageList.get.all.db(), mockOM._mockRecord, {
+      fallbackCursor: { createdAt: '2026-01-01T00:00:00.000Z', id: 'cursor-msg' },
+    });
     expect(mockOM.buffer).toHaveBeenCalledWith(
       expect.objectContaining({ messages: finalMessageList.get.response.db() }),
     );
@@ -359,7 +368,13 @@ describe('turn.end() idle buffering', () => {
     await turn.end();
 
     expect(mockOM.persistMessages).toHaveBeenCalledTimes(1);
-    expect(mockOM.persistMessages).toHaveBeenCalledWith([...unsavedInput, ...unsavedOutput], threadId, resourceId);
+    expect(mockOM.persistMessages).toHaveBeenCalledWith(
+      [...unsavedInput, ...unsavedOutput],
+      threadId,
+      resourceId,
+      new Set(),
+      ['unsaved-2'],
+    );
     expect(mockOM.buffer).toHaveBeenCalledTimes(1);
   });
 
@@ -448,7 +463,13 @@ describe('22573 idle', () => {
       const turn = new ObservationTurn({ om: mockOM as any, threadId: 'idle-buffer-thread', messageList: list });
       await turn.start();
       await turn.end();
-      expect(mockOM.persistMessages).toHaveBeenCalledWith(list.get.all.db(), 'idle-buffer-thread', undefined);
+      expect(mockOM.persistMessages).toHaveBeenCalledWith(
+        list.get.all.db(),
+        'idle-buffer-thread',
+        undefined,
+        new Set(),
+        [],
+      );
       if (expected) {
         expect(mockOM.buffer).toHaveBeenCalledWith(expect.objectContaining({ messages: messages.slice(0, expected) }));
       } else {
@@ -486,6 +507,8 @@ describe('22573 idle', () => {
             list.get.all.db(),
             'idle-buffer-thread',
             'idle-buffer-resource',
+            new Set(),
+            source === 'response' ? [message.id] : [],
           );
         }
         expect(mockOM.buffer).not.toHaveBeenCalled();

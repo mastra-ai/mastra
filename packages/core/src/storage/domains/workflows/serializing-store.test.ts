@@ -87,7 +87,7 @@ describe('serializing workflow storage', () => {
     const { store, inspect } = createSerializingStore();
     const workflows = (await store.getStore('workflows'))!;
     await workflows.persistWorkflowSnapshot({ ...target, snapshot: createEmptyWorkflowSnapshot(target.runId) });
-    // BigInt exercises mergeWorkflowStepResult's raw-context fallback rather than its JSON-cloned return.
+    // BigInt has no JSON form: the returned context must not go through JSON.
     const output = { date: new Date(0), optional: undefined, error: new Error('hidden'), count: 42n };
     const context = await workflows.updateWorkflowResults({
       ...target,

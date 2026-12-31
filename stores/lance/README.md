@@ -1,6 +1,8 @@
 # @mastra/lance
 
-`@mastra/lance` provides Mastra storage and vector search backed by the embedded LanceDB database. Use it when you want local, file-based persistence and semantic search without operating a separate database service.
+Vector search and storage for scores and background tasks in LanceDB, an embedded database that needs no server.
+
+> **Deprecated:** Storing memory and workflows in LanceDB. Use [another storage](https://mastra.ai/reference/storage/compatibility) for them instead.
 
 ## Installation
 
