@@ -70,6 +70,13 @@ export class StoredThreadHold implements ThreadHold {
     return status === 'suspended' || status === 'waiting' ? { runId, status } : undefined;
   }
 
+  async parkedRun(): Promise<string | undefined> {
+    const { store, thread } = this.options;
+    const { threadId, resourceId } = thread;
+    const [stored, holder] = await Promise.all([store.getThreadById({ threadId }), this.#readHolder()]);
+    return stored?.resourceId === resourceId && holder?.status === 'suspended' ? holder.runId : undefined;
+  }
+
   async runToStop(): Promise<string | undefined> {
     const { runtime, thread, store } = this.options;
     const { pubsub, threadId, resourceId } = thread;

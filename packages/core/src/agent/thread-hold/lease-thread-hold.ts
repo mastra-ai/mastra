@@ -26,6 +26,10 @@ export class LeaseThreadHold implements ThreadHold {
     return runtime.getThreadLeaseOwnerRunId(thread.pubsub, thread);
   }
 
+  async parkedRun() {
+    return undefined;
+  }
+
   holdsThread(run: AnnouncedRun): Promise<boolean> {
     const { runtime, thread, agent } = this.options;
     const { runId } = run;

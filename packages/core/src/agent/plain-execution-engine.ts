@@ -239,21 +239,21 @@ export class PlainAgentExecutionEngine extends AgentExecutionEngine {
     });
   }
 
+  async isRunParked(runId: string): Promise<boolean> {
+    const workflowsStore = await this.workflowsStore(this.mastra);
+    const status = await workflowsStore?.loadWorkflowRunStatus({ workflowName: AGENTIC_LOOP_WORKFLOW_ID, runId });
+    return status === 'suspended';
+  }
+
   /** As `claimRun`, for a resume. Rejects with `AGENT_RESUME_ALREADY_CLAIMED` when another resume has the run. */
   async claimParkedRun(
     logger: IMastraLogger,
     resume: { agentName: string; method: string; runId: string; toolCallId?: string },
   ): Promise<ExecutionFence> {
     const { runId } = resume;
-    const workflowsStore = await this.workflowsStore(this.mastra);
-    // A run that just parked still has its claim for a moment. Another resume changes its status first.
-    const isStillParked = async () => {
-      const status = await workflowsStore?.loadWorkflowRunStatus({ workflowName: AGENTIC_LOOP_WORKFLOW_ID, runId });
-      return status === 'suspended';
-    };
-
     try {
-      return await this.claimRun(runId, logger, isStillParked);
+      // A run that just parked still has its claim for a moment. Another resume changes its status first.
+      return await this.claimRun(runId, logger, () => this.isRunParked(runId));
     } catch (error) {
       const isTaken = error instanceof MastraError && error.id === EXECUTION_CONFLICT_ERROR_ID;
       throw isTaken ? alreadyClaimedResumeError(resume) : error;

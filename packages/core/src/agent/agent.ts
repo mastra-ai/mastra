@@ -11176,7 +11176,6 @@ export class Agent<
 
   /** @internal Abort the thread's run even when another process executes it, reporting whether one was asked to stop. */
   async __abortThreadStreamAcrossProcesses(options: AgentAbortThreadOptions): Promise<boolean> {
-    if (!this.#engine().abortsRemoteExecutors) return this.abortThreadStream(options);
     const { stopped, pending } = this.#stopThread(options);
     return pending ?? stopped;
   }
@@ -11198,7 +11197,8 @@ export class Agent<
       return { stopped: true, pending: this.#stopReplyBefore(entering, options, untilIdle) };
     }
 
-    if (!this.#engine().abortsRemoteExecutors) return { stopped };
+    const mayRunElsewhere = this.#engine().abortsRemoteExecutors || this.__findThreadStore() !== undefined;
+    if (!mayRunElsewhere) return { stopped };
     // Named, so that the stop never hits the run here that gets the thread once the awaited one ends.
     const expectedRunId = options.expectedRunId ?? entering?.waitsFor;
     return { stopped, pending: this.#stopThreadHolder({ ...options, expectedRunId }) };
@@ -11257,10 +11257,89 @@ export class Agent<
   /** Stops the run that holds the thread, even when this process has no thread subscription. */
   async #stopThreadHolder(options: AgentAbortThreadOptions): Promise<boolean> {
     const runId = await this.#runToStop(options);
-    if (!runId) return false;
+    // One that is parked needs no server that hears of the stop.
+    if (!runId) return this.#cancelRunParkedElsewhere(options);
     // Never stop a successor run the caller didn't mean (#24422).
     if (options.expectedRunId !== undefined && options.expectedRunId !== runId) return false;
-    return this.#requestRunStop(runId, options);
+    await this.#requestRunStop(runId, options);
+    await this.#cancelRunParkedElsewhere({ ...options, expectedRunId: runId });
+    return true;
+  }
+
+  /**
+   * Cancels a plain run that is parked on a thread in storage. Its server may be gone, so nobody else would do it.
+   * Resolves whether there was one.
+   */
+  async #cancelRunParkedElsewhere(options: AgentAbortThreadOptions): Promise<boolean> {
+    const { threadId, resourceId, expectedRunId, clearPendingSignals } = options;
+    const requestContext = options.requestContext ?? new RequestContext();
+    const hold = this.#engine().durable
+      ? undefined
+      : await this.#findStoredHold({ threadId, resourceId, requestContext });
+    if (!hold?.signalsStore) return false;
+    // Its own server may be closing it right now, and the thread doesn't show it as parked then.
+    const isParked = expectedRunId !== undefined && (await this.#plainEngine().isRunParked(expectedRunId));
+    const runId = isParked ? expectedRunId : await hold.parkedRun();
+    if (!runId || (expectedRunId !== undefined && expectedRunId !== runId)) return false;
+
+    const { store } = hold.signalsStore;
+    const cancelled = await this.#closeParkedPlainRun(runId, hold, async () => {
+      await this.#deleteAbortedSuspendedRun(runId, undefined, { threadId, resourceId });
+      if (!clearPendingSignals) return;
+      const waiting = await store.listPendingSignals({ threadId });
+      await store.cancelPendingSignals({ threadId, ids: waiting.map(({ id }) => id) });
+    });
+    if (!cancelled) {
+      // Its own server was faster, or an approval was. Then it works again.
+      await this.requestRemoteAbort(runId);
+      return true;
+    }
+
+    const agent = this as unknown as Agent<any, any, any, any>;
+    const run = { runId, threadId, resourceId, agent, hold };
+    await agentThreadStreamRuntime.afterParkedRunCancelled(run, this.getPubSub());
+    return true;
+  }
+
+  /**
+   * Gives back the thread of a parked plain run, under the run's claim, so that no approval gets in between.
+   * `whileParked` is skipped when the run is not parked any more. Resolves `false` while an approval has the run.
+   */
+  async #closeParkedPlainRun(
+    runId: string,
+    hold: ThreadHold,
+    whileParked: () => Promise<unknown> = async () => {},
+  ): Promise<boolean> {
+    const engine = this.#plainEngine();
+    let fence: ExecutionFence;
+    try {
+      fence = await engine.claimParkedRun(this.logger, { agentName: this.name, method: 'abort', runId });
+    } catch (error) {
+      if (error instanceof MastraError && error.id === 'AGENT_RESUME_ALREADY_CLAIMED') return false;
+      throw error;
+    }
+
+    const parkedRun = await this.#createStoredRun(hold, fence, {});
+    return parkedRun.closeParked(async () => {
+      if (await engine.isRunParked(runId)) await whileParked();
+    });
+  }
+
+  /** For a parked run that a stop ends here. An approval on another server that was faster is stopped there. */
+  #cancelParkedRunHeldHere(
+    runId: string,
+    target: { resourceId?: string; threadId: string } | undefined,
+  ): Promise<boolean> | undefined {
+    const hold = this.#engine().durable ? undefined : agentThreadStreamRuntime.holdOfRun(runId, this.getPubSub());
+    if (!hold?.signalsStore) return this.#closeParkedRunSignals(runId);
+
+    const cancel = async () => {
+      const deleteSnapshot = () => this.#deleteAbortedSuspendedRun(runId, undefined, target);
+      const cancelled = await this.#closeParkedPlainRun(runId, hold, deleteSnapshot);
+      if (!cancelled) await this.requestRemoteAbort(runId);
+      return cancelled;
+    };
+    return cancel();
   }
 
   async #runToStop(options: AgentAbortThreadOptions): Promise<string | undefined> {
@@ -11315,7 +11394,7 @@ export class Agent<
     const aborted = agentThreadStreamRuntime.abortThread(
       options,
       this.getPubSub(),
-      options.localOnly ? undefined : parkedRunId => (closing = this.#closeParkedRunSignals(parkedRunId)),
+      options.localOnly ? undefined : parkedRunId => (closing = this.#cancelParkedRunHeldHere(parkedRunId, target)),
     );
     // A parked produced run, held here or by another process, is canceled in storage, so a concurrent resume elsewhere
     // either wins or finds it canceled, and its thread gets the abort and its end from the cancel's announcement.
@@ -11654,7 +11733,7 @@ export class Agent<
     const target = parked ? agentThreadStreamRuntime.getThreadRunTarget(runId, this.getPubSub()) : undefined;
     let closing: Promise<unknown> | undefined;
     const aborted = agentThreadStreamRuntime.abortRun(runId, this.getPubSub(), {
-      closeStoredRun: parkedRunId => (closing = this.#closeParkedRunSignals(parkedRunId)),
+      closeStoredRun: parkedRunId => (closing = this.#cancelParkedRunHeldHere(parkedRunId, target)),
     });
     if (aborted && parked) {
       if (this.#producesThreadStream(false)) void this.#stopParkedProducedRun(runId, closing);
@@ -11677,6 +11756,9 @@ export class Agent<
     const engine = this.#engine();
     if (engine.durable) return this.#abortDurableRunAcknowledged(runId, engine);
     if (this.__abortLocalRun(runId)) return true;
+    const thread = getSnapshotMemoryInfo((await this.#loadParkedRunSnapshot(runId)) ?? null);
+    const { threadId, resourceId } = thread ?? {};
+    if (threadId && (await this.#cancelRunParkedElsewhere({ threadId, resourceId, expectedRunId: runId }))) return true;
     const bus = this.__getStreamBus();
     if (!bus) return false;
     return requestAcknowledgedAbort(bus.pubsub, runId);
@@ -11728,6 +11810,8 @@ export class Agent<
    * `undefined` when the agent's runs never store any, so there is nothing to wait for.
    */
   #closeParkedRunSignals(runId: string): Promise<boolean> | undefined {
+    const hold = this.#engine().durable ? undefined : agentThreadStreamRuntime.holdOfRun(runId, this.getPubSub());
+    if (hold?.signalsStore) return this.#closeParkedPlainRun(runId, hold);
     if (this.#neverStoresSignals()) return undefined;
     return this.#closeParkedRunSignalsIfStored(runId);
   }
@@ -11769,7 +11853,12 @@ export class Agent<
    * execution holds the run.
    */
   __closeParkedRunSignals(runId: string, options?: { exclusiveOfResume?: boolean }): Promise<boolean> | undefined {
-    if (!options?.exclusiveOfResume) return this.#closeParkedRunSignals(runId);
+    if (!options?.exclusiveOfResume) {
+      const target = agentThreadStreamRuntime.getThreadRunTarget(runId, this.getPubSub());
+      return this.#cancelParkedRunHeldHere(runId, target);
+    }
+    // The close of a plain run always excludes a resume.
+    if (!this.#engine().durable) return this.#closeParkedRunSignals(runId);
     if (this.#neverStoresSignals()) return undefined;
     return this.#closeParkedRunSignalsExclusively(runId);
   }

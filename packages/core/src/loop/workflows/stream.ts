@@ -590,7 +590,6 @@ export function workflowLoopStream<Tools extends ToolSet = ToolSet, OUTPUT = und
           });
         } else {
           await deleteRunSnapshots();
-          // What a stopped run wrote so far is saved first.
           finalization?.register(async () => rest.options?.releaseThread?.('ended'));
         }
 

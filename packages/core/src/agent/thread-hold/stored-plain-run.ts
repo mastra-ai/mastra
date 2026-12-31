@@ -109,10 +109,11 @@ export class StoredPlainRun {
     }
   }
 
-  /** A stop during `save` gives the thread back at once, in case the save hangs. */
+  /** A stop before or during `save` gives the thread back at once, in case the save hangs. */
   async whileSavingReply<T>(save: () => Promise<T>): Promise<T> {
     const { abortSignal } = this.run;
     const onStop = () => void this.release('ended');
+    if (abortSignal?.aborted) onStop();
     abortSignal?.addEventListener('abort', onStop, { once: true });
     try {
       return await save();
@@ -132,16 +133,32 @@ export class StoredPlainRun {
     this.#isReleased = true;
   }
 
-  async #leaveThread(): Promise<void> {
-    if (!this.#signalsStore) return;
+  /**
+   * For a parked run that is not resumed any more. `whileClaimed` runs before another run can have the thread. Resolves
+   * whether the thread was given back.
+   */
+  async closeParked(whileClaimed: () => Promise<unknown>): Promise<boolean> {
+    this.#signalsStore = this.hold.signalsStore;
+    let hasLeft = false;
+    await this.fence.settle(async () => {
+      await whileClaimed();
+      hasLeft = await this.#leaveThread();
+    });
+    return hasLeft;
+  }
+
+  async #leaveThread(): Promise<boolean> {
+    if (!this.#signalsStore) return true;
 
     const { store, threadId } = this.#signalsStore;
     const { runId, runFence } = this.fence;
     try {
       await store.closeSignalRun({ threadId, runId, consumedIds: this.#consumedIds, fence: runFence });
+      return true;
     } catch (error) {
       // The next run finds the thread with an ended run and takes it over.
       this.run.logger?.warn?.('Could not give back the thread of an ended run', { runId, error });
+      return false;
     }
   }
 

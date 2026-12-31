@@ -47,7 +47,7 @@ class Conversation {
   /** Each model call, as "<server>: <what the user asked last>". */
   readonly calls: string[] = [];
   readonly prompts: string[] = [];
-  readonly buses: ReplicaBus[] = [];
+  readonly buses: EventEmitterPubSub[] = [];
   readonly #events = new EventEmitter();
   readonly #gates = new Map<string, Promise<void>>();
 
@@ -65,7 +65,11 @@ class Conversation {
    * The model answers "reply to X" to a message "X", calls the tool `pay` first when X starts with "pay", and fails
    * when X is "fail".
    */
-  server(label: string, config: Partial<AgentConfig<any, any, any>> = {}) {
+  server(
+    label: string,
+    config: Partial<AgentConfig<any, any, any>> = {},
+    pubsub: EventEmitterPubSub = new ReplicaBus(this.#events),
+  ) {
     const usage = { inputTokens: 1, outputTokens: 1, totalTokens: 2 };
     /** What `generate()` calls. */
     const doGenerate = async (options: Parameters<typeof doStream>[0]) => {
@@ -123,7 +127,6 @@ class Conversation {
       memory: new MockMemory({ storage: this.storage, options: { lastMessages: 20 } }),
       ...config,
     });
-    const pubsub = new ReplicaBus(this.#events);
     this.buses.push(pubsub);
     const mastra = new Mastra({ logger: false, agents: { support: agent }, storage: this.storage, pubsub });
     instances.push(mastra);
@@ -690,6 +693,104 @@ describe('a queued message on the thread of a plain agent', () => {
     expect(await firstCopy).toEqual(secondCopy);
     await expect.poll(() => chat.holder(), SOON).toBeNull();
     expect(chat.calls).toEqual(['A: hello', 'A: first', 'A: hook']);
+  }, 30_000);
+});
+
+describe('a stop of a plain reply', () => {
+  const stopOn = (agent: Agent<any, any, any>, options = {}) =>
+    agent.__abortThreadStreamAcrossProcesses({ ...target, ...options });
+
+  it('reaches a reply that runs on another server', async () => {
+    const chat = new Conversation();
+    const [a, b] = [chat.server('A'), chat.server('B')];
+    chat.hold('first');
+    const reply = await a.stream('first', { memory });
+    await chat.waitUntilAsked('A: first');
+
+    expect(await stopOn(b)).toBe(true);
+
+    await readAll(reply);
+    expect(chat.calls).toEqual(['A: first']);
+    expect(await chat.holder()).toBeNull();
+  }, 30_000);
+
+  it.each(['its own server', 'another server', 'another server, after its own is gone'] as const)(
+    'that waits for an approval frees its thread from %s, and the approval no longer works',
+    async from => {
+      const chat = new Conversation();
+      const [a, b] = [chat.server('A'), chat.server('B')];
+      const parked = await askToPay(a);
+      await a.queueMessage('later', target).accepted;
+      if (from.endsWith('gone')) await instances[0]!.shutdown();
+
+      expect(await stopOn(from === 'its own server' ? a : b)).toBe(true);
+
+      await expect(b.approveToolCall(parked)).rejects.toThrow(/run|snapshot/);
+      await expect.poll(() => chat.calls, SOON).toContainEqual(expect.stringMatching(/later$/));
+      await expect.poll(() => chat.holder(), SOON).toBeNull();
+      expect(chat.calls).toHaveLength(2);
+      const workflows = (await chat.storage.getStore('workflows'))!;
+      expect((await workflows.listWorkflowRuns()).runs).toEqual([]);
+    },
+    30_000,
+  );
+
+  it('with a cleared queue also drops what waited behind an approval whose server is gone', async () => {
+    const chat = new Conversation();
+    const [a, b] = [chat.server('A'), chat.server('B')];
+    await askToPay(a);
+    await a.queueMessage('later', target).accepted;
+    await instances[0]!.shutdown();
+
+    await stopOn(b, { clearPendingSignals: true });
+
+    expect(await readAll(await b.stream('next', { memory }))).toBe('reply to next');
+    expect(chat.calls).toEqual(['A: pay', 'B: next']);
+  }, 30_000);
+
+  // One server on Postgres without Redis, after a deploy.
+  it('that waits for an approval works after a restart when no bus connects servers', async () => {
+    const chat = new Conversation();
+    const parked = await askToPay(chat.server('A', {}, new EventEmitterPubSub()));
+    await instances[0]!.shutdown();
+    const restarted = chat.server('B', {}, new EventEmitterPubSub());
+
+    expect(await stopOn(restarted)).toBe(true);
+
+    expect(await chat.holder()).toBeNull();
+    await expect(restarted.approveToolCall(parked)).rejects.toThrow(/run|snapshot/);
+  }, 30_000);
+
+  it('by run id cancels an approval whose server is gone', async () => {
+    const chat = new Conversation();
+    const [a, b] = [chat.server('A'), chat.server('B')];
+    const { runId } = await askToPay(a);
+    await instances[0]!.shutdown();
+
+    expect(await b.__abortRunAcknowledged(runId)).toBe(true);
+
+    expect(await chat.holder()).toBeNull();
+  }, 30_000);
+
+  it('frees the thread when the save that starts after it hangs', async () => {
+    const chat = new Conversation();
+    let isSaving = false;
+    const hangs = {
+      id: 'hangs',
+      processOutputResult: ({ messages }: { messages: unknown }) => {
+        isSaving = true;
+        return JSON.stringify(messages).includes('first') ? new Promise(() => {}) : messages;
+      },
+    };
+    const [a, b] = [chat.server('A', { outputProcessors: [hangs as never] }), chat.server('B')];
+    chat.hold('first');
+    await a.stream('first', { memory });
+    await chat.waitUntilAsked('A: first');
+
+    expect(a.abortThreadStream(target)).toBe(true);
+
+    await expect.poll(() => isSaving, SOON).toBe(true);
+    expect(await readAll(await b.stream('second', { memory }))).toBe('reply to second');
   }, 30_000);
 });
 

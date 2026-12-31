@@ -1917,6 +1917,26 @@ export class AgentThreadStreamRuntime {
     }
   }
 
+  /** @internal How a run that this process holds has its thread. */
+  holdOfRun(runId: string, pubsub?: PubSub): ThreadHold | undefined {
+    return this.#getState(pubsub).threadRunsById.get(runId)?.hold;
+  }
+
+  /**
+   * @internal After this server cancelled a run that is parked elsewhere, and whose server may be gone: tells who follows
+   * the thread, and starts what waited behind the run.
+   */
+  async afterParkedRunCancelled(
+    run: { runId: string; threadId: string; resourceId?: string; agent: Agent<any, any, any, any>; hold: ThreadHold },
+    pubsub?: PubSub,
+  ): Promise<void> {
+    const { runId, threadId, resourceId } = run;
+    const key = this.#threadKey(resourceId, threadId);
+    await this.#publishAndWait(pubsub, key, { type: 'run-aborted', runId });
+    this.forgetRemoteRun({ pubsub: this.#getPubSub(pubsub), key }, runId);
+    await this.#startWaitingInput(this.#getState(pubsub), pubsub, key, { ...run, streamOptions: {} });
+  }
+
   /** @internal Forgets a run of another server that left the thread. */
   forgetRemoteRun({ pubsub, key }: Pick<HeldThread, 'pubsub' | 'key'>, runId: string, streamId?: string): void {
     const state = this.#getState(pubsub);

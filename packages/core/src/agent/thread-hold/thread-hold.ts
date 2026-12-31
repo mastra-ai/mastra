@@ -28,6 +28,8 @@ export interface ThreadHold {
   liveRun(): Promise<string | undefined>;
   /** The run a "stop" from this server should reach. Rejects when it can't be read. */
   runToStop(): Promise<string | undefined>;
+  /** The run that is parked on the thread in storage. Its server may be gone. */
+  parkedRun(): Promise<string | undefined>;
   /** Whether a run that another server announced has the thread now. */
   holdsThread(run: AnnouncedRun): Promise<boolean>;
 
