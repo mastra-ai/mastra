@@ -132,7 +132,7 @@ A single process that runs everything doesn't set the variable, so it still conn
 
 `gateway` doesn't affect Slack Socket Mode or Telegram polling. Every process that starts one of those adapters connects. Slack allows 10 connections per app and sends each event to only one of them. A mention can cause two events, and the second can reach another process, so Socket Mode also needs the shared pub/sub to work with several processes. Telegram polling works in one process only. To run several, use [webhooks](/integrations/channels/telegram#webhook-url).
 
-`mastra.shutdown()` closes the connections. The Mastra server calls it when the process receives `SIGINT` or `SIGTERM`. In your own server, call it before the process exits. The Gateway connection that `DiscordProvider` opens is an exception: `mastra.shutdown()` doesn't close it, so it stays open until the process exits. It also has its own retry rule. It waits up to 15 minutes between failed logins, and stops trying when Discord rejects the bot token, until you call `configure()` with a new one.
+`mastra.shutdown()` closes the connections. It waits up to 2 seconds for them to close, so a slow one can stay open until the process exits. The Mastra server calls it when the process receives `SIGINT` or `SIGTERM`. In your own server, call it before the process exits. The Gateway connection that `DiscordProvider` opens is an exception: `mastra.shutdown()` doesn't close it, so it stays open until the process exits. It also has its own retry rule. It waits up to 15 minutes between failed logins, and stops trying when Discord rejects the bot token, until you call `configure()` with a new one.
 
 ## Thread context
 
