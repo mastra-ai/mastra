@@ -71,3 +71,17 @@ it('stops paging once raw history reaches the budget after snapshot-heavy pages'
   expect(await ids(true)).toEqual([...raw, ...snapshots.map(m => m.id)]);
   expect(pages.mock.calls.map(([input]) => input.page)).toEqual([0, 1, 2]);
 });
+
+it('keeps the current chat snapshot when newer messages from another chat fill the combined window', async () => {
+  const { store, ids } = await windowFixture(true);
+  await store.saveMessages({ messages: [row(151, true)] });
+  // Newer rows in a sibling chat move the combined cutoff past this chat's snapshot.
+  await store.saveMessages({
+    messages: Array.from({ length: 150 }, (_, i) => ({ ...row(200 + i), id: `other-${i}`, threadId: 'parent' })),
+  });
+  const kept = await ids(true);
+  expect(kept).not.toContain('150');
+  expect(kept).toContain('other-149');
+  expect(kept).toContain('151');
+  expect(kept.indexOf('151')).toBeLessThan(kept.indexOf('other-149'));
+});
