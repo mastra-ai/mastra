@@ -104,6 +104,16 @@ Switch every replica at once where you can. During a rolling deploy, replicas st
 
 For setup instructions, see [Slack](/configure/slack).
 
+## Discord
+
+| Variable | Purpose |
+| - | - |
+| `DISCORD_APPLICATION_ID` | Identifies the Discord application. |
+| `DISCORD_BOT_TOKEN` | Connects the bot, which receives messages and posts replies. |
+| `DISCORD_CLIENT_SECRET` | Client secret for linking a user's Discord account. |
+
+Pass these to `DiscordIntegration`, which needs all three. For setup instructions, see [Discord](/configure/discord).
+
 ## Custom integration credentials
 
 Complete explicit integration configurations take precedence over the corresponding automatic Platform integration.

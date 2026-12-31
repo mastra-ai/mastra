@@ -28,6 +28,7 @@ const sidebars = {
         { type: 'doc', id: 'configure/jira', label: 'Jira' },
         { type: 'doc', id: 'configure/incidentio', label: 'incident.io' },
         { type: 'doc', id: 'configure/slack', label: 'Slack' },
+        { type: 'doc', id: 'configure/discord', label: 'Discord' },
         { type: 'doc', id: 'configure/auth', label: 'Auth' },
         { type: 'doc', id: 'configure/sandboxes', label: 'Sandboxes' },
         { type: 'doc', id: 'configure/storage', label: 'Storage' },
