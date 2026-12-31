@@ -66,10 +66,10 @@ export class ThreadTurn {
   }
 
   /**
-   * Resolves once the run holds the thread. An aborted run still gets a free thread, but never takes one over. Rejects
-   * when a run it waited for took its wake signal, sent again meanwhile.
+   * Resolves once the run holds the thread, with whether another run had it first. An aborted run still gets a free
+   * thread, but never takes one over. Rejects when a run it waited for took its wake signal, sent again meanwhile.
    */
-  async take(): Promise<void> {
+  async take(): Promise<boolean> {
     const { abortSignal, mastra, agentId, fence, storedInput, store, thread } = this.options;
     // Every server starts a queued message under the same run id. The store admits a run that has the thread already
     // without looking at the message, so another server's start would pass for this one.
@@ -78,6 +78,7 @@ export class ThreadTurn {
       throw this.#conflictWith(fence.runId, 'input-gone');
     }
     let result = await this.#tryTake();
+    const wasTaken = !result.acquired;
     this.holdsThread = result.acquired;
 
     while (!result.acquired) {
@@ -102,6 +103,7 @@ export class ThreadTurn {
     }
 
     await this.#stopIfSignalWasTaken();
+    return wasTaken;
   }
 
   /** Called when the thread has left the run this one waited for. */

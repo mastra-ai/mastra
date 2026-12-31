@@ -6,6 +6,7 @@ import { resumesWithNextMessage } from '../../suspended-run-snapshot';
 import type {
   AnnouncedRun,
   HolderAnswer,
+  PickedThreadHold,
   ThreadEntry,
   ThreadHold,
   ThreadHoldOptions,
@@ -15,13 +16,26 @@ import { AgentThreadLeaseConflictError } from '../../thread-stream-runtime';
 import { isRunRegisteredOnBus } from '../run-registry';
 import { RemoteRunWait } from './remote-run-wait';
 import { agentUsesStorage } from './thread-store-lookup';
-import type { SignalRunAdmissionStore } from './thread-store-lookup';
+import type { AdmissionAnswer, SignalRunAdmissionStore } from './thread-store-lookup';
 import { ThreadTurn } from './thread-turn';
 import type { EnteringRun, ThreadTurnMode } from './thread-turn';
 
 export interface StoredThreadHoldOptions extends ThreadHoldOptions {
   store: SignalRunAdmissionStore;
   recoversCrashedHolders: boolean;
+}
+
+/** The class below when `findStore` finds a store, else `fallback`. */
+export function pickStoredHold(
+  options: Omit<StoredThreadHoldOptions, 'store'>,
+  findStore: () => AdmissionAnswer,
+  fallback: () => PickedThreadHold,
+): PickedThreadHold {
+  const holdFor = (store: SignalRunAdmissionStore | undefined) =>
+    store ? new StoredThreadHold({ ...options, store }) : fallback();
+
+  const answer = options.thread.resourceId ? findStore() : undefined;
+  return answer instanceof Promise ? answer.then(holdFor) : holdFor(answer);
 }
 
 /** A run holds its thread through the thread's row in memory storage. */
@@ -187,6 +201,7 @@ export class StoredThreadHold implements ThreadHold {
         await store.closeSignalRun({ threadId, runId, consumedIds: [], fence });
         await runtime.announceUnstartedRun(thread, runId);
       },
+      wakeWaitingTurns: () => runtime.announceUnstartedRun(thread, runId),
     };
   }
 

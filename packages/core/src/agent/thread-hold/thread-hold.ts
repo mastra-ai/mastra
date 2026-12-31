@@ -59,10 +59,12 @@ export interface HeldThread {
 
 export interface ThreadEntry {
   hold: ThreadHold;
-  /** Resolves once the thread is this run's. */
-  enter(): Promise<void>;
+  /** Resolves once the thread is this run's, with whether another run had it first. */
+  enter(): Promise<boolean>;
   /** Gives the thread back when the run entered and then failed before it started. */
   leave(): Promise<void>;
+  /** Makes turns that wait for the thread look at it again, when the run is not registered to announce its end. */
+  wakeWaitingTurns(): Promise<void>;
 }
 
 export interface AnnouncedRun {
