@@ -8495,6 +8495,7 @@ export class Mastra<
       // shutdown() began while this start was still loading.
       if (this.#shuttingDown) return;
       await worker.init(deps);
+      if (this.#shuttingDown) return;
       await worker.start();
     }
 
@@ -8705,6 +8706,7 @@ export class Mastra<
       }
       if (this.#shuttingDown) return;
       await worker.init(deps);
+      if (this.#shuttingDown) return;
       await worker.start();
     }
 
