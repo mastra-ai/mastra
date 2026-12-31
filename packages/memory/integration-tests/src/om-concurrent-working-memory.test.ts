@@ -292,6 +292,25 @@ describe.each(stores)('resource working memory ($name)', ({ open }) => {
       },
     };
   }
+  for (const concurrent of [false, true]) {
+    it.each(['{"seed":null}', '{"seed":null,"budget":null}', '{}'])(
+      `keeps resource memory when validation leaves no fields: %s (concurrent: ${concurrent})`,
+      async output => {
+        const initial = { seed: 'existing', budget: '5000' };
+        const latest = concurrent ? { ...initial, tone: 'formal' } : initial;
+        let extracted = false;
+        const ctx = await setup(true, async () => {
+          extracted = true;
+          if (concurrent) await ctx.save(JSON.stringify(latest));
+          return output;
+        });
+        await ctx.save(JSON.stringify(initial));
+        await ctx.run();
+        expect(extracted).toBe(true);
+        expect(JSON.parse((await ctx.read())!)).toEqual(latest);
+      },
+    );
+  }
   it.each([true, false])('saves a single observation unchanged (schema: %s)', async schema => {
     const expected = schema ? '{"seed":"existing","budget":"5000"}' : 'existing budget';
     const ctx = await setup(schema, async () => expected);
@@ -342,7 +361,7 @@ describe.each(stores)('resource working memory ($name)', ({ open }) => {
   it.each([
     ['{"seed":"existing","budget":"5000"}', { seed: 'existing', tone: 'formal', budget: '5000' }],
     ['{"budget":"5000"}', { tone: 'formal', budget: '5000' }],
-    ['{"seed":null}', { tone: 'formal' }],
+    ['{"seed":null}', { seed: 'existing', tone: 'formal' }],
     ['{}', { seed: 'existing', tone: 'formal' }],
     ['null', { seed: 'existing', tone: 'formal' }],
     ['{"tone":"casual"}', { tone: 'casual' }],
