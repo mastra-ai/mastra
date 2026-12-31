@@ -6,10 +6,11 @@ import Cloudflare from 'cloudflare';
 import { BackgroundTasksStorageD1 } from './domains/background-tasks';
 import { MemoryStorageD1 } from './domains/memory';
 import { ScoresStorageD1 } from './domains/scores';
+import { WorkflowDefinitionsStorageD1 } from './domains/workflow-definitions';
 import { WorkflowsStorageD1 } from './domains/workflows';
 
 // Export domain classes for direct use with MastraStorage composition
-export { BackgroundTasksStorageD1, MemoryStorageD1, ScoresStorageD1, WorkflowsStorageD1 };
+export { BackgroundTasksStorageD1, MemoryStorageD1, ScoresStorageD1, WorkflowDefinitionsStorageD1, WorkflowsStorageD1 };
 export type { D1DomainConfig } from './db';
 
 /**
@@ -43,7 +44,8 @@ export interface D1BaseConfig {
 }
 
 /**
- * Configuration for D1 using the REST API
+ * Configuration for D1 using the REST API, for scripts and other code outside Workers. In a Worker, use
+ * {@link D1WorkersConfig}: pending signals, storage v2 and evented workflows need the binding.
  */
 export interface D1Config extends D1BaseConfig {
   /** Cloudflare account ID */
@@ -54,6 +56,9 @@ export interface D1Config extends D1BaseConfig {
   databaseId: string;
 }
 
+/**
+ * Configuration for D1 using your own client, with the same limits as {@link D1Config}
+ */
 export interface D1ClientConfig extends D1BaseConfig {
   /** D1 Client */
   client: D1Client;
@@ -84,7 +89,8 @@ export interface D1Client {
  *
  * @example
  * ```typescript
- * const storage = new D1Store({ id: 'my-store', accountId: '...', apiToken: '...', databaseId: '...' });
+ * // `env` comes from the Worker's `fetch` handler, or from `cloudflare:workers`
+ * const storage = new D1Store({ id: 'my-store', binding: env.DB });
  *
  * // Access memory domain
  * const memory = await storage.getStore('memory');
@@ -104,7 +110,7 @@ export class D1Store extends MastraCompositeStore {
 
   /**
    * Creates a new D1Store instance
-   * @param config Configuration for D1 access (either REST API or Workers Binding API)
+   * @param config In a Worker, the D1 binding. Outside Workers, REST credentials or a custom client
    */
   constructor(config: D1StoreConfig) {
     try {
@@ -164,6 +170,7 @@ export class D1Store extends MastraCompositeStore {
     let workflows: WorkflowsStorageD1;
     let memory: MemoryStorageD1;
     let backgroundTasks: BackgroundTasksStorageD1;
+    let workflowDefinitions: WorkflowDefinitionsStorageD1;
 
     if (this.binding) {
       const domainConfig = { binding: this.binding, tablePrefix: this.tablePrefix };
@@ -171,12 +178,14 @@ export class D1Store extends MastraCompositeStore {
       workflows = new WorkflowsStorageD1(domainConfig);
       memory = new MemoryStorageD1(domainConfig);
       backgroundTasks = new BackgroundTasksStorageD1(domainConfig);
+      workflowDefinitions = new WorkflowDefinitionsStorageD1(domainConfig);
     } else {
       const domainConfig = { client: this.client!, tablePrefix: this.tablePrefix };
       scores = new ScoresStorageD1(domainConfig);
       workflows = new WorkflowsStorageD1(domainConfig);
       memory = new MemoryStorageD1(domainConfig);
       backgroundTasks = new BackgroundTasksStorageD1(domainConfig);
+      workflowDefinitions = new WorkflowDefinitionsStorageD1(domainConfig);
     }
 
     this.stores = {
@@ -184,6 +193,7 @@ export class D1Store extends MastraCompositeStore {
       workflows,
       memory,
       backgroundTasks,
+      workflowDefinitions,
     };
   }
 

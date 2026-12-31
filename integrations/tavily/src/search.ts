@@ -86,11 +86,11 @@ export function createTavilySearchTool(config?: TavilyClientOptions) {
       return {
         query: response.query,
         answer: response.answer || undefined,
-        images: response.images?.map((img: any) => ({
+        images: response.images?.map(img => ({
           url: typeof img === 'string' ? img : img.url,
           description: typeof img === 'string' ? undefined : img.description,
         })),
-        results: (response.results ?? []).map((r: any) => ({
+        results: (response.results ?? []).map(r => ({
           title: r.title,
           url: r.url,
           content: r.content,

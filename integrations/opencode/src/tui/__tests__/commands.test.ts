@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { status } from '../../__tests__/__fixtures__/status.js';
 import { parseOptions } from '../../config.js';
-import { MAX_TOKENS, MIN_MESSAGE_TOKENS } from '../../rpc.js';
+import { MAX_TOKENS, MIN_MESSAGE_TOKENS } from '../../constants.js';
 import type { RpcStatus } from '../../rpc.js';
 import { stepThreshold } from '../../ui/format.js';
 import type { SessionView } from '../../ui/status-source.js';

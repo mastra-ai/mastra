@@ -869,7 +869,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
    * because XREADGROUP BLOCK holds the connection.
    */
   #createReadClient(): RedisClientType {
-    return this.#writeClient.duplicate() as RedisClientType;
+    return this.#writeClient.duplicate();
   }
 
   /**
@@ -1067,7 +1067,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
       });
       return duplicate as unknown as RedisClientType;
     }
-    return this.#writeClient.duplicate({ disableOfflineQueue: true }) as RedisClientType;
+    return this.#writeClient.duplicate({ disableOfflineQueue: true });
   }
 
   async publish(

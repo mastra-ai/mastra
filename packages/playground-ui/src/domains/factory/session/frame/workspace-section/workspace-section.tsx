@@ -1,8 +1,8 @@
-import { useId } from 'react';
+import { useEffect, useId, useRef } from 'react';
 import type { ReactNode } from 'react';
 import { panelCardClass } from '../../thread/workspace-viewer/layout';
 import { changesName } from './changes-overview';
-import type { WorkspaceChangesSummary } from './changes-overview';
+import type { OpenableChanges, WorkspaceChangesSummary } from './changes-overview';
 import { ChangesGlance, ChangesNotes } from './workspace-changes';
 
 import { Button } from '@/ds/components/Button';
@@ -136,7 +136,7 @@ function BranchNames({ workspace }: { workspace: WorkspaceBranch }) {
 }
 
 /** What the row shows without words: the branch, where it lands and how many lines it changes. */
-function WorkspaceDetails({ workspace, changes }: { workspace?: WorkspaceBranch; changes: WorkspaceChangesSummary }) {
+function WorkspaceDetails({ workspace, changes }: { workspace?: WorkspaceBranch; changes: OpenableChanges }) {
   const stats = changes.state === 'read' && changes.stats.files.length > 0 ? changes.stats : undefined;
   return (
     <>
@@ -149,18 +149,21 @@ function WorkspaceDetails({ workspace, changes }: { workspace?: WorkspaceBranch;
   );
 }
 
-/**
- * The session's branch and what it changed, as one card of the session panel. The whole card opens the
- * changes; the branch icon copies the branch's name.
- */
-export function WorkspaceSection({
-  workspace,
-  branchPlaceholder,
-  changes,
-  action,
-  onOpen,
-  autoFocus,
-}: {
+const branchTitle = (workspace?: WorkspaceBranch) =>
+  workspace && [workspace.repository, workspace.branch].filter(Boolean).join(': ');
+
+function BranchLabel({ workspace, placeholder }: { workspace?: WorkspaceBranch; placeholder?: ReactNode }) {
+  if (workspace) return <BranchNames workspace={workspace} />;
+  return (
+    placeholder ?? (
+      <Txt as="span" variant="caption" tone="muted" truncate className="min-w-0">
+        Branch details unavailable
+      </Txt>
+    )
+  );
+}
+
+interface WorkspaceSectionProps {
   workspace?: WorkspaceBranch;
   /** Shown in place of the branch without a `workspace`; defaults to saying the branch is unavailable. */
   branchPlaceholder?: ReactNode;
@@ -168,46 +171,83 @@ export function WorkspaceSection({
   action?: ReactNode;
   onOpen: () => void;
   autoFocus?: boolean;
-}) {
+}
+
+/**
+ * The session's branch and what it changed, as one card of the session panel. The whole card opens the
+ * changes, unless nothing can be read: then it says why. The branch icon copies the branch's name.
+ */
+export function WorkspaceSection({
+  workspace,
+  branchPlaceholder,
+  changes,
+  action,
+  onOpen,
+  autoFocus = false,
+}: WorkspaceSectionProps) {
   const detailsId = useId();
+  const openable = changes.state !== 'unreachable';
+  const cardRef = useRef<HTMLElement>(null);
+  const openRef = useRef<HTMLButtonElement>(null);
+  // Takes the focus a removed control left behind, never one the user has since put elsewhere.
+  useEffect(() => {
+    if (autoFocus && document.activeElement === document.body) (openRef.current ?? cardRef.current)?.focus();
+  }, [autoFocus, openable]);
+  const branch = <BranchLabel workspace={workspace} placeholder={branchPlaceholder} />;
   return (
-    <section aria-label="Workspace" className={cn(cardClass, surfaceStateLayerStyle)}>
+    <section
+      ref={cardRef}
+      tabIndex={openable ? undefined : -1}
+      aria-label="Workspace"
+      className={cn(cardClass, openable ? surfaceStateLayerStyle : 'outline-none')}
+    >
       <div className={rowClass}>
         {workspace ? <BranchCopyButton branch={workspace.branch} /> : leadIcon}
-        <button
-          type="button"
-          autoFocus={autoFocus}
-          aria-label={changesName(changes)}
-          aria-describedby={detailsId}
-          title={workspace && [workspace.repository, workspace.branch].filter(Boolean).join(': ')}
-          onClick={onOpen}
-          // Stretched over the card, so the card is the target; what sits beside the button stays above it.
-          className={cn(
-            rowClass,
-            'grow cursor-pointer text-left outline-none after:absolute after:inset-0 after:rounded-[inherit]',
-            'focus-visible:after:outline-1 focus-visible:after:outline-border-focus focus-visible:after:outline-solid',
-          )}
-        >
-          {workspace ? (
-            <BranchNames workspace={workspace} />
-          ) : (
-            (branchPlaceholder ?? (
-              <Txt as="span" variant="caption" tone="muted" truncate className="min-w-0">
-                Branch details unavailable
-              </Txt>
-            ))
-          )}
-          <span className="ml-auto flex shrink-0 pl-1">
-            <ChangesGlance changes={changes} />
+        {openable ? (
+          <button
+            ref={openRef}
+            type="button"
+            aria-label={changesName(changes)}
+            aria-describedby={detailsId}
+            title={branchTitle(workspace)}
+            onClick={onOpen}
+            // Stretched over the card, so the card is the target; what sits beside the button stays above it.
+            className={cn(
+              rowClass,
+              'grow cursor-pointer text-left outline-none after:absolute after:inset-0 after:rounded-[inherit]',
+              'focus-visible:after:outline-1 focus-visible:after:outline-border-focus focus-visible:after:outline-solid',
+            )}
+          >
+            {branch}
+            <span className="ml-auto flex shrink-0 pl-1">
+              <ChangesGlance changes={changes} />
+            </span>
+          </button>
+        ) : (
+          <span className={cn(rowClass, 'grow')} title={branchTitle(workspace)}>
+            {branch}
           </span>
-        </button>
+        )}
+        {/* In one place whether or not the card opens, so a dialog opened from it outlives the switch. */}
         {action ? <span className="relative z-1 flex shrink-0">{action}</span> : null}
-        {chevron}
+        {openable ? (
+          chevron
+        ) : (
+          <Txt as="span" variant="caption" tone="muted" className="mx-2 shrink-0">
+            Changes unavailable
+          </Txt>
+        )}
       </div>
-      <ChangesNotes changes={changes} />
-      <span id={detailsId} className="sr-only">
-        <WorkspaceDetails workspace={workspace} changes={changes} />
-      </span>
+      {openable ? (
+        <>
+          <ChangesNotes changes={changes} />
+          <span id={detailsId} className="sr-only">
+            <WorkspaceDetails workspace={workspace} changes={changes} />
+          </span>
+        </>
+      ) : (
+        <div className="flex min-w-0 px-2 py-1">{changes.notice}</div>
+      )}
     </section>
   );
 }

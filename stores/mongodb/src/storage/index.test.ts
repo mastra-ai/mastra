@@ -29,7 +29,7 @@ const TEST_CONFIG: MongoDBConfig = {
 // Tests for GitHub issue #11697 - MongoDBStore constructor uri/url handling
 // https://github.com/mastra-ai/mastra/issues/11697
 describe('MongoDBStore constructor (#11697)', () => {
-  it('should accept "uri" parameter (recommended)', () => {
+  it('should accept "uri" parameter', () => {
     expect(() => {
       new MongoDBStore({
         id: 'test',
@@ -39,23 +39,23 @@ describe('MongoDBStore constructor (#11697)', () => {
     }).not.toThrow();
   });
 
-  it('should accept "url" parameter for backward compatibility', () => {
-    expect(() => {
-      new MongoDBStore({
-        id: 'test',
-        url: 'mongodb://localhost:27017',
-        dbName: 'test_db',
-      });
-    }).not.toThrow();
+  it('should accept "url" parameter for backward compatibility', async () => {
+    const store = new MongoDBStore({ id: 'test', url: TEST_CONFIG.uri, dbName: 'test_db', disableInit: true });
+    try {
+      const memory = await store.getStore('memory');
+      expect(await memory!.getThreadById({ threadId: 'missing' })).toBeNull();
+    } finally {
+      await store.close();
+    }
   });
 
-  it('should throw clear error when neither uri nor url is provided', () => {
+  it('should throw clear error when no uri is provided', () => {
     expect(() => {
       new MongoDBStore({
         id: 'test',
         dbName: 'test_db',
       } as any);
-    }).toThrow(/uri.*url|connection/i);
+    }).toThrow(/connection string.*uri/i);
   });
 });
 
@@ -89,7 +89,6 @@ createTestSuite(new MongoDBStore(TEST_CONFIG), {
   datasetItemIdentity: false,
   datasetItemVersionCheck: false,
   datasetItemPurge: false,
-  workflowResultsNoopWhenRunMissing: false,
   skillsMetadataFilter: false,
 });
 
@@ -100,13 +99,13 @@ createConfigValidationTests({
   validConfigs: [
     {
       description: 'URL/dbName config',
-      config: { id: 'test-store', url: 'mongodb://localhost:27017', dbName: 'test-db' },
+      config: { id: 'test-store', uri: 'mongodb://localhost:27017', dbName: 'test-db' },
     },
     {
       description: 'URL/dbName with options',
       config: {
         id: 'test-store',
-        url: 'mongodb://localhost:27017',
+        uri: 'mongodb://localhost:27017',
         dbName: 'test-db',
         options: { maxPoolSize: 50, minPoolSize: 5 },
       },
@@ -116,8 +115,8 @@ createConfigValidationTests({
       config: { id: 'test-store', connectorHandler: createMockConnectorHandler() },
     },
     {
-      description: 'connectorHandler with empty url (allowed)',
-      config: { id: 'test-store', connectorHandler: createMockConnectorHandler(), url: '' },
+      description: 'connectorHandler with empty uri (allowed)',
+      config: { id: 'test-store', connectorHandler: createMockConnectorHandler(), uri: '' },
     },
     {
       description: 'connectorHandler with empty dbName (allowed)',
@@ -125,7 +124,7 @@ createConfigValidationTests({
     },
     {
       description: 'disableInit with URL config',
-      config: { id: 'test-store', url: 'mongodb://localhost:27017', dbName: 'test-db', disableInit: true },
+      config: { id: 'test-store', uri: 'mongodb://localhost:27017', dbName: 'test-db', disableInit: true },
     },
     {
       description: 'disableInit with connectorHandler',
@@ -134,18 +133,18 @@ createConfigValidationTests({
   ],
   invalidConfigs: [
     {
-      description: 'empty url without connectorHandler',
-      config: { id: 'test-store', url: '', dbName: 'test-db' },
-      expectedError: /connection string|uri.*url/i,
+      description: 'empty uri without connectorHandler',
+      config: { id: 'test-store', uri: '', dbName: 'test-db' },
+      expectedError: /connection string/i,
     },
     {
       description: 'empty dbName without connectorHandler',
-      config: { id: 'test-store', url: 'mongodb://localhost:27017', dbName: '' },
+      config: { id: 'test-store', uri: 'mongodb://localhost:27017', dbName: '' },
       expectedError: /dbName must be provided and cannot be empty/,
     },
     {
       description: 'missing dbName without connectorHandler',
-      config: { id: 'test-store', url: 'mongodb://localhost:27017' },
+      config: { id: 'test-store', uri: 'mongodb://localhost:27017' },
       expectedError: /dbName must be provided and cannot be empty/,
     },
   ],
@@ -302,7 +301,7 @@ describe('MongoDB Specific Tests', () => {
     it('should handle MongoDB Atlas connection strings', () => {
       const atlasConfig = {
         id: 'mongodb-atlas-test',
-        url: 'mongodb+srv://user:pass@cluster.mongodb.net/',
+        uri: 'mongodb+srv://user:pass@cluster.mongodb.net/',
         dbName: 'test-db',
         options: {
           retryWrites: true,
@@ -315,7 +314,7 @@ describe('MongoDB Specific Tests', () => {
     it('should handle MongoDB connection with auth options', () => {
       const authConfig = {
         id: 'mongodb-auth-test',
-        url: 'mongodb://user:pass@localhost:27017',
+        uri: 'mongodb://user:pass@localhost:27017',
         dbName: 'test-db',
         options: {
           authSource: 'admin',
@@ -328,7 +327,7 @@ describe('MongoDB Specific Tests', () => {
     it('should handle MongoDB connection pool options', () => {
       const poolConfig = {
         id: 'mongodb-pool-test',
-        url: 'mongodb://localhost:27017',
+        uri: 'mongodb://localhost:27017',
         dbName: 'test-db',
         options: {
           maxPoolSize: 50,

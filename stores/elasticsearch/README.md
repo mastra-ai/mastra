@@ -2,7 +2,7 @@
 
 Elasticsearch vector search and score storage for Mastra. Requires Elasticsearch 8 or later.
 
-> **Deprecated:** Storing memory and workflows in Elasticsearch. Use `@mastra/pg` or `@mastra/libsql` for them. The [integration guide](https://mastra.ai/integrations/databases/elasticsearch) lists the limits.
+> **Deprecated:** Storing memory and workflows in Elasticsearch. Use [another storage](https://mastra.ai/reference/storage/compatibility) for them instead.
 
 ## Installation
 

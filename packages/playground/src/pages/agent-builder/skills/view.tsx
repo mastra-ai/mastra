@@ -102,7 +102,7 @@ const AgentBuilderSkillViewPage = ({ skill }: PageProps) => {
             </Txt>
           )}
           <div className="mt-6" data-testid="skill-view-instructions">
-            <MarkdownRenderer>{skill.instructions ?? ''}</MarkdownRenderer>
+            <MarkdownRenderer hardWrapped>{skill.instructions ?? ''}</MarkdownRenderer>
           </div>
         </div>
       </div>

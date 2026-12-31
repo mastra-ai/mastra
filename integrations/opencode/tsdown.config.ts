@@ -7,8 +7,8 @@ export default defineConfig({
   format: ['esm'],
   fixedExtension: false,
   nodeProtocol: 'strip',
-  // Keeps the desktop bundle from `build:gui`. Not `dist/**`: that matches `dist` itself on Windows.
-  clean: ['dist/*', '!dist/gui-experimental.cjs'],
+  // Keeps the desktop part from `build:gui`. Not `dist/**`: that matches `dist` itself on Windows.
+  clean: ['dist/*', '!dist/gui'],
   dts: false,
   treeshake: true,
   // The host provides OpenTUI and Solid; a second copy breaks its renderer.

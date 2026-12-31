@@ -121,7 +121,7 @@ export class MastraJwtAuth extends MastraAuthProvider<JwtUser> implements IUserP
     }
     // The key set only holds public keys, so HMAC tokens can't be passed off as RS*.
     const { payload } = await jwtVerify(token, this.jwks, verifyOptions);
-    return withSubjectAsId(payload as JwtUser);
+    return withSubjectAsId(payload);
   }
 
   async authorizeUser(user: JwtUser) {

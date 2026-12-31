@@ -6,6 +6,7 @@ import {
   cardWidthStyle,
   popoverCardHeightClass,
   popoverTrackClass,
+  popoverWidthClass,
 } from '../thread/workspace-viewer/layout';
 import type { WorkspacePanelSize } from '../thread/workspace-viewer/layout';
 import { useWorkspacePanel } from './use-workspace-panel';
@@ -44,10 +45,10 @@ export function WorkspaceFilesToggle() {
         style={cardWidthStyle}
         padding="flush"
         cards
-        className={cn(cardRadiusClass, popoverTrackClass)}
+        className={cn(cardRadiusClass, popoverTrackClass, popoverWidthClass[size])}
       >
         <PanelStack
-          full={size === 'full'}
+          full={size !== 'compact'}
           card={{
             className: cn(
               overlaySurfaceStyle,

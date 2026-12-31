@@ -167,6 +167,8 @@ export interface DurableAgenticWorkflowOptions {
    * iteration workflow's runs are nested, so they follow the outer run.
    */
   autoStorageVersion?: boolean;
+  /** Sets `storageV2RequestedBy` on the outer loop workflow. */
+  storageV2RequestedBy?: string;
 }
 
 /**
@@ -1218,6 +1220,7 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
           // Runs stored as v2 (see autoStorageVersion) skip this.
           pruneSnapshot: this.pruneSnapshotHook(),
           autoStorageVersion: this.#options?.autoStorageVersion,
+          storageV2RequestedBy: this.#options?.storageV2RequestedBy,
           // Snapshots written up to the end reference this process's saved
           // rows, so release them only once the run has persisted its result.
           // A suspended run releases too: it may wait indefinitely, and on

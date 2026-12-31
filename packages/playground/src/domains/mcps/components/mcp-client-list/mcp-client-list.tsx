@@ -1,9 +1,16 @@
 import type { StoredMCPServerConfig } from '@mastra/client-js';
 import { Button } from '@mastra/playground-ui/components/Button';
+import {
+  Drawer,
+  DrawerContent,
+  DrawerDescription,
+  DrawerHeader,
+  DrawerInteractive,
+  DrawerTitle,
+} from '@mastra/playground-ui/components/Drawer';
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
 import { Entity, EntityContent, EntityDescription, EntityName } from '@mastra/playground-ui/components/Entity';
 import { Section, SubSectionRoot } from '@mastra/playground-ui/components/Section';
-import { SideDialog } from '@mastra/playground-ui/components/SideDialog';
 import { IconCrossMedium } from '@mastra/playground-ui/icons/central/IconCrossMedium';
 import { IconMacbook } from '@mastra/playground-ui/icons/central/IconMacbook';
 import { IconPlusMedium } from '@mastra/playground-ui/icons/central/IconPlusMedium';
@@ -206,37 +213,57 @@ export function MCPClientList() {
         )}
       </SubSectionRoot>
 
-      <SideDialog
-        isOpen={isCreateOpen}
-        onClose={() => setIsCreateOpen(false)}
-        dialogTitle="Create a new MCP Client"
-        dialogDescription="Configure an MCP client with server connection details."
+      <Drawer
+        side="right"
+        variant="floating"
+        overlay="visible"
+        size="xl"
+        open={isCreateOpen}
+        onOpenChange={open => {
+          if (!open) setIsCreateOpen(false);
+        }}
       >
-        <SideDialog.Top>
-          <SideDialog.Heading>Create a new MCP Client</SideDialog.Heading>
-        </SideDialog.Top>
-        <MCPClientCreateContent onAdd={handleAdd} />
-      </SideDialog>
+        <DrawerContent>
+          <DrawerHeader divided>
+            <DrawerTitle>Create a new MCP Client</DrawerTitle>
+            <DrawerDescription>Configure an MCP client with server connection details.</DrawerDescription>
+          </DrawerHeader>
+          <DrawerInteractive className="min-h-0 flex-1">
+            <MCPClientCreateContent onAdd={handleAdd} />
+          </DrawerInteractive>
+        </DrawerContent>
+      </Drawer>
 
-      <SideDialog
-        isOpen={viewIndex !== null}
-        onClose={() => setViewIndex(null)}
-        dialogTitle={viewingClient?.name ?? 'MCP Client'}
-        dialogDescription={isViewingPersisted ? 'View MCP client configuration.' : 'Edit MCP client configuration.'}
+      <Drawer
+        side="right"
+        variant="floating"
+        overlay="visible"
+        size="xl"
+        open={viewIndex !== null}
+        onOpenChange={open => {
+          if (!open) setViewIndex(null);
+        }}
       >
-        <SideDialog.Top>
-          <SideDialog.Heading>{viewingClient?.name ?? 'MCP Client'}</SideDialog.Heading>
-        </SideDialog.Top>
-        {viewFormValues && (
-          <MCPClientCreateContent
-            readOnly={isViewingPersisted}
-            initialValues={viewFormValues}
-            initialSelectedTools={viewingClient?.selectedTools}
-            onAdd={readOnly ? undefined : handleUpdate}
-            submitLabel={isViewingPersisted ? 'Update tool selection' : 'Update MCP Client'}
-          />
-        )}
-      </SideDialog>
+        <DrawerContent>
+          <DrawerHeader divided>
+            <DrawerTitle>{viewingClient?.name ?? 'MCP Client'}</DrawerTitle>
+            <DrawerDescription>
+              {isViewingPersisted ? 'View MCP client configuration.' : 'Edit MCP client configuration.'}
+            </DrawerDescription>
+          </DrawerHeader>
+          <DrawerInteractive className="min-h-0 flex-1">
+            {viewFormValues && (
+              <MCPClientCreateContent
+                readOnly={isViewingPersisted}
+                initialValues={viewFormValues}
+                initialSelectedTools={viewingClient?.selectedTools}
+                onAdd={readOnly ? undefined : handleUpdate}
+                submitLabel={isViewingPersisted ? 'Update tool selection' : 'Update MCP Client'}
+              />
+            )}
+          </DrawerInteractive>
+        </DrawerContent>
+      </Drawer>
     </>
   );
 }

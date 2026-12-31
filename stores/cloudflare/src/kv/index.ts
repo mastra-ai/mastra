@@ -38,11 +38,7 @@ import type { CloudflareStoreConfig, CloudflareWorkersConfig, CloudflareRestConf
  * ```
  *
  * @deprecated Use `CloudflareDOStorage` from `@mastra/cloudflare/do`, `D1Store` from `@mastra/cloudflare-d1`,
- * `PostgresStore` from `@mastra/pg` or `LibSQLStore` from `@mastra/libsql` instead. For evented workflows and agents,
- * use storage that supports them, such as `PostgresStore`. This class still works, but KV is eventually consistent and
- * has no conditional writes. Evented workflows throw in `createRun()`, evented agents fall back to the in-process
- * engine, and canceling a suspended workflow run doesn't store the canceled status. Durable agents on several servers
- * can't hold a thread in storage or reject writes from a server that lost a run.
+ * `PostgresStore` from `@mastra/pg` or `LibSQLStore` from `@mastra/libsql` instead.
  */
 export class CloudflareKVStorage extends MastraCompositeStore {
   stores: StorageDomains;

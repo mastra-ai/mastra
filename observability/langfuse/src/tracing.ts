@@ -375,10 +375,9 @@ function mapMastraToLangfuseAttributes(
 
   // Exact provider-reported cost takes precedence over Langfuse's model-price inference.
   // Estimated costs remain unexported so Langfuse can apply its own pricing model.
-  const costContext =
-    span.type === SpanType.MODEL_GENERATION
-      ? (span.attributes as ModelGenerationAttributes | undefined)?.costContext
-      : undefined;
+  const generationAttributes: ModelGenerationAttributes | undefined =
+    span.type === SpanType.MODEL_GENERATION ? span.attributes : undefined;
+  const costContext = generationAttributes?.costContext;
   if (
     costContext?.costMetadata?.source === 'provider_reported' &&
     costContext.costUnit === 'USD' &&

@@ -1,14 +1,14 @@
 import { readFileSync } from 'node:fs';
 import { OBSERVATIONAL_MEMORY_DEFAULTS } from '@mastra/memory/processors';
 import { describe, expect, it } from 'vitest';
-import { z } from 'zod';
 import { describeOptionsError, parseOptions, PRESET } from '../config.js';
 
 function messageFor(input: unknown): string {
   try {
     parseOptions(input);
   } catch (error) {
-    if (error instanceof z.ZodError) return describeOptionsError(error);
+    const message = describeOptionsError(error);
+    if (message !== undefined) return message;
     throw error;
   }
   throw new Error('The options parsed');

@@ -19,14 +19,29 @@ function clipboard() {
 }
 
 describe('Markdown table copy', () => {
-  describe('when table actions are not enabled', () => {
-    it('renders a plain table without export controls or internal export attributes', () => {
+  describe('when a table is drawn', () => {
+    it('offers its actions, and leaks no export attribute into the page', () => {
       render(<MarkdownRenderer>{table}</MarkdownRenderer>);
       const rendered = screen.getByRole('table');
       expect(rendered.textContent).toContain('東京');
-      expect(screen.queryByRole('button')).toBeNull();
+      expect(screen.getAllByRole('button').map(button => button.getAttribute('aria-label'))).toEqual([
+        'Copy table as markdown',
+        'Download CSV',
+      ]);
       expect(rendered.hasAttribute('tableMarkdown')).toBe(false);
       expect(rendered.hasAttribute('tableCsv')).toBe(false);
+      expect(screen.getByRole('group', { name: 'Table actions' }).dataset.slot).toBe('buttons-group');
+    });
+  });
+
+  describe('when a host draws tables itself', () => {
+    it('hands it no export attribute to leak into the page', () => {
+      render(
+        <MarkdownRenderer components={{ table: ({ node: _node, ...props }) => <table {...props} /> }}>
+          {table}
+        </MarkdownRenderer>,
+      );
+      expect(screen.getByRole('table').getAttributeNames()).toEqual([]);
     });
   });
 
@@ -34,12 +49,12 @@ describe('Markdown table copy', () => {
     it('copies only the chosen table, preserving markdown syntax', async () => {
       const writeText = clipboard();
       const other = '| Other |\n| --- |\n| data |';
-      render(<MarkdownRenderer tableActions>{`Intro\n\n${table}\n\nBetween\n\n${other}\n\nOutro`}</MarkdownRenderer>);
+      render(<MarkdownRenderer>{`Intro\n\n${table}\n\nBetween\n\n${other}\n\nOutro`}</MarkdownRenderer>);
       const buttons = screen.getAllByRole('button', { name: 'Copy table as markdown' });
       expect(buttons).toHaveLength(2);
       buttons.forEach(button => fireEvent.click(button));
       await waitFor(() => expect(writeText.mock.calls).toEqual([[table], [other]]));
-      expect(screen.getAllByText('Copied!')).toHaveLength(2);
+      expect(screen.getAllByRole('button', { name: 'Copied!' })).toHaveLength(2);
     });
   });
 
@@ -49,10 +64,10 @@ describe('Markdown table copy', () => {
       render(
         <>
           <Toaster />
-          <MarkdownRenderer tableActions>{table}</MarkdownRenderer>
+          <MarkdownRenderer>{table}</MarkdownRenderer>
         </>,
       );
-      fireEvent.click(screen.getByText('Copy table as markdown'));
+      fireEvent.click(screen.getByRole('button', { name: 'Copy table as markdown' }));
       expect(await screen.findByText('Copied table markdown')).toBeTruthy();
     });
   });
@@ -81,7 +96,7 @@ describe('Markdown table copy', () => {
       '| Name | Value |\r| :--- | ---: |\n| **東京** | a\\|b `code` |',
     ])('copies a standalone table without container prefixes', async source => {
       const writeText = clipboard();
-      render(<MarkdownRenderer tableActions>{source}</MarkdownRenderer>);
+      render(<MarkdownRenderer>{source}</MarkdownRenderer>);
       fireEvent.click(screen.getByRole('button', { name: 'Copy table as markdown' }));
       await waitFor(() => expect(writeText).toHaveBeenCalledWith(table));
     });
@@ -92,9 +107,7 @@ describe('Markdown table copy', () => {
       const writeText = clipboard();
       const linked = '| Link |\n| --- |\n| [Docs][d] and ![Image][image] and [Docs][d] |';
       render(
-        <MarkdownRenderer
-          tableActions
-        >{`${linked}\n\n[d]: https://example.com "Docs"\n\n[unused]: https://other.test\n\n[image]: https://example.com/image.png\n\n[d]: https://duplicate.test`}</MarkdownRenderer>,
+        <MarkdownRenderer>{`${linked}\n\n[d]: https://example.com "Docs"\n\n[unused]: https://other.test\n\n[image]: https://example.com/image.png\n\n[d]: https://duplicate.test`}</MarkdownRenderer>,
       );
       fireEvent.click(screen.getByRole('button', { name: 'Copy table as markdown' }));
       await waitFor(() =>
@@ -117,42 +130,42 @@ describe('Markdown table copy', () => {
       ],
     ])('copies standalone definitions that still resolve after pasting', async (source, expected) => {
       const writeText = clipboard();
-      const { rerender } = render(<MarkdownRenderer tableActions>{source}</MarkdownRenderer>);
+      const { rerender } = render(<MarkdownRenderer>{source}</MarkdownRenderer>);
       fireEvent.click(screen.getByRole('button', { name: 'Copy table as markdown' }));
       await waitFor(() => expect(writeText).toHaveBeenCalledWith(expected));
-      rerender(<MarkdownRenderer tableActions>{expected}</MarkdownRenderer>);
+      rerender(<MarkdownRenderer>{expected}</MarkdownRenderer>);
       expect(screen.getByRole<HTMLAnchorElement>('link', { name: 'Docs' }).href).toBe('https://example.com/');
       expect(screen.getAllByRole('table')).toHaveLength(1);
     });
   });
 
   describe('when a response is streaming', () => {
-    it('waits for completion before copying the actual source', async () => {
+    it('offers no action on the table still being written, then the actual source once it is complete', async () => {
       const writeText = clipboard();
       const partial = '| A |\n| --- |\n| **unfinished';
-      const { rerender } = render(
-        <MarkdownRenderer tableActions streaming>
-          {partial}
-        </MarkdownRenderer>,
-      );
-      const button = screen.getByRole<HTMLButtonElement>('button', { name: 'Copy table as markdown' });
-      expect(button.disabled).toBe(true);
-      fireEvent.click(button);
-      expect(writeText).not.toHaveBeenCalled();
-      rerender(<MarkdownRenderer tableActions>{partial}</MarkdownRenderer>);
-      expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Copy table as markdown' }).disabled).toBe(false);
+      const { rerender } = render(<MarkdownRenderer streaming>{partial}</MarkdownRenderer>);
+      expect(screen.getByRole('table')).toBeTruthy();
+      expect(screen.queryByRole('button')).toBeNull();
+      rerender(<MarkdownRenderer>{partial}</MarkdownRenderer>);
       fireEvent.click(screen.getByRole('button', { name: 'Copy table as markdown' }));
       await waitFor(() => expect(writeText).toHaveBeenCalledWith(partial));
+    });
+
+    it('already offers the actions of a finished table above the text being written', async () => {
+      const writeText = clipboard();
+      render(<MarkdownRenderer streaming>{`${table}\n\nThe rest is com`}</MarkdownRenderer>);
+      fireEvent.click(screen.getByRole('button', { name: 'Copy table as markdown' }));
+      await waitFor(() => expect(writeText).toHaveBeenCalledWith(table));
     });
   });
 
   describe('when clipboard access fails', () => {
     it('does not report a successful copy', async () => {
       const writeText = clipboard().mockRejectedValue(new Error('denied'));
-      render(<MarkdownRenderer tableActions>{table}</MarkdownRenderer>);
+      render(<MarkdownRenderer>{table}</MarkdownRenderer>);
       fireEvent.click(screen.getByRole('button', { name: 'Copy table as markdown' }));
       await waitFor(() => expect(writeText).toHaveBeenCalled());
-      expect(screen.queryByText('Copied!')).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Copied!' })).toBeNull();
     });
   });
 });

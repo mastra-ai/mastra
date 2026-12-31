@@ -4,7 +4,9 @@ import { expect, fn, userEvent, within } from 'storybook/test';
 
 import type { WorkspaceChangesSummary } from './changes-overview';
 import { WorkspaceBranchSkeleton, WorkspaceSection, WorkspaceSectionSkeleton } from './workspace-section';
+import { Button } from '@/ds/components/Button';
 import { TooltipProvider } from '@/ds/components/Tooltip';
+import { Txt } from '@/ds/components/Txt';
 
 const files: WorkspaceChange[] = [
   { path: 'src/ledger/export.ts', status: 'added', additions: 84, deletions: 0 },
@@ -123,7 +125,30 @@ export const NotRead: Story = {
 
 export const ReadingChanges: Story = { args: { changes: { state: 'loading' } } };
 
-export const ChangesUnavailable: Story = { args: { changes: { state: 'failed' } } };
+/** Git couldn't read the checkout, but its files can still be opened. */
+export const FilesOnly: Story = { args: { changes: { state: 'files-only' } } };
+
+/** Nothing can be read, so the card opens nothing: it says why, with what the host can do about it. */
+export const Unreachable: Story = {
+  args: {
+    changes: {
+      state: 'unreachable',
+      notice: (
+        <span className="flex flex-wrap items-center gap-2">
+          <Txt as="span" variant="caption" tone="muted">
+            The sandbox isn&apos;t running.
+          </Txt>
+          <Button size="sm">Wake sandbox</Button>
+        </span>
+      ),
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await expect(canvas.getByRole('button', { name: 'Wake sandbox' })).toBeVisible();
+    await expect(canvas.queryByRole('button', { name: /changes/i })).not.toBeInTheDocument();
+  },
+};
 
 /** The session itself is still loading, so its branch isn't known yet. */
 export const BranchLoading: Story = {
@@ -131,7 +156,7 @@ export const BranchLoading: Story = {
 };
 
 export const BranchUnavailable: Story = {
-  args: { workspace: undefined, changes: { state: 'failed' } },
+  args: { workspace: undefined, changes: { state: 'files-only' } },
 };
 
 /** Stands in while the host reads the card, before it knows the workspace. */

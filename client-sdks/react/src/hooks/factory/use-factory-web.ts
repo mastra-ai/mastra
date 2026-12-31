@@ -17,6 +17,7 @@ import type {
   WorkspaceChanges,
   WorkspaceChangesScope,
   WorkspaceFile,
+  WorkspaceTreeListing,
 } from '@mastra/client-js';
 import type { QueryClient, UseQueryOptions, UseQueryResult } from '@tanstack/react-query';
 import { queryOptions, skipToken, useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -634,13 +635,19 @@ export function useWorkspaceTree(
   });
 }
 
-export function useWorkspaceTrees(workspacePath: string, paths: readonly string[]) {
+export function useWorkspaceTrees<TCombined = UseQueryResult<WorkspaceTreeListing>[]>(
+  workspacePath: string,
+  paths: readonly string[],
+  /** Its result is kept between renders while nothing it gives changed. */
+  { combine }: { combine?: (listings: UseQueryResult<WorkspaceTreeListing>[]) => TCombined } = {},
+): TCombined {
   const web = useFactoryWeb();
   return useQueries({
     queries: paths.map(path => ({
       queryKey: factoryWebKeys.workspaceTree(workspacePath, path),
       queryFn: ({ signal }: { signal: AbortSignal }) => web.workspaceTree(workspacePath, path, { signal }),
     })),
+    combine,
   });
 }
 

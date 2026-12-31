@@ -834,3 +834,54 @@ test('accepts a guard on $GITHUB_REF itself', () => {
           if [ "$GITHUB_REF" != "refs/heads/main" ]; then exit 1; fi`;
   assert.deepEqual(checkWorkflow('publish.yml', refJob("github.ref == 'refs/heads/main'", guard)).problems, []);
 });
+
+const vaultJob = permissions => `name: Fixture
+on: push
+permissions:
+  id-token: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+${permissions ? `    permissions:\n${permissions.map(line => `      ${line}`).join('\n')}\n` : ''}    steps:
+      - name: Vault GitHub access
+        uses: ./.github/actions/vault-github
+        with:
+          vault-url: https://vault.example.com
+          workload-id: wl_0123456789abcdef0123456789abcdef
+`;
+
+test('accepts vault-github when its job grants id-token: write', () => {
+  const { problems } = checkWorkflow('vault.yml', vaultJob(['contents: read', 'id-token: write']));
+  assert.deepEqual(problems, []);
+});
+
+test('rejects vault-github without a job-level id-token: write', () => {
+  for (const permissions of [undefined, ['contents: read'], ['id-token: read']]) {
+    const { problems } = checkWorkflow('vault.yml', vaultJob(permissions));
+    assert.equal(problems.length, 1, JSON.stringify(problems));
+    assert.match(
+      problems[0],
+      /job "publish" uses \.\/\.github\/actions\/vault-github but does not grant `id-token: write`/,
+    );
+  }
+});
+
+test('rejects vault-github inside other composite actions', () => {
+  const action = `name: Other
+runs:
+  using: composite
+  steps:
+    - name: Nested
+      uses: ./.github/actions/vault-github/
+`;
+  const problems = checkAction('.github/actions/other/action.yml', action);
+  assert.equal(problems.length, 1, JSON.stringify(problems));
+  assert.match(problems[0], /step "Nested": composite actions cannot use \.\/\.github\/actions\/vault-github/);
+});
+
+test('the vault-github action itself takes no key and mints no token', () => {
+  const file = fileURLToPath(new URL('../actions/vault-github/action.yaml', import.meta.url));
+  const text = readFileSync(file, 'utf8');
+  assert.deepEqual(checkAction(file, text), []);
+  assert.doesNotMatch(text, /private[_-]?key|secrets\./i);
+});

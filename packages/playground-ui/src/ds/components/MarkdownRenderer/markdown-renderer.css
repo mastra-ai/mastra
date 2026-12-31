@@ -1,7 +1,10 @@
 /* Markdown typography. Plain CSS rather than one React wrapper per element:
  * markers, task lists and tables need selectors no `[&_x]` class string carries
- * readably. Declared in `@layer components`, so a surface that needs another
- * tone or size overrides it with a utility on the renderer itself.
+ * readably. Declared in `@layer components`, so `tone`, a utility, wins.
+ *
+ * Every text size, line height and vertical gap is a `--markdown-*` variable,
+ * set once per `size` below. To change how markdown reads, edit those two
+ * blocks: chat, descriptions and the editor all follow.
  *
  * A component stylesheet can load before the app's Tailwind entry, and the
  * first sheet to name a layer fixes its rank. Restating the full order keeps
@@ -14,8 +17,65 @@
     /* Prose reads at the size of regular UI text: table cells, field values, dense lists. */
     --markdown-size: var(--text-body-sm);
     --markdown-leading: var(--text-body-sm--line-height);
+
+    /* Levels 4 to 6 read at the size of the text. */
+    --markdown-h1-size: var(--text-title);
+    --markdown-h1-leading: var(--text-title--line-height);
+    --markdown-h2-size: var(--text-heading);
+    --markdown-h2-leading: var(--text-heading--line-height);
+    --markdown-h3-size: var(--text-subheading);
+    --markdown-h3-leading: var(--text-subheading--line-height);
+
+    /* An `em` gap counts from the element it spaces, so a larger heading keeps more room around it. */
+    --markdown-heading-gap-above: 1.6em;
+    --markdown-heading-gap-below: 0.6em;
+    --markdown-block-gap: 0.7em; /* paragraphs and lists */
+    --markdown-item-gap: 0.3em; /* items, and what sits inside one */
+    --markdown-panel-gap: 0.9em; /* quotes and tables */
+    --markdown-box-gap: calc(var(--spacing) * 3); /* fenced code */
+    --markdown-rule-gap: 1.5em;
+
+    --markdown-table-size: var(--text-body-sm);
+    --markdown-table-leading: var(--text-body-sm--line-height);
+    --markdown-table-header-size: var(--text-column);
+    --markdown-cell-inset-block: calc(var(--spacing) * 2.5);
+    --markdown-cell-inset-inline: calc(var(--spacing) * 3);
+
+    --markdown-code-size: var(--text-caption);
+    --markdown-code-leading: var(--text-caption--line-height);
+    --markdown-code-inset-block: calc(var(--spacing) * 3);
+    --markdown-code-inset-inline: calc(var(--spacing) * 4);
+    --markdown-code-radius: var(--radius-lg);
+    --markdown-code-fill: var(--nested);
+
     --markdown-quote-rule: 2px solid var(--border-strong);
     --markdown-quote-inset: calc(var(--spacing) * 3);
+  }
+
+  /* Text set inside a detail or a fold. Headings stand out by weight more than by size, and gaps shrink with them.
+     Table rows and code keep their height: the buttons over them do not get smaller. */
+  .mastra-markdown[data-size='caption'] {
+    --markdown-size: var(--text-caption);
+    --markdown-leading: var(--text-caption--line-height);
+
+    --markdown-h1-size: var(--text-subheading);
+    --markdown-h1-leading: var(--text-subheading--line-height);
+    --markdown-h2-size: var(--text-label);
+    --markdown-h2-leading: var(--text-label--line-height);
+    --markdown-h3-size: var(--text-caption);
+    --markdown-h3-leading: var(--text-caption--line-height);
+
+    --markdown-heading-gap-above: 0.9em;
+    --markdown-heading-gap-below: 0.35em;
+    --markdown-block-gap: 0.4em;
+    --markdown-item-gap: 0.2em;
+    --markdown-box-gap: calc(var(--spacing) * 2);
+    --markdown-rule-gap: 0.9em;
+
+    --markdown-table-size: var(--text-caption);
+    --markdown-cell-inset-inline: calc(var(--spacing) * 2);
+
+    --markdown-code-inset-inline: calc(var(--spacing) * 3);
   }
 
   .mastra-markdown {
@@ -33,17 +93,20 @@
     margin-bottom: 0;
   }
 
-  /* `pre-wrap` keeps single newlines as line breaks, the way chat authors expect. */
   .mastra-markdown p {
-    margin: 0.7em 0;
+    margin: var(--markdown-block-gap) 0;
+  }
+
+  /* Spaces are part of the code a sentence quotes. Newlines never reach it: markdown reads them as spaces. */
+  .mastra-markdown p code {
     white-space: pre-wrap;
   }
 
   .mastra-markdown :is(h1, h2, h3, h4, h5, h6) {
-    margin: 1.6em 0 0.6em;
+    margin: var(--markdown-heading-gap-above) 0 var(--markdown-heading-gap-below);
   }
 
-  /* Headings take their text role's size and line height, and the bold token in place of its weight. */
+  /* Headings take the bold token, whatever the weight of the text role they borrow their size from. */
   .mastra-markdown :is(h1, h2, h3, h4, h5, h6),
   .cm-md-heading {
     color: var(--foreground);
@@ -54,20 +117,20 @@
   /* The editor wears the renderer's scale, so what is written reads the way it will be read. */
   .mastra-markdown h1,
   .cm-md-h1 {
-    font-size: var(--text-title);
-    line-height: var(--text-title--line-height);
+    font-size: var(--markdown-h1-size);
+    line-height: var(--markdown-h1-leading);
   }
 
   .mastra-markdown h2,
   .cm-md-h2 {
-    font-size: var(--text-heading);
-    line-height: var(--text-heading--line-height);
+    font-size: var(--markdown-h2-size);
+    line-height: var(--markdown-h2-leading);
   }
 
   .mastra-markdown h3,
   .cm-md-h3 {
-    font-size: var(--text-subheading);
-    line-height: var(--text-subheading--line-height);
+    font-size: var(--markdown-h3-size);
+    line-height: var(--markdown-h3-leading);
   }
 
   .mastra-markdown :is(h4, h5, h6) {
@@ -109,7 +172,7 @@
   /* Tailwind's preflight drops list markers; markdown is the one place we want
    * them back, per nesting level. */
   .mastra-markdown :is(ul, ol) {
-    margin: 0.7em 0;
+    margin: var(--markdown-block-gap) 0;
     padding-left: 1.35em;
   }
 
@@ -130,11 +193,11 @@
   }
 
   .mastra-markdown :is(ul, ol) :is(ul, ol) {
-    margin: 0.3em 0;
+    margin: var(--markdown-item-gap) 0;
   }
 
   .mastra-markdown li {
-    margin: 0.3em 0;
+    margin: var(--markdown-item-gap) 0;
   }
 
   .mastra-markdown li::marker {
@@ -142,7 +205,7 @@
   }
 
   .mastra-markdown li > p {
-    margin: 0.3em 0;
+    margin: var(--markdown-item-gap) 0;
   }
 
   .mastra-markdown .contains-task-list {
@@ -156,7 +219,7 @@
   }
 
   .mastra-markdown blockquote {
-    margin: 0.9em 0;
+    margin: var(--markdown-panel-gap) 0;
     border-left: var(--markdown-quote-rule);
     padding-left: var(--markdown-quote-inset);
   }
@@ -167,7 +230,7 @@
   }
 
   .mastra-markdown hr {
-    margin: 1.5em 0;
+    margin: var(--markdown-rule-gap) 0;
     border: 0;
     border-top: 1px solid var(--border);
   }
@@ -185,16 +248,16 @@
     overflow-x: auto;
     width: max-content;
     max-width: 100%;
-    margin: 0.9em 0;
+    margin: var(--markdown-panel-gap) 0;
     border-collapse: separate;
     border-spacing: 0;
-    font-size: var(--text-body-sm);
-    line-height: var(--text-body-sm--line-height);
+    font-size: var(--markdown-table-size);
+    line-height: var(--markdown-table-leading);
   }
 
   .mastra-markdown :is(th, td) {
     border: 0;
-    padding: calc(var(--spacing) * 2.5) calc(var(--spacing) * 3);
+    padding: var(--markdown-cell-inset-block) var(--markdown-cell-inset-inline);
     text-align: left;
     vertical-align: top;
   }
@@ -202,8 +265,14 @@
   .mastra-markdown th {
     background: var(--fill);
     color: var(--foreground);
-    font-size: var(--text-column);
+    font-size: var(--markdown-table-header-size);
     font-weight: var(--text-column--font-weight);
+  }
+
+  /* The box around a table and its actions spaces it, since the table's own margin stops at its scroller. `:where`
+     lets the first and last blocks of a text drop it. */
+  .mastra-markdown :where([data-slot='markdown-table']) {
+    margin: var(--markdown-panel-gap) 0;
   }
 
   /* Keep the first row's rounded hover fill clear of the highlighted header. */
@@ -276,5 +345,21 @@
   .mastra-markdown img {
     max-width: 100%;
     border-radius: var(--radius-md);
+  }
+}
+
+/* The renderer draws a fence with CodeBlock, whose look is utilities: only the same layer, on specificity, can hand it
+ * the values the editor reads for the fence being typed. */
+@layer utilities {
+  .mastra-markdown [data-slot='code-block'] {
+    margin-block: var(--markdown-box-gap);
+    border-radius: var(--markdown-code-radius);
+    background: var(--markdown-code-fill);
+  }
+
+  .mastra-markdown [data-slot='code-block'] pre {
+    padding: var(--markdown-code-inset-block) var(--markdown-code-inset-inline);
+    font-size: var(--markdown-code-size);
+    line-height: var(--markdown-code-leading);
   }
 }

@@ -33,4 +33,17 @@ describe('SkillEditorFields', () => {
     expect(screen.getByText('tests').tagName).toBe('STRONG');
     expect(screen.queryByText('Name')).toBeNull();
   });
+
+  it('joins the wrapped lines of a SKILL.md when read only', () => {
+    render(
+      <SkillEditorFields
+        readOnly
+        description=""
+        onDescriptionChange={vi.fn()}
+        instructions={'Read the whole diff before\nwriting a comment.'}
+        onInstructionsChange={vi.fn()}
+      />,
+    );
+    expect(screen.getByText(/Read the whole diff/).querySelector('br')).toBeNull();
+  });
 });

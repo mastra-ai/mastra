@@ -1,4 +1,4 @@
-import { useContext, useRef, useState } from 'react';
+import { useCallback, useContext, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { ChatTranscriptContext } from '../thread/chat/context/ChatTranscriptContext';
 import { useSessionHost } from '../thread/chat/context/SessionHostContext';
@@ -10,8 +10,9 @@ import {
   threadGeometryClass,
   threadGeometryStyle,
 } from '../thread/workspace-viewer/layout';
+import type { WorkspacePanelSize } from '../thread/workspace-viewer/layout';
 import { useScrollbarGutters } from './use-scrollbar-gutters';
-import { WorkspacePanelContext } from './workspace-panel-context';
+import { WorkspacePanelContext, workspacePanelKey } from './workspace-panel-context';
 import type { WorkspacePanelPage, WorkspaceViewerRenderer } from './workspace-panel-context';
 import { useMaybeSidebarState } from '@/ds/components/Sidebar';
 import { cn } from '@/lib/utils';
@@ -54,10 +55,17 @@ export function WorkspaceFilesProvider({
   const readsChanges = panelToggle?.open === true || (Boolean(workspacePath) && awakeWorkspace === workspacePath);
   const setOpen = (next: boolean) => setToggled({ layoutRevision, open: next });
 
+  // Kept here because the chat gives way to a larger card. Leaving a workspace forgets it, as its card starts over.
+  const panelKey = workspacePanelKey({ workspacePath, threadId });
+  const [sized, setSized] = useState<{ panelKey: string; size: WorkspacePanelSize }>();
+  if (sized && sized.panelKey !== panelKey) setSized(undefined);
+  const cardSize = sized?.panelKey === panelKey ? sized.size : undefined;
+  const setCardSize = useCallback((size: WorkspacePanelSize) => setSized({ panelKey, size }), [panelKey]);
+
   const hasContent = Boolean(workspacePath && threadId) || page !== undefined;
   const docked = open && canDock && hasContent;
   const hasDocked = canDock || layoutRevision > 0;
-  const moved = layoutRevision > 0 || toggled !== undefined;
+  const moved = layoutRevision > 0 || toggled !== undefined || sized !== undefined;
 
   return (
     <WorkspacePanelContext.Provider
@@ -70,6 +78,8 @@ export function WorkspaceFilesProvider({
         canDock,
         docked,
         hasDocked,
+        cardSize,
+        setCardSize,
         readsChanges,
         page,
         renderViewer,
@@ -77,7 +87,7 @@ export function WorkspaceFilesProvider({
     >
       <div
         ref={chatRef}
-        {...panelStateAttributes(docked, moved)}
+        {...panelStateAttributes({ docked, moved, size: cardSize })}
         style={threadGeometryStyle(scrollbarGutters)}
         className={cn('flex h-full min-h-0 min-w-0 flex-col', threadGeometryClass)}
       >

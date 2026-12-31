@@ -575,9 +575,8 @@ export abstract class WorkflowsStorage extends StorageDomain {
   }
 
   /**
-   * In-memory, LibSQL, and PostgreSQL storage return an empty object without writing when the workflow run does not
-   * exist. Remaining adapters are being aligned under COR-1448; callers must not rely on this method to create the
-   * initial run snapshot. Not supported for storage v2 runs.
+   * Returns an empty object without writing when the run doesn't exist. Some adapters don't yet (COR-1448), so callers
+   * must not rely on this method to create the initial snapshot. Not supported for storage v2 runs.
    */
   abstract updateWorkflowResults({
     workflowName,
