@@ -10174,21 +10174,21 @@ export class AgentThreadStreamRuntime {
     return [...state.threadRunsById.values()].find(record => record.gaveThreadTo === runId);
   }
 
-  /** Undoes the reservation of a run that can't start. Returns whether a parked run has the thread again. */
-  #returnThreadToParkedRun(state: AgentThreadRuntimeState, runId: string): boolean {
+  /** Undoes the reservation of a run that can't start. Returns the parked run that has the thread again, if any. */
+  #returnThreadToParkedRun(state: AgentThreadRuntimeState, runId: string): AgentThreadRunRecord<any> | undefined {
     const parked = this.#runThatGaveThreadTo(state, runId);
     const hasStarted = state.threadRunsById.has(runId) && !this.#isParkedRun(state, runId);
-    if (!parked || hasStarted) return false;
+    if (!parked || hasStarted) return undefined;
 
     parked.gaveThreadTo = undefined;
     const key = this.#threadKey(parked.resourceId, parked.threadId);
-    if (state.activeThreadRunIds.get(key) !== runId || !this.#isParkedRun(state, parked.runId)) return false;
+    if (state.activeThreadRunIds.get(key) !== runId || !this.#isParkedRun(state, parked.runId)) return undefined;
 
     state.activeThreadRunIds.set(key, parked.runId);
     state.activeThreadStreamIds.set(key, parked.streamId);
     // What joined the run waits behind the parked one, as if it had been sent to that.
     state.signalQueues.foldPreRunIntoPending(key);
-    return true;
+    return parked;
   }
 
   /**
@@ -10213,10 +10213,13 @@ export class AgentThreadStreamRuntime {
     } = {},
   ) {
     const state = this.#getState(pubsub);
-    if (this.#returnThreadToParkedRun(state, runId)) {
+    const parked = this.#returnThreadToParkedRun(state, runId);
+    if (parked) {
       const isResume = state.threadRunsById.has(runId);
       if (!isResume) state.threadKeysByRunId.delete(runId);
       this.#cleanupPreparedRun(state, runId);
+      const parkedKey = this.#threadKey(parked.resourceId, parked.threadId);
+      this.#startQueuedTurnAfterParkedRunLater(state, pubsub, parkedKey, parked);
       return;
     }
     // Queued startups have their own catch path, which must restore input before draining anything else.

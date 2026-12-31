@@ -4,10 +4,12 @@
  */
 import { EventEmitter } from 'node:events';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod/v4';
 import { EventEmitterPubSub } from '../../events/event-emitter';
 import { MockMemory } from '../../memory/mock';
 import type { InputProcessor } from '../../processors';
 import { InMemoryStore } from '../../storage/mock';
+import { createTool } from '../../tools';
 import { Agent } from '../agent';
 import { askToPay, Conversation, instances, memory, readAll, SOON, stopServers, target } from './plain-conversation';
 
@@ -234,6 +236,36 @@ describe('a plain reply in memory that waits for an approval', () => {
     expect(chat.calls).toEqual(['A: pay']);
     expect(await readAll(await agent.approveToolCall(parked))).toBe('reply to pay');
     await expect.poll(() => chat.calls, SOON).toEqual(['A: pay', 'A: pay', 'A: later']);
+  }, 30_000);
+
+  it('gets the message as its answer that was sent to the next reply before that could not start', async () => {
+    const pay = createTool({
+      id: 'pay',
+      description: 'pay',
+      inputSchema: z.object({}),
+      execute: async (_input, context: any) => context.agent.suspend({ question: 'Which card?' }),
+    });
+    let failStart!: () => void;
+    const starts = new Promise<void>(resolve => (failStart = resolve));
+    const fails: InputProcessor = {
+      id: 'fails',
+      processInput: async ({ messages }) => {
+        if (!JSON.stringify(messages).includes('broken')) return messages;
+        await starts;
+        throw new Error('could not start');
+      },
+    };
+    const defaultOptions = { autoResumeSuspendedTools: true };
+    const { chat, agent } = oneServer({ inputProcessors: [fails], tools: { pay }, defaultOptions });
+    const parked = await askToPay(agent);
+    const broken = agent.stream('broken', { memory });
+    await expect.poll(() => agent.getActiveThreadRunId(target), SOON).not.toBe(parked.runId);
+
+    expect(await agent.sendMessage('the blue one', target).accepted).toMatchObject({ action: 'deliver' });
+    failStart();
+    await expect(broken).rejects.toThrow();
+
+    await chat.waitUntilAsked('A: the blue one');
   }, 30_000);
 });
 
