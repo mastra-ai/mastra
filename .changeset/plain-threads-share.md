@@ -8,7 +8,8 @@ Your database now keeps track of which reply has a thread, as it already does fo
 
 Use one of these, for both `Memory` and the `storage` on `Mastra`:
 
-- PostgreSQL, libSQL, MySQL, MSSQL or Durable Objects
+- PostgreSQL, MySQL, MSSQL or Durable Objects
+- libSQL, except as an embedded replica (`syncUrl`)
 - MongoDB on a replica set or sharded cluster
 - Cloudflare D1 through a Workers binding
 

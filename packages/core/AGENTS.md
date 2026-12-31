@@ -14,7 +14,7 @@ Before adding a feature, check whether it can be a processor. Processors are sel
 
 If a feature does need core processor API changes, land them in a separate PR first. They should be generally useful rather than shaped around one feature, should fit the existing processor API design, and require human approval — bot approval is not enough
 
-Agents hold memory threads through storage; see `src/agent/durable/leases.md`. Build new features on that. They don't need to support thread leases, which are legacy. Plain agents hold threads in memory where storage can't, and never take a lease
+Agents hold memory threads through storage; see `src/agent/durable/leases.md`. Build new features on that. They don't need to support thread leases, which are legacy. Plain agents hold threads in memory where storage can't, and never take a thread lease
 
 A new storage or pubsub capability must reach the adapters too; see `stores/AGENTS.md` and `pubsub/AGENTS.md`
 
