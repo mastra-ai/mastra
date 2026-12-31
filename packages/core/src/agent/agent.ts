@@ -13031,23 +13031,27 @@ export class Agent<
       snapshotMemoryInfo,
       actor,
     });
-    const resumeSnapshot = await this.#validateSuspendedToolCallTarget({
-      snapshot: existingSnapshot,
-      toolCallId,
-      runId,
-      method,
-    });
-    await this.#validateToolResumeData({
-      snapshot: resumeSnapshot,
-      toolCallId,
-      resumeData: resumeWith,
-      requestContext: mergedStreamOptions.requestContext,
-      toolsets: mergedStreamOptions.toolsets,
-      clientTools: mergedStreamOptions.clientTools,
-      runId,
-      method,
-    });
-    const storedRun = await this.#enterParkedRun(
+    const checkAnswer = async (saved: WorkflowRunState) => {
+      const snapshot = await this.#validateSuspendedToolCallTarget({
+        snapshot: saved,
+        toolCallId,
+        runId,
+        method,
+      });
+      await this.#validateToolResumeData({
+        snapshot,
+        toolCallId,
+        resumeData: resumeWith,
+        requestContext: mergedStreamOptions.requestContext,
+        toolsets: mergedStreamOptions.toolsets,
+        clientTools: mergedStreamOptions.clientTools,
+        runId,
+        method,
+      });
+      return snapshot;
+    };
+    const checkedSnapshot = await checkAnswer(existingSnapshot);
+    const { storedRun, snapshot: resumeSnapshot } = await this.#enterParkedRun(
       {
         runId,
         threadId: resolvedScopes.threadId ?? snapshotMemoryInfo?.threadId,
@@ -13056,7 +13060,8 @@ export class Agent<
       },
       {
         method,
-        snapshot: resumeSnapshot,
+        snapshot: checkedSnapshot,
+        checkAnswer,
         toolCallId,
         abortSignal: mergedStreamOptions.abortSignal,
         memoryConfig: mergedStreamOptions.memory?.options,
@@ -13329,24 +13334,28 @@ export class Agent<
       snapshotMemoryInfo: getSnapshotMemoryInfo(existingSnapshot),
       actor,
     });
-    const resumeSnapshot = await this.#validateSuspendedToolCallTarget({
-      snapshot: existingSnapshot,
-      toolCallId: options?.toolCallId,
-      runId,
-      method: 'resumeGenerate',
-    });
-    await this.#validateToolResumeData({
-      snapshot: resumeSnapshot,
-      toolCallId: options?.toolCallId,
-      resumeData,
-      requestContext: mergedOptions.requestContext,
-      toolsets: mergedOptions.toolsets,
-      clientTools: mergedOptions.clientTools,
-      runId,
-      method: 'resumeGenerate',
-    });
+    const checkAnswer = async (saved: WorkflowRunState) => {
+      const snapshot = await this.#validateSuspendedToolCallTarget({
+        snapshot: saved,
+        toolCallId: options?.toolCallId,
+        runId,
+        method: 'resumeGenerate',
+      });
+      await this.#validateToolResumeData({
+        snapshot,
+        toolCallId: options?.toolCallId,
+        resumeData,
+        requestContext: mergedOptions.requestContext,
+        toolsets: mergedOptions.toolsets,
+        clientTools: mergedOptions.clientTools,
+        runId,
+        method: 'resumeGenerate',
+      });
+      return snapshot;
+    };
+    const checkedSnapshot = await checkAnswer(existingSnapshot);
     const snapshotMemoryInfo = getSnapshotMemoryInfo(existingSnapshot);
-    const storedRun = await this.#enterParkedRun(
+    const { storedRun, snapshot: resumeSnapshot } = await this.#enterParkedRun(
       {
         runId,
         threadId: resolvedScopes.threadId ?? snapshotMemoryInfo?.threadId,
@@ -13355,7 +13364,8 @@ export class Agent<
       },
       {
         method: 'resumeGenerate',
-        snapshot: resumeSnapshot,
+        snapshot: checkedSnapshot,
+        checkAnswer,
         toolCallId: options?.toolCallId,
         abortSignal: mergedOptions.abortSignal,
         memoryConfig: mergedOptions.memory?.options,
@@ -15887,36 +15897,37 @@ export class Agent<
 
   /**
    * Claims a parked plain run and takes its thread, when storage can hold it. Called before the approval is used up: a
-   * resume that can't have both leaves the run parked.
+   * resume that can't have both leaves the run parked. Returns the snapshot to resume from.
    */
   async #enterParkedRun(
     { runId, ...thread }: PlainRunThread,
     resume: {
       method: string;
       snapshot: WorkflowRunState;
+      /** Rejects when the caller's answer doesn't fit what the snapshot waits for. */
+      checkAnswer: (snapshot: WorkflowRunState) => Promise<WorkflowRunState>;
       toolCallId?: string;
       abortSignal?: AbortSignal;
       memoryConfig?: MemoryConfigInternal;
     },
-  ): Promise<StoredPlainRun | undefined> {
-    const { method, snapshot, toolCallId, abortSignal, memoryConfig } = resume;
+  ): Promise<{ storedRun?: StoredPlainRun; snapshot: WorkflowRunState }> {
+    const { method, checkAnswer, toolCallId, abortSignal, memoryConfig } = resume;
     const memory = await this.getMemory({ requestContext: thread.requestContext });
     const hold = await this.#findStoredHold({ ...thread, memory });
-    if (!hold) return undefined;
+    if (!hold) return { snapshot: resume.snapshot };
 
-    const fence = await this.#plainEngine().claimParkedRun(this.logger, {
-      agentName: this.name,
-      method,
-      runId,
-      toolCallId,
-    });
+    const engine = this.#plainEngine();
+    const claimed = { agentName: this.name, method, runId, toolCallId };
+    const fence = await engine.claimParkedRun(this.logger, claimed);
     const storedRun = await this.#createStoredRun(hold, fence, { abortSignal });
-    storedRun.addInput(getSnapshotConsumedSignalIds(snapshot));
-    if (withMemoryReadOnlyDefault(memoryConfig, memory)?.readOnly) return storedRun;
 
     try {
-      await storedRun.enter('resume');
-      return storedRun;
+      const latest = await engine.latestSaveOf(resume.snapshot, claimed);
+      const snapshot = latest === resume.snapshot ? latest : await checkAnswer(latest);
+      storedRun.addInput(getSnapshotConsumedSignalIds(snapshot));
+      const isReadOnly = withMemoryReadOnlyDefault(memoryConfig, memory)?.readOnly;
+      if (!isReadOnly) await storedRun.enter('resume');
+      return { storedRun, snapshot };
     } catch (error) {
       await storedRun.releaseUnregistered('parked');
       throw error;

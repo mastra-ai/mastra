@@ -175,6 +175,12 @@ export function getSnapshotScopes(
   return undefined;
 }
 
+/** Tells the suspensions of a plain run apart: every save of one has the same time, and the next one a new time. */
+export function getSuspendedAt(snapshot: WorkflowRunState): number | undefined {
+  const steps = Object.values(snapshot.context as Record<string, any>);
+  return steps.find(step => step?.status === 'suspended')?.suspendedAt;
+}
+
 /** The stored messages a parked plain run had read. */
 export function getSnapshotConsumedSignalIds(snapshot: WorkflowRunState | null | undefined): string[] {
   const steps = Object.values((snapshot?.context ?? {}) as Record<string, any>);

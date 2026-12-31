@@ -508,6 +508,79 @@ describe('a plain reply that waits for an approval', () => {
     expect(await readAll(approved!.value)).toBe('reply to pay');
   }, 30_000);
 
+  // A client answers as soon as it sees the question, and the reply saves twice that it waits.
+  it.each(['approveToolCall', 'approveToolCallGenerate'] as const)(
+    'takes an approval with %s that read the first of its two saves',
+    async approve => {
+      const chat = new Conversation();
+      const a = chat.server('A');
+      const workflows = (await chat.storage.getStore('workflows'))!;
+      const save = workflows.persistWorkflowSnapshot.bind(workflows);
+      const firstSave = chat.hold('first save');
+      const secondSave = chat.hold('second save');
+      let saves = 0;
+      vi.spyOn(workflows, 'persistWorkflowSnapshot').mockImplementation(async args => {
+        const isParked = args.workflowName === 'agentic-loop' && args.snapshot.status === 'suspended';
+        if (!isParked) return save(args);
+        saves++;
+        if (saves === 2) await secondSave.opened;
+        // Storage that is slower than a millisecond gives each save a time of its own.
+        await save({ ...args, snapshot: { ...args.snapshot, timestamp: args.snapshot.timestamp + saves } });
+        if (saves === 1) firstSave();
+      });
+      const reply = await a.stream('pay', { memory });
+      const reading = readAll(reply);
+      await firstSave.opened;
+      const load = workflows.loadWorkflowSnapshot.bind(workflows);
+      vi.spyOn(workflows, 'loadWorkflowSnapshot').mockImplementationOnce(async args => {
+        const snapshot = await load(args);
+        secondSave();
+        return snapshot;
+      });
+
+      const approval = { runId: reply.runId, toolCallId: 'call-pay', memory };
+      const answer =
+        approve === 'approveToolCall'
+          ? await readAll(await a.approveToolCall(approval))
+          : (await a.approveToolCallGenerate(approval)).text;
+
+      expect(answer).toBe('reply to pay');
+      await reading;
+      expect(chat.calls).toEqual(['A: pay', 'A: pay']);
+    },
+    30_000,
+  );
+
+  it('refuses an answer to a question it no longer asks, when it asked the same tool again meanwhile', async () => {
+    const chat = new Conversation();
+    const answers: unknown[] = [];
+    const pay = createTool({
+      id: 'pay',
+      description: 'pay',
+      inputSchema: z.object({}),
+      execute: async (_input, context: any) => {
+        const { resumeData, suspend } = context.agent;
+        if (resumeData) answers.push(resumeData);
+        return answers.length < 2 ? suspend({ question: answers.length }) : {};
+      },
+    });
+    const [a, b] = [chat.server('A', { tools: { pay } }), chat.server('B', { tools: { pay } })];
+    const parked = await askToPay(a);
+    const workflows = (await chat.storage.getStore('workflows'))!;
+    const load = workflows.loadWorkflowSnapshot.bind(workflows);
+    vi.spyOn(workflows, 'loadWorkflowSnapshot').mockImplementationOnce(async args => {
+      const snapshot = await load(args);
+      await readAll(await a.resumeStream({ card: 'blue' }, parked));
+      return snapshot;
+    });
+
+    const late = b.resumeStream({ card: 'red' }, parked);
+
+    await expect(late).rejects.toMatchObject({ id: 'AGENT_RESUME_ALREADY_CLAIMED' });
+    expect(answers).toEqual([{ card: 'blue' }]);
+    expect(await chat.isClaimed(parked.runId)).toBe(false);
+  }, 30_000);
+
   it('stays approvable when a resume fails to start, and what waits behind it does not pass it', async () => {
     const chat = new Conversation();
     let fails = false;

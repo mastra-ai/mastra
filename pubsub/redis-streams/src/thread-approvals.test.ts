@@ -29,8 +29,6 @@ describe.concurrent.each(WITH_PLAIN)('%s: turns beside a pending approval', engi
     const d = await startDeployment(ctx, engine);
     const [owner, other] = await d.servers('owner', 'other');
     const { runId } = await owner.ask({ cmd: 'park', text: 'pay: the invoice' }, 'parked');
-    // A plain run saves its suspension twice, and an approval that comes between the two is refused.
-    if (engine === 'plain') await d.claimLapsed(runId);
     d.hold('A-resumed');
     owner.send({ cmd: 'approve', runId });
     await d.opened('A-resumed');

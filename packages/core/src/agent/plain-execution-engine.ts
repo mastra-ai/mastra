@@ -23,6 +23,7 @@ import type { AgentStreamPublisher } from './streams/publisher';
 import { createAgentStreamPublisher } from './streams/publisher';
 import type { AgentRunRecord } from './streams/run-records';
 import { readAgentRunRecord } from './streams/run-records';
+import { getSuspendedAt } from './suspended-run-snapshot';
 import type { PickedThreadHold, ThreadHoldOptions } from './thread-hold/thread-hold';
 import { agentThreadStreamRuntime } from './thread-stream-runtime';
 
@@ -258,6 +259,24 @@ export class PlainAgentExecutionEngine extends AgentExecutionEngine {
       const isTaken = error instanceof MastraError && error.id === EXECUTION_CONFLICT_ERROR_ID;
       throw isTaken ? alreadyClaimedResumeError(resume) : error;
     }
+  }
+
+  /**
+   * A run saves its suspension twice, and gives up its claim after the second save. So a resume that waited for the
+   * claim can have read the first one. Rejects when another resume answered the suspension meanwhile.
+   */
+  async latestSaveOf(
+    snapshot: WorkflowRunState,
+    resume: { agentName: string; method: string; runId: string; toolCallId?: string },
+  ): Promise<WorkflowRunState> {
+    const workflowsStore = await this.workflowsStore(this.mastra);
+    const latest = await workflowsStore?.loadWorkflowSnapshot({
+      workflowName: AGENTIC_LOOP_WORKFLOW_ID,
+      runId: resume.runId,
+    });
+    if (latest?.timestamp === snapshot.timestamp) return snapshot;
+    if (!latest || getSuspendedAt(latest) !== getSuspendedAt(snapshot)) throw alreadyClaimedResumeError(resume);
+    return latest;
   }
 
   /** In-memory Mastra a standalone agent falls back to for storage, built on first use. */
