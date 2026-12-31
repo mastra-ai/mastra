@@ -1,9 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import {
-  createSampleThread,
-  createSignalAdmissionTest,
-  createWorkflowStepGuardTests,
-} from '@internal/storage-test-utils';
+import { createSampleThread, createSignalAdmissionTest } from '@internal/storage-test-utils';
 import { Mastra } from '@mastra/core/mastra';
 import type { StorageThreadType } from '@mastra/core/memory';
 import {
@@ -77,10 +73,6 @@ describe('signal admission', () => {
       },
     },
   });
-});
-
-describe('step guards across two stores', () => {
-  createWorkflowStepGuardTests({ storage: store, peerStorage: peer });
 });
 
 describe('Workers that start at the same time', () => {

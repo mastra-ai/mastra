@@ -84,7 +84,8 @@ const createMockConnectorHandler = (): ConnectorHandler => {
 };
 
 // Run the shared test suite. The default test topology is standalone MongoDB,
-// where identity-aware item writes, permanent purge and pending signals require transactions.
+// where identity-aware item writes, permanent purge, pending signals and moving a thread with its
+// messages in one write require transactions. replica-set.test.ts runs those.
 const peerStorage = new MongoDBStore({ ...TEST_CONFIG, id: 'mongodb-peer' });
 afterAll(() => peerStorage.close());
 createTestSuite(
@@ -95,6 +96,7 @@ createTestSuite(
     datasetItemPurge: false,
     skillsMetadataFilter: false,
     pendingSignals: false,
+    atomicThreadMove: false,
     saveMessagesReturnsStoredDate: false,
   },
   { peerStorage },

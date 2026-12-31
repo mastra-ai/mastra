@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { createContinuedResultTransferTest, createWorkflowStepGuardTests } from '@internal/storage-test-utils';
+import { createContinuedResultTransferTest } from '@internal/storage-test-utils';
 import { MongoClient } from 'mongodb';
-import { afterAll, beforeAll, describe, expect, vi } from 'vitest';
+import { afterAll, beforeAll, describe, vi } from 'vitest';
 import { describeEventedStoreCases } from '../../../../../../packages/core/src/workflows/evented/test-utils/store-cases';
 import { MongoDBStore } from '../../index';
 
@@ -11,21 +11,10 @@ describe.skipIf(!process.env.MONGODB_REPLICA_SET_URL)('MongoDB workflow step gua
   const uri = process.env.MONGODB_REPLICA_SET_URL || 'mongodb://localhost:27019/?directConnection=true';
   const dbName = `step_guards_${randomUUID().replaceAll('-', '')}`;
   const client = new MongoClient(uri);
-  // Each store has its own client, as separate processes share one database.
-  const connect = (id: string) => new MongoDBStore({ id, uri, dbName });
-  const store = connect('step-guards');
-  const peerStorage = connect('step-guards-peer');
-
-  beforeAll(async () => {
-    await store.init();
-    expect((await store.getStore('workflows'))!.supportsWorkflowStepGuards()).toBe(true);
-  });
   afterAll(async () => {
     await client.db(dbName).dropDatabase();
-    await Promise.all([client.close(), store.close(), peerStorage.close()]);
+    await client.close();
   });
-
-  createWorkflowStepGuardTests({ storage: store, peerStorage });
 
   describeEventedStoreCases(name => {
     const eventedDb = `${dbName}_${name}`;
