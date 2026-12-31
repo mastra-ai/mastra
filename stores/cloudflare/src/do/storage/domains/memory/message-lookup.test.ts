@@ -38,7 +38,7 @@ function row(id: string, ms = 0, thread = 'thread', resource = 'r') {
     resource,
   ];
 }
-async function open(name: string, failIndex = false) {
+async function open(name: string, failIndex: boolean | 'drop' = false) {
   let reads = 0;
   async function run(query: string, params: unknown[] = [], batch?: string[][]) {
     const response = await mf.dispatchFetch(`http://store/${name}`, {
@@ -52,7 +52,12 @@ async function open(name: string, failIndex = false) {
   }
   const sql = {
     exec: (query: string, ...params: unknown[]) => {
-      if (failIndex && query.startsWith('CREATE INDEX IF NOT EXISTS test_mastra_messages_thread_createdat_id_idx ')) {
+      if (failIndex === 'drop' && query.startsWith('DROP INDEX IF EXISTS test_mastra_messages_thread_createdat_idx'))
+        throw new Error('drop failed');
+      if (
+        failIndex === true &&
+        query.startsWith('CREATE INDEX IF NOT EXISTS test_mastra_messages_thread_createdat_id_idx ')
+      ) {
         throw new Error('database or disk is full: SQLITE_FULL');
       }
       return { toArray: () => run(query, params) };
@@ -193,9 +198,60 @@ it('keeps tied messages readable when the index exceeds the storage limit and re
   await original.seed([row('C'), row('a'), row('b')]);
   const index = 'test_mastra_messages_thread_createdat_id_idx';
   await original.run(`DROP INDEX IF EXISTS ${index}`);
+  await original.run(legacy);
   const limited = await open(name, true);
+  expect(await original.run(`PRAGMA index_info(${short})`)).toHaveLength(2);
   expect(await limited.run(`PRAGMA index_info(${index})`)).toEqual([]);
   expect(ids(await limited.memory.listMessages({ ...args, include: [around('a')] }))).toEqual(['C', 'a', 'b']);
   const restarted = await open(name);
   expect(await restarted.run(`PRAGMA index_info(${index})`)).toHaveLength(3);
+});
+
+const short = 'test_mastra_messages_thread_createdat_idx';
+const full = 'test_mastra_messages_thread_createdat_id_idx';
+const legacy = `CREATE INDEX IF NOT EXISTS ${short} ON test_mastra_messages (thread_id, createdAt)`;
+
+it('replaces the shorter index before paging an upgraded thread', async () => {
+  const { run, memory, seed, reads } = await open('upgrade-pages');
+  await run(`DROP INDEX IF EXISTS ${full}`);
+  await run(legacy);
+  await seed(Array.from({ length: 1000 }, (_, i) => row(`upgrade${1000 + i}`, i, 'upgrade-page')));
+  await memory.init();
+  const schema = () => run("SELECT name, sql FROM sqlite_master WHERE tbl_name='test_mastra_messages' ORDER BY name");
+  const before = await schema();
+  expect.soft(await run(`PRAGMA index_info(${short})`)).toEqual([]);
+  expect(await run(`PRAGMA index_info(${full})`)).toHaveLength(3);
+  await memory.init();
+  expect(await schema()).toEqual(before);
+  const start = reads();
+  const page = await memory.listMessages({
+    ...args,
+    threadId: 'upgrade-page',
+    perPage: 40,
+    orderBy: { field: 'createdAt', direction: 'DESC' },
+  });
+  expect(page.messages).toHaveLength(40);
+  expect(reads() - start).toBeLessThan(1200);
+});
+
+it.each([true, false])('leaves custom index definitions alone (custom replacement: %s)', async replacement => {
+  const { run, memory } = await open(`custom-${replacement}`);
+  await run(`DROP INDEX IF EXISTS ${short}`);
+  await run(`DROP INDEX IF EXISTS ${full}`);
+  if (replacement) await run(legacy);
+  await run(`CREATE INDEX ${replacement ? full : short} ON test_mastra_messages (resourceId)`);
+  await memory.init();
+  expect(await run(`PRAGMA index_info(${short})`)).toHaveLength(replacement ? 2 : 1);
+  await run(`DROP INDEX IF EXISTS ${replacement ? full : short}`);
+  await memory.init();
+});
+
+it('still starts when the shorter index cannot be removed', async () => {
+  const { run, memory } = await open('drop');
+  await run(legacy);
+  await open('drop', 'drop');
+  expect(await run(`PRAGMA index_info(${short})`)).toHaveLength(2);
+  expect(await run(`PRAGMA index_info(${full})`)).toHaveLength(3);
+  await memory.init();
+  expect(await run(`PRAGMA index_info(${short})`)).toEqual([]);
 });
