@@ -13,9 +13,10 @@ describe('threadPartsOfEvent', () => {
       runId,
       data: {
         output: { text: 'partial', steps: [] },
-        stepResult: { reason: 'abort', warnings: [], isContinued: false },
+        stepResult: { reason: 'abort', abortReason: 'lease lost', warnings: [], isContinued: false },
       },
     });
+    expect(parts[0]).toMatchObject({ payload: { reason: 'lease lost' } });
     expect(parts.map(part => (part as { type: string }).type)).toEqual(['abort', 'finish']);
   });
 
