@@ -159,6 +159,19 @@ it('initializes two stores that start together in one object', async () => {
   expect(await memory.getThreadById({ threadId: thread.id })).toMatchObject({ id: thread.id });
 });
 
+it('rejects an update of a resource whose stored metadata is not JSON', async () => {
+  const storage = sqliteStorage();
+  const store = new CloudflareDOStorage({ storage });
+  await store.init();
+  const memory = (await store.getStore('memory'))!;
+  await memory.updateResource({ resourceId: 'unreadable', metadata: { plan: 'pro' } });
+  storage.sql.exec(`UPDATE mastra_resources SET metadata = '{' WHERE id = 'unreadable'`);
+
+  await expect(memory.updateResource({ resourceId: 'unreadable', workingMemory: 'notes' })).rejects.toThrow(
+    'Resource unreadable is stored but could not be read',
+  );
+});
+
 describe('with the deprecated `sql` option', () => {
   it('leaves the durable features off and keeps saving threads', async () => {
     const store = new CloudflareDOStorage({ sql: sqliteStorage().sql });

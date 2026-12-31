@@ -107,6 +107,16 @@ createThreadMoveTest({
       .run(),
 });
 
+it('rejects an update of a resource whose stored metadata is not JSON', async () => {
+  const memory = (await store.getStore('memory'))!;
+  await memory.updateResource({ resourceId: 'unreadable', metadata: { plan: 'pro' } });
+  await binding.prepare(`UPDATE ${tablePrefix}mastra_resources SET metadata = '{' WHERE id = 'unreadable'`).run();
+
+  await expect(memory.updateResource({ resourceId: 'unreadable', workingMemory: 'notes' })).rejects.toThrow(
+    'Resource unreadable is stored but could not be read',
+  );
+});
+
 describe('writes from two Workers', () => {
   it.each(['a stored', 'a new'])('keeps the metadata of %s resource when only working memory is saved', async kind => {
     const memory = (await store.getStore('memory'))!;

@@ -414,7 +414,7 @@ export class MemoryStorageDO extends MemoryStorage {
     fence?: RunFence;
   }): Promise<StorageResourceType> {
     const check = this.#runFenceCheck(fence, 'updateResource');
-    const existingResource = await this.getResourceById({ resourceId });
+    let existingResource = await this.getResourceById({ resourceId });
 
     // Only what the caller gave: another write can land after the read above.
     const columns = ['updatedAt'];
@@ -432,7 +432,16 @@ export class MemoryStorageDO extends MemoryStorage {
       };
       if (await this.#insertResource(newResource, check, [])) return newResource;
       // Another process created the resource after the read above.
-      return this.updateResource({ resourceId, workingMemory, metadata, fence });
+      existingResource = await this.getResourceById({ resourceId });
+      if (!existingResource) {
+        throw new MastraError({
+          id: createStorageErrorId('CLOUDFLARE_DO', 'UPDATE_RESOURCE', 'UNREADABLE'),
+          domain: ErrorDomain.STORAGE,
+          category: ErrorCategory.THIRD_PARTY,
+          text: `Resource ${resourceId} is stored but could not be read`,
+          details: { resourceId },
+        });
+      }
     }
 
     const updatedAt = new Date();
