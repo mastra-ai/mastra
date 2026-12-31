@@ -45,7 +45,7 @@ export function getWorkerEntry(): string {
       response.end(JSON.stringify({ status }));
     });
 
-    // Registered before the workers start, so a signal during startup also shuts down cleanly.
+    // Registered before the workers start, so a signal during startup also runs mastra.shutdown().
     // The health server stays open until the process exits, so probes get a 503 while runs drain.
     handleShutdownSignals(mastra, { name: 'Mastra worker' });
 
