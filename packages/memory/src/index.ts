@@ -3727,6 +3727,8 @@ ${workingMemory}`;
    * ```
    */
   public async getContext(opts: {
+    /** @internal Keep OM's stored extracted-values snapshot, so the OM processor does not send it again. */
+    keepStateSnapshot?: boolean;
     threadId: string;
     resourceId?: string;
     memoryConfig?: MemoryConfigInternal;
@@ -3745,14 +3747,7 @@ ${workingMemory}`;
     /** Formatted context blocks from other threads (resource scope only). */
     otherThreadsContext: string | undefined;
   }> {
-    return this.getContextInternal(opts);
-  }
-
-  private async getContextInternal(
-    opts: Parameters<Memory['getContext']>[0],
-    keepStateSnapshot = false,
-  ): ReturnType<Memory['getContext']> {
-    const { threadId, resourceId, memoryConfig, runState } = opts;
+    const { threadId, resourceId, memoryConfig, runState, keepStateSnapshot = false } = opts;
     const config = this.getMergedThreadConfig(memoryConfig);
     const memoryStore = await this.getMemoryStore();
 
@@ -6035,17 +6030,9 @@ Notes:
     }
 
     const { ObservationalMemoryProcessor } = await import('./processors/observational-memory');
-    return new ObservationalMemoryProcessor(
-      engine,
-      {
-        // With stateSignals on, the processor needs the stored snapshot to deduplicate state signals. Otherwise the
-        // values are in system sections, so a snapshot stored while the option was on would be a stale second copy.
-        getContext: opts => this.getContextInternal(opts, engine.stateSignals),
-        persistMessages: (messages, generatedMessageIds) => this.persistMessages(messages, generatedMessageIds),
-        getPersistedMessages: (threadId, ids) => this.getPersistedMessages(threadId, ids),
-      },
-      { temporalMarkers: effectiveConfig.temporalMarkers },
-    );
+    return new ObservationalMemoryProcessor(engine, this, {
+      temporalMarkers: effectiveConfig.temporalMarkers,
+    });
   }
 
   /**

@@ -48,7 +48,13 @@ function asLiveTurn(value: unknown): ObservationTurn | undefined {
 
 /** Subset of Memory that the processor needs — avoids circular imports. */
 export interface MemoryContextProvider {
-  getContext(opts: { threadId: string; resourceId?: string; runState?: MemoryRunState }): Promise<{
+  getContext(opts: {
+    threadId: string;
+    resourceId?: string;
+    runState?: MemoryRunState;
+    /** @internal Keep OM's stored extracted-values snapshot. */
+    keepStateSnapshot?: boolean;
+  }): Promise<{
     systemMessage: string | undefined;
     messages: MastraDBMessage[];
     hasObservations: boolean;

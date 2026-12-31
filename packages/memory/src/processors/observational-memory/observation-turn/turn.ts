@@ -181,6 +181,7 @@ export class ObservationTurn {
         threadId: this.threadId,
         resourceId: this.resourceId,
         runState,
+        keepStateSnapshot: this.om.stateSignals,
       });
 
       this._context = {

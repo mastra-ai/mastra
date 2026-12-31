@@ -11,6 +11,7 @@ export async function loadMemoryContextMessages({
   resourceId,
   runState,
   omitStateSnapshot,
+  keepStateSnapshot,
 }: {
   memory: MemoryContextProvider;
   messageList: MessageList;
@@ -19,8 +20,10 @@ export async function loadMemoryContextMessages({
   runState?: MemoryRunState;
   /** Leave out OM's stored extracted-values snapshot; read-only calls put those values in the system prompt. */
   omitStateSnapshot?: boolean;
+  /** Load OM's stored extracted-values snapshot, so an unchanged one is not sent again. */
+  keepStateSnapshot?: boolean;
 }): Promise<Awaited<ReturnType<MemoryContextProvider['getContext']>>> {
-  const ctx = await memory.getContext({ threadId, resourceId, runState });
+  const ctx = await memory.getContext({ threadId, resourceId, runState, keepStateSnapshot });
 
   if (omitStateSnapshot) {
     // Semantic recall runs first and can add a stored snapshot as a neighbour of a recalled message.
