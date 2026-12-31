@@ -176,6 +176,10 @@ jobs:
           git config user.email '375808395+oss-ci-mastra-bot[bot]@users.noreply.github.com'
           git switch -c "${BRANCH}"
           git commit -m "chore: sync official Mastra skills from mastra-ai/skills@${COMMIT}"
+          # If main moved since checkout, git would upload the whole repo without this.
+          git -c core.hooksPath=/dev/null -c credential.helper= \
+            -c 'credential.helper=!f() { test "$1" = get && echo username=x-access-token && echo "password=${GH_ENTERPRISE_TOKEN}"; }; f' \
+            fetch --no-tags --depth=1 origin refs/heads/main
           git -c core.hooksPath=/dev/null -c credential.helper= \
             -c 'credential.helper=!f() { test "$1" = get && echo username=x-access-token && echo "password=${GH_ENTERPRISE_TOKEN}"; }; f' \
             push --force origin "HEAD:refs/heads/${BRANCH}"
