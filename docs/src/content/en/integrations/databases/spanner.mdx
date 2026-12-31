@@ -269,6 +269,14 @@ const thread = await memory?.getThreadById({ threadId: '...' })
 If `init()` isn't called and `disableInit` is true, the required tables won't exist and storage operations will fail.
 :::
 
+### Move a thread to another resource
+
+`saveThread()` throws when the thread belongs to another resource. Move a thread and its messages with `updateThreadResourceId()`:
+
+```typescript
+await memory?.updateThreadResourceId({ threadId: 'thread-1', resourceId: 'user-2' })
+```
+
 ### GoogleSQL specifics
 
 A few behaviors differ from other relational adapters:

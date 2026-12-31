@@ -126,8 +126,7 @@ if (ENABLE_TESTS) {
   createTestSuite(new SpannerStore(sharedConfig), {
     workflowResultsNoopWhenRunMissing: false,
     skillsMetadataFilter: false,
-    // Saves threads and messages with one `INSERT OR UPDATE`, which replaces every column.
-    threadOwnerCheck: false,
+    // Saves messages with one `INSERT OR UPDATE`, which replaces every column.
     savedMessagesKeepCreatedAt: false,
   });
 
