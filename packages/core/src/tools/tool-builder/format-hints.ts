@@ -45,12 +45,20 @@ export function shortenToolFormats(source: unknown, node: JSONSchema7Definition 
     case 'nullable':
     case 'optional':
     case 'default':
+    case 'prefault':
+    case 'nonoptional':
+    case 'readonly':
+    case 'catch':
       shortenToolFormats(
         def.innerType,
         node.anyOf?.length === 2 && node.anyOf.some(branch => typeof branch === 'object' && branch.type === 'null')
           ? node.anyOf.find(branch => typeof branch === 'object' && branch.type !== 'null')
           : node,
       );
+      break;
+    case 'pipe':
+      // Tool input is described by the first schema of a pipe or transform.
+      shortenToolFormats(def.in, node);
       break;
     case 'string': {
       if (!node.format || !node.pattern || node.allOf) return;

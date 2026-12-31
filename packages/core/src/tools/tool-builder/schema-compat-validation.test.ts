@@ -804,6 +804,24 @@ describe('CoreToolBuilder - Schema Compatibility in Validation', () => {
       expect(build(input).jsonSchema).toEqual(first.jsonSchema);
     });
 
+    it('describes the input side of wrapped fields and pipes', () => {
+      const input = z.object({
+        transformed: z.iso.datetime().transform(value => new Date(value)),
+        readonly: z.iso.date().readonly(),
+        piped: z.uuidv7().pipe(z.uuidv4()),
+        caught: z.uuid().catch('fallback'),
+        prefault: z.uuid().prefault('fallback'),
+        required: z.uuid().optional().nonoptional(),
+      });
+      const fields = build(input).jsonSchema.properties;
+      expect(fields.transformed).toEqual({ type: 'string', format: 'date-time', description: 'UTC, ending in Z.' });
+      expect(fields.piped).toEqual({ type: 'string', format: 'uuid', description: 'UUID v7.' });
+      for (const name of ['readonly', 'caught', 'prefault', 'required']) {
+        expect(fields[name]).toHaveProperty('format', name === 'readonly' ? 'date' : 'uuid');
+        expect(fields[name]).not.toHaveProperty('pattern');
+      }
+    });
+
     it('still rejects a different UUID version and unsupported times', async () => {
       const built = build(z.object({ id: z.uuidv7(), when: z.iso.datetime({ precision: 3 }) }));
       expect(built.jsonSchema.properties.id).toEqual({ type: 'string', format: 'uuid', description: 'UUID v7.' });
