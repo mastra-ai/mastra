@@ -172,6 +172,15 @@
   display: none;
 }
 
+:global(.markdown) .root > p {
+  position: sticky;
+  left: 0;
+  margin: 0.75rem 0.5rem 0;
+  color: var(--mastra-text-tertiary);
+  font-size: 0.8125rem;
+  line-height: 1.5;
+}
+
 @container (min-width: 660px) {
   .root {
     overflow: visible;

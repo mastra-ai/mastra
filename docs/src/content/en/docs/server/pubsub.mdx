@@ -59,11 +59,13 @@ The deciding questions are where the subscriber runs and whether [evented workfl
 <CompatibilityTable>
   | Backend | Scope | Evented runs on several processes | [Leases](/reference/pubsub/lease-provider) | Mode |
   | - | - | :-: | :-: | - |
-  | [`EventEmitterPubSub`](/reference/pubsub/event-emitter) | One process | Unsupported[^by-design] | Yes | Pull, push |
-  | [`UnixSocketPubSub`](/reference/pubsub/unix-socket-pubsub) | One host | Unsupported[^by-design] | Yes | Push |
+  | [`EventEmitterPubSub`](/reference/pubsub/event-emitter) | One process | Unsupported | Yes | Pull, push |
+  | [`UnixSocketPubSub`](/reference/pubsub/unix-socket-pubsub) | One host | Unsupported | Yes | Push |
   | [`RedisStreamsPubSub`](/reference/pubsub/redis-streams) | Several hosts | Yes | Yes | Pull |
   | [`ValkeyStreamsPubSub`](/reference/pubsub/valkey-streams) | Several hosts | Yes | Yes | Pull |
   | [`GoogleCloudPubSub`](/reference/pubsub/google-cloud-pubsub) | Several hosts | Yes | No | Pull |
+
+  <CompatibilityIcon word="Unsupported" /> means not supported by design. Use a backend for several hosts.
 </CompatibilityTable>
 
 ### Multiple processes on one host
@@ -240,5 +242,3 @@ Visit the [PubSub reference](/reference/pubsub/base) for the full delivery contr
 - [Workers](/docs/deployment/workers): Run workflow orchestration and background tasks in dedicated processes using PubSub
 - [Background task streaming](/docs/harness/background-tasks#subscribe-to-all-task-events)
 - [Scheduled workflows](/docs/workflows/scheduled-workflows)
-
-[^by-design]: Not supported by design. Use a backend for several hosts.
