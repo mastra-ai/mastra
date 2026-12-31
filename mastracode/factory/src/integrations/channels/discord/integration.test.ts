@@ -1,0 +1,531 @@
+import { randomUUID } from 'node:crypto';
+
+import { LLMock } from '@copilotkit/aimock';
+import { Mastra } from '@mastra/core/mastra';
+import { MastraAuthProvider } from '@mastra/core/server';
+import { createTool } from '@mastra/core/tools';
+import { MastraSandbox } from '@mastra/core/workspace';
+import type { ProviderStatus } from '@mastra/core/workspace';
+import { createHonoServer } from '@mastra/deployer/server';
+import { LibSQLFactoryStorage } from '@mastra/libsql';
+import { Client, Events } from 'discord.js';
+import { http, HttpResponse } from 'msw';
+import { setupServer } from 'msw/node';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { z } from 'zod';
+
+import { MastraFactory } from '../../../factory.js';
+import { createFactorySecretEncryption } from '../../../secret-encryption.js';
+import { createStateSigner } from '../../../state-signing.js';
+import type { ModelCredentialsStorage } from '../../../storage/domains/credentials/base.js';
+import type { FactoryProjectsStorage } from '../../../storage/domains/projects/base.js';
+import { GithubIntegration } from '../../github/integration.js';
+import { DiscordIntegration } from './integration.js';
+
+vi.setConfig({ testTimeout: 60_000 });
+
+const APP = '900';
+const SERVER = '300';
+const CHANNEL = '400';
+const STATE_SECRET = 'discord-state-secret';
+/** Discord user ids. The stranger never signs in. */
+const ADA = '101';
+const BOB = '102';
+const EVE = '103';
+const STRANGER = '199';
+
+/** Everything the bot sent to Discord. */
+const discord = {
+  posts: [] as Array<{ channel: string; body: string }>,
+  reactions: [] as string[],
+  exchanges: 0,
+  threadsAllowed: true,
+};
+
+const API = 'https://discord.com/api/v10';
+let posted = 0;
+const recordPost = async ({ params, request }: { params: Record<string, unknown>; request: Request }) => {
+  discord.posts.push({ channel: String(params.channel), body: await request.text() });
+  return HttpResponse.json({ id: String(8000 + ++posted) });
+};
+/** Discord's HTTP API. A sign-in code is the id of the user who approved it, and so is their token. */
+const discordApi = setupServer(
+  http.post(`${API}/channels/:channel/messages`, recordPost),
+  http.patch(`${API}/channels/:channel/messages/:message`, recordPost),
+  http.get(`${API}/channels/:channel/messages`, () => HttpResponse.json([])),
+  http.get(`${API}/channels/:channel`, ({ params }) => HttpResponse.json({ id: params.channel, parent_id: CHANNEL })),
+  http.post(`${API}/channels/:channel/typing`, () => new HttpResponse(null, { status: 204 })),
+  http.post(`${API}/channels/:channel/messages/:message/threads`, ({ params }) =>
+    discord.threadsAllowed
+      ? HttpResponse.json({ id: params.message, name: 'Thread' })
+      : HttpResponse.json({ code: 50013, message: 'Missing Permissions' }, { status: 403 }),
+  ),
+  http.put(`${API}/channels/:channel/messages/:message/reactions/:emoji/@me`, ({ params }) => {
+    discord.reactions.push(`${params.emoji} on ${params.message}`);
+    return new HttpResponse(null, { status: 204 });
+  }),
+  http.post(`${API}/users/@me/channels`, async ({ request }) => {
+    const { recipient_id } = (await request.json()) as { recipient_id: string };
+    return HttpResponse.json({ id: `dm-${recipient_id}` });
+  }),
+  http.post(`${API}/oauth2/token`, async ({ request }) => {
+    discord.exchanges++;
+    const form = new URLSearchParams(await request.text());
+    if (form.get('client_secret') !== 'client-secret' || form.get('code') === 'broken') {
+      return HttpResponse.json({ error: 'invalid_grant' }, { status: 400 });
+    }
+    return HttpResponse.json({ access_token: form.get('code'), token_type: 'Bearer' });
+  }),
+  http.get(`${API}/users/@me`, ({ request }) => {
+    const id = request.headers.get('authorization')?.replace('Bearer ', '');
+    return HttpResponse.json({ id, username: `user${id}`, global_name: null });
+  }),
+  http.get(`${API}/users/:id`, ({ params }) => HttpResponse.json({ id: params.id, username: 'factory', bot: true })),
+);
+
+/** Signs people in by a bearer token that is their user id. */
+const ORGS: Record<string, string> = { ada: 'org-1', bob: 'org-1', eve: 'org-2' };
+class TokenAuth extends MastraAuthProvider {
+  async authenticateToken(token: string) {
+    const organizationId = ORGS[token];
+    if (!organizationId) return null;
+    return { id: token, organizationId, memberships: [{ organizationId, role: { slug: 'member' } }] };
+  }
+  async authorizeUser() {
+    return true;
+  }
+}
+
+class NoopSandbox extends MastraSandbox {
+  readonly id = randomUUID();
+  readonly name = 'Test sandbox';
+  readonly provider = 'test';
+  status: ProviderStatus = 'pending';
+  constructor() {
+    super({ name: 'Test sandbox' });
+  }
+  async executeCommand(command: string) {
+    return { exitCode: 0, stdout: command === 'pwd' ? '/home/test\n' : '', stderr: '' };
+  }
+}
+
+beforeAll(() =>
+  discordApi.listen({
+    // The model runs on localhost; nothing may reach the real Discord.
+    onUnhandledRequest: ({ url }, print) => {
+      if (new URL(url).hostname === 'discord.com') print.error();
+    },
+  }),
+);
+afterAll(() => discordApi.close());
+beforeEach(() => {
+  Object.assign(discord, { posts: [], reactions: [], exchanges: 0, threadsAllowed: true });
+  vi.stubEnv('MASTRACODE_PUBLIC_URL', 'https://factory.example');
+  vi.stubEnv('MASTRACODE_DISABLE_OBSERVATIONAL_MEMORY', '1');
+  vi.stubEnv('MASTRACODE_DISABLE_TITLE_GENERATION', '1');
+  vi.stubEnv('MASTRA_PLATFORM_ACCESS_TOKEN', '');
+  vi.stubEnv('MASTRA_PLATFORM_SECRET_KEY', '');
+  vi.stubEnv('OPENAI_API_KEY', 'sk-test');
+});
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
+
+/** A real Factory with the real Discord adapter. Only the model, Discord's HTTP API and its Gateway socket are fake. */
+async function boot() {
+  let gateway: Client | undefined;
+  vi.spyOn(Client.prototype, 'login').mockImplementation(async function (this: Client) {
+    this.user = { id: APP } as Client['user'];
+    gateway = this;
+    return 'bot-token';
+  });
+
+  const llm = new LLMock({ port: 0 });
+  // Its own journal drops bodies as large as Factory's.
+  const requests: string[] = [];
+  const says = (text: string) => ({ predicate: (request: unknown) => JSON.stringify(request).includes(text) });
+  const record = (request: unknown) => {
+    requests.push(JSON.stringify(request));
+    return false;
+  };
+  llm.on({ predicate: record }, { content: '' });
+  llm.on(
+    { ...says('deploy it'), hasToolResult: false },
+    { toolCalls: [{ id: 'call_1', name: 'deploy', arguments: '{}' }] },
+  );
+  llm.on(
+    { ...says('tell me everything'), hasToolResult: false },
+    {
+      toolCalls: [{ id: 'call_2', name: 'reply_in_thread', arguments: JSON.stringify({ text: 'long '.repeat(600) }) }],
+    },
+  );
+  llm.onMessage(/.*/, { content: 'Done.' });
+  await llm.start();
+  onTestFinished(() => llm.stop());
+  vi.stubEnv('OPENAI_BASE_URL', `${llm.url.replace(/\/+$/, '')}/v1`);
+
+  const storage = new LibSQLFactoryStorage({ id: 'discord', url: ':memory:' });
+  const github = new GithubIntegration({
+    appId: '1',
+    privateKey: 'key',
+    clientId: 'client',
+    clientSecret: 'secret',
+    slug: 'test',
+  });
+  const deploys: number[] = [];
+  const factory = new MastraFactory({
+    storage,
+    auth: new TokenAuth(),
+    mcp: false,
+    integrations: [
+      github,
+      new DiscordIntegration({ applicationId: APP, botToken: 'bot-token', clientSecret: 'client-secret' }),
+    ],
+    sandbox: () => new NoopSandbox(),
+    stateSecret: STATE_SECRET,
+    publicUrl: 'https://factory.example',
+    secretEncryption: createFactorySecretEncryption({ primary: { id: 'test', key: Buffer.alloc(32, 7) } }),
+    tools: {
+      deploy: createTool({
+        id: 'deploy',
+        description: 'Deploys',
+        inputSchema: z.object({}),
+        execute: async () => ({ deployed: deploys.push(Date.now()) }),
+      }),
+    },
+  });
+  const mastra = new Mastra(await factory.prepare());
+  await factory.finalize();
+  // As someone who turned Auto-approve off.
+  Object.values(mastra.listAgentControllers())[0]!.onSessionCreated(
+    async session => {
+      await session.state.set({ yolo: false });
+      await session.permissions.setForTool({ toolName: 'deploy', policy: 'ask' });
+      await session.permissions.setForTool({ toolName: 'reply_in_thread', policy: 'allow' });
+    },
+    { blocking: true },
+  );
+  onTestFinished(async () => {
+    await factory.shutdown();
+    await mastra.shutdown();
+  });
+  const app = await createHonoServer(mastra, { tools: {} });
+  await vi.waitFor(() => expect(gateway).toBeDefined(), { timeout: 20_000 });
+
+  const request = (path: string, { as, ...init }: RequestInit & { as?: string } = {}) =>
+    app.request(`https://factory.example${path}`, {
+      ...init,
+      headers: {
+        accept: 'application/json',
+        ...(init.body ? { 'content-type': 'application/json' } : {}),
+        ...(as ? { authorization: `Bearer ${as}` } : {}),
+      },
+    });
+
+  await storage.ensureDomainReady('projects');
+  const projects = storage.getDomain<FactoryProjectsStorage>('projects');
+  const credentials = storage.getDomain<ModelCredentialsStorage>('model-credentials');
+  const createProject = async (orgId: string, userId: string, name: string) => {
+    const project = await projects.create({
+      orgId,
+      userId,
+      input: { name, modelScope: 'factory', defaultModelId: 'openai/gpt-5.6-sol' },
+    });
+    await credentials.setCredential({ orgId }, 'openai', { type: 'api_key', key: 'sk-test' });
+    const sourceControl = github.sourceControlStorage;
+    const installation = await sourceControl.installations.upsert({
+      orgId,
+      connectedByUserId: userId,
+      externalId: orgId,
+    });
+    const repository = await sourceControl.repositories.upsert({
+      orgId,
+      input: { installationId: installation.id, externalId: name, slug: `acme/${name}`, defaultBranch: 'main' },
+    });
+    const connection = await sourceControl.connections.create({
+      orgId,
+      factoryProjectId: project.id,
+      installationId: installation.id,
+      createdByUserId: userId,
+    });
+    await sourceControl.projectRepositories.link({ orgId, connectionId: connection.id, repositoryId: repository.id });
+    return project;
+  };
+  const project = await createProject('org-1', 'ada', 'app');
+  await createProject('org-2', 'eve', 'elsewhere');
+
+  /** Where a message or click happens: the channel, a thread in it, or a DM. */
+  const place = ({ thread, dm }: { thread?: string; dm?: string }) => ({
+    guildId: dm ? null : SERVER,
+    channelId: dm ?? thread ?? CHANNEL,
+    channel: { id: dm ?? thread ?? CHANNEL, type: thread ? 11 : 0, parentId: CHANNEL, isThread: () => !!thread },
+  });
+  let messages = 5000;
+  /** Send a message, returning its id. Discord gives the thread a mention opens that same id. */
+  const say = (user: string, content: string, where: { thread?: string; dm?: string } = {}) => {
+    const id = String(++messages);
+    gateway!.emit(Events.MessageCreate, {
+      ...place(where),
+      id,
+      content,
+      author: { id: user, username: `user${user}`, bot: false },
+      mentions: { has: () => content.includes(`<@${APP}>`), roles: new Map(), everyone: false },
+      attachments: new Map(),
+      createdAt: new Date(),
+      editedAt: null,
+    } as never);
+    return id;
+  };
+  /** Press a button on the latest card that has it. */
+  const click = (user: string, action: string, where: { thread?: string; dm?: string }) => {
+    const card = discord.posts.findLast(post => post.body.includes(`"${action}:`))!;
+    const customId = JSON.parse(card.body)
+      .components.flatMap((row: { components: Array<{ custom_id: string }> }) => row.components)
+      .find((button: { custom_id: string }) => button.custom_id.startsWith(action)).custom_id;
+    gateway!.emit(Events.InteractionCreate, {
+      ...place(where),
+      id: String(++messages),
+      type: 3,
+      customId,
+      message: { id: '8999' },
+      user: { id: user, username: `user${user}`, bot: false },
+      appPermissions: { bitfield: 0n },
+      entitlements: [],
+      isChatInputCommand: () => false,
+      isMessageComponent: () => true,
+      isAnySelectMenu: () => false,
+      deferUpdate: async () => {},
+    } as never);
+  };
+
+  /** Start the sign-in as `person`; returns the state Discord hands back. */
+  const startSignIn = async (person: string) => {
+    const start = await request('/connect/discord/oidc/start', { as: person });
+    const authorize = new URL(start.headers.get('location')!);
+    expect(authorize.origin + authorize.pathname).toBe('https://discord.com/oauth2/authorize');
+    expect(authorize.searchParams.get('scope')).toBe('identify');
+    expect(authorize.searchParams.get('redirect_uri')).toBe('https://factory.example/connect/discord/oidc/callback');
+    return authorize.searchParams.get('state')!;
+  };
+  /** Discord's redirect back, opened by `as`. Returns where it sends them. */
+  const callback = async (state: string, code: string, as?: string) => {
+    const res = await request(`/connect/discord/oidc/callback?${new URLSearchParams({ state, code })}`, { as });
+    return res.headers.get('location');
+  };
+  const connect = async (person: string, account: string) =>
+    expect(await callback(await startSignIn(person), account, person)).toBe('/settings/connections?discord=connected');
+
+  const heard = (text: string) => requests.some(body => body.includes(text));
+  const ran = (text: string) => vi.waitFor(() => expect(heard(text)).toBe(true), { timeout: 20_000 });
+  const wasPosted = (text: string, channel?: string) =>
+    vi.waitFor(
+      () => {
+        const post = discord.posts.find(({ body, channel: to }) => body.includes(text) && (!channel || to === channel));
+        expect(post).toBeDefined();
+        return post!;
+      },
+      { timeout: 20_000 },
+    );
+  const memory = (await storage.getMastraStorage().getStore('memory'))!;
+  const sessionOf = async (externalThreadId: string) => {
+    const { threads } = await memory.listThreads({ perPage: 50 });
+    const thread = threads.find(({ metadata }) => metadata?.channel_externalThreadId === externalThreadId);
+    return { thread, session: thread && (await github.sourceControlStorage.sessions.getBySessionId(thread.id)) };
+  };
+  return {
+    request,
+    say,
+    click,
+    startSignIn,
+    callback,
+    connect,
+    heard,
+    ran,
+    wasPosted,
+    sessionOf,
+    requests,
+    deploys,
+    project,
+  };
+}
+
+/** Long enough for an event that should do nothing to have done something. */
+const settle = () => new Promise(resolve => setTimeout(resolve, 300));
+const threadId = (thread: string) => `discord:${SERVER}:${CHANNEL}:${thread}`;
+const BOT = `<@${APP}>`;
+
+describe('talking to the agent on Discord', () => {
+  it('prompts an unlinked person and runs nothing until they sign in and mention it again', async () => {
+    const factory = await boot();
+    const refused = factory.say(ADA, `${BOT} summarize the budget`);
+    const card = await factory.wasPosted('Connect your Discord account', refused);
+    // Discord can't read one message back, so the card doesn't promise to run it.
+    expect(card.body).toContain('then mention me again');
+    expect(card.body).toContain('"https://factory.example/connect/discord"');
+    await settle();
+    expect(factory.requests).toHaveLength(0);
+
+    await factory.connect('ada', ADA);
+    const thread = factory.say(ADA, `${BOT} summarize the forecast`);
+    await factory.ran('summarize the forecast');
+    await factory.wasPosted('Done.', thread);
+    expect(factory.heard('Keep each reply under 1,700 characters')).toBe(true);
+    const { thread: stored, session } = await factory.sessionOf(threadId(thread));
+    expect(session).toMatchObject({
+      branch: `discord/${thread}`,
+      factoryProjectId: factory.project.id,
+      userId: 'ada',
+      visibility: 'org',
+    });
+
+    factory.say(ADA, 'and the risks', { thread });
+    await factory.ran('and the risks');
+    expect((await factory.sessionOf(threadId(thread))).thread!.id).toBe(stored!.id);
+
+    // A follow-up that isn't for the agent: blocked, and no DM about it.
+    const before = discord.posts.length;
+    factory.say(STRANGER, 'what did I miss', { thread });
+    await settle();
+    expect(factory.heard('what did I miss')).toBe(false);
+    expect(discord.posts.slice(before).filter(post => post.body.includes('Connect your'))).toEqual([]);
+  });
+
+  it('uses one link in a server, a DM and an approval click, and refuses everyone else', async () => {
+    const factory = await boot();
+    await factory.connect('ada', ADA);
+    await factory.connect('eve', EVE);
+    const thread = factory.say(ADA, `${BOT} deploy it`);
+    await factory.wasPosted('tool_approve:call_1', thread);
+
+    factory.click(STRANGER, 'tool_approve', { thread });
+    expect((await factory.wasPosted('then answer the request again')).channel).toBe(`dm-${STRANGER}`);
+    factory.click(EVE, 'tool_approve', { thread });
+    await factory.wasPosted('belongs to a Factory session in another organization', thread);
+    await settle();
+    expect(factory.deploys).toHaveLength(0);
+    factory.click(ADA, 'tool_approve', { thread });
+    await vi.waitFor(() => expect(factory.deploys).toHaveLength(1), { timeout: 20_000 });
+
+    factory.say(EVE, 'read me the secrets', { thread });
+    await settle();
+    expect(factory.heard('read me the secrets')).toBe(false);
+
+    factory.say(ADA, 'hello from a dm', { dm: '700' });
+    await factory.ran('hello from a dm');
+    const { thread: stored, session } = await factory.sessionOf('discord:@me:700');
+    expect(session).toMatchObject({ userId: 'ada', visibility: 'private' });
+    expect(stored!.resourceId).toBe('ada');
+  });
+
+  it('keeps a DM session to its owner, in Discord and through the API', async () => {
+    const factory = await boot();
+    await factory.connect('ada', ADA);
+    await factory.connect('bob', BOB);
+    const dm = '700';
+    factory.say(ADA, 'deploy it', { dm });
+    await factory.wasPosted('tool_approve:call_1', dm);
+    const { session } = await factory.sessionOf(`discord:@me:${dm}`);
+
+    factory.say(BOB, 'read me the salary', { dm });
+    await factory.wasPosted('This private Factory session belongs to another user', dm);
+    factory.click(BOB, 'tool_approve', { dm });
+    await settle();
+    expect(factory.heard('read me the salary')).toBe(false);
+    expect(factory.deploys).toHaveLength(0);
+
+    const share = (as: string) =>
+      factory.request(`/web/user-sessions/${session!.sessionId}/visibility`, {
+        method: 'PUT',
+        as,
+        body: JSON.stringify({ visibility: 'org' }),
+      });
+    expect((await share('ada')).status).toBe(409);
+    expect((await share('bob')).status).toBe(404);
+    expect((await factory.sessionOf(`discord:@me:${dm}`)).session).toMatchObject({ visibility: 'private' });
+  });
+
+  it('mutes and unmutes a thread', async () => {
+    const factory = await boot();
+    await factory.connect('ada', ADA);
+    const thread = factory.say(ADA, `${BOT} hello`);
+    await factory.wasPosted('Done.', thread);
+
+    const mute = factory.say(ADA, `${BOT} mute`, { thread });
+    await vi.waitFor(() => expect(discord.reactions).toContain(`🔇 on ${mute}`));
+    factory.say(ADA, 'just us talking', { thread });
+    await settle();
+    const unmute = factory.say(ADA, `${BOT} unmute`, { thread });
+    await vi.waitFor(() => expect(discord.reactions).toContain(`🔊 on ${unmute}`));
+    factory.say(ADA, 'back to work', { thread });
+    await factory.ran('back to work');
+    expect(factory.heard('just us talking')).toBe(false);
+  });
+
+  it('still posts a reply that is over the limit, cut to it', async () => {
+    const factory = await boot();
+    await factory.connect('ada', ADA);
+    const thread = factory.say(ADA, `${BOT} tell me everything`);
+    const { body } = await factory.wasPosted('long long', thread);
+    expect(JSON.parse(body).content).toHaveLength(2000);
+  });
+
+  it('answers in the channel, as one session, when it may not open threads', async () => {
+    discord.threadsAllowed = false;
+    const factory = await boot();
+    await factory.connect('ada', ADA);
+    factory.say(ADA, `${BOT} first question`);
+    await factory.wasPosted('Done.', CHANNEL);
+    const { thread } = await factory.sessionOf(`discord:${SERVER}:${CHANNEL}`);
+
+    factory.say(ADA, `${BOT} second question`);
+    await factory.ran('second question');
+    expect((await factory.sessionOf(`discord:${SERVER}:${CHANNEL}`)).thread!.id).toBe(thread!.id);
+  });
+});
+
+describe('signing in with Discord', () => {
+  const failed = '/?discord=error';
+
+  it('finishes only for the signed-in person who started it, before spending the code', async () => {
+    const factory = await boot();
+    const state = await factory.startSignIn('ada');
+    // Bob opens the link Ada started, or it opens where nobody is signed in.
+    expect(await factory.callback(state, BOB, 'bob')).toBe(failed);
+    expect(await factory.callback(state, BOB)).toBe(failed);
+    // Ada, but signed in to another organization than she started from.
+    expect(await factory.callback(createStateSigner(STATE_SECRET).sign('org-2', 'ada'), ADA, 'ada')).toBe(failed);
+    expect(discord.exchanges).toBe(0);
+
+    expect(await factory.callback(state, ADA, 'ada')).toBe('/settings/connections?discord=connected');
+    expect(await factory.callback(state, ADA, 'ada')).toBe(failed);
+    const accounts = await (await factory.request('/web/channel-accounts', { as: 'ada' })).json();
+    expect(accounts).toMatchObject({
+      platform: 'discord',
+      canConnect: true,
+      accounts: [{ platform: 'discord', externalUserId: ADA, externalUserName: `user${ADA}` }],
+    });
+  });
+
+  it('links nothing when Discord refuses the code', async () => {
+    const factory = await boot();
+    expect(await factory.callback(await factory.startSignIn('ada'), 'broken', 'ada')).toBe(failed);
+    const accounts = await (await factory.request('/web/channel-accounts', { as: 'ada' })).json();
+    expect(accounts.accounts).toEqual([]);
+  });
+});
+
+describe("Discord's webhook route", () => {
+  it('refuses every HTTP interaction, signed in or not', async () => {
+    const factory = await boot();
+    const send = async (as?: string) => {
+      const body = JSON.stringify({ type: 1 });
+      const path = '/api/agent-controllers/mastra-code/channels/discord/webhook';
+      const res = await factory.request(path, { method: 'POST', as, body });
+      return [res.status, await res.text()];
+    };
+    // The server skips Factory's sign-in on channel webhooks, so the adapter is what refuses these.
+    expect(await send()).toEqual([401, 'Invalid signature']);
+    expect(await send('ada')).toEqual([401, 'Invalid signature']);
+  });
+});

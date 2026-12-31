@@ -120,7 +120,7 @@ export function createPullRequestAnnouncer({
   announcedElsewhere,
 }: {
   channels: ControllerChannels;
-  announcedElsewhere: (requestContext: RequestContext, pullRequestUrl: string) => Promise<boolean>;
+  announcedElsewhere?: (requestContext: RequestContext, pullRequestUrl: string) => Promise<boolean>;
 }): OutputProcessor {
   const announcements = new ChannelToolAnnouncementProcessor({
     channels,
@@ -141,7 +141,7 @@ export function createPullRequestAnnouncer({
         input: part.payload.args,
         output: part.payload.result,
       });
-      if (url && (await announcedElsewhere(requestContext, url))) return part;
+      if (url && (await announcedElsewhere?.(requestContext, url))) return part;
       return announcements.processOutputStream(args);
     },
   };

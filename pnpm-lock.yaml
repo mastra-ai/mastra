@@ -2489,6 +2489,9 @@ importers:
 
   mastracode/factory:
     dependencies:
+      '@chat-adapter/discord':
+        specifier: 'catalog:'
+        version: 4.44.0(ai@7.1.7(zod@4.6.7))(bufferutil@4.1.0)(supports-color@10.2.2)(zod@4.6.7)
       '@mastra/auth-studio':
         specifier: workspace:*
         version: link:../../auth/studio
@@ -2574,6 +2577,9 @@ importers:
       '@types/node':
         specifier: 22.20.8
         version: 22.20.8
+      discord.js:
+        specifier: ^14.25.1
+        version: 14.28.0(bufferutil@4.1.0)
       msw:
         specifier: ^2.12.11
         version: 2.15.0(@types/node@22.20.8)(typescript@6.0.3)
