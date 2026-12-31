@@ -959,6 +959,23 @@ describe('a stop of a plain reply', () => {
     30_000,
   );
 
+  it('is not confirmed while the approved reply waits for the thread, since nobody can stop it then', async () => {
+    const chat = new Conversation();
+    const [a, b] = [chat.server('A'), chat.server('B')];
+    const parked = await askToPay(a);
+    const finish = chat.hold('newer');
+    const newer = b.stream('newer', { memory }).then(readAll);
+    await chat.waitUntilAsked('B: newer');
+    const approved = a.approveToolCall(parked).then(readAll);
+    await expect.poll(() => chat.isClaimed(parked.runId), SOON).toBe(true);
+
+    expect(await b.__abortRunAcknowledged(parked.runId)).toBe(false);
+
+    finish();
+    await newer;
+    expect(await approved).toBe('reply to pay');
+  }, 40_000);
+
   it('frees the thread when the save that starts after it hangs', async () => {
     const chat = new Conversation();
     let isSaving = false;

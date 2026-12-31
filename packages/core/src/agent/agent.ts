@@ -11273,7 +11273,7 @@ export class Agent<
   async #stopThreadHolder(options: AgentAbortThreadOptions): Promise<boolean> {
     const runId = await this.#runToStop(options);
     // One that is parked needs no server that hears of the stop.
-    if (!runId) return this.#cancelRunParkedElsewhere(options);
+    if (!runId) return (await this.#cancelRunParkedElsewhere(options)) ?? false;
     // Never stop a successor run the caller didn't mean (#24422).
     if (options.expectedRunId !== undefined && options.expectedRunId !== runId) return false;
     await this.#requestRunStop(runId, options);
@@ -11283,19 +11283,19 @@ export class Agent<
 
   /**
    * Cancels a plain run that is parked on a thread in storage. Its server may be gone, so nobody else would do it.
-   * Resolves whether there was one.
+   * Resolves whether it is stopped, or `undefined` when there is no such run.
    */
-  async #cancelRunParkedElsewhere(options: AgentAbortThreadOptions): Promise<boolean> {
+  async #cancelRunParkedElsewhere(options: AgentAbortThreadOptions): Promise<boolean | undefined> {
     const { threadId, resourceId, expectedRunId, clearPendingSignals } = options;
     const requestContext = options.requestContext ?? new RequestContext();
     const hold = this.#engine().durable
       ? undefined
       : await this.#findStoredHold({ threadId, resourceId, requestContext });
-    if (!hold?.signalsStore) return false;
+    if (!hold?.signalsStore) return undefined;
     // Its own server may be closing it right now, and the thread doesn't show it as parked then.
     const isParked = expectedRunId !== undefined && (await this.#plainEngine().isRunParked(expectedRunId));
     const runId = isParked ? expectedRunId : await hold.parkedRun();
-    if (!runId || (expectedRunId !== undefined && expectedRunId !== runId)) return false;
+    if (!runId || (expectedRunId !== undefined && expectedRunId !== runId)) return undefined;
 
     const { store } = hold.signalsStore;
     const cancelled = await this.#closeParkedPlainRun(runId, hold, async () => {
@@ -11304,16 +11304,19 @@ export class Agent<
       const waiting = await store.listPendingSignals({ threadId });
       await store.cancelPendingSignals({ threadId, ids: waiting.map(({ id }) => id) });
     });
-    if (!cancelled) {
-      // Its own server was faster, or an approval was. Then it works again.
-      await this.requestRemoteAbort(runId);
-      return true;
-    }
+    // Its own server was faster, or an approval was. Then it works again, or still waits for the thread.
+    if (!cancelled) return this.#requestStopAcknowledged(runId);
 
     const agent = this as unknown as Agent<any, any, any, any>;
     const run = { runId, threadId, resourceId, agent, hold };
     await agentThreadStreamRuntime.afterParkedRunCancelled(run, this.getPubSub());
     return true;
+  }
+
+  /** Resolves whether a server that runs `runId` answered that it stops it. */
+  async #requestStopAcknowledged(runId: string): Promise<boolean> {
+    const bus = this.__getStreamBus();
+    return bus ? requestAcknowledgedAbort(bus.pubsub, runId) : false;
   }
 
   /**
@@ -11772,10 +11775,10 @@ export class Agent<
     if (this.__abortLocalRun(runId)) return true;
     const thread = getSnapshotMemoryInfo((await this.#loadParkedRunSnapshot(runId)) ?? null);
     const { threadId, resourceId } = thread ?? {};
-    if (threadId && (await this.#cancelRunParkedElsewhere({ threadId, resourceId, expectedRunId: runId }))) return true;
-    const bus = this.__getStreamBus();
-    if (!bus) return false;
-    return requestAcknowledgedAbort(bus.pubsub, runId);
+    const stopped = threadId
+      ? await this.#cancelRunParkedElsewhere({ threadId, resourceId, expectedRunId: runId })
+      : undefined;
+    return stopped ?? this.#requestStopAcknowledged(runId);
   }
 
   /**
