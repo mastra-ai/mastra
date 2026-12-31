@@ -1,3 +1,4 @@
+import { CHAT_PLATFORMS } from '@internal/factory-contract';
 import { MastraAuthStudio } from '@mastra/auth-studio';
 import { MastraAuthWorkos } from '@mastra/auth-workos';
 import type { MessageAuthor } from '@mastra/core/agent-controller';
@@ -1290,11 +1291,13 @@ export function createFactoryAuthGate(provider: IMastraAuthProvider, options: Fa
     if (c.req.method === 'POST' && SIGNATURE_VERIFYING_CHANNEL_WEBHOOK.test(path)) {
       return next();
     }
-    // The Slack account-linking deep link and the Sign-in-with-Slack OIDC
-    // start/callback do their own auth (friendly login-redirect for signed-out
-    // visitors; the OIDC callback authenticates via its signed `state`) — see
-    // account-linking.ts.
-    if (c.req.method === 'GET' && (path === '/connect/slack' || path.startsWith('/connect/slack/'))) {
+    // The chat account-linking deep link and the sign-in start/callback do their
+    // own auth (friendly login-redirect for signed-out visitors; the callback
+    // authenticates via its signed `state`). See account-linking.ts.
+    if (
+      c.req.method === 'GET' &&
+      CHAT_PLATFORMS.some(id => path === `/connect/${id}` || path.startsWith(`/connect/${id}/`))
+    ) {
       return next();
     }
     // The platform's deploy-auth flow lands IdP denials on `/login`

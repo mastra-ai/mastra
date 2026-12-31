@@ -1,4 +1,5 @@
 import {
+  CHAT_PLATFORMS,
   isHumanActorId,
   legacyGithubWorkItemBranch,
   pullRequestBranch,
@@ -757,18 +758,18 @@ function disabledIntegrationStatusRoutes(deps: FactoryApiRoutesDeps, id: string,
 }
 
 /**
- * Stub for `GET /web/channel-accounts` when NO Slack integration is
+ * Stub for `GET /web/channel-accounts` when NO chat integration is
  * registered. The SPA's Connections section polls the path unconditionally;
  * without a stub the SPA fallback serves HTML, which the UI can only read as
  * "old server / unknown". The machine-readable reason lets it say the truth:
  * the integration isn't registered.
  *
- * Mounted only for ABSENT slack — a registered integration owns the path via
+ * Mounted only when none is: a registered integration owns the path via
  * its connect routes (or, when the state signer is unstable, gets no routes
  * at all and the UI falls back to the generic copy). Static payload, leaks
  * nothing → no auth needed, same posture as the github/linear stubs.
  */
-function absentSlackChannelAccountsRoutes(): ApiRoute[] {
+function absentChannelAccountsRoutes(): ApiRoute[] {
   return [
     registerApiRoute('/web/channel-accounts', {
       method: 'GET',
@@ -887,11 +888,11 @@ export function assembleFactoryApiRoutes(deps: FactoryApiRoutesDeps): ApiRoute[]
   const absentStubs = ['github', 'linear', 'jira']
     .filter(id => !registrations.some(({ integration }) => integration.id === id))
     .flatMap(id => disabledIntegrationStatusRoutes(deps, id));
-  // Absent slack gets the channel-accounts not-registered stub (registered
-  // slack owns the path via its own connect routes).
-  const slackAbsentStubs = registrations.some(({ integration }) => integration.id === 'slack')
+  // Without a chat platform, channel-accounts gets the not-registered stub (a
+  // registered one owns the path via its own connect routes).
+  const chatAbsentStubs = registrations.some(({ integration }) => CHAT_PLATFORMS.some(id => id === integration.id))
     ? []
-    : absentSlackChannelAccountsRoutes();
+    : absentChannelAccountsRoutes();
 
   const transitionService = deps.factoryReady
     ? (deps.factoryTransitionService ??
@@ -1028,7 +1029,7 @@ export function assembleFactoryApiRoutes(deps: FactoryApiRoutesDeps): ApiRoute[]
         })),
     ...integrationRoutes,
     ...absentStubs,
-    ...slackAbsentStubs,
+    ...chatAbsentStubs,
     ...(deps.intakeReady
       ? new IntakeRoutes({
           auth: deps.auth,

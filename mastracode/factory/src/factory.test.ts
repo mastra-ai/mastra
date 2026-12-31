@@ -3037,12 +3037,12 @@ describe('MastraFactory.prepare', () => {
     expect(json).toHaveBeenCalledWith({ accounts: [], canConnect: false, reason: 'not_registered' });
   });
 
-  it('does not mount the /web/channel-accounts stub when a slack integration is registered', async () => {
-    // A registered slack integration owns the path via its own connect
+  it.each(['slack', 'discord'])('does not mount the /web/channel-accounts stub when %s is registered', async id => {
+    // A registered chat integration owns the path via its own connect
     // routes — the stub colliding with them would shadow the real answer.
     const config = await prepareFactory({
       storage: fakeStorage(),
-      integrations: [fakeIntegration({ id: 'slack' })],
+      integrations: [fakeIntegration({ id })],
     });
     const buildApiRoutes = config.buildApiRoutes as (deps: object) => Array<{ path: string }>;
     const paths = buildApiRoutes({ controller: sessionNotifierStub, authStorage: {} }).map(r => r.path);

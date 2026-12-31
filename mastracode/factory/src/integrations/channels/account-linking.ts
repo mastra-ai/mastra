@@ -30,6 +30,11 @@ export interface ChannelSignIn {
   redirectBaseUrl: string;
   /** Browser-facing origin post-connect redirects land on (the SPA host). */
   uiOrigin?: string;
+  /**
+   * Finish only for the signed-in person who started. For a platform that redirects to the web
+   * app's own origin, where the session cookie is sent.
+   */
+  requireSession?: boolean;
   authorizeUrl(params: { state: string; redirectUri: string }): string;
   /** The account the platform confirmed. Null, or a throw, links nothing. */
   exchangeCode(params: { code: string; redirectUri: string }): Promise<{
@@ -181,6 +186,12 @@ export function createAccountLinkingRoutes(deps: {
         const tenant = tenantStateSigner.verify(c.req.query('state'));
         const code = c.req.query('code');
         if (!tenant || !code) return c.redirect(errorUrl);
+        // Without this, sending someone your own sign-in link would bind their account to you.
+        if (signIn.requireSession) {
+          await auth.ensureUser(loose(c));
+          const current = auth.tenant(loose(c));
+          if (current?.userId !== tenant.userId || (current.orgId ?? '') !== tenant.orgId) return c.redirect(errorUrl);
+        }
         // Burn the state before spending the code, not after saving: a replay
         // must be refused even if the first attempt fails partway through.
         if (!consumeNonce(tenant.nonce)) return c.redirect(errorUrl);
@@ -256,7 +267,7 @@ export function createAccountLinkingRoutes(deps: {
           defaultFactoryProjectId: link.defaultFactoryProjectId,
           linkedAt: link.linkedAt.toISOString(),
         }));
-        return c.json({ accounts, canConnect });
+        return c.json({ platform: platformId, accounts, canConnect });
       },
     }),
     // Self-service disconnect. The storage delete is guarded by the caller's
