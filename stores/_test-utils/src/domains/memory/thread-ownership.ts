@@ -8,6 +8,60 @@ import { createSampleMessageV2 } from './data';
 
 const CREATED_AT = new Date('2026-01-01T00:00:00.000Z');
 
+/**
+ * That a thread moves in one transaction. `refuseOwner` makes the database refuse that owner in the
+ * later of the move's two writes, the thread row or the message rows. `moveDuring`, for a store that
+ * locks the thread row, moves that row in a transaction of its own that commits after `during`.
+ */
+export function createThreadMoveTest({
+  storage,
+  refuseOwner,
+  moveDuring,
+}: {
+  storage: MastraStorage;
+  refuseOwner: (resourceId: string) => Promise<unknown>;
+  moveDuring?: (threadId: string, resourceId: string, during: () => Promise<unknown>) => Promise<unknown>;
+}) {
+  it('leaves a thread and its messages with their owner when a move fails halfway', async () => {
+    await storage.init();
+    const memory = (await storage.getStore('memory'))!;
+    await refuseOwner('refused-owner');
+    const { id } = await memory.saveThread({
+      thread: { id: randomUUID(), resourceId: 'owner', title: 'Thread', createdAt: CREATED_AT, updatedAt: CREATED_AT },
+    });
+    await memory.saveMessages({ messages: [createSampleMessageV2({ threadId: id, resourceId: 'owner' })] });
+    const thread = await memory.getThreadById({ threadId: id });
+    const owners = async () => (await memory.listMessages({ threadId: id })).messages.map(m => m.resourceId);
+
+    // More often than a pool has connections, so a failed move that keeps its connection shows too.
+    for (let i = 0; i < 25; i++) {
+      await expect(memory.updateThreadResourceId({ threadId: id, resourceId: 'refused-owner' })).rejects.toThrow();
+    }
+    expect(await memory.getThreadById({ threadId: id })).toEqual(thread);
+    expect(await owners()).toEqual(['owner']);
+
+    await memory.updateThreadResourceId({ threadId: id, resourceId: 'new-owner' });
+    expect(await owners()).toEqual(['new-owner']);
+  });
+
+  it.runIf(moveDuring)('waits for a move in progress before it reads the owner', async () => {
+    await storage.init();
+    const memory = (await storage.getStore('memory'))!;
+    const { id } = await memory.saveThread({
+      thread: { id: randomUUID(), resourceId: 'owner', title: 'Thread', createdAt: CREATED_AT, updatedAt: CREATED_AT },
+    });
+
+    let move: Promise<StorageThreadType>;
+    await moveDuring!(id, 'other-owner', async () => {
+      // Without the lock this reads the old owner, finds nothing to do and returns well within the wait.
+      move = memory.updateThreadResourceId({ threadId: id, resourceId: 'owner' });
+      await Promise.race([move, new Promise(resolve => setTimeout(resolve, 500))]);
+    });
+    await move!;
+    expect(await memory.getThreadById({ threadId: id })).toMatchObject({ resourceId: 'owner' });
+  });
+}
+
 /** Who owns a thread, and the one way to change it. */
 export function createThreadOwnershipTest({
   storage,
@@ -75,7 +129,7 @@ export function createThreadOwnershipTest({
             thread: { ...thread, resourceId: 'someone-else', title: 'Taken over', createdAt: later, updatedAt: later },
           }),
         ).rejects.toMatchObject({
-          id: expect.stringMatching(/SAVE_THREAD_RESOURCE_ID_MISMATCH$/),
+          id: expect.stringMatching(/^MASTRA_STORAGE_[A-Z0-9_]+_SAVE_THREAD_RESOURCE_ID_MISMATCH$/),
           domain: ErrorDomain.STORAGE,
           category: ErrorCategory.USER,
           message: `Thread ${thread.id} already exists and belongs to a different resource. Use updateThreadResourceId to move a thread and its messages to another resource.`,

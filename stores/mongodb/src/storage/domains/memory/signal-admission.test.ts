@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { createSignalAdmissionTest } from '@internal/storage-test-utils';
+import { createSignalAdmissionTest, createThreadMoveTest } from '@internal/storage-test-utils';
 import { MongoClient } from 'mongodb';
 import { afterAll, describe, vi } from 'vitest';
 import { MongoDBStore } from '../../index';
@@ -17,6 +17,12 @@ describe.skipIf(!process.env.MONGODB_REPLICA_SET_URL)('MongoDB signal run admiss
   afterAll(async () => {
     await db.dropDatabase();
     await Promise.all([client, storage!, peerStorage!].map(open => open.close()));
+  });
+
+  createThreadMoveTest({
+    storage: storage!,
+    refuseOwner: resourceId =>
+      db.command({ collMod: 'mastra_messages', validator: { resourceId: { $ne: resourceId } } }),
   });
 
   createSignalAdmissionTest({

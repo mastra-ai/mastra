@@ -1,4 +1,4 @@
-import { createSampleMessageV2, createSampleThread } from '@internal/storage-test-utils';
+import { createSampleMessageV2, createSampleThread, createThreadMoveTest } from '@internal/storage-test-utils';
 import type { MemoryStorage } from '@mastra/core/storage';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createTestDatabase } from '../../test-database';
@@ -15,6 +15,14 @@ describe('MSSQL thread owner', async () => {
     memory = (await store.getStore('memory'))!;
   });
   afterAll(() => db.drop());
+
+  createThreadMoveTest({
+    storage: store,
+    refuseOwner: resourceId =>
+      store.pool
+        .request()
+        .query(`ALTER TABLE mastra_messages ADD CONSTRAINT refused_owner CHECK ([resourceId] <> '${resourceId}')`),
+  });
 
   // SQL Server's default collation compares 'USER-1' and 'user-1 ' as equal to 'user-1'.
   it.each(['USER-1', 'user-1 '])('refuses the owner %j for a thread of user-1', async resourceId => {

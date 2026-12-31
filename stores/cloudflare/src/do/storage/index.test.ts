@@ -1,4 +1,4 @@
-import { createSignalAdmissionTest, createTestSuite } from '@internal/storage-test-utils';
+import { createSignalAdmissionTest, createTestSuite, createThreadMoveTest } from '@internal/storage-test-utils';
 import { pendingQueueThreadId, queuedQueueThreadId, takenQueueThreadId } from '@mastra/core/storage';
 import { afterAll, beforeEach, describe, vi } from 'vitest';
 
@@ -22,6 +22,15 @@ const storage = object.createStore('test_');
 const peerStorage = object.createStore('test_', 'peer');
 
 createTestSuite(storage, {}, { peerStorage });
+
+createThreadMoveTest({
+  storage,
+  refuseOwner: resourceId =>
+    object.query(
+      `CREATE TRIGGER refused_owner BEFORE UPDATE ON test_mastra_threads WHEN NEW.resourceId = '${resourceId}'
+       BEGIN SELECT RAISE(ABORT, 'refused owner'); END`,
+    ),
+});
 
 describe('signal admission', () => {
   createSignalAdmissionTest({

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { createSampleThread, createSignalAdmissionTest } from '@internal/storage-test-utils';
+import { createSampleThread, createSignalAdmissionTest, createThreadMoveTest } from '@internal/storage-test-utils';
 import { Mastra } from '@mastra/core/mastra';
 import type { StorageThreadType } from '@mastra/core/memory';
 import {
@@ -94,6 +94,17 @@ describe('Workers that start at the same time', () => {
     await memory.setSignalRun({ threadId: thread.id, runId: 'run' });
     expect(await memory.getSignalRun({ threadId: thread.id })).toBe('run');
   });
+});
+
+createThreadMoveTest({
+  storage: store,
+  refuseOwner: resourceId =>
+    binding
+      .prepare(
+        `CREATE TRIGGER refused_owner BEFORE UPDATE ON ${tablePrefix}mastra_threads WHEN NEW.resourceId = '${resourceId}'
+         BEGIN SELECT RAISE(ABORT, 'refused owner'); END`,
+      )
+      .run(),
 });
 
 describe('writes from two Workers', () => {

@@ -211,7 +211,7 @@ export function createTestSuite(
     createSchedulesTests({ storage });
 
     // "Memory", and "Observational Memory" through `createObservationalMemoryTest`.
-    // Call separately for the latter: `createObservationalMemoryConcurrencyTests`.
+    // Call separately: `createThreadMoveTest`, and `createObservationalMemoryConcurrencyTests`.
     createMemoryTest({ storage, peerStorage, capabilities });
 
     // "Traces": saving and listing them. Call separately: `createObservabilityVNextTests` for trace

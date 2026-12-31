@@ -1,8 +1,22 @@
-import { createSampleThread } from '@internal/storage-test-utils';
+import { createSampleThread, createThreadMoveTest } from '@internal/storage-test-utils';
 import { expect, it } from 'vitest';
 import { useStoreDatabase } from '../../test-utils';
 
-const { open } = await useStoreDatabase('save_thread');
+const { open, pool } = await useStoreDatabase('save_thread');
+
+createThreadMoveTest({
+  storage: open('thread-move'),
+  refuseOwner: resourceId =>
+    pool.query(`ALTER TABLE mastra_messages ADD CONSTRAINT refused_owner CHECK (resourceId <> '${resourceId}')`),
+  moveDuring: async (threadId, resourceId, during) => {
+    const connection = await pool.getConnection();
+    await connection.beginTransaction();
+    await connection.query('UPDATE mastra_threads SET resourceId = ? WHERE id = ?', [resourceId, threadId]);
+    await during();
+    await connection.commit();
+    connection.release();
+  },
+});
 
 // MySQL's default collation compares 'USER-1' as equal to 'user-1'.
 it('refuses to save a thread for an owner whose id differs only in case', async () => {
