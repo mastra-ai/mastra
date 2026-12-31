@@ -78,11 +78,11 @@ The provider mounts **one** route, `POST /discord/events/:webhookId` (`requiresA
 
 The mounted route only ever receives HTTP **Interactions** (PING, slash commands, buttons). DMs, @mentions and reactions arrive over the **Gateway**.
 
-### The Gateway is core's job
+### The Gateway is this provider's job
 
-For each adapter with `gateway !== false` (default `true`), `@mastra/core` owns the persistent Gateway WebSocket + its reconnection loop (`AgentChannels` → `startGatewayLoop`). This wrapper just sets `gateway: true` on the adapter entry — it never calls `startGatewayListener` and never runs a reconnect loop. Set `gateway: false` for serverless deployments that only need slash commands over HTTP.
+The provider opens the Gateway WebSocket and reconnects it (`src/gateway-loop.ts`), one loop per installation. It passes `gateway: false` to `@mastra/core`, so core doesn't open a second connection. Set `gateway: false` on the provider for serverless deployments that only need slash commands over HTTP.
 
-Because core owns the loop (there is no `stopGatewayListener`), `disconnect()` removes the install row and drops the adapter entry but **cannot** kill an in-flight Gateway window — it lapses at the next duration boundary.
+`disconnect()` and `configure()` stop the loop. `mastra.shutdown()` doesn't, so the connection stays open until the process exits.
 
 ### Known caveat: reactions on a thread's starter message
 
@@ -125,7 +125,7 @@ The deferred type-5 ACK is sent synchronously inside the 3-second window; the ag
 | `permissions`      | read/reply/embed/react bitfield         | Invite-URL permissions (`bigint` or decimal string).                                                   |
 | `commands`         | `/help`                                 | Default command seed.                                                                                  |
 | `commandScope`     | `'guild'`                               | `'guild'` \| `'global'`.                                                                               |
-| `gateway`          | `true`                                  | Start the core-owned Gateway loop (DMs/@mentions/reactions).                                           |
+| `gateway`          | `true`                                  | Start the Gateway loop (DMs/@mentions/reactions).                                                      |
 | `streaming`        | `true`                                  | Post-and-edit reply streaming (`{ updateIntervalMs }` to tune).                                        |
 | `typingStatus`     | `true`                                  | Typing keepalive.                                                                                      |
 | `toolDisplay`      | `'cards'`                               | How tool calls render (Discord has native embeds/buttons).                                             |

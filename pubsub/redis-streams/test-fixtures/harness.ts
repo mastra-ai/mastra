@@ -207,18 +207,14 @@ function replyWith(reply: string): string {
  * `-LOADING Redis is loading the dataset in memory` per command, exactly like a
  * real server replaying a large RDB/AOF. Connection-setup commands Redis
  * allows while loading (CLIENT, HELLO, AUTH, SELECT) reach the real server, so
- * the connection keeps the protocol version HELLO negotiated. `errorReply`
- * swaps the LOADING reply for another, such as a failover `READONLY`. Every other
+ * the connection keeps the protocol version HELLO negotiated. Every other
  * command is swapped for a script that makes the real server send the reply a
  * loading one would, which keeps replies in command order. When the window
  * closes, every connection opened during it starts forwarding as is, with its
  * unanswered bytes intact. Data in the backing Redis survives, as it does
  * after a persisted restart.
  */
-export function makeLoadingProxy(
-  target: { host: string; port: number },
-  errorReply = 'LOADING Redis is loading the dataset in memory',
-) {
+export function makeLoadingProxy(target: { host: string; port: number }) {
   const sockets = new Set<Socket>();
   const loadingClients = new Set<{ attach: () => void }>();
   let loadingUntil = 0;
@@ -252,7 +248,7 @@ export function makeLoadingProxy(
           upstream.write(replyWith(`redis.error_reply('EXECABORT Transaction discarded because of previous errors.')`));
         } else {
           loadingReplies += 1;
-          upstream.write(replyWith(`redis.error_reply('${errorReply}')`));
+          upstream.write(replyWith(`redis.error_reply('LOADING Redis is loading the dataset in memory')`));
         }
       }
     };
@@ -299,81 +295,6 @@ export function makeLoadingProxy(
     },
     close() {
       if (windowTimer) clearTimeout(windowTimer);
-      for (const s of sockets) s.destroy();
-      return new Promise<void>(r => server.close(() => r()));
-    },
-  };
-}
-
-/**
- * TCP proxy that drops the connection carrying the first XADD. With
- * `before`, the XADD never reaches Redis; with `after`, Redis applies it and
- * the reply is lost. Every later connection forwards normally, unless
- * `closeListenerAfterDrop` is set: then the proxy stops accepting connections
- * once it drops, like a Redis that went away and stayed down.
- */
-export function makeXaddDropProxy(
-  target: { host: string; port: number },
-  mode: 'before' | 'after',
-  options: { closeListenerAfterDrop?: boolean } = {},
-) {
-  const sockets = new Set<Socket>();
-  let dropped = false;
-  const drop = () => {
-    dropped = true;
-    if (options.closeListenerAfterDrop) server.close();
-  };
-  const server = createServer(client => {
-    sockets.add(client);
-    client.on('close', () => sockets.delete(client));
-    client.on('error', () => {});
-    const upstream = connect(target.port, target.host);
-    sockets.add(upstream);
-    upstream.on('close', () => {
-      sockets.delete(upstream);
-      client.destroy();
-    });
-    upstream.on('error', () => {});
-    client.on('close', () => upstream.destroy());
-    let pending: Buffer = Buffer.alloc(0);
-    let sawXadd = false;
-    let inMulti = false;
-    let replyLost = false;
-    client.on('data', (chunk: Buffer) => {
-      if (dropped) return void upstream.write(chunk);
-      pending = Buffer.concat([pending, chunk]);
-      const { names, rest } = takeRespCommands(pending);
-      pending = rest;
-      for (const name of names) {
-        if (name === 'MULTI') inMulti = true;
-        if (name === 'XADD') sawXadd = true;
-      }
-      if (sawXadd && mode === 'before') {
-        drop();
-        return void client.destroy();
-      }
-      upstream.write(chunk);
-      // Publish wraps XADD in MULTI/EXEC when a TTL is set; wait for EXEC so
-      // Redis applies the write, then hide its reply by dropping the client.
-      if (sawXadd && (!inMulti || names.includes('EXEC'))) {
-        drop();
-        replyLost = true;
-        setTimeout(() => client.destroy(), 200);
-      }
-    });
-    upstream.on('data', (chunk: Buffer) => {
-      if (!replyLost) client.write(chunk);
-    });
-  });
-  const listening = new Promise<number>(resolve => {
-    server.listen(0, '127.0.0.1', () => resolve((server.address() as AddressInfo).port));
-  });
-  return {
-    listening,
-    get dropped() {
-      return dropped;
-    },
-    close() {
       for (const s of sockets) s.destroy();
       return new Promise<void>(r => server.close(() => r()));
     },

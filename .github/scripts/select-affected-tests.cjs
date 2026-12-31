@@ -226,6 +226,7 @@ function routeTests({
           file.startsWith('packages/core/src/mastra/') ||
           file.startsWith('packages/core/src/workflows/evented/') ||
           file.startsWith('pubsub/redis-streams/') ||
+          file.startsWith('pubsub/_test-utils/') ||
           file.startsWith('stores/pg/') ||
           file.startsWith('packages/memory/') ||
           file === '.github/workflows/test-durable-streams.yml' ||
@@ -244,6 +245,7 @@ function routeTests({
           file.startsWith('packages/core/src/worker/') ||
           file.startsWith('packages/core/src/workflows/evented/') ||
           file.startsWith('pubsub/valkey-streams/') ||
+          file.startsWith('pubsub/_test-utils/') ||
           file === '.github/workflows/test-durable-streams.yml' ||
           file === '.github/workflows/test-suite.yml',
       ),

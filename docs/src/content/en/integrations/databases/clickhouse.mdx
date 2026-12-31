@@ -13,9 +13,7 @@ For local development, use [DuckDB](/docs/observability/overview) for observabil
 
 :::warning[Deprecated: memory and workflows]
 
-Storing `memory` and `workflows` in ClickHouse is deprecated. Use [PostgreSQL](/integrations/databases/postgresql) or [libSQL](/integrations/databases/libsql) for them.
-
-ClickHouse can't update a run atomically or hold it for one server. Evented workflows throw in `createRun()`, evented agents fall back to the in-process engine, and canceling a suspended workflow run doesn't store the canceled status. When [durable agents](/docs/harness/durable-agents#run-ownership) run on several servers, writes from a server that lost a run aren't rejected.
+Storing `memory` and `workflows` in ClickHouse is deprecated. Use [another storage](/reference/storage/compatibility) for them instead.
 
 :::
 
@@ -87,7 +85,7 @@ export const mastra = new Mastra({
 })
 ```
 
-The ClickHouse classes read only the options you pass. The exporter uses the `insert-only` [tracing strategy](/docs/observability/integrations/exporters/mastra-storage#tracing-strategies) with ClickHouse, which writes each span once, when it ends.
+The ClickHouse classes read only the options you pass. A trace is listed once its run finishes.
 
 The same setup works on hosts with an ephemeral filesystem, such as [Railway](https://railway.com), [Fly.io](https://fly.io), and [Render](https://render.com), where a database file is lost on restart.
 
@@ -275,9 +273,7 @@ Initialization fails when Mastra tables with a local engine already exist. Conve
 
 Deleting a trace also deletes its spans, metrics, logs, scores, and feedback. Rows without a trace ID stay. Once the call resolves, reads no longer return the rows.
 
-ClickHouse hides deleted rows first and removes them from disk when it merges the table or when `retention` expires. If a delete fails, call it again. Deletion requests are kept forever unless all five signals have a `retention`.
-
-Changing the review status of feedback inserts a new row. If the feedback was deleted, the update repeats the delete and returns not found. When that delete fails, the status is saved and the update returns the delete's error.
+ClickHouse hides deleted rows first and removes them from disk when it merges the table or when `retention` expires. If a delete fails, call it again.
 
 ## Related
 

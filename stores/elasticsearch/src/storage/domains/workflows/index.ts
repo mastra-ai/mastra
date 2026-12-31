@@ -50,9 +50,7 @@ function parseWorkflowRun(row: Record<string, unknown>): WorkflowRun {
 }
 
 /**
- * @deprecated Use the workflows domain of `@mastra/pg` or `@mastra/libsql` instead. This class still works, but it
- * can't apply concurrent updates to a run atomically or reject writes from a server that lost the run. Evented
- * workflows throw in `createRun()`, and evented agents fall back to the in-process engine.
+ * @deprecated Use another storage for workflows instead. See https://mastra.ai/reference/storage/compatibility
  */
 export class WorkflowsElasticSearch extends WorkflowsStorage {
   private db: ElasticSearchDB;

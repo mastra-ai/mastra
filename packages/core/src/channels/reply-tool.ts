@@ -375,7 +375,7 @@ async function releaseRunReplies(
  *
  * With a session `url`, the same update takes the thread's link for this call
  * unless another call holds it, so a thread gets one link across processes where
- * the store updates metadata atomically (Postgres, LibSQL). It also takes the call's
+ * the store updates metadata atomically. It also takes the call's
  * streamed preview, so one attempt adopts it.
  */
 async function claimReply(

@@ -124,9 +124,10 @@ jobs:
           NODE_OPTIONS: '--max_old_space_size=8192'
           MASTRA_AGENT_THREAD_LEASE_TTL_MS: '3000'
 
-      # What the broker keeps, trims and lets a consumer acknowledge is only visible in a real Redis.
-      - name: Verify what the broker keeps and who can acknowledge it
-        run: pnpm exec vitest run src/delete-acknowledged.test.ts src/reclaim.test.ts src/redelivery-trim.test.ts
+      # The delivery cases Valkey Streams runs too (pubsub/_test-utils), so a fix in one package
+      # fails here or in the job below until the other has it.
+      - name: Verify the delivery behavior shared with Valkey Streams
+        run: pnpm exec vitest run src/shared-suite.test.ts src/settle-window.test.ts src/close-drain.test.ts
         working-directory: pubsub/redis-streams
 
       - name: Verify native evented request context

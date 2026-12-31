@@ -249,6 +249,23 @@ const DESTROY_GROUP_AND_TRIM_SCRIPT = `${STREAM_LUA}
 `;
 
 /**
+ * Recreate a group whose stream or group was deleted, and refresh the TTL.
+ * A stream that is gone starts over, so every entry it gets is new: read it
+ * from the start. The last delivered id would skip an event published within
+ * the same millisecond, because the new stream can give it that id again.
+ * KEYS[1] stream, ARGV[1] group, ARGV[2] where to continue in a stream that
+ * still exists, ARGV[3] idle TTL ms (0 = none). A group a sibling already
+ * recreated is left as it is. Returns 1 if the stream was gone, else 0.
+ */
+const RECREATE_GROUP_SCRIPT = `
+  local gone = redis.call("EXISTS", KEYS[1]) == 0
+  local created = redis.pcall("XGROUP", "CREATE", KEYS[1], ARGV[1], gone and "0" or ARGV[2], "MKSTREAM")
+  if created.err and not string.find(created.err, "BUSYGROUP", 1, true) then return created end
+  if tonumber(ARGV[3]) > 0 then redis.call("PEXPIRE", KEYS[1], ARGV[3]) end
+  return gone and 1 or 0
+`;
+
+/**
  * Settle a pending entry only if the given consumer still holds it: republish
  * the payload (if any), XACK, and on a listed topic delete the entry once no
  * group needs it. A consumer that lost the entry to a sibling's reclaim must
@@ -457,6 +474,13 @@ async function sendBounded<T>(client: RedisClientType, streamKey: string, args: 
 }
 
 const CONTROL_COMMAND_TIMEOUT_MS = 250;
+
+/**
+ * How long close() waits for an unreachable server while it stops its readers
+ * and removes their private groups. Long enough for a client to reconnect
+ * after a short outage: its attempts are up to a second apart by then.
+ */
+const CLOSE_TIMEOUT_MS = 2_500;
 
 /**
  * Mastra PubSub backed by Redis Streams.
@@ -742,6 +766,9 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
   #localCallbacks: Map<string, Map<EventCallback, Set<ReturnType<typeof setTimeout>>>> = new Map();
   #localRetryPolicies = new WeakMap<Set<ReturnType<typeof setTimeout>>, readonly string[]>();
   #closed = false;
+  #closeLimitPassed = false;
+  /** Called when the time limit of close() passes; see #withinCloseLimit. */
+  #closeLimitWaiters: Set<() => void> = new Set();
   /** Set once close() has drained publishes and is about to release the writer. */
   #writerReleased = false;
   #evictionPolicyChecked = false;
@@ -1330,6 +1357,12 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
       }
     } catch (err) {
       if (sub.members.get(cb) === member) sub.members.delete(cb);
+      // The others may have left meanwhile. Not awaited, so the caller gets the error at
+      // once; close() waits for it.
+      if (sub.members.size === 0 && !sub.teardown) {
+        const retiring = this.#retireReader(sub).finally(() => this.#cancelledSetups.delete(retiring));
+        this.#cancelledSetups.add(retiring);
+      }
       throw err;
     }
 
@@ -1352,7 +1385,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
     }
     // `skipThrough` stays set: the reader may still be dispatching a batch read
     // before this member joined (already replayed), or lagging behind a
-    // `latest` member's starting point. clearTopic resets it.
+    // `latest` member's starting point. resetPosition clears it.
     member.joining = undefined;
   }
 
@@ -1413,7 +1446,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
     // private fan-out group nothing will read from.
     if (attempt.cancelled) {
       if (!isGrouped) {
-        await this.#destroyFanoutGroup(topic, streamKey, group).catch(destroyErr => {
+        await this.#withinCloseLimit(this.#destroyFanoutGroup(topic, streamKey, group)).catch(destroyErr => {
           this.#logger?.debug?.('redis-streams: xGroupDestroy failed', { topic, group, error: errorText(destroyErr) });
         });
       }
@@ -1707,8 +1740,9 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
     // drained below.
     await this.#cancelBlockingRead(sub);
 
+    // From here on, close() stops waiting for a server that does not answer.
     try {
-      await disconnect(sub.readClient);
+      if (!(await this.#withinCloseLimit(disconnect(sub.readClient)))) sub.readClient.destroy();
     } catch (err) {
       this.#logger?.debug?.('redis-streams: reader quit failed', {
         topic: sub.topic,
@@ -1718,7 +1752,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
 
     if (sub.loop) {
       try {
-        await sub.loop;
+        await this.#withinCloseLimit(sub.loop);
       } catch (err) {
         // loop exits naturally when readClient closes; surface only at debug.
         this.#logger?.debug?.('redis-streams: read loop exited with error', {
@@ -1729,12 +1763,14 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
     }
 
     // Clearing the timer prevents future claims, but an issued claim still owns work.
-    await sub.reclaimLoop;
+    if (sub.reclaimLoop) await this.#withinCloseLimit(sub.reclaimLoop);
 
     // For fan-out, drop the private group entirely so the stream can be reclaimed.
+    // While the writer reconnects the command waits in its queue. If the server is
+    // not back before the limit, the group stays until the stream expires.
     if (!sub.isGrouped) {
       try {
-        await this.#destroyFanoutGroup(sub.topic, sub.streamKey, sub.group);
+        await this.#withinCloseLimit(this.#destroyFanoutGroup(sub.topic, sub.streamKey, sub.group));
       } catch (err) {
         this.#logger?.debug?.('redis-streams: xGroupDestroy failed', {
           topic: sub.topic,
@@ -1778,11 +1814,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
       // Attached subscribers therefore recover this known-new stream from its
       // beginning instead of anchoring past newly published entries.
       for (const sub of this.#subscriptions.values()) {
-        if (sub.topic === topic) {
-          sub.lastId = undefined;
-          sub.groupAnchor = '0';
-          for (const member of sub.members.values()) member.skipThrough = undefined;
-        }
+        if (sub.topic === topic) resetPosition(sub);
       }
     } catch (err) {
       // warn, not debug: a failed delete means the memory leak clearTopic
@@ -1812,9 +1844,12 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
     try {
       await this.#ensureWriterConnected();
       const streamKey = this.#streamKey(topic);
+      // Stop at the newest entry there is now: the run may still be publishing.
+      const [tail] = (await this.#writeClient.xRevRange(streamKey, '+', '-', { COUNT: 1 })) ?? [];
+      if (!tail) return;
       let start = '-';
       for (;;) {
-        const page = (await this.#writeClient.xRange(streamKey, start, '+', { COUNT: TRIM_PAGE_SIZE })) ?? [];
+        const page = (await this.#writeClient.xRange(streamKey, start, tail.id, { COUNT: TRIM_PAGE_SIZE })) ?? [];
         const ids: string[] = [];
         for (const entry of page) {
           if (!entry) continue;
@@ -1973,6 +2008,30 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
     return isLoadingError(error);
   }
 
+  /** Let #withinCloseLimit give up CLOSE_TIMEOUT_MS from now. */
+  #startCloseLimit(): ReturnType<typeof setTimeout> {
+    this.#closeLimitPassed = false;
+    return setTimeout(() => this.#endCloseLimit(), CLOSE_TIMEOUT_MS);
+  }
+
+  #endCloseLimit(): void {
+    this.#closeLimitPassed = true;
+    for (const giveUp of this.#closeLimitWaiters) giveUp();
+  }
+
+  /** Wait for `work`, but not past the time limit of a close(). Returns whether it settled. */
+  async #withinCloseLimit(work: Promise<unknown>): Promise<boolean> {
+    let giveUp!: () => void;
+    const limit = new Promise<boolean>(resolve => (giveUp = () => resolve(false)));
+    if (this.#closeLimitPassed) giveUp();
+    this.#closeLimitWaiters.add(giveUp);
+    try {
+      return await Promise.race([work.then(() => true), limit]);
+    } finally {
+      this.#closeLimitWaiters.delete(giveUp);
+    }
+  }
+
   /**
    * Disconnect all clients and stop all subscription loops.
    */
@@ -1986,13 +2045,19 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
       }
     }
     this.#localCallbacks.clear();
+    const cleanupTimer = this.#startCloseLimit();
 
     // Let in-flight subscribes finish registering before the snapshot below,
     // so a subscription that lands mid-close is torn down rather than leaked.
     // Abandoned setups also finish their cleanup (closing readers, destroying private
     // groups) before the writer is released.
-    if (this.#pendingSubscribes.size > 0 || this.#cancelledSetups.size > 0) {
-      await Promise.allSettled([...this.#pendingSubscribes.values(), ...this.#cancelledSetups]);
+    // A loop, because a setup that fails can add the teardown of its reader.
+    while (this.#pendingSubscribes.size > 0 || this.#cancelledSetups.size > 0) {
+      const setups = Promise.allSettled([...this.#pendingSubscribes.values(), ...this.#cancelledSetups]);
+      if (await this.#withinCloseLimit(setups)) continue;
+      // Too late to wait: whatever still finishes discards what it built.
+      for (const attempt of this.#pendingAttempts.values()) attempt.cancelled = true;
+      break;
     }
 
     // Walk the actual subscriptions and pass the original topic through so
@@ -2000,8 +2065,9 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
     const subs = new Set(this.#subscriptions.values());
     await Promise.all([...subs].flatMap(sub => [...sub.members.keys()].map(cb => this.unsubscribe(sub.topic, cb))));
     if (this.#pendingRedeliveries.size > 0) {
-      await Promise.allSettled([...this.#pendingRedeliveries]);
+      await this.#withinCloseLimit(Promise.allSettled([...this.#pendingRedeliveries]));
     }
+    clearTimeout(cleanupTimer);
 
     // Let publishes that were accepted before close() reach the stream. A
     // workflow's terminal event is often the last thing written before
@@ -2011,12 +2077,18 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
 
     this.#writerReleased = true;
     if (this.#writeClient.isOpen) {
+      // Its own limit, so acks still on the wire are not cut off after a long flush.
+      const quitTimer = this.#startCloseLimit();
       try {
-        await disconnect(this.#writeClient);
+        if (!(await this.#withinCloseLimit(disconnect(this.#writeClient)))) this.#writeClient.destroy();
       } catch (err) {
         this.#logger?.debug?.('redis-streams: writer quit failed', {
           err: err instanceof Error ? err.message : err,
         });
+      } finally {
+        clearTimeout(quitTimer);
+        // A setup given up on above must not wait for the server when it discards its reader.
+        this.#endCloseLimit();
       }
     }
   }
@@ -2046,36 +2118,24 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
           // Recreate the group after the last delivered stream entry so events
           // published during recovery remain visible. Before the first delivery,
           // preserve the subscription's original earliest/latest anchor.
-          const recoveryAnchor = sub.lastId ?? sub.groupAnchor;
-          const recoveryTtlMs = this.#idleTtlFor(sub.topic);
           try {
-            if (recoveryTtlMs > 0) {
-              // MKSTREAM recreates an (empty) stream key, so the TTL must be
-              // stamped in the same MULTI — a detached PEXPIRE that fails or is
-              // skipped would leave an abandoned-but-recreated topic lingering
-              // forever with no further write to self-heal it. Note that when
-              // the group already exists (a sibling won the race), exec()
-              // throws a MultiErrorReply whose message does NOT contain
-              // "BUSYGROUP" — it lives in err.replies — while the PEXPIRE in
-              // the same transaction still applies, so the TTL is refreshed
-              // even on that path.
-              await this.#writeClient
-                .multi()
-                .xGroupCreate(sub.streamKey, sub.group, recoveryAnchor, { MKSTREAM: true })
-                .pExpire(sub.streamKey, recoveryTtlMs)
-                .exec();
-            } else {
-              await this.#writeClient.xGroupCreate(sub.streamKey, sub.group, recoveryAnchor, { MKSTREAM: true });
-            }
+            // One script, because MKSTREAM recreates an (empty) stream key: a
+            // detached PEXPIRE that fails or is skipped would leave an
+            // abandoned topic lingering with no further write to self-heal it.
+            const streamWasGone = await this.#writeClient.eval(RECREATE_GROUP_SCRIPT, {
+              keys: [sub.streamKey],
+              arguments: [sub.group, sub.lastId ?? sub.groupAnchor, String(this.#idleTtlFor(sub.topic))],
+            });
+            if (streamWasGone === 1) resetPosition(sub);
             this.#logger?.debug?.('redis-streams: recreated consumer group after NOGROUP', {
               topic: sub.topic,
               group: sub.group,
             });
           } catch (recreateErr) {
-            const rmsg = errorText(recreateErr);
-            if (!rmsg.includes('BUSYGROUP')) {
-              this.#logger?.debug?.('redis-streams: consumer group re-create failed', { topic: sub.topic, err: rmsg });
-            }
+            this.#logger?.debug?.('redis-streams: consumer group re-create failed', {
+              topic: sub.topic,
+              err: errorText(recreateErr),
+            });
           }
         } else {
           this.#logger?.debug?.('redis-streams: xReadGroup failed', {
@@ -2605,4 +2665,11 @@ interface Subscription {
   // message whose original delivery is still in flight (self-redelivery).
   // `expire` is the timeout path's atomic nack-if-still-owned.
   inFlight: Map<string, { since: number; expire: () => Promise<void> }>;
+}
+
+/** The stream is gone: a new one can reuse old ids, so no earlier position holds for it. */
+function resetPosition(sub: Subscription): void {
+  sub.lastId = undefined;
+  sub.groupAnchor = '0';
+  for (const member of sub.members.values()) member.skipThrough = undefined;
 }
