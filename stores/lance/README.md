@@ -2,7 +2,7 @@
 
 Vector search and storage for scores and background tasks in LanceDB, an embedded database that needs no server.
 
-> **Deprecated:** Storing memory and workflows in LanceDB. Use `@mastra/pg` or `@mastra/libsql` for them. The [integration guide](https://mastra.ai/integrations/databases/lancedb) lists the limits.
+> **Deprecated:** Storing memory and workflows in LanceDB. Use [another storage](https://mastra.ai/reference/storage/compatibility) for them instead.
 
 ## Installation
 

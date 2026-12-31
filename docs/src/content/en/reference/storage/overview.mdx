@@ -17,7 +17,7 @@ Mastra storage is organized into domains. Each domain owns a set of tables or co
 
 `MastraCompositeStore` can route the following domain keys:
 
-Not every storage adapter implements every domain. Composite storage lets you mix adapters per domain when the adapter packages export the corresponding domain classes.
+Not every storage adapter implements every domain. [Storage compatibility](/reference/storage/compatibility) compares the features they support. Composite storage lets you mix adapters per domain when the adapter packages export the corresponding domain classes.
 
 | Domain | Description |
 | - | - |
@@ -66,14 +66,13 @@ The schema definitions below cover the built-in database-backed tables documente
       name: 'thread_id',
       type: 'text',
       description:
-        'Parent thread reference (`threads.id`). Postgres and libSQL store `mastra-queue:pending:<threadId>` or `mastra-queue:taken:<threadId>` instead while the row is a queued [pending signal](/docs/server/pubsub#signals-sent-to-a-running-evented-agent), which no read by thread or resource returns, so that value matches no thread.',
+        'Parent thread reference (`threads.id`). Stores that [keep pending signals](/docs/server/pubsub#signals-sent-to-a-running-evented-agent) use `mastra-queue:pending:<threadId>` or `mastra-queue:taken:<threadId>` instead while the row is a pending signal. No read by thread or resource returns it.',
       constraints: [{ type: 'nullable', value: false }],
     },
     {
       name: 'resourceId',
       type: 'text',
-      description:
-        'ID of the resource that owns this message. Postgres and libSQL store `NULL` while the row is a pending signal.',
+      description: 'ID of the resource that owns this message. `NULL` while the row is a pending signal.',
       constraints: [{ type: 'nullable', value: true }],
     },
     {
@@ -196,7 +195,7 @@ The schema definitions below cover the built-in database-backed tables documente
     {
       name: 'signalRunId',
       type: 'text',
-      description: "Postgres and libSQL only. ID of the run that takes the thread's pending signals.",
+      description: "ID of the run that takes the thread's pending signals. Only in stores that keep pending signals.",
       constraints: [{ type: 'nullable', value: true }],
     },
   ]}
