@@ -435,8 +435,6 @@ jobs:
   stable_version:
     needs: [stable_build, stable_preflight]
     runs-on: ubuntu-latest
-    # Named so a repo admin can limit it to main and release/* and npm can
-    # require it per package. GitHub creates it on first use.
     environment: npm-release
     timeout-minutes: 30
     env:
@@ -444,6 +442,7 @@ jobs:
       PUSH: ${{ needs.stable_build.outputs.versioned == 'true' && !inputs.dry_run }}
     permissions:
       contents: read
+      id-token: write
     outputs:
       # The commit stable publishes from: the pushed version commit, or the built base
       # when nothing is pushed (stable then applies the version patch itself).
@@ -458,15 +457,15 @@ jobs:
 
       # Loaded from the workflow's own checkout, before anything from stable_build is
       # touched. Nothing in this job installs dependencies or runs repo code.
-      - name: Dane App Auth
-        id: app-auth
+      - name: Vault GitHub access
+        id: vault
         if: env.PUSH == 'true'
-        uses: ./.github/actions/app-auth
+        uses: ./.github/actions/vault-github
         with:
-          client-id: ${{ vars.DANE_CLIENT_ID }}
-          private-key: ${{ secrets.DANE_APP_PRIVATE_KEY }}
-          repositories: ${{ github.event.repository.name }}
-          permission-contents: write
+          vault-url: ${{ secrets.VAULT_PROXY_URL }}
+          workload-id: ${{ secrets.NPM_RELEASE_WORKLOAD_ID }}
+          # This job checks out again below.
+          rewrite-git-remotes: 'false'
 
       # The re-checkout replaces the workflow's files, so keep the check from the
       # dispatched commit.
@@ -527,10 +526,11 @@ jobs:
           git apply --index "$RUNNER_TEMP/stable-build/version.patch"
           node "$RUNNER_TEMP/trusted/check-version-changes.mjs" HEAD :index
 
-      # app-auth set the app's git identity.
       - name: Commit the version changes
         if: env.PUSH == 'true'
         run: |
+          git config user.name 'dane-ai-mastra[bot]'
+          git config user.email 'dane-ai-mastra[bot]@users.noreply.github.com'
           git commit -m 'chore: version - exit prerelease mode' --no-verify
 
       - name: Push version changes
@@ -538,10 +538,12 @@ jobs:
         run: git -c core.hooksPath=/dev/null push origin "HEAD:refs/heads/$PUSH_BRANCH"
         env:
           # A credential helper for this step only hands git the token.
-          DANE_TOKEN: ${{ steps.app-auth.outputs.token }}
-          GIT_CONFIG_COUNT: '1'
-          GIT_CONFIG_KEY_0: credential.https://github.com.helper
-          GIT_CONFIG_VALUE_0: '!f() { if [ "$1" = get ]; then echo username=x-access-token; echo "password=$DANE_TOKEN"; fi; }; f'
+          VAULT_TOKEN: ${{ steps.vault.outputs.token }}
+          GIT_CONFIG_COUNT: '2'
+          GIT_CONFIG_KEY_0: credential.helper
+          GIT_CONFIG_VALUE_0: '!f() { if [ "$1" = get ]; then echo username=x-access-token; echo "password=$VAULT_TOKEN"; fi; }; f'
+          GIT_CONFIG_KEY_1: url.${{ steps.vault.outputs.git-url }}.insteadOf
+          GIT_CONFIG_VALUE_1: https://github.com/
           PUSH_BRANCH: ${{ env.RELEASE_BRANCH == 'true' && github.ref_name || 'main' }}
 
       - name: Record the release commit
@@ -721,12 +723,11 @@ jobs:
     needs: [stable_version, stable]
     if: ${{ !inputs.dry_run }}
     runs-on: ubuntu-latest
-    # Named so a repo admin can limit it to main and release/* and npm can
-    # require it per package. GitHub creates it on first use.
     environment: npm-release
     timeout-minutes: 30
     permissions:
       contents: read
+      id-token: write
     steps:
       - name: Initial checkout
         uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
@@ -735,17 +736,17 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      # Nothing in this job runs the repo's install scripts, so loading app-auth from
+      # Nothing in this job runs the repo's install scripts, so loading vault-github from
       # the checkout is safe.
-      - name: Dane App Auth
-        id: app-auth
+      - name: Vault GitHub access
+        id: vault
         if: needs.stable.outputs.has-tags == 'true'
-        uses: ./.github/actions/app-auth
+        uses: ./.github/actions/vault-github
         with:
-          client-id: ${{ vars.DANE_CLIENT_ID }}
-          private-key: ${{ secrets.DANE_APP_PRIVATE_KEY }}
-          repositories: ${{ github.event.repository.name }}
-          permission-contents: write
+          vault-url: ${{ secrets.VAULT_PROXY_URL }}
+          workload-id: ${{ secrets.NPM_RELEASE_WORKLOAD_ID }}
+          # This job checks out again below.
+          rewrite-git-remotes: 'false'
 
       - name: Checkout the release commit
         uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
@@ -791,10 +792,12 @@ jobs:
         if: needs.stable.outputs.has-tags == 'true'
         env:
           # A credential helper for this step only hands git the token.
-          DANE_TOKEN: ${{ steps.app-auth.outputs.token }}
-          GIT_CONFIG_COUNT: '1'
-          GIT_CONFIG_KEY_0: credential.https://github.com.helper
-          GIT_CONFIG_VALUE_0: '!f() { if [ "$1" = get ]; then echo username=x-access-token; echo "password=$DANE_TOKEN"; fi; }; f'
+          VAULT_TOKEN: ${{ steps.vault.outputs.token }}
+          GIT_CONFIG_COUNT: '2'
+          GIT_CONFIG_KEY_0: credential.helper
+          GIT_CONFIG_VALUE_0: '!f() { if [ "$1" = get ]; then echo username=x-access-token; echo "password=$VAULT_TOKEN"; fi; }; f'
+          GIT_CONFIG_KEY_1: url.${{ steps.vault.outputs.git-url }}.insteadOf
+          GIT_CONFIG_VALUE_1: https://github.com/
         run: |
           # GitHub validates rulesets per pushed ref and rejects the whole push with
           # "Timed out validating the rule" when a release has ~80 tags, so push the
@@ -945,12 +948,11 @@ jobs:
     needs: enter_prerelease
     if: ${{ always() && needs.enter_prerelease.outputs.changed == 'true' && !inputs.dry_run }}
     runs-on: ubuntu-latest
-    # Named so a repo admin can limit it to main and release/* and npm can
-    # require it per package. GitHub creates it on first use.
     environment: npm-release
     timeout-minutes: 20
     permissions:
       contents: read
+      id-token: write
     steps:
       - name: Initial checkout
         uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
@@ -959,16 +961,16 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      # Nothing in this job installs dependencies, so loading app-auth from the
+      # Nothing in this job installs dependencies, so loading vault-github from the
       # checkout is safe.
-      - name: Dane App Auth
-        id: app-auth
-        uses: ./.github/actions/app-auth
+      - name: Vault GitHub access
+        id: vault
+        uses: ./.github/actions/vault-github
         with:
-          client-id: ${{ vars.DANE_CLIENT_ID }}
-          private-key: ${{ secrets.DANE_APP_PRIVATE_KEY }}
-          repositories: ${{ github.event.repository.name }}
-          permission-contents: write
+          vault-url: ${{ secrets.VAULT_PROXY_URL }}
+          workload-id: ${{ secrets.NPM_RELEASE_WORKLOAD_ID }}
+          # This job checks out again below.
+          rewrite-git-remotes: 'false'
 
       - name: Checkout main
         uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
@@ -998,6 +1000,8 @@ jobs:
             { echo "::error::Unexpected .changeset/pre.json"; exit 1; }
           cp "$state" .changeset/pre.json
           git add .changeset/pre.json
+          git config user.name 'dane-ai-mastra[bot]'
+          git config user.email 'dane-ai-mastra[bot]@users.noreply.github.com'
           git commit -m 'chore: version - enter prerelease mode' --no-verify
           echo "PUSH=true" >> "$GITHUB_ENV"
 
@@ -1005,10 +1009,12 @@ jobs:
         if: env.PUSH == 'true'
         run: git push origin HEAD:main
         env:
-          DANE_TOKEN: ${{ steps.app-auth.outputs.token }}
-          GIT_CONFIG_COUNT: '1'
-          GIT_CONFIG_KEY_0: credential.https://github.com.helper
-          GIT_CONFIG_VALUE_0: '!f() { if [ "$1" = get ]; then echo username=x-access-token; echo "password=$DANE_TOKEN"; fi; }; f'
+          VAULT_TOKEN: ${{ steps.vault.outputs.token }}
+          GIT_CONFIG_COUNT: '2'
+          GIT_CONFIG_KEY_0: credential.helper
+          GIT_CONFIG_VALUE_0: '!f() { if [ "$1" = get ]; then echo username=x-access-token; echo "password=$VAULT_TOKEN"; fi; }; f'
+          GIT_CONFIG_KEY_1: url.${{ steps.vault.outputs.git-url }}.insteadOf
+          GIT_CONFIG_VALUE_1: https://github.com/
 
   # ===========================================
   # SNAPSHOT & PLAYGROUND SNAPSHOT: Manual trigger only (non-main branches)

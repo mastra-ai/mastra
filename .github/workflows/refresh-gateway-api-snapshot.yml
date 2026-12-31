@@ -62,20 +62,19 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # Installs nothing and runs nothing from the artifact.
+  # Holds the app token. It starts on a fresh runner, installs nothing and runs nothing from
+  # the artifact: the snapshot is treated as data, checked and copied into place.
   publish:
     needs: refresh
     runs-on: starsling-ubuntu-26.04
     timeout-minutes: 10
-    permissions:
-      contents: read
-      id-token: write
     env:
       BRANCH: ci/refresh-gateway-api-snapshot
       GH_REPO: ${{ github.repository }}
 
     steps:
-      # The commit this run was triggered on, never a value from the refresh job.
+      # The commit this run was triggered on, never a value from the refresh job: this
+      # checkout's app-auth action receives the app key.
       - name: Checkout
         uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
         timeout-minutes: 10
@@ -106,18 +105,21 @@ jobs:
             echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Vault GitHub access
-        id: vault
-        uses: ./.github/actions/vault-github
+      - name: Dane App Auth
+        id: app-auth
+        uses: ./.github/actions/app-auth
         with:
-          vault-url: ${{ vars.VAULT_URL }}
-          workload-id: ${{ vars.VAULT_WORKLOAD_GATEWAY_SNAPSHOT }}
+          client-id: ${{ vars.DANE_CLIENT_ID }}
+          private-key: ${{ secrets.DANE_APP_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
 
       # Only our own PR counts. `gh pr list --head` matches the branch name in forks too.
       - name: Find the open refresh pull request
         id: pr
         env:
-          GH_ENTERPRISE_TOKEN: ${{ steps.vault.outputs.token }}
+          GH_TOKEN: ${{ steps.app-auth.outputs.token }}
         run: |
           gh pr list --head "${BRANCH}" --state open --json number,isCrossRepository \
             --jq '[.[] | select(.isCrossRepository == false)] | first // empty | "number=\(.number)"' >> "$GITHUB_OUTPUT"
@@ -127,7 +129,7 @@ jobs:
       - name: Open or update the refresh pull request
         if: steps.apply.outputs.changed == 'true'
         env:
-          GH_ENTERPRISE_TOKEN: ${{ steps.vault.outputs.token }}
+          GH_TOKEN: ${{ steps.app-auth.outputs.token }}
           PR: ${{ steps.pr.outputs.number }}
         run: |
           git config user.name 'dane-ai-mastra[bot]'
@@ -135,8 +137,9 @@ jobs:
           git switch -c "${BRANCH}"
           git add "${SNAPSHOT}"
           git commit -m "chore(docs): refresh Gateway API snapshot"
+          # The token is given to this push only, never written to git config.
           git -c core.hooksPath=/dev/null -c credential.helper= \
-            -c 'credential.helper=!f() { test "$1" = get && echo username=x-access-token && echo "password=${GH_ENTERPRISE_TOKEN}"; }; f' \
+            -c 'credential.helper=!f() { test "$1" = get && echo username=x-access-token && echo "password=${GH_TOKEN}"; }; f' \
             push --force origin "HEAD:refs/heads/${BRANCH}"
 
           BODY="Refreshes \`docs/scripts/gateway-api/openapi.snapshot.json\` from the live Gateway OpenAPI document.
@@ -152,7 +155,7 @@ jobs:
       - name: Close an obsolete refresh pull request
         if: steps.apply.outputs.changed != 'true' && steps.pr.outputs.number != ''
         env:
-          GH_ENTERPRISE_TOKEN: ${{ steps.vault.outputs.token }}
+          GH_TOKEN: ${{ steps.app-auth.outputs.token }}
           PR: ${{ steps.pr.outputs.number }}
         run: |
           echo "ℹ️ Gateway API snapshot is up to date"
