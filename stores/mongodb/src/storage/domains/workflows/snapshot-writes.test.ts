@@ -101,30 +101,6 @@ describe('MongoDB workflow snapshot writes', () => {
     expect(await load(runId)).toMatchObject({ ...message, context: { validate: message, charge: message } });
   });
 
-  it('keeps the resource of a run saved again without one', async () => {
-    const { runId, stored } = await seed({}, 'resource-1');
-    await workflows.persistWorkflowSnapshot({ workflowName, runId, snapshot: stored });
-    expect((await workflows.getWorkflowRunById({ workflowName, runId }))?.resourceId).toBe('resource-1');
-  });
-
-  it('refuses a write that has not seen the last resume event', async () => {
-    const { runId, stored } = await seed();
-    const write = (expectedLastTriggerEventId: string | null, applied: string[]) =>
-      workflows.persistWorkflowSnapshot({
-        workflowName,
-        runId,
-        snapshot: { ...stored, appliedTriggerEventIds: applied },
-        expectedLastTriggerEventId,
-        requireStoredRun: true,
-      });
-
-    expect(await write(null, ['$first'])).toBe(true);
-    expect(await write(null, ['late'])).toBe(false);
-    expect(await write('$first', ['$first', 'second'])).toBe(true);
-    expect(await write('$first', ['late'])).toBe(false);
-    expect((await load(runId))?.appliedTriggerEventIds).toEqual(['$first', 'second']);
-  });
-
   it('stores a first write when another server creates and deletes the run meanwhile', async () => {
     const client = new MongoClient(uri);
     const runId = randomUUID();
@@ -156,34 +132,5 @@ describe('MongoDB workflow snapshot writes', () => {
     } finally {
       await slow.close();
     }
-  });
-
-  it('does not bring back a deleted run when the write requires a stored one', async () => {
-    const { runId, stored } = await seed();
-    await workflows.deleteWorkflowRunById({ workflowName, runId });
-
-    const written = await workflows.persistWorkflowSnapshot({
-      workflowName,
-      runId,
-      snapshot: stored,
-      expectedLastTriggerEventId: null,
-      requireStoredRun: true,
-    });
-
-    expect(written).toBe(false);
-    expect(await load(runId)).toBeNull();
-  });
-
-  it('deletes a run only while it matches the guards', async () => {
-    const { runId } = await seed({ guardedOnlySnapshotId: 'guard-1' });
-    const remove = (guards: { expectedStatus?: 'running' | 'success'; expectedGuardedOnlySnapshotId?: string }) =>
-      workflows.deleteWorkflowRunById({ workflowName, runId, ...guards });
-
-    await remove({ expectedStatus: 'success' });
-    await remove({ expectedStatus: 'running', expectedGuardedOnlySnapshotId: 'guard-2' });
-    expect(await load(runId)).not.toBeNull();
-
-    await remove({ expectedStatus: 'running', expectedGuardedOnlySnapshotId: 'guard-1' });
-    expect(await load(runId)).toBeNull();
   });
 });

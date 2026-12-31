@@ -38,7 +38,7 @@ const peerStorage =
   TEST_DB_URL === ':memory:' ? undefined : new LibSQLStore({ id: 'libsql-test-store-peer', url: TEST_DB_URL });
 afterAll(() => peerStorage?.close());
 
-createTestSuite(mastra.getStorage()!, {}, { peerStorage });
+createTestSuite(mastra.getStorage()!, { workingMemoryMerge: false }, { peerStorage });
 
 // Configuration validation tests
 createConfigValidationTests({

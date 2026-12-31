@@ -48,7 +48,7 @@ describe('LibSQL memory suite on a file database, with a second store in this pr
     await peerStorage.close();
     await storage.close();
   });
-  createMemoryTest({ storage, peerStorage });
+  createMemoryTest({ storage, peerStorage, capabilities: { workingMemoryMerge: false } });
 });
 
 // The conformance block again, with the peer's calls served by a child process on the same file.

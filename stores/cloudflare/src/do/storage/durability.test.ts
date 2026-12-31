@@ -33,31 +33,6 @@ describe('in a Durable Object', async () => {
   beforeAll(() => store.init());
   afterAll(() => object.stop());
 
-  it('keeps every metadata key and working memory entry written at the same time', async () => {
-    const memory = (await store.getStore('memory'))!;
-    const otherMemory = (await other.getStore('memory'))!;
-    const thread = await memory.saveThread({ thread: createSampleThread() as StorageThreadType });
-    const resourceId = randomUUID();
-    const keys = Array.from({ length: 10 }, (_, i) => `key${i}`);
-    await Promise.all(
-      keys.flatMap((key, i) => {
-        const target = i % 2 ? memory : otherMemory;
-        return [
-          target.updateThreadMetadata({ id: thread.id, update: () => ({ [key]: i }) }),
-          target.mergeResourceWorkingMemory({
-            resourceId,
-            merge: existing => JSON.stringify({ ...JSON.parse(existing ?? '{}'), [key]: i }),
-          }),
-        ];
-      }),
-    );
-
-    const expected = Object.fromEntries(keys.map((key, i) => [key, i]));
-    expect((await memory.getThreadById({ threadId: thread.id }))?.metadata).toMatchObject(expected);
-    // Working memory is text, also when it holds a JSON document.
-    expect(JSON.parse((await memory.getResourceById({ resourceId }))!.workingMemory!)).toEqual(expected);
-  });
-
   it.each(['a stored', 'a new'])('keeps the metadata of %s resource when only working memory is saved', async kind => {
     const memory = (await store.getStore('memory'))!;
     const resourceId = randomUUID();
@@ -147,21 +122,6 @@ describe('in a Durable Object', async () => {
     const messages = [messageOf(thread, 'small'), messageOf(thread, 'x'.repeat(10_000_000))];
     await expect(memory.saveMessages({ messages })).rejects.toThrow();
     expect((await memory.listMessages({ threadId: thread.id })).messages).toEqual([]);
-  });
-
-  it('refuses to save a thread of another resource, and moves it with its messages', async () => {
-    const memory = (await store.getStore('memory'))!;
-    const thread = await memory.saveThread({ thread: createSampleThread() as StorageThreadType });
-    await memory.saveMessages({ messages: [messageOf(thread, 'hi')] });
-
-    await expect(memory.saveThread({ thread: { ...thread, resourceId: 'someone-else' } })).rejects.toMatchObject({
-      id: expect.stringContaining('RESOURCE_ID_MISMATCH'),
-    });
-
-    await memory.updateThreadResourceId({ threadId: thread.id, resourceId: 'new-owner' });
-    const { messages } = await memory.listMessages({ threadId: thread.id });
-    expect(messages.map(message => message.resourceId)).toEqual(['new-owner']);
-    expect((await memory.getThreadById({ threadId: thread.id }))?.resourceId).toBe('new-owner');
   });
 });
 

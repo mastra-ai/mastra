@@ -95,6 +95,8 @@ export type TestCapabilities = {
    * peer fails when the store doesn't support them, so that they are not skipped by mistake.
    */
   pendingSignals?: boolean;
+  /** The same for `mergeResourceWorkingMemory`: false when the store has no atomic merge. */
+  workingMemoryMerge?: boolean;
 };
 
 export type TestSuiteOptions = {

@@ -108,11 +108,13 @@ export function createThreadOwnershipTest({
     describe('updateThreadResourceId', () => {
       it('moves the thread with all its messages, and keeps when it was created', async () => {
         const thread = await seedThread(3);
+        // So that a new `updatedAt` differs from the stored one.
+        await new Promise(resolve => setTimeout(resolve, 5));
 
         const moved = await memory.updateThreadResourceId({ threadId: thread.id, resourceId: 'new-owner' });
 
         expect(moved).toEqual({ ...thread, resourceId: 'new-owner', updatedAt: expect.any(Date) });
-        expect(moved.updatedAt.getTime()).toBeGreaterThanOrEqual(thread.updatedAt.getTime());
+        expect(moved.updatedAt.getTime()).toBeGreaterThan(thread.updatedAt.getTime());
         expect(await memory.getThreadById({ threadId: thread.id })).toEqual(moved);
         expect(await messageOwners(thread)).toEqual(['new-owner', 'new-owner', 'new-owner']);
       });

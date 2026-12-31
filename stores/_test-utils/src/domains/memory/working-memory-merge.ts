@@ -1,14 +1,17 @@
 import { randomUUID } from 'node:crypto';
 import type { MastraStorage, MemoryStorage } from '@mastra/core/storage';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import type { TestCapabilities } from '../../factory';
 
 /** `mergeResourceWorkingMemory` on stores that set `supportsAtomicWorkingMemoryMerge` (#24756). */
 export function createWorkingMemoryMergeTest({
   storage,
   peerStorage,
+  capabilities = {},
 }: {
   storage: MastraStorage;
   peerStorage?: MastraStorage;
+  capabilities?: TestCapabilities;
 }) {
   describe('Working memory merge', () => {
     let memory: MemoryStorage;
@@ -18,6 +21,12 @@ export function createWorkingMemoryMergeTest({
     beforeAll(async () => {
       memory = (await storage.getStore('memory'))!;
       peer = peerStorage ? (await peerStorage.getStore('memory'))! : memory;
+      // As for pending signals: with a peer, a missing flag must not skip these tests.
+      if (peerStorage && !memory.supportsAtomicWorkingMemoryMerge && capabilities.workingMemoryMerge !== false) {
+        throw new Error(
+          `${storage.constructor.name} was given a peer storage but does not set supportsAtomicWorkingMemoryMerge`,
+        );
+      }
     });
     beforeEach(ctx => {
       if (!memory.supportsAtomicWorkingMemoryMerge) ctx.skip();

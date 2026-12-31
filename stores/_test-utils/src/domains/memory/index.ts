@@ -58,7 +58,7 @@ export function createMemoryTest({
 
   createResourcesTest({ storage, peerStorage, capabilities });
 
-  createWorkingMemoryMergeTest({ storage, peerStorage });
+  createWorkingMemoryMergeTest({ storage, peerStorage, capabilities });
 
   createObservationalMemoryTest({ storage });
 

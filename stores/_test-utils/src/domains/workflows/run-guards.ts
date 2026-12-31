@@ -3,15 +3,18 @@ import type { MastraStorage, WorkflowsStorage } from '@mastra/core/storage';
 import type { WorkflowRunState } from '@mastra/core/workflows';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
-type WriteGuards = {
+type RunStatus = WorkflowRunState['status'];
+type WriteOptions = {
   expectedLastTriggerEventId?: string | null;
   requireStoredRun?: boolean;
+  /** Storage v2 only. */
+  expectedRunToken?: string;
   resourceId?: string;
 };
 
 /**
- * Writes of a whole run that must not undo what another process did since the run was read: a v1
- * snapshot and a storage v2 checkpoint. The guards on deletes are in the storage v2 suite.
+ * Writes and deletes of a whole run that must not undo what another process did since the run was
+ * read, on v1 snapshots and on storage v2 checkpoints.
  */
 export function createWorkflowRunGuardTests({
   storage,
@@ -20,7 +23,7 @@ export function createWorkflowRunGuardTests({
   storage: MastraStorage;
   peerStorage?: MastraStorage;
 }) {
-  describe.each([1, 2] as const)('Whole run writes on storage v%i', storageVersion => {
+  describe.each([1, 2] as const)('Guarded run writes on storage v%i', storageVersion => {
     let workflows: WorkflowsStorage;
     let peer: WorkflowsStorage;
     let run: { workflowName: string; runId: string };
@@ -37,7 +40,7 @@ export function createWorkflowRunGuardTests({
     /** Resolves to whether the run was written. */
     async function write(
       fields: Partial<WorkflowRunState> = {},
-      { resourceId, ...guards }: WriteGuards = {},
+      { resourceId, expectedRunToken, ...guards }: WriteOptions = {},
       store = workflows,
     ): Promise<boolean> {
       const snapshot: WorkflowRunState = {
@@ -58,7 +61,7 @@ export function createWorkflowRunGuardTests({
         return (await store.persistWorkflowSnapshot({ ...run, snapshot, resourceId, ...guards })) !== false;
       }
       const { context, value, ...header } = snapshot;
-      const args = { ...run, header, steps: context, state: value, resourceId, ...guards };
+      const args = { ...run, header, steps: context, state: value, resourceId, expectedRunToken, ...guards };
       return (await store.writeWorkflowRunCheckpoint(args)) !== null;
     }
     const load = () => workflows.loadWorkflowSnapshot({ ...run, storageVersion });
@@ -118,6 +121,59 @@ export function createWorkflowRunGuardTests({
 
         // Without `requireStoredRun`, a run that is not stored is written.
         expect(await write({}, { expectedLastTriggerEventId: null })).toBe(true);
+      });
+    });
+
+    it.runIf(storageVersion === 2)('refuses a checkpoint of a run that was deleted and stored again', async () => {
+      const tokenOf = async () => (await workflows.loadWorkflowRunHeader(run))!.runToken;
+      await write({ value: { from: 'first' } });
+      const expectedRunToken = await tokenOf();
+      expect(await write({ value: { from: 'same run' } }, { expectedRunToken })).toBe(true);
+
+      await workflows.deleteWorkflowRunById(run);
+      await write({ value: { from: 'second' } });
+      expect(await write({ value: { from: 'late' } }, { expectedRunToken })).toBe(false);
+      expect((await load())!.value).toEqual({ from: 'second' });
+      expect(await write({ value: { from: 'latest' } }, { expectedRunToken: await tokenOf() })).toBe(true);
+    });
+
+    describe('guarded deletes', () => {
+      beforeEach(ctx => {
+        if (!workflows.supportsGuardedRunDeletes()) ctx.skip();
+      });
+      const remove = (guards: { expectedStatus?: RunStatus | RunStatus[]; expectedGuardedOnlySnapshotId?: string }) =>
+        workflows.deleteWorkflowRunById({ ...run, storageVersion, ...guards });
+
+      it('deletes a run only while it has one of the expected statuses', async () => {
+        await write();
+        // Another process cancels the run after it was read.
+        await (storageVersion === 1
+          ? peer.updateWorkflowState({ ...run, storageVersion, opts: { status: 'canceled' } })
+          : peer.updateWorkflowRunHeader({ ...run, opts: { status: 'canceled' } }));
+
+        await remove({ expectedStatus: 'running' });
+        await remove({ expectedStatus: ['success', 'failed'] });
+        expect(await load()).toMatchObject({ status: 'canceled' });
+
+        await remove({ expectedStatus: ['failed', 'canceled'] });
+        expect(await load()).toBeNull();
+      });
+
+      it('keeps a newer record stored under the same run id as the guarded one', async () => {
+        const guard = { expectedStatus: 'running' as const, expectedGuardedOnlySnapshotId: 'first' };
+        // A later execution's record, with its own id or none, is not the one the guard names.
+        for (const guardedOnlySnapshotId of ['second', undefined]) {
+          await write({ guardedOnlySnapshot: guardedOnlySnapshotId !== undefined, guardedOnlySnapshotId });
+          await remove(guard);
+          await remove({ expectedGuardedOnlySnapshotId: 'first' });
+          expect(await load()).toMatchObject({ status: 'running' });
+        }
+
+        await write({ guardedOnlySnapshot: true, guardedOnlySnapshotId: 'first' });
+        await remove({ ...guard, expectedStatus: 'success' });
+        expect(await load()).toMatchObject({ status: 'running' });
+        await remove(guard);
+        expect(await load()).toBeNull();
       });
     });
   });
