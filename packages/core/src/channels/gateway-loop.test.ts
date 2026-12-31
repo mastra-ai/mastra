@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { HEALTHY_SESSION_MS, INITIAL_BACKOFF_MS, MAX_BACKOFF_MS, runGatewayLoop } from './gateway-loop';
 import type { StartGatewaySession } from './gateway-loop';
 
-/** The retry timing. Connections of real `Mastra` instances are covered by `connection-lifecycle.test.ts`. */
+/** The retry timing. Gateways of real `Mastra` instances are covered by `shutdown.test.ts`. */
 function startLoop(start?: StartGatewaySession) {
   const sessions: PromiseWithResolvers<void>[] = [];
   const startSession = vi.fn<StartGatewaySession>(
@@ -15,16 +15,9 @@ function startLoop(start?: StartGatewaySession) {
         return new Response('listening');
       }),
   );
-  const errors: string[] = [];
   const controller = new AbortController();
-  const ended = runGatewayLoop({
-    startSession,
-    signal: controller.signal,
-    log: (level, message) => {
-      if (level === 'error') errors.push(message);
-    },
-  });
-  return { sessions, startSession, errors, stop: () => (controller.abort(), ended) };
+  const ended = runGatewayLoop({ startSession, signal: controller.signal, log: () => {} });
+  return { sessions, startSession, stop: () => (controller.abort(), ended) };
 }
 
 /** A login the adapter swallowed: the session ends normally right away. */
@@ -94,18 +87,6 @@ describe('runGatewayLoop', () => {
     sessions[2]!.resolve();
     await vi.advanceTimersByTimeAsync(INITIAL_BACKOFF_MS);
     expect(startSession).toHaveBeenCalledTimes(4);
-    await stop();
-  });
-
-  it('says what to check once, after three failures in a row', async () => {
-    const { startSession, errors, stop } = startLoop(rejectedLogin);
-    await vi.advanceTimersByTimeAsync(5_000);
-    expect(startSession).toHaveBeenCalledTimes(2);
-    expect(errors).toEqual([]);
-
-    await vi.advanceTimersByTimeAsync(60 * 60_000);
-    expect(startSession.mock.calls.length).toBeGreaterThan(5);
-    expect(errors).toEqual([expect.stringMatching(/credentials.*permissions or intents/)]);
     await stop();
   });
 

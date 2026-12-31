@@ -1,9 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { MockAgent, setGlobalDispatcher } from 'undici';
-import { AgentChannels } from '@mastra/core/channels';
-import type { ChannelConfig } from '@mastra/core/channels';
 import { coreFeatures } from '@mastra/core/features';
-import { InMemoryChannelsStorage, InMemoryStore } from '@mastra/core/storage';
+import { InMemoryChannelsStorage } from '@mastra/core/storage';
 import { Mastra } from '@mastra/core';
 import { Agent } from '@mastra/core/agent';
 import { createMockModel } from '@mastra/core/test-utils/llm-mock';
@@ -630,26 +628,6 @@ describe('TelegramProvider webhook route — happy path (update → agent → re
     expect(sends).toHaveLength(1);
     expect(String(sends[0].chat_id)).toBe('4242');
     expect(sends[0].rich_message).toEqual({ markdown: 'Hello from the mock agent' });
-
-    // Another platform that fails to start leaves the agent with channels that never started.
-    const start = vi.fn(async () => {
-      throw new Error('invalid token');
-    });
-    const broken = { name: 'broken', initialize: start } as unknown as ChannelConfig['adapters'][string];
-    const existing = agent.getChannels()!.channelConfig;
-    const failed = new AgentChannels({ ...existing, adapters: { ...existing.adapters, broken } });
-    agent.setChannels(failed);
-    await expect(failed.initialize(mastra)).rejects.toThrow('invalid token');
-
-    for (const id of [2, 3]) {
-      const next = { ...update, update_id: id, message: { ...update.message, message_id: 10 + id } };
-      expect((await handler(makeUpdateCtx(webhookId, secret, next))).status).toBe(200);
-      await Promise.all(pending);
-      expect(sends).toHaveLength(id);
-    }
-    // The route keeps the agent's channels instead of building and starting them again.
-    expect(agent.getChannels()).toBe(failed);
-    expect(start).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -1140,145 +1118,6 @@ describe('TelegramProvider — polling mode (getUpdates loop)', () => {
     const afterStop = getUpdatesCalls;
     await new Promise(r => setTimeout(r, 100));
     expect(getUpdatesCalls).toBe(afterStop);
-  });
-
-  /** A polling bot next to another platform, with the number of `getUpdates` requests Telegram has seen. */
-  async function pollingBesideAnotherPlatform({
-    updates = [],
-    handlers,
-  }: { updates?: unknown[]; handlers?: ChannelConfig['handlers'] } = {}) {
-    const me = () => ({ ok: true, result: { id: 42, is_bot: true, first_name: 'T', username: 'poll_bot' } });
-    persist('GET', `/bot${BOT_TOKEN}/getMe`, me);
-    persist('POST', `/bot${BOT_TOKEN}/getMe`, me);
-    persist('POST', `/bot${BOT_TOKEN}/deleteWebhook`, () => ({ ok: true, result: true }));
-    persist('POST', `/bot${BOT_TOKEN}/setMyCommands`, () => ({ ok: true, result: true }));
-    let polls = 0;
-    // Held open like a long poll, so the loop leaves the event loop time for the test.
-    mockAgent
-      .get(API_ORIGIN)
-      .intercept({ path: `/bot${BOT_TOKEN}/getUpdates`, method: 'POST' })
-      .reply(200, () => {
-        polls++;
-        return { ok: true, result: updates.splice(0) };
-      })
-      .delay(10)
-      .persist();
-
-    const connections: string[] = [];
-    const socket = (name: string) =>
-      ({
-        name,
-        initialize: async () => void connections.push(name),
-        disconnect: async () => void connections.splice(connections.indexOf(name), 1),
-      }) as unknown as ChannelConfig['adapters'][string];
-    const agent = new Agent({
-      id: 'poll-agent',
-      name: 'poll-agent',
-      instructions: 'x',
-      model: createMockModel({ mockText: 'x' }),
-      channels: { adapters: { slack: socket('slack') } },
-    });
-    const provider = new TelegramProvider({ storage: new InMemoryChannelsStorage(), mode: 'polling', handlers });
-    const mastra = new Mastra({
-      logger: false,
-      storage: new InMemoryStore(),
-      agents: { 'poll-agent': agent },
-      channels: { telegram: provider },
-    });
-    await provider.connect('poll-agent', { botToken: BOT_TOKEN });
-    await vi.waitFor(() => expect(polls).toBeGreaterThan(0));
-
-    /** Whether Telegram still gets requests, once one already on its way was answered. */
-    const isPolling = async () => {
-      await new Promise(r => setTimeout(r, 50));
-      const before = polls;
-      await new Promise(r => setTimeout(r, 100));
-      return polls > before;
-    };
-    /** What a provider for another platform does. */
-    const addPlatform = async (name: string) => {
-      const existing = agent.getChannels()!.channelConfig;
-      const channels = new AgentChannels({ ...existing, adapters: { ...existing.adapters, [name]: socket(name) } });
-      agent.setChannels(channels);
-      await channels.initialize(mastra);
-    };
-    return { agent, provider, mastra, connections, addPlatform, isPolling };
-  }
-
-  it('disconnects only Telegram, and does not start it again when another platform is added', async () => {
-    const { provider, mastra, connections, addPlatform, isPolling } = await pollingBesideAnotherPlatform();
-
-    await provider.disconnect('poll-agent');
-    expect(await isPolling()).toBe(false);
-    expect(connections).toContain('slack');
-
-    await addPlatform('webex');
-    expect(await isPolling()).toBe(false);
-    expect([...connections].sort()).toEqual(['slack', 'webex']);
-    await mastra.shutdown({ drainTimeout: 0 });
-  });
-
-  // The adapter waits for its handlers before it stops. Polling again earlier starts a
-  // second reader next to the first, and Telegram answers both with 409 from then on.
-  it.each(['another platform is added', 'the agent is removed and added back'] as const)(
-    'keeps a single reader when %s while a message is handled',
-    async change => {
-      let reading = 0;
-      let maxReading = 0;
-      const realFetch = globalThis.fetch;
-      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-        if (!String(input).endsWith('/getUpdates')) return realFetch(input, init);
-        maxReading = Math.max(maxReading, ++reading);
-        try {
-          return await realFetch(input, init);
-        } finally {
-          reading--;
-        }
-      });
-      const handling = Promise.withResolvers<void>();
-      const handled = Promise.withResolvers<void>();
-      const user = { id: 7, is_bot: false, first_name: 'Alice' };
-      const { agent, mastra, addPlatform, isPolling } = await pollingBesideAnotherPlatform({
-        updates: [
-          {
-            update_id: 1,
-            message: { message_id: 1, date: 1_700_000_000, chat: { id: 7, type: 'private' }, from: user, text: 'hi' },
-          },
-        ],
-        handlers: {
-          onDirectMessage: async () => {
-            handling.resolve();
-            await handled.promise;
-          },
-        },
-      });
-      try {
-        await handling.promise;
-        if (change === 'another platform is added') {
-          await addPlatform('webex');
-        } else {
-          mastra.removeAgent('poll-agent');
-          mastra.addAgent(agent, 'poll-agent');
-        }
-        // Time for a second reader to start.
-        await new Promise(r => setTimeout(r, 100));
-        handled.resolve();
-
-        await vi.waitFor(async () => expect(await isPolling()).toBe(true));
-        expect(maxReading).toBe(1);
-      } finally {
-        handled.resolve();
-        await mastra.shutdown({ drainTimeout: 0 });
-        fetchSpy.mockRestore();
-      }
-    },
-  );
-
-  it('stops polling when Mastra shuts down', async () => {
-    const { mastra, isPolling } = await pollingBesideAnotherPlatform();
-    expect(await isPolling()).toBe(true);
-    await mastra.shutdown({ drainTimeout: 0 });
-    expect(await isPolling()).toBe(false);
   });
 });
 

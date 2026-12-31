@@ -2357,6 +2357,8 @@ export class AgentController<TState = {}> {
   setChannels(channels: AgentControllerChannels): void {
     if (this.#channels && this.#channels !== channels) {
       this.getMastra()?.getLogger()?.debug(`[AgentController:${this.id}] Replacing existing AgentControllerChannels`);
+      // See `Agent.setChannels`. The backing agents may not have the old channels yet.
+      this.#channels.__stopGateways();
     }
     this.#channels = channels;
     channels.__setController(this);

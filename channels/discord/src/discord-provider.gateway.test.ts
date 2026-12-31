@@ -1,18 +1,36 @@
-import { DiscordAdapter } from '@chat-adapter/discord';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { MockAgent, setGlobalDispatcher } from 'undici';
+import { InMemoryChannelsStorage } from '@mastra/core/storage';
 import { Mastra } from '@mastra/core';
 import { Agent } from '@mastra/core/agent';
-import { coreFeatures } from '@mastra/core/features';
-import { InMemoryChannelsStorage } from '@mastra/core/storage';
 import { createMockModel } from '@mastra/core/test-utils/llm-mock';
-import { MockAgent, setGlobalDispatcher } from 'undici';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DiscordProvider } from './index';
+import { runGatewayLoop } from './gateway-loop';
 
 /**
- * Which Gateway sessions a real provider and core keep open. Only the WebSocket
- * session is fake: like the adapter's own, it stays open until its signal aborts.
- * Backoff and reconnects are covered by core's `gateway-loop.test.ts`.
+ * Gateway lifecycle wiring: the provider owns the reconnect loop (core's
+ * `AgentChannels` loop is disabled on the adapter entry), exactly one loop
+ * exists per installation, and every teardown path — disconnect, credential
+ * rotation/revocation, Mastra re-attach — aborts it. The loop body itself is
+ * covered by `gateway-loop.test.ts`; here it is mocked to a promise that
+ * resolves on abort, which is exactly the real loop's contract.
  */
+vi.mock('./gateway-loop', async importOriginal => {
+  const actual = await importOriginal<typeof import('./gateway-loop')>();
+  return {
+    ...actual,
+    runGatewayLoop: vi.fn(
+      (_deps: unknown, signal: AbortSignal) =>
+        new Promise<void>(resolve => {
+          if (signal.aborted) return resolve();
+          signal.addEventListener('abort', () => resolve(), { once: true });
+        }),
+    ),
+  };
+});
+
+const mockRunGatewayLoop = vi.mocked(runGatewayLoop);
+
 const API_ORIGIN = 'https://discord.com';
 const APP = {
   botToken: 'bot-token-abcdef',
@@ -22,145 +40,167 @@ const APP = {
 const GUILD = '222222222222222222';
 
 let mockAgent: MockAgent;
-/** The adapter of every open session. */
-let open: DiscordAdapter[];
-let sessions: number;
+let savedEnv: Record<string, string | undefined>;
 
 beforeEach(() => {
-  open = [];
-  sessions = 0;
-  vi.spyOn(DiscordAdapter.prototype, 'startGatewayListener').mockImplementation(
-    async function (this: DiscordAdapter, options, _durationMs, signal) {
-      sessions++;
-      open.push(this);
-      options.waitUntil?.(
-        new Promise<void>(resolve => {
-          const end = () => {
-            open.splice(open.indexOf(this), 1);
-            resolve();
-          };
-          if (signal?.aborted) end();
-          else signal?.addEventListener('abort', end, { once: true });
-        }),
-      );
-      return new Response('listening');
-    },
-  );
+  mockRunGatewayLoop.mockClear();
   mockAgent = new MockAgent();
   mockAgent.disableNetConnect();
   setGlobalDispatcher(mockAgent);
-  for (const name of ['DISCORD_BOT_TOKEN', 'DISCORD_PUBLIC_KEY', 'DISCORD_APPLICATION_ID', 'MASTRA_ENCRYPTION_KEY']) {
-    vi.stubEnv(name, undefined);
-  }
+  savedEnv = {
+    DISCORD_BOT_TOKEN: process.env.DISCORD_BOT_TOKEN,
+    DISCORD_PUBLIC_KEY: process.env.DISCORD_PUBLIC_KEY,
+    DISCORD_APPLICATION_ID: process.env.DISCORD_APPLICATION_ID,
+    MASTRA_ENCRYPTION_KEY: process.env.MASTRA_ENCRYPTION_KEY,
+  };
+  delete process.env.DISCORD_BOT_TOKEN;
+  delete process.env.DISCORD_PUBLIC_KEY;
+  delete process.env.DISCORD_APPLICATION_ID;
+  delete process.env.MASTRA_ENCRYPTION_KEY;
 });
 
 afterEach(async () => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
   await mockAgent.close();
+  for (const [key, value] of Object.entries(savedEnv)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
 });
 
-function stubDiscord() {
-  const discord = mockAgent.get(API_ORIGIN);
-  discord
+function stubValidateApp(opts: { ok?: boolean } = {}) {
+  const { ok = true } = opts;
+  mockAgent
+    .get(API_ORIGIN)
     .intercept({ path: '/api/v10/applications/@me', method: 'GET' })
-    .reply(200, { id: APP.applicationId, name: 'Test App', verify_key: APP.publicKey })
-    .persist();
-  discord
-    .intercept({ path: `/api/v10/guilds/${GUILD}`, method: 'GET' })
-    .reply(200, { id: GUILD, name: 'Test Guild' })
-    .persist();
-  discord
-    .intercept({ path: `/api/v10/applications/${APP.applicationId}/guilds/${GUILD}/commands`, method: 'PUT' })
+    .reply(
+      ok ? 200 : 401,
+      ok
+        ? { id: APP.applicationId, name: 'Test App', verify_key: APP.publicKey }
+        : { message: '401: Unauthorized', code: 0 },
+    );
+}
+
+function stubGuild(guildId: string, present: boolean) {
+  mockAgent
+    .get(API_ORIGIN)
+    .intercept({ path: `/api/v10/guilds/${guildId}`, method: 'GET' })
+    .reply(
+      present ? 200 : 403,
+      present ? { id: guildId, name: 'Test Guild' } : { message: 'Missing Access', code: 50001 },
+    );
+}
+
+function stubGuildCommands(guildId: string) {
+  mockAgent
+    .get(API_ORIGIN)
+    .intercept({ path: `/api/v10/applications/${APP.applicationId}/guilds/${guildId}/commands`, method: 'PUT' })
     .reply(200, [])
     .persist();
 }
 
-/** An agent connected to a guild the bot is already in. */
+/** Provider + a resolvable agent, eager-bound to GUILD (active install, loop started). */
 async function connectedProvider(config: Partial<ConstructorParameters<typeof DiscordProvider>[0]> = {}) {
-  stubDiscord();
   const agent = new Agent({
     id: 'agent-1',
     name: 'agent-1',
     instructions: 'x',
     model: createMockModel({ mockText: 'x' }),
   });
-  const provider = new DiscordProvider({ storage: new InMemoryChannelsStorage(), app: APP, ...config });
-  const mastra = new Mastra({ logger: false, agents: { 'agent-1': agent }, channels: { discord: provider } });
+  const storage = new InMemoryChannelsStorage();
+  const provider = new DiscordProvider({ storage, app: APP, ...config });
+  const mastra = new Mastra({ agents: { 'agent-1': agent }, channels: { discord: provider } });
+  stubValidateApp();
+  stubGuild(GUILD, true);
+  stubGuildCommands(GUILD);
   await provider.connect('agent-1', { guildId: GUILD });
-  await new Promise(resolve => setTimeout(resolve, 20));
-  return { agent, provider, mastra };
+  return { agent, provider, mastra, storage };
 }
 
-async function currentAdapter(provider: DiscordProvider) {
-  const installation = await provider.getInstallation('agent-1');
-  return provider.getAdapter(installation!.id)!;
+function loopSignal(call: number): AbortSignal {
+  return mockRunGatewayLoop.mock.calls[call]![1];
 }
 
-describe('DiscordProvider: Gateway connection', () => {
-  it('opens one connection for a connected agent', async () => {
+describe('DiscordProvider — gateway loop ownership', () => {
+  it('starts exactly one provider-owned loop on activation and disables core’s loop on the adapter entry', async () => {
+    const { agent } = await connectedProvider();
+
+    expect(mockRunGatewayLoop).toHaveBeenCalledTimes(1);
+    expect(loopSignal(0).aborted).toBe(false);
+    // Core's AgentChannels loop reconnects with no backoff and cannot be
+    // aborted — the entry must always opt out, even with gateway on.
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const entry = agent.getChannels()!.channelConfig.adapters.discord as any;
+    expect(entry.gateway).toBe(false);
+  });
+
+  it('gateway: false disables the provider loop as well', async () => {
+    const { agent } = await connectedProvider({ gateway: false });
+
+    expect(mockRunGatewayLoop).not.toHaveBeenCalled();
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const entry = agent.getChannels()!.channelConfig.adapters.discord as any;
+    expect(entry.gateway).toBe(false);
+  });
+
+  it('disconnect aborts the installation’s loop', async () => {
     const { provider } = await connectedProvider();
-    expect(open).toEqual([await currentAdapter(provider)]);
-    expect(sessions).toBe(1);
-  });
+    const signal = loopSignal(0);
 
-  it('opens none with gateway: false', async () => {
-    await connectedProvider({ gateway: false });
-    expect(sessions).toBe(0);
-  });
-
-  it('closes it when the agent is disconnected, and forgets the platform', async () => {
-    const { agent, provider } = await connectedProvider();
     await provider.disconnect('agent-1');
-    expect(open).toEqual([]);
-    expect(agent.getChannels()!.channelConfig.adapters).toEqual({});
+    expect(signal.aborted).toBe(true);
   });
 
-  it('closes it when Mastra shuts down', async () => {
-    const { mastra } = await connectedProvider();
-    await mastra.shutdown({ drainTimeout: 0 });
-    expect(open).toEqual([]);
-  });
-
-  it('moves it to the new credentials on every rotation', async () => {
+  it('a credential rotation replaces the loop instead of stacking a second one', async () => {
+    // This was the leak that multiplied the connect storm: every rotation
+    // re-initialized and spawned a fresh core loop while the old one kept
+    // IDENTIFYing with the stale token forever.
     const { provider } = await connectedProvider();
-    for (const publicKey of ['fedcba9876543210', '00112233445566778899aabbccddeeff']) {
-      const previous = await currentAdapter(provider);
-      await provider.configure({ publicKey });
-      const current = await currentAdapter(provider);
-      expect(current).not.toBe(previous);
-      expect(open).toEqual([current]);
-    }
+    expect(mockRunGatewayLoop).toHaveBeenCalledTimes(1);
+
+    // Rotate the public key (same app): adapters rebuild, loops must follow.
+    await provider.configure({ publicKey: 'fedcba9876543210' });
+    expect(mockRunGatewayLoop).toHaveBeenCalledTimes(2);
+    expect(loopSignal(0).aborted).toBe(true);
+    expect(loopSignal(1).aborted).toBe(false);
+
+    // And again — rotations keep replacing, never stacking.
+    await provider.configure({ publicKey: '00112233445566778899aabbccddeeff' });
+    expect(mockRunGatewayLoop).toHaveBeenCalledTimes(3);
+    expect(loopSignal(1).aborted).toBe(true);
+    expect(loopSignal(2).aborted).toBe(false);
   });
 
-  it('closes it when the credentials are cleared', async () => {
-    const { agent, provider } = await connectedProvider();
+  it('configure(null) — credential revocation — aborts every loop and starts none', async () => {
+    const { provider } = await connectedProvider();
+    const signal = loopSignal(0);
+
     await provider.configure(null);
-    expect(open).toEqual([]);
-    expect(agent.getChannels()!.channelConfig.adapters).toEqual({});
+    expect(signal.aborted).toBe(true);
+    expect(mockRunGatewayLoop).toHaveBeenCalledTimes(1);
   });
 
-  it('closes it when the provider moves to another Mastra instance', async () => {
+  it('attaching a new Mastra instance aborts loops bound to the superseded one', async () => {
     const { agent, provider } = await connectedProvider();
-    const [superseded] = open;
-    const next = new Mastra({ logger: false, agents: { 'agent-1': agent }, channels: { discord: provider } });
+    const signal = loopSignal(0);
 
-    await vi.waitFor(() => expect(sessions).toBe(2));
-    expect(open).toHaveLength(1);
-    expect(open[0]).not.toBe(superseded);
-    await next.shutdown({ drainTimeout: 0 });
-    expect(open).toEqual([]);
-  });
-});
-
-describe('DiscordProvider: Gateway on a core that cannot close it', () => {
-  afterEach(() => {
-    coreFeatures.add('channel-connection-lifecycle');
+    new Mastra({ agents: { 'agent-1': agent }, channels: { discord: provider } });
+    expect(signal.aborted).toBe(true);
   });
 
-  it('throws unless the Gateway is off', () => {
-    coreFeatures.delete('channel-connection-lifecycle');
-    expect(() => new DiscordProvider({ app: APP })).toThrow('The Discord Gateway requires a newer @mastra/core');
-    expect(() => new DiscordProvider({ app: APP, gateway: false })).not.toThrow();
+  it('maps the REST token check: 200 → valid, 401 → invalid (park), 5xx/network → unreachable', async () => {
+    await connectedProvider();
+    const deps = mockRunGatewayLoop.mock.calls[0]![0];
+
+    stubValidateApp();
+    expect(await deps.checkToken()).toBe('valid');
+    stubValidateApp({ ok: false });
+    expect(await deps.checkToken()).toBe('invalid');
+    mockAgent
+      .get(API_ORIGIN)
+      .intercept({ path: '/api/v10/applications/@me', method: 'GET' })
+      .reply(500, { message: 'oops', code: 0 });
+    expect(await deps.checkToken()).toBe('unreachable');
+    // No interceptor left and net connects disabled → the request throws.
+    expect(await deps.checkToken()).toBe('unreachable');
   });
 });

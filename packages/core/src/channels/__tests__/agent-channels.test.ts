@@ -661,6 +661,40 @@ describe('AgentChannels', () => {
 
       expect(await render).toMatchObject({ platform: 'slack' });
     });
+
+    it.each(['fails', 'never settles'])('goes on without the channel when the start %s', async outcome => {
+      const memoryStore = new InMemoryMemory({ db: new InMemoryDB() });
+      await memoryStore.saveThread({
+        thread: {
+          id: 'woken-thread',
+          resourceId: 'r',
+          title: '',
+          createdAt: new Date(),
+          updatedAt: new Date(),
+          metadata: { channel_platform: 'slack', channel_externalThreadId: 'slack:C1:1700000000.000100' },
+        },
+      });
+      const start = Promise.withResolvers<never>();
+      let storeCalls = 0;
+      const mastra = {
+        getStorage: () => ({ getStore: async () => (storeCalls++ === 0 ? start.promise : memoryStore) }),
+        getServer: () => null,
+        getLogger: () => noopLogger,
+      };
+      mockAgent.getMastraInstance = () => mastra;
+      vi.useFakeTimers();
+      try {
+        agentChannels.initialize(mastra as any).catch(() => {});
+        const render = agentChannels.buildRenderContextForThread('woken-thread');
+        if (outcome === 'fails') start.reject(new Error('invalid token'));
+        else await vi.advanceTimersByTimeAsync(10_000);
+
+        expect(await render).toBeNull();
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 
   describe('repeated initialization', () => {

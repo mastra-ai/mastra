@@ -5,8 +5,7 @@ import type { AddressInfo } from 'node:net';
 import { coreFeatures } from '@mastra/core/features';
 import { Agent } from '@mastra/core/agent';
 import { AgentController } from '@mastra/core/agent-controller';
-import { AgentChannels } from '@mastra/core/channels';
-import type { ChannelConfig, ResolveResourceIdContext } from '@mastra/core/channels';
+import type { ResolveResourceIdContext } from '@mastra/core/channels';
 import { Mastra } from '@mastra/core/mastra';
 import { RequestContext } from '@mastra/core/request-context';
 import { InMemoryStore } from '@mastra/core/storage';
@@ -788,28 +787,8 @@ describe('memory owner resolvers', () => {
       unsubscribe: vi.fn(),
     } as never);
 
-    return { mastra, channels, provider: serving };
+    return { mastra, channels };
   }
-
-  it('does not bring a disconnected app back when another platform is added', async () => {
-    const { provider, mastra, channels } = await installedOwner('agent');
-    vi.spyOn(SlackManifestClient.prototype, 'deleteApp').mockResolvedValue(undefined as never);
-    const slackStart = vi.spyOn(channels.adapters.slack!, 'initialize');
-
-    await provider!.disconnect('agent-1');
-    // What a provider for another platform does.
-    const agent = mastra.getAgentById('agent-1');
-    const existing = agent.getChannels()!.channelConfig;
-    const start = vi.fn(async () => {});
-    const added = { name: 'other', initialize: start } as unknown as ChannelConfig['adapters'][string];
-    const next = new AgentChannels({ ...existing, adapters: { ...existing.adapters, other: added } });
-    agent.setChannels(next);
-    await next.initialize(mastra);
-
-    expect(start).toHaveBeenCalledTimes(1);
-    expect(slackStart).not.toHaveBeenCalled();
-    expect(Object.keys(next.channelConfig.adapters)).toEqual(['other']);
-  });
 
   /** Delivers one Slack DM through the agent's channels, as the webhook handler does. */
   async function receiveSlackMessage(channels: NonNullable<ReturnType<Agent['getChannels']>>, mastra: Mastra) {

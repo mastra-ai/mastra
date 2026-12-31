@@ -104,8 +104,7 @@ export class TelegramProvider implements ChannelProvider {
     if (this.#mastra && this.#mastra !== mastra) {
       this.#initPromise = null;
       this.#store = undefined;
-      // Polling reports to the superseded instance, and Telegram allows one reader per bot.
-      void this.#disconnectAdapters();
+      this.#adapters.clear();
       this.#configured = false;
     }
     this.#mastra = mastra;
@@ -295,7 +294,14 @@ export class TelegramProvider implements ChannelProvider {
     // Live adapters captured the previous apiBaseUrl — tear them down and, if
     // installations were already restored, rebuild them against the new host.
     const wasInitialized = this.#initPromise !== null;
-    await this.#disconnectAdapters();
+    for (const adapter of this.#adapters.values()) {
+      try {
+        await adapter.stopPolling();
+      } catch (err) {
+        console.warn('[Telegram] Failed to stop polling while reconfiguring:', err);
+      }
+    }
+    this.#adapters.clear();
     this.#initPromise = null;
     if (wasInitialized) await this.initialize();
   }
@@ -429,7 +435,14 @@ export class TelegramProvider implements ChannelProvider {
       throw new Error(`No Telegram installation found for agent "${agentId}"`);
     }
     // Stop the polling loop (no-op in webhook mode) so it isn't orphaned.
-    await this.#disconnectAdapters(existing.id);
+    const adapter = this.#adapters.get(existing.id);
+    if (adapter) {
+      try {
+        await adapter.stopPolling();
+      } catch (err) {
+        console.warn(`[Telegram] Failed to stop polling for agent "${agentId}":`, err);
+      }
+    }
     // Delegated installs don't persist the token — resolve the current one.
     // Best-effort either way: a resolver/API failure must not block removal.
     // In delegated mode we also verify the resolved token still belongs to the
@@ -459,6 +472,7 @@ export class TelegramProvider implements ChannelProvider {
     } catch (err) {
       console.warn(`[Telegram] Failed to delete webhook for agent "${agentId}":`, err);
     }
+    this.#adapters.delete(existing.id);
     await store.deleteByAgent(agentId);
     this.#configured = (await store.list()).some(i => i.status === 'active');
   }
@@ -533,8 +547,7 @@ export class TelegramProvider implements ChannelProvider {
     let channels = agent.getChannels();
     if (!channels || channels.adapters[PLATFORM] !== adapter) {
       channels = this.#createAgentChannels(agent, adapter);
-      // Not awaited: `handleWebhookEvent` waits for it, and answers 503 when it takes too long.
-      channels.initialize(this.#mastra).catch(err => console.error('[Telegram] Failed to initialize channels:', err));
+      await channels.initialize(this.#mastra);
     }
 
     const waitUntil = this.#config.waitUntil ?? resolveWaitUntil(c as never);
@@ -628,25 +641,6 @@ export class TelegramProvider implements ChannelProvider {
       const channels = this.#createAgentChannels(agent, adapter);
       await channels.initialize(this.#mastra);
     }
-  }
-
-  /** Drop the live adapter of one installation, or of all of them, and stop its polling. */
-  async #disconnectAdapters(installationId?: string): Promise<void> {
-    const mastra = this.#mastra;
-    const ids = installationId === undefined ? [...this.#adapters.keys()] : [installationId];
-    const adapters = ids.flatMap(id => this.#adapters.get(id) ?? []);
-    for (const id of ids) this.#adapters.delete(id);
-    await Promise.all(
-      adapters.map(async adapter => {
-        try {
-          await mastra?.__disconnectChannelAdapter?.(adapter);
-          // Older cores don't disconnect adapters. Does nothing when core already did.
-          await adapter.stopPolling();
-        } catch (err) {
-          console.warn('[Telegram] Failed to stop polling:', err);
-        }
-      }),
-    );
   }
 
   /**

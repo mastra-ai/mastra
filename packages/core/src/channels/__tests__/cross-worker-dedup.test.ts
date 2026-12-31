@@ -71,7 +71,6 @@ function createWorker(options: {
   cache?: MastraServerCache;
   agentId?: string;
   logger?: any;
-  startGatewayListener?: (options: { waitUntil: (session: Promise<unknown>) => void }) => Promise<Response>;
 }) {
   const modelCalls: unknown[] = [];
   const model = new MockLanguageModelV2({
@@ -92,7 +91,6 @@ function createWorker(options: {
     },
   });
   const adapter = createMockAdapter();
-  if (options.startGatewayListener) adapter.startGatewayListener = options.startGatewayListener;
   const channels = new AgentChannels({ adapters: { slack: adapter } });
   const agentId = options.agentId ?? 'slack-bot';
   const agent = new Agent({
@@ -146,28 +144,6 @@ describe('channel message dedup across workers', () => {
     await b.deliver(mention('1712345678.000100', { type: 'app_mention' }));
     await settle();
     expect(a.modelCalls.length + b.modelCalls.length).toBe(1);
-  });
-
-  // Every process keeps its own gateway connection, and the platform sends each message to all of them.
-  it('replies once when two workers with a gateway connection receive the same message', async () => {
-    const storage = new InMemoryStore();
-    const pubsub = new EventEmitterPubSub();
-    const startGatewayListener = vi.fn(async (options: { waitUntil: (session: Promise<unknown>) => void }) => {
-      options.waitUntil(new Promise(() => {}));
-      return new Response('listening');
-    });
-    const workers = [
-      createWorker({ storage, pubsub, startGatewayListener }),
-      createWorker({ storage, pubsub, startGatewayListener }),
-    ];
-    await vi.waitFor(() => expect(startGatewayListener).toHaveBeenCalledTimes(2));
-
-    await Promise.all(workers.map(worker => worker.deliver(mention('1712345678.000300'))));
-    const replies = () => workers.flatMap(worker => worker.adapter.postMessage.mock.calls);
-    await vi.waitFor(() => expect(replies().length).toBeGreaterThan(0));
-    await settle();
-
-    expect(replies()).toHaveLength(1);
   });
 
   it('still runs each distinct message once', async () => {
