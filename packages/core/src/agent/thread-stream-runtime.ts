@@ -10439,6 +10439,10 @@ export class AgentThreadStreamRuntime {
 
         const holds = await holdsThread(runId, streamId);
         if (!holds) return false;
+
+        const localRunId = this.#localActiveRunId(state, key);
+        const tookOverParked = !usesLease && localRunId !== runId && localRunId && this.#isParkedRun(state, localRunId);
+        if (tookOverParked) this.#stopReadingDisplacedRun(state, localRunId);
       }
 
       state.activeThreadRunIds.set(key, runId);
