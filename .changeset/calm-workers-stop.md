@@ -1,5 +1,6 @@
 ---
 'mastra': patch
+'@mastra/deployer': patch
 ---
 
 Fixed `mastra worker` processes not shutting down cleanly on `SIGINT` or `SIGTERM`. A stopping worker now runs `mastra.shutdown()` before it exits. It waits for runs in progress, hands back the agent threads it holds, stops sandboxes, sends pending observability data, and closes storage.
