@@ -5,6 +5,7 @@ function withRequestContext(params, args) {
   const {
     requestContext,
     initData,
+    mastra: _mastra,
     ...rest
   } = params;
   let suspended;
@@ -51,11 +52,12 @@ function createStep(args) {
     execute: async params => {
       return executeTemporalStep(args, {
         ...withRequestContext(params, args),
-        mastra
+        mastra: params.mastra ?? mastra
       });
     }
   };
 }
+const __getTemporalMastra = () => mastra;
 const mastra = {
   marker: 'ok'
 };
@@ -87,4 +89,4 @@ function createPlanActivities() {
 }
 const planActivities = createPlanActivities();
 
-export { fetchWeather, planActivities };
+export { __getTemporalMastra, fetchWeather, planActivities };

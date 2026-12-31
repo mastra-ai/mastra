@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { MastraError } from '../../error';
-import { deserializeToolError, getSubAgentErrorResult, serializeToolError } from './errors';
+import { deserializeToolError, formatToolNotFoundMessage, getSubAgentErrorResult, serializeToolError } from './errors';
 
 describe('getSubAgentErrorResult', () => {
   it('retains only child-thread references across tool-error serialization', () => {
@@ -35,5 +35,16 @@ describe('getSubAgentErrorResult', () => {
     const error = new Error('cycle');
     error.cause = error;
     expect(getSubAgentErrorResult(error)).toBeUndefined();
+  });
+});
+
+describe('formatToolNotFoundMessage', () => {
+  it('keeps the generic exact-name guidance when no tool-search meta-tool is offered', () => {
+    expect(formatToolNotFoundMessage('creating:view', ['view', 'list'])).toBe(
+      'Tool "creating:view" not found. Available tools: view, list. Call tools by their exact name only — never add prefixes, namespaces, or colons.',
+    );
+    expect(formatToolNotFoundMessage('missing', [])).toBe(
+      'Tool "missing" not found. Call tools by their exact name only — never add prefixes, namespaces, or colons.',
+    );
   });
 });

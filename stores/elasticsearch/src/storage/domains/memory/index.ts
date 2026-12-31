@@ -35,6 +35,9 @@ import { getKey, processRecord } from '../utils';
 
 type StoredMessage = MastraDBMessage & { _index?: number };
 
+/**
+ * @deprecated Use another storage for memory instead. See https://mastra.ai/reference/storage/compatibility
+ */
 export class MemoryElasticSearch extends MemoryStorage {
   override readonly supportsPartialThreadUpdate = true;
   private db: ElasticSearchDB;

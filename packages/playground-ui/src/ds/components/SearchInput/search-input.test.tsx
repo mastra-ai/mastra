@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { SearchInput } from './search-input';
@@ -169,6 +169,130 @@ describe('SearchInput that collapses', () => {
   });
 });
 
+describe('SearchInput collapsible', () => {
+  function CollapsibleSearch({ initial = '' }: { initial?: string }) {
+    const [value, setValue] = useState(initial);
+    return (
+      <>
+        <SearchInput label="Search cards" collapsible value={value} onValueChange={setValue} />
+        <button type="button" onClick={() => setValue('from a view')}>
+          Apply view
+        </button>
+        <button type="button" onClick={() => setValue('')}>
+          Clear filters
+        </button>
+      </>
+    );
+  }
+  const button = () => screen.queryByRole('button', { name: 'Search cards' });
+  const field = () => screen.queryByRole<HTMLInputElement>('searchbox', { name: 'Search cards' });
+  const openField = () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Search cards' }));
+    return screen.getByRole<HTMLInputElement>('searchbox', { name: 'Search cards' });
+  };
+
+  it('rests as a collapsed button with no reachable field', () => {
+    render(<CollapsibleSearch />);
+
+    expect(button()?.getAttribute('aria-expanded')).toBe('false');
+    expect(field()).toBeNull();
+    expect(screen.getByLabelText('Search cards', { selector: 'input' }).hasAttribute('inert')).toBe(true);
+  });
+
+  it('opens into the focused field in place of the button', () => {
+    render(<CollapsibleSearch />);
+
+    const input = openField();
+
+    expect(document.activeElement).toBe(input);
+    expect(input.hasAttribute('inert')).toBe(false);
+    expect(button()).toBeNull();
+  });
+
+  it('clears on Escape, then closes on the next one and gives focus back to the button', () => {
+    render(<CollapsibleSearch />);
+    const input = openField();
+    fireEvent.change(input, { target: { value: 'voice' } });
+
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(input.value).toBe('');
+    expect(document.activeElement).toBe(input);
+
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(field()).toBeNull();
+    expect(document.activeElement).toBe(button());
+  });
+
+  it('closes when it loses focus while empty', () => {
+    render(<CollapsibleSearch />);
+    openField();
+
+    act(() => screen.getByRole('button', { name: 'Apply view' }).focus());
+
+    expect(field()).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Apply view' }));
+  });
+
+  it('stays open while it holds a query, and after the clear button empties it', () => {
+    render(<CollapsibleSearch />);
+    const input = openField();
+    fireEvent.change(input, { target: { value: 'voice' } });
+
+    act(() => input.blur());
+    expect(field()?.value).toBe('voice');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Clear search' }));
+    expect(field()?.value).toBe('');
+    expect(document.activeElement).toBe(input);
+  });
+
+  it('starts open on a query, and follows one set or cleared from outside', () => {
+    render(<CollapsibleSearch initial="voice" />);
+    expect(field()?.value).toBe('voice');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
+    expect(field()).toBeNull();
+    expect(button()).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Apply view' }));
+    expect(field()?.value).toBe('from a view');
+  });
+
+  it('stays open when the window loses focus', () => {
+    render(<CollapsibleSearch />);
+    const input = openField();
+
+    // The field is blurred but is still the document's active element.
+    fireEvent.blur(input);
+
+    expect(field()).toBe(input);
+  });
+
+  it('opens on the keyboard shortcut', () => {
+    setPlatform('MacIntel');
+    render(<SearchInput label="Search cards" collapsible shortcut value="" onValueChange={vi.fn()} />);
+
+    fireEvent.keyDown(window, { key: 'f', metaKey: true, shiftKey: true });
+
+    expect(document.activeElement).toBe(field());
+    expect(field()).toBeTruthy();
+  });
+
+  it('opens inside a form without submitting it', () => {
+    const onSubmit = vi.fn((event: { preventDefault: () => void }) => event.preventDefault());
+    render(
+      <form onSubmit={onSubmit}>
+        <SearchInput label="Search cards" collapsible value="" onValueChange={vi.fn()} />
+      </form>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Search cards' }));
+
+    expect(screen.getByRole('searchbox', { name: 'Search cards' })).toBe(document.activeElement);
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+});
+
 describe('SearchInput controlled and debounced', () => {
   function UrlSearch({ initial }: { initial: string }) {
     const [value, setValue] = useState(initial);
@@ -279,23 +403,132 @@ describe('SearchInput controlled and debounced', () => {
     vi.useRealTimers();
   });
 
-  it('keeps typing that continues while the parent is still applying an earlier search', () => {
+  // Applies the search a moment later, like a URL update through the router.
+  function SlowParent() {
+    const [value, setValue] = useState('');
+    return (
+      <>
+        <SearchInput
+          label="Search agents"
+          value={value}
+          onValueChange={next => setTimeout(() => setValue(next), 50)}
+          debounceMs={300}
+        />
+        <output>{value}</output>
+      </>
+    );
+  }
+
+  it('keeps showing the typed text while the parent applies the search', () => {
     vi.useFakeTimers();
-    // Applies the search a moment later, like a URL update.
-    function SlowParent() {
-      const [value, setValue] = useState('');
+    render(<SlowParent />);
+    const input = screen.getByRole<HTMLInputElement>('searchbox', { name: 'Search agents' });
+
+    fireEvent.change(input, { target: { value: 'mast' } });
+    act(() => vi.advanceTimersByTime(300));
+    expect(input.value).toBe('mast');
+
+    act(() => vi.advanceTimersByTime(50));
+    expect(screen.getByRole('status').textContent).toBe('mast');
+    expect(input.value).toBe('mast');
+    vi.useRealTimers();
+  });
+
+  // SlowParent with a Back button. Reports each render it commits: its value and the text in the field.
+  function GoesBack({ onCommit }: { onCommit: (value: string, text: string) => void }) {
+    const [value, setValue] = useState('');
+    const inputRef = useRef<HTMLInputElement>(null);
+    useLayoutEffect(() => {
+      onCommit(value, inputRef.current?.value ?? '');
+    });
+    return (
+      <>
+        <SearchInput
+          ref={inputRef}
+          label="Search agents"
+          value={value}
+          onValueChange={next => setTimeout(() => setValue(next), 50)}
+          debounceMs={300}
+        />
+        <output>{value}</output>
+        <button type="button" onClick={() => setValue('')}>
+          Back
+        </button>
+      </>
+    );
+  }
+
+  it('never shows the applied search once the parent goes back to its earlier value', () => {
+    vi.useFakeTimers();
+    const commits: string[][] = [];
+    render(<GoesBack onCommit={(value, text) => commits.push([value, text])} />);
+    const input = screen.getByRole<HTMLInputElement>('searchbox', { name: 'Search agents' });
+
+    fireEvent.change(input, { target: { value: 'mast' } });
+    act(() => vi.advanceTimersByTime(350));
+    expect(input.value).toBe('mast');
+
+    commits.length = 0;
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+
+    expect(commits).toEqual([['', '']]);
+    vi.useRealTimers();
+  });
+
+  it('never shows newer typing once the parent goes back to its earlier value', () => {
+    vi.useFakeTimers();
+    const commits: string[][] = [];
+    render(<GoesBack onCommit={(value, text) => commits.push([value, text])} />);
+    const input = screen.getByRole<HTMLInputElement>('searchbox', { name: 'Search agents' });
+
+    fireEvent.change(input, { target: { value: 'foo' } });
+    act(() => vi.advanceTimersByTime(310));
+    fireEvent.change(input, { target: { value: 'foobar' } });
+    act(() => vi.advanceTimersByTime(40));
+    // `foo` is applied; now `foobar` is sent but not applied yet.
+    act(() => vi.advanceTimersByTime(270));
+    expect(screen.getByRole('status').textContent).toBe('foo');
+    expect(input.value).toBe('foobar');
+
+    commits.length = 0;
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+
+    expect(commits).toEqual([['', '']]);
+    vi.useRealTimers();
+  });
+
+  it('keeps a typed space when the parent trims the search', () => {
+    vi.useFakeTimers();
+    function TrimmingParent() {
+      const [value, setValue] = useState('foo');
       return (
         <>
           <SearchInput
             label="Search agents"
             value={value}
-            onValueChange={next => setTimeout(() => setValue(next), 50)}
+            onValueChange={next => setValue(next.trim())}
             debounceMs={300}
           />
           <output>{value}</output>
         </>
       );
     }
+    render(<TrimmingParent />);
+    const input = screen.getByRole<HTMLInputElement>('searchbox', { name: 'Search agents' });
+
+    fireEvent.change(input, { target: { value: 'foo ' } });
+    act(() => vi.advanceTimersByTime(300));
+    expect(input.value).toBe('foo ');
+
+    fireEvent.change(input, { target: { value: 'foo b' } });
+    act(() => vi.advanceTimersByTime(300));
+    expect(screen.getByRole('status').textContent).toBe('foo b');
+    expect(input.value).toBe('foo b');
+    vi.useRealTimers();
+  });
+
+  it('keeps typing that continues while the parent is still applying an earlier search', () => {
+    vi.useFakeTimers();
     render(<SlowParent />);
     const input = screen.getByRole<HTMLInputElement>('searchbox', { name: 'Search agents' });
 
@@ -305,7 +538,10 @@ describe('SearchInput controlled and debounced', () => {
     act(() => vi.advanceTimersByTime(50));
     expect(input.value).toBe('foobar');
 
-    act(() => vi.advanceTimersByTime(350));
+    act(() => vi.advanceTimersByTime(250));
+    expect(input.value).toBe('foobar');
+
+    act(() => vi.advanceTimersByTime(100));
     expect(screen.getByRole('status').textContent).toBe('foobar');
     expect(input.value).toBe('foobar');
     vi.useRealTimers();

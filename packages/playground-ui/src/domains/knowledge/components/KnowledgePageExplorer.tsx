@@ -1,6 +1,6 @@
 import { Network } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { CSSProperties, ReactNode } from 'react';
+import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react';
 import { flushSync } from 'react-dom';
 
 import {
@@ -27,6 +27,7 @@ import type {
   KnowledgePageEdge,
   KnowledgePagePayload,
   KnowledgePinPayload,
+  KnowledgeScopeDenialPayload,
   KnowledgeScopeGrantPayload,
 } from '../pageTypes';
 
@@ -89,6 +90,8 @@ export interface KnowledgeExplorerGraph {
   pinnedIds: string[];
   /** Access grants between scopes; hosts whose server doesn't send them leave this out. */
   grants?: KnowledgeScopeGrantPayload[];
+  /** `none` rules hiding scopes from principals; hosts whose server doesn't send them leave this out. */
+  denials?: KnowledgeScopeDenialPayload[];
   truncated: boolean;
 }
 
@@ -222,7 +225,14 @@ export interface KnowledgeExplorerSequenceViewProps {
 export interface KnowledgeExplorerSource {
   /** One page; `noteCursor` fetches a later page of its notes. Disabled when `pageId` is null. */
   usePage: (pageId: string | null, noteCursor?: string) => KnowledgeExplorerQueryState<KnowledgeExplorerPageDetail>;
-  useSearch: (query: string) => { data?: { results: Array<{ page: KnowledgePagePayload }> } };
+  /**
+   * Search hits for `query`; `note` is a short host line shown under them, such as how they were ranked.
+   * `isPlaceholderData` marks an earlier query's answer kept while this one loads (e.g. `keepPreviousData`).
+   */
+  useSearch: (query: string) => {
+    data?: { results: Array<{ page: KnowledgePagePayload }>; note?: ReactNode };
+    isPlaceholderData?: boolean;
+  };
   /** Tree levels, one result per request in order (e.g. `useQueries`). Enables the lazily loaded tree and child pages. */
   useTreeLevels?: (
     requests: KnowledgeExplorerTreeRequest[],
@@ -708,6 +718,26 @@ interface MentionSelection {
   pane: { width: number; height: number };
 }
 
+/**
+ * Escape that belongs to the explorer itself, not to something open on top of it or a field using the key: a
+ * portaled menu, popover or dialog (its events reach the explorer through React but not through the DOM), an
+ * expanded combobox, a text field, or a key that is part of an IME composition.
+ */
+function isPageEscape(event: ReactKeyboardEvent<HTMLElement>): boolean {
+  if (event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing) return false;
+  const target = event.target;
+  if (!(target instanceof Element) || !event.currentTarget.contains(target)) return false;
+  return !target.closest('input, textarea, select, [contenteditable="true"], [aria-expanded="true"], [role="dialog"]');
+}
+
+/** React Flow draws the returning graph's nodes a frame or two after it mounts, so wait for the node a moment. */
+const NODE_FOCUS_FRAMES = 30;
+function focusGraphNode(container: HTMLElement, pageId: string, frames = NODE_FOCUS_FRAMES) {
+  const node = container.querySelector<HTMLElement>(`.react-flow__node[data-id="${CSS.escape(pageId)}"]`);
+  if (node) node.focus({ preventScroll: true });
+  else if (frames > 0) requestAnimationFrame(() => focusGraphNode(container, pageId, frames - 1));
+}
+
 /** What a clicked mention line stands for: the notes on one page that mention the other. */
 function MentionPopup({
   source,
@@ -923,7 +953,11 @@ function linkLists(pageId: string, { edges, pages }: KnowledgeExplorerPageLinks)
 function SearchBox({ source, onSelect }: { source: KnowledgeExplorerSource; onSelect: (pageId: string) => void }) {
   const [query, setQuery] = useState('');
   const search = source.useSearch(query);
-  const results = query.trim().length >= MIN_SEARCH_LENGTH ? (search.data?.results ?? []) : [];
+  const searching = query.trim().length >= MIN_SEARCH_LENGTH;
+  const results = searching ? (search.data?.results ?? []) : [];
+  // A kept earlier answer isn't this query's: no empty message or note until it answers.
+  const answered = searching && search.data !== undefined && !search.isPlaceholderData;
+  const note = answered ? search.data?.note : undefined;
   const seen = new Set<string>();
   const pages = results
     .map(hit => hit.page)
@@ -938,35 +972,50 @@ function SearchBox({ source, onSelect }: { source: KnowledgeExplorerSource; onSe
         value={query}
         onValueChange={setQuery}
       />
-      {pages.length > 0 ? (
+      {pages.length > 0 || answered ? (
         <div className={`absolute z-20 mt-1 w-full overflow-hidden rounded-xl ${overlaySurfaceStyle}`}>
-          <ScrollArea maxHeight="18rem">
-            <ul role="listbox" aria-label="Search results" className="p-1">
-              {pages.map(page => (
-                <li key={page.id} role="option" aria-selected={false}>
-                  <button
-                    type="button"
-                    className={cn(menuItemButtonClass, 'whitespace-normal')}
-                    onClick={() => {
-                      onSelect(page.id);
-                      setQuery('');
-                    }}
-                  >
-                    <span className="flex min-w-0 flex-col gap-0.5">
-                      <span className="line-clamp-2 wrap-anywhere">
-                        <Highlighted text={page.name} query={query} />
+          {pages.length === 0 ? (
+            <div className="px-3 py-2">
+              <Txt as="p" variant="body-sm" tone="muted">
+                No pages match
+              </Txt>
+            </div>
+          ) : (
+            <ScrollArea maxHeight="18rem">
+              <ul role="listbox" aria-label="Search results" className="p-1">
+                {pages.map(page => (
+                  <li key={page.id} role="option" aria-selected={false}>
+                    <button
+                      type="button"
+                      className={cn(menuItemButtonClass, 'whitespace-normal')}
+                      onClick={() => {
+                        onSelect(page.id);
+                        setQuery('');
+                      }}
+                    >
+                      <span className="flex min-w-0 flex-col gap-0.5">
+                        <span className="line-clamp-2 wrap-anywhere">
+                          <Highlighted text={page.name} query={query} />
+                        </span>
+                        {page.description ? (
+                          <Txt as="span" variant="caption" tone="muted" lines={1} wrap="anywhere">
+                            <Highlighted text={aroundMatch(page.description, query)} query={query} />
+                          </Txt>
+                        ) : null}
                       </span>
-                      {page.description ? (
-                        <Txt as="span" variant="caption" tone="muted" lines={1} wrap="anywhere">
-                          <Highlighted text={aroundMatch(page.description, query)} query={query} />
-                        </Txt>
-                      ) : null}
-                    </span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </ScrollArea>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </ScrollArea>
+          )}
+          {note ? (
+            <div className="border-border1 border-t px-3 py-1.5">
+              <Txt as="p" variant="caption" tone="muted">
+                {note}
+              </Txt>
+            </div>
+          ) : null}
         </div>
       ) : null}
     </div>
@@ -1429,6 +1478,7 @@ export function KnowledgePageExplorer({
   const [treeOpen, setTreeOpen] = useState(true);
   const [drawerLastId, setDrawerLastId] = useState<string>();
   const viewTabs = useRef<HTMLDivElement>(null);
+  const graphContainer = useRef<HTMLDivElement>(null);
   const showPagesButton = useRef<HTMLElement>(null);
   const hidePagesButton = useRef<HTMLElement>(null);
   const focusTabOnPageOpen = useRef(false);
@@ -1455,10 +1505,40 @@ export function KnowledgePageExplorer({
     setHistory(current => current.slice(0, -1));
     onSelect(backTo);
   };
+  // A page opened from a graph node (or its drawer) closes back to the graph on Escape, focused on its node.
+  // It holds only while that page stays on screen: the host can change the page or the view too (browser history,
+  // a link), and a page it brings up never jumps to the graph.
+  const openedFromGraph = useRef(false);
+  const shownPageId = showPage ? selectedPageId : undefined;
+  useEffect(() => {
+    if (!shownPageId) return;
+    return () => {
+      openedFromGraph.current = false;
+    };
+  }, [shownPageId]);
   const openPage = (pageId: string, itemId?: string) => {
+    openedFromGraph.current = false;
     if (itemId === undefined) onSelect(pageId);
     else onSelect(pageId, itemId);
     onViewChange('page');
+  };
+  const openFromGraph = (pageId: string) => {
+    // The node unmounts with the graph, so focus would fall to the body; it goes to the view tab instead.
+    focusTabOnPageOpen.current = true;
+    openPage(pageId);
+    openedFromGraph.current = true;
+  };
+  const returnToGraph = () => {
+    const pageId = selectedPageId;
+    flushSync(() => onViewChange('graph'));
+    if (pageId && graphContainer.current) focusGraphNode(graphContainer.current, pageId);
+  };
+  const onPageKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
+    // A mention popup on screen takes the Escape first, through its own listener. One hidden with the graph can't.
+    const popupShown = !!mention && graphShown;
+    if (!showPage || !openedFromGraph.current || popupShown || !isPageEscape(event)) return;
+    event.preventDefault();
+    returnToGraph();
   };
   const frameInGraph = (pageId: string) => {
     onSelect(pageId);
@@ -1612,7 +1692,8 @@ export function KnowledgePageExplorer({
             pinnedIds={graph.pinnedIds}
             selectedPageId={selectedPageId}
             onSelect={selectFromTree}
-            initiallyExpanded={focusScope ? [focusScope.id] : undefined}
+            // One scope alone and all scopes are separate trees: carry what is open from one to the other.
+            initiallyExpanded={focusScope ? [...treeExpanded, focusScope.id] : treeExpanded}
             onExpandedChange={onTreeExpandedChange}
             {...(source.useTreeLevels ? { mayHaveChildren: lazy.mayHaveChildren, loadMore: lazy.loadMore } : {})}
             {...(hostPreviews
@@ -1631,7 +1712,9 @@ export function KnowledgePageExplorer({
 
   return (
     <KnowledgePagesByRef.Provider value={fetchedPages}>
+      {/* On the explorer, not the page: Open page moves focus to the view tab, above the page. */}
       <div
+        onKeyDown={onPageKeyDown}
         className={cn(
           'flex min-h-0 flex-1 flex-col',
           floatingToolbar && 'relative isolate',
@@ -1645,7 +1728,8 @@ export function KnowledgePageExplorer({
           className={cn(
             'flex shrink-0 flex-col',
             (!flush || floatingToolbar) && 'gap-2',
-            floatingToolbar && 'pointer-events-none absolute inset-x-0 top-0 z-30 p-2',
+            // Above the canvas overlays (drawers, the page over the graph) so the search results are not covered.
+            floatingToolbar ? 'pointer-events-none absolute inset-x-0 top-0 z-30 p-2' : 'relative z-30',
           )}
         >
           <ActionRow
@@ -1658,7 +1742,7 @@ export function KnowledgePageExplorer({
                 ref={viewTabs}
                 value={tabValue}
                 defaultTab={tabValue}
-                onValueChange={next => onViewChange(next)}
+                onValueChange={onViewChange}
                 aria-label="View"
                 layout={floatingToolbar ? 'flow' : undefined}
                 className={floatingToolbar ? 'max-w-full min-w-0' : undefined}
@@ -1760,6 +1844,7 @@ export function KnowledgePageExplorer({
                 !flush && !floatingToolbar && 'rounded-xl border border-border',
                 view === 'graph' || pageOverGraph ? 'block' : 'hidden',
               )}
+              ref={graphContainer}
               data-testid="knowledge-graph-container"
             >
               {graphShown && !pageOverGraph ? (
@@ -1807,6 +1892,7 @@ export function KnowledgePageExplorer({
                   edges={linkEdges}
                   pinnedIds={graph.pinnedIds}
                   grants={graph.grants}
+                  denials={graph.denials}
                   selectedPageId={selectedPageId}
                   centerId={drawn.hub}
                   hiddenLinks={hiddenLinks}
@@ -1836,7 +1922,7 @@ export function KnowledgePageExplorer({
                     // Hosts resolve a `?page=` with no view to the page view, so say graph outright.
                     frameInGraph(page.id);
                   }}
-                  onOpen={page => openPage(page.id)}
+                  onOpen={page => openFromGraph(page.id)}
                   onClearSelection={() => {
                     setMention(null);
                     if (selectedPageId) onSelect(null);
@@ -1867,7 +1953,9 @@ export function KnowledgePageExplorer({
                   onTransitionEnd={event => {
                     if (!drawerPageId && event.target === event.currentTarget) setDrawerLastId(undefined);
                   }}
-                  className={`absolute top-[calc(var(--knowledge-toolbar-inset)+0.5rem)] right-2 bottom-2 z-10 flex w-96 transition duration-slow ease-out-custom motion-reduce:transition-none ${drawerPageId ? 'translate-x-0 opacity-100' : 'pointer-events-none translate-x-4 opacity-0'}`}
+                  // Clipped: unclipped, the drawer's content leaks into the page's scroll height, and focusing a node
+                  // on click then scrolls the whole explorer.
+                  className={`absolute top-[calc(var(--knowledge-toolbar-inset)+0.5rem)] right-2 bottom-2 z-10 flex w-96 overflow-hidden transition duration-slow ease-out-custom motion-reduce:transition-none ${drawerPageId ? 'translate-x-0 opacity-100' : 'pointer-events-none translate-x-4 opacity-0'}`}
                 >
                   {drawerShownId ? (
                     <DataPanel variant="inline" title="Page details">
@@ -1882,8 +1970,7 @@ export function KnowledgePageExplorer({
                             tooltip="Open page"
                             aria-label="Open page"
                             onClick={() => {
-                              focusTabOnPageOpen.current = true;
-                              openPage(drawerShownId);
+                              openFromGraph(drawerShownId);
                             }}
                           >
                             <IconSquareArrowTopRight />
@@ -1908,8 +1995,7 @@ export function KnowledgePageExplorer({
                           highlightMentionOf={highlightMentionOf}
                           compact
                           onOpenPage={() => {
-                            focusTabOnPageOpen.current = true;
-                            openPage(drawerShownId);
+                            openFromGraph(drawerShownId);
                           }}
                           sequencePreview={
                             hostPreviews && drawerPage?.sequence ? sequencePreviewList(drawerPage) : undefined
@@ -1925,7 +2011,7 @@ export function KnowledgePageExplorer({
                 <section
                   ref={focusPageTabOnMount}
                   aria-label="Selected page"
-                  className="absolute inset-y-2 right-2 left-[calc(var(--knowledge-tree-inset)+0.5rem)] z-20 flex transition-[left] duration-slow ease-out-custom motion-reduce:transition-none"
+                  className="absolute inset-y-2 right-2 left-[calc(var(--knowledge-tree-inset)+0.5rem)] z-20 flex overflow-hidden transition-[left] duration-slow ease-out-custom motion-reduce:transition-none"
                 >
                   <DataPanel variant="inline" title="Page">
                     <DataPanel.Header>

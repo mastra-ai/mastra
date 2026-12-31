@@ -23,8 +23,9 @@ import {
   phaseName,
   phaseOptions,
   intakeRouteFacts,
-} from '..';
-import type { RuleTargetBoard, RuleEvent } from '..';
+  boardParts,
+} from '../index';
+import type { RuleTargetBoard, RuleEvent } from '../index';
 
 import { useBoardSettingsHost } from './board-settings-host';
 import type { CanvasFocus } from './canvas-focus';
@@ -261,7 +262,7 @@ export function RuleEditor({
               boardRules,
               order: order?.boards,
               phaseName: key => phaseName(board, key ?? null),
-              flow: board.flow,
+              flow: boardParts(board),
             }),
             lines: lines.filter(other => other.event === line.event),
           })),
@@ -290,7 +291,12 @@ function targetBoardOf(board: InstalledBoardInfo): RuleTargetBoard {
     id: board.id,
     name: boardName(board),
     initialPhase: board.initialPhase,
-    phases: board.phases.map(phase => ({ id: phase.id, name: phase.name ?? phase.title, kind: phase.kind })),
+    phases: board.phases.map(phase => ({
+      id: phase.id,
+      name: phase.name ?? phase.title,
+      kind: phase.kind,
+      icon: phase.icon,
+    })),
   };
 }
 

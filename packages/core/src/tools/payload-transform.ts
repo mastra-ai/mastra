@@ -49,6 +49,28 @@ export function normalizeToolPayloadTransformPolicy(
   return undefined;
 }
 
+/**
+ * Resolves a run's tool payload transform: per-call > agent-level > Mastra-level.
+ * The per-call and Mastra-level lookups still accept the deprecated `toolPayloadProjection` names.
+ */
+export function resolveRunToolPayloadTransform({
+  options,
+  agentTransform,
+  mastra,
+}: {
+  options?: { transform?: ToolPayloadTransformPolicy };
+  agentTransform?: ToolPayloadTransformPolicy;
+  mastra?: { getToolPayloadTransform?(): ToolPayloadTransformPolicy | undefined };
+}): ToolPayloadTransformPolicy | undefined {
+  return (
+    normalizeToolPayloadTransformPolicy(options?.transform ?? (options as any)?.toolPayloadProjection) ??
+    agentTransform ??
+    normalizeToolPayloadTransformPolicy(
+      mastra?.getToolPayloadTransform?.() ?? (mastra as any)?.getToolPayloadProjection?.(),
+    )
+  );
+}
+
 const PHASE_TO_TOOL_TRANSFORMER: Record<ToolPayloadTransformPhase, keyof NonNullable<ToolPayloadTransform['display']>> =
   {
     'input-delta': 'inputDelta',

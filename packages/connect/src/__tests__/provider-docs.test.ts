@@ -134,6 +134,8 @@ describe('Connect provider docs generation', () => {
     const page = read(join(INTEGRATIONS_DIR, 'providers/acme.mdx'));
 
     expect(page.startsWith('---\ntitle: "Acme Calendar | Productivity"\n')).toBe(true);
+    // The docs setup prompt reads the Connect mode from this frontmatter.
+    expect(page).toContain('\nsetup_prompt:\n  connect: only\n---\n');
     expect(page).toContain(GENERATED_MARKER);
     expect(page).toContain('[Connect setup](/docs/connect-guide#get-started)');
     expect(page).toContain('mastra connect add acme');

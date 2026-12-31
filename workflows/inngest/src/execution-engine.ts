@@ -154,11 +154,11 @@ export class InngestExecutionEngine extends DefaultExecutionEngine {
       }
       try {
         const attemptId = `${params.stepSpan?.id ?? stepId}:attempt:${i}`;
-        const runAttempt = () => this.runDurably(stepId, runStep, NonRetriableError);
-        const result = await retryCountStorage.run(
-          i,
-          () => coreContextStorage.withSpanErrorAttempt?.(attemptId, runAttempt) ?? runAttempt(),
-        );
+        // Set the attempt context inside the callback: Inngest runs it outside the async
+        // context of the step.run() call.
+        const runAttempt = () =>
+          retryCountStorage.run(i, () => coreContextStorage.withSpanErrorAttempt?.(attemptId, runStep) ?? runStep());
+        const result = await this.runDurably(stepId, runAttempt, NonRetriableError);
         return { ok: true, result };
       } catch (e) {
         // Decide from the serialized failure in the cause, not the thrown error: the
@@ -660,7 +660,15 @@ export class InngestExecutionEngine extends DefaultExecutionEngine {
 
     try {
       if (isResume) {
-        runId = stepResults[resume?.steps?.[0] ?? '']?.suspendPayload?.__workflow_meta?.runId ?? derivedNestedRunId;
+        // A foreach's own suspend payload names only the first suspended item's child run, so each
+        // item reads the run id from its own record.
+        const suspendMeta = stepResults[resume?.steps?.[0] ?? '']?.suspendPayload?.__workflow_meta;
+        const { foreachIndex } = executionContext;
+        const itemMeta =
+          foreachIndex === undefined
+            ? suspendMeta
+            : suspendMeta?.foreachOutput?.[foreachIndex]?.suspendPayload?.__workflow_meta;
+        runId = itemMeta?.runId ?? derivedNestedRunId;
         const workflowsStore = await this.mastra?.getStorage()?.getStore('workflows');
         const snapshot: any = await workflowsStore?.loadWorkflowSnapshot({
           workflowName: step.id,

@@ -19,54 +19,54 @@ workflow.map(async ({ inputData }) => `${inputData.value} - map`)
 
 <PropertiesTable
   content={[
-  {
-    name: 'mappingFunction',
-    type: '(params: { inputData: any }) => Promise<any> | any',
-    description:
-      'Function that transforms input data and returns the mapped result. It can be sync or `async`. Its return type becomes the input type of the next step, so TypeScript reports an error when the next step expects a different shape.',
-    isOptional: false,
-  },
-  {
-    name: 'stepOptions',
-    type: 'object',
-    description:
-      'Optional identity and display metadata for the mapping entry. Preserved through serialization and storage; has no effect on execution.',
-    isOptional: true,
-    properties: [
-      {
-        name: 'id',
-        type: 'string | null',
-        description:
-          'Stable entry id. A non-empty string overrides the generated mapping id. Pass null or an empty string to use the generated id.',
-        isOptional: true,
-      },
-      {
-        name: 'description',
-        type: 'string',
-        description: 'Human-readable description of the mapping',
-        isOptional: true,
-      },
-      {
-        name: 'metadata',
-        type: 'Record<string, unknown>',
-        description: 'JSON-serializable metadata, for example a display title for visual editors',
-        isOptional: true,
-      },
-    ],
-  },
-]}
+    {
+      name: 'mappingFunction',
+      type: '(params: { inputData: any }) => Promise<any> | any',
+      description:
+        'Function that transforms input data and returns the mapped result. It can be sync or `async`. Its return type becomes the input type of the next step, so TypeScript reports an error when the next step expects a different shape.',
+      isOptional: false,
+    },
+    {
+      name: 'stepOptions',
+      type: 'object',
+      description:
+        'Optional identity and display metadata for the mapping entry. Preserved through serialization and storage; has no effect on execution.',
+      isOptional: true,
+      properties: [
+        {
+          name: 'id',
+          type: 'string | null',
+          description:
+            'Stable entry id. A non-empty string overrides the generated mapping id. Pass null or an empty string to use the generated id.',
+          isOptional: true,
+        },
+        {
+          name: 'description',
+          type: 'string',
+          description: 'Human-readable description of the mapping',
+          isOptional: true,
+        },
+        {
+          name: 'metadata',
+          type: 'Record<string, unknown>',
+          description: 'JSON-serializable metadata, for example a display title for visual editors',
+          isOptional: true,
+        },
+      ],
+    },
+  ]}
 />
 
 ## Returns
 
 <PropertiesTable
   content={[
-  {
-    name: 'workflow',
-    type: 'Workflow',
-    description: 'The workflow instance for method chaining',
-  },
-]}
+    {
+      name: 'workflow',
+      type: 'Workflow',
+      description: 'The workflow instance for method chaining',
+    },
+  ]}
 />
 
 ## Using `inputData`

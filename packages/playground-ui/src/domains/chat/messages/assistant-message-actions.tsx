@@ -1,6 +1,6 @@
 import { ProviderLogo } from '@/domains/llm';
 import { Button } from '@/ds/components/Button';
-import { MessageCopyButton, MessageMetadata } from '@/ds/components/Message';
+import { MessageMetadata } from '@/ds/components/Message';
 import { IconStopCircle } from '@/ds/icons/central/IconStopCircle';
 import { IconVoiceSimple } from '@/ds/icons/central/IconVoiceSimple';
 
@@ -43,7 +43,6 @@ export function AssistantMessageActions({
             <IconVoiceSimple />
           </Button>
         ))}
-      <MessageCopyButton text={text} />
     </>
   );
 }

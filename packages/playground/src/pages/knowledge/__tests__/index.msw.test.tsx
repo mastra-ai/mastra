@@ -5,10 +5,11 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { Route, Routes, useLocation } from 'react-router';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
-import KnowledgePage from '..';
+import KnowledgePage from '../index';
 import {
   emptyKnowledgeGraph,
   knowledgeGraph,
+  knowledgeGraphWithDenials,
   knowledgeGraphWithGrants,
   knowledgeGraphWithTimeline,
   knowledgeTreeLevelWithTimeline,
@@ -21,6 +22,7 @@ import {
   paymentsPage,
   paymentsPageMarkdownView,
   paymentsPageView,
+  paymentsRestoredActivity,
   paymentsPageViewAfterEdit,
   paymentsUpdatedNotice,
   runbookSearch,
@@ -166,11 +168,13 @@ describe('Knowledge page', () => {
       await waitFor(() => expect(graphQueries).toEqual(['']));
     });
 
-    it('lists every page in the tree under its scope', async () => {
+    it('lists every page in the tree under its scope once the scope is opened', async () => {
       withInstance();
       renderPage();
       const tree = await screen.findByRole('tree');
       expect(within(tree).getByText('Acme')).toBeTruthy();
+      expect(within(tree).queryByText('Payments Service')).toBeNull();
+      fireEvent.click(await within(tree).findByRole('button', { name: 'Expand Acme' }));
       expect(await within(tree).findByText('Payments Service')).toBeTruthy();
       expect(within(tree).getByText('Deploy Runbook')).toBeTruthy();
     });
@@ -238,6 +242,20 @@ describe('Knowledge page', () => {
     });
   });
 
+  describe('when the server sends none rules', () => {
+    it('draws a no-access line from a placeholder for the denied principals', async () => {
+      withInstance(knowledgeGraphWithDenials);
+      const { container } = renderPage('/knowledge?view=graph');
+      await screen.findAllByTestId('knowledge-page-node');
+      await waitFor(() => expect(container.querySelector('[data-testid="knowledge-denial-edge"]')).not.toBeNull());
+      const denial = container.querySelector<SVGPathElement>('[data-testid="knowledge-denial-edge"]');
+      expect(denial?.closest('.react-flow__edge')?.getAttribute('data-id')).toBe(
+        'denial:unplaced:client:acme:$clientId->scope-acme',
+      );
+      expect(screen.getByTestId('knowledge-legend-denial')).toBeTruthy();
+    });
+  });
+
   describe("when a scope's declaration has a display label", () => {
     it('captions the scope with it in the graph', async () => {
       // The server labels scopes the same way in the tree, which the graph is drawn from.
@@ -260,7 +278,9 @@ describe('Knowledge page', () => {
       withInstance();
       server.use(http.get(`${api}/main/pages/page-payments`, () => HttpResponse.json(paymentsPageView)));
       renderPage();
-      fireEvent.click(await within(await screen.findByRole('tree')).findByText('Payments Service'));
+      const tree = await screen.findByRole('tree');
+      fireEvent.click(await within(tree).findByRole('button', { name: 'Expand Acme' }));
+      fireEvent.click(await within(tree).findByText('Payments Service'));
       const detail = await screen.findByRole('region', { name: 'Page details' });
       expect(await within(detail).findByText('Retries card charges three times before failing.')).toBeTruthy();
       expect(screen.getByTestId('location-search').textContent).toContain('view=graph');
@@ -330,6 +350,17 @@ describe('Knowledge page', () => {
       expect((await screen.findByRole('tooltip', {}, { timeout: 2000 })).textContent).toBe('org:acme#payments');
       expect(within(await within(detail).findByRole('region', { name: 'Details' })).getByText('Updated')).toBeTruthy();
       expect(document.querySelector('.react-flow')).toBeNull();
+    });
+
+    it('says in words that a deleted page was restored', async () => {
+      withInstance();
+      server.use(
+        http.get(`${api}/main/pages/page-payments`, () => HttpResponse.json(paymentsPageView)),
+        http.get(`${api}/main/activity`, () => HttpResponse.json(paymentsRestoredActivity)),
+      );
+      renderPage('/knowledge?page=page-payments');
+      const detail = await screen.findByRole('region', { name: 'Selected page' });
+      expect(await within(detail).findByText('Page restored')).toBeTruthy();
     });
 
     it('returns to the graph from the page', async () => {
@@ -615,6 +646,7 @@ describe('Knowledge page', () => {
       );
       renderPage();
       const tree = await screen.findByRole('tree');
+      fireEvent.click(await within(tree).findByRole('button', { name: 'Expand Acme' }));
       expect(await within(tree).findByText('Payments Service')).toBeTruthy();
       level = knowledgeTreeLevelWithChargebacks;
       expect(await within(tree).findByText('Chargebacks', {}, { timeout: 8_000 })).toBeTruthy();

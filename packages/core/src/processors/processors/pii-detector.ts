@@ -754,9 +754,7 @@ IMPORTANT: Only include PII types that are actually detected. If no PII is found
     let detections: PIIDetection[] = [];
 
     for (const type of this.detectionTypes) {
-      if (PIIDetector.LLM_ONLY_TYPES.has(type)) continue;
-
-      const pattern = PIIDetector.PII_PATTERNS[type];
+      const pattern = PIIDetector.getPattern(type);
       if (!pattern) continue;
 
       // Reset lastIndex for /g patterns
@@ -814,14 +812,24 @@ IMPORTANT: Only include PII types that are actually detected. If no PII is found
     };
   }
 
+  /** The local regex for a detection type; anything without one (including custom types) needs the LLM */
+  private static getPattern(type: string): RegExp | undefined {
+    if (PIIDetector.LLM_ONLY_TYPES.has(type) || !Object.hasOwn(PIIDetector.PII_PATTERNS, type)) return undefined;
+    return PIIDetector.PII_PATTERNS[type];
+  }
+
+  private static hasPattern(type: string): boolean {
+    return PIIDetector.getPattern(type) !== undefined;
+  }
+
   /** Whether any of the configured detection types require LLM-based analysis */
   private get hasLLMOnlyTypes(): boolean {
-    return this.detectionTypes.some(t => PIIDetector.LLM_ONLY_TYPES.has(t));
+    return this.detectionTypes.some(t => !PIIDetector.hasPattern(t));
   }
 
   /** Whether any configured detection type can be detected locally with a regex */
   private get hasRegexTypes(): boolean {
-    return this.detectionTypes.some(t => !PIIDetector.LLM_ONLY_TYPES.has(t));
+    return this.detectionTypes.some(t => PIIDetector.hasPattern(t));
   }
 
   /**
@@ -1203,6 +1211,11 @@ IMPORTANT: Only include PII types that are actually detected. If no PII is found
       }
       const textContent = textPart.payload.text;
       if (!textContent.trim()) {
+        // Emitting whitespace while earlier text is held would reorder the output
+        if (this.hasLLMOnlyTypes && state._piiBuffer) {
+          state._piiBuffer += textContent;
+          return null;
+        }
         return textPart;
       }
 

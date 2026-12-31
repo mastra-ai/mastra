@@ -232,6 +232,28 @@ describe('start command - server stderr handling', () => {
     }
   });
 
+  // On Windows, kill() ends the server at once instead of letting it shut down.
+  it.each([
+    { platform: 'linux', forwards: true },
+    { platform: 'win32', forwards: false },
+  ])('forwards Ctrl-C to the server on $platform: $forwards', async ({ platform, forwards }) => {
+    const server = createFakeServer();
+    spawnMock.mockReturnValue(server);
+    const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { ...realPlatform, value: platform });
+
+    try {
+      const { start } = await import('./start');
+      await start({ dir: 'output' });
+
+      process.emit('SIGINT', 'SIGINT');
+
+      expect(server.kill).toHaveBeenCalledTimes(forwards ? 1 : 0);
+    } finally {
+      Object.defineProperty(process, 'platform', realPlatform);
+    }
+  });
+
   it('exits non-zero when the server dies from an unhandled signal', async () => {
     const server = createFakeServer();
     spawnMock.mockReturnValue(server);

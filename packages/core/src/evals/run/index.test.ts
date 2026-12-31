@@ -12,8 +12,8 @@ import { createTool } from '../../tools';
 import { createWorkflow, createStep } from '../../workflows';
 import { createScorer } from '../base';
 import type { MastraScorer } from '../base';
-import type { AgentScorerConfig } from '.';
-import { runEvals } from '.';
+import type { AgentScorerConfig } from './index';
+import { runEvals } from './index';
 
 const createMockScorer = (name: string, score: number = 0.8): MastraScorer => {
   const scorer = createScorer({
@@ -2096,6 +2096,28 @@ describe('runEvals', () => {
 
       expect(result.verdict).toBe('scored');
       expect(result.turnResults![0]!.thresholdResults![0]!.passed).toBe(false);
+    });
+
+    it("yields 'scored' when one conversation misses its own threshold for a shared scorer", async () => {
+      const agent = createTurnAgent('turnMixedThresholdAgent');
+
+      const scorer = createScorer({ id: 'quality', description: 'Mock scorer' }).generateScore(({ run }) =>
+        JSON.stringify(run.input).includes('hard') ? 0.1 : 1,
+      );
+
+      const result = await runEvals({
+        data: [
+          { turns: [{ input: 'easy question', scorers: [{ scorer, threshold: 0.5 }] }] },
+          { turns: [{ input: 'hard question', scorers: [{ scorer, threshold: 0.9 }] }] },
+        ],
+        target: agent,
+      });
+
+      expect(result.verdict).toBe('scored');
+      expect(result.turnResults![0]!.thresholdResults).toEqual([
+        { id: 'quality', passed: true, averageScore: 1, threshold: 0.5 },
+        { id: 'quality', passed: false, averageScore: 0.1, threshold: 0.9 },
+      ]);
     });
 
     it('rejects an empty turns array', async () => {

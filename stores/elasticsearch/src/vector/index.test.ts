@@ -148,3 +148,69 @@ createVectorTestSuite({
   // Cosine similarity doesn't support zero magnitude vectors (division by zero)
   supportsZeroVectors: false,
 });
+
+describe('Date metadata filters', () => {
+  const indexName = `date_filters_${Date.now()}`;
+  const jan = new Date('2024-01-01T00:00:00.000Z');
+  const feb = new Date('2024-02-01T00:00:00.000Z');
+
+  const remaining = async (filter?: any) => {
+    const results = await elasticSearchVector.query({ indexName, queryVector: [1, 1, 1], topK: 10, filter });
+    return results.map(r => r.metadata?.name).sort();
+  };
+
+  beforeEach(async () => {
+    await elasticSearchVector.createIndex({ indexName, dimension: 3 });
+    await elasticSearchVector.upsert({
+      indexName,
+      vectors: [
+        [1, 0, 0],
+        [0, 1, 0],
+      ],
+      metadata: [
+        { name: 'jan', createdAt: jan, nested: { at: jan } },
+        { name: 'feb', createdAt: feb, nested: { at: feb } },
+      ],
+    });
+  });
+
+  afterEach(async () => {
+    await elasticSearchVector.deleteIndex({ indexName });
+  });
+
+  it.each([
+    ['plain date', { createdAt: jan }, ['jan']],
+    ['nested date', { nested: { at: jan } }, ['jan']],
+    ['$eq', { createdAt: { $eq: jan } }, ['jan']],
+    ['$ne', { createdAt: { $ne: jan } }, ['feb']],
+    ['$in', { createdAt: { $in: [jan] } }, ['jan']],
+    ['$or', { $or: [{ createdAt: jan }, { createdAt: feb }] }, ['feb', 'jan']],
+  ])('matches by %s', async (_name, filter, expected) => {
+    expect(await remaining(filter)).toEqual(expected);
+  });
+
+  it('deletes only the vectors with that date', async () => {
+    await elasticSearchVector.deleteVectors({ indexName, filter: { createdAt: jan } as any });
+    expect(await remaining()).toEqual(['feb']);
+  });
+
+  it('updates only the vectors with that date', async () => {
+    await elasticSearchVector.updateVector({
+      indexName,
+      filter: { createdAt: jan } as any,
+      update: { metadata: { name: 'updated' } },
+    });
+    expect(await remaining()).toEqual(['feb', 'updated']);
+  });
+
+  it.each([{ $and: [] }, { $and: [{}] }, { $or: [{ createdAt: jan }, {}] }])(
+    'refuses to delete or update with %j',
+    async filter => {
+      await expect(elasticSearchVector.deleteVectors({ indexName, filter: filter as any })).rejects.toThrow();
+      await expect(
+        elasticSearchVector.updateVector({ indexName, filter: filter as any, update: { metadata: { name: 'x' } } }),
+      ).rejects.toThrow();
+      expect(await remaining()).toEqual(['feb', 'jan']);
+    },
+  );
+});

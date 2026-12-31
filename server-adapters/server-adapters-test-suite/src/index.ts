@@ -47,3 +47,7 @@ export {
   createBuiltinMCPServerCardTestSuite,
   type BuiltinMCPServerCardTestSuiteConfig,
 } from './builtin-mcp-server-card-test-suite';
+export {
+  createObservabilityReaderTestSuite,
+  type ObservabilityReaderTestConfig,
+} from './observability-reader-test-suite';

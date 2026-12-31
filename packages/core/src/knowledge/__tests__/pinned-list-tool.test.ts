@@ -158,6 +158,13 @@ describe('knowledge_pin listings', () => {
     expect(pins[0]!.text).toContain('depth 2');
   });
 
+  it('identifies depth on a page pin as an input error', async () => {
+    const { call } = await seed({});
+    await expect(
+      call('knowledge_pin', { op: 'pin', depth: 2, page: 'org:acme#handbook', audience: ['org:acme'] }),
+    ).rejects.toMatchObject({ id: 'KNOWLEDGE_PIN_INVALID_DEPTH_OPTION' });
+  });
+
   it('refuses depth on a page pin or an unpin, and a depth outside 1 to 3', async () => {
     const { call } = await seed({});
     await expect(

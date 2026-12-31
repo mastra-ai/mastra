@@ -31,13 +31,31 @@ export interface ReviewStatusState {
   head?: string;
   /** The Factory UI link to the session running the review. Absent until the run starts. */
   session?: string;
+  /** The commit this run's check in the Checks tab is on. */
+  checkHead?: string;
 }
 
 export interface ReviewStatusStats {
-  verdict?: 'approve' | 'request changes';
-  /** The commit the recorded verdict covers. */
+  /**
+   * The outcome the run's review recorded: its label, whether it sent the change back, and
+   * whether it is a verdict recorded before reviews ended with outcomes.
+   */
+  review?: { label: string; sentBack: boolean; verdict?: true };
+  /** The commit the recorded review covers. */
   reviewedHeadSha?: string;
   durationMs?: number;
+}
+
+/** The animation shown while a review runs. */
+export interface ReviewStatusAnimation {
+  /** The animation; also the fallback for readers without a theme preference. */
+  url: string;
+  /** The same animation drawn for GitHub's dark theme, swapped in with `prefers-color-scheme`. */
+  darkUrl?: string;
+  /** A still version for readers who ask for reduced motion. One file, so it has to read on every theme. */
+  stillUrl?: string;
+  /** Display width in CSS pixels. */
+  width: number;
 }
 
 export interface ReviewStatusView {
@@ -48,10 +66,7 @@ export interface ReviewStatusView {
   reviewerName: string;
   /** `owner/name` of the pull request's repository, used to link the commit in the footer. */
   repository?: string;
-  /** The animation shown while reviewing; also the fallback for readers without a theme preference. */
-  gifUrl: string;
-  /** The same animation drawn for GitHub's dark theme, swapped in with `prefers-color-scheme`. */
-  gifDarkUrl?: string;
+  animation: ReviewStatusAnimation;
 }
 
 const PHASE_RANK: Record<ReviewStatusPhase, number> = {
@@ -105,6 +120,7 @@ export function parseReviewStatusState(body: string | null | undefined): ReviewS
     ...(isTimestamp(value.startedAt) ? { startedAt: value.startedAt } : {}),
     ...(typeof value.head === 'string' && COMMIT_SHA.test(value.head) ? { head: value.head } : {}),
     ...(isSessionUrl(value.session) ? { session: value.session } : {}),
+    ...(typeof value.checkHead === 'string' && COMMIT_SHA.test(value.checkHead) ? { checkHead: value.checkHead } : {}),
   };
 }
 
@@ -170,10 +186,19 @@ function finalHeading(view: ReviewStatusView): string {
   const { phase } = view.state;
   if (phase === 'failed') return '### ❌ Review failed';
   if (phase === 'cancelled') return '### ⏹️ Review cancelled';
-  const verdict = view.stats?.verdict;
-  if (verdict === 'approve') return '### ✅ Review complete: approved';
-  if (verdict === 'request changes') return '### 🔁 Review complete: changes requested';
-  return '### ☑️ Review finished';
+  const review = view.stats?.review;
+  if (!review) return '### ☑️ Review finished';
+  // A verdict recorded before reviews ended with outcomes is named as it always was.
+  const words = review.verdict ? (review.sentBack ? 'changes requested' : 'approved') : sentenceCase(review.label);
+  return `### ${review.sentBack ? '🔁' : '✅'} Review complete: ${words}`;
+}
+
+/** "Changes requested" reads "changes requested" mid-sentence; "QA passed" keeps its acronym. */
+function sentenceCase(label: string): string {
+  const second = label.charAt(1);
+  return second && second === second.toUpperCase() && second !== second.toLowerCase()
+    ? label
+    : `${label.charAt(0).toLowerCase()}${label.slice(1)}`;
 }
 
 const REPOSITORY_SLUG = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
@@ -195,60 +220,63 @@ function footer(view: ReviewStatusView): string[] {
   const parts: string[] = [];
   const final = state.phase === 'completed' || state.phase === 'failed' || state.phase === 'cancelled';
   if (final) {
-    if (stats.reviewedHeadSha && stats.verdict && state.phase === 'completed')
+    if (stats.reviewedHeadSha && stats.review && state.phase === 'completed')
       parts.push(`Reviewed ${commitLink(stats.reviewedHeadSha, view.repository)}`);
     else if (state.head) parts.push(`Started on ${commitLink(state.head, view.repository)}`);
     if (stats.durationMs !== undefined) parts.push(`took ${formatDuration(stats.durationMs)}`);
   }
   if (state.session) parts.push(`[Factory session](${state.session})`);
   if (parts.length === 0) return [];
-  const line = parts.join(' · ');
+  const line = parts.join(', ');
   return ['', `<sub>${line.charAt(0).toUpperCase()}${line.slice(1)}</sub>`];
 }
 
-export function gifAltText(reviewerName: string): string {
-  return `Animated ASCII factory with smoke puffing from its chimneys: ${reviewerName} is reviewing this pull request`;
+export function animationAltText(reviewerName: string): string {
+  return `Animated drawing of a factory at work: ${reviewerName} is reviewing this pull request`;
 }
 
 function htmlAttribute(value: string): string {
   return value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-/** Display width for the 468px-wide animation; GitHub keeps the aspect ratio when only the width is set. */
-const ANIMATION_WIDTH = 360;
-
-/** The reviewing animation, matched to the reader's GitHub theme when a dark variant is configured. */
-function animation(view: ReviewStatusView): string[] {
-  const img = `<img src="${htmlAttribute(view.gifUrl)}" alt="${htmlAttribute(gifAltText(view.reviewerName))}" width="${ANIMATION_WIDTH}">`;
-  if (!view.gifDarkUrl) return [img];
-  return [
-    '<picture>',
-    `  <source media="(prefers-color-scheme: dark)" srcset="${htmlAttribute(view.gifDarkUrl)}">`,
-    `  <source media="(prefers-color-scheme: light)" srcset="${htmlAttribute(view.gifUrl)}">`,
-    `  ${img}`,
-    '</picture>',
-  ];
+/**
+ * The reviewing animation in the reader's GitHub theme, still for readers who ask for reduced motion. Only the width is
+ * set, so GitHub keeps the aspect ratio of any image.
+ */
+function animation({ animation: image, reviewerName }: ReviewStatusView): string[] {
+  const sources = [
+    // One still for every theme: for a reader who set GitHub to one theme, its script replaces the whole `media` of a
+    // source that names a color scheme, which would drop the motion condition.
+    ['(prefers-reduced-motion: reduce)', image.stillUrl],
+    ['(prefers-color-scheme: dark)', image.darkUrl],
+    ['(prefers-color-scheme: light)', image.darkUrl && image.url],
+  ].flatMap(([media, url]) => (url ? [`  <source media="${media}" srcset="${htmlAttribute(url)}">`] : []));
+  const img = `<img src="${htmlAttribute(image.url)}" alt="${htmlAttribute(animationAltText(reviewerName))}" width="${image.width}">`;
+  return sources.length > 0 ? ['<picture>', ...sources, `  ${img}`, '</picture>'] : [img];
 }
 
-type AlertType = 'NOTE' | 'TIP' | 'IMPORTANT' | 'WARNING' | 'CAUTION';
+type AlertType = 'TIP' | 'IMPORTANT' | 'WARNING' | 'CAUTION';
 
-/** The GitHub alert that colors each status: blue while waiting or running, green for approval, purple for a result to act on, yellow for a retry or cancellation, red for a failure. */
-function alertType(view: ReviewStatusView): AlertType {
+/**
+ * The GitHub alert that colors a status that needs attention: green for approval, purple for a result to act on, yellow
+ * for a retry or cancellation, red for a failure. Waiting and running get none: a note only adds a box.
+ */
+function alertType(view: ReviewStatusView): AlertType | undefined {
   switch (view.state.phase) {
     case 'queued':
     case 'reviewing':
-      return 'NOTE';
+      return undefined;
     case 'retrying':
     case 'cancelled':
       return 'WARNING';
     case 'failed':
       return 'CAUTION';
     case 'completed':
-      return view.stats?.verdict === 'approve' ? 'TIP' : 'IMPORTANT';
+      return view.stats?.review && !view.stats.review.sentBack ? 'TIP' : 'IMPORTANT';
   }
 }
 
-/** The status content for one lifecycle step, before it is wrapped in its alert. */
+/** The status content for one lifecycle step, before any alert around it. */
 function statusLines(view: ReviewStatusView): string[] {
   const { state, reviewerName } = view;
   switch (state.phase) {
@@ -268,19 +296,24 @@ function statusLines(view: ReviewStatusView): string[] {
     case 'reviewing': {
       const since = state.startedAt ? ` since ${state.startedAt.replace(/\.\d+Z$/, 'Z')}` : '';
       const head = state.head ? ` on \`${shortSha(state.head)}\`` : '';
+      // GitHub centers what is inside the div, and the blank lines keep the markdown in it working.
       return [
+        '<div align="center">',
+        '',
         '### Reviewing…',
         '',
         ...animation(view),
         '',
         `${reviewerName} is reviewing this pull request${head}${since}. This comment updates when the review finishes.`,
         ...footer(view),
+        '',
+        '</div>',
       ];
     }
     case 'completed':
       return [
         finalHeading(view),
-        ...(view.stats?.verdict ? [] : ['', 'The review run ended without recording a verdict for this pass.']),
+        ...(view.stats?.review ? [] : ['', 'The review run ended without reporting an outcome for this pass.']),
         ...footer(view),
       ];
     case 'failed':
@@ -302,8 +335,10 @@ function statusLines(view: ReviewStatusView): string[] {
   }
 }
 
-/** The whole comment body for one lifecycle step: the hidden markers, then the status inside a GitHub alert. */
+/** The whole comment body for one lifecycle step: the hidden markers, then the status, in a GitHub alert if it needs one. */
 export function renderReviewStatusComment(view: ReviewStatusView): string {
-  const quoted = statusLines(view).map(line => (line ? `> ${line}` : '>'));
-  return `${[REVIEW_STATUS_COMMENT_MARKER, stateLine(view.state), `> [!${alertType(view)}]`, ...quoted].join('\n')}\n`;
+  const alert = alertType(view);
+  const lines = statusLines(view);
+  const visible = alert ? [`> [!${alert}]`, ...lines.map(line => (line ? `> ${line}` : '>'))] : ['', ...lines];
+  return `${[REVIEW_STATUS_COMMENT_MARKER, stateLine(view.state), ...visible].join('\n')}\n`;
 }

@@ -265,7 +265,7 @@ describe('Agent.abortRunStream without a thread', () => {
     const firstOptions = runtime.prepareRunOptions({ runId, abortSignal: firstCaller.signal }, pubsub);
     const secondOptions = runtime.prepareRunOptions({ runId }, pubsub);
 
-    runtime.releaseThreadRunReservation(runId, pubsub, undefined, firstOptions.abortSignal);
+    runtime.releaseThreadRunReservation(runId, pubsub, { expectedAbortSignal: firstOptions.abortSignal });
     firstCaller.abort();
 
     expect(firstOptions.abortSignal?.aborted).toBe(false);

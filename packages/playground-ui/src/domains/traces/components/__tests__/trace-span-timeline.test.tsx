@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { getSpanTimingLayout } from '../../utils/span-timing';
 import { formatHierarchicalSpans } from '../format-hierarchical-spans';
+import type { SpanRowContext } from '../span-rows';
 import { TraceSpanTimeline } from '../trace-span-timeline';
 import type { TraceStreamingTimings } from '../trace-span-timeline';
 import { nestedSpanFixture } from './fixtures/trace-spans';
@@ -32,12 +33,14 @@ function Harness({
   revealSpanId,
   featuredSpanIds,
   streamingTimings,
+  renderTrailing,
 }: {
   initialExpanded?: string[];
   onSpanClick?: (id: string) => void;
   revealSpanId?: string;
   featuredSpanIds?: string[];
   streamingTimings?: TraceStreamingTimings;
+  renderTrailing?: (ctx: SpanRowContext) => React.ReactNode;
 }) {
   const [expandedSpanIds, setExpandedSpanIds] = useState<string[]>(initialExpanded);
   return (
@@ -49,6 +52,7 @@ function Harness({
       revealSpanId={revealSpanId}
       featuredSpanIds={featuredSpanIds}
       streamingTimings={streamingTimings}
+      renderTrailing={renderTrailing}
     />
   );
 }
@@ -208,6 +212,53 @@ describe('TraceSpanTimeline', () => {
       render(<Harness streamingTimings={{ startedAt, timeToFirstChunkMs: null, timeToFirstTokenMs: null }} />);
 
       expect(screen.queryByRole('button', { name: 'Metrics' })).toBeNull();
+    });
+  });
+
+  describe('with a trailing cell', () => {
+    const renderTrailing = (ctx: SpanRowContext) => <span>{`cost ${ctx.span.id}`}</span>;
+
+    it("shows the host's cell at the end of each row, inside the row it belongs to", () => {
+      render(<Harness initialExpanded={['root']} renderTrailing={renderTrailing} />);
+
+      // The row element carries the hover and selection background, so the cell must sit inside it, after the bar.
+      const childRow = screen.getByLabelText('View details for span weather tool');
+      const cell = within(childRow).getByText('cost child');
+      const bar = within(childRow).getByTestId('span-timeline-bar');
+      expect(bar.compareDocumentPosition(cell) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      within(screen.getByLabelText('View details for span agent run')).getByText('cost root');
+    });
+
+    it('selects the span when its trailing cell is clicked', () => {
+      const onSpanClick = vi.fn();
+      render(<Harness initialExpanded={['root']} renderTrailing={renderTrailing} onSpanClick={onSpanClick} />);
+
+      fireEvent.click(screen.getByText('cost child'));
+
+      expect(onSpanClick).toHaveBeenCalledTimes(1);
+      expect(onSpanClick).toHaveBeenCalledWith('child');
+    });
+
+    it('keeps a trailing render of several nodes in one cell at the end of its row', () => {
+      render(
+        <TraceSpanTimeline
+          hierarchicalSpans={hierarchicalSpans}
+          onSpanClick={() => {}}
+          expandedSpanIds={['root']}
+          renderTrailing={ctx => (
+            <>
+              <span>cost</span>
+              <span>{`$${ctx.depth + 1}`}</span>
+            </>
+          )}
+        />,
+      );
+
+      // Each child of the row is one cell of the grid: the name, the bar, then the trailing cell. Nodes placed as cells of
+      // their own would wrap past the trailing column, under the span name.
+      const row = screen.getByLabelText('View details for span weather tool');
+      expect(row.children).toHaveLength(3);
+      expect(row.lastElementChild?.textContent).toBe('cost$2');
     });
   });
 

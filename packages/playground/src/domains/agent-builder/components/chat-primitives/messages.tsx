@@ -13,12 +13,12 @@ import { Card, CardContent } from '@mastra/playground-ui/components/Card';
 import { Code } from '@mastra/playground-ui/components/Code';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@mastra/playground-ui/components/Collapsible';
 import { InlineCode } from '@mastra/playground-ui/components/InlineCode';
-import { MarkdownRenderer } from '@mastra/playground-ui/components/MarkdownRenderer';
 import { Message } from '@mastra/playground-ui/components/Message';
 import { Notice } from '@mastra/playground-ui/components/Notice';
 import { Skeleton } from '@mastra/playground-ui/components/Skeleton';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import type { MessageMetadata } from '@mastra/playground-ui/domains/chat';
+import { MessageProse } from '@mastra/playground-ui/domains/chat/messages/renderers/message-prose';
 import { MessageText } from '@mastra/playground-ui/domains/chat/messages/renderers/message-text';
 import {
   WarningStatusRenderer,
@@ -218,7 +218,9 @@ export const MessageRow = ({ message }: MessageRowProps) => {
   const metadata = message.content.metadata;
 
   const renderers: MessageRenderers = {
-    Text: part => <Txtmessage txt={part.text ?? ''} role={displayRole} metadata={metadata} />,
+    Text: part => (
+      <Txtmessage txt={part.text ?? ''} role={displayRole} metadata={metadata} streaming={part.state === 'streaming'} />
+    ),
     Reasoning: part => {
       const state = 'state' in part ? part.state : undefined;
       if (state !== 'streaming') return null;
@@ -260,15 +262,17 @@ export const Txtmessage = ({
   txt,
   role,
   metadata,
+  streaming,
 }: {
   txt: string;
   role: MastraDBMessage['role'] | null;
   metadata?: MessageMetadata;
+  streaming: boolean;
 }) => {
   if (role === 'user') {
     return (
       <Message from="user" flush>
-        <MarkdownRenderer>{txt}</MarkdownRenderer>
+        <MessageProse text={txt} />
       </Message>
     );
   }
@@ -276,7 +280,7 @@ export const Txtmessage = ({
   if (role === 'assistant' || role === 'system') {
     return (
       <Message from="assistant" flush className="max-w-[80%]">
-        <MessageText text={txt} metadata={metadata} externalLinkTarget={role === 'assistant' ? 'window' : undefined} />
+        <MessageText text={txt} metadata={metadata} streaming={streaming} />
       </Message>
     );
   }

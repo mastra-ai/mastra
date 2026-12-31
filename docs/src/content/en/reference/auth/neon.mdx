@@ -56,72 +56,72 @@ The `MastraAuthNeon` constructor accepts an optional `MastraAuthNeonOptions` obj
 
 <PropertiesTable
   content={[
-  {
-    name: 'baseUrl?',
-    type: 'string',
-    description:
-      'Neon Auth URL, including the database path (for example /neondb/auth). Falls back to the NEON_AUTH_BASE_URL environment variable. Trailing slashes are removed. The JWT issuer and audience must equal the origin of this URL.',
-  },
-  {
-    name: 'jwksUrl?',
-    type: 'string',
-    description:
-      'JWKS endpoint used to verify bearer tokens. Falls back to NEON_AUTH_JWKS_URL, then <baseUrl>/.well-known/jwks.json.',
-  },
-  {
-    name: 'sessionCookieName?',
-    type: 'string',
-    description: 'Name of the Neon Auth session cookie. Defaults to __Secure-neon-auth.session_token.',
-  },
-  {
-    name: 'signUpEnabled?',
-    type: 'boolean',
-    description:
-      'Whether credentials-based sign-up is enabled. When false, signUp() throws and no Neon Auth account is created. Defaults to true.',
-  },
-  {
-    name: 'name?',
-    type: 'string',
-    description: 'Provider name. Defaults to neon.',
-  },
-  {
-    name: 'authorizeUser?',
-    type: 'AuthorizeUserFn<NeonAuthUser>',
-    description: 'Custom authorization function called after authentication.',
-  },
-  {
-    name: 'mapUserToResourceId?',
-    type: '(user: NeonAuthUser) => string | undefined | null',
-    description: 'Maps an authenticated user to a Mastra memory resource ID.',
-  },
-  {
-    name: 'protected?',
-    type: "MastraAuthConfig['protected']",
-    description: 'Routes that require authentication.',
-  },
-  {
-    name: 'public?',
-    type: "MastraAuthConfig['public']",
-    description: 'Routes that do not require authentication.',
-  },
-]}
+    {
+      name: 'baseUrl?',
+      type: 'string',
+      description:
+        'Neon Auth URL, including the database path (for example /neondb/auth). Falls back to the NEON_AUTH_BASE_URL environment variable. Trailing slashes are removed. The JWT issuer and audience must equal the origin of this URL.',
+    },
+    {
+      name: 'jwksUrl?',
+      type: 'string',
+      description:
+        'JWKS endpoint used to verify bearer tokens. Falls back to NEON_AUTH_JWKS_URL, then <baseUrl>/.well-known/jwks.json.',
+    },
+    {
+      name: 'sessionCookieName?',
+      type: 'string',
+      description: 'Name of the Neon Auth session cookie. Defaults to __Secure-neon-auth.session_token.',
+    },
+    {
+      name: 'signUpEnabled?',
+      type: 'boolean',
+      description:
+        'Whether credentials-based sign-up is enabled. When false, signUp() throws and no Neon Auth account is created. Defaults to true.',
+    },
+    {
+      name: 'name?',
+      type: 'string',
+      description: 'Provider name. Defaults to neon.',
+    },
+    {
+      name: 'authorizeUser?',
+      type: 'AuthorizeUserFn<NeonAuthUser>',
+      description: 'Custom authorization function called after authentication.',
+    },
+    {
+      name: 'mapUserToResourceId?',
+      type: '(user: NeonAuthUser) => string | undefined | null',
+      description: 'Maps an authenticated user to a Mastra memory resource ID.',
+    },
+    {
+      name: 'protected?',
+      type: "MastraAuthConfig['protected']",
+      description: 'Routes that require authentication.',
+    },
+    {
+      name: 'public?',
+      type: "MastraAuthConfig['public']",
+      description: 'Routes that do not require authentication.',
+    },
+  ]}
 />
 
 ### Environment variables
 
 <PropertiesTable
   content={[
-  {
-    name: 'NEON_AUTH_BASE_URL',
-    type: 'string',
-    description: 'Default Neon Auth service URL when baseUrl is not passed to the constructor.',
-  },
-  {
-    name: 'NEON_AUTH_JWKS_URL',
-    type: 'string',
-    description: 'Default JWKS endpoint when jwksUrl is not passed to the constructor.',
-  },
-]}
+    {
+      name: 'NEON_AUTH_BASE_URL',
+      type: 'string',
+      description: 'Default Neon Auth service URL when baseUrl is not passed to the constructor.',
+    },
+    {
+      name: 'NEON_AUTH_JWKS_URL',
+      type: 'string',
+      description: 'Default JWKS endpoint when jwksUrl is not passed to the constructor.',
+    },
+  ]}
 />
 
 ### Authentication methods
@@ -215,36 +215,36 @@ The `MastraRBACNeon` constructor accepts a `MastraRBACNeonOptions` object.
 
 <PropertiesTable
   content={[
-  {
-    name: 'roleMapping',
-    type: 'RoleMapping',
-    description:
-      'Maps Neon Auth role names to Mastra permission patterns. Use _default to define permissions for unmapped roles.',
-    isOptional: false,
-  },
-  {
-    name: 'baseUrl?',
-    type: 'string',
-    description:
-      'Neon Auth URL. Falls back to the NEON_AUTH_BASE_URL environment variable. Trailing slashes are removed.',
-  },
-  {
-    name: 'organizationId?',
-    type: 'string',
-    description: 'Organization whose membership role is used. Defaults to the active organization of the session.',
-  },
-  {
-    name: 'getUserRoles?',
-    type: '(user: NeonAuthUser) => Promise<string[]> | string[]',
-    description:
-      'Custom function that returns role names for a user. Use it to assign roles to bearer JWT requests, which carry no organization roles.',
-  },
-  {
-    name: 'cache?',
-    type: '{ ttlMs?: number; maxSize?: number }',
-    description: 'Role lookup cache configuration. The defaults are 60,000 ms and 1,000 entries.',
-  },
-]}
+    {
+      name: 'roleMapping',
+      type: 'RoleMapping',
+      description:
+        'Maps Neon Auth role names to Mastra permission patterns. Use _default to define permissions for unmapped roles.',
+      isOptional: false,
+    },
+    {
+      name: 'baseUrl?',
+      type: 'string',
+      description:
+        'Neon Auth URL. Falls back to the NEON_AUTH_BASE_URL environment variable. Trailing slashes are removed.',
+    },
+    {
+      name: 'organizationId?',
+      type: 'string',
+      description: 'Organization whose membership role is used. Defaults to the active organization of the session.',
+    },
+    {
+      name: 'getUserRoles?',
+      type: '(user: NeonAuthUser) => Promise<string[]> | string[]',
+      description:
+        'Custom function that returns role names for a user. Use it to assign roles to bearer JWT requests, which carry no organization roles.',
+    },
+    {
+      name: 'cache?',
+      type: '{ ttlMs?: number; maxSize?: number }',
+      description: 'Role lookup cache configuration. The defaults are 60,000 ms and 1,000 entries.',
+    },
+  ]}
 />
 
 ### Methods

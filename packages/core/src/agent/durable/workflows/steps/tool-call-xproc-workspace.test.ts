@@ -28,6 +28,9 @@ vi.mock('../../utils/resolve-runtime', async () => ({
   resolveTool: vi.fn().mockReturnValue(undefined),
   toolRequiresApproval: vi.fn().mockResolvedValue(false),
   rebuildRunToolsFromMastra: vi.fn(),
+  restoreWorkerApprovalPolicy: (
+    await vi.importActual<typeof import('../../utils/resolve-runtime')>('../../utils/resolve-runtime')
+  ).restoreWorkerApprovalPolicy,
 }));
 
 vi.mock('../../stream-adapter', () => ({

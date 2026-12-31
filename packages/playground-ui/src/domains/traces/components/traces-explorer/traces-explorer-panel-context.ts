@@ -1,7 +1,4 @@
 import { createContext, useContext } from 'react';
-import type { DataPanelDrawerProps } from '@/ds/components/DataPanel';
-
-export type PanelSize = NonNullable<DataPanelDrawerProps['size']>;
 
 /** The trace's whole thread, stacked above the trace drawer once the reader opens it. */
 export type TracesExplorerPanelThread = {
@@ -28,8 +25,8 @@ export type TracesExplorerPanelContextValue = {
   openThread: (threadId: string) => void;
   datasetDialog: TracesExplorerPanelDatasetDialog;
   openDatasetDialog: (args: { traceId: string; rootSpanId: string | undefined }) => void;
-  /** Drawer width: agent traces leave room for the Messages column, and an open span takes one more size. */
-  size: PanelSize;
+  /** Drawer width as CSS: fits the trace's header, and widens while a span is open beside the span tree. */
+  width: string;
   /** The score drawer stacks above the thread when the thread is open. */
   scoreDepth: 2 | 3;
 };

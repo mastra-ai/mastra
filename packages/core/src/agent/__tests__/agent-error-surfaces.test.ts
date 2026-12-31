@@ -1010,4 +1010,83 @@ describe('agent error surfaces', () => {
       expect(result.error).toBeUndefined();
     });
   });
+
+  describe('memory save failure (#33070)', () => {
+    it('calls onError once when the memory save after the model finishes throws', async () => {
+      const mockMemory = new MockMemory();
+      const store = await mockMemory.storage.getStore('memory');
+      store!.saveMessages = async () => {
+        throw new Error('SAVE-FAILED');
+      };
+      const agent = new Agent({
+        id: 'save-failure-agent',
+        name: 'Save Failure Agent',
+        instructions: 'test',
+        model: new MockLanguageModelV2({
+          doStream: async () => ({
+            rawCall: { rawPrompt: null, rawSettings: {} },
+            warnings: [],
+            stream: convertArrayToReadableStream([
+              { type: 'stream-start', warnings: [] },
+              { type: 'text-start', id: 't1' },
+              { type: 'text-delta', id: 't1', delta: 'hello-reply' },
+              { type: 'text-end', id: 't1' },
+              { type: 'finish', finishReason: 'stop', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } },
+            ]),
+          }),
+        }),
+        memory: mockMemory,
+      });
+      const onError = vi.fn();
+      const result = await agent.stream('Hello', {
+        memory: { thread: 'save-failure-thread', resource: 'user' },
+        onError,
+      });
+      await result.consumeStream();
+      await vi.waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
+      expect(String(onError.mock.calls[0]![0].error?.message ?? onError.mock.calls[0]![0].error)).toContain(
+        'SAVE-FAILED',
+      );
+      expect(result.error?.message).toContain('SAVE-FAILED');
+    });
+    it('keeps the save failure when the onError callback itself rejects', async () => {
+      const mockMemory = new MockMemory();
+      const store = await mockMemory.storage.getStore('memory');
+      store!.saveMessages = async () => {
+        throw new Error('SAVE-FAILED');
+      };
+      const agent = new Agent({
+        id: 'save-failure-agent',
+        name: 'Save Failure Agent',
+        instructions: 'test',
+        model: new MockLanguageModelV2({
+          doStream: async () => ({
+            rawCall: { rawPrompt: null, rawSettings: {} },
+            warnings: [],
+            stream: convertArrayToReadableStream([
+              { type: 'stream-start', warnings: [] },
+              { type: 'text-start', id: 't1' },
+              { type: 'text-delta', id: 't1', delta: 'hello-reply' },
+              { type: 'text-end', id: 't1' },
+              { type: 'finish', finishReason: 'stop', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } },
+            ]),
+          }),
+        }),
+        memory: mockMemory,
+      });
+      const onError = vi.fn(async () => {
+        throw new Error('CALLBACK-FAILED');
+      });
+      const result = await agent.stream('Hello', {
+        memory: { thread: 'save-failure-thread-2', resource: 'user' },
+        onError,
+      });
+      await result.consumeStream();
+      await vi.waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
+      expect(String(onError.mock.calls[0]![0].error?.message ?? onError.mock.calls[0]![0].error)).toContain(
+        'SAVE-FAILED',
+      );
+      expect(result.error?.message).toContain('SAVE-FAILED');
+    });
+  });
 });

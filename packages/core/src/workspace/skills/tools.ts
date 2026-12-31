@@ -22,6 +22,7 @@ import {
   contentMediaType,
   isUtf8Text,
   mediaToModelOutput,
+  oversizedImage,
 } from '../tools/media';
 import { startSkillSpan } from '../tools/tracing';
 import type { Skill, SkillsContext, WorkspaceSkills } from './types';
@@ -284,6 +285,10 @@ function createSkillReadTool(skills: WorkspaceSkills) {
             // The size cap applies to real media only; text under a media name stays readable below.
             if (bytes.length > DEFAULT_MAX_MEDIA_BYTES) {
               return `Binary file: ${fullPath} (${bytes.length} bytes)`;
+            }
+            const oversized = oversizedImage(bytes, mediaType);
+            if (oversized) {
+              return `Binary file: ${fullPath} (${bytes.length} bytes) — ${oversized.note}.`;
             }
             return {
               __workspaceMedia: true,

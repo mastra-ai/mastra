@@ -535,8 +535,9 @@ describe('memory-recalled messages in durable runs', () => {
       const { runId, toolCallId } = await streamUntilApproval(durableAgent, workflows);
       // Recalled history, plus the messages this run saved before suspending.
       expect(refIds(await outerSnapshot(workflows, runId), engine).sort()).toEqual(await expectedRefIds(storage));
-      // A suspended run may wait indefinitely, so it does not hold its rows in memory.
-      expect(runMessageRefs.peekRunMessageRefs(runId)).toBeUndefined();
+      // A suspended run may wait indefinitely, so it does not hold its rows in memory once it settled, which can
+      // follow the approval showing.
+      await vi.waitFor(() => expect(runMessageRefs.peekRunMessageRefs(runId)).toBeUndefined());
 
       const memoryStore = (await storage.getStore('memory'))!;
       await memoryStore.updateMessages({

@@ -25,6 +25,14 @@
     "zai-org/GLM-5.3-Flash"
   ],
   "reasoning": {
+    "Qwen/Qwen3.5-35B-A3B-FP8": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "budget_tokens"
+      }
+    ],
     "Qwen/Qwen3.8-27B": [
       {
         "type": "toggle"
@@ -35,24 +43,6 @@
       },
       {
         "type": "budget_tokens"
-      }
-    ],
-    "Qwen/Qwen3.5-35B-A3B-FP8": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "budget_tokens"
-      }
-    ],
-    "apertus-ai/Apertus-v1.5-8B": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "google/gemma-4-31B-it": [
-      {
-        "type": "toggle"
       }
     ],
     "deepseek-ai/DeepSeek-V4-Flash-0731": [
@@ -71,6 +61,16 @@
       },
       {
         "type": "budget_tokens"
+      }
+    ],
+    "apertus-ai/Apertus-v1.5-8B": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "google/gemma-4-31B-it": [
+      {
+        "type": "toggle"
       }
     ],
     "openai/gpt-oss-120b": [

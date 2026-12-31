@@ -10,6 +10,7 @@ import { loadCustomCommands } from '@mastra/code-sdk/utils/slash-command-loader'
 import type { AgentControllerEventListener } from '@mastra/core/agent-controller';
 import { reconcileChatBoundarySpacers } from './chat-boundary-reconciliation.js';
 import { isUserInvocable } from './commands/skill-filters.js';
+import { handleYoloCommand } from './commands/yolo.js';
 import { HeaderComponent } from './components/banner.js';
 import { IdleCounterComponent } from './components/idle-counter.js';
 import { keyHint } from './components/surface.js';
@@ -21,7 +22,7 @@ import { switchModeWithPack } from './model-packs/apply.js';
 import { isLocalOnlyCommand } from './runtime.js';
 import type { TUIState } from './state.js';
 import { updateStatusLine } from './status-line.js';
-import { theme } from './theme.js';
+import { getThemeGeneration, theme } from './theme.js';
 import { isEventRoutedToCurrentThread } from './thread-routing.js';
 import { isKnowledgeEnabled } from './utils/experimental-features.js';
 
@@ -185,9 +186,11 @@ export function setupKeyboardShortcuts(
 
   // Ctrl+Y - toggle YOLO mode
   state.editor.onAction('toggleYolo', () => {
-    const current = (state.session.state.get() as any)?.yolo === true;
-    void state.session.state.set({ yolo: !current } as any);
-    showInfo(state, current ? 'YOLO mode off' : 'YOLO mode on');
+    void handleYoloCommand({
+      state,
+      showInfo: message => showInfo(state, message),
+      showError: message => showError(state, message),
+    });
   });
 
   // Enter - submit immediately. The submit handler decides whether active input
@@ -306,14 +309,14 @@ export function buildLayout(state: TUIState, refreshModelAuthStatus: () => Promi
         state.projectInfo.isWorktree ? `Worktree of: ${state.projectInfo.mainRepoPath}` : null,
       ].filter((line): line is string => Boolean(line));
 
-  const sep = theme.fg('dim', ' · ');
-  const hintParts: string[] = [];
-  if (state.controller.listModes().length > 1) {
-    hintParts.push(keyHint('shift+tab', 'cycle modes'));
-  }
-  hintParts.push(keyHint('/help', 'info & shortcuts'));
   // As many hints as fit on one row; narrow terminals drop the later ones instead of wrapping.
   const renderHints = (width: number): string[] => {
+    const sep = theme.fg('dim', ' · ');
+    const hintParts: string[] = [];
+    if (state.controller.listModes().length > 1) {
+      hintParts.push(keyHint('shift+tab', 'cycle modes'));
+    }
+    hintParts.push(keyHint('/help', 'info & shortcuts'));
     for (let count = hintParts.length; count > 0; count--) {
       const row = `  ${hintParts.slice(0, count).join(sep)}`;
       if (visibleWidth(row) <= width) return [row];
@@ -351,12 +354,14 @@ export function buildLayout(state: TUIState, refreshModelAuthStatus: () => Promi
   state.footer.addChild(state.memoryStatusLine);
   state.ui.addChild(state.footer);
   updateStatusLine(state);
-  // The status rows are laid out for one width; lay them out again when the terminal is resized.
+  // The status rows are laid out for one width and theme; lay them out again when either changes.
   let statusWidth = 0;
+  let statusThemeGeneration = getThemeGeneration();
   const renderFooter = state.footer.render.bind(state.footer);
   state.footer.render = (width: number) => {
-    if (width !== statusWidth) {
+    if (width !== statusWidth || getThemeGeneration() !== statusThemeGeneration) {
       statusWidth = width;
+      statusThemeGeneration = getThemeGeneration();
       updateStatusLine(state);
     }
     return renderFooter(width);
@@ -505,6 +510,10 @@ export function setupAutocomplete(state: TUIState): void {
           { value: 'clear', label: 'clear', description: 'Clear the current goal' },
           { value: 'judge', label: 'judge', description: 'Set the goal judge model and max attempts' },
         ].filter(command => command.value.startsWith(argumentPrefix.toLowerCase())),
+    },
+    {
+      name: 'trust',
+      description: 'Review or change trust for this folder',
     },
     {
       name: 'schedules',

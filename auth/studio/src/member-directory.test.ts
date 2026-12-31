@@ -209,6 +209,57 @@ describe('MastraAuthStudio member lookup', () => {
     expect(await auth.getUser('user_new')).toBeNull();
   });
 
+  it('answers access lookups from a member list at most a minute old', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const auth = createAuth();
+    expect(await auth.getCurrentMember('user_alice')).toEqual(expect.objectContaining({ role: 'member' }));
+    const requestsAfterFirstLookup = memberListRequests.length;
+
+    members[0] = { ...members[0]!, role: 'viewer' };
+    members.splice(1, 1);
+    advanceClock(59_000);
+    // Within the minute, the cached list answers.
+    expect(await auth.getCurrentMember('user_alice')).toEqual(expect.objectContaining({ role: 'member' }));
+    expect(memberListRequests).toHaveLength(requestsAfterFirstLookup);
+
+    advanceClock(1_000);
+    expect(await auth.getCurrentMember('user_alice')).toEqual(expect.objectContaining({ role: 'viewer' }));
+    expect(await auth.getCurrentMember('user_bob')).toBeNull();
+  });
+
+  it('fails an access lookup when the member list cannot be refreshed, rather than using a stale one', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const auth = createAuth();
+    await auth.getCurrentMember('user_alice');
+
+    failMemberList = true;
+    advanceClock(60_000);
+
+    await expect(auth.getCurrentMember('user_alice')).rejects.toThrow('Could not fetch the organization member list');
+    await expect(createAuth().getCurrentMember('user_alice')).rejects.toThrow();
+  });
+
+  it('waits ten seconds after a failed fetch before asking the shared API again for an access lookup', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const auth = createAuth();
+    failMemberList = true;
+    await expect(auth.getCurrentMember('user_alice')).rejects.toThrow();
+    const requestsAfterFailure = memberListRequests.length;
+
+    failMemberList = false;
+    advanceClock(9_000);
+    await expect(auth.getCurrentMember('user_alice')).rejects.toThrow();
+    expect(memberListRequests).toHaveLength(requestsAfterFailure);
+
+    advanceClock(1_000);
+    expect(await auth.getCurrentMember('user_alice')).toEqual(expect.objectContaining({ id: 'user_alice' }));
+  });
+
+  it('says whether it has a credential to list members with', () => {
+    expect(createAuth(null).canListMembers).toBe(false);
+    expect(createAuth().canListMembers).toBe(true);
+  });
+
   it('uses the deployment platform token from the environment', async () => {
     vi.stubEnv('MASTRA_PLATFORM_ACCESS_TOKEN', TOKEN);
     const auth = createAuth(null);

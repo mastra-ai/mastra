@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MarkdownRenderer } from './markdown-renderer';
 
@@ -19,7 +19,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe('Table export menu', () => {
+describe('Table CSV download', () => {
   describe('when Download CSV is selected for one table', () => {
     it('downloads just that table as plain cell values', async () => {
       const blobs: Blob[] = [];
@@ -40,17 +40,15 @@ describe('Table export menu', () => {
         downloads.push({ name: this.download, href: this.href, attached: this.isConnected });
       });
       render(
-        <MarkdownRenderer tableActions>
+        <MarkdownRenderer>
           {
             'Intro\n\n| Name | Value |\n| --- | --- |\n| **東京** | [Docs][d] and `code` |\n| ![Alt](https://example.com/image.png) | a\\|b |\n| short |\n| first | second | ignored |\n| Revenue[^note] | ![Reference image][image] |\n\nOther\n\n| Another |\n| --- |\n| not exported |\n\n[d]: https://example.com\n\n[^note]: Provisional estimate\n\n[image]: https://example.com/image.png'
           }
         </MarkdownRenderer>,
       );
-      expect(screen.queryByRole('menuitem', { name: 'Download CSV' })).toBeNull();
-      const [trigger] = screen.getAllByRole('button', { name: 'More table options' });
-      if (!trigger) throw new Error('Missing table menu');
-      fireEvent.click(trigger);
-      fireEvent.click(await screen.findByRole('menuitem', { name: 'Download CSV' }));
+      const [download] = screen.getAllByRole('button', { name: 'Download CSV' });
+      if (!download) throw new Error('Missing download button');
+      fireEvent.click(download);
       expect(createObjectURL).toHaveBeenCalledTimes(1);
       const [blob] = blobs;
       if (!blob) throw new Error('Missing download');
@@ -63,22 +61,6 @@ describe('Table export menu', () => {
       expect(downloads).toEqual([{ name: 'table.csv', href: 'blob:table-test', attached: true }]);
       expect(revokeObjectURL).toHaveBeenCalledWith('blob:table-test');
       expect(document.querySelector('a[download]')).toBeNull();
-      await waitFor(() => expect(screen.queryByRole('menuitem', { name: 'Download CSV' })).toBeNull());
-    });
-  });
-
-  describe('when a table is still streaming', () => {
-    it('disables both actions until the original table is complete', () => {
-      const text = '| Name |\n| --- |\n| unfinished';
-      const { rerender } = render(
-        <MarkdownRenderer tableActions streaming>
-          {text}
-        </MarkdownRenderer>,
-      );
-      expect(screen.getByRole<HTMLButtonElement>('button', { name: 'More table options' }).disabled).toBe(true);
-      expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Copy table as markdown' }).disabled).toBe(true);
-      rerender(<MarkdownRenderer tableActions>{text}</MarkdownRenderer>);
-      expect(screen.getByRole<HTMLButtonElement>('button', { name: 'More table options' }).disabled).toBe(false);
     });
   });
 });

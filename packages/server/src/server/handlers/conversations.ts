@@ -14,6 +14,7 @@ import { getAgentFromSystem } from './agents';
 import { handleError } from './error';
 import { mapMastraMessagesToConversationItems } from './responses.adapter';
 import { findConversationThreadAcrossAgents, getAgentMemoryStore } from './responses.storage';
+import { withServerOwnedThreadMetadata } from './server-owned-thread-metadata';
 import {
   authorizeMemoryThreadAccess,
   authorizeThreadBranchTree,
@@ -111,7 +112,12 @@ export const CREATE_CONVERSATION_ROUTE = createRoute({
           }
           // Creating with an existing id upserts the thread, so validate ownership of the existing one first.
           await validateThreadOwnership(existingThread, getEffectiveResourceId(requestContext, undefined));
-          const thread = await memory.createThread({ threadId, resourceId, title, metadata });
+          const thread = await memory.createThread({
+            threadId,
+            resourceId,
+            title,
+            metadata: withServerOwnedThreadMetadata(metadata, existingThread.metadata),
+          });
           return buildConversationObject({ thread: sanitizeThreadForResponse(thread) });
         }
         await enforceThreadAccess({
@@ -126,7 +132,7 @@ export const CREATE_CONVERSATION_ROUTE = createRoute({
             threadId,
             resourceId,
             title,
-            metadata,
+            metadata: withServerOwnedThreadMetadata(metadata),
           });
           return buildConversationObject({ thread: sanitizeThreadForResponse(thread) });
         } catch (error) {

@@ -2659,6 +2659,80 @@ describe('reflect()', () => {
     expect(getThreadOMMetadata(thread?.metadata)?.extracted).toMatchObject({ priority: 'high' });
   });
 
+  it('keeps thread metadata another writer saves while the Reflector is running', async () => {
+    await storage.saveThread({
+      thread: {
+        id: threadId,
+        resourceId: 'reflect-resource',
+        title: 'Reflect thread',
+        metadata: { custom: 'saved before the reflection' },
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      },
+    });
+    const reflectorModel = createMockReflectorModel(
+      `<observations>
+* Condensed: User discussed priority.
+</observations>
+<extracted-values>
+{"priority":"high"}
+</extracted-values>`,
+    );
+    let reflectorStarted!: () => void;
+    const reflectorCalled = new Promise<void>(resolve => (reflectorStarted = resolve));
+    let releaseReflector!: () => void;
+    const reflectorReleased = new Promise<void>(resolve => (releaseReflector = resolve));
+    const generate = reflectorModel.doGenerate.bind(reflectorModel);
+    vi.spyOn(reflectorModel, 'doGenerate').mockImplementation(async options => {
+      reflectorStarted();
+      await reflectorReleased;
+      return generate(options);
+    });
+    const stream = reflectorModel.doStream.bind(reflectorModel);
+    vi.spyOn(reflectorModel, 'doStream').mockImplementation(async options => {
+      reflectorStarted();
+      await reflectorReleased;
+      return stream(options);
+    });
+    const reflectOm = createOM(storage, {
+      reflectionExtract: [new Extractor({ name: 'Priority', instructions: 'Extract the current priority.' })],
+      reflectorModel,
+    });
+    await storage.saveMessages({ messages: createBulkMessages(10, threadId) });
+    await reflectOm.observe({ threadId });
+    expect(getThreadOMMetadata((await storage.getThreadById({ threadId }))?.metadata)?.currentTask).toBeTruthy();
+
+    const reflecting = reflectOm.reflect(threadId);
+    await reflectorCalled;
+    await storage.updateThreadMetadata({
+      id: threadId,
+      update: thread => {
+        const mastra = thread.metadata?.mastra;
+        return {
+          ...thread.metadata,
+          custom: 'saved by the app',
+          mastra: { ...(typeof mastra === 'object' ? mastra : {}), other: 'saved by another feature' },
+        };
+      },
+    });
+    // An observation that lands meanwhile moves the task on; the Reflector extracted no task of its own.
+    await storage.updateThreadMetadata({
+      id: threadId,
+      update: thread => setThreadOMMetadata(thread.metadata, { currentTask: 'Task from a later observation' }),
+    });
+    releaseReflector();
+    const result = await reflecting;
+
+    expect(result.reflected).toBe(true);
+    const metadata = (await storage.getThreadById({ threadId }))?.metadata;
+    expect(metadata?.custom).toBe('saved by the app');
+    expect(metadata?.mastra).toMatchObject({ other: 'saved by another feature' });
+    expect(getThreadOMMetadata(metadata)).toMatchObject({
+      currentTask: 'Task from a later observation',
+      extracted: { priority: 'high' },
+    });
+  });
+
   it('should preserve history across multiple reflections', async () => {
     await storage.saveMessages({ messages: createBulkMessages(10, threadId) });
     await om.observe({ threadId });

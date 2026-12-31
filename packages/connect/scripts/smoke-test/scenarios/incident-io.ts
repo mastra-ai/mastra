@@ -1,9 +1,16 @@
 import type { Scenario, ScenarioStep } from '../scenario.js';
 import { makeStep, errorMessage, requireTools, runReadBatch, probeTool } from '../scenario.js';
 
+/** incident.io names the list after the resource (`incidents`, `users`), so take the first list in the response. */
+function firstId(response: Record<string, unknown>): string | undefined {
+  const list = Object.values(response).find(Array.isArray) as Array<{ id?: string }> | undefined;
+  return list?.[0]?.id;
+}
+
 /**
- * Deep incident.io scenario: follow-up + action CRUD on an existing real
- * incident, plus the broad read-only catalog/incident/schedule/alert surface.
+ * Deep incident.io scenario: follow-up, action and attachment lifecycles on an
+ * existing real incident, plus the broad read-only catalog/incident/schedule/alert
+ * surface.
  *
  * Creating or transitioning real incidents / sending incident updates / sending
  * alerts drives paging and side effects, so those mutators are only probed with
@@ -12,7 +19,7 @@ import { makeStep, errorMessage, requireTools, runReadBatch, probeTool } from '.
  */
 export const incidentIoScenario: Scenario = {
   integrationId: 'incident-io',
-  summary: 'follow-up + action CRUD + full catalog/incident/schedule/alert surface',
+  summary: 'follow-up + action CRUD + attachment lifecycle + full catalog/incident/schedule/alert surface',
   async run({ tools, runId, call, log }) {
     const steps: ScenarioStep[] = [];
     const missing = requireTools(tools, [
@@ -26,8 +33,8 @@ export const incidentIoScenario: Scenario = {
     }
 
     // ---- pick an existing incident so we can hang follow-ups/actions on it ----
-    const incidents = await call<{ items?: Array<{ id?: string }> }>('incident_io_list_incidents', { page_size: 1 });
-    const incidentId = incidents.items?.[0]?.id;
+    const incidents = await call<Record<string, unknown>>('incident_io_list_incidents', { page_size: 1 });
+    const incidentId = firstId(incidents);
     if (!incidentId) {
       steps.push(makeStep('pick incident', 'incident_io_list_incidents', 'skip', 'No incidents visible to the token.'));
       return steps;
@@ -53,6 +60,14 @@ export const incidentIoScenario: Scenario = {
           ['incident_io_list_alerts', { page_size: 5 }],
           ['incident_io_list_alert_tags', { page_size: 5 }],
           ['incident_io_list_incident_alerts', { incident_id: incidentId, page_size: 5 }],
+          ['incident_io_list_incident_attachments', { incident_id: incidentId }],
+          ['incident_io_list_incident_relationships', { incident_id: incidentId, page_size: 5 }],
+          ['incident_io_list_incident_activity_log_entries', { incident_id: incidentId, page_size: 5 }],
+          ['incident_io_list_call_sessions', { incident_id: incidentId, page_size: 5 }],
+          ['incident_io_list_maintenance_windows', { page_size: 5 }],
+          ['incident_io_list_escalations', { incident_id: incidentId, page_size: 5 }],
+          ['incident_io_list_escalation_paths', { page_size: 5 }],
+          ['incident_io_list_status_pages', { page_size: 5 }],
           ['incident_io_list_incident_participants', { incident_id: incidentId }],
           ['incident_io_list_incident_participant_workloads', { incident_id: incidentId }],
           ['incident_io_list_incident_timeline_items', { incident_id: incidentId, page_size: 5 }],
@@ -65,7 +80,7 @@ export const incidentIoScenario: Scenario = {
     );
 
     // ---- single-entity reads: derive an ID from the broad lists where possible ----
-    type Listed = { items?: Array<{ id?: string }> };
+    type Listed = Record<string, unknown>;
     const safeList = async (id: string, input: unknown): Promise<Listed> => {
       try {
         return await call<Listed>(id, input);
@@ -97,16 +112,16 @@ export const incidentIoScenario: Scenario = {
       safeList('incident_io_list_alerts', { page_size: 1 }),
     ]);
 
-    const userId = users.items?.[0]?.id;
-    const teamId = teams.items?.[0]?.id;
-    const severityId = severities.items?.[0]?.id;
-    const incidentStatusId = incidentStatuses.items?.[0]?.id;
-    const incidentTypeId = incidentTypes.items?.[0]?.id;
-    const incidentRoleId = incidentRoles.items?.[0]?.id;
-    const timestampId = timestamps.items?.[0]?.id;
-    const catalogTypeId = catalogTypes.items?.[0]?.id;
-    const scheduleId = schedules.items?.[0]?.id;
-    const alertId = alerts.items?.[0]?.id;
+    const userId = firstId(users);
+    const teamId = firstId(teams);
+    const severityId = firstId(severities);
+    const incidentStatusId = firstId(incidentStatuses);
+    const incidentTypeId = firstId(incidentTypes);
+    const incidentRoleId = firstId(incidentRoles);
+    const timestampId = firstId(timestamps);
+    const catalogTypeId = firstId(catalogTypes);
+    const scheduleId = firstId(schedules);
+    const alertId = firstId(alerts);
 
     const probeId = (id: string | undefined, fallback: string) => id ?? fallback;
 
@@ -281,9 +296,36 @@ export const incidentIoScenario: Scenario = {
       );
     }
 
+    const [callSessions, escalations, escalationPaths, statusPages] = await Promise.all([
+      safeList('incident_io_list_call_sessions', { incident_id: incidentId, page_size: 1 }),
+      safeList('incident_io_list_escalations', { page_size: 1 }),
+      safeList('incident_io_list_escalation_paths', { page_size: 1 }),
+      safeList('incident_io_list_status_pages', { page_size: 1 }),
+    ]);
+    const readAlertId = probeId(alertId, `alert-smoke-${runId}`);
+    const reads: Array<[string, Record<string, unknown>]> = [
+      ['incident_io_list_alert_notes', { alert_id: readAlertId }],
+      ['incident_io_get_alert_note', { id: `note-smoke-${runId}` }],
+      ['incident_io_list_alert_attachments', { alert_id: readAlertId }],
+      [
+        'incident_io_list_call_transcript_entries',
+        { call_session_id: probeId(firstId(callSessions), `call-smoke-${runId}`) },
+      ],
+      ['incident_io_get_escalation', { id: probeId(firstId(escalations), `escalation-smoke-${runId}`) }],
+      ['incident_io_get_escalation_path', { id: probeId(firstId(escalationPaths), `path-smoke-${runId}`) }],
+      [
+        'incident_io_list_status_page_incidents',
+        { status_page_id: probeId(firstId(statusPages), `status-page-smoke-${runId}`), page_size: 5 },
+      ],
+    ];
+    for (const [toolId, input] of reads) {
+      steps.push(await probeTool(call, tools, toolId.replace('incident_io_', '').replaceAll('_', ' '), toolId, input));
+    }
+
     // ---- action lifecycle tied to real incident ----
     let actionId: string | undefined;
-    if (tools['incident_io_create_action']) {
+    // Only create an action we can remove again, so a run never leaves one behind.
+    if (tools['incident_io_create_action'] && tools['incident_io_delete_action']) {
       try {
         const action = await call<{ action?: { id?: string }; id?: string }>('incident_io_create_action', {
           body: {
@@ -344,12 +386,94 @@ export const incidentIoScenario: Scenario = {
       );
     }
 
+    // ---- attachment lifecycle tied to real incident ----
+    let attachmentId: string | undefined;
+    // Only add a link we can remove again, so a run never leaves one on the incident.
+    if (tools['incident_io_create_incident_attachment'] && tools['incident_io_delete_incident_attachment']) {
+      try {
+        const created = await call<{ incident_attachment: { id: string } }>('incident_io_create_incident_attachment', {
+          body: {
+            incident_id: incidentId,
+            resource: {
+              resource_type: 'arbitrary_url',
+              url: `https://example.com/${runId}`,
+              title: `${runId} smoke link, safe to delete`,
+            },
+          },
+        });
+        attachmentId = created.incident_attachment.id;
+        steps.push(
+          makeStep('create incident attachment', 'incident_io_create_incident_attachment', 'pass', attachmentId),
+        );
+      } catch (error) {
+        steps.push(
+          makeStep('create incident attachment', 'incident_io_create_incident_attachment', 'fail', errorMessage(error)),
+        );
+      }
+    }
+    if (attachmentId && tools['incident_io_list_incident_attachments']) {
+      try {
+        const listed = await call<{ incident_attachments: Array<{ id: string }> }>(
+          'incident_io_list_incident_attachments',
+          { incident_id: incidentId },
+        );
+        const found = listed.incident_attachments.some(attachment => attachment.id === attachmentId);
+        steps.push(
+          makeStep(
+            'find created incident attachment',
+            'incident_io_list_incident_attachments',
+            found ? 'pass' : 'fail',
+            found ? undefined : `attachment ${attachmentId} missing from the incident`,
+          ),
+        );
+      } catch (error) {
+        steps.push(
+          makeStep(
+            'find created incident attachment',
+            'incident_io_list_incident_attachments',
+            'fail',
+            errorMessage(error),
+          ),
+        );
+      }
+    }
+    if (attachmentId && tools['incident_io_delete_incident_attachment']) {
+      try {
+        await call('incident_io_delete_incident_attachment', { id: attachmentId });
+        steps.push(makeStep('delete incident attachment', 'incident_io_delete_incident_attachment', 'pass'));
+      } catch (error) {
+        log.error(`Failed to delete smoke incident attachment ${attachmentId}`, errorMessage(error));
+        steps.push(
+          makeStep('delete incident attachment', 'incident_io_delete_incident_attachment', 'fail', errorMessage(error)),
+        );
+      }
+    } else if (tools['incident_io_delete_incident_attachment']) {
+      steps.push(
+        await probeTool(call, tools, 'delete incident attachment', 'incident_io_delete_incident_attachment', {
+          id: `attachment-smoke-${runId}`,
+        }),
+      );
+    }
+
     // ---- destructive mutators probed with synthetic IDs only ----
     // Never pass real incident or alert ids here: these endpoints rename
     // incidents, post updates that page responders, and resolve live alerts.
     // Synthetic ids make the API reject the request after routing.
     const syntheticIncidentId = `incident-smoke-${runId}`;
     const syntheticAlertId = `alert-smoke-${runId}`;
+    const writes: Array<[string, Record<string, unknown>]> = [
+      ['incident_io_create_alert_note', { body: { alert_id: syntheticAlertId, content: `${runId} smoke note` } }],
+      ['incident_io_update_alert_note', { id: `note-smoke-${runId}`, body: { content: `${runId} smoke note` } }],
+      ['incident_io_delete_alert_note', { id: `note-smoke-${runId}` }],
+      [
+        'incident_io_create_alert_attachment',
+        { body: { alert_id: syntheticAlertId, url: `https://example.com/${runId}` } },
+      ],
+      ['incident_io_delete_alert_attachment', { id: `attachment-smoke-${runId}` }],
+    ];
+    for (const [toolId, input] of writes) {
+      steps.push(await probeTool(call, tools, toolId.replace('incident_io_', '').replaceAll('_', ' '), toolId, input));
+    }
     if (tools['incident_io_create_incident']) {
       steps.push(
         await probeTool(call, tools, 'create incident', 'incident_io_create_incident', {
@@ -459,14 +583,14 @@ export const incidentIoScenario: Scenario = {
     // ---- follow-up lifecycle (unchanged) ----
     let followUpId: string | undefined;
     try {
-      const followUp = await call<{ id: string }>('incident_io_create_follow_up', {
+      const followUp = await call<{ follow_up: { id: string } }>('incident_io_create_follow_up', {
         body: {
           incident_id: incidentId,
           title: `${runId} smoke follow-up`,
           description: 'Automated @mastra/connect smoke test. Safe to delete.',
         },
       });
-      followUpId = followUp.id;
+      followUpId = followUp.follow_up.id;
       steps.push(makeStep('create follow-up', 'incident_io_create_follow_up', 'pass', followUpId));
     } catch (error) {
       steps.push(makeStep('create follow-up', 'incident_io_create_follow_up', 'fail', errorMessage(error)));

@@ -208,6 +208,7 @@ describe('create-mastra published binaries', () => {
     expect(entries).toEqual(
       [
         '.gitignore',
+        'AGENTS.md',
         'node_modules',
         'package.json',
         'pnpm-lock.yaml',
@@ -238,6 +239,9 @@ describe('create-mastra published binaries', () => {
     });
     expect(await readFile(join(emptyProject, 'src/mastra/index.ts'), 'utf8')).toBe(
       "import { Mastra } from '@mastra/core/mastra';\n\nexport const mastra = new Mastra({});\n",
+    );
+    expect(await readFile(join(emptyProject, 'AGENTS.md'), 'utf8')).toContain(
+      'node_modules/@mastra/<package>/dist/docs/',
     );
     expect(await getInstalledVersions(emptyProject)).toMatchObject({
       mastra: publishedVersions.mastra,

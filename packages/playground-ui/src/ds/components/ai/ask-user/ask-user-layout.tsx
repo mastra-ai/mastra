@@ -87,7 +87,7 @@ export const AskUserOptionRow = ({
       {control}
       <span className="grid gap-0.5">
         <span className="flex flex-wrap items-center gap-2">
-          <Txt as="span" variant="body" tone="ink">
+          <Txt as="span" variant="body-sm" tone="ink">
             {label}
           </Txt>
           {recommended ? (
@@ -134,7 +134,7 @@ export const AskUserOutput = ({ result, className, ...props }: AskUserOutputProp
     <Badge size="xs" variant={result.isError ? 'destructive' : 'success'} className="justify-self-start">
       {result.isError ? 'Error' : 'Answered'}
     </Badge>
-    <Txt as="p" variant="body" tone="ink" className={cn(result.isError && 'text-destructive-foreground')}>
+    <Txt as="p" variant="body-sm" tone="ink" className={cn(result.isError && 'text-destructive-foreground')}>
       {result.content}
     </Txt>
   </div>

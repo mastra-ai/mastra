@@ -22,8 +22,9 @@ import type {
 import type { StoredBoardsStorage, StoredIntakeRouteRecord } from '../storage/domains/boards/base.js';
 import type { Card } from '../storage/domains/work-items/base.js';
 import { cardRuleFacts } from './card-facts.js';
+import { REVIEW_CONTEXT } from './define-board.js';
 import type { BoardRegistry, InstalledBoard } from './registry.js';
-import { boardFlow, boardForWorkItem, hasPullRequest, isTerminalWorkItem } from './semantics.js';
+import { boardForWorkItem, hasPullRequest, isTerminalWorkItem, pullRequestReviewPhase } from './semantics.js';
 
 /** Reads a project's intake routes and intake order, and logs how intake decided each arrival. */
 export type IntakeRoutesReader = Pick<
@@ -132,12 +133,14 @@ function placementTakesCard(
   facts: RuleFacts,
   carriesPullRequest = false,
 ): boolean {
-  const flow = boardFlow(board);
-  const review = flow.pullRequestReview;
+  const review = pullRequestReviewPhase(board);
   if (!review) return true;
   if (facts['source.kind'] !== 'pull_request') {
-    // A board that reviews pull requests but builds nothing (the retired Review board) holds only them.
-    if (flow.build === undefined) return false;
+    // A board whose every working phase reviews (the retired Review board) holds only pull requests.
+    const makes = Object.values(board.phases).some(
+      phase => phase.kind === 'working' && phase.runner.context !== REVIEW_CONTEXT,
+    );
+    if (!makes) return false;
     return phase !== review || carriesPullRequest;
   }
   return phase === review || board.phaseKind(phase) !== 'working';
@@ -454,8 +457,7 @@ export function resolveEventRoute(
 /**
  * What a status event does to a card: `moves` it where a route sends it; `stays` when a route on
  * its board handles the event but none moves it anywhere new; `rule_default` when the
- * integration's own move (`fallback`, if any) applies because no route handles the event, or a
- * merge's or close's route didn't take the card; `ignored` when the event can't move a card in
+ * integration's own move (`fallback`, if any) applies because no route handles the event; `ignored` when the event can't move a card in
  * its state (a reopen of an unfinished card, a close of a finished one) or its board is gone.
  */
 export type EventMovePlan = { rules: EventRuleTrace[] } & (
@@ -490,21 +492,18 @@ export function planEventMove(
       rules: [],
     };
   }
-  // Only routes move a card on a pull request event that doesn't settle the pull request (opened,
-  // pushed to, review requested): the rule's own move just carries its message and re-entry when a
-  // route agrees with it. Merging, and closing a pull request's own card, keep the rule's move when
-  // no route takes the card, so disabling or narrowing a route never strands a merged card in
-  // review. A close of a pull request linked to an issue's card moves it only where a route says
-  // (the default asks for `pullRequest.working`), or, on a board with no route on the close, when
-  // the card works on that pull request: an outsider's linked pull request settles nothing.
+  // Only routes move a card on a pull request event: the rule's own move just carries its message
+  // and re-entry when a route agrees with it. Merges and closes propose no move of their own; one
+  // still carrying it (queued before they stopped) keeps it when no route takes the card.
   const settling = isPullRequestEvent(event.type) && SETTLING_PULL_REQUEST_EVENTS.has(event.type);
   const keepsRuleMove =
     settling && (event.type === 'pull_request.merged' || cardRuleFacts(item)['source.kind'] === 'pull_request');
   const defaulted = { outcome: 'rule_default' as const, phase: fallback?.stage ?? null };
   if (!routesHandleEvent(routes, event, board)) {
-    if (!isPullRequestEvent(event.type)) return { ...defaulted, rules: [] };
-    const fallsBack = keepsRuleMove || (settling && event.pullRequestWorking === true);
-    return fallsBack ? { ...defaulted, rules: [] } : { outcome: 'stays', rules: [] };
+    // With no move of the integration's own to keep, an event no route handles leaves the card put.
+    const fallsBack =
+      !isPullRequestEvent(event.type) || keepsRuleMove || (settling && event.pullRequestWorking === true);
+    return fallback && fallsBack ? { ...defaulted, rules: [] } : { outcome: 'stays', rules: [] };
   }
   const facts = { ...cardRuleFacts(item), ...(stage !== undefined ? { 'card.phase': stage } : {}) };
   const { move, rules } = traceEventRoute(

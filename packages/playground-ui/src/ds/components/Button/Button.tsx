@@ -61,6 +61,7 @@ export const buttonVariants = cva(
   cn(
     'inline-flex cursor-pointer items-center justify-center whitespace-nowrap [--button-radius:calc(infinity*1px)]',
     controlStateColorTransition,
+    '[&[aria-checked]]:transition-none [&[aria-pressed]]:transition-none',
     sharedFormElementDisabledStyle,
     'aria-disabled:pointer-events-none aria-disabled:cursor-not-allowed aria-disabled:text-muted-foreground',
     controlFocusBorderVisible,

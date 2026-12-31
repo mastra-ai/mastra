@@ -3,7 +3,7 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { Route, Routes } from 'react-router';
 import { describe, expect, it, vi } from 'vitest';
-import MCPsPage from '..';
+import MCPsPage from '../index';
 import {
   customPathServer,
   disabledByConfig,

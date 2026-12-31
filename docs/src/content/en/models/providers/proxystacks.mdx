@@ -7,7 +7,7 @@ description: "Browse ProxyStacks Relay model IDs, capabilities, context windows,
 
 # <img src="https://models.dev/logos/proxystacks.svg" alt="ProxyStacks Relay logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />ProxyStacks Relay
 
-Access 4 ProxyStacks Relay models through Mastra's model router. Authentication is handled automatically using the `RELAY_API_KEY` environment variable.
+Access 21 ProxyStacks Relay models through Mastra's model router. Authentication is handled automatically using the `RELAY_API_KEY` environment variable.
 
 Learn more in the [ProxyStacks Relay documentation](https://proxystacks.com/en/docs/opencode).
 
@@ -22,7 +22,7 @@ const agent = new Agent({
   id: "my-agent",
   name: "My Agent",
   instructions: "You are a helpful assistant",
-  model: "proxystacks/deepseek-v4.1-flash"
+  model: "proxystacks/claude-fable-5"
 });
 
 // Generate a response
@@ -46,6 +46,78 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
 <ProviderModelsTable
   models={[
   {
+    "model": "proxystacks/claude-fable-5",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 128000,
+    "inputCost": 5,
+    "outputCost": 25
+  },
+  {
+    "model": "proxystacks/claude-fable-5-1",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 128000,
+    "inputCost": 5,
+    "outputCost": 25
+  },
+  {
+    "model": "proxystacks/claude-haiku-5-5",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 128000,
+    "inputCost": 0.05,
+    "outputCost": 0.25
+  },
+  {
+    "model": "proxystacks/claude-opus-5-5",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 128000,
+    "inputCost": 2,
+    "outputCost": 10
+  },
+  {
+    "model": "proxystacks/claude-sonnet-5",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 128000,
+    "inputCost": 1,
+    "outputCost": 5
+  },
+  {
+    "model": "proxystacks/claude-sonnet-5-5",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 128000,
+    "inputCost": 1,
+    "outputCost": 5
+  },
+  {
     "model": "proxystacks/deepseek-v4.1-flash",
     "imageInput": true,
     "audioInput": false,
@@ -55,7 +127,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "contextWindow": 1048576,
     "maxOutput": 393216,
     "inputCost": 0.18,
-    "outputCost": 0.74
+    "outputCost": 0.72
   },
   {
     "model": "proxystacks/glm-5.3",
@@ -66,8 +138,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1000000,
     "maxOutput": 131072,
-    "inputCost": 0.78,
-    "outputCost": 2.86
+    "inputCost": 0.98,
+    "outputCost": 3.08
   },
   {
     "model": "proxystacks/glm-5.3-flash",
@@ -78,8 +150,128 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1000000,
     "maxOutput": 131072,
-    "inputCost": 0.0975,
-    "outputCost": 0.33
+    "inputCost": 0.105,
+    "outputCost": 0.35
+  },
+  {
+    "model": "proxystacks/gpt-5.4",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1050000,
+    "maxOutput": 128000,
+    "inputCost": 1.75,
+    "outputCost": 10.5
+  },
+  {
+    "model": "proxystacks/gpt-5.5",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1050000,
+    "maxOutput": 128000,
+    "inputCost": 3.5,
+    "outputCost": 21
+  },
+  {
+    "model": "proxystacks/gpt-5.6-luna",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1050000,
+    "maxOutput": 128000,
+    "inputCost": 0.14,
+    "outputCost": 0.84
+  },
+  {
+    "model": "proxystacks/gpt-5.6-sol",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1050000,
+    "maxOutput": 128000,
+    "inputCost": 2.8,
+    "outputCost": 14
+  },
+  {
+    "model": "proxystacks/gpt-5.6-terra",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1050000,
+    "maxOutput": 128000,
+    "inputCost": 1.4,
+    "outputCost": 8.4
+  },
+  {
+    "model": "proxystacks/gpt-6-astra",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1050000,
+    "maxOutput": 128000,
+    "inputCost": 7,
+    "outputCost": 35
+  },
+  {
+    "model": "proxystacks/gpt-6-luna",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1050000,
+    "maxOutput": 128000,
+    "inputCost": 0.07,
+    "outputCost": 0.35
+  },
+  {
+    "model": "proxystacks/gpt-6-sol",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1050000,
+    "maxOutput": 128000,
+    "inputCost": 1.4,
+    "outputCost": 7
+  },
+  {
+    "model": "proxystacks/gpt-6.1-sol",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1050000,
+    "maxOutput": 128000,
+    "inputCost": 1.4,
+    "outputCost": 7
+  },
+  {
+    "model": "proxystacks/kimi-k3",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 1048576,
+    "inputCost": 2.1,
+    "outputCost": 10.5
   },
   {
     "model": "proxystacks/kimi-k3.1-pro",
@@ -90,8 +282,20 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 1048576,
-    "inputCost": 1.6,
-    "outputCost": 8
+    "inputCost": 1.4,
+    "outputCost": 7
+  },
+  {
+    "model": "proxystacks/qwen4-max",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 262144,
+    "inputCost": 1.2,
+    "outputCost": 3.6
   }
 ]}
 />
@@ -111,7 +315,7 @@ const agent = new Agent({
   instructions: "You are a helpful assistant",
   model: {
     url: "https://proxystacks.com/v1",
-    id: "proxystacks/deepseek-v4.1-flash",
+    id: "proxystacks/claude-fable-5",
     apiKey: process.env.RELAY_API_KEY,
     headers: {
       "X-Custom-Header": "value"
@@ -132,8 +336,8 @@ const agent = new Agent({
   model: ({ requestContext }) => {
     const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
-      ? "proxystacks/kimi-k3.1-pro"
-      : "proxystacks/deepseek-v4.1-flash";
+      ? "proxystacks/qwen4-max"
+      : "proxystacks/claude-fable-5";
   }
 });
 ```

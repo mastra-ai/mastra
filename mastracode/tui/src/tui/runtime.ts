@@ -24,6 +24,8 @@ export type TuiSession = Pick<
   | 'respondToToolSuspension'
   | 'abort'
   | 'getCurrentRunId'
+  | 'getGrants'
+  | 'revokeCategoryGrant'
 > & {
   readonly identity: Pick<LocalSession['identity'], 'getResourceId' | 'getDefaultResourceId' | 'getId' | 'getOwnerId'>;
   readonly thread: Pick<
@@ -126,6 +128,7 @@ const LOCAL_ONLY_COMMANDS = new Set([
   'feedback',
   'observability',
   'goal',
+  'trust',
   'schedules',
   // These read the local checkout, local gh CLI, or local config — not the Factory sandbox.
   'diff',

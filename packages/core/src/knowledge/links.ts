@@ -11,7 +11,7 @@ import {
   knowledgeLinkRefKey,
   MAX_KNOWLEDGE_MOVE_PAGES,
   MAX_KNOWLEDGE_PAGE_BODY_LINKS,
-  MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH,
+  knowledgeLimits,
   MAX_KNOWLEDGE_PAGE_LIST_LIMIT,
   parseKnowledgePageRef,
 } from '../storage/domains/knowledge';
@@ -23,16 +23,36 @@ const FENCED_CODE = /^((`|~)\2{2,})[^\n]*\n[\s\S]*?(?:^\1\2*[ \t]*$|(?![\s\S]))/
 const INLINE_CODE = /(`+)[\s\S]*?\1/g;
 const LIST_PAGE = 100;
 
-/** The `[[ref]]`s in a markdown body outside code, trimmed, with how many times each appears. */
+/**
+ * The page ref a `[[…]]` link's inner text names, or none for a blank one. `\|` is a literal `|`; the
+ * first unescaped `|` ends the ref and starts the label, so a page whose key or name holds `|` is linked
+ * with each `|` escaped. A ref holding `|` is written back that way.
+ */
+function knowledgeLinkRef(inner: string): string | undefined {
+  const separator = inner.search(/(?<!\\)\|/);
+  return (separator < 0 ? inner : inner.slice(0, separator)).replace(/\\\|/g, '|').trim() || undefined;
+}
+
+/** A link's label: the text after its first unescaped `|`, as written, or '' when it has none. */
+function linkLabel(inner: string): string {
+  const separator = inner.search(/(?<!\\)\|/);
+  return separator < 0 ? '' : inner.slice(separator);
+}
+
+/**
+ * The `[[ref]]`s in a markdown body outside code, trimmed, with how many times each appears; at most
+ * {@link MAX_KNOWLEDGE_PAGE_BODY_LINKS} distinct refs.
+ */
 export function knowledgeBodyLinkRefs(body: string | undefined): Map<string, number> {
   const counts = new Map<string, number>();
   if (!body) return counts;
   const prose = body.replace(FENCED_CODE, '').replace(INLINE_CODE, '');
   for (const match of prose.matchAll(WIKILINK)) {
-    const ref = match[1]!.trim();
+    const ref = knowledgeLinkRef(match[1]!);
     if (!ref) continue;
-    if (!counts.has(ref) && counts.size >= MAX_KNOWLEDGE_PAGE_BODY_LINKS) continue;
-    counts.set(ref, (counts.get(ref) ?? 0) + 1);
+    const count = counts.get(ref);
+    if (count !== undefined) counts.set(ref, count + 1);
+    else if (counts.size < MAX_KNOWLEDGE_PAGE_BODY_LINKS) counts.set(ref, 1);
   }
   return counts;
 }
@@ -46,6 +66,9 @@ export function knowledgeBodyLinkRefs(body: string | undefined): Map<string, num
  * resolver's life, so pages re-synced together share their lookups.
  */
 class BodyLinkResolver {
+  get refLimit() {
+    return knowledgeLimits(this.#storage).linkRefLength;
+  }
   readonly #storage: KnowledgeStorage;
   readonly #read: KnowledgeReadScope;
   readonly #answers = new Map<string, string | null>();
@@ -191,27 +214,52 @@ async function bodyLinksOf(
   homeScopeId: string,
   resolver: BodyLinkResolver,
 ): Promise<KnowledgePageBodyLink[]> {
-  // Refs that share a match key (differ only in case or spacing) share one row, resolved as first written.
+  const links = linkableBodyLinks(body, resolver.refLimit);
+  const resolved = await resolver.resolveTargets(
+    links.map(([ref]) => ref),
+    homeScopeId,
+  );
+  return groupBodyLinks(links, ref => resolved.get(ref));
+}
+
+/** A body's `[[ref]]`s whose key fits a link row, and how often each is written. */
+function linkableBodyLinks(body: string | null | undefined, limit: number): Array<[string, number]> {
+  return [...knowledgeBodyLinkRefs(body ?? undefined)].filter(([ref]) => knowledgeLinkRefKey(ref).length <= limit);
+}
+
+/**
+ * The body-link rows for refs already resolved. Refs that share a match key (differ only in case or
+ * spacing) share one row, resolved as first written. An item id is case-sensitive, so a ref that
+ * resolved to an item keeps its id as written in the key. Page syncs and repairs both build rows here.
+ */
+function groupBodyLinks(
+  refs: Array<[string, number]>,
+  targetOf: (ref: string) => { toPageId: string | null; toItemId: string | null } | undefined,
+): KnowledgePageBodyLink[] {
   const byKey = new Map<string, { ref: string; count: number }>();
-  for (const [ref, count] of knowledgeBodyLinkRefs(body ?? undefined)) {
-    const key = knowledgeLinkRefKey(ref);
-    if (key.length > MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH) continue;
+  for (const [ref, count] of refs) {
+    const key = targetOf(ref)?.toItemId ? itemLinkRefKey(ref) : knowledgeLinkRefKey(ref);
     const entry = byKey.get(key);
     if (entry) entry.count += count;
     else byKey.set(key, { ref, count });
   }
-  const entries = [...byKey];
-  const resolved = await resolver.resolveTargets(
-    entries.map(([, { ref }]) => ref),
-    homeScopeId,
-  );
-  return entries.map(([key, { ref, count }]) => {
-    const target = resolved.get(ref);
+  return [...byKey].map(([key, { ref, count }]) => {
+    const target = targetOf(ref);
     return { ref: key, toPageId: target?.toPageId ?? null, toItemId: target?.toItemId ?? null, count };
   });
 }
 
+/** The key of a `<page>@<item>` ref that resolved to an item: the page part's key, then the id as written. */
+function itemLinkRefKey(ref: string): string {
+  const trimmed = ref.trim();
+  const at = trimmed.lastIndexOf('@');
+  return `${knowledgeLinkRefKey(trimmed.slice(0, at))}@${trimmed.slice(at + 1)}`;
+}
+
 /**
+ * Trusted hosts only: this indexing helper resolves links across the store without checking
+ * reader permissions. Never show these raw rows to users. Use permission-scoped link reads instead.
+ *
  * The body links of items written to the timeline `page`, one list per body, resolved as the
  * page's own body would be. Pass them as `bodyLinks` on the item writes.
  */
@@ -437,7 +485,7 @@ export async function refreshKnowledgeLinksTo(
     for (const namesake of found.slice(0, MAX_KNOWLEDGE_LINK_REFRESH_NAMESAKES)) namesakes.add(namesake.id);
   }
   const found = await linkSources(storage, { refs, affected, names, namesakes }, maxSources);
-  const sources = found.ids.sort();
+  const sources = [...new Set(found.ids)].sort();
   const crowdedError = () =>
     new KnowledgeLinkRefreshIncompleteError(
       `More than ${MAX_KNOWLEDGE_LINK_REFRESH_NAMESAKES} pages are named ${crowded.join(', ')}; links to the rest were left as they were`,
@@ -485,11 +533,7 @@ export async function refreshKnowledgeLinksTo(
     })) ?? [];
   const now = itemSources.slice(0, itemBudget);
   for (let start = 0; start < now.length; start += MAX_KNOWLEDGE_LINK_REFRESH_SOURCES) {
-    await refreshKnowledgeItemLinks(
-      storage,
-      now.slice(start, start + MAX_KNOWLEDGE_LINK_REFRESH_SOURCES),
-      new BodyLinkResolver(storage),
-    );
+    await refreshKnowledgeItemLinks(storage, now.slice(start, start + MAX_KNOWLEDGE_LINK_REFRESH_SOURCES));
   }
   done += now.length;
   const left = sources.length + itemSources.length - done;
@@ -562,17 +606,7 @@ export async function reindexKnowledgeItemLinks(storage: KnowledgeStorage, page:
         limit: LIST_PAGE,
         ...(cursor ? { cursor } : {}),
       });
-    // One resolver per listed page: its answer cache stays bounded on a long timeline.
-    const resolver = new BodyLinkResolver(storage);
-    for (const item of items) {
-      const bodyLinks = await bodyLinksOf(item.body, page.scopeId, resolver);
-      await sequences.replaceItemLinks({
-        sequenceId: page.id,
-        itemId: item.id,
-        expectedVersion: item.version,
-        bodyLinks,
-      });
-    }
+    await rewriteItemLinks(storage, page.id, items);
     cursor = nextCursor;
   } while (cursor);
 }
@@ -669,18 +703,24 @@ export async function resolveKnowledgeBodyKeyRefs(
     .replace(INLINE_CODE, match => ' '.repeat(match.length));
   const span = input.span ?? { start: 0, end: input.body.length };
   const links = [...prose.matchAll(WIKILINK)].filter(
-    match => match.index! >= span.start && match.index! + match[0].length <= span.end && match[1]!.trim(),
+    match => match.index! >= span.start && match.index! + match[0].length <= span.end && !!knowledgeLinkRef(match[1]!),
   );
-  const refs = [...new Set(links.map(match => match[1]!.trim()))].slice(0, MAX_KNOWLEDGE_PAGE_BODY_LINKS);
-  if (!refs.length) return { body: input.body, rewritten: [], unresolved: [] };
+  const targetRefs = [...new Set(links.map(match => knowledgeLinkRef(match[1]!)!))].slice(
+    0,
+    MAX_KNOWLEDGE_PAGE_BODY_LINKS * 2,
+  );
+  if (!targetRefs.length) return { body: input.body, rewritten: [], unresolved: [] };
   // A ref counts as resolved only when the writer and the link index (which reads every page) agree on
   // its page; otherwise the index would store no link, or one the writer can't see. The index's answer
   // only decides whether to search, so it never reaches the output.
   const [resolved, indexed] = await Promise.all([
-    new BodyLinkResolver(storage, read).resolve(refs, input.scopeId),
-    new BodyLinkResolver(storage).resolve(refs, input.scopeId),
+    new BodyLinkResolver(storage, read).resolve(targetRefs, input.scopeId),
+    new BodyLinkResolver(storage).resolve(targetRefs, input.scopeId),
   ]);
-  let missing = refs.filter(ref => resolved.get(ref) === null || resolved.get(ref) !== indexed.get(ref));
+  const agreed = (ref: string) => !!resolved.get(ref) && resolved.get(ref) === indexed.get(ref);
+  const refOf = (inner: string) => knowledgeLinkRef(inner)!;
+  const refs = [...new Set(links.map(match => refOf(match[1]!)))].slice(0, MAX_KNOWLEDGE_PAGE_BODY_LINKS);
+  let missing = refs.filter(ref => !agreed(ref));
   if (!missing.length) return { body: input.body, rewritten: [], unresolved: [] };
 
   let keys = missing.filter(ref => !/[/#%]/.test(ref));
@@ -716,7 +756,7 @@ export async function resolveKnowledgeBodyKeyRefs(
     if (
       selfRef &&
       !/[\]`]/.test(selfRef) &&
-      knowledgeLinkRefKey(selfRef).length <= MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH
+      knowledgeLinkRefKey(selfRef).length <= knowledgeLimits(storage).linkRefLength
     ) {
       for (const ref of keys) {
         if (ref === self.key && !own.has(knowledgeLinkRefKey(ref))) {
@@ -794,7 +834,7 @@ export async function resolveKnowledgeBodyKeyRefs(
     // A key holding "]" would end the rewritten [[link]] early, a backtick can pair with another into code
     // the index skips, and the index drops a ref longer than it keeps, so such a match is only listed.
     const to = candidates.length === 1 ? candidates[0]! : undefined;
-    if (to && !/[\]`]/.test(to) && knowledgeLinkRefKey(to).length <= MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH) {
+    if (to && !/[\]`]/.test(to) && knowledgeLinkRefKey(to).length <= knowledgeLimits(storage).linkRefLength) {
       rewritten.push({ ref, to });
     } else unresolved.push({ ref, candidates, ...(incomplete.has(ref) ? { incomplete: true as const } : {}) });
   }
@@ -804,18 +844,22 @@ export async function resolveKnowledgeBodyKeyRefs(
   let body = '';
   let at = 0;
   for (const match of links) {
-    const to = target.get(match[1]!.trim());
+    const ref = refOf(match[1]!);
+    const to = target.get(ref);
     if (!to) continue;
-    body += `${input.body.slice(at, match.index)}[[${to}]]`;
+    const escaped = to.replace(/\|/g, '\\|');
+    const label = linkLabel(match[1]!);
+    // A ref ending in "\" would escape the label's "|"; the ref is trimmed, so a space keeps them apart.
+    body += `${input.body.slice(at, match.index)}[[${escaped}${label && escaped.endsWith('\\') ? ' ' : ''}${label}]]`;
     at = match.index! + match[0].length;
   }
   return { body: body + input.body.slice(at), rewritten, unresolved };
 }
 
 /**
- * A batched link repair that would stop at a cap the op-by-op refreshes enforce one write at a time
- * (namesakes, subtree size): the caller saves op by op instead, so the caps apply exactly as they do
- * there.
+ * A batched link repair that can't keep to a cap the op-by-op refreshes enforce one write at a time:
+ * a subtree past the move limit, or more pages of one name in the batch than a lookup returns. The
+ * caller saves op by op instead, so the caps apply exactly as they do there.
  */
 export class KnowledgeLinkRepairUnsupportedError extends Error {
   constructor(readonly reason: string) {
@@ -849,7 +893,7 @@ export interface KnowledgeLinkRepair {
  * calls run one after another after the writes. Linking pages past `limit` (default
  * {@link MAX_KNOWLEDGE_LINK_REPAIR_SOURCES}), in page id order, keep their links and come back in
  * `deferred`; the synced pages are always written. Throws {@link KnowledgeLinkRepairUnsupportedError},
- * having written nothing, when a namesake or subtree cap could bite.
+ * having written nothing, when a moved subtree passes its cap or the batch's own pages fill a name's lookup.
  */
 export async function repairKnowledgeLinks(
   storage: KnowledgeStorage,
@@ -884,17 +928,39 @@ export async function repairKnowledgeLinks(
   }
   const namesakes = new Set<string>();
   if (names.size) {
-    const byName = await storage.findPagesByNames!({
-      names: [...names],
-      read: 'all',
-      limit: MAX_KNOWLEDGE_LINK_REFRESH_NAMESAKES + 1,
-    });
-    for (const found of Object.values(byName)) {
-      if (found.length > MAX_KNOWLEDGE_LINK_REFRESH_NAMESAKES) {
-        throw new KnowledgeLinkRepairUnsupportedError('a name past the namesake limit');
+    // Past the limit the newest namesakes are checked, and links to the rest keep their targets, as
+    // in a refresh. A batch whose own pages fill a lookup is refused: the one other page a link by
+    // that name could reach would be hidden behind them.
+    const own = new Set(affected.map(page => page.id));
+    const lookup = async (names: string[], scopeId?: string) => {
+      const crowded: string[] = [];
+      const byName = await storage.findPagesByNames!({
+        names,
+        read: 'all',
+        ...(scopeId !== undefined && { scopeId }),
+        limit: MAX_KNOWLEDGE_LINK_REFRESH_NAMESAKES + 1,
+      });
+      for (const [name, found] of Object.entries(byName)) {
+        if (found.length > MAX_KNOWLEDGE_LINK_REFRESH_NAMESAKES) {
+          if (found.every(page => own.has(page.id))) {
+            throw new KnowledgeLinkRepairUnsupportedError('a name past the namesake limit');
+          }
+          crowded.push(name);
+        }
+        for (const namesake of found) namesakes.add(namesake.id);
       }
-      for (const namesake of found) namesakes.add(namesake.id);
+      return crowded;
+    };
+    // A name resolves in the linking page's scope first, so a page there can hold a link while newer
+    // pages elsewhere fill the lookup: names it couldn't return whole are looked up per scope too.
+    const crowded = new Set(await lookup([...names]));
+    const crowdedByScope = new Map<string, Set<string>>();
+    for (const page of affected) {
+      if (page.deletedAt || !crowded.has(page.name)) continue;
+      if (!crowdedByScope.has(page.scopeId)) crowdedByScope.set(page.scopeId, new Set());
+      crowdedByScope.get(page.scopeId)!.add(page.name);
     }
+    for (const [scopeId, inScope] of crowdedByScope) await lookup([...inScope], scopeId);
   }
   const limit = options.limit ?? MAX_KNOWLEDGE_LINK_REPAIR_SOURCES;
   const found = affected.length
@@ -902,7 +968,7 @@ export async function repairKnowledgeLinks(
     : { ids: [], read: new Map<string, KnowledgePage>() };
   // Synced pages are written from the row the flush left, as the sync would; the linking pages
   // up to the limit are re-read (unless finding them read them). A source that is gone keeps no links.
-  const unread = found.ids.filter(id => !synced.has(id)).sort();
+  const unread = [...new Set(found.ids)].filter(id => !synced.has(id)).sort();
   const now = unread.slice(0, Math.max(0, limit));
   const deferred = unread.slice(now.length);
   const toRead = now.filter(id => !found.read.has(id));
@@ -925,21 +991,11 @@ export async function repairKnowledgeLinks(
 
   // Chunks of up to MAX_KNOWLEDGE_LINK_REFRESH_SOURCES pages and MAX_KNOWLEDGE_PAGE_BODY_LINKS
   // lookups (a page never has more), each resolved and written in a few statements.
-  type Entries = Array<[string, { ref: string; count: number }]>;
+  type Entries = Array<[string, number]>;
   const chunks: Array<Array<[string, Entries]>> = [[]];
   let looked = 0;
   for (const [id, page] of rewrite) {
-    const byKey = new Map<string, { ref: string; count: number }>();
-    if (page && !page.deletedAt) {
-      for (const [ref, count] of knowledgeBodyLinkRefs(page.body)) {
-        const key = knowledgeLinkRefKey(ref);
-        if (key.length > MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH) continue;
-        const entry = byKey.get(key);
-        if (entry) entry.count += count;
-        else byKey.set(key, { ref, count });
-      }
-    }
-    const entries = [...byKey];
+    const entries = page && !page.deletedAt ? linkableBodyLinks(page.body, knowledgeLimits(storage).linkRefLength) : [];
     let chunk = chunks.at(-1)!;
     if (
       chunk.length &&
@@ -956,7 +1012,7 @@ export async function repairKnowledgeLinks(
     const lookups: Array<{ ref: string; home: string }> = [];
     for (const [id, entries] of chunk) {
       const page = rewrite.get(id);
-      if (page) for (const [, { ref }] of entries) lookups.push({ ref, home: page.scopeId });
+      if (page) for (const [ref] of entries) lookups.push({ ref, home: page.scopeId });
     }
     const resolved = await resolveKnowledgeBodyLinks(storage, lookups);
     await storage.applyPageWrites!({
@@ -965,12 +1021,14 @@ export async function repairKnowledgeLinks(
         return {
           op: 'replace-links' as const,
           pageId,
-          links: entries.map(([key, { ref, count }]) => ({
-            ref: key,
-            toPageId: home === undefined ? null : (resolved.pages.get(`${home}\u0000${ref}`) ?? null),
-            toItemId: home === undefined ? null : (resolved.items.get(`${home}\u0000${ref}`) ?? null),
-            count,
-          })),
+          links: groupBodyLinks(entries, ref =>
+            home === undefined
+              ? undefined
+              : {
+                  toPageId: resolved.pages.get(`${home}\u0000${ref}`) ?? null,
+                  toItemId: resolved.items.get(`${home}\u0000${ref}`) ?? null,
+                },
+          ),
         };
       }),
     });
@@ -1023,7 +1081,6 @@ export async function repairKnowledgeItemLinks(
   if (!sequences) return { repaired: 0, left: { refs: [], toPageIds: [] } };
   const refs = [...targets.refs];
   const toPageIds = [...targets.toPageIds];
-  const resolver = new BodyLinkResolver(storage);
   let current = targets.current;
   let repaired = 0;
   while ((current || refs.length || toPageIds.length) && repaired < options.limit) {
@@ -1039,7 +1096,7 @@ export async function repairKnowledgeItemLinks(
       ...(current ? { after: current.after } : {}),
       limit,
     });
-    await refreshKnowledgeItemLinks(storage, sources, resolver);
+    await refreshKnowledgeItemLinks(storage, sources);
     repaired += sources.length;
     // A full page may have more after it: the next repair resumes this chunk past its last item.
     const last = sources.at(-1);
@@ -1152,21 +1209,52 @@ async function resolveKnowledgeBodyLinks(
 export async function refreshKnowledgeItemLinks(
   storage: KnowledgeStorage,
   sources: Array<{ sequenceId: string; itemId: string }>,
-  resolver = new BodyLinkResolver(storage),
+): Promise<void> {
+  const bySequence = new Map<string, string[]>();
+  for (const { sequenceId, itemId } of sources) {
+    bySequence.set(sequenceId, [...(bySequence.get(sequenceId) ?? []), itemId]);
+  }
+  for (const [sequenceId, itemIds] of bySequence) await rewriteItemLinks(storage, sequenceId, itemIds);
+}
+
+/**
+ * Re-resolves and rewrites the body links of the items of one timeline, given by id or as listed.
+ * It reads their link revisions before the timeline's scope and any page lookup, and writes each
+ * only if its revision and version are unchanged, so a re-resolution that a newer one overtook
+ * (a page created, renamed or moved, or the timeline moved, meanwhile) can't overwrite it. An item
+ * it lost that race on is re-read and re-resolved once more; a second loss leaves the newer links.
+ * A removed item, or one whose timeline is gone, keeps its rows: reads hide them.
+ */
+async function rewriteItemLinks(
+  storage: KnowledgeStorage,
+  sequenceId: string,
+  items: Array<string | KnowledgeSequenceItemRecord>,
+  retry = true,
 ): Promise<void> {
   const sequences = storage.sequences;
-  if (!sequences) return;
-  const timelines = new Map<string, KnowledgePage | null>();
-  for (const { sequenceId, itemId } of sources) {
-    if (!timelines.has(sequenceId)) timelines.set(sequenceId, await storage.getPage({ id: sequenceId, read: 'all' }));
-    const timeline = timelines.get(sequenceId);
-    const item = timeline ? await sequences.getItem({ sequenceId, id: itemId, read: 'all' }) : null;
-    if (!timeline || !item || item.deletedAt) continue;
-    await sequences.replaceItemLinks({
+  if (!sequences || items.length === 0) return;
+  const revisions = await sequences.getItemLinkRevisions({
+    sequenceId,
+    itemIds: items.map(item => (typeof item === 'string' ? item : item.id)),
+  });
+  const timeline = await storage.getPage({ id: sequenceId, read: 'all' });
+  if (!timeline) return;
+  // A fresh resolver: an answer cached before the revisions were read could be the stale one.
+  const resolver = new BodyLinkResolver(storage);
+  const lost: string[] = [];
+  for (const listed of items) {
+    const item = typeof listed === 'string' ? await sequences.getItem({ sequenceId, id: listed, read: 'all' }) : listed;
+    if (!item || item.deletedAt) continue;
+    const linkRevision = revisions.get(item.id);
+    if (linkRevision === undefined) continue;
+    const written = await sequences.replaceItemLinks({
       sequenceId,
-      itemId,
+      itemId: item.id,
       expectedVersion: item.version,
+      expectedLinkRevision: linkRevision,
       bodyLinks: await bodyLinksOf(item.body, timeline.scopeId, resolver),
     });
+    if (!written) lost.push(item.id);
   }
+  if (retry) await rewriteItemLinks(storage, sequenceId, lost, false);
 }

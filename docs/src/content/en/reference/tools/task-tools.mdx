@@ -55,42 +55,42 @@ Create or replace the entire task list. Each call replaces the previous list.
 
 <PropertiesTable
   content={[
-  {
-    name: 'tasks',
-    type: 'TaskItemInput[]',
-    description: 'The complete updated task list.',
-    isOptional: false,
-    properties: [
-      {
-        type: 'TaskItemInput',
-        parameters: [
-          {
-            name: 'id',
-            type: 'string',
-            description:
-              "Stable task identifier (e.g. 'task_investigate_tests'). Keep this unchanged across updates. Auto-generated when omitted.",
-            isOptional: true,
-          },
-          {
-            name: 'content',
-            type: 'string',
-            description: "Task description in imperative form (e.g. 'Fix authentication bug').",
-          },
-          {
-            name: 'status',
-            type: "'pending' | 'in_progress' | 'completed'",
-            description: 'Current task status.',
-          },
-          {
-            name: 'activeForm',
-            type: 'string',
-            description: "Present continuous form shown during execution (e.g. 'Fixing authentication bug').",
-          },
-        ],
-      },
-    ],
-  },
-]}
+    {
+      name: 'tasks',
+      type: 'TaskItemInput[]',
+      description: 'The complete updated task list.',
+      isOptional: false,
+      properties: [
+        {
+          type: 'TaskItemInput',
+          parameters: [
+            {
+              name: 'id',
+              type: 'string',
+              description:
+                "Stable task identifier (e.g. 'task_investigate_tests'). Keep this unchanged across updates. Auto-generated when omitted.",
+              isOptional: true,
+            },
+            {
+              name: 'content',
+              type: 'string',
+              description: "Task description in imperative form (e.g. 'Fix authentication bug').",
+            },
+            {
+              name: 'status',
+              type: "'pending' | 'in_progress' | 'completed'",
+              description: 'Current task status.',
+            },
+            {
+              name: 'activeForm',
+              type: 'string',
+              description: "Present continuous form shown during execution (e.g. 'Fixing authentication bug').",
+            },
+          ],
+        },
+      ],
+    },
+  ]}
 />
 
 ### Output
@@ -111,31 +111,31 @@ Update one task by its stable ID. Include only the fields that changed.
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: 'string',
-    description: 'The stable task identifier to update.',
-    isOptional: false,
-  },
-  {
-    name: 'content',
-    type: 'string',
-    description: 'New task description in imperative form.',
-    isOptional: true,
-  },
-  {
-    name: 'status',
-    type: "'pending' | 'in_progress' | 'completed'",
-    description: 'New task status.',
-    isOptional: true,
-  },
-  {
-    name: 'activeForm',
-    type: 'string',
-    description: 'New present continuous form.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'id',
+      type: 'string',
+      description: 'The stable task identifier to update.',
+      isOptional: false,
+    },
+    {
+      name: 'content',
+      type: 'string',
+      description: 'New task description in imperative form.',
+      isOptional: true,
+    },
+    {
+      name: 'status',
+      type: "'pending' | 'in_progress' | 'completed'",
+      description: 'New task status.',
+      isOptional: true,
+    },
+    {
+      name: 'activeForm',
+      type: 'string',
+      description: 'New present continuous form.',
+      isOptional: true,
+    },
+  ]}
 />
 
 At least one of `content`, `status`, or `activeForm` is required.
@@ -153,13 +153,13 @@ Mark one task completed by its stable ID.
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: 'string',
-    description: 'The stable task identifier to mark completed.',
-    isOptional: false,
-  },
-]}
+    {
+      name: 'id',
+      type: 'string',
+      description: 'The stable task identifier to mark completed.',
+      isOptional: false,
+    },
+  ]}
 />
 
 ### Behavior
@@ -176,48 +176,48 @@ Returns a `TaskCheckResult` with:
 
 <PropertiesTable
   content={[
-  {
-    name: 'content',
-    type: 'string',
-    description: 'Human-readable summary with task counts and incomplete task IDs.',
-  },
-  {
-    name: 'tasks',
-    type: 'TaskItem[]',
-    description: 'Full task list snapshot with stable IDs.',
-  },
-  {
-    name: 'summary',
-    type: 'TaskCheckSummary',
-    description: 'Structured counts.',
-    properties: [
-      {
-        type: 'TaskCheckSummary',
-        parameters: [
-          { name: 'total', type: 'number', description: 'Total tracked tasks.' },
-          { name: 'completed', type: 'number', description: 'Completed tasks.' },
-          { name: 'inProgress', type: 'number', description: 'In-progress tasks.' },
-          { name: 'pending', type: 'number', description: 'Pending tasks.' },
-          { name: 'incomplete', type: 'number', description: 'Tasks not yet completed (in-progress + pending).' },
-          { name: 'hasTasks', type: 'boolean', description: 'True when at least one task exists.' },
-          {
-            name: 'allCompleted',
-            type: 'boolean',
-            description: 'True when at least one task exists and every task is completed.',
-          },
-        ],
-      },
-    ],
-  },
-  {
-    name: 'incompleteTasks',
-    type: 'TaskItem[]',
-    description: 'Tasks that still need work (in-progress and pending).',
-  },
-  {
-    name: 'isError',
-    type: 'boolean',
-    description: 'Whether the check encountered an error.',
-  },
-]}
+    {
+      name: 'content',
+      type: 'string',
+      description: 'Human-readable summary with task counts and incomplete task IDs.',
+    },
+    {
+      name: 'tasks',
+      type: 'TaskItem[]',
+      description: 'Full task list snapshot with stable IDs.',
+    },
+    {
+      name: 'summary',
+      type: 'TaskCheckSummary',
+      description: 'Structured counts.',
+      properties: [
+        {
+          type: 'TaskCheckSummary',
+          parameters: [
+            { name: 'total', type: 'number', description: 'Total tracked tasks.' },
+            { name: 'completed', type: 'number', description: 'Completed tasks.' },
+            { name: 'inProgress', type: 'number', description: 'In-progress tasks.' },
+            { name: 'pending', type: 'number', description: 'Pending tasks.' },
+            { name: 'incomplete', type: 'number', description: 'Tasks not yet completed (in-progress + pending).' },
+            { name: 'hasTasks', type: 'boolean', description: 'True when at least one task exists.' },
+            {
+              name: 'allCompleted',
+              type: 'boolean',
+              description: 'True when at least one task exists and every task is completed.',
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: 'incompleteTasks',
+      type: 'TaskItem[]',
+      description: 'Tasks that still need work (in-progress and pending).',
+    },
+    {
+      name: 'isError',
+      type: 'boolean',
+      description: 'Whether the check encountered an error.',
+    },
+  ]}
 />

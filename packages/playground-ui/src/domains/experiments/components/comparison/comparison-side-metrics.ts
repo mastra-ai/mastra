@@ -1,5 +1,7 @@
 export interface ScorerSummary {
   scorerId: string;
+  /** Shown instead of the id when known. */
+  scorerName?: string;
   average: number | null;
   /** Difference against the baseline average. Null on the baseline. */
   delta: number | null;
@@ -16,6 +18,9 @@ export interface ComparisonSideMetrics {
   /** Total estimated cost of the experiment. */
   cost?: number;
   costUnit?: string;
+  /** Total estimated cost of the scorers' LLM judge calls, apart from `cost`. */
+  judgeCost?: number;
+  judgeCostUnit?: string;
   /** Total input plus output tokens of the experiment. */
   tokens?: number;
 }

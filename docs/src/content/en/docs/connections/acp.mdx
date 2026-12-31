@@ -82,7 +82,7 @@ export const codeSupervisor = new Agent({
   id: 'code-supervisor',
   name: 'Code Supervisor',
   instructions: 'Delegate code editing tasks to the code-agent subagent.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   agents: {
     codeAgent,
   },
@@ -111,7 +111,7 @@ export const codeSupervisor = new Agent({
   id: 'code-supervisor',
   name: 'Code Supervisor',
   instructions: 'Use the code-agent tool when a task requires repository inspection or code edits.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   tools: {
     codeAgentTool,
   },
@@ -125,6 +125,8 @@ See the [createACPTool() reference](/reference/acp/create-acp-tool) for all opti
 ACP agents may expose selectable models. Pass `model` in the ACP configuration to select a model after session creation, or use `AcpAgent.getAvailableModels()` and `AcpAgent.setModel()` to manage models at runtime.
 
 See the [AcpAgent model management methods](/reference/acp/acp-agent#model-management) for examples.
+
+ACP agents can also advertise other session settings, such as reasoning effort. Use `AcpAgent.getConfigOptions()` and `AcpAgent.setConfigOption()` to read and change them before prompting. See the [AcpAgent config option methods](/reference/acp/acp-agent#config-options).
 
 ## Session lifecycle
 

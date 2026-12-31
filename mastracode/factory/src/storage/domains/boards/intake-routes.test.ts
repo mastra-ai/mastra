@@ -14,6 +14,7 @@ import {
   CATCH_ALL_INTAKE_ROUTE,
   CLOSED_CANCELED_ROUTE,
   CLOSED_COMPLETED_ROUTE,
+  ensureIntakeRoutesWith,
   DEFAULT_INTAKE_ROUTE,
   LINKED_PULL_REQUEST_ROUTE,
   DEFAULT_INTAKE_ROUTES,
@@ -423,6 +424,59 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake routes o
     expect(await storage.ops.findMany('factory_intake_decisions', { ...where, outcome: 'rule_retired' })).toHaveLength(
       1,
     );
+  });
+
+  it("keeps none of a route update made on a caller's transaction that then fails", async () => {
+    const { storage, boards, scope } = await setup({ seeded: true });
+    const where = { org_id: scope.orgId, factory_project_id: scope.factoryProjectId };
+    await boards.listIntakeRoutes(scope);
+    // Due a join-route retirement, which logs the changed route, and the linked rule it makes room for.
+    await storage.ops.updateMany('factory_intake_route_locks', where, {
+      seeded_defaults: DEFAULT_INTAKE_ROUTES.map(({ key }) => key).filter(key => key !== 'linked-pull-request'),
+      route_migrations: ['pull-request-trust-conditions', 'pull-request-close-working'],
+    });
+    await storage.ops.deleteMany('factory_intake_routes', { ...where, name: LINKED_PULL_REQUEST_ROUTE.name });
+    await storage.ops.insertOne('factory_intake_routes', {
+      id: randomUUID(),
+      ...where,
+      name: 'Pull requests join their issue anywhere',
+      enabled: true,
+      position: 100,
+      when_condition: null,
+      board_key: 'work',
+      phase_key: 'pr-review',
+      join_closed_issue: true,
+      on_events: ['pull_request.opened'],
+      revision: 1,
+      created_by: 'factory',
+      created_at: new Date(),
+      updated_by: 'factory',
+      updated_at: new Date(),
+    });
+    const snapshot = async () => ({
+      routes: await storage.ops.findMany('factory_intake_routes', where, { orderBy: [['id', 'asc']] }),
+      locks: await storage.ops.findMany('factory_intake_route_locks', where),
+      decisions: await storage.ops.findMany('factory_intake_decisions', where),
+    });
+    const before = await snapshot();
+
+    let updated = false;
+    await expect(
+      storage.withTransaction(async ops => {
+        await ensureIntakeRoutesWith(ops, scope);
+        updated = (await ops.findMany('factory_intake_decisions', { ...where, outcome: 'rule_retired' })).length === 1;
+        throw new Error('caller gave up');
+      }),
+    ).rejects.toThrow('caller gave up');
+
+    // The update ran in full inside the transaction, and none of it outlived the rollback.
+    expect(updated).toBe(true);
+    expect(await snapshot()).toEqual(before);
+    // The project's next read still brings it up to date.
+    expect(await names(boards, scope)).toContain(LINKED_PULL_REQUEST_ROUTE.name);
+    expect(await storage.ops.findOne('factory_intake_route_locks', where)).toMatchObject({
+      route_migrations: ['pull-request-trust-conditions', 'pull-request-close-working', 'retire-join-routes'],
+    });
   });
 
   it("gives the linked pull request rule the join route's slot on a board at the route limit", async () => {

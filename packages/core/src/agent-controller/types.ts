@@ -5,11 +5,12 @@ import type { BackgroundTaskManagerConfig } from '../background-tasks';
 import type { MastraBrowser } from '../browser/browser';
 import type { AgentControllerChannelsConfig } from '../channels/agent-controller-channels';
 import type { PubSub } from '../events/pubsub';
-import type { MastraModelGatewayInterface } from '../llm/model/gateways';
+import type { GatewayModel, MastraModelGatewayInterface } from '../llm/model/gateways';
 import type { MastraModelConfig } from '../llm/model/shared.types';
 import type { LoopOptions } from '../loop/types';
 import type { MastraMemory } from '../memory/memory';
 import type { ObservabilityEntrypoint } from '../observability/types/core';
+import type { InputProcessorOrWorkflow } from '../processors';
 import type { RequestContext } from '../request-context';
 import type { PublicSchema } from '../schema';
 import type { MastraCompositeStore } from '../storage/base';
@@ -166,6 +167,12 @@ export interface AgentControllerSubagent {
   tools?: ToolsInput;
 
   /**
+   * Input processors for this subagent's Agent, for example a cache processor. None by default.
+   * Ignored when a run is forked: the parent agent runs with its own processors.
+   */
+  inputProcessors?: InputProcessorOrWorkflow[];
+
+  /**
    * Tool IDs to pull from the controller's shared `tools` config.
    * Merged with `tools` above — allows subagents to use a subset of controller tools.
    */
@@ -266,7 +273,7 @@ export interface AgentControllerSessionCreatedOptions {
    * for a rebuilt session. Restore listeners are awaited in registration order
    * regardless of `blocking`, and failures are logged, never thrown. With a
    * pubsub that delivers across processes and a workflows store that supports
-   * run fencing (the Postgres store does), each server rebuilds the session
+   * run fencing (`supportsRunFencing()`), each server rebuilds the session
    * once per run segment: once when it first runs a step of the run, and again
    * after the run suspends and resumes or another server takes it over. With
    * other setups it can be rebuilt on every step. The step waits for restore
@@ -546,19 +553,7 @@ export interface ModelAuthStatus {
 /**
  * Info about an available model from the provider registry.
  */
-export interface AvailableModel {
-  /** Full model ID (e.g., "anthropic/claude-sonnet-4-20250514") */
-  id: string;
-  /** Provider prefix (e.g., "anthropic") */
-  provider: string;
-  /** Model name without provider prefix */
-  modelName: string;
-  /** ISO release date, when supplied by the model catalog. */
-  releaseDate?: string;
-  /** Whether the provider has valid authentication */
-  hasApiKey: boolean;
-  /** Environment variable for the provider's API key */
-  apiKeyEnvVar?: string;
+export interface AvailableModel extends GatewayModel {
   /** Number of times this model has been used (from external tracking) */
   useCount: number;
 }
@@ -1029,6 +1024,8 @@ export type AgentControllerEvent =
       error: Error;
       /** Provider finish reason when a response ended without normal completion. */
       finishReason?: string;
+      /** The processor that stopped the run, when `finishReason` is `'tripwire'`. */
+      processorId?: string;
       errorType?: string;
       retryable?: boolean;
       retryDelay?: number;
@@ -1216,7 +1213,10 @@ export interface AgentControllerRequestSession<TState = unknown> {
   ownerId: string;
   /** Currently-selected mode ID */
   modeId: string;
-  /** Currently-selected model ID ('' when none selected yet) */
+  /**
+   * Selected model ID ('' when none selected yet). For a request that belongs to a run, this is
+   * the model selected when the run started: a switch made during the run applies from the next run.
+   */
   modelId: string;
   /**
    * Live session-owned controller state accessors.
@@ -1289,4 +1289,18 @@ export interface AgentControllerRequestContext<TState = unknown> {
 
   /** Get the configured subagent model ID for a specific agent type */
   getSubagentModelId?: (params?: { agentType?: string }) => string | null;
+
+  /**
+   * Values resolved once for the run this request belongs to. A server that runs a later step of
+   * the run, or resumes it, reads back what was set here, so a setting changed while the run is in
+   * progress cannot give its steps different answers. `set` stores the value's JSON copy and throws
+   * for a value that has none. Pins are saved with the run only when set before its first step, for
+   * example from the agent's `model` function. Another run that starts from this run's request
+   * context, such as a woken thread or a subagent run, gets pins of its own. Absent when the request
+   * is not tied to a run, and for runs started before pins were recorded.
+   */
+  runPins?: {
+    get: (key: string) => unknown;
+    set: (key: string, value: unknown) => void;
+  };
 }

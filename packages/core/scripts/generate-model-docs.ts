@@ -758,7 +758,7 @@ Mastra reads the relevant environment variable (e.g. \`ANTHROPIC_API_KEY\`) and 
       id: "my-agent",
       name: "My Agent",
       instructions: "You are a helpful assistant",
-      model: "__GATEWAY_OPENAI_MODEL__"
+      model: "__ROUTER_OPENAI_MODEL__"
     })
     \`\`\`
 
@@ -772,7 +772,7 @@ Mastra reads the relevant environment variable (e.g. \`ANTHROPIC_API_KEY\`) and 
       id: "my-agent",
       name: "My Agent",
       instructions: "You are a helpful assistant",
-      model: "__GATEWAY_ANTHROPIC_MODEL_SONNET__"
+      model: "__ROUTER_ANTHROPIC_MODEL_SONNET__"
     })
     \`\`\`
 
@@ -786,7 +786,7 @@ Mastra reads the relevant environment variable (e.g. \`ANTHROPIC_API_KEY\`) and 
       id: "my-agent",
       name: "My Agent",
       instructions: "You are a helpful assistant",
-      model: "__GATEWAY_GOOGLE_MODEL_FLASH__"
+      model: "__ROUTER_GOOGLE_MODEL_FLASH__"
     })
     \`\`\`
 
@@ -912,7 +912,7 @@ const documentProcessor = new Agent({
   id: "document-processor",
   name: "Document Processor",
   instructions: "Extract and summarize key information from documents",
-  model: "__GATEWAY_OPENAI_MODEL__"
+  model: "__ROUTER_OPENAI_MODEL__"
 })
 
 // Use a powerful reasoning model for complex analysis
@@ -920,7 +920,7 @@ const reasoningAgent = new Agent({
   id: "reasoning-agent",
   name: "Reasoning Agent",
   instructions: "Analyze data and provide strategic recommendations",
-  model: "__GATEWAY_ANTHROPIC_MODEL_OPUS__"
+  model: "__ROUTER_ANTHROPIC_MODEL_OPUS__"
 })
 \`\`\`
 
@@ -966,7 +966,7 @@ const planner = new Agent({
       openai: { reasoningEffort: "low" }
     }
   },
-  model: "__GATEWAY_OPENAI_MODEL__",
+  model: "__ROUTER_OPENAI_MODEL__",
 });
 
 const lowEffort =
@@ -995,7 +995,7 @@ const agent = new Agent({
   id: "custom-agent",
   name: "Custom Agent",
   model: {
-    id: "__GATEWAY_OPENAI_MODEL__",
+    id: "__ROUTER_OPENAI_MODEL__",
     apiKey: process.env.OPENAI_API_KEY,
     headers: {
       "OpenAI-Organization": "org-abc123"
@@ -1023,15 +1023,15 @@ const agent = new Agent({
   instructions: 'You are a helpful assistant.',
   model: [
     {
-      model: "__GATEWAY_OPENAI_MODEL__",
+      model: "__ROUTER_OPENAI_MODEL__",
       maxRetries: 3,
     },
     {
-      model: "__GATEWAY_ANTHROPIC_MODEL_SONNET__",
+      model: "__ROUTER_ANTHROPIC_MODEL_SONNET__",
       maxRetries: 2,
     },
     {
-      model: "__GATEWAY_GOOGLE_MODEL_FLASH__",
+      model: "__ROUTER_GOOGLE_MODEL_FLASH__",
       maxRetries: 2,
     },
   ],
@@ -1055,13 +1055,13 @@ const agent = new Agent({
   instructions: 'You are a helpful assistant.',
   model: [
     {
-      model: '__GATEWAY_GOOGLE_MODEL_FLASH__',
+      model: '__ROUTER_GOOGLE_MODEL_FLASH__',
       maxRetries: 2,
       modelSettings: { temperature: 0.3 },
       providerOptions: { google: { thinkingConfig: { thinkingBudget: 0 } } },
     },
     {
-      model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+      model: '__ROUTER_OPENAI_MODEL_LUNA__',
       maxRetries: 2,
       modelSettings: { temperature: 0.7 },
       providerOptions: { openai: { reasoningEffort: 'low' } },

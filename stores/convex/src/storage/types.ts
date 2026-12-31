@@ -94,6 +94,15 @@ export type StorageRequest =
       expected?: Record<string, any>;
     }
   | {
+      op: 'compareAndSetThreadMetadata';
+      tableName: TABLE_NAMES | string;
+      id: string;
+      resourceId?: string;
+      expected: Record<string, unknown>;
+      metadata: Record<string, unknown>;
+      updatedAt: string;
+    }
+  | {
       op: 'updateThread';
       tableName: TABLE_NAMES | string;
       id: string;
@@ -119,6 +128,16 @@ export type StorageRequest =
       op: 'loadMany';
       tableName: TABLE_NAMES | string;
       ids: string[];
+    }
+  | {
+      /** Reads one thread's messages in `createdAt` order through the by_thread_created index. */
+      op: 'listMessagesWindow';
+      tableName: TABLE_NAMES | string;
+      /** Reads one thread through by_thread_created; without it, reads the whole resource through by_resource_created. */
+      threadId?: string;
+      resourceId?: string;
+      direction: 'asc' | 'desc';
+      limit: number;
     }
   | {
       op: 'clearTable' | 'dropTable';

@@ -4,7 +4,7 @@ import { EventEmitterPubSub } from '../../events/event-emitter';
 import { Mastra } from '../../mastra';
 import { MockStore } from '../../storage/mock';
 import { createStep as createDefaultStep, createWorkflow as createDefaultWorkflow } from '../index';
-import { createStep, createWorkflow } from '.';
+import { createStep, createWorkflow } from './index';
 
 const schema = z.object({ n: z.number() });
 

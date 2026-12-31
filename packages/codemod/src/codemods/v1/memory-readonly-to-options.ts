@@ -57,7 +57,7 @@ export default createTransformer((_fileInfo, _api, _options, context) => {
       return;
     }
 
-    const readOnlyProp = properties[readOnlyPropIndex] as any;
+    const readOnlyProp = properties[readOnlyPropIndex];
     const readOnlyValue = readOnlyProp.value;
 
     // Remove readOnly from top level
@@ -70,7 +70,7 @@ export default createTransformer((_fileInfo, _api, _options, context) => {
         prop.key &&
         prop.key.type === 'Identifier' &&
         prop.key.name === 'options',
-    ) as any;
+    );
 
     if (optionsProp && optionsProp.value && optionsProp.value.type === 'ObjectExpression') {
       // Add readOnly to existing options

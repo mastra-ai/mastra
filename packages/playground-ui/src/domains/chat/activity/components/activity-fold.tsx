@@ -3,7 +3,16 @@ import { useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 
 import type { ActivityCallState } from '../model/activity-members';
-import { callsOutcome, liveWords, outcomeText, settledWords, stretchPose, wordsName } from '../model/activity-words';
+import {
+  callsOutcome,
+  currentWords,
+  liveWords,
+  outcomeText,
+  settledWords,
+  stretchPose,
+  wordsName,
+} from '../model/activity-words';
+import type { ActivityWords, ToolSource } from '../model/activity-words';
 import { useFadingEdge } from './use-fading-edge';
 import { useRollingWords } from './use-rolling-words';
 import { AgentIndicator, agentGlyph } from '@/ds/components/AgentIndicator';
@@ -23,6 +32,7 @@ import { Unwatched } from '@/ds/components/Arrival';
 import { Shimmer } from '@/ds/components/Shimmer';
 import { Txt } from '@/ds/components/Txt';
 import { IconCrossMedium } from '@/ds/icons/central/IconCrossMedium';
+import { cn } from '@/lib/utils';
 
 export interface ActivityFoldProps {
   calls: readonly ActivityCallState[];
@@ -35,6 +45,15 @@ export interface ActivityFoldProps {
   /** Reads at answer size. */
   prominent?: boolean;
   slot?: string;
+  /**
+   * A line that stays still while its words change. By default the line starts with a glyph, rolls whole on any
+   * change, says "Thinking" between calls and always shows its chevron. Calm leaves the glyph out, rolls only the part
+   * that changed (the file in "Reading a.ts" → "Reading b.ts"), keeps naming the latest call between calls so the
+   * verb stays put, and shows the chevron only while the line is open, hovered or focused.
+   */
+  calm?: boolean;
+  /** Names the integration a call comes from, so the line reads "Using Slack" rather than the tool's name. */
+  source?: ToolSource;
   children: ReactNode;
 }
 
@@ -57,6 +76,52 @@ function FoldIcon({
   return <AgentIndicator state={pose} still={!live} />;
 }
 
+/**
+ * Words that roll on their own when `text` changes, so whatever sits beside them stays put. A part inside another
+ * passes the outer part's text as `within`: when both change, the outer one rolls them together.
+ */
+function RollingPart({
+  text,
+  within,
+  animates,
+  children,
+}: {
+  text: string;
+  within?: string;
+  animates: boolean;
+  children: ReactNode;
+}) {
+  const box = useRef<HTMLSpanElement>(null);
+  const said = useRef<HTMLSpanElement>(null);
+  useRollingWords(box, said, text, animates, { widthAtOnce: true, within });
+  return (
+    <span ref={box} className="relative flex min-w-0">
+      <span ref={said} className="flex min-w-0">
+        {children}
+      </span>
+    </span>
+  );
+}
+
+/** What the line says: what a live run is doing (a calm line keeps the latest call between calls), or what it did. */
+function lineWords({
+  calls,
+  live,
+  elapsedMs,
+  calm,
+  source,
+}: {
+  calls: readonly ActivityCallState[];
+  live: boolean;
+  elapsedMs?: number;
+  calm: boolean;
+  source?: ToolSource;
+}): ActivityWords {
+  if (!live) return settledWords(calls, elapsedMs, source);
+  if (calm) return currentWords(calls, source);
+  return liveWords(calls, source);
+}
+
 function foldStatus(live: boolean, failed: boolean): ActivityStatus {
   if (live) return 'running';
   return failed ? 'error' : 'idle';
@@ -73,10 +138,12 @@ export function ActivityFold({
   foldable,
   prominent = false,
   slot,
+  calm = false,
+  source,
   children,
 }: ActivityFoldProps) {
   const [animates] = useState(live);
-  const words = live ? liveWords(calls) : settledWords(calls, elapsedMs);
+  const words = lineWords({ calls, live, elapsedMs, calm, source });
   const outcome = callsOutcome(calls);
   const failed = !live && outcome.failed > 0;
   const outcomeLabel = live ? '' : outcomeText(outcome, calls.length);
@@ -86,12 +153,11 @@ export function ActivityFold({
   const said = useRef<HTMLSpanElement>(null);
   const relative = useRelativePaths();
   useFadingEdge(said, spoken);
-  useRollingWords(box, said, spoken, animates);
+  useRollingWords(box, said, spoken, animates && !calm);
 
   return (
     <Activity
       data-slot={slot}
-      appearance="inline"
       prominent={prominent}
       status={foldStatus(live, failed)}
       open={foldable && open}
@@ -101,18 +167,38 @@ export function ActivityFold({
     >
       <ActivityTrigger>
         <ActivityHeader>
-          <ActivityIcon>
-            <FoldIcon pose={pose} animates={animates} live={live} fallback={words.icon} />
-          </ActivityIcon>
+          {!calm && (
+            <ActivityIcon>
+              <FoldIcon pose={pose} animates={animates} live={live} fallback={words.icon} />
+            </ActivityIcon>
+          )}
           <span ref={box} className="relative flex min-w-0">
             {/* The line clips what it says to the box and fades the words it hides; `py-1` keeps descenders inside
-                the clip. The shimmer sweeps the words inside it, so a rolled-out copy of the line keeps its sweep. */}
+                the clip. One shimmer sweeps the whole line, the parts that roll inside it included, so a rolled-out
+                copy of the line keeps its sweep. Its mask clips too, so it spans the same `py-1`: words rolling in
+                or out stay visible up to the line's own edge, not 4px short of it. */}
             <span ref={said} className="-my-1 flex min-w-0 overflow-hidden py-1">
-              <Shimmer active={live}>
-                <span className="flex items-center gap-2">
+              <Shimmer active={live} className="-my-1">
+                <span className="flex items-center gap-2 py-1">
                   <Unwatched>
-                    <ActivityLabel clip>{words.label}</ActivityLabel>
-                    {words.detail && <ActivityDetail clip>{words.detail}</ActivityDetail>}
+                    {calm ? (
+                      // A new verb rolls the whole phrase; a new file under the same verb rolls only the file.
+                      <RollingPart text={words.label} animates={animates}>
+                        <ActivityLabel clip>{words.label}</ActivityLabel>
+                        <RollingPart text={words.detail ?? ''} within={words.label} animates={animates}>
+                          {words.detail && (
+                            <ActivityDetail clip className="ml-2">
+                              {words.detail}
+                            </ActivityDetail>
+                          )}
+                        </RollingPart>
+                      </RollingPart>
+                    ) : (
+                      <>
+                        <ActivityLabel clip>{words.label}</ActivityLabel>
+                        {words.detail && <ActivityDetail clip>{words.detail}</ActivityDetail>}
+                      </>
+                    )}
                     {words.duration && <ActivityLabel numeric>{words.duration}</ActivityLabel>}
                     {failed && (
                       <IconCrossMedium
@@ -132,7 +218,19 @@ export function ActivityFold({
               </Shimmer>
             </span>
           </span>
-          <ActivityDisclosure />
+          {calm ? (
+            <span
+              className={cn(
+                'flex transition-opacity motion-reduce:transition-none',
+                !open &&
+                  'opacity-0 group-hover/row:opacity-100 group-has-focus-visible/row:opacity-100 pointer-coarse:opacity-100',
+              )}
+            >
+              <ActivityDisclosure />
+            </span>
+          ) : (
+            <ActivityDisclosure />
+          )}
         </ActivityHeader>
       </ActivityTrigger>
       {children}

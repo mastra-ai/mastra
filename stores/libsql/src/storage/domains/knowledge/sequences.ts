@@ -10,6 +10,7 @@ import type {
   KnowledgeSequenceItemLinkSource,
   KnowledgeSequenceItemUpsertResult,
   KnowledgePageBodyLink,
+  KnowledgePropertySchema,
   KnowledgeSequenceOrderBy,
   KnowledgeSequencePurgeResult,
   KnowledgeSequenceRecord,
@@ -24,6 +25,8 @@ import type {
 import type { SqliteInValue as InValue, SqliteResultSet as ResultSet } from '../../db/client';
 import { escapeLike, itemReadable, KNOWLEDGE_PAGE_TABLES, pageReadable, typeHidden } from './pages';
 
+import { LibSQLKnowledgeSchemaDefinitions } from './schema-definitions';
+
 interface Executor {
   execute(statement: string | { sql: string; args?: InValue[] }): Promise<ResultSet>;
 }
@@ -32,6 +35,7 @@ export const LIBSQL_KNOWLEDGE_SEQUENCE_TABLES = {
   sequences: 'mastra_knowledge_sequences',
   items: 'mastra_knowledge_sequence_items',
   itemLinks: 'mastra_knowledge_sequence_item_links',
+  schemas: 'mastra_knowledge_sequence_schemas',
 } as const;
 
 const T = LIBSQL_KNOWLEDGE_SEQUENCE_TABLES;
@@ -71,6 +75,7 @@ export const KNOWLEDGE_SEQUENCE_DDL = [
     placementIdentity TEXT,
     pageId TEXT,
     stampScopeIds TEXT,
+    linkRevision INTEGER NOT NULL DEFAULT 0,
     UNIQUE (sequenceId, externalId)
   )`,
   `CREATE INDEX IF NOT EXISTS idx_kseq_items_order ON "${T.items}" (sequenceId, occurredAt, id)`,
@@ -86,17 +91,33 @@ export const KNOWLEDGE_SEQUENCE_DDL = [
     PRIMARY KEY (sequenceId, itemId, ref)
   )`,
   // Every row by ref, resolved or not: a page claiming a name finds the item links resolved to a namesake.
-  `CREATE INDEX IF NOT EXISTS idx_kseq_item_links_by_ref ON "${T.itemLinks}" (ref)`,
-  `CREATE INDEX IF NOT EXISTS idx_kseq_item_links_to ON "${T.itemLinks}" (toPageId)`,
+  // Both lookups carry (sequenceId, itemId), so a repair's cursor seeks inside them instead of after a full read.
+  `CREATE INDEX IF NOT EXISTS idx_kseq_item_links_ref_item ON "${T.itemLinks}" (ref, sequenceId, itemId)`,
+  `CREATE INDEX IF NOT EXISTS idx_kseq_item_links_to_item_order ON "${T.itemLinks}" (toPageId, sequenceId, itemId)`,
+  // Property schemas importers declared, by `<importer id>/<name>`; `schema` is JSON text.
+  `CREATE TABLE IF NOT EXISTS "${T.schemas}" (
+    name TEXT PRIMARY KEY,
+    importer TEXT NOT NULL,
+    schema TEXT NOT NULL,
+    savedAt INTEGER NOT NULL
+  )`,
+  // Replaced by the two above.
+  `DROP INDEX IF EXISTS idx_kseq_item_links_by_ref`,
+  `DROP INDEX IF EXISTS idx_kseq_item_links_to`,
 ];
 
-/** Adds the columns an item table from before page items, placement identity and stamps lacks. */
+/**
+ * Adds the columns an item table from before page items, placement identity, stamps and link
+ * revisions lacks.
+ */
 export async function upgradeKnowledgeSequenceItemColumns(tx: Executor): Promise<void> {
   const columns = await tx.execute(`SELECT name FROM pragma_table_info('${T.items}')`);
+  const missing = (column: string) => !columns.rows.some(row => String(row.name) === column);
   for (const column of ['placementIdentity', 'pageId', 'stampScopeIds']) {
-    if (!columns.rows.some(row => String(row.name) === column)) {
-      await tx.execute(`ALTER TABLE "${T.items}" ADD COLUMN ${column} TEXT`);
-    }
+    if (missing(column)) await tx.execute(`ALTER TABLE "${T.items}" ADD COLUMN ${column} TEXT`);
+  }
+  if (missing('linkRevision')) {
+    await tx.execute(`ALTER TABLE "${T.items}" ADD COLUMN linkRevision INTEGER NOT NULL DEFAULT 0`);
   }
 }
 
@@ -255,14 +276,23 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
   readonly #read: Executor;
   readonly #transaction: <R>(operation: (tx: Executor) => Promise<R>) => Promise<R>;
 
-  constructor(config: { read: Executor; transaction: <R>(operation: (tx: Executor) => Promise<R>) => Promise<R> }) {
+  /** Whether the sequence tables exist; shared by a store and its transaction views, cleared on reset. */
+  readonly #provisioned: { sequences: boolean };
+
+  constructor(config: {
+    read: Executor;
+    transaction: <R>(operation: (tx: Executor) => Promise<R>) => Promise<R>;
+    provisioned?: { sequences: boolean };
+  }) {
     this.#read = config.read;
     this.#transaction = config.transaction;
+    this.#provisioned = config.provisioned ?? { sequences: false };
   }
 
   /** Statements for the Knowledge store's reset batch: drop the sequence tables. */
   static resetStatements(): string[] {
     return [
+      `DROP TABLE IF EXISTS "${T.schemas}"`,
       `DROP TABLE IF EXISTS "${T.itemLinks}"`,
       `DROP TABLE IF EXISTS "${T.items}"`,
       `DROP TABLE IF EXISTS "${T.sequences}"`,
@@ -270,11 +300,12 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
   }
 
   /** Tables a clear-all empties in the same transaction as the page tables. */
-  readonly clearTables: string[] = [`"${T.itemLinks}"`, `"${T.items}"`, `"${T.sequences}"`];
+  readonly clearTables: string[] = [`"${T.schemas}"`, `"${T.itemLinks}"`, `"${T.items}"`, `"${T.sequences}"`];
 
   /**
    * Replaces the body-link rows of each item in `entries`: at most one delete and one insert. An item
-   * stored for the first time by this call (`stored: false`) has no rows to delete.
+   * stored for the first time by this call (`stored: false`) has no rows to delete; each other item's
+   * link revision goes up by one.
    */
   async #writeItemLinks(
     tx: Executor,
@@ -285,6 +316,10 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
     if (replaced.length > 0) {
       await tx.execute({
         sql: `DELETE FROM "${T.itemLinks}" WHERE sequenceId = ? AND itemId IN (SELECT value FROM json_each(?))`,
+        args: [sequenceId, JSON.stringify(replaced)],
+      });
+      await tx.execute({
+        sql: `UPDATE "${T.items}" SET linkRevision = linkRevision + 1 WHERE sequenceId = ? AND id IN (SELECT value FROM json_each(?))`,
         args: [sequenceId, JSON.stringify(replaced)],
       });
     }
@@ -446,6 +481,27 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
     });
   }
 
+  /** Whether any page a batch wrote is, or was, under a sequence page, so a sequence would place it. */
+  async pagesPlaced(tx: Executor, placements: { pageId: string; from: string | null }[]): Promise<boolean> {
+    if (!placements.length) return false;
+    // Sequence tables, once there, stay; until then (init disabled) no page is placed.
+    if (!this.#provisioned.sequences) {
+      const tables = await tx.execute({
+        sql: `SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`,
+        args: [T.sequences],
+      });
+      if (tables.rows.length === 0) return false;
+      this.#provisioned.sequences = true;
+    }
+    const placed = await tx.execute({
+      sql: `SELECT 1 FROM json_each(?) AS v JOIN "${PAGES}" p ON p.id = json_extract(v.value, '$.id')
+        WHERE EXISTS (SELECT 1 FROM "${T.sequences}" s WHERE s.pageId = p.parentId OR s.pageId = json_extract(v.value, '$.from'))
+        LIMIT 1`,
+      args: [JSON.stringify(placements.map(each => ({ id: each.pageId, from: each.from })))],
+    });
+    return placed.rows.length > 0;
+  }
+
   /**
    * Brings page items in line with page `pageId` after the page store wrote it in `tx`: created,
    * renamed, moved from `from`, merged away or deleted. Tombstones its item in a sequence it left and
@@ -512,7 +568,8 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
     const externalId = knowledgeSequencePageItemId(pageId);
     const page = (
       await tx.execute({
-        sql: `SELECT name, position, createdAt, updatedBy FROM "${PAGES}" WHERE id = ?`,
+        // `*`: a pages table from before page times has no `occurredAt`.
+        sql: `SELECT * FROM "${PAGES}" WHERE id = ?`,
         args: [pageId],
       })
     ).rows[0]!;
@@ -538,7 +595,7 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
         if (taken.rows.length > 0) refuseKnowledgeSequencePagePosition(position);
       }
     }
-    const occurredAt = orderBy === 'timeline' ? Date.parse(String(page.createdAt)) : null;
+    const occurredAt = orderBy === 'timeline' ? Date.parse(String(page.occurredAt ?? page.createdAt)) : null;
     const title = String(page.name);
     // A page item is found by its page's name, like any item by its title.
     const searchText = knowledgeSequenceItemSearchText({ title, body: null, links: [], properties: null });
@@ -910,6 +967,7 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
   async searchItems(input: SearchKnowledgeSequenceItemsInput): Promise<KnowledgeSequenceItemRecord[]> {
     const { checkKnowledgeSequenceReadLimit, knowledgeSequenceTypeFilter } = await loadCore();
     checkKnowledgeSequenceReadLimit(input.limit);
+    if (input.properties !== undefined) (await loadCore()).checkKnowledgeSearchProperties(input.properties);
     const typeFilter = knowledgeSequenceTypeFilter(input);
     const words = knowledgeSearchWords(input.query);
     if (!words.length) return [];
@@ -948,12 +1006,65 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
       where.push(filter.sql);
       args.push(...filter.args);
     }
+    if (input.properties) {
+      // json_each keeps literal keys and distinguishes missing, JSON null, false and zero.
+      where.push(`NOT EXISTS (SELECT 1 FROM json_each(?) f WHERE NOT EXISTS (
+        SELECT 1 FROM json_each(e.properties) v WHERE v.key = f.key AND v.atom IS f.atom
+        AND (v.type = f.type OR (v.type IN ('integer','real') AND f.type IN ('integer','real')))
+      ))`);
+      args.push(JSON.stringify(input.properties));
+    }
     const matched = words.map(() => `(CASE WHEN ${has} THEN 1 ELSE 0 END)`).join(' + ');
+    const from = `FROM "${T.items}" e JOIN "${T.sequences}" t ON t.pageId = e.sequenceId JOIN "${PAGES}" p ON p.id = e.sequenceId WHERE ${where.join(' AND ')}`;
+    const order = `(${matched}) DESC, CASE WHEN t."orderBy" = 'timeline' THEN e.occurredAt END DESC, e.position IS NULL, e.position ASC, e.id ASC`;
+    // Locate the anchor only among visible matches. Rank ids, not whole item bodies.
+    const sql =
+      input.cursor === undefined
+        ? `SELECT e.* ${from} ORDER BY ${order}`
+        : `WITH ranked AS (SELECT e.id, ROW_NUMBER() OVER (ORDER BY ${order}) AS n ${from})
+       SELECT e.* FROM ranked r JOIN "${T.items}" e ON e.id = r.id
+       WHERE r.n > (SELECT n FROM ranked WHERE id = ?) ORDER BY r.n`;
     const { rows } = await this.#read.execute({
-      sql: `SELECT e.* FROM "${T.items}" e JOIN "${T.sequences}" t ON t.pageId = e.sequenceId JOIN "${PAGES}" p ON p.id = e.sequenceId WHERE ${where.join(' AND ')} ORDER BY (${matched}) DESC, CASE WHEN t."orderBy" = 'timeline' THEN e.occurredAt END DESC, e.position IS NULL, e.position ASC, e.id ASC LIMIT ?`,
-      args: [...args, ...likes, input.limit],
+      sql: `${sql} LIMIT ?`,
+      args:
+        input.cursor === undefined ? [...args, ...likes, input.limit] : [...likes, ...args, input.cursor, input.limit],
     });
     return rows.map(toItem);
+  }
+
+  async listImporterSchemas(): Promise<Record<string, unknown>> {
+    const rows = await withoutSequenceTables(
+      async () => (await this.#read.execute(`SELECT name, schema FROM "${T.schemas}"`)).rows,
+      [],
+    );
+    return Object.fromEntries(rows.map(row => [String(row.name), JSON.parse(String(row.schema))]));
+  }
+
+  /** A LibSQL write transaction holds the database's one write lock, so saves already serialize. */
+  async saveImporterSchemas(input: Parameters<KnowledgeSequencesStorage['saveImporterSchemas']>[0]): Promise<void> {
+    await this.#transaction(async tx => {
+      const { rows } = await tx.execute({
+        sql: `SELECT name, schema FROM "${T.schemas}" WHERE importer = ?`,
+        args: [input.importer],
+      });
+      const prefix = `${input.importer}/`;
+      const stored = Object.fromEntries(
+        rows.map(row => [String(row.name).slice(prefix.length), JSON.parse(String(row.schema))]),
+      );
+      const savedAt = Date.now();
+      const history = new Map<string, KnowledgePropertySchema[]>();
+      for (const name of input.historyFor ?? [])
+        history.set(
+          name,
+          (await new LibSQLKnowledgeSchemaDefinitions(tx).list({ name })).map(entry => entry.definition),
+        );
+      for (const [name, schema] of Object.entries(input.plan(stored, history))) {
+        await tx.execute({
+          sql: `INSERT INTO "${T.schemas}" (name, importer, schema, savedAt) VALUES (?, ?, ?, ?) ON CONFLICT (name) DO UPDATE SET schema = excluded.schema, savedAt = excluded.savedAt`,
+          args: [`${prefix}${name}`, input.importer, JSON.stringify(schema), savedAt],
+        });
+      }
+    });
   }
 
   async purgeItems(input: {
@@ -993,18 +1104,35 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
     sequenceId: string;
     itemId: string;
     expectedVersion?: number;
+    expectedLinkRevision?: number;
     bodyLinks: KnowledgePageBodyLink[];
-  }) {
-    await this.#transaction(async tx => {
-      if (input.expectedVersion !== undefined) {
-        const { rows } = await tx.execute({
-          sql: `SELECT version FROM "${T.items}" WHERE sequenceId = ? AND id = ?`,
-          args: [input.sequenceId, input.itemId],
-        });
-        if (!rows[0] || Number(rows[0].version) !== input.expectedVersion) return;
+  }): Promise<boolean> {
+    return this.#transaction(async tx => {
+      if (input.expectedVersion !== undefined || input.expectedLinkRevision !== undefined) {
+        const [item] = (
+          await tx.execute({
+            sql: `SELECT version, linkRevision FROM "${T.items}" WHERE sequenceId = ? AND id = ?`,
+            args: [input.sequenceId, input.itemId],
+          })
+        ).rows;
+        if (!item) return false;
+        if (input.expectedVersion !== undefined && Number(item.version) !== input.expectedVersion) return false;
+        if (input.expectedLinkRevision !== undefined && Number(item.linkRevision) !== input.expectedLinkRevision) {
+          return false;
+        }
       }
       await this.#writeItemLinks(tx, input.sequenceId, [{ itemId: input.itemId, bodyLinks: input.bodyLinks }]);
+      return true;
     });
+  }
+
+  async getItemLinkRevisions(input: { sequenceId: string; itemIds: string[] }): Promise<Map<string, number>> {
+    if (input.itemIds.length === 0) return new Map();
+    const { rows } = await this.#read.execute({
+      sql: `SELECT id, linkRevision FROM "${T.items}" WHERE sequenceId = ? AND id IN (SELECT value FROM json_each(?))`,
+      args: [input.sequenceId, JSON.stringify(input.itemIds)],
+    });
+    return new Map(rows.map(row => [String(row.id), Number(row.linkRevision)]));
   }
 
   async listItemLinkSources(input: {
@@ -1018,27 +1146,39 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
     const targets = input.toPageIds ?? [];
     const sequenceIds = input.sequenceIds ?? [];
     if (refs.length === 0 && targets.length === 0 && sequenceIds.length === 0) return [];
-    const args: Array<string | number> = [JSON.stringify(refs), JSON.stringify(targets), JSON.stringify(sequenceIds)];
-    let after = '';
-    if (input.after) {
-      args.push(input.after.sequenceId, input.after.sequenceId, input.after.itemId);
-      after = ' AND (h.sequenceId > ? OR (h.sequenceId = ? AND h.itemId > ?))';
-    }
-    let limit = '';
-    if (input.limit !== undefined) {
-      args.push(input.limit);
-      limit = ' LIMIT ?';
-    }
-    // A removed item keeps its link rows but is never re-resolved, so it must not take a repair slot.
+    // Each arm applies the cursor and the limit itself, live items only, so a repair paging through many
+    // matches reads about one page per arm instead of every match after the cursor. An item can match
+    // through several link rows, so each arm limits distinct items, not rows.
+    const cursor = input.after ? ' AND (l.sequenceId, l.itemId) > (?, ?)' : '';
+    const at = input.after ? [input.after.sequenceId, input.after.itemId] : [];
+    const bound = input.limit !== undefined ? ' LIMIT ?' : '';
+    const cap = input.limit !== undefined ? [input.limit] : [];
+    const arm = (from: string, where: string) =>
+      `SELECT * FROM (SELECT DISTINCT l.sequenceId, l.itemId FROM ${from}
+          JOIN "${T.items}" i ON i.id = l.itemId AND i.sequenceId = l.sequenceId AND i.deletedAt IS NULL
+          WHERE ${where}${cursor} ORDER BY l.sequenceId, l.itemId${bound})`;
+    const args: Array<string | number> = [
+      JSON.stringify(refs),
+      ...at,
+      ...cap,
+      JSON.stringify(refs),
+      ...at,
+      ...cap,
+      JSON.stringify(targets),
+      ...at,
+      ...cap,
+      JSON.stringify(sequenceIds),
+      ...at,
+      ...cap,
+      ...cap,
+    ];
     return withoutSequenceTables(async () => {
       const { rows } = await this.#read.execute({
-        sql: `WITH r AS (SELECT value AS v FROM json_each(?)), hits AS (
-        SELECT l.sequenceId, l.itemId FROM r CROSS JOIN "${T.itemLinks}" l WHERE l.ref = r.v
-        UNION SELECT l.sequenceId, l.itemId FROM r CROSS JOIN "${T.itemLinks}" l WHERE l.ref >= r.v || '@' AND l.ref < r.v || 'A'
-        UNION SELECT sequenceId, itemId FROM "${T.itemLinks}" WHERE toPageId IN (SELECT value FROM json_each(?))
-        UNION SELECT sequenceId, itemId FROM "${T.itemLinks}" WHERE sequenceId IN (SELECT value FROM json_each(?))
-      ) SELECT h.sequenceId, h.itemId FROM hits h JOIN "${T.items}" i ON i.id = h.itemId AND i.sequenceId = h.sequenceId AND i.deletedAt IS NULL
-        WHERE 1 = 1${after} ORDER BY h.sequenceId, h.itemId${limit}`,
+        sql: `${arm(`json_each(?) r CROSS JOIN "${T.itemLinks}" l`, 'l.ref = r.value')}
+        UNION ${arm(`json_each(?) r CROSS JOIN "${T.itemLinks}" l`, "l.ref >= r.value || '@' AND l.ref < r.value || 'A'")}
+        UNION ${arm(`"${T.itemLinks}" l`, 'l.toPageId IN (SELECT value FROM json_each(?))')}
+        UNION ${arm(`"${T.itemLinks}" l`, 'l.sequenceId IN (SELECT value FROM json_each(?))')}
+        ORDER BY 1, 2${bound}`,
         args,
       });
       return rows.map(row => ({ sequenceId: String(row.sequenceId), itemId: String(row.itemId) }));

@@ -108,15 +108,22 @@ For production, you'll also need:
 
     In production, use a reverse proxy so you can configure HTTPS. HTTPS encrypts traffic and is required for most webhook integrations and external services your agents interact with.
   </StepItem>
-
-  <StepItem>
-    Verify your deployment at `https://<your-ec2-address>/api/agents`, which should return a JSON list of your agents.
-  </StepItem>
-
-  <StepItem>
-    You can now call your Mastra endpoints over HTTP.
-  </StepItem>
 </Steps>
+
+## Verify the deployment
+
+Keep the server running, open a second SSH session on the instance, and call the health check and the agents endpoint directly:
+
+```bash
+curl http://localhost:4111/health
+curl http://localhost:4111/api/agents
+```
+
+The health check returns `{"success":true}`. The agents endpoint returns a JSON object keyed by agent ID with one entry for each agent registered on your `Mastra` instance.
+
+Then repeat the second request through your public address, for example `https://<your-ec2-address>/api/agents`, to confirm the security group or reverse proxy forwards traffic. If you configured authentication, add your credentials to the request, for example an `Authorization: Bearer <token>` header.
+
+You can now call your Mastra endpoints over HTTP.
 
 ## Next steps
 

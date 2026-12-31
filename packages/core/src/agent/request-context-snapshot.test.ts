@@ -48,3 +48,47 @@ describe('snapshotRequestContextEntries', () => {
     expect(typeof husk.wrapStream).toBe('undefined');
   });
 });
+
+describe('restoreRequestContext', () => {
+  it('acts as a resuming caller who sets only the legacy user key, on a run the auth middleware started', () => {
+    // The server auth middleware writes `mastra__user` and the legacy `user` alias. A host that answers an
+    // approval in code (Mastra Code's controller, for one) writes only `user`. The starter's alias is dropped
+    // as live identity, so the resumer's alias must take its place rather than leave the run with no user.
+    const alice = { id: 'alice' };
+    const bob = { id: 'bob' };
+    const entries = { mastra__user: alice, user: alice, marker: 'A' };
+    const resumer = new RequestContext<unknown>([['user', bob]]);
+
+    const restored = restoreRequestContext(entries, resumer);
+
+    expect(restored.get('user')).toEqual(bob);
+    expect(restored.get('mastra__user')).toBeUndefined();
+    expect(restored.get('marker')).toBe('A');
+  });
+
+  it('never acts as the starting caller when the resume has no user', () => {
+    const alice = { id: 'alice' };
+    const restored = restoreRequestContext({ mastra__user: alice, user: alice }, new RequestContext());
+
+    expect(restored.get('user')).toBeUndefined();
+    expect(restored.get('mastra__user')).toBeUndefined();
+  });
+
+  it('keeps an app-defined user key when no auth middleware wrote one', () => {
+    const restored = restoreRequestContext({ user: 'app-value' }, new RequestContext());
+
+    expect(restored.get('user')).toBe('app-value');
+  });
+
+  it("keeps the run's memory context the snapshot leaves out (COR-1795)", () => {
+    // A worker that rebuilds a run's processors from the snapshot must still find the run's thread:
+    // a channel processor posts the approval card to it.
+    const memory = { thread: { id: 'thread-1' }, resourceId: 'user-1' };
+    const runLevel = new RequestContext<unknown>([['MastraMemory', memory]]);
+
+    const restored = restoreRequestContext({ tenant: 't' }, runLevel);
+
+    expect(restored.get('MastraMemory')).toBe(memory);
+    expect(restored.get('tenant')).toBe('t');
+  });
+});

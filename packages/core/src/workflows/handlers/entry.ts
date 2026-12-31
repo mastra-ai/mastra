@@ -10,6 +10,7 @@ import { WORKFLOW_CANCELLED_SYMBOL } from '../constants';
 import type { DefaultExecutionEngine } from '../default';
 import { workflowChildTermination as workflowTermination } from '../execution-outcome';
 import type { RunJournal } from '../run-journal';
+import { createRunStorage } from '../run-storage';
 import type {
   EntryExecutionResult,
   ExecutionContext,
@@ -39,7 +40,7 @@ function publishStepEvent(
  * all relevant branch steps are now complete and build the appropriate block-level result.
  *
  * For parallel blocks every step must complete; for conditional blocks only the steps
- * that were actually executed (have entries in stepResults) are considered.
+ * that were actually executed (have a non-`skipped` result in stepResults) are considered.
  */
 function buildResumedBlockResult(
   entrySteps: StepFlowEntry[],
@@ -48,7 +49,11 @@ function buildResumedBlockResult(
   opts?: { onlyExecutedSteps?: boolean },
 ): any {
   const stepsToCheck = opts?.onlyExecutedSteps
-    ? entrySteps.filter(s => isSingleStepEntry(s) && stepResults[getSingleStepEntryId(s)] !== undefined)
+    ? entrySteps.filter(s => {
+        if (!isSingleStepEntry(s)) return false;
+        const status = stepResults[getSingleStepEntryId(s)]?.status;
+        return status !== undefined && status !== 'skipped';
+      })
     : entrySteps;
 
   const allComplete = stepsToCheck.every(s => {
@@ -218,12 +223,18 @@ export async function isWorkflowRunCanceled(
   engine: DefaultExecutionEngine,
   workflowId: string,
   runId: string,
+  // During a step (including retries), the journal identifies the active run's storage version.
+  storageVersion: 1 | 2 = engine.getRunJournal(runId) ? 2 : 1,
 ): Promise<boolean> {
   // These runs are never stored, so the read could only miss.
   if (engine.options?.localCancellationOnly) return false;
   try {
     const workflowsStore = await engine.mastra?.getStorage()?.getStore('workflows');
-    const status = await workflowsStore?.loadWorkflowRunStatus({ workflowName: workflowId, runId });
+    if (!workflowsStore) return false;
+    const run = { workflowName: workflowId, runId, storageVersion };
+    const status = workflowsStore.supportsVersionedRunStatus?.()
+      ? await workflowsStore.loadWorkflowRunStatus(run)
+      : await createRunStorage({ ...run, getStore: async () => workflowsStore }).loadStatus();
     return status === 'canceled';
   } catch {
     return false;
@@ -302,7 +313,8 @@ export async function persistStepUpdate(
       context: stepResults as any,
       activePaths: executionContext.executionPath,
       stepExecutionPath: executionContext.stepExecutionPath,
-      activeStepsPath: executionContext.activeStepsPath,
+      // Copied because the run removes steps from it as they end, and a store may keep this object.
+      activeStepsPath: { ...executionContext.activeStepsPath },
       serializedStepGraph,
       suspendedPaths: executionContext.suspendedPaths,
       waitingPaths: {},
@@ -339,7 +351,7 @@ export async function persistStepUpdate(
     } else {
       const workflowsStore = await engine.mastra?.getStorage()?.getStore('workflows');
       const atomicGuard = guardCancellation && !!workflowsStore?.supportsGuardedSnapshotWrites?.();
-      if (guardCancellation && !atomicGuard && (await isWorkflowRunCanceled(engine, workflowId, runId))) {
+      if (guardCancellation && !atomicGuard && (await isWorkflowRunCanceled(engine, workflowId, runId, 1))) {
         engine.setLastPersistedStatus(runId, 'canceled');
         return;
       }

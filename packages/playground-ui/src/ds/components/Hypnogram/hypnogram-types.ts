@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import type { CSSProperties, ReactNode } from 'react';
 
 /** A row of the chart, top to bottom in the order given: a sleep stage, a workflow phase. */
 export type HypnogramLane = {
@@ -22,6 +22,8 @@ export type HypnogramSegment = {
   className?: string;
   /** A CSS color, when there's no class for it. */
   color?: string;
+  /** Custom properties its `className` reads, e.g. the `--icon-hue` of a `hue` tone. */
+  style?: CSSProperties;
   /** `hatched` for time that counts less, e.g. waiting. Default `solid`. */
   fill?: 'solid' | 'hatched';
   /** `point` draws a moment (an end state) as a ringed dot at `start`. Default `bar`. */

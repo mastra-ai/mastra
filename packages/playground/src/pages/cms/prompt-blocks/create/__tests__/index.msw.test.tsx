@@ -3,7 +3,7 @@ import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { Route, Routes } from 'react-router';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import CmsPromptBlocksCreatePage from '..';
+import CmsPromptBlocksCreatePage from '../index';
 import { createdBlock } from './fixtures/prompt-block-create';
 import { TestLinkProvider } from '@/test/link-provider';
 import { server } from '@/test/msw-server';

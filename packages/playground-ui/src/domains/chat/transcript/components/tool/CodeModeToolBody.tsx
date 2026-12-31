@@ -24,7 +24,7 @@ export function CodeModeToolBody({
   /** The program is running, not parked, so running rows shimmer. */
   running: boolean;
 }) {
-  const { calls, logs, omitted } = codeModeCallRows({
+  const { calls, logs } = codeModeCallRows({
     result: call.result,
     progress: call.progress,
     suspendPayload,
@@ -35,7 +35,7 @@ export function CodeModeToolBody({
   return (
     <>
       <CodeModeProgram code={call.code} />
-      <CodeModeCalls calls={calls} live={running} omitted={omitted} />
+      <CodeModeCalls calls={calls} live={running} />
       {logs.length > 0 && <ToolCallOutput text={logs.join('\n')} data-testid="code-mode-logs" />}
       {error && <ToolCallOutput text={errorText(error)} error data-testid="code-mode-error" />}
       {value !== undefined && <CodeModeResultValue value={value} />}

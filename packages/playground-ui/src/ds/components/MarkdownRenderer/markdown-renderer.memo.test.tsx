@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { MarkdownRenderer } from './markdown-renderer';
+import { remarkKnowledgeChatLinks } from '@/domains/knowledge/lib/remarkKnowledgeLinks';
 
 const parsed = vi.hoisted(() => [] as string[]);
 
@@ -58,6 +59,34 @@ describe('MarkdownRenderer memoization', () => {
 
     expect(parsed.at(-1)).toBe('Last para.');
     expect(parsed.some(block => block.startsWith('Intro'))).toBe(false);
+  });
+
+  // What every Studio reply is drawn with: its chat always links Knowledge pages.
+  it('re-parses only the item still being written when a host plugin runs on the text', () => {
+    vi.useFakeTimers();
+    const plugins = [remarkKnowledgeChatLinks];
+    const items = Array.from({ length: 30 }, (_, index) => `- see [[docs#page-${index}]]`);
+    const list = items.join('\n');
+    const { rerender } = render(
+      <MarkdownRenderer streaming remarkPlugins={plugins}>
+        {list}
+      </MarkdownRenderer>,
+    );
+    const reveal = () => {
+      for (let frame = 0; frame < 150; frame++) act(() => void vi.advanceTimersByTime(16));
+    };
+
+    reveal();
+    parsed.length = 0;
+
+    rerender(
+      <MarkdownRenderer streaming remarkPlugins={plugins}>
+        {`${list} more`}
+      </MarkdownRenderer>,
+    );
+    reveal();
+
+    expect(new Set(parsed)).toEqual(new Set([`${items.at(-1)} more`]));
   });
 
   it.each([

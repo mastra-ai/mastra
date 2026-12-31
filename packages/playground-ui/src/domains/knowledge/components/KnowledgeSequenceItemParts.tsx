@@ -143,7 +143,6 @@ function ItemRow({
             <div className="wrap-anywhere">
               <KnowledgeLinkedMarkdown
                 text={item.body}
-                keepLineBreaks
                 index={links?.index ?? NO_PAGES}
                 onPageClick={links?.onPageClick ?? ignorePageClick}
               />

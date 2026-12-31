@@ -55,6 +55,7 @@ const NO_SESSION_ACTIVITY: SessionActivity = {
   parkedSessionIds: [],
   cardStatuses: {},
   sessionHeldCardIds: [],
+  sessionStatuses: {},
   cards: { working: 0, waiting: 0 },
 };
 const PHASES_URL = `${TEST_BASE_URL}/web/factory/projects/${PROJECT_ID}/boards/:boardKey/phases`;

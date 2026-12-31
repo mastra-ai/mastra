@@ -169,6 +169,19 @@ describe('createNodeServer graceful shutdown', () => {
     expect(logger.warn).not.toHaveBeenCalled();
   });
 
+  // The only way a generated server keeps taking workflow events while it drains.
+  it('passes server.drain on to mastra.shutdown()', async () => {
+    (mockMastra.getServer as ReturnType<typeof vi.fn>).mockReturnValue({ drain: 'run' });
+    await createNodeServer(mockMastra, { tools: {} });
+
+    process.emit('SIGTERM', 'SIGTERM');
+    await flushMicrotasks();
+    closeCallbacks.forEach(cb => cb());
+    await vi.waitFor(() => expect(exitSpy).toHaveBeenCalledWith(0));
+
+    expect(shutdownMock).toHaveBeenCalledExactlyOnceWith({ drainTimeout: 5000, drain: 'run' });
+  });
+
   it('sweeps idle connections periodically so keep-alive sockets that go idle mid-drain do not stall the drain', async () => {
     vi.useFakeTimers();
     await createNodeServer(mockMastra, { tools: {} });
@@ -268,6 +281,22 @@ describe('createNodeServer graceful shutdown', () => {
     expect(logger.warn).toHaveBeenCalledWith('Mastra shutdown timed out; forcing exit', { timeoutMs: 8500 });
     expect(fakeServer.closeAllConnections).not.toHaveBeenCalled();
     expect(exitSpy).toHaveBeenCalledWith(0);
+  });
+
+  // Node.js runs a timer that is longer than its maximum after 1ms.
+  it('still waits for mastra.shutdown() with the longest server.drainTimeout', async () => {
+    vi.useFakeTimers();
+    shutdownMock.mockImplementation(() => new Promise<void>(() => {}));
+    (mockMastra.getServer as ReturnType<typeof vi.fn>).mockReturnValue({ drainTimeout: 2_147_483_647 });
+    await createNodeServer(mockMastra, { tools: {} });
+
+    process.emit('SIGTERM', 'SIGTERM');
+    await flushMicrotasks();
+    closeCallbacks.forEach(cb => cb());
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(shutdownMock).toHaveBeenCalledOnce();
+    expect(exitSpy).not.toHaveBeenCalled();
   });
 
   it('waits for mastra.shutdown() when it completes within the core shutdown deadline', async () => {

@@ -188,7 +188,7 @@ async function createForwardRequest(ctx: any): Promise<Request> {
     body,
     signal: request.signal,
     ...(body ? { duplex: 'half' as const } : {}),
-  } as RequestInit);
+  });
 }
 
 /**
@@ -816,16 +816,11 @@ export class MastraServer extends MastraServerBase<Elysia, Request, Response> {
 
       // Return 400 Bad Request if body parsing failed
       if (params.bodyParseError) {
-        return new Response(
-          JSON.stringify({
-            error: 'Invalid request body',
-            issues: [{ field: 'body', message: params.bodyParseError.message }],
-          }),
-          {
-            status: 400,
-            headers: { 'Content-Type': 'application/json' },
-          },
-        );
+        const { status, body } = this.resolveBodyParseError(route, params.bodyParseError);
+        return new Response(JSON.stringify(body), {
+          status,
+          headers: { 'Content-Type': 'application/json' },
+        });
       }
 
       if (params.queryParams) {
@@ -863,7 +858,7 @@ export class MastraServer extends MastraServerBase<Elysia, Request, Response> {
             error: error instanceof Error ? { message: error.message, stack: error.stack } : error,
           });
           if (isZodError(error)) {
-            const { status, body } = this.resolveValidationError(route, error, 'body');
+            const { status, body } = this.resolveValidationError(route, error, 'body', params.body);
             return new Response(JSON.stringify(body), {
               status,
               headers: { 'Content-Type': 'application/json' },
@@ -937,7 +932,7 @@ export class MastraServer extends MastraServerBase<Elysia, Request, Response> {
 
       try {
         const result = await route.handler(handlerParams);
-        return this.sendResponse(route, ctx as any, result, prefix);
+        return this.sendResponse(route, ctx, result, prefix);
       } catch (error) {
         const httpStatus =
           error && typeof error === 'object' ? ((error as any).status ?? (error as any).details?.status) : undefined;

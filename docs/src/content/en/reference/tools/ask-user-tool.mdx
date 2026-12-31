@@ -57,51 +57,51 @@ The model calls this tool with the following parameters:
 
 <PropertiesTable
   content={[
-  {
-    name: 'question',
-    type: 'string',
-    description: 'The question to ask the user. Must be non-empty.',
-    isOptional: false,
-  },
-  {
-    name: 'options',
-    type: 'AskUserOption[]',
-    description: 'Structured choices for the user. When omitted, the prompt is free-text.',
-    isOptional: true,
-    properties: [
-      {
-        type: 'AskUserOption',
-        parameters: [
-          {
-            name: 'label',
-            type: 'string',
-            description: 'Short display text for this option. This value is returned to the model when selected.',
-          },
-          {
-            name: 'description',
-            type: 'string',
-            description: 'Explanation of what this option means.',
-            isOptional: true,
-          },
-          {
-            name: 'recommended',
-            type: 'boolean',
-            description:
-              'Marks the option the agent suggests, so the host can highlight it. A display hint only: it does not select the option or answer for the user.',
-            isOptional: true,
-          },
-        ],
-      },
-    ],
-  },
-  {
-    name: 'selectionMode',
-    type: "'single_select' | 'multi_select'",
-    description:
-      "Controls how many options the user can select. Defaults to 'single_select' when options are provided. Requires options.",
-    isOptional: true,
-  },
-]}
+    {
+      name: 'question',
+      type: 'string',
+      description: 'The question to ask the user. Must be non-empty.',
+      isOptional: false,
+    },
+    {
+      name: 'options',
+      type: 'AskUserOption[]',
+      description: 'Structured choices for the user. When omitted, the prompt is free-text.',
+      isOptional: true,
+      properties: [
+        {
+          type: 'AskUserOption',
+          parameters: [
+            {
+              name: 'label',
+              type: 'string',
+              description: 'Short display text for this option. This value is returned to the model when selected.',
+            },
+            {
+              name: 'description',
+              type: 'string',
+              description: 'Explanation of what this option means.',
+              isOptional: true,
+            },
+            {
+              name: 'recommended',
+              type: 'boolean',
+              description:
+                'Marks the option the agent suggests, so the host can highlight it. A display hint only: it does not select the option or answer for the user.',
+              isOptional: true,
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: 'selectionMode',
+      type: "'single_select' | 'multi_select'",
+      description:
+        "Controls how many options the user can select. Defaults to 'single_select' when options are provided. Requires options.",
+      isOptional: true,
+    },
+  ]}
 />
 
 ## Suspend payload
@@ -110,24 +110,24 @@ The `tool-call-suspended` event carries a `suspendPayload` with the same shape a
 
 <PropertiesTable
   content={[
-  {
-    name: 'question',
-    type: 'string',
-    description: 'The question being asked.',
-  },
-  {
-    name: 'options',
-    type: 'AskUserOption[]',
-    description: 'The structured choices, if any.',
-    isOptional: true,
-  },
-  {
-    name: 'selectionMode',
-    type: "'single_select' | 'multi_select'",
-    description: 'The resolved selection mode. Omitted for free-text prompts.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'question',
+      type: 'string',
+      description: 'The question being asked.',
+    },
+    {
+      name: 'options',
+      type: 'AskUserOption[]',
+      description: 'The structured choices, if any.',
+      isOptional: true,
+    },
+    {
+      name: 'selectionMode',
+      type: "'single_select' | 'multi_select'",
+      description: 'The resolved selection mode. Omitted for free-text prompts.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ## Resume data

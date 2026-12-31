@@ -8,13 +8,13 @@ import {
 } from '@internal/storage-test-utils';
 import { TABLE_THREADS } from '@mastra/core/storage';
 import sql from 'mssql';
-import { describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { MemoryMSSQL } from './domains/memory';
 import { ScoresMSSQL } from './domains/scores';
 import { WorkflowsMSSQL } from './domains/workflows';
-import { MSSQLStore } from '.';
-import type { MSSQLConfig } from '.';
+import { MSSQLStore } from './index';
+import type { MSSQLConfig } from './index';
 
 const TEST_CONFIG: MSSQLConfig = {
   id: process.env.MSSQL_STORE_ID || 'test-mssql-store',
@@ -50,11 +50,10 @@ const DOMAIN_CONFIG = {
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
-console.log('Not running MSSQL tests in CI. You can enable them if you want to test them locally.');
+// Needs a live SQL Server and ENABLE_TESTS=true; `pnpm test` starts the database.
 if (process.env.ENABLE_TESTS === 'true') {
   createTestSuite(new MSSQLStore(TEST_CONFIG), {
     deterministicScorePagination: true,
-    workflowResultsNoopWhenRunMissing: false,
   });
 
   // Pre-configured client (pool) acceptance tests
@@ -68,12 +67,21 @@ if (process.env.ENABLE_TESTS === 'true') {
       }),
   });
 
+  // A domain used on its own does not connect the pool it is given; only MSSQLStore does.
+  const connectedPool = createTestPool();
+  beforeAll(async () => {
+    await connectedPool.connect();
+  });
+  afterAll(async () => {
+    await connectedPool.close();
+  });
+
   // Domain-level pre-configured client tests (using pool directly)
   createDomainDirectTests({
     storeName: 'MSSQL',
-    createMemoryDomain: () => new MemoryMSSQL({ pool: createTestPool() }),
-    createWorkflowsDomain: () => new WorkflowsMSSQL({ pool: createTestPool() }),
-    createScoresDomain: () => new ScoresMSSQL({ pool: createTestPool() }),
+    createMemoryDomain: () => new MemoryMSSQL({ pool: connectedPool }),
+    createWorkflowsDomain: () => new WorkflowsMSSQL({ pool: connectedPool }),
+    createScoresDomain: () => new ScoresMSSQL({ pool: connectedPool }),
   });
 
   // MSSQL-specific: schemaName option for domains
@@ -106,7 +114,7 @@ if (process.env.ENABLE_TESTS === 'true') {
 
     it('should allow domains to use pool with custom schemaName', async () => {
       const memoryDomain = new MemoryMSSQL({
-        pool: createTestPool(),
+        pool: connectedPool,
         schemaName: 'pool_schema_test',
       });
 
@@ -128,6 +136,41 @@ if (process.env.ENABLE_TESTS === 'true') {
 
       // Clean up thread
       await memoryDomain.deleteThread({ threadId: thread.id });
+    });
+  });
+
+  describe('MSSQL listWorkflowRuns ordering', () => {
+    it('lists runs newest createdAt first even when insertion order disagrees', async () => {
+      const pool = createTestPool();
+      await pool.connect();
+      const workflows = new WorkflowsMSSQL({ pool });
+      await workflows.init();
+      const workflowName = `ordering-${Date.now()}`;
+      const snapshot = { status: 'running', context: {} } as any;
+      for (const runId of ['a', 'b', 'c']) {
+        await workflows.persistWorkflowSnapshot({ workflowName, runId, snapshot });
+      }
+      // `a` was inserted first but carries the newest createdAt, as with clock skew between app servers.
+      const createdAt = { a: 3_000, b: 1_000, c: 2_000 };
+      for (const [runId, offset] of Object.entries(createdAt)) {
+        await pool
+          .request()
+          .input('createdAt', sql.DateTime2, new Date(Date.UTC(2026, 0, 1) + offset))
+          .input('workflowName', workflowName)
+          .input('runId', runId)
+          .query(
+            'UPDATE [mastra_workflow_snapshot] SET [createdAt] = @createdAt WHERE [workflow_name] = @workflowName AND [run_id] = @runId',
+          );
+      }
+
+      const { runs } = await workflows.listWorkflowRuns({ workflowName, perPage: 2, page: 0 });
+      expect(runs.map(run => run.runId)).toEqual(['a', 'c']);
+
+      await pool
+        .request()
+        .input('workflowName', workflowName)
+        .query('DELETE FROM [mastra_workflow_snapshot] WHERE [workflow_name] = @workflowName');
+      await pool.close();
     });
   });
 } else {

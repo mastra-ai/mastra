@@ -13,7 +13,7 @@ Breaking changes may occur without a major version bump until the API is stable.
 
 :::
 
-When workers run in separate processes from the API, they communicate over HTTP. The orchestration worker calls the API's step execution endpoint to run workflow steps on the API server. Push-mode PubSub brokers (like Google Cloud Pub/Sub in push mode) can also deliver events directly to the API's event endpoint. This is a distinct integration path from pull-mode workers, which pull events from the broker themselves. Both HTTP endpoints require authentication when an auth provider is configured.
+When workers run in separate processes from the API, they communicate over HTTP. The orchestration worker calls the API's step execution endpoint to run workflow steps on the API server. Push-mode PubSub brokers (like Google Cloud Pub/Sub in push mode) can also deliver events directly to the API's event endpoint. This is a distinct integration path from pull-mode workers, which pull events from the broker themselves. Both HTTP endpoints require authentication when an auth provider is configured. This doesn't control who can read from the broker. A pull-mode worker without valid credentials can still claim events, and its step execution requests then fail with a 401 error. Restrict broker access, for example with Redis ACLs or a separate broker credential, so only authenticated workers can consume events.
 
 ## How it works
 
@@ -57,6 +57,8 @@ export const mastra = new Mastra({
   // ... storage, pubsub, etc.
 })
 ```
+
+`server.auth` applies to every `/api` route that doesn't set `requiresAuth: false`, not only the worker endpoints. Paths in `auth.public` are also exempt, unless the route sets `requiresAuth: true` like the worker endpoints do. If the server previously had no auth provider, adding one for workers makes existing callers such as your frontend, the client SDK, or Studio get 401 errors until they send credentials the provider accepts. To keep your existing user auth and add worker tokens, combine both providers with [`CompositeAuth`](/docs/auth/composite-auth).
 
 ### Set the worker token
 

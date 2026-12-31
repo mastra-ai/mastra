@@ -350,6 +350,7 @@ describe('createDynamicTools – extraTools', () => {
       status: ['pending', 'delivered', 'failed'],
       priority: undefined,
       source: undefined,
+      order: 'oldest',
       limit: 21,
     });
   });

@@ -12,8 +12,8 @@ import { MemoryStorageClickhouse } from './domains/memory';
 import { ObservabilityStorageClickhouse } from './domains/observability';
 import { ScoresStorageClickhouse } from './domains/scores';
 import { WorkflowsStorageClickhouse } from './domains/workflows';
-import { ClickhouseStore } from '.';
-import type { ClickhouseConfig } from '.';
+import { ClickhouseStore } from './index';
+import type { ClickhouseConfig } from './index';
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
@@ -551,6 +551,52 @@ describe('ClickHouse memory updateMessages', () => {
       });
     } finally {
       command.mockRestore();
+      await memory.deleteThread({ threadId });
+    }
+  });
+
+  // The existence read sent one query parameter per ID, so large batches hit
+  // ClickHouse's HTTP form field limit before any update ran. (#32636)
+  it('updates the retained message in a batch that also names 1,500 expired messages', async () => {
+    const threadId = `thread-large-update-${Date.now()}`;
+    const resourceId = 'resource-large-update';
+    const retainedId = `msg-retained-${Date.now()}`;
+    const expiredIds = Array.from({ length: 1500 }, (_, i) => `msg-expired-${Date.now()}-${i}`);
+    await memory.saveThread({
+      thread: { id: threadId, resourceId, title: 'large', metadata: {}, createdAt: new Date(), updatedAt: new Date() },
+    });
+    await memory.saveMessages({
+      messages: [
+        {
+          id: retainedId,
+          threadId,
+          resourceId,
+          role: 'user',
+          type: 'v2',
+          createdAt: new Date(),
+          content: { format: 2, parts: [{ type: 'text', text: 'hello' }], metadata: { kept: true } },
+        },
+      ],
+    });
+
+    try {
+      const updated = await memory.updateMessages({
+        messages: [
+          ...expiredIds.slice(0, 750).map(id => ({ id, content: { metadata: { added: 1 } } })),
+          { id: retainedId, content: { metadata: { added: 1 } } },
+          ...expiredIds.slice(750).map(id => ({ id, content: { metadata: { added: 1 } } })),
+        ],
+      });
+
+      expect(updated.map(m => m.id)).toEqual([retainedId]);
+      expect(updated[0]?.content).toMatchObject({ metadata: { kept: true, added: 1 } });
+
+      const { messages } = await memory.listMessagesById({ messageIds: [retainedId] });
+      expect(messages[0]?.content).toMatchObject({
+        parts: [{ type: 'text', text: 'hello' }],
+        metadata: { kept: true, added: 1 },
+      });
+    } finally {
       await memory.deleteThread({ threadId });
     }
   });

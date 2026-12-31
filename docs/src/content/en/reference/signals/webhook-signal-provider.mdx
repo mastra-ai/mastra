@@ -56,36 +56,36 @@ const result = await webhookProvider.handleWebhook({
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: 'string',
-    description: 'Unique identifier for the provider instance.',
-    isOptional: true,
-    defaultValue: "'webhook-signals'",
-  },
-  {
-    name: 'name',
-    type: 'string',
-    description: 'Human-readable name.',
-    isOptional: true,
-    defaultValue: "'Webhook Signals'",
-  },
-  {
-    name: 'extractResourceId',
-    type: '(payload: unknown) => string | string[] | undefined',
-    description:
-      'Extract the external resource ID from a webhook payload. Return `undefined` to skip the event. Can return an array to match multiple resources.',
-    isOptional: true,
-    defaultValue: 'Returns `payload.resource` or `payload.externalResourceId` if present',
-  },
-  {
-    name: 'buildNotification',
-    type: '(payload: unknown, subscription: SignalSubscription) => SendNotificationSignalInput',
-    description: 'Build the notification object from a webhook payload and the matched subscription.',
-    isOptional: true,
-    defaultValue: "Returns `{ source: id, kind: 'webhook-event', summary, payload }`",
-  },
-]}
+    {
+      name: 'id',
+      type: 'string',
+      description: 'Unique identifier for the provider instance.',
+      isOptional: true,
+      defaultValue: "'webhook-signals'",
+    },
+    {
+      name: 'name',
+      type: 'string',
+      description: 'Human-readable name.',
+      isOptional: true,
+      defaultValue: "'Webhook Signals'",
+    },
+    {
+      name: 'extractResourceId',
+      type: '(payload: unknown) => string | string[] | undefined',
+      description:
+        'Extract the external resource ID from a webhook payload. Return `undefined` to skip the event. Can return an array to match multiple resources.',
+      isOptional: true,
+      defaultValue: 'Returns `payload.resource` or `payload.externalResourceId` if present',
+    },
+    {
+      name: 'buildNotification',
+      type: '(payload: unknown, subscription: SignalSubscription) => SendNotificationSignalInput',
+      description: 'Build the notification object from a webhook payload and the matched subscription.',
+      isOptional: true,
+      defaultValue: "Returns `{ source: id, kind: 'webhook-event', summary, payload }`",
+    },
+  ]}
 />
 
 ## Methods
@@ -108,23 +108,23 @@ Returns: `SignalSubscription`
 
 <PropertiesTable
   content={[
-  {
-    name: 'target',
-    type: 'SignalProviderTarget',
-    description: 'The thread to subscribe. Must include `threadId` and `resourceId`.',
-  },
-  {
-    name: 'externalResourceId',
-    type: 'string',
-    description: 'The external resource to monitor (for example, a repository full name).',
-  },
-  {
-    name: 'metadata',
-    type: 'Record<string, unknown>',
-    description: 'Additional data to store with the subscription.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'target',
+      type: 'SignalProviderTarget',
+      description: 'The thread to subscribe. Must include `threadId` and `resourceId`.',
+    },
+    {
+      name: 'externalResourceId',
+      type: 'string',
+      description: 'The external resource to monitor (for example, a repository full name).',
+    },
+    {
+      name: 'metadata',
+      type: 'Record<string, unknown>',
+      description: 'Additional data to store with the subscription.',
+      isOptional: true,
+    },
+  ]}
 />
 
 #### `unsubscribeThread(target, externalResourceId)`
@@ -159,29 +159,29 @@ Returns `{ status: 200, body: { matched: N } }` where `N` is the number of subsc
 
 <PropertiesTable
   content={[
-  {
-    name: 'request',
-    type: 'object',
-    description: 'The incoming webhook request.',
-    properties: [
-      {
-        type: 'object',
-        parameters: [
-          {
-            name: 'body',
-            type: 'unknown',
-            description: 'The parsed webhook payload.',
-          },
-          {
-            name: 'headers',
-            type: 'Record<string, string>',
-            description: 'HTTP headers from the webhook request.',
-          },
-        ],
-      },
-    ],
-  },
-]}
+    {
+      name: 'request',
+      type: 'object',
+      description: 'The incoming webhook request.',
+      properties: [
+        {
+          type: 'object',
+          parameters: [
+            {
+              name: 'body',
+              type: 'unknown',
+              description: 'The parsed webhook payload.',
+            },
+            {
+              name: 'headers',
+              type: 'Record<string, string>',
+              description: 'HTTP headers from the webhook request.',
+            },
+          ],
+        },
+      ],
+    },
+  ]}
 />
 
 ### Static signal factories

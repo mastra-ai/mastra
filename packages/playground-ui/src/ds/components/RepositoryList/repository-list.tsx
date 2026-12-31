@@ -1,5 +1,5 @@
 import { useId, useState } from 'react';
-import type { HTMLAttributes } from 'react';
+import type { HTMLAttributes, ReactNode } from 'react';
 
 import { Badge } from '@/ds/components/Badge';
 import { Button, buttonVariants } from '@/ds/components/Button';
@@ -33,6 +33,8 @@ export interface RepositoryListItem {
   teardownCommand?: string | null;
   lastBuildFailed?: boolean;
   lastBuildError?: string | null;
+  /** Shown under the last build's error, e.g. a link to the build's log. */
+  lastBuildErrorLink?: ReactNode;
 }
 
 export type RepositoryCommands = { setupCommand?: string | null; teardownCommand?: string | null };
@@ -203,7 +205,7 @@ function RepositoryRow({
                     {...dragHandleProps}
                     className={cn(
                       buttonVariants({ variant: 'ghost', size: 'icon-sm' }),
-                      'shrink-0',
+                      '-mr-2 shrink-0',
                       disabled && 'pointer-events-none',
                     )}
                     aria-label={`Drag ${label}`}
@@ -287,7 +289,7 @@ function RepositoryRow({
             {repository.defaultBranch ?? 'Unknown'}
           </SettingsRow>
           {repository.lastBuildFailed && repository.lastBuildError && (
-            <Notice variant="destructive">
+            <Notice variant="destructive" action={repository.lastBuildErrorLink}>
               <pre className="wrap-anywhere whitespace-pre-wrap">{repository.lastBuildError}</pre>
             </Notice>
           )}

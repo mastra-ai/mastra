@@ -16,8 +16,7 @@ import { useState } from 'react';
 import { createBrowserRouter, Navigate, useLocation, useParams } from 'react-router';
 import type { DataRouter, RouteObject, ShouldRevalidateFunction } from 'react-router';
 
-import { continuesTranscript } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/transcriptKey';
-import { opensWithPrompt } from '@mastra/playground-ui/domains/factory/session/thread/chat/services/promptHandoff';
+import { holdsThreadNavigation } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/transcriptKey';
 import { FactoryBoardLanding } from './domains/factory/components/FactoryBoardLanding';
 import { boardConfigPath, newBoardPath } from './domains/boardConfig/boardConfigPaths';
 import { NEW_SKILL_PAGE, newSkillPath, settingsSectionPath, skillPath } from './domains/settings/settingsSections';
@@ -400,12 +399,7 @@ export function createAppRouter(
   return router;
 }
 
-/**
- * Clicks never wait for a page's reads. A draft continuing into its thread keeps the page on
- * screen, so it waits for the thread's header and panel rather than blanking them; one that
- * hands its prompt over shows that prompt at once instead.
- */
+/** Clicks never wait for a page's reads; a draft continuing into its thread may (`holdsThreadNavigation`). */
 function holdsNavigation(router: DataRouter | undefined): boolean {
-  const state: unknown = router?.state.navigation.location?.state;
-  return router?.state.initialized === true && continuesTranscript(state) && !opensWithPrompt(state);
+  return router?.state.initialized === true && holdsThreadNavigation(router.state.navigation.location?.state);
 }

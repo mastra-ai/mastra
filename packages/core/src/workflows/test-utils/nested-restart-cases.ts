@@ -14,6 +14,7 @@ import { z } from 'zod/v4';
 import { Mastra } from '../../mastra';
 import type { MastraStorage } from '../../storage';
 import type { WorkflowsStorage } from '../../storage/domains/workflows/base';
+import { isRunFenceConflictError } from '../../storage/run-fencing';
 import { createWorkflow } from '../create';
 import type { WorkflowOptions } from '../types';
 import { createStep } from '../workflow';
@@ -212,7 +213,10 @@ export function describeNestedRestartCases({ createStorage }: { createStorage: (
       });
       new Mastra({ logger: false, storage, workflows });
       const run = await workflows.parent!.createRun();
-      void run.start({ inputData: { value }, initialState: { log: ['parent'] } });
+      // A parent write still in flight at the cut can reach storage after the lease expired.
+      void run.start({ inputData: { value }, initialState: { log: ['parent'] } }).catch(error => {
+        if (!isRunFenceConflictError(error)) throw error;
+      });
       await dead;
       await committed(store, run.runId);
       await nextProcess.run(true, () => expireLease(store, run.runId));

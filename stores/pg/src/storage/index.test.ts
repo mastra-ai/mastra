@@ -37,7 +37,7 @@ import { WorkflowDefinitionsPG } from './domains/workflow-definitions';
 import { WorkflowsPG, workflowSnapshotStatusIndexName, workflowSnapshotThreadIdIndexName } from './domains/workflows';
 import { WorkspacesPG } from './domains/workspaces';
 import { pgTests, TEST_CONFIG, connectionString } from './test-utils';
-import { PostgresStore, exportSchemas } from '.';
+import { PostgresStore, exportSchemas } from './index';
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 

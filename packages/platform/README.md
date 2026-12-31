@@ -177,16 +177,19 @@ const { version } = await dataset.getDetails();
 const { experimentId } = await dataset.createExperiment({ name: 'baseline', version });
 for (const item of await dataset.listItems({ version })) {
   const output = await answer(item.input);
-  await dataset.submitExperimentResult({
+  const { scoreFailures } = await dataset.submitExperimentResult({
     experimentId,
     itemId: item.id,
     output,
     scores: [{ scorerId: 'accuracy', score: output === item.groundTruth ? 1 : 0 }],
     completedAt: new Date(),
   });
+  if (scoreFailures.length > 0) console.warn(`Scores not confirmed for ${item.id}`, scoreFailures);
 }
 await dataset.finalizeExperiment({ experimentId });
 ```
+
+`submitExperimentResult` saves the result before its scores. When the Platform can't confirm the scores were stored (for example, the organization is paused on quota or the score collector timed out), the call still resolves. It returns the row currently stored for that item and attempt, read back without writing it again, and lists every scorer submitted in that call in `scoreFailures`. Some of those scores may have been stored. If another submission for the same item and attempt replaced the row in the meantime, the returned row is that submission's, while `scoreFailures` still describes the scores from your call. Submitting the same result again sends the same score IDs, since they're derived from the experiment, item, attempt, and scorer.
 
 Compare two to ten experiments of one dataset with `project.datasets.compareExperiments`. Each item comes back with every experiment's output and scores, the first experiment as the baseline unless `baselineId` names another. Studio's Experiments page compares them too.
 
@@ -201,6 +204,44 @@ The project needs managed agents set up (`project.setupAgents()`), since its dat
 - `startExperiment`, `startExperimentAsync`, and `runExperimentItem` aren't supported, and neither are the tenancy options (`organizationId`, `projectId`).
 
 Errors the Platform answers with also throw `MastraPlatformError`, carrying its status and body. As with `mastra.datasets`, `get` throws core's `DATASET_NOT_FOUND` for a missing dataset, and `getItem` and `getExperiment` return `null`.
+
+#### Storage for your own Mastra
+
+`project.getDatasetsStorage()` and `project.getExperimentsStorage()` return core's datasets and experiments storage domains, stored in the project. Add both to a composite store, and your app's datasets manager, `startExperiment`, and Studio work as with a local store, while the rows live in the project:
+
+```ts
+const project = new MastraProject();
+
+export const mastra = new Mastra({
+  storage: new MastraCompositeStore({
+    id: 'storage',
+    default: new LibSQLStore({ id: 'local', url: 'file:./mastra.db' }),
+    domains: { datasets: project.getDatasetsStorage(), experiments: project.getExperimentsStorage() },
+  }),
+});
+```
+
+Always add both: experiment rows reference dataset ids and versions.
+
+Platform failures throw `PlatformDatasetsStorageError`, a `MastraError` with `operation`, `status`, and `retrySafe`. Calls are retried only when that can't duplicate a write; other writes are sent once, and when their outcome is unknown the error says they may have been applied. `batchInsertItems` sends large imports in chunks of up to 500 items or 4 MiB, each creating one dataset version; a failure after the first chunk throws `PlatformDatasetsStorageBatchError` with how many items are saved. Re-running a failed import is safe only when every item has an `externalId`.
+
+### Observability in Studio
+
+`project.getObservabilityReader()` answers your app's observability API, which Studio reads, from this project. Pass it as `reader` to `Observability`, send observability with `MastraPlatformExporter`, and no local observability storage is needed:
+
+```ts
+const project = new MastraProject();
+
+export const mastra = new Mastra({
+  observability: new Observability({
+    configs: { default: { serviceName: 'mastra', exporters: [new MastraPlatformExporter()] } },
+    reader: project.getObservabilityReader(),
+  }),
+  server: { auth: myAuthProvider },
+});
+```
+
+It's for self-hosted apps; apps deployed on Mastra Platform already show the project's observability in Studio. The server calls it after `server.auth` and its permission checks (`observability:read`); with auth configured it only answers signed-in users. Without auth (neither `server.auth` nor `studio.auth`) it answers every caller, so anyone who can reach the app can read the whole project: set `server.auth` before exposing it. Requests use the `MASTRA_PLATFORM_ACCESS_TOKEN` API key and the host from `MASTRA_CLOUD_TRACES_ENDPOINT`, then `MASTRA_PLATFORM_OBSERVABILITY_ENDPOINT`, else `https://observability.mastra.ai` (not an `endpoint` passed to `new MastraPlatformExporter()`), always send this project's ID, and default to the app's environment; reads scoped by the reserved `organizationId` request-context key answer 501 with code `OBSERVABILITY_READER_UNSUPPORTED`, since the project can't filter by your app's tenants; anyone who may read observability can still filter for other environments. The reader only answers reads: scores and feedback added in Studio are written to the app's observability store (the in-memory store when `storage` isn't set) and reach the project through `MastraPlatformExporter` after its next batch, up to five seconds later; with `contextMode: 'resolve'` they answer 404 `TRACE_NOT_FOUND` for traces only the project has; deleting scores, feedback or traces, scoring traces, replacing feedback and updating its review status answer 501; feedback read from the project has no `author`; the legacy `/api/scores` and `/api/logs` routes still read the app's storage.
 
 ### Hosted browser
 

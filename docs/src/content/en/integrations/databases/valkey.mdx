@@ -15,10 +15,20 @@ Use [`@mastra/redis`](/integrations/databases/redis) for Redis deployments that 
 ## Installation
 
 ```bash npm2yarn
-npm install @mastra/valkey
+npm install @mastra/valkey@latest
 ```
 
 ## Usage
+
+Add the Valkey host, port, and password to `.env`. Omit `VALKEY_PASSWORD` for a local server without authentication:
+
+```bash title=".env"
+VALKEY_HOST=localhost
+VALKEY_PORT=6379
+VALKEY_PASSWORD=your-password
+```
+
+`ValkeyStore` reads only the options you pass. Register it as `storage` on the Mastra instance:
 
 ```typescript title="src/mastra/index.ts"
 import { Mastra } from '@mastra/core'
@@ -27,8 +37,8 @@ import { ValkeyStore } from '@mastra/valkey'
 export const mastra = new Mastra({
   storage: new ValkeyStore({
     id: 'valkey-storage',
-    host: 'localhost',
-    port: 6379,
+    host: process.env.VALKEY_HOST!,
+    port: Number(process.env.VALKEY_PORT ?? 6379),
     password: process.env.VALKEY_PASSWORD,
   }),
 })
@@ -52,37 +62,72 @@ For an existing `GlideClient`, connect it before passing it to `ValkeyStore`. Th
 
 `ValkeyStore` needs a standalone Valkey server. Valkey Cluster and `GlideClusterClient` aren't supported.
 
+## Verify the setup
+
+Run a short script that saves a thread through the registered store, reads it back, and deletes it:
+
+```typescript title="src/verify-storage.ts"
+import { mastra } from './mastra'
+
+const storage = mastra.getStorage()
+if (!storage) throw new Error('No storage is registered on the Mastra instance')
+
+await storage.init()
+const memoryStore = await storage.getStore('memory')
+if (!memoryStore) throw new Error('This store has no memory domain')
+
+const now = new Date()
+await memoryStore.saveThread({
+  thread: {
+    id: 'verify-storage',
+    resourceId: 'verify-storage',
+    title: 'Storage check',
+    createdAt: now,
+    updatedAt: now,
+  },
+})
+const thread = await memoryStore.getThreadById({ threadId: 'verify-storage' })
+console.log(thread?.title === 'Storage check' ? 'Storage works' : 'Thread not found')
+await memoryStore.deleteThread({ threadId: 'verify-storage' })
+```
+
+```bash
+npx tsx --env-file=.env src/verify-storage.ts
+```
+
+The script prints `Storage works`. If it throws, check the `VALKEY_*` values and that the server is a standalone Valkey server.
+
 ## Constructor parameters
 
 <PropertiesTable
   content={[
-  { name: 'id', type: 'string', description: 'Unique identifier for the storage instance.' },
-  {
-    name: 'host',
-    type: 'string',
-    description: 'Valkey host address. Use with the direct connection fields.',
-    isOptional: true,
-  },
-  { name: 'port', type: 'number', description: 'Valkey port.', isOptional: true, defaultValue: '6379' },
-  {
-    name: 'username',
-    type: 'string',
-    description: 'Valkey authentication username.',
-    isOptional: true,
-    defaultValue: 'default',
-  },
-  { name: 'password', type: 'string', description: 'Valkey authentication password.', isOptional: true },
-  { name: 'db', type: 'number', description: 'Valkey database number.', isOptional: true, defaultValue: '0' },
-  { name: 'useTLS', type: 'boolean', description: 'Enables TLS for direct connections.', isOptional: true },
-  {
-    name: 'config',
-    type: 'GlideClientConfiguration',
-    description: 'Native GLIDE standalone client configuration.',
-    isOptional: true,
-  },
-  { name: 'client', type: 'GlideClient', description: 'Preconfigured GLIDE standalone client.', isOptional: true },
-  { name: 'disableInit', type: 'boolean', description: 'Disables automatic storage initialization.', isOptional: true },
-]}
+    { name: 'id', type: 'string', description: 'Unique identifier for the storage instance.' },
+    {
+      name: 'host',
+      type: 'string',
+      description: 'Valkey host address. Use with the direct connection fields.',
+      isOptional: true,
+    },
+    { name: 'port', type: 'number', description: 'Valkey port.', isOptional: true, defaultValue: '6379' },
+    {
+      name: 'username',
+      type: 'string',
+      description: 'Valkey authentication username.',
+      isOptional: true,
+      defaultValue: 'default',
+    },
+    { name: 'password', type: 'string', description: 'Valkey authentication password.', isOptional: true },
+    { name: 'db', type: 'number', description: 'Valkey database number.', isOptional: true, defaultValue: '0' },
+    { name: 'useTLS', type: 'boolean', description: 'Enables TLS for direct connections.', isOptional: true },
+    {
+      name: 'config',
+      type: 'GlideClientConfiguration',
+      description: 'Native GLIDE standalone client configuration.',
+      isOptional: true,
+    },
+    { name: 'client', type: 'GlideClient', description: 'Preconfigured GLIDE standalone client.', isOptional: true },
+    { name: 'disableInit', type: 'boolean', description: 'Disables automatic storage initialization.', isOptional: true },
+  ]}
 />
 
 Provide exactly one connection form: `client`, `config`, or `host` with its optional direct connection fields.

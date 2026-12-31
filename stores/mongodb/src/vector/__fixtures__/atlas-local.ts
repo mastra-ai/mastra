@@ -1,7 +1,7 @@
 import { ConsoleLogger } from '@mastra/core/logger';
 import { MongoClient, MongoNetworkError, MongoServerError, ReadPreference } from 'mongodb';
 import type { CommandStartedEvent, Db, Document, ListSearchIndexesOptions } from 'mongodb';
-import type { MongoDBVector } from '../';
+import type { MongoDBVector } from '../index';
 import { isLiveRow } from '../provisioning';
 
 /** `OWNERSHIP_TEST_URI` points the suites at an Atlas cluster instead (design §7 cluster runs). */

@@ -26,6 +26,17 @@ export {
   subscribeToAbortRequests,
 } from '../streams/abort-transport';
 
+/** Entries `ensureRemoteAbortListener` seeded only so a step could hear aborts before anything filled them. */
+const abortListenerSeeds = new WeakSet<RunRegistryEntry>();
+
+/**
+ * Whether `entry` is a placeholder seeded only to hear aborts. A tool step seeds one before it waits for a
+ * rebuild; a rebuild that fills it removes the mark, so the entry reads as one the rebuild created.
+ */
+export function isAbortListenerSeed(entry: RunRegistryEntry): boolean {
+  return abortListenerSeeds.has(entry);
+}
+
 /**
  * Make the current process responsive to abort requests for `runId`.
  *
@@ -54,6 +65,7 @@ export async function ensureRemoteAbortListener(
     // marked as a placeholder (and carries no model) so `resolveRuntimeDependencies`
     // still rebuilds the real runtime state into it rather than trusting it.
     entry = { isPlaceholder: true } as RunRegistryEntry;
+    abortListenerSeeds.add(entry);
     setRunRegistryEntry(runId, entry, mastra);
   }
 

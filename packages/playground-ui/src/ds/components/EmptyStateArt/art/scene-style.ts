@@ -1,11 +1,11 @@
-import type { CSSProperties, ReactNode } from 'react';
+import type { ComponentType, CSSProperties } from 'react';
 
 export type SceneProps = { id: string };
 
 export type SceneHue = 'purple' | 'blue' | 'green' | 'orange' | 'pink' | 'yellow';
 
 export type Scene = {
-  Scene: (props: SceneProps) => ReactNode;
+  Scene: ComponentType<SceneProps>;
   viewBox: string;
   width: number;
   height: number;

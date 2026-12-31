@@ -13,7 +13,7 @@ export const AskUserBadge = ({ toolCallId, suspendPayload, result }: AskUserBadg
   const isAnswered = toolCallApprovals?.[toolCallId]?.status === 'approved';
 
   const submitAnswer = (answer: AskUserAnswer) => {
-    approveToolcall(toolCallId, answer);
+    void approveToolcall(toolCallId, answer);
   };
 
   return (

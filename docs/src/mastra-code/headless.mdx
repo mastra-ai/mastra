@@ -40,6 +40,7 @@ echo "Summarize the repo" | mastracode --prompt -
 | `--resource-id <id>` | Set the resource ID for thread scoping |
 | `--timeout <seconds>` | Exit with code 2 if not complete within the timeout |
 | `--max-turns <n>` | Abort after N agentic turns (exit code 1) |
+| `--trust-workspace` | Allow repository hooks, MCP servers, and plugins for this run. Headless runs skip them by default, even if you trusted the workspace in the TUI. |
 | `--permission-mode <mode>` | How tool approvals/suspensions resolve: `auto` (default) approves everything; `deny` refuses approvals and aborts on suspension |
 | `--output`, `-o <mode>` | Output mode: `human` (default), `json`, or `jsonl` |
 | `--model`, `-m <id>` | Model override (e.g. a `provider/model` id). Takes precedence over the pack's model for the active mode |
@@ -85,7 +86,7 @@ mastracode --prompt "Review this PR" --permission-mode deny --max-turns 10
 mastracode --settings ./settings-ci.json --prompt "Run tests"
 
 # Run on a custom model pack, with one mode's model overridden
-mastracode --pack custom:Kimi --model __GATEWAY_ANTHROPIC_MODEL_OPUS__ --prompt "Review this PR"
+mastracode --pack custom:Kimi --model __ROUTER_ANTHROPIC_MODEL_OPUS__ --prompt "Review this PR"
 
 # Resume the most recent thread
 mastracode -c --prompt "Continue where you left off"
@@ -175,7 +176,7 @@ Both `for await (const event of run)` and `await run.result` work on the same ru
 
 ## Resolution policies
 
-A resolution policy decides how the run resumes `tool_approval_required` and `tool_suspended` events when there is no human in the loop. The default is `autoApprovePolicy`, which reproduces the historical headless behavior: approve every tool, auto-resolve sandbox and `submit_plan` suspensions, and answer any other suspension with a "use your best judgment" instruction.
+A resolution policy decides how the run resumes `tool_approval_required` and `tool_suspended` events when there is no human in the loop. The default is `autoApprovePolicy`, which reproduces the historical headless behavior: approve every tool, auto-resolve sandbox and `submit_plan` suspensions, answer `ask_user` with a "use your best judgment" instruction, and abort the run on any other suspension.
 
 The package exports a resolver and these built-in policies:
 

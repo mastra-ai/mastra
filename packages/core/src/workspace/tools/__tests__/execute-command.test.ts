@@ -9,6 +9,7 @@ import { browserCliHandler } from '../../../browser/cli-handler';
 import { RequestContext } from '../../../request-context';
 import type { ToolExecutionContext } from '../../../tools/types';
 import type { WorkspaceFilesystem } from '../../filesystem';
+import { SandboxError, SandboxNotReadyError } from '../../sandbox/errors';
 import { LocalSandbox } from '../../sandbox/local-sandbox';
 import type { LocalSandboxOptions } from '../../sandbox/local-sandbox';
 import type { CommandResult, ExecuteCommandOptions } from '../../sandbox/types';
@@ -100,8 +101,103 @@ describe('executeCommandTool data chunks', () => {
         executionTimeMs: 50,
         killed: true,
         timedOut: true,
+        reason: 'timed_out',
         toolCallId: 'call-terminated',
       });
+    });
+  });
+
+  describe('failure reasons', () => {
+    it.each([
+      ['SANDBOX_UNRESPONSIVE', 'sandbox_unresponsive', 'Run fewer jobs at once'],
+      ['SANDBOX_GONE', 'sandbox_gone', 'Restart the sandbox'],
+      ['SANDBOX_CONNECTION_LOST', 'connection_lost', 'may still be running'],
+    ])('records %s as %s and tells the agent what to do', async (code, reason, advice) => {
+      const { context, writerCustom } = createMockContext({
+        toolCallId: 'call-failed',
+        executeCommand: async () => {
+          throw new SandboxError('the sandbox did not answer', code);
+        },
+      });
+
+      const result = await execute({ command: 'echo', args: ['ok'], timeout: null, cwd: null }, context);
+
+      expect(getChunks(writerCustom, 'data-sandbox-exit')[0].data).toMatchObject({ exitCode: -1, reason });
+      expect(result).toContain(advice);
+      expect(result).toContain('Error: the sandbox did not answer');
+    });
+
+    it("records a sandbox whose setup fails as sandbox_start_failed and keeps setup's error", async () => {
+      const directory = await mkdtemp(join(tmpdir(), 'exec-start-failed-'));
+      const sandbox = new LocalSandbox({
+        workingDirectory: directory,
+        isolation: 'none',
+        onStart: async () => {
+          throw new Error('git pull failed');
+        },
+      });
+      const chunks: { type: string; data: any }[] = [];
+      try {
+        const result = await execute(
+          { command: 'echo ok', timeout: 10, cwd: null },
+          {
+            workspace: new Workspace({ sandbox }),
+            writer: { custom: async (chunk: any) => void chunks.push(chunk) } as ToolExecutionContext['writer'],
+          },
+        );
+
+        expect(chunks.find(chunk => chunk.type === 'data-sandbox-exit')?.data).toMatchObject({
+          exitCode: -1,
+          reason: 'sandbox_start_failed',
+        });
+        expect(result).toContain('The sandbox failed to start, so this command did not run.');
+        expect(result).toContain('onStart hook failed: git pull failed');
+      } finally {
+        await sandbox.destroy().catch(() => {});
+        await rm(directory, { recursive: true, force: true });
+      }
+    });
+
+    it("doesn't call a sandbox that isn't ready a failed start, since it may have been destroyed", async () => {
+      const { context, writerCustom } = createMockContext({
+        executeCommand: async () => {
+          throw new SandboxNotReadyError('destroyed');
+        },
+      });
+
+      const result = await execute({ command: 'echo', args: ['ok'], timeout: null, cwd: null }, context);
+
+      expect(getChunks(writerCustom, 'data-sandbox-exit')[0].data).toMatchObject({ reason: 'unknown' });
+      expect(result).not.toContain('failed to start');
+    });
+
+    it('records a code that only matches an inherited property name as unknown', async () => {
+      const { context, writerCustom } = createMockContext({
+        executeCommand: async () => {
+          throw new SandboxError('provider failure', 'toString');
+        },
+      });
+
+      await execute({ command: 'echo', args: ['ok'], timeout: null, cwd: null }, context);
+
+      expect(getChunks(writerCustom, 'data-sandbox-exit')[0].data).toMatchObject({ reason: 'unknown' });
+    });
+
+    it('records an error without a known code as unknown and keeps the raw error', async () => {
+      const { context, writerCustom } = createMockContext({
+        executeCommand: async () => {
+          throw new Error('something new broke');
+        },
+      });
+
+      const result = await execute({ command: 'echo', args: ['ok'], timeout: null, cwd: null }, context);
+
+      expect(getChunks(writerCustom, 'data-sandbox-exit')[0].data).toMatchObject({
+        exitCode: -1,
+        error: 'something new broke',
+        reason: 'unknown',
+      });
+      expect(result).toBe('Error: something new broke\nExit code: -1');
     });
   });
 
@@ -497,6 +593,45 @@ describe('executeCommandTool data chunks', () => {
       expect(exitChunks).toHaveLength(1);
       expect(exitChunks[0].data.success).toBe(false);
       expect(exitChunks[0].data.exitCode).toBe(-1);
+    });
+  });
+
+  describe('invocation passthrough', () => {
+    const result = { success: true, exitCode: 0, stdout: '', stderr: '', executionTimeMs: 1 };
+
+    it('tells the sandbox which tool call runs a foreground command', async () => {
+      const executeCommand = vi.fn(async (_cmd: string, _args: string[], _opts?: ExecuteCommandOptions) => result);
+      const { context } = createMockContext({ executeCommand });
+      const agent = { toolCallId: 'call-1', agentId: 'agent-1', threadId: 'thread-1', resourceId: 'user-1' } as any;
+
+      await execute({ command: 'echo hi', timeout: null, cwd: null }, { ...context, runId: 'run-1', agent } as any);
+
+      expect(executeCommand.mock.calls[0]![2]!.invocation).toEqual({
+        toolCallId: 'call-1',
+        agentId: 'agent-1',
+        threadId: 'thread-1',
+        resourceId: 'user-1',
+        runId: 'run-1',
+      });
+    });
+
+    it('tells the process manager which tool call starts a background process', async () => {
+      const sandbox = new LocalSandbox();
+      const spawn = vi.spyOn(sandbox.processes!, 'spawn').mockResolvedValue({ pid: '1' } as any);
+      const context = { workspace: new Workspace({ sandbox }), runId: 'run-1', agent: { toolCallId: 'call-1' } } as any;
+
+      await execute({ command: 'echo hi', timeout: null, cwd: null, background: true }, context);
+
+      expect(spawn.mock.calls[0]![1]!.invocation).toEqual({ toolCallId: 'call-1', runId: 'run-1' });
+    });
+
+    it('passes nothing when there is no tool call', async () => {
+      const executeCommand = vi.fn(async (_cmd: string, _args: string[], _opts?: ExecuteCommandOptions) => result);
+      const { context } = createMockContext({ executeCommand });
+
+      await execute({ command: 'echo hi', timeout: null, cwd: null }, context);
+
+      expect(executeCommand.mock.calls[0]![2]!.invocation).toBeUndefined();
     });
   });
 
@@ -998,6 +1133,24 @@ describe('executeCommandTool data chunks', () => {
       });
     });
 
+    it('records a command stopped by its own limit as timed out, and a plain failure with no reason', async () => {
+      const directory = await mkdtemp(join(tmpdir(), 'mastra-command-'));
+      const sandbox = new LocalSandbox({ workingDirectory: directory, isolation: 'none' });
+      resources.push({ sandbox, directory });
+      const exits: any[] = [];
+      const context = {
+        workspace: new Workspace({ sandbox }),
+        writer: { custom: async (chunk: any) => chunk.type === 'data-sandbox-exit' && exits.push(chunk.data) },
+      } as unknown as ToolExecutionContext;
+
+      await execute({ command: 'sleep 5', tail: 0, timeout: 1 }, context);
+      await execute({ command: 'exit 3', tail: 0, timeout: 10 }, context);
+
+      expect(exits[0]).toMatchObject({ timedOut: true, reason: 'timed_out' });
+      expect(exits[1]).toMatchObject({ exitCode: 3, success: false });
+      expect(exits[1]).not.toHaveProperty('reason');
+    });
+
     it('preserves quoted pipe characters in a command', async () => {
       const { result, stdout } = await runCommand(`printf '%s\\n' 'quoted | text' 'last | value' | tail -n 1`);
       expect(result).toBe('last | value\n');
@@ -1101,9 +1254,64 @@ describe('executeCommandTool data chunks', () => {
       },
     );
 
-    it('falls back to the guard when capability is unknown and the pipeline cannot fit twice', async () => {
-      const command = `false | printf '%s' "${'é'.repeat(34_000)}" | tail -1`;
+    describe.each([
+      ['dash', dashLacksPipefail],
+      ['bash', bashHasPipefail],
+    ] as const)('a pipeline too long to repeat, in %s with unknown capability', (shell, available) => {
+      it.skipIf(!available).each(['é'.repeat(34_000), "'".repeat(74_000)])(
+        'reports the upstream failure and keeps the output (%#)',
+        async payload => {
+          const { status, stdout, stderr } = await runInShell(shell, `exit 7 | printf '%s' "${payload}" | tail -1`);
+          expect({ status, stdout, stderr }).toEqual({ status: 7, stdout: payload, stderr: '' });
+        },
+      );
+
+      it.skipIf(!available)('reports the rightmost failure', async () => {
+        const command = `exit 3 | : "${'x'.repeat(70_000)}" | exit 4 | true | tail -1`;
+        expect((await runInShell(shell, command)).status).toBe(4);
+      });
+
+      it.skipIf(!available)('keeps the previous status and succeeds when every stage does', async () => {
+        const payload = 'x'.repeat(70_000);
+        const { status, stdout, stderr } = await runInShell(shell, `false; printf '%s:%s' "$?" "${payload}" | tail -1`);
+        expect({ status, stdout, stderr }).toEqual({ status: 0, stdout: `1:${payload}`, stderr: '' });
+      });
+    });
+
+    it.skipIf(!bashHasPipefail)('keeps native line numbers in bash for a pipeline too long to repeat', async () => {
+      const command = `true\nfalse |\n printf '%s:%s' "$LINENO" "${'x'.repeat(70_000)}" | tail -1`;
+      const native = spawnSync('bash', ['-c', `set -o pipefail; ${command}`], { encoding: 'utf8' });
+      const { status, stdout, stderr } = await runInShell('bash', command);
+      expect({ status, stdout, stderr }).toEqual({ status: 1, stdout: native.stdout, stderr: '' });
+    });
+
+    it.each([
+      ['cannot fit even once', `false | printf '%s' "${'x'.repeat(123_000)}" | tail -1`],
+      ['reads BASH_SUBSHELL and cannot fit twice', `false | echo "$BASH_SUBSHELL${'x'.repeat(70_000)}" | tail -1`],
+      ...[
+        'return 3',
+        'ret\\urn 3',
+        'caller 0',
+        'local x=1',
+        'echo "$BASH_SOURCE"',
+        'echo "$BASH_LINENO"',
+        'echo "$BASH_ARGC"',
+        'echo "$BASH_ARGV"',
+      ].map(stage => [`runs ${stage} and cannot fit twice`, `${stage} | : "${'x'.repeat(70_000)}" | tail -1`]),
+    ])('falls back to the guard when capability is unknown and the pipeline %s', async (_label, command) => {
       expect(await receivedCommandFor(command)).toBe(`(set -o pipefail) 2>/dev/null && set -o pipefail; ${command}`);
+    });
+
+    it('still shares the stages of a long pipeline that names /usr/local', async () => {
+      const command = `/usr/local/bin/tool | : "${'x'.repeat(70_000)}" | tail -1`;
+      expect(await receivedCommandFor(command)).toContain('__mastra_pf_stage0() { /usr/local/bin/tool');
+    });
+
+    it.skipIf(!bashHasPipefail)('keeps the native result of return in a pipeline too long to repeat', async () => {
+      const command = `return 3 | : "${'x'.repeat(70_000)}" | tail -1`;
+      const native = spawnSync('bash', ['-c', `set -o pipefail; ${command}`], { encoding: 'utf8' });
+      const { status, stdout } = await runInShell('bash', command);
+      expect({ status, stdout }).toEqual({ status: native.status, stdout: native.stdout });
     });
 
     it.skipIf(!bashHasPipefail)(

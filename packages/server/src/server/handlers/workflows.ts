@@ -6,7 +6,7 @@ import type { Event } from '@mastra/core/events';
 import { createReplayStream } from '@mastra/core/stream';
 import type {
   WorkflowInfo,
-  ChunkType,
+  WorkflowRunOutputChunk,
   StreamEvent,
   WorkflowStateField,
   WorkflowRunStatus,
@@ -22,6 +22,7 @@ import {
   createWorkflowRunResponseSchema,
   listWorkflowRunsQuerySchema,
   listWorkflowsResponseSchema,
+  MAX_WORKFLOW_RUNS_PER_PAGE,
   workflowRunCountsResponseSchema,
   restartBodySchema,
   timeTravelBodySchema,
@@ -104,8 +105,8 @@ function cacheRunStream({
 }: {
   cache: MastraServerCache;
   runId: string;
-  source: ReadableStream<ChunkType>;
-}): ReadableStream<ChunkType> {
+  source: ReadableStream<WorkflowRunOutputChunk>;
+}): ReadableStream<WorkflowRunOutputChunk> {
   if (activeRunStreamCachers.has(runId)) {
     return source;
   }
@@ -302,8 +303,8 @@ export const LIST_WORKFLOW_RUN_COUNTS_ROUTE = createRoute({
         // status into the same store. Deliberately not listActiveWorkflowRuns,
         // which means running+waiting and covers the default engine only.
         const [running, suspended] = await Promise.all([
-          workflowsStore.listWorkflowRuns({ status: 'running', resourceId: effectiveResourceId }),
-          workflowsStore.listWorkflowRuns({ status: 'suspended', resourceId: effectiveResourceId }),
+          workflowsStore.listWorkflowRuns({ status: 'running', resourceId: effectiveResourceId, summary: true }),
+          workflowsStore.listWorkflowRuns({ status: 'suspended', resourceId: effectiveResourceId, summary: true }),
         ]);
         for (const run of running.runs) {
           const registryKey = workflowIdToRegistryKey.get(run.workflowName);
@@ -407,23 +408,14 @@ export const LIST_WORKFLOW_RUNS_ROUTE = createRoute({
 
       // Support both page/perPage and limit/offset for backwards compatibility
       // If page/perPage provided, use directly; otherwise convert from limit/offset
-      let finalPage = page;
-      let finalPerPage = perPage;
+      // Storage only pages when it gets both values, so both always have a default
+      const finalPerPage = perPage ?? limit ?? MAX_WORKFLOW_RUNS_PER_PAGE;
+      const finalPage = page ?? (offset !== undefined && finalPerPage > 0 ? Math.floor(offset / finalPerPage) : 0);
 
-      if (finalPerPage === undefined && limit !== undefined) {
-        finalPerPage = limit;
-      }
-      if (finalPage === undefined && offset !== undefined && finalPerPage !== undefined && finalPerPage > 0) {
-        finalPage = Math.floor(offset / finalPerPage);
-      }
-
-      if (
-        finalPerPage !== undefined &&
-        (typeof finalPerPage !== 'number' || !Number.isInteger(finalPerPage) || finalPerPage <= 0)
-      ) {
+      if (!Number.isInteger(finalPerPage) || finalPerPage <= 0) {
         throw new HTTPException(400, { message: 'perPage must be a positive integer' });
       }
-      if (finalPage !== undefined && (!Number.isInteger(finalPage) || finalPage < 0)) {
+      if (!Number.isInteger(finalPage) || finalPage < 0) {
         throw new HTTPException(400, { message: 'page must be a non-negative integer' });
       }
       const { workflow } = await listWorkflowsFromSystem({ mastra, workflowId });
@@ -894,10 +886,10 @@ export const OBSERVE_STREAM_WORKFLOW_ROUTE = createRoute({
 
       // Get cached chunks from the specified index (or 0 if not specified)
       const startIndex = offset ?? 0;
-      const cachedRunChunks = (await serverCache.listFromTo(runId, startIndex)) as ChunkType[];
+      const cachedRunChunks = (await serverCache.listFromTo(runId, startIndex)) as WorkflowRunOutputChunk[];
       const liveStream = _run.observeStream();
 
-      return createReplayStream<ChunkType>({
+      return createReplayStream<WorkflowRunOutputChunk>({
         history: cachedRunChunks,
         liveSource: liveStream,
       });

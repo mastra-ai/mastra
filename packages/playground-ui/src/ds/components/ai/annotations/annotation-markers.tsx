@@ -13,9 +13,17 @@ export interface AnnotationMarkersProps {
   annotations: readonly ChatAnnotation[];
   onCommentChange: (id: string, comment: string) => void;
   onRemove: (id: string) => void;
+  /** What the markers and their cards call a passage, capitalized: "Annotation" by default. */
+  noun?: string;
 }
 
-export function AnnotationMarkers({ containerRef, annotations, onCommentChange, onRemove }: AnnotationMarkersProps) {
+export function AnnotationMarkers({
+  containerRef,
+  annotations,
+  onCommentChange,
+  onRemove,
+  noun,
+}: AnnotationMarkersProps) {
   const [hovered, setHovered] = useState<string>();
   const [card, setCard] = useState<CommentCard>();
   const cardIndex = card ? annotations.findIndex(annotation => annotation.id === card.id) : -1;
@@ -38,6 +46,7 @@ export function AnnotationMarkers({ containerRef, annotations, onCommentChange, 
           key={annotation.id}
           ref={markerRef(annotation.id)}
           number={index + 1}
+          noun={noun}
           commented={Boolean(visibleComment(annotation))}
           active={annotation.id === emphasized}
           expanded={annotation.id === openId}
@@ -63,6 +72,7 @@ export function AnnotationMarkers({ containerRef, annotations, onCommentChange, 
             onRemove(cardAnnotation.id);
           }}
           onClose={close}
+          noun={noun}
         />
       )}
     </div>

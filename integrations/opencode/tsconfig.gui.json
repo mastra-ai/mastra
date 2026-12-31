@@ -1,0 +1,13 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "lib": ["ES2023"],
+    "module": "Preserve",
+    "moduleResolution": "Bundler",
+    "noEmit": true,
+    "types": []
+  },
+  "files": ["node_modules/@opencode/plugin/gui-experimental/opencode.d.ts"],
+  "include": ["src/gui"],
+  "exclude": []
+}

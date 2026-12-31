@@ -26,7 +26,7 @@ export interface KnowledgeLinks {
    */
   refHref?: (ref: string) => string | undefined;
   Link?: LinkComponent;
-  /** Set by the provider: this host has Knowledge pages, so references in chat prose become links. */
+  /** Set by the provider: this host has Knowledge pages, so references in chat prose become links if `refHref` can open them. */
   provided?: boolean;
 }
 
@@ -41,11 +41,12 @@ export function useKnowledgeLinksContext(): KnowledgeLinks {
 }
 
 /**
- * Whether chat prose can link Knowledge pages: this host mounted a `KnowledgeLinksProvider`, or, read back
- * from a record, the host opens Knowledge pages.
+ * Whether chat prose can link Knowledge pages. Prose names a page by reference, so the host's
+ * `KnowledgeLinksProvider` needs a `refHref`: one that only opens pages by id (Factory) keeps `[[ref]]` as written.
+ * Read back from a record, the host opens Knowledge pages itself.
  */
 export function useHasKnowledgeLinks(): boolean {
   const record = useRecordNavigation();
-  const provided = useContext(KnowledgeLinksContext).provided === true;
-  return record ? Boolean(record.onOpenKnowledgePage) : provided;
+  const { provided, refHref } = useContext(KnowledgeLinksContext);
+  return record ? Boolean(record.onOpenKnowledgePage) : provided === true && refHref !== undefined;
 }

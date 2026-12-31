@@ -275,7 +275,7 @@ This experiment does not make controller-local approvals or adopted background-o
 
 ### Experimental Code Mode
 
-Code Mode gives the coding agent an `execute` tool that runs a JavaScript program calling the agent's other tools, using [`@mastra/psychoscript`](https://mastra.ai/docs/agents/psychoscript-code-mode). The experiment is off by default. Turn it on from `/settings` in the TUI, or in the Mastra Code settings file:
+Code Mode gives the coding agent an `execute` tool that runs a JavaScript program calling the agent's other tools, using [`@mastra/psychoscript`](https://mastra.ai/docs/agents/code-mode-psychoscript). The experiment is off by default. Turn it on from `/settings` in the TUI, or in the Mastra Code settings file:
 
 ```json
 {

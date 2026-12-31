@@ -9,7 +9,7 @@ import { Memory } from '@mastra/memory';
 import { Miniflare } from 'miniflare';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 
-import { D1Store } from '.';
+import { D1Store } from './index';
 
 /**
  * D1 does not support observational memory. Enabling it there must fail loudly instead of

@@ -14,7 +14,7 @@ The `ConfidentMastraExporter` from [`confident-trace`](https://github.com/confid
 ## Installation
 
 ```bash npm2yarn
-npm install confident-trace@latest
+npm install confident-trace@latest @mastra/observability@latest
 ```
 
 ## Configuration
@@ -140,6 +140,20 @@ This exporter maps Mastra's own tracing surface, so trace metadata and tags come
 Grouping turns into [threads](https://www.confident-ai.com/docs/llm-tracing/features/threads) and setting trace-level properties such as user IDs use `confident-trace`'s SDK instrumentation, which attaches to Mastra directly rather than through an exporter. See the [Mastra integration guide](https://www.confident-ai.com/docs/integrations/third-party/mastra) for that setup.
 
 Choose one or the other. Don't use both at once.
+
+## Verify the setup
+
+1. Start the Mastra development server:
+
+   ```bash npm2yarn
+   npm run dev
+   ```
+
+1. Open [Studio](http://localhost:4111), choose an agent, and send it a message.
+
+1. Open your Confident AI project and confirm you can see a trace for the agent run, with model and tool spans nested under the agent span.
+
+Traces can take up to 30 seconds to arrive. In a short-lived script, shut the exporter down before the process exits, as described in [Lifecycle](#lifecycle).
 
 ## Related
 

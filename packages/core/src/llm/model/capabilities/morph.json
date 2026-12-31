@@ -2,7 +2,9 @@
   "attachment": [
     "morph-dsv41flash",
     "morph-dsv41flash-1017",
+    "morph-dsv41flash-1214",
     "morph-glm53flash",
+    "morph-glm54",
     "morph-kimik3",
     "morph-kimik3-fast",
     "morph-kimik31",
@@ -11,11 +13,13 @@
   "temperature": [
     "morph-dsv41flash",
     "morph-dsv41flash-1017",
+    "morph-dsv41flash-1214",
     "morph-dsv4flash",
     "morph-ergo",
     "morph-glm52-744b",
     "morph-glm53-744b",
     "morph-glm53flash",
+    "morph-glm54",
     "morph-qwen4-35b-a3b",
     "morph-v3-fast",
     "morph-v3-large"
@@ -23,11 +27,13 @@
   "structuredOutput": [
     "morph-dsv41flash",
     "morph-dsv41flash-1017",
+    "morph-dsv41flash-1214",
     "morph-dsv4flash",
     "morph-ergo",
     "morph-glm52-744b",
     "morph-glm53-744b",
     "morph-glm53flash",
+    "morph-glm54",
     "morph-kimik3",
     "morph-kimik3-fast",
     "morph-kimik31",
@@ -40,16 +46,22 @@
         "values": ["none", "low", "high", "xhigh", "max"]
       }
     ],
-    "morph-glm53flash": [
+    "morph-ergo": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "medium", "high", "xhigh", "max"]
+      }
+    ],
+    "morph-glm54": [
       {
         "type": "effort",
         "values": ["none", "low", "high", "max"]
       }
     ],
-    "morph-dsv4flash": [
+    "morph-glm52-744b": [
       {
         "type": "effort",
-        "values": ["none", "low", "high", "max"]
+        "values": ["none", "high", "max"]
       }
     ],
     "morph-dsv41flash-1017": [
@@ -70,7 +82,13 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "morph-glm53-744b": [
+    "morph-dsv4flash": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
+      }
+    ],
+    "morph-kimik3": [
       {
         "type": "effort",
         "values": ["none", "low", "high", "max"]
@@ -82,19 +100,19 @@
         "values": ["none", "low", "high"]
       }
     ],
-    "morph-ergo": [
+    "morph-glm53flash": [
       {
         "type": "effort",
-        "values": ["none", "low", "medium", "high", "xhigh", "max"]
+        "values": ["none", "low", "high", "max"]
       }
     ],
-    "morph-glm52-744b": [
+    "morph-dsv41flash-1214": [
       {
         "type": "effort",
-        "values": ["none", "high", "max"]
+        "values": ["none", "low", "high", "xhigh", "max"]
       }
     ],
-    "morph-kimik3": [
+    "morph-glm53-744b": [
       {
         "type": "effort",
         "values": ["none", "low", "high", "max"]

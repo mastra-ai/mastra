@@ -15,7 +15,10 @@ const { mastra, agent, storage } = createCrossHostRuntime({
 await storage.init();
 const requestContext = new RequestContext();
 requestContext.set('resume-marker', 'B');
-requestContext.set('mastra__user', { id: 'bob' });
+// Answer the way the auth middleware does, or the way a host that approves in code does (Mastra Code's
+// controller sets only the legacy `user` key).
+if (process.env.CROSS_HOST_LEGACY_USER_ONLY === 'true') requestContext.set('user', { id: 'bob' });
+else requestContext.set('mastra__user', { id: 'bob' });
 addContextProbes(requestContext, 'B');
 const resumed = await agent.approveToolCall({
   runId: process.env.CROSS_HOST_RUN_ID!,

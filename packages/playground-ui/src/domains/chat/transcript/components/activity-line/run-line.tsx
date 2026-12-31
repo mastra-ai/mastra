@@ -38,7 +38,7 @@ export function RunLine({ state, live, onSettled }: { state: LineState; live: bo
           if (event.target === event.currentTarget && !live) onSettled();
         }}
       >
-        <Activity foldable={false} status={status} appearance="inline" prominent>
+        <Activity foldable={false} status={status} prominent>
           <ActivityHeader>
             <ActivityIcon>
               <AgentIndicator state={pose} />

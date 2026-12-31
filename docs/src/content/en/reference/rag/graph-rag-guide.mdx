@@ -46,7 +46,7 @@ import { ModelRouterEmbeddingModel } from '@mastra/core/llm'
 const graphQueryTool = createGraphRAGTool({
   vectorStoreName: 'pgVector',
   indexName: 'embeddings',
-  model: new ModelRouterEmbeddingModel('openai/text-embedding-3-small'),
+  model: new ModelRouterEmbeddingModel('__ROUTER_OPENAI_EMBEDDING_MODEL__'),
   graphOptions: {
     threshold: 0.7,
   },
@@ -64,7 +64,7 @@ The `graphOptions` parameter controls how the knowledge graph is built and trave
 const graphQueryTool = createGraphRAGTool({
   vectorStoreName: 'pgVector',
   indexName: 'embeddings',
-  model: new ModelRouterEmbeddingModel('openai/text-embedding-3-small'),
+  model: new ModelRouterEmbeddingModel('__ROUTER_OPENAI_EMBEDDING_MODEL__'),
   graphOptions: {
     dimension: 1536,
     threshold: 0.7,
@@ -85,7 +85,7 @@ const ragAgent = new Agent({
   instructions: `You are a helpful assistant that answers questions based on the provided context.
 When answering questions, use the graph query tool to find relevant information and relationships.
 Base your answers on the context provided by the tool, and clearly state if the context doesn't contain enough information.`,
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   tools: {
     graphQueryTool,
   },
@@ -169,7 +169,7 @@ Start with 0.7 and adjust based on your specific use case:
 const strictGraphTool = createGraphRAGTool({
   vectorStoreName: 'pgVector',
   indexName: 'embeddings',
-  model: new ModelRouterEmbeddingModel('openai/text-embedding-3-small'),
+  model: new ModelRouterEmbeddingModel('__ROUTER_OPENAI_EMBEDDING_MODEL__'),
   graphOptions: {
     threshold: 0.85,
   },
@@ -179,7 +179,7 @@ const strictGraphTool = createGraphRAGTool({
 const broadGraphTool = createGraphRAGTool({
   vectorStoreName: 'pgVector',
   indexName: 'embeddings',
-  model: new ModelRouterEmbeddingModel('openai/text-embedding-3-small'),
+  model: new ModelRouterEmbeddingModel('__ROUTER_OPENAI_EMBEDDING_MODEL__'),
   graphOptions: {
     threshold: 0.5,
   },
@@ -196,13 +196,13 @@ import { createVectorQueryTool } from '@mastra/rag'
 const vectorQueryTool = createVectorQueryTool({
   vectorStoreName: 'pgVector',
   indexName: 'embeddings',
-  model: new ModelRouterEmbeddingModel('openai/text-embedding-3-small'),
+  model: new ModelRouterEmbeddingModel('__ROUTER_OPENAI_EMBEDDING_MODEL__'),
 })
 
 const graphQueryTool = createGraphRAGTool({
   vectorStoreName: 'pgVector',
   indexName: 'embeddings',
-  model: new ModelRouterEmbeddingModel('openai/text-embedding-3-small'),
+  model: new ModelRouterEmbeddingModel('__ROUTER_OPENAI_EMBEDDING_MODEL__'),
   graphOptions: {
     threshold: 0.7,
   },
@@ -213,7 +213,7 @@ const agent = new Agent({
   name: 'RAG Agent',
   instructions: `Use vector search for simple fact-finding queries.
 Use graph search when you need to understand relationships or find connected information.`,
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   tools: {
     vectorQueryTool,
     graphQueryTool,

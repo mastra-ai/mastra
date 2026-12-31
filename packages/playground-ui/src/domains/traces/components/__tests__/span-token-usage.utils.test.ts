@@ -46,12 +46,12 @@ describe('getModelFacts', () => {
     },
   };
 
-  it('reads the model, how it finished, the time to first token and the output speed', () => {
+  it('reads the model, how it finished, the time to first chunk and the output speed', () => {
     expect(getModelFacts(modelSpan)).toEqual({
       model: 'gpt-5-mini',
       provider: 'openai',
       finishReason: 'stop',
-      firstToken: '1.45s',
+      firstChunk: '1.45s',
       speed: '88 tok/s',
     });
   });
@@ -62,7 +62,7 @@ describe('getModelFacts', () => {
       model: 'gpt-5-mini',
       provider: 'openai',
       finishReason: 'stop',
-      firstToken: undefined,
+      firstChunk: undefined,
       speed: undefined,
     });
   });

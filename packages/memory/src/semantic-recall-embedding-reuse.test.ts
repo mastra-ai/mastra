@@ -264,4 +264,19 @@ describe('semantic recall embedding reuse across saves', () => {
     expect(stats.inputs.every(chunk => chunk.length <= 1536)).toBe(true);
     expect(rows()).toHaveLength(stats.inputs.length * 2);
   });
+
+  it('keeps a long recall query within the embedder input limit (#33683)', async () => {
+    const { memory, stats, threadId } = await setup({ maxInputTokens: 512 });
+    const longQuery = 'long query '.repeat(450);
+
+    await memory.recall({
+      threadId,
+      resourceId: 'resource-1',
+      vectorSearchString: longQuery,
+      threadConfig: { semanticRecall: true },
+    });
+
+    expect(stats.inputs.length).toBeGreaterThan(1);
+    expect(stats.inputs.every(chunk => chunk.length <= 1536)).toBe(true);
+  });
 });

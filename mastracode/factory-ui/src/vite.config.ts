@@ -17,28 +17,6 @@ const here = dirname(fileURLToPath(import.meta.url));
 const apiTarget = process.env.MASTRACODE_API_TARGET ?? 'http://localhost:4111';
 const uiPort = Number(process.env.MASTRACODE_UI_PORT ?? 5173);
 
-/**
- * Dev-only injection of `window.__MASTRACODE_CONFIG__` into index.html.
- * `mastra factory dev` is auth-less by default. Production builds are
- * untouched (`apply: 'serve'`) and probe `/auth/me` at runtime instead.
- */
-function runtimeConfigPlugin(): Plugin {
-  return {
-    name: 'mastracode-runtime-config',
-    apply: 'serve',
-    transformIndexHtml() {
-      const authEnabled = false;
-      return [
-        {
-          tag: 'script',
-          children: `window.__MASTRACODE_CONFIG__ = ${JSON.stringify({ authEnabled })};`,
-          injectTo: 'head-prepend',
-        },
-      ];
-    },
-  };
-}
-
 /** Green mark while developing Factory itself, so the dev tab is easy to tell apart from a deployed one. */
 function devFaviconPlugin(): Plugin {
   return {
@@ -309,14 +287,7 @@ export default defineConfig(({ mode }) => {
   return {
     root: resolve(here, 'ui'),
     envDir,
-    plugins: [
-      waitForPlaygroundUiWatchPlugin(),
-      react(),
-      tailwindcss(),
-      runtimeConfigPlugin(),
-      devFaviconPlugin(),
-      routesManifestPlugin(),
-    ],
+    plugins: [waitForPlaygroundUiWatchPlugin(), react(), tailwindcss(), devFaviconPlugin(), routesManifestPlugin()],
     resolve: {
       // Monorepo packages arrive via `link:`/`workspace:` and would otherwise
       // resolve their own react copy from the monorepo store — force a single

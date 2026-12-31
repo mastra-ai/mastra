@@ -1,3 +1,4 @@
+import { alignStoredAgentModelList } from '@internal/core/stored-agents';
 import type { StorageCreateAgentInput, StorageUpdateAgentInput } from '@mastra/core/storage';
 import type { z } from 'zod/v4';
 
@@ -757,7 +758,9 @@ export const CREATE_STORED_AGENT_ROUTE: ServerRoute<
         await editor.agent.create(input);
       } else {
         // Fallback to direct storage create
-        await agentsStore.create({ agent: input });
+        await agentsStore.create({
+          agent: isCodeBackedAgent(codeAgentForCreate) ? input : { ...input, ...alignStoredAgentModelList(input, {}) },
+        });
       }
 
       // Publish the initial version so the agent is immediately usable. Without this the
@@ -847,6 +850,7 @@ export const UPDATE_STORED_AGENT_ROUTE: ServerRoute<
     description,
     instructions,
     model,
+    modelList,
     tools,
     defaultOptions,
     workflows,
@@ -932,6 +936,9 @@ export const UPDATE_STORED_AGENT_ROUTE: ServerRoute<
           instructions = undefined;
           shouldValidateStoredInstructions = false;
         }
+        if (!ownership.ownsModel) {
+          modelList = undefined;
+        }
         if (!ownership.ownsTools) {
           tools = ownership.ownsToolDescriptionsOnly ? toolDescriptionsOnly(tools) : undefined;
           integrationTools = undefined;
@@ -961,6 +968,7 @@ export const UPDATE_STORED_AGENT_ROUTE: ServerRoute<
         description,
         instructions,
         model,
+        modelList,
         tools,
         defaultOptions,
         workflows,
@@ -985,6 +993,7 @@ export const UPDATE_STORED_AGENT_ROUTE: ServerRoute<
         description,
         instructions,
         model,
+        modelList,
         tools,
         defaultOptions,
         workflows,
@@ -1016,7 +1025,7 @@ export const UPDATE_STORED_AGENT_ROUTE: ServerRoute<
         existing,
         updatedAgent,
         providedConfigFields,
-        changeMessage ? { changeMessage } : undefined,
+        { changeMessage, resolveConfig: isCodeBackedAgent(codeAgentForUpdate) ? undefined : alignStoredAgentModelList },
       );
 
       if (!autoVersionResult) {

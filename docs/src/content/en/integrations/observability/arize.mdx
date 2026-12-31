@@ -15,7 +15,7 @@ For workflows that use traces to improve quality, see Arize's [agent evaluation 
 ## Installation
 
 ```bash npm2yarn
-npm install @mastra/arize@latest
+npm install @mastra/arize@latest @mastra/observability@latest
 ```
 
 ## Configuration
@@ -102,6 +102,31 @@ Set `PHOENIX_COLLECTOR_ENDPOINT=http://localhost:6006/v1/traces` and run your Ma
 
 :::
 
+#### Send feedback
+
+When you configure the trace endpoint with `PHOENIX_COLLECTOR_ENDPOINT` or the legacy `PHOENIX_ENDPOINT`, the exporter sends feedback to Phoenix automatically. Set `signals: { feedback: false }` to turn it off.
+
+If you pass a Phoenix URL directly, enable feedback explicitly. Other OpenTelemetry collectors can use the same `/v1/traces` path without supporting the Phoenix annotation API.
+
+```typescript
+new ArizeExporter({
+  endpoint: 'http://localhost:6006/v1/traces',
+  signals: { feedback: true },
+})
+```
+
+Use the IDs from the completed run to submit a rating, even after the agent has finished.
+
+```typescript
+await mastra.observability.addFeedback({
+  traceId,
+  spanId,
+  feedback: { feedbackType: 'Correctness', value: 0, comment: 'The refund policy says 14 days.' },
+})
+```
+
+Open the span in Phoenix and expand **Annotations**. Phoenix shows numeric values as scores, text values as labels, and comments as explanations. Omit `spanId` to annotate the entire trace.
+
 ### Arize AX setup
 
 Arize AX is a managed cloud and enterprise self-hosted observability platform with advanced features for production AI systems.
@@ -169,6 +194,20 @@ export const mastra = new Mastra({
   }),
 })
 ```
+
+## Verify the setup
+
+1. Start the Mastra development server:
+
+   ```bash npm2yarn
+   npm run dev
+   ```
+
+1. Open [Studio](http://localhost:4111), choose an agent, and send it a message.
+
+1. Open your Phoenix or Arize AX project and confirm you can see a trace for the agent run, with model and tool spans nested under the agent span.
+
+Exporters send spans in batches, so a trace can take a few seconds to arrive. In a short-lived script or serverless function, call `await mastra.observability.flush()` before the process exits so buffered spans are sent.
 
 ## Configuration options
 

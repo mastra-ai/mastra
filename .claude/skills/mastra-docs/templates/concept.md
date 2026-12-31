@@ -61,7 +61,7 @@ export const agent = new Agent({
   id: '$AGENT',
   name: '$AGENT_NAME',
   instructions: '$INSTRUCTIONS',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
 });
 ```
 

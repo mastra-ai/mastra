@@ -134,6 +134,60 @@ describe('itemTypeAccess: access to sequence items by type', () => {
     });
   });
 
+  it("hides a type's items from a principal the scope's none rule denies, whatever the type grants", async () => {
+    const log = await incidentLog();
+    const base = declarations();
+    const denied = build({
+      ...base,
+      'org:$orgId': {
+        ...base['org:$orgId']!,
+        access: [...base['org:$orgId']!.access!, { principal: 'team:$orgId:finance', role: 'none' }],
+      },
+    });
+    const fin = as('fin', FINANCE, denied);
+    await expect(fin('knowledge_read', { page: log.ref })).rejects.toThrow(/not found|No Knowledge page/i);
+    await expect(fin('knowledge_sequence', { op: 'append', in: log.ref, type: 'refund', body: 'x' })).rejects.toThrow();
+    // Members without the denied principal keep their reach.
+    expect(bodies(await as('org', ORG, denied)('knowledge_read', { page: log.ref }))).toContain(
+      'refunded checkout order 7',
+    );
+    expect(() =>
+      build(
+        declarations({
+          'org:$orgId': {
+            access: [{ principal: 'self', role: 'editor' }],
+            // @ts-expect-error Untyped callers still receive the runtime validation error.
+            itemTypeAccess: { refund: { access: [{ principal: 'team:$orgId:finance', role: 'none' }] } },
+          },
+        }),
+      ),
+    ).toThrow(/can't use role "none"/);
+  });
+
+  it('keeps item grants whose prefix does not bind an unrelated scope denial', async () => {
+    const log = await incidentLog();
+    const scoped = build(
+      declarations({
+        'audience:$orgId:public': {},
+        'staff:$staffId': {},
+        'org:$orgId': {
+          access: [
+            { principal: 'self', role: 'owner' },
+            { principal: 'audience:$orgId:public', role: 'none' },
+          ],
+          itemTypeAccess: {
+            salary: { inheritAccess: false, access: [{ principal: 'staff:reader', role: 'viewer' }] },
+          },
+        },
+      }),
+    );
+    const allowed = as('staff', ['org:acme', 'staff:reader', 'audience:other:public'], scoped);
+    const read = await allowed('knowledge_read', { page: log.ref });
+    expect(bodies(read)).toContain('checkout raise for pat');
+    const denied = as('staff', ['org:acme', 'staff:reader', 'audience:acme:public'], scoped);
+    await expect(denied('knowledge_read', { page: log.ref })).rejects.toThrow(/not found|No Knowledge page/i);
+  });
+
   it('replaces the scope rule only for the principal a type rule names', async () => {
     const log = await incidentLog();
     const org = as('org', ORG);

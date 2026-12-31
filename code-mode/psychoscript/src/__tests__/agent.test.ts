@@ -2,16 +2,19 @@
  * An agent with the Code Mode processor, driven by a scripted model: the model writes a program, the
  * program calls the agent's real tools, and the stream, the next prompt and memory carry the result.
  */
+import { toAISdkStream } from '@mastra/ai-sdk';
+import { toAISdkMessages } from '@mastra/ai-sdk/ui';
 import { Agent } from '@mastra/core/agent';
+import { createDurableAgent, createEventedAgent } from '@mastra/core/agent/durable';
 import { Mastra } from '@mastra/core/mastra';
 import { MockMemory } from '@mastra/core/memory';
 import { RequestContext } from '@mastra/core/request-context';
 import { InMemoryStore } from '@mastra/core/storage';
 import { createTool } from '@mastra/core/tools';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod/v4';
 import { PsychoscriptCodeModeProcessor } from '../processor';
-import { collect, programModel, sleep, toolResultSentToModel } from '../test-utils';
+import { collect, programModel, scriptedModel, sleep, toolResultSentToModel } from '../test-utils';
 import type { CodeModeProgressEvent, PsychoscriptCodeModeResult } from '../types';
 
 /** An order lookup that records how it was called and how many lookups overlapped. */
@@ -33,7 +36,8 @@ function orderTool() {
         toolCallId: ctx.agent?.toolCallId,
         agentId: ctx.agent?.agentId,
       });
-      await sleep(30);
+      // Long enough for a batch to overlap even when a busy worker thread starts its calls slowly.
+      await sleep(100);
       active -= 1;
       if (id === 'missing') throw new Error(`Order ${id} not found`);
       return { id, total: id.length * 100 };
@@ -86,23 +90,26 @@ describe('an agent with psychoscript Code Mode', () => {
       expect(nestedIds).toContain(call.key);
     }
 
-    // Progress reaches the stream as tool-output chunks of the execute call, in contract shape.
+    // Progress reaches the stream as tool-output chunks of the execute call: transient data parts
+    // that name the call. Console lines come only with the result.
     const events = chunks
       .filter(c => c.type === 'tool-output' && c.payload.toolCallId === 'call-exec')
       .map(c => c.payload.output as CodeModeProgressEvent);
-    const started = events.filter(e => e.type === 'code-mode-call' && e.status === 'running');
-    const ended = events.filter(e => e.type === 'code-mode-call' && e.status === 'success');
+    for (const event of events) {
+      expect(event).toMatchObject({ type: 'data-code-mode-call', data: { toolCallId: 'call-exec' }, transient: true });
+    }
+    const rows = events.map(e => e.data);
+    const started = rows.filter(e => e.status === 'running');
+    const ended = rows.filter(e => e.status === 'success');
     expect(started).toHaveLength(3);
     expect(ended).toHaveLength(3);
     for (const event of started)
       expect(event).toMatchObject({ startedAt: expect.any(Number), input: { id: expect.any(String) } });
     for (const event of ended)
       expect(event).toMatchObject({ durationMs: expect.any(Number), output: { total: expect.any(Number) } });
-    expect(events).toContainEqual({ type: 'code-mode-log', message: 'fetched 3' });
     // A call's end never arrives before its start.
     for (const event of ended) {
-      const key = (event as { key: string }).key;
-      expect(events.findIndex(e => (e as { key?: string }).key === key)).toBeLessThan(events.indexOf(event));
+      expect(rows.findIndex(e => e.key === event.key)).toBeLessThan(rows.indexOf(event));
     }
 
     // The model's next prompt carries the program result but not the nested-call record.
@@ -256,3 +263,213 @@ describe('an agent with psychoscript Code Mode', () => {
     expect(JSON.stringify(calls[0]!.prompt)).not.toContain('tools.<name>(input)');
   });
 });
+
+// #32808: `@mastra/ai-sdk` forwards a tool's output only as `data-*` parts, so a useChat client saw
+// no progress until the program finished.
+describe('progress in an AI SDK UI stream', () => {
+  const PROGRAM = `const order = await tools.getOrder({ id: 'a' }); console.log('got', order.id); return order.total`;
+
+  async function uiParts(stream: Parameters<typeof toAISdkStream>[0], version: 'v5' | 'v6') {
+    const parts: any[] = [];
+    for await (const part of toAISdkStream(stream, { from: 'agent', version } as never) as AsyncIterable<any>) {
+      parts.push(part);
+    }
+    return parts.filter(part => typeof part.type === 'string' && part.type.startsWith('data-code-mode-'));
+  }
+
+  const expectedParts = [
+    {
+      type: 'data-code-mode-call',
+      data: {
+        toolCallId: 'call-exec',
+        key: expect.any(String),
+        tool: 'getOrder',
+        status: 'running',
+        input: { id: 'a' },
+        startedAt: expect.any(Number),
+      },
+      transient: true,
+    },
+    {
+      type: 'data-code-mode-call',
+      data: {
+        toolCallId: 'call-exec',
+        key: expect.any(String),
+        tool: 'getOrder',
+        status: 'success',
+        output: { id: 'a', total: 100 },
+        durationMs: expect.any(Number),
+      },
+      transient: true,
+    },
+  ];
+
+  it.each(['v5', 'v6'] as const)(
+    'reaches a %s UI stream as transient data parts naming the execute call',
+    async version => {
+      const agent = new Agent({
+        id: 'ui-agent',
+        name: 'ui-agent',
+        instructions: 'Answer questions about orders.',
+        model: programModel(PROGRAM).model,
+        tools: { getOrder: orderTool().tool },
+        inputProcessors: [new PsychoscriptCodeModeProcessor()],
+      });
+
+      expect(await uiParts(await agent.stream('Total of order a?'), version)).toEqual(expectedParts);
+    },
+  );
+
+  it.each(['v5', 'v6'] as const)(
+    "reaches the supervisor's %s UI stream when a sub-agent runs the program",
+    async version => {
+      const shop = new Agent({
+        id: 'shop',
+        name: 'shop',
+        description: 'Looks up orders',
+        instructions: 'Answer questions about orders.',
+        model: programModel(PROGRAM).model,
+        tools: { getOrder: orderTool().tool },
+        inputProcessors: [new PsychoscriptCodeModeProcessor()],
+      });
+      const supervisor = new Agent({
+        id: 'supervisor',
+        name: 'supervisor',
+        instructions: 'Delegate order questions to shop.',
+        model: scriptedModel((_prompt, index) =>
+          index === 0
+            ? { toolCall: { id: 'call-sub', name: 'agent-shop', input: { prompt: 'Total of order a?' } } }
+            : { text: '100' },
+        ).model,
+        agents: { shop },
+      });
+      new Mastra({ agents: { supervisor, shop }, logger: false });
+
+      expect(await uiParts(await supervisor.stream('Total of order a?'), version)).toEqual(expectedParts);
+    },
+  );
+});
+
+describe.each([
+  ['Agent', (agent: Agent) => agent],
+  ['DurableAgent', (agent: Agent) => createDurableAgent({ agent }) as unknown as Agent],
+  ['evented DurableAgent', (agent: Agent) => createEventedAgent({ agent }) as unknown as Agent],
+])('progress and memory (%s)', (engine, wrap) => {
+  const instances: Mastra[] = [];
+  afterEach(async () => {
+    for (const mastra of instances.splice(0)) await mastra.stopWorkers?.();
+  });
+
+  it('keeps the streamed progress out of memory, while the stored result keeps every call and the logs', async () => {
+    const storage = new InMemoryStore();
+    const id = `memory-${engine.replace(/\s/g, '-')}`;
+    const agent = wrap(
+      new Agent({
+        id,
+        name: id,
+        instructions: 'Answer questions about orders.',
+        model: programModel(`console.log('looking'); return (await tools.getOrder({ id: 'a' })).total`).model,
+        memory: new MockMemory({ storage }),
+        tools: { getOrder: orderTool().tool },
+        inputProcessors: [new PsychoscriptCodeModeProcessor()],
+      }),
+    );
+    instances.push(new Mastra({ agents: { [id]: agent as never }, storage, logger: false }));
+
+    const chunks = await readUntilFinish(
+      await agent.stream('Total of order a?', { memory: { thread: 't', resource: 'u' } }),
+    );
+    expect(chunks.some(c => c.type === 'tool-output' && c.payload.output?.type === 'data-code-mode-call')).toBe(true);
+
+    const store = (await storage.getStore('memory'))!;
+    await vi.waitFor(async () => {
+      const parts = (await store.listMessages({ threadId: 't', perPage: false })).messages.flatMap(
+        message => message.content.parts as any[],
+      );
+      const invocation = parts.find(part => part.type === 'tool-invocation' && part.toolInvocation.state === 'result');
+      const stored = invocation?.toolInvocation.result as PsychoscriptCodeModeResult | undefined;
+      expect(stored?.toolCalls).toEqual([
+        expect.objectContaining({ tool: 'getOrder', status: 'success', output: { id: 'a', total: 100 } }),
+      ]);
+      expect(stored?.logs).toEqual(['looking']);
+      expect(parts.filter(part => String(part.type).startsWith('data-code-mode-'))).toEqual([]);
+    });
+  });
+
+  it('stores the calls made so far with a pending approval, for a client that reloads the thread', async () => {
+    const storage = new InMemoryStore();
+    const id = `approval-${engine.replace(/\s/g, '-')}`;
+    const refund = createTool({
+      id: 'refund',
+      description: 'Refund an order',
+      inputSchema: z.object({ id: z.string(), amount: z.number() }),
+      requireApproval: true,
+      execute: async ({ id, amount }) => ({ id, refunded: amount }),
+    });
+    const agent = wrap(
+      new Agent({
+        id,
+        name: id,
+        instructions: 'Answer questions about orders.',
+        model: programModel(
+          `const order = await tools.getOrder({ id: 'a' }); return tools.refund({ id: order.id, amount: order.total })`,
+        ).model,
+        memory: new MockMemory({ storage }),
+        tools: { getOrder: orderTool().tool, refund },
+        inputProcessors: [new PsychoscriptCodeModeProcessor()],
+      }),
+    );
+    instances.push(new Mastra({ agents: { [id]: agent as never }, storage, logger: false }));
+
+    const chunks = await readUntil(
+      await agent.stream('Refund order a.', { memory: { thread: 't', resource: 'u' } }),
+      'tool-call-approval',
+    );
+    const callsSoFar = [
+      expect.objectContaining({ tool: 'getOrder', status: 'success', output: { id: 'a', total: 100 } }),
+      expect.objectContaining({ tool: 'refund', status: 'suspended' }),
+    ];
+    // Live, the approval request carries them.
+    expect(chunks.at(-1)?.payload).toMatchObject({
+      toolCallId: 'call-exec',
+      toolName: 'refund',
+      suspendPayload: { type: 'code-mode-suspended', toolCalls: callsSoFar },
+    });
+
+    const store = (await storage.getStore('memory'))!;
+    await vi.waitFor(async () => {
+      const { messages } = await store.listMessages({ threadId: 't', perPage: false });
+      const pending = messages
+        .map(message => (message.content.metadata as any)?.pendingToolApprovals?.['call-exec'])
+        .find(Boolean);
+      expect(pending).toMatchObject({ toolName: 'refund', args: { id: 'a', amount: 100 } });
+      expect(pending.suspendPayload.toolCalls).toEqual(callsSoFar);
+
+      // An AI SDK UI client that reloads the thread reads them from the message metadata. v5 also
+      // gets an approval data part; v6 shows the approval as the tool part's own state.
+      for (const version of ['v5', 'v6'] as const) {
+        const reloaded = toAISdkMessages(messages, { version } as never) as any[];
+        const record = reloaded.map(message => message.metadata?.pendingToolApprovals?.['call-exec']).find(Boolean);
+        expect(record.suspendPayload.toolCalls).toEqual(callsSoFar);
+      }
+      const approvalPart = toAISdkMessages(messages)
+        .flatMap(message => message.parts as any[])
+        .find(part => part.type === 'data-tool-call-approval');
+      expect(approvalPart.data.suspendPayload.toolCalls).toEqual(callsSoFar);
+    });
+  });
+});
+
+/** Reads until the run finishes; a durable stream may stay open after it. */
+function readUntilFinish(stream: { fullStream: AsyncIterable<any> }) {
+  return readUntil(stream, 'finish');
+}
+
+async function readUntil(stream: { fullStream: AsyncIterable<any> }, type: string) {
+  const chunks: any[] = [];
+  for await (const chunk of stream.fullStream) {
+    chunks.push(chunk);
+    if (chunk.type === type) break;
+  }
+  return chunks;
+}

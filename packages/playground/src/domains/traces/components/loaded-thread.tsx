@@ -60,30 +60,25 @@ export function LoadedThread({
       spanDetail={<ThreadSpanDetail />}
     >
       {olderTurns}
-      {turns.map((turn, index) => {
-        const rootSpanId = getTraceRootSpan(turn.spans)?.spanId;
-        return (
-          <ThreadTrace.Row
-            key={turn.traceId}
-            traceId={turn.traceId}
-            label={`Turn ${index + 1}`}
-            link={<ThreadTrace.TraceLink />}
-            messages={<ThreadTurnMessages traceId={turn.traceId} />}
-            feedback={turnFeedback?.(turn.traceId)}
-            scores={
-              rootSpanId && (
-                <TurnScores
-                  key={turn.traceId}
-                  traceId={turn.traceId}
-                  spanId={rootSpanId}
-                  onScoreSelect={scoreId => onOpenScore(turn.traceId, scoreId)}
-                />
-              )
-            }
-            spans={<ThreadTurnSpans traceId={turn.traceId} />}
-          />
-        );
-      })}
+      {turns.map((turn, index) => (
+        <ThreadTrace.Row
+          key={turn.traceId}
+          traceId={turn.traceId}
+          label={`Turn ${index + 1}`}
+          link={<ThreadTrace.TraceLink />}
+          messages={<ThreadTurnMessages traceId={turn.traceId} />}
+          feedback={turnFeedback?.(turn.traceId)}
+          scores={
+            <TurnScores
+              key={turn.traceId}
+              traceId={turn.traceId}
+              rootSpanId={getTraceRootSpan(turn.spans)?.spanId}
+              onScoreSelect={scoreId => onOpenScore(turn.traceId, scoreId)}
+            />
+          }
+          spans={<ThreadTurnSpans traceId={turn.traceId} />}
+        />
+      ))}
     </ThreadTrace>
   );
 }

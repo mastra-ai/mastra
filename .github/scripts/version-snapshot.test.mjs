@@ -101,14 +101,6 @@ test('versionPlaygroundPackages stamps one shared snapshot version and pins intr
       },
     },
     {
-      dir: 'packages/mcp-apps',
-      manifest: {
-        name: '@mastra/mcp-apps-components',
-        version: '1.0.0',
-        peerDependencies: { '@mastra/core': '^1.0.0' },
-      },
-    },
-    {
       dir: 'packages/playground-ui',
       manifest: {
         name: '@mastra/playground-ui',
@@ -116,7 +108,6 @@ test('versionPlaygroundPackages stamps one shared snapshot version and pins intr
         dependencies: {
           '@mastra/core': '^1.0.0',
           '@mastra/observability': '^1.0.0',
-          '@mastra/mcp-apps-components': '^1.0.0',
         },
       },
     },
@@ -137,12 +128,7 @@ test('versionPlaygroundPackages stamps one shared snapshot version and pins intr
   const result = versionPlaygroundPackages({ packages, tag: 'ui-fix', date: fixedDate });
 
   assert.equal(result.version, '0.0.0-ui-fix-20261207143045');
-  assert.deepEqual(result.names, [
-    '@mastra/core',
-    '@mastra/mcp-apps-components',
-    '@mastra/observability',
-    '@mastra/playground-ui',
-  ]);
+  assert.deepEqual(result.names, ['@mastra/core', '@mastra/observability', '@mastra/playground-ui']);
 
   const obs = JSON.parse(readFileSync(path.join(cwd, 'packages/observability/package.json'), 'utf8'));
   assert.equal(obs.version, '0.0.0-ui-fix-20261207143045');
@@ -198,14 +184,12 @@ test('CLI --mode playground versions only the playground subgraph in a real pnpm
       version: '1.0.0',
       dependencies: { '@mastra/core': 'workspace:^' },
     },
-    'mcp-apps': { name: '@mastra/mcp-apps-components', version: '1.0.0' },
     'playground-ui': {
       name: '@mastra/playground-ui',
       version: '1.0.0',
       dependencies: {
         '@mastra/core': 'workspace:^',
         '@mastra/observability': 'workspace:^',
-        '@mastra/mcp-apps-components': 'workspace:^',
       },
     },
     unrelated: { name: '@mastra/unrelated', version: '1.0.0' },

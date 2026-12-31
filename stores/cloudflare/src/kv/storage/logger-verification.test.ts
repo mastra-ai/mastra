@@ -13,7 +13,7 @@ import {
 } from '@mastra/core/storage';
 import { Miniflare } from 'miniflare';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { CloudflareStore } from '..';
+import { CloudflareStore } from '../index';
 import type { CloudflareWorkersConfig } from './types';
 
 describe('Logger Verification - No PII Leakage', () => {

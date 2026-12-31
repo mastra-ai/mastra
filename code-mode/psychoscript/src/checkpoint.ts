@@ -12,7 +12,7 @@ export class CheckpointError extends Error {
   }
 }
 
-/** Used when the tool runs without a Mastra instance and no `cache` was passed. */
+/** Used when the tool runs without a Mastra instance and no `checkpoints.cache` was passed. */
 let localCache: MastraServerCache | undefined;
 
 /** The cache checkpoints live in: the explicit one, the Mastra instance's server cache, or a local one. */

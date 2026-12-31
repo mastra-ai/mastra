@@ -94,6 +94,8 @@ export interface GitLabMergeRequest {
   reviewers?: GitLabUser[];
   labels?: string[];
   source_branch: string;
+  /** The project the source branch lives in: a fork's id for a merge request from a fork. */
+  source_project_id?: number;
   target_branch: string;
   sha: string;
   merge_commit_sha?: string | null;
@@ -420,7 +422,7 @@ export class GitLabApiClient {
   async listMergeRequestNotes(
     projectId: string,
     mergeRequestIid: number,
-    options: { page?: number } = {},
+    options: { page?: number; sort?: 'asc' | 'desc' } = {},
   ): Promise<GitLabNote[]> {
     return this.#request<GitLabNote[]>(
       'GET',
@@ -428,7 +430,7 @@ export class GitLabApiClient {
       {
         query: {
           order_by: 'created_at',
-          sort: 'asc',
+          sort: options.sort ?? 'asc',
           page: options.page ?? 1,
           per_page: GITLAB_NOTES_PAGE_SIZE,
         },

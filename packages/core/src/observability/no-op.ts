@@ -1,4 +1,4 @@
-import type { Mastra } from '..';
+import type { Mastra } from '../index';
 import type { IMastraLogger } from '../logger';
 import type {
   CorrelationContext,

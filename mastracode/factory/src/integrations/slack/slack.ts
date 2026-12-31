@@ -1,5 +1,5 @@
 import { migratePersistedModelSelection } from '@mastra/core/agent-controller';
-import { ChannelSessionRejectedError, markNewChannelThread } from '@mastra/core/channels';
+import { channelThreadLinkClaimed, ChannelSessionRejectedError, markNewChannelThread } from '@mastra/core/channels';
 import type {
   ChannelHandler,
   ChannelHandlerContext,
@@ -13,6 +13,7 @@ import type { Mastra } from '@mastra/core/mastra';
 import { createSlackAdapter } from '@mastra/slack';
 import type { SlackAdapterChannelConfig } from '@mastra/slack';
 import { Card, CardText, Actions, LinkButton } from 'chat';
+import type { Chat } from 'chat';
 import { FACTORY_INTERACTIVE_KEY } from '../../auth.js';
 
 import {
@@ -45,6 +46,8 @@ import type { AlertThreadCard, AlertThreads } from '../alerts/mention.js';
 import type { FactoryChannelsConfig } from '../base.js';
 import { prepareSessionRunContext } from '../subscription-session.js';
 
+import { slackConnectUrl } from './connect-route.js';
+import type { SlackReplayRef } from './connect-route.js';
 import { slackRunErrorCard } from './run-error-card.js';
 import { transcribeVoiceClips, voiceClipFailureCard } from './voice-clips.js';
 import type { VoiceClipDeps, VoiceClipFactories } from './voice-clips.js';
@@ -175,12 +178,15 @@ export async function resolveLinkedSender({
   message,
   accountLinks,
   addressed = true,
+  retry,
 }: {
   thread: HandlerThread;
   message: HandlerMessage;
   accountLinks?: ChannelIdentityStorage;
   /** Whether the sender addressed the agent (mention or DM). */
   addressed?: boolean;
+  /** What the card tells them to do once connected; messaging again by default. */
+  retry?: string;
 }): Promise<LinkedSenderResult> {
   if (!accountLinks) return { status: 'ungated' };
   const platform = thread.adapter.name;
@@ -199,9 +205,14 @@ export async function resolveLinkedSender({
   // an origin, still block, just no card.
   if (publicUrl) {
     if (addressed) {
-      await thread.post(buildConnectCard(publicUrl, thread, message.author.userId));
+      // Name the message in the card's link, so connecting from it runs the
+      // message without the sender having to ask again.
+      const replay = key && thread.id && message.id ? { threadId: thread.id, messageId: message.id } : undefined;
+      await thread.post(buildConnectCard(publicUrl, thread, { mentionUserId: message.author.userId, replay }));
     } else {
-      await thread.postEphemeral(message.author, buildConnectCard(publicUrl, thread), { fallbackToDM: true });
+      await thread.postEphemeral(message.author, buildConnectCard(publicUrl, thread, { retry }), {
+        fallbackToDM: true,
+      });
     }
   }
   return { status: 'blocked' };
@@ -214,15 +225,26 @@ const retryHint = (thread: HandlerThread) => (thread.isDM ? 'message me again' :
  * `/connect/slack` sends the visitor to Connections, where "Connect Slack"
  * runs the OIDC flow and Slack itself asserts the (team, user) pair.
  */
-function buildConnectCard(publicUrl: string, thread: HandlerThread, mentionUserId?: string) {
+function buildConnectCard(
+  publicUrl: string,
+  thread: HandlerThread,
+  {
+    mentionUserId,
+    replay,
+    retry = retryHint(thread),
+  }: { mentionUserId?: string; replay?: SlackReplayRef; retry?: string },
+) {
   const greeting = mentionUserId && !thread.isDM ? `${thread.mentionUser(mentionUserId)} ` : '';
+  const text = replay
+    ? `Connect your Slack account to this Factory to use this agent. I'll pick up this message once you connect with this button.`
+    : `Connect your Slack account to this Factory to use this agent, then ${retry}.`;
   return Card({
     title: 'Connect your account',
     children: [
-      CardText(`${greeting}Connect your Slack account to this Factory to use this agent, then ${retryHint(thread)}.`),
+      CardText(`${greeting}${text}`),
       Actions([
         LinkButton({
-          url: `${publicUrl}/connect/slack`,
+          url: slackConnectUrl(publicUrl, replay),
           label: 'Connect account',
         }),
       ]),
@@ -256,12 +278,15 @@ export async function resolveFactoryForLink({
   key,
   accountLinks,
   projects,
+  retry = retryHint(thread),
 }: {
   thread: HandlerThread;
   link: ChannelAccountLink;
   key: ChannelAccountLinkKey;
   accountLinks: ChannelIdentityStorage;
   projects?: FactoryProjectsStorage;
+  /** What the card tells them to do once they've picked; messaging again by default. */
+  retry?: string;
 }): Promise<FactoryRouteResult> {
   if (!projects) return { status: 'ungated' };
   // Factories are org-scoped; a personal account (no org) has none and lands
@@ -290,8 +315,8 @@ export async function resolveFactoryForLink({
         children: [
           CardText(
             factories.length === 0
-              ? `Your account has no factory yet. Create one in the web app, then ${retryHint(thread)}.`
-              : `Your account has several factories. Pick which one Slack sessions should go to, then ${retryHint(thread)}.`,
+              ? `Your account has no factory yet. Create one in the web app, then ${retry}.`
+              : `Your account has several factories. Pick which one Slack sessions should go to, then ${retry}.`,
           ),
           Actions([
             LinkButton({
@@ -737,7 +762,10 @@ async function applySubagentModel(
  * NOT the internal UUID — the mapping lives in the stored thread's channel
  * metadata.
  */
-async function findInternalThread(mastra: Mastra | undefined, thread: HandlerThread) {
+async function findInternalThread(
+  mastra: Mastra | undefined,
+  thread: Pick<HandlerThread, 'id' | 'channelId' | 'adapter'>,
+) {
   const store = await mastra?.getStorage()?.getStore('memory');
   const { threads } = (await store?.listThreads({
     filter: {
@@ -761,9 +789,7 @@ type InternalThread = Awaited<ReturnType<typeof findInternalThread>>;
 type RunFactory = { kind: 'none' } | { kind: 'new-thread' } | { kind: 'session'; resolve: () => Promise<string> };
 
 type ExistingSessionOwnerContext =
-  | { status: 'ready'; runFactory: RunFactory }
-  | { status: 'organization-mismatch' }
-  | { status: 'access-denied' };
+  { status: 'ready'; runFactory: RunFactory } | { status: 'organization-mismatch' } | { status: 'access-denied' };
 
 async function prepareExistingSessionOwnerContext(
   thread: HandlerThread,
@@ -872,6 +898,7 @@ async function gateDispatch(
     requireInternalThread: boolean;
     internalThread?: InternalThread;
     addressed?: boolean;
+    retry?: string;
     /** The alert card whose Slack thread this is; its project routes the run for a same-org sender. */
     alertCard?: AlertThreadCard | null;
   } = {
@@ -879,7 +906,13 @@ async function gateDispatch(
   },
 ): Promise<DispatchGate | null> {
   const { accountLinks, projects } = deps;
-  const sender = await resolveLinkedSender({ thread, message, accountLinks, addressed: options.addressed });
+  const sender = await resolveLinkedSender({
+    thread,
+    message,
+    accountLinks,
+    addressed: options.addressed,
+    retry: options.retry,
+  });
   if (sender.status === 'blocked') return null;
   // Linked senders must also route to a Factory project before a run starts.
   if (sender.status === 'linked' && accountLinks) {
@@ -918,7 +951,7 @@ async function gateDispatch(
         : null;
     const route: FactoryRouteResult = alertProject
       ? { status: 'resolved', factoryProjectId: alertProject.id }
-      : await resolveFactoryForLink({ thread, ...sender, accountLinks, projects });
+      : await resolveFactoryForLink({ thread, ...sender, accountLinks, projects, retry: options.retry });
     if (route.status === 'blocked') return null;
     if (route.status === 'resolved' && sender.link.orgId) {
       // The model runs with the session owner's credentials, but Factory tools
@@ -937,7 +970,11 @@ async function gateDispatch(
     const loadFactory = (id: () => Promise<string>) =>
       projects ? async () => (await projects.get({ orgId, id: await id() })) ?? undefined : undefined;
     // The sender's own project stays their home for voice settings, even when an alert routes the run.
-    const homeId = alertProject ? sender.link.defaultFactoryProjectId : route.status === 'resolved' ? route.factoryProjectId : undefined;
+    const homeId = alertProject
+      ? sender.link.defaultFactoryProjectId
+      : route.status === 'resolved'
+        ? route.factoryProjectId
+        : undefined;
     return {
       link: sender.link,
       voiceFactories: {
@@ -1062,7 +1099,10 @@ function createNewSessionChatHandler(
       // thread already carries its link. Factory posts nothing of its own:
       // The session-link processor emits the `Open session ↗` link right
       // after the agent's first reply.
-      if (!(await thread.isSubscribed())) markNewChannelThread(ctx.requestContext);
+      // A subscribed DM lands here too: its first run may have failed before replying.
+      if (!(await thread.isSubscribed()) || (await linkStillOwed(thread, deps, ctx))) {
+        markNewChannelThread(ctx.requestContext);
+      }
       acknowledgeReceipt(thread, deps);
       if (!(await transcribeBatch(thread, message, deps, ctx, gate))) return;
       if (alertCard) await noteAlertMention(deps, thread, message, alertCard, gate);
@@ -1145,12 +1185,10 @@ export const createHandlers = (deps: SlackChannelDeps): ChannelHandlers => {
         internalThread,
         addressed: thread.isDM || !!message.isMention,
         alertCard,
-      }).catch(
-        async (error: unknown) => {
-          await reportPreDispatchError(thread, message, ctx, error);
-          return null;
-        },
-      );
+      }).catch(async (error: unknown) => {
+        await reportPreDispatchError(thread, message, ctx, error);
+        return null;
+      });
       if (!gate) return;
       const command = message.isMention ? muteCommand(message) : undefined;
       if (command && internalThread) return setThreadMuted(thread, internalThread, message, ctx, command === 'mute');
@@ -1166,6 +1204,10 @@ export const createHandlers = (deps: SlackChannelDeps): ChannelHandlers => {
         await reportPreDispatchError(thread, message, ctx, error);
         return;
       }
+      // The thread is subscribed once its first run starts, even when that run fails before
+      // replying (an expired sign-in). Until a reply carries the session link, mark each run as
+      // new: the reply tool records the link on the session's thread, so only one reply has it.
+      if (linkOwed(deps, internalThread)) markNewChannelThread(ctx.requestContext);
       await defaultHandler(thread, message);
     },
     onMention: async (thread, message, defaultHandler, ctx) => {
@@ -1177,11 +1219,65 @@ export const createHandlers = (deps: SlackChannelDeps): ChannelHandlers => {
     },
     onDirectMessage: (thread, message, defaultHandler, ctx) =>
       newSessionChatHandler(thread, message, defaultHandler, ctx),
+    // An answer to an approval card resumes the run, so whoever clicks passes the same gate as
+    // whoever writes a message, and the run continues as them.
+    onAction: async (event, defaultHandler, ctx) => {
+      if (deps.accountLinks && event.thread && /^tool_(approve|deny):/.test(event.actionId)) {
+        const thread = event.thread as HandlerThread;
+        const click = { id: event.messageId, author: event.user, raw: event.raw } as HandlerMessage;
+        try {
+          // A card posted at the top level of a conversation reports itself as the thread.
+          const topLevel = thread.id.endsWith(`:${event.messageId}`);
+          const threadId = topLevel ? thread.id.slice(0, -event.messageId.length) : thread.id;
+          const internalThread = await findInternalThread(ctx.mastra, {
+            id: threadId,
+            channelId: thread.channelId,
+            adapter: thread.adapter,
+          });
+          // Nothing to resume, and no session to check the clicker against.
+          if (!internalThread) return;
+          const alertCard = await findAlertThreadCard(deps, { teamId: rawTeamId(event.raw), threadId }, ctx);
+          const gate = await gateDispatch(thread, click, deps, ctx, {
+            requireInternalThread: true,
+            internalThread,
+            addressed: false,
+            retry: 'answer the request again',
+            alertCard,
+          });
+          if (!gate) return;
+        } catch (error) {
+          await reportPreDispatchError(thread, click, ctx, error);
+          return;
+        }
+      }
+      await defaultHandler();
+    },
   };
 };
 
 /** Thread metadata key; one Factory runs one Slack app, so this is per bot. */
 const MUTED_KEY = 'factory_muted';
+
+/**
+ * Only the reply tool records the posted link on the session's thread; with reply text shown,
+ * the link rides on streamed text that keeps no record, so a follow-up would link every reply.
+ */
+function repliesCarryLink(deps: SlackChannelDeps): boolean {
+  return !!deps.adapterOptions?.replyMode && deps.adapterOptions.textDisplay !== 'show';
+}
+
+/** Whether no reply has claimed the session link in this session's thread yet. */
+function linkOwed(deps: SlackChannelDeps, internalThread: InternalThread | null | undefined): boolean {
+  return repliesCarryLink(deps) && !channelThreadLinkClaimed(internalThread?.metadata);
+}
+
+async function linkStillOwed(
+  thread: HandlerThread,
+  deps: SlackChannelDeps,
+  ctx: ChannelHandlerContext,
+): Promise<boolean> {
+  return repliesCarryLink(deps) && !channelThreadLinkClaimed((await findInternalThread(ctx.mastra, thread))?.metadata);
+}
 
 /**
  * What the sender typed, with the mentions taken out. Reads Slack's raw text,
@@ -1200,7 +1296,9 @@ function typedText(message: HandlerMessage): string {
 
 /** `mute` or `unmute` when that word is all the sender typed. */
 function muteCommand(message: HandlerMessage): 'mute' | 'unmute' | undefined {
-  const rest = typedText(message).replace(/[.!]+$/, '').toLowerCase();
+  const rest = typedText(message)
+    .replace(/[.!]+$/, '')
+    .toLowerCase();
   return rest === 'mute' || rest === 'unmute' ? rest : undefined;
 }
 
@@ -1242,6 +1340,36 @@ interface SlackCredentials {
   signingSecret?: string;
   appToken?: string;
   botToken?: string;
+}
+
+/** Turned-away messages older than this are not run on connect. */
+export const REPLAY_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Run the message a Connect card turned away, now that its sender connected.
+ * The message is re-read from Slack, and runs only when its author is the
+ * account that just connected and it is recent, so the unsigned reference in
+ * the card's link can't run anyone else's message. Deduplication is off:
+ * the SDK already saw this message id when it first arrived.
+ */
+export async function replayTurnedAwayMention({
+  chat,
+  key,
+  replay,
+}: {
+  chat: Chat;
+  key: ChannelAccountLinkKey;
+  replay: SlackReplayRef;
+}): Promise<boolean> {
+  const adapter = chat.getAdapter(key.platform);
+  const message = adapter?.fetchMessage ? await adapter.fetchMessage(replay.threadId, replay.messageId) : null;
+  if (!adapter || !message) return false;
+  if (message.author.userId !== key.externalUserId) return false;
+  const teamId = slackTeamId(message);
+  if (teamId && teamId !== key.externalTeamId) return false;
+  if (Date.now() - message.metadata.dateSent.getTime() > REPLAY_MAX_AGE_MS) return false;
+  await chat.processMessage(adapter, replay.threadId, message, { deduplicate: false });
+  return true;
 }
 
 export function createSlackChannelsConfig(deps: SlackChannelDeps & { slack: SlackCredentials }): FactoryChannelsConfig {

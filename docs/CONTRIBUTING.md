@@ -7,6 +7,8 @@ You can _best_ help by creating high-quality issues with good reproductions and 
 
 ## Project setup
 
+The docs site requires Node.js 24.11 or later, even though the rest of the repository supports Node.js 22.19.
+
 To begin developing locally, check out this project from your machine.
 
 ```shell

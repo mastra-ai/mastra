@@ -48,7 +48,13 @@ export function EnvironmentBuildStatus({
         </Button>
       </div>
       {build?.error && (
-        <Txt as="span" font="mono" variant="meta" className="text-destructive max-w-96 truncate" title={build.error}>
+        <Txt
+          as="span"
+          font="mono"
+          variant="meta"
+          className="max-w-96 truncate text-destructive-indicator"
+          title={build.error}
+        >
           {build.error}
         </Txt>
       )}

@@ -2508,6 +2508,16 @@
       "permanent": true
     },
     {
+      "source": "/docs/agents/psychoscript-code-mode",
+      "destination": "/docs/agents/code-mode-psychoscript",
+      "permanent": true
+    },
+    {
+      "source": "/reference/tools/psychoscript-code-mode",
+      "destination": "/reference/tools/code-mode-psychoscript",
+      "permanent": true
+    },
+    {
       "source": "/docs/mastra-platform/connect/end-user-connections/llms.txt",
       "destination": "/docs/mastra-platform/connect/llms.txt",
       "permanent": false
@@ -4590,6 +4600,16 @@
     {
       "source": "/reference/cli/dev/llms.txt",
       "destination": "/reference/cli/mastra/llms.txt",
+      "permanent": true
+    },
+    {
+      "source": "/docs/agents/psychoscript-code-mode/llms.txt",
+      "destination": "/docs/agents/code-mode-psychoscript/llms.txt",
+      "permanent": true
+    },
+    {
+      "source": "/reference/tools/psychoscript-code-mode/llms.txt",
+      "destination": "/reference/tools/code-mode-psychoscript/llms.txt",
       "permanent": true
     },
     {

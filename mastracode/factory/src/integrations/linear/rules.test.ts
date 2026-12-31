@@ -463,7 +463,7 @@ describe('LinearRules', () => {
     expect(seen).toEqual([card.id]);
   });
 
-  it.each(['completed', 'canceled'])('closes linked issues in state %s', async stateType => {
+  it.each(['completed', 'canceled'])("hands linked issues closed in state %s to the project's routes", async stateType => {
     const { project, service, workItems } = await setup();
     await workItems.upsert({
       orgId: 'org-1',
@@ -489,7 +489,7 @@ describe('LinearRules', () => {
       }),
     );
     expect(await workItems.listDeferredDecisions('org-1', project.id)).toMatchObject([
-      { decision: { type: 'transition', stage: stateType === 'completed' ? 'done' : 'canceled' } },
+      { decision: { type: 'routeEvent', event: { type: 'work_item.closed', reason: stateType } } },
     ]);
   });
 
@@ -728,7 +728,7 @@ describe('LinearRules', () => {
       ]);
     });
 
-    it('leaves Work cards on the integration default when another board switches the event off', async () => {
+    it("hands Work cards' closes to the routes when another board switches the event off", async () => {
       const { project, service, workItems } = await setup(
         undefined,
         createBoardRegistry({ boards: [deliveryBoard(null)] }),
@@ -741,7 +741,7 @@ describe('LinearRules', () => {
         issues: [{ ...issue, stateType: 'completed' }],
       });
       expect(await workItems.listDeferredDecisions('org-1', project.id)).toMatchObject([
-        { decision: { type: 'transition', board: 'work', stage: 'done' } },
+        { decision: { type: 'routeEvent', event: { type: 'work_item.closed', reason: 'completed' } } },
       ]);
     });
   });

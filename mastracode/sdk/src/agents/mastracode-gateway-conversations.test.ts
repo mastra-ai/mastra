@@ -8,6 +8,7 @@ import { createTool } from '@mastra/core/tools';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod/v4';
 import { AuthStorage } from '../auth/storage.js';
+import { createAnthropicCacheProcessor } from '../providers/anthropic-prompt-cache.js';
 import { MastraCodeGateway } from './mastracode-gateway.js';
 
 const { appDataDir } = vi.hoisted(() => {
@@ -271,6 +272,7 @@ describe.each(routes)('conversations through $name', route => {
           name: 'Picture reader',
           instructions: 'Read the file and describe its picture.',
           model,
+          inputProcessors: [createAnthropicCacheProcessor()!],
           tools: {
             read_file: createTool({
               id: 'read_file',

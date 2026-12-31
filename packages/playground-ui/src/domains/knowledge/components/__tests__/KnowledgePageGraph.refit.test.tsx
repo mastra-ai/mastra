@@ -173,7 +173,7 @@ describe('KnowledgePageGraph inside a host that hides or resizes it', () => {
 });
 
 describe('KnowledgePageGraph labels', () => {
-  it('draws every page the same size with its kind and name inside the circle', async () => {
+  it('draws every page the same size with its name inside the circle and no kind caption', async () => {
     renderWithProviders(
       <KnowledgePageGraph
         pages={[page('org', null), page('refunds', 'org'), page('billing', 'org')]}
@@ -186,8 +186,7 @@ describe('KnowledgePageGraph labels', () => {
     expect(new Set(pageNodes.map(node => node.style.width)).size).toBe(1);
     for (const node of pageNodes) {
       const circle = node.querySelector('.knowledge-circle');
-      expect(circle?.textContent).toContain('Page');
-      expect(circle?.textContent).toContain(node.getAttribute('data-page-id') ?? '');
+      expect(circle?.textContent).toBe(node.getAttribute('data-page-id'));
     }
   });
 });

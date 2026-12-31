@@ -7,7 +7,17 @@ import { createTool } from '../../../../tools';
 import { describeForAllEngines, runLoopScenario, useLoopScenarioAimock } from '../aimock-scenario';
 import { SCENARIO_MODEL_ID } from '../types';
 
-const inputSchema = z.object({ to: z.string().email(), subject: z.string().optional() });
+// `ref` uses a JavaScript-only named group, which OpenAI rejects in every mode, so its pattern is the one keyword the
+// layer removes from this non-strict request. The email `format` and `pattern` are accepted and sent as written.
+const inputSchema = z.object({
+  to: z.string().email(),
+  subject: z.string().optional(),
+  ref: z
+    .string()
+    .regex(/^(?<id>\d+)$/)
+    .optional(),
+});
+const emailPattern = (z.toJSONSchema(inputSchema).properties.to as { pattern: string }).pattern;
 const recipient = 'reader@example.com';
 
 function makeEmailTool() {
@@ -19,19 +29,27 @@ function makeEmailTool() {
   });
 }
 
+function emailTool(body: ChatCompletionRequest, name = 'send_email') {
+  return body.tools?.find(tool => tool.function.name === name)?.function;
+}
+
 function emailParameters(body: ChatCompletionRequest) {
-  const parameters = body.tools?.find(tool => tool.function.name === 'send_email')?.function.parameters;
-  expect(parameters).toMatchObject({ type: 'object', properties: { to: { type: 'string' } } });
-  expect(parameters).not.toHaveProperty('properties.to.pattern');
+  const parameters = emailTool(body)?.parameters;
+  expect(parameters).toMatchObject({
+    type: 'object',
+    properties: { to: { type: 'string', format: 'email', pattern: emailPattern }, ref: { type: 'string' } },
+    required: ['to'],
+  });
+  expect(parameters).not.toHaveProperty('properties.ref.pattern');
   return parameters;
 }
 
 describeForAllEngines('AIMock scenario: provider schema compatibility for processor tools', engine => {
   const getMock = useLoopScenarioAimock();
 
-  // Processor-loaded email schemas must not send a regex that OpenAI Responses rejects (#31024).
+  // Processor-loaded tools get the same OpenAI schema rules as eager tools (#31024).
   it('sends the same email schema for a ToolSearch-loaded tool and an eager tool', async () => {
-    expect(z.toJSONSchema(inputSchema).properties.to).toMatchObject({ format: 'email', pattern: expect.any(String) });
+    expect(emailPattern).toEqual(expect.any(String));
     const llm = getMock();
     const emailCall = {
       toolCalls: [{ id: 'call-email', name: 'send_email', arguments: { to: recipient, subject: null } }],
@@ -48,6 +66,7 @@ describeForAllEngines('AIMock scenario: provider schema compatibility for proces
       },
     });
     const eagerParameters = emailParameters(eager.requests[0]!.body);
+    expect(emailTool(eager.requests[0]!.body)?.strict).not.toBe(true);
     llm.clearFixtures();
     llm.clearRequests();
 
@@ -71,6 +90,48 @@ describeForAllEngines('AIMock scenario: provider schema compatibility for proces
     const toolResult = (await loaded.output.toolResults).find(result => result.payload.toolName === 'send_email');
     expect(toolResult?.payload.result).toEqual({ to: recipient, subject: 'No subject' });
     expect(await loaded.output.text).toBe('Sent.');
+  });
+
+  // Strict mode refuses regex lookarounds (OpenAI: "regex lookaround is not supported"), so a strict tool sends `code`
+  // without its pattern, lists every field as required and lets optional ones be null. The email pattern has no
+  // lookaround and is sent in both modes. The JavaScript-only `ref` pattern is removed in every mode.
+  it('removes only what strict mode refuses from a strict tool', async () => {
+    const llm = getMock();
+    const strictTool = createTool({
+      id: 'send_email_strict',
+      description: 'Send an email.',
+      inputSchema: inputSchema.extend({ code: z.string().regex(/^(?!0)\d+$/) }),
+      strict: true,
+      execute: async ({ to }) => ({ to }),
+    });
+    const { requests } = await runLoopScenario({
+      engine,
+      llm,
+      prompt: 'Which tools can send an email?',
+      tools: { send_email: makeEmailTool(), send_email_strict: strictTool },
+      maxSteps: 1,
+      fixtures: mock => {
+        mock.on({ endpoint: 'chat' }, { content: 'Both.' });
+      },
+    });
+    const body = requests[0]!.body;
+    // The provider has one strict flag. The strict tool keeps its prepared schema, not a global flag.
+    emailParameters(body);
+    expect(emailTool(body)?.strict).not.toBe(true);
+    const strict = emailTool(body, 'send_email_strict');
+    expect(strict?.parameters).toMatchObject({
+      type: 'object',
+      properties: {
+        to: { type: 'string', format: 'email', pattern: emailPattern },
+        subject: { type: ['string', 'null'] },
+        ref: { type: ['string', 'null'] },
+        code: { type: 'string' },
+      },
+      required: ['to', 'subject', 'ref', 'code'],
+      additionalProperties: false,
+    });
+    expect(strict?.parameters).not.toHaveProperty('properties.code.pattern');
+    expect(strict?.parameters).not.toHaveProperty('properties.ref.pattern');
   });
 
   it('uses the replacement model to convert tools added in the same processor step', async () => {

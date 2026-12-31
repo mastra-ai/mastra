@@ -16,7 +16,7 @@ import { InMemoryStore } from '../../storage/mock';
 import { createWorkflow as createDefaultWorkflow } from '../create';
 import { createStep as createDefaultStep } from '../workflow';
 import { WorkflowEventProcessor } from './workflow-event-processor';
-import { createStep as createEventedStep, createWorkflow as createEventedWorkflow } from '.';
+import { createStep as createEventedStep, createWorkflow as createEventedWorkflow } from './index';
 
 const DELAY_MS = 250;
 // Node never fires a timer early, but performance.now() and the timer clock
@@ -256,11 +256,13 @@ describe('retryConfig.delay on the evented engine: redelivery (#29389)', () => {
   });
 });
 
-describe('retryConfig.delay on the evented engine: cancellation (#29389)', () => {
+// A canceled run must not start another attempt of a failed step: the retry would repeat the
+// step's side effects after the caller was told the run was canceled. (#29389, #33180)
+describe.each<Engine>(['default', 'evented'])('retrying a failed step after cancel on the %s engine', engine => {
   it('does not run the retry when the run is canceled during the delay', async () => {
     const attempts: Attempt[] = [];
     const workflow = buildWorkflow(
-      'evented',
+      engine,
       { id: 'retry-delay-canceled', failures: Number.POSITIVE_INFINITY, retryConfig: { attempts: 2, delay: DELAY_MS } },
       attempts,
     );
@@ -276,5 +278,46 @@ describe('retryConfig.delay on the evented engine: cancellation (#29389)', () =>
 
     expect(result.status).toBe('canceled');
     expect(attempts).toHaveLength(1);
+  });
+
+  it('does not retry an attempt that fails because the run was canceled', async () => {
+    // An order step calls a dispatch service; canceling the run aborts the call, which throws.
+    // With no retry delay, the next attempt would dispatch the order again straight away.
+    const attempts: Attempt[] = [];
+    const stepConfig = {
+      id: 'dispatch-order',
+      inputSchema: z.object({}),
+      outputSchema,
+      execute: async ({ retryCount, abortSignal }: { retryCount: number; abortSignal: AbortSignal }) => {
+        attempts.push({ at: performance.now(), retryCount });
+        if (attempts.length === 1) {
+          await new Promise(resolve => abortSignal.addEventListener('abort', resolve, { once: true }));
+          throw new Error('dispatch aborted');
+        }
+        return { ok: true };
+      },
+    };
+    const workflowConfig = {
+      id: `retry-after-cancel-in-flight-${engine}`,
+      inputSchema: z.object({}),
+      outputSchema,
+      retryConfig: { attempts: 2 },
+    };
+    const workflow =
+      engine === 'evented'
+        ? createEventedWorkflow(workflowConfig).then(createEventedStep(stepConfig)).commit()
+        : createDefaultWorkflow(workflowConfig).then(createDefaultStep(stepConfig)).commit();
+    await startMastra(workflow);
+    const run = await workflow.createRun();
+    const resultPromise = run.start({ inputData: {} });
+
+    await vi.waitFor(() => expect(attempts).toHaveLength(1), { timeout: 5_000, interval: 5 });
+    await run.cancel();
+    const result = await resultPromise;
+    // Give a retry that ignored the cancel time to start.
+    await new Promise(resolve => setTimeout(resolve, DELAY_MS));
+
+    expect(result.status).toBe('canceled');
+    expect(attempts.map(a => a.retryCount)).toEqual([0]);
   });
 });

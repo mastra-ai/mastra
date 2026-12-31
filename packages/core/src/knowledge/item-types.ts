@@ -109,7 +109,9 @@ export async function knowledgeHiddenItemTypes(
     }
     return addresses.flatMap(address => found.get(address) ?? []);
   };
-  const reach = (sources: KnowledgeRuleSource[]) => knowledgeReach(compiled, principals, sources, lookupOnce);
+  // Item filters narrow the already-authorized scope read; scope denials cannot bind an item-only prefix.
+  const reach = (sources: KnowledgeRuleSource[]) =>
+    knowledgeReach(compiled, principals, sources, lookupOnce, 'viewer', false);
 
   for (const declaration of compiled.declarations.values()) {
     const concrete = [...compiled.concrete].filter(

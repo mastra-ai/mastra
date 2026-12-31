@@ -34,24 +34,37 @@ function toSqlLiteral(value: unknown): string {
   return `'${escapeString(JSON.stringify(value))}'`;
 }
 
+/** Metadata is stored as JSON, so dates are compared as the ISO strings they were saved as. */
+function normalizeDates(value: unknown): unknown {
+  if (value instanceof Date) return value.toISOString();
+  return Array.isArray(value) ? value.map(normalizeDates) : value;
+}
+
+/** Clause for a filter that has no conditions. */
+export const MATCH_ALL_CLAUSE = '1=1';
+
 /**
  * Build a SQL WHERE clause from a filter object.
  * Supports MongoDB-style query operators.
  */
 export function buildFilterClause(filter: DuckDBVectorFilter): FilterResult {
   if (!filter || Object.keys(filter).length === 0) {
-    return { clause: '1=1', params: [] };
+    return { clause: MATCH_ALL_CLAUSE, params: [] };
   }
 
   const conditions: string[] = [];
 
-  for (const [key, value] of Object.entries(filter)) {
+  for (const [key, rawValue] of Object.entries(filter)) {
+    const value = normalizeDates(rawValue) as typeof rawValue;
+
     // Handle logical operators
     if (key === '$and') {
       if (Array.isArray(value) && value.length > 0) {
         const subConditions = value.map(subFilter => buildFilterClause(subFilter));
-        const andClause = subConditions.map(sc => `(${sc.clause})`).join(' AND ');
-        conditions.push(`(${andClause})`);
+        const constraints = subConditions.filter(sc => sc.clause !== MATCH_ALL_CLAUSE);
+        if (constraints.length > 0) {
+          conditions.push(`(${constraints.map(sc => `(${sc.clause})`).join(' AND ')})`);
+        }
       }
       continue;
     }
@@ -59,8 +72,10 @@ export function buildFilterClause(filter: DuckDBVectorFilter): FilterResult {
     if (key === '$or') {
       if (Array.isArray(value) && value.length > 0) {
         const subConditions = value.map(subFilter => buildFilterClause(subFilter));
-        const orClause = subConditions.map(sc => `(${sc.clause})`).join(' OR ');
-        conditions.push(`(${orClause})`);
+        // A branch without conditions matches every row, so the whole $or does too.
+        if (subConditions.every(sc => sc.clause !== MATCH_ALL_CLAUSE)) {
+          conditions.push(`(${subConditions.map(sc => `(${sc.clause})`).join(' OR ')})`);
+        }
       }
       continue;
     }
@@ -104,7 +119,7 @@ export function buildFilterClause(filter: DuckDBVectorFilter): FilterResult {
   }
 
   if (conditions.length === 0) {
-    return { clause: '1=1', params: [] };
+    return { clause: MATCH_ALL_CLAUSE, params: [] };
   }
 
   return { clause: conditions.join(' AND '), params: [] };
@@ -169,7 +184,8 @@ function buildOperatorCondition(field: string, operators: Record<string, unknown
   const conditions: string[] = [];
   const fieldPath = buildJsonPath(field);
 
-  for (const [op, value] of Object.entries(operators)) {
+  for (const [op, rawValue] of Object.entries(operators)) {
+    const value = normalizeDates(rawValue);
     switch (op) {
       case '$eq':
         if (value === null) {

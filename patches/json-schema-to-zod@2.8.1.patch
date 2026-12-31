@@ -1,0 +1,58 @@
+diff --git a/dist/cjs/parsers/parseOneOf.js b/dist/cjs/parsers/parseOneOf.js
+index 92cb0901f5e50628ca8a5d8a747fe555911620d2..0427ec3b5d1ce5de517285220335eb69503a7bf2 100644
+--- a/dist/cjs/parsers/parseOneOf.js
++++ b/dist/cjs/parsers/parseOneOf.js
+@@ -17,10 +17,7 @@ const parseOneOf = (schema, refs) => {
+                 path: [...refs.path, "oneOf", i],
+             }))
+                 .join(", ")}];
+-    const { errors, failed } = schemas.reduce<{
+-      errors: z.${is3 ? "ZodError" : "core.$ZodIssue"}[];
+-      failed: number;
+-    }>(
++    const { errors, failed } = schemas.reduce(
+       ({ errors, failed }, schema) =>
+         ((result) =>
+           result.error
+diff --git a/dist/cjs/parsers/parseSimpleDiscriminatedOneOf.js b/dist/cjs/parsers/parseSimpleDiscriminatedOneOf.js
+index d1ee0caf792523d11981ce76621833e483237f35..fe56a3c677344bd4ab36dab56738007afdd818c6 100644
+--- a/dist/cjs/parsers/parseSimpleDiscriminatedOneOf.js
++++ b/dist/cjs/parsers/parseSimpleDiscriminatedOneOf.js
+@@ -9,7 +9,7 @@ const parseSimpleDiscriminatedOneOf = (schema, refs) => {
+                 ...refs,
+                 path: [...refs.path, "oneOf", 0],
+             })
+-            : `z.discriminatedUnion("${schema.discriminator.propertyName}", [${schema.oneOf
++            : `z.discriminatedUnion(${JSON.stringify(schema.discriminator.propertyName)}, [${schema.oneOf
+                 .map((schema, i) => (0, parseSchema_js_1.parseSchema)(schema, {
+                 ...refs,
+                 path: [...refs.path, "oneOf", i],
+diff --git a/dist/esm/parsers/parseOneOf.js b/dist/esm/parsers/parseOneOf.js
+index c8ffc6c676d3618c34c736b30403a9cf66dc82f7..9555a7c01c7f57e1e2efa72b52d28ea539aa4aff 100644
+--- a/dist/esm/parsers/parseOneOf.js
++++ b/dist/esm/parsers/parseOneOf.js
+@@ -14,10 +14,7 @@ export const parseOneOf = (schema, refs) => {
+                 path: [...refs.path, "oneOf", i],
+             }))
+                 .join(", ")}];
+-    const { errors, failed } = schemas.reduce<{
+-      errors: z.${is3 ? "ZodError" : "core.$ZodIssue"}[];
+-      failed: number;
+-    }>(
++    const { errors, failed } = schemas.reduce(
+       ({ errors, failed }, schema) =>
+         ((result) =>
+           result.error
+diff --git a/dist/esm/parsers/parseSimpleDiscriminatedOneOf.js b/dist/esm/parsers/parseSimpleDiscriminatedOneOf.js
+index d395bc0bc01409063800908ac951ef244e78e1dd..fc79ade9c76216f3257d83def18081292dc15003 100644
+--- a/dist/esm/parsers/parseSimpleDiscriminatedOneOf.js
++++ b/dist/esm/parsers/parseSimpleDiscriminatedOneOf.js
+@@ -6,7 +6,7 @@ export const parseSimpleDiscriminatedOneOf = (schema, refs) => {
+                 ...refs,
+                 path: [...refs.path, "oneOf", 0],
+             })
+-            : `z.discriminatedUnion("${schema.discriminator.propertyName}", [${schema.oneOf
++            : `z.discriminatedUnion(${JSON.stringify(schema.discriminator.propertyName)}, [${schema.oneOf
+                 .map((schema, i) => parseSchema(schema, {
+                 ...refs,
+                 path: [...refs.path, "oneOf", i],

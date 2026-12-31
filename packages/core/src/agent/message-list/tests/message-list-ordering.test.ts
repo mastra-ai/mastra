@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createProcessorSendSignal } from '../../../processors/send-signal';
 import { createSignal, mastraDBMessageToSignal } from '../../signals';
 import type { MastraDBMessage } from '../../types';
@@ -805,5 +805,107 @@ describe('addSignal with precedesMessageId (Issue #26751)', () => {
     list.addSignal(createSignal({ id: 'later', type: 'system-reminder', contents: 'Later reminder' }));
 
     expect(list.get.all.db().map(message => message.id)).toEqual(['history-1', 'gap', 'user-1', 'later']);
+  });
+});
+
+/**
+ * Two replicas can each hold a message queued for one thread. The replica that starts the next turn starts it with
+ * its own message, and the other one joins that turn afterwards, whichever was sent first. (COR-1723)
+ */
+describe('addSignalsInSendOrder', () => {
+  const turnStart = new Date('2024-01-01T10:00:00.000Z').getTime();
+  const INPUT_SENT_AT = 100;
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const userMessage = (id: string, sentAt: number) =>
+    createSignal({ id, type: 'user', contents: id, acceptedAt: new Date(turnStart + sentAt) });
+
+  /** A turn that starts with a message sent at `INPUT_SENT_AT`, `replyAgeMs` after the thread's stored reply. */
+  function turnWithUnansweredInput(replyAgeMs = 60_000) {
+    vi.useFakeTimers({ now: turnStart + 500 });
+    const list = new MessageList();
+    list.add(
+      {
+        id: 'reply',
+        role: 'assistant',
+        content: { format: 2, parts: [{ type: 'text', text: 'Earlier reply' }] },
+        createdAt: new Date(Date.now() - replyAgeMs),
+      },
+      'memory',
+    );
+    list.add(userMessage('input', INPUT_SENT_AT), 'input');
+    // The other messages join the turn later than its input.
+    vi.setSystemTime(Date.now() + 500);
+    return list;
+  }
+
+  const idsOf = (list: MessageList) => list.get.all.db().map(message => message.id);
+
+  /** Stores order messages by `createdAt`, so the list's order holds once saved only if no two share one. */
+  function expectSavedInListOrder(list: MessageList) {
+    const times = list.get.all.db().map(message => message.createdAt.getTime());
+    expect(times).toEqual([...new Set(times)].sort((a, b) => a - b));
+  }
+
+  it('puts messages sent before the unanswered input before it in send order, and keeps a later one after it', () => {
+    const list = turnWithUnansweredInput();
+
+    const added = list.addSignalsInSendOrder([
+      userMessage('second', 60),
+      userMessage('late', 150),
+      userMessage('first', 50),
+    ]);
+
+    expect(idsOf(list)).toEqual(['reply', 'first', 'second', 'input', 'late']);
+    // The step echoes what it admitted in the order it took it.
+    expect(added.map(signal => signal.id)).toEqual(['second', 'late', 'first']);
+    expectSavedInListOrder(list);
+  });
+
+  it('keeps a message after input the model already answered, even when it was sent first', () => {
+    const list = turnWithUnansweredInput();
+    list.add(
+      {
+        id: 'answer',
+        role: 'assistant',
+        content: { format: 2, parts: [{ type: 'text', text: 'Answer' }] },
+        createdAt: new Date(),
+      },
+      'response',
+    );
+    vi.setSystemTime(Date.now() + 500);
+
+    list.addSignalsInSendOrder([userMessage('early', 50)]);
+
+    expect(idsOf(list)).toEqual(['reply', 'input', 'answer', 'early']);
+  });
+
+  it('keeps arrival order when the messages sent before the input do not all fit before it', () => {
+    // One millisecond is free between the stored reply and the input. Placing only the latest message there would
+    // read it first.
+    const list = turnWithUnansweredInput(2);
+
+    list.addSignalsInSendOrder([userMessage('first', 50), userMessage('second', 60), userMessage('third', 70)]);
+
+    expect(idsOf(list)).toEqual(['reply', 'input', 'first', 'second', 'third']);
+    expectSavedInListOrder(list);
+  });
+
+  it('leaves a reminder where it arrives, whenever it was created', () => {
+    const list = turnWithUnansweredInput();
+
+    list.addSignalsInSendOrder([
+      createSignal({
+        id: 'reminder',
+        type: 'system-reminder',
+        contents: 'Reminder',
+        acceptedAt: new Date(turnStart + 50),
+      }),
+    ]);
+
+    expect(idsOf(list)).toEqual(['reply', 'input', 'reminder']);
   });
 });

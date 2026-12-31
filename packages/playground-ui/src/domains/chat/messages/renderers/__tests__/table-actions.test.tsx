@@ -14,7 +14,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe('Assistant table actions', () => {
+describe('Message table actions', () => {
   describe('when an assistant text segment is finished', () => {
     it('copies its table as markdown', async () => {
       const writeText = vi.fn().mockResolvedValue(undefined);
@@ -26,30 +26,29 @@ describe('Assistant table actions', () => {
   });
 
   describe('when an assistant text segment is streaming', () => {
-    it('disables both table actions', () => {
+    it('offers no action on the table being written', () => {
       render(<AssistantTextPartRenderer part={{ ...part, state: 'streaming' }} />);
-      expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Copy table as markdown' }).disabled).toBe(true);
-      expect(screen.getByRole<HTMLButtonElement>('button', { name: 'More table options' }).disabled).toBe(true);
+      expect(screen.getByRole('table')).toBeTruthy();
+      expect(screen.queryByRole('button')).toBeNull();
     });
   });
 
   describe('when finished text is still being revealed', () => {
-    it('waits for the reveal to finish before enabling table actions', () => {
+    it('waits for the reveal to finish before offering table actions', () => {
       const { rerender } = render(<AssistantTextPartRenderer part={part} revealing />);
-      expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Copy table as markdown' }).disabled).toBe(true);
-      expect(screen.getByRole<HTMLButtonElement>('button', { name: 'More table options' }).disabled).toBe(true);
+      expect(screen.queryByRole('button')).toBeNull();
       rerender(<AssistantTextPartRenderer part={part} revealing={false} />);
-      expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Copy table as markdown' }).disabled).toBe(false);
-      expect(screen.getByRole<HTMLButtonElement>('button', { name: 'More table options' }).disabled).toBe(false);
+      expect(screen.getByRole('button', { name: 'Copy table as markdown' })).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Download CSV' })).toBeTruthy();
     });
   });
 
   describe('when a user message contains a table', () => {
-    it('renders the table without assistant export controls', () => {
+    it('offers the same actions as in a reply', () => {
       render(<UserTextPartRenderer part={part} />);
       expect(screen.getByRole('table').textContent).toContain('Tokyo');
-      expect(screen.queryByRole('button', { name: 'Copy table as markdown' })).toBeNull();
-      expect(screen.queryByRole('button', { name: 'More table options' })).toBeNull();
+      expect(screen.getByRole('button', { name: 'Copy table as markdown' })).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Download CSV' })).toBeTruthy();
     });
   });
 });

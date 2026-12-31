@@ -341,6 +341,51 @@ describe('AgentController thread locking', () => {
       expect(threads.find(t => t.id === thread.id)).toBeUndefined();
     });
 
+    it('clears the thread goal without a configured Memory (#32866)', async () => {
+      const thread = await session.thread.create({ title: 'goal' });
+      const threadState = (await (controller as any).config.storage.getStore('threadState'))!;
+      await threadState.setState({ threadId: thread.id, type: 'goal', value: { objective: 'ship' } });
+
+      await session.thread.delete({ threadId: thread.id });
+
+      expect(await threadState.getState({ threadId: thread.id, type: 'goal' })).toBeUndefined();
+    });
+
+    it('keeps the thread so a failed state cleanup can be retried', async () => {
+      const thread = await session.thread.create({ title: 'retry' });
+      const threadState = (await (controller as any).config.storage.getStore('threadState'))!;
+      await threadState.setState({ threadId: thread.id, type: 'goal', value: { objective: 'ship' } });
+      vi.spyOn(threadState, 'deleteAllStates').mockRejectedValueOnce(new Error('state down'));
+
+      await expect(session.thread.delete({ threadId: thread.id })).rejects.toThrow('state down');
+      expect((await session.thread.list()).find(t => t.id === thread.id)).toBeDefined();
+
+      await session.thread.delete({ threadId: thread.id });
+      expect(await threadState.getState({ threadId: thread.id, type: 'goal' })).toBeUndefined();
+      expect((await session.thread.list()).find(t => t.id === thread.id)).toBeUndefined();
+    });
+
+    it('keeps tasks and goals when Memory rejects the delete', async () => {
+      const thread = await session.thread.create({ title: 'parent' });
+      const threadState = (await (controller as any).config.storage.getStore('threadState'))!;
+      await threadState.setState({ threadId: thread.id, type: 'goal', value: { objective: 'ship' } });
+      const memory = {
+        getThreadById: async () => ({ id: thread.id }),
+        deleteThread: async () => {
+          throw new Error('BRANCH_MUTATION_CONFLICT');
+        },
+      };
+      (controller as any).config.memory = memory;
+      vi.spyOn(controller as any, 'resolveMemory').mockResolvedValue(memory);
+
+      try {
+        await expect(session.thread.delete({ threadId: thread.id })).rejects.toThrow('BRANCH_MUTATION_CONFLICT');
+      } finally {
+        delete (controller as any).config.memory;
+      }
+      expect(await threadState.getState({ threadId: thread.id, type: 'goal' })).toEqual({ objective: 'ship' });
+    });
+
     it('releases lock when deleting the current thread', async () => {
       const thread = await session.thread.create({ title: 'current' });
       acquire.mockClear();

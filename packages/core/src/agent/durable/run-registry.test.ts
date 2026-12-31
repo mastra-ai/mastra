@@ -22,6 +22,7 @@ import {
   getActiveDurableAgentWorkflowExecutions,
   globalRunRegistry,
   RunRegistry,
+  shareColdBuild,
 } from './run-registry';
 
 // ---------------------------------------------------------------------------
@@ -371,5 +372,33 @@ describe('globalRunRegistry missing-key lookups', () => {
 
     globalRunRegistry.delete('failed-run');
     expect(openStepSpan.error).toHaveBeenCalledTimes(ends);
+  });
+});
+
+describe('shareColdBuild', () => {
+  // `start` runs before the starter's abort listener exists; an abort it causes must still stop the starter.
+  it('stops the starter when its signal aborts while the build starts', async () => {
+    const mastra = new Mastra({ logger: false });
+    const controller = new AbortController();
+    let abandoned: (() => boolean) | undefined;
+
+    const shared = shareColdBuild(
+      'start-aborts-run',
+      mastra,
+      'key',
+      isAbandoned => {
+        abandoned = isAbandoned;
+        controller.abort(new Error('claim lost'));
+        return new Promise<never>(() => {});
+      },
+      controller.signal,
+    );
+
+    await expect(shared.build).rejects.toThrow('claim lost');
+    expect(abandoned?.()).toBe(true);
+    // The slot is gone, so the next caller starts its own build instead of joining the abandoned one.
+    const next = shareColdBuild('start-aborts-run', mastra, 'key', async () => 'fresh');
+    expect(next.started).toBeDefined();
+    await expect(next.build).resolves.toBe('fresh');
   });
 });

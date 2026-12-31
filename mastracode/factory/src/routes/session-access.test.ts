@@ -47,6 +47,8 @@ const threadResources = new Map([
   [FACTORY_OWNED_ID, FACTORY_ID],
   // A thread the owner opened from a session, addressed directly as if it were a session.
   ['owner-side-thread', 'owner'],
+  // A thread on the teammate's own resource.
+  ['teammate-thread', 'teammate'],
 ]);
 
 const controller: SessionResourceLookup = {
@@ -69,7 +71,7 @@ function buildApp(
     apiKeyPermissions?: string[];
     organizationRoles?: Record<string, string[]>;
   },
-  options: { authEnabled?: boolean } = {},
+  options: { authEnabled?: boolean; live?: Record<string, { resourceId: string; threadId: string | null }> } = {},
 ) {
   const app = new Hono();
   app.use('*', async (c, next) => {
@@ -93,7 +95,13 @@ function buildApp(
           return projects.get(id) === orgId ? ({ id, orgId } as never) : null;
         },
       },
-      controller: () => controller,
+      controller: () => ({
+        ...controller,
+        getSession: async id => {
+          const live = options.live?.[id];
+          return live && { identity: { getResourceId: () => live.resourceId }, thread: { getId: () => live.threadId } };
+        },
+      }),
     }),
   );
   // Downstream handlers echo the body the way the Mastra server adapter reads
@@ -195,21 +203,80 @@ describe('createSessionAccessGuard', () => {
     // Watching goes through the session's GET routes.
     expect((await reader.request(`/api/agent-controller/code/sessions/${SHARED_ID}/stream`)).status).toBe(200);
 
-    // People act as themselves: a viewer opens sessions the way the UI does, and a writing key isn't held back.
-    const viewer = buildApp({
-      workosId: 'teammate',
-      organizationId: 'org-1',
-      organizationRoles: { 'org-1': ['viewer'] },
-    });
+    // A writing key isn't held back.
     const writer = buildApp({ workosId: 'teammate', organizationId: 'org-1', apiKeyPermissions: ['factory:write'] });
-    for (const app of [viewer, writer]) {
-      const res = await app.request('/api/agent-controller/code/sessions', {
+    const res = await writer.request('/api/agent-controller/code/sessions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sessionId: SHARED_ID, threadId: 'another-thread' }),
+    });
+    expect(res.status).toBe(200);
+  });
+
+  it('lets a viewer open a session where it is, but not move it onto another thread or start one', async () => {
+    const viewer = { workosId: 'teammate', organizationId: 'org-1', organizationRoles: { 'org-1': ['viewer'] } };
+    const member = { ...viewer, organizationRoles: { 'org-1': ['member'] } };
+    // SHARED_ID runs on a thread its writer moved it to; FACTORY_OWNED_ID has stopped.
+    const live = { [SHARED_ID]: { resourceId: FACTORY_ID, threadId: 'newer-thread' } };
+    const open = (user: typeof viewer, body: Record<string, unknown>) =>
+      buildApp(user, { live }).request('/api/agent-controller/code/sessions', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ sessionId: SHARED_ID, threadId: 'another-thread' }),
+        body: JSON.stringify(body),
       });
-      expect(res.status).toBe(200);
+
+    for (const body of [
+      { sessionId: SHARED_ID },
+      { sessionId: SHARED_ID, threadId: 'newer-thread' },
+      // A stopped session comes back onto its own stored thread.
+      { sessionId: FACTORY_OWNED_ID, threadId: FACTORY_OWNED_ID },
+      { sessionId: FACTORY_OWNED_ID, threadId: FACTORY_OWNED_ID, resourceId: FACTORY_ID },
+    ]) {
+      expect((await open(viewer, body)).status, JSON.stringify(body)).toBe(200);
     }
+
+    for (const body of [
+      // Moves the running session onto another thread, for everyone watching it.
+      { sessionId: SHARED_ID, threadId: SHARED_ID },
+      { sessionId: SHARED_ID, threadId: 'another-thread' },
+      // Would start a thread, or bind whichever the session picks.
+      { sessionId: FACTORY_OWNED_ID, threadId: 'another-thread' },
+      { sessionId: FACTORY_OWNED_ID },
+      // Another session's thread, even on the same resource, or one on a resource the body names.
+      { sessionId: FACTORY_OWNED_ID, threadId: SHARED_ID },
+      { sessionId: FACTORY_OWNED_ID, threadId: PRIVATE_ID },
+      { sessionId: FACTORY_OWNED_ID, threadId: 'teammate-thread', resourceId: 'teammate' },
+      { sessionId: FACTORY_OWNED_ID, threadId: FACTORY_OWNED_ID, resourceId: 'teammate' },
+      { sessionId: SHARED_ID, resourceId: 'teammate' },
+      // Would start a session.
+      { sessionId: '00000000-0000-4000-8000-0000000000b1' },
+      { resourceId: FACTORY_ID },
+      {},
+    ]) {
+      const res = await open(viewer, body);
+      expect(res.status, JSON.stringify(body)).toBe(403);
+      await expect(res.json()).resolves.toEqual({
+        error: 'read_only',
+        message: 'Your access to this Factory is read-only.',
+      });
+    }
+
+    // A running session on no thread would create one when opened.
+    for (const body of [{ sessionId: SHARED_ID }, { sessionId: SHARED_ID, threadId: SHARED_ID }]) {
+      const res = await buildApp(viewer, {
+        live: { [SHARED_ID]: { resourceId: FACTORY_ID, threadId: null } },
+      }).request('/api/agent-controller/code/sessions', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      expect(res.status, `threadless ${JSON.stringify(body)}`).toBe(403);
+    }
+
+    // Another person's private session stays hidden rather than refused.
+    expect((await open(viewer, { sessionId: PRIVATE_ID, threadId: 'x' })).status).toBe(404);
+    // A member moves sessions between threads as before.
+    expect((await open(member, { sessionId: SHARED_ID, threadId: 'another-thread' })).status).toBe(200);
   });
 
   const sessionRoutes = [

@@ -89,6 +89,32 @@ function createCountingErrorModel(statusCode: number, message: string, isRetryab
   return { model, getCallCount: () => callCount };
 }
 
+/**
+ * Mirrors `@ai-sdk/gateway`'s errors (e.g. GatewayAuthenticationError): a plain Error subclass
+ * with `statusCode` and `isRetryable`, but not an APICallError.
+ */
+class GatewayLikeError extends Error {
+  readonly name = 'GatewayAuthenticationError';
+  readonly type = 'authentication_error';
+  constructor(
+    message: string,
+    readonly statusCode: number,
+    readonly isRetryable: boolean,
+  ) {
+    super(message);
+  }
+}
+
+function createCountingGatewayErrorModel(statusCode: number, message: string, isRetryable: boolean) {
+  let callCount = 0;
+  const fail = async (): Promise<never> => {
+    callCount++;
+    throw new GatewayLikeError(message, statusCode, isRetryable);
+  };
+
+  return { model: new MockLanguageModelV2({ doGenerate: fail, doStream: fail }), getCallCount: () => callCount };
+}
+
 describe('Credential/Auth Error Fallback', () => {
   describe('stream() - fallback on auth errors', () => {
     it('should fallback to secondary model on 401 Unauthorized', async () => {
@@ -570,6 +596,57 @@ describe('Credential/Auth Error Fallback', () => {
           .map(part => ({ type: part.type, text: part.text })),
       ).toEqual([{ type: 'text', text: 'Fallback success' }]);
       expect(errorPartsIn(messages)).toEqual([]);
+    });
+  });
+
+  // https://github.com/mastra-ai/mastra/issues/31759
+  // AI Gateway errors are not APICallErrors but still carry `isRetryable`; a terminal one
+  // (401 invalid key) must fall back immediately instead of burning retries and backoff.
+  describe('explicit isRetryable on non-APICallError errors', () => {
+    function createAgent(id: string, primary: ReturnType<typeof createCountingGatewayErrorModel>) {
+      return new Agent({
+        id,
+        name: id,
+        instructions: 'You are a test agent',
+        // Model-level retry counts are the subject here; the default error processors would add calls.
+        errorProcessorDefaults: false,
+        model: [
+          { model: primary.model, maxRetries: 2 },
+          { model: createSuccessModel('Fallback success'), maxRetries: 0 },
+        ],
+      });
+    }
+
+    it('stream() falls back after one call when a gateway 401 is not retryable', async () => {
+      const primary = createCountingGatewayErrorModel(401, 'Invalid API key', false);
+      const result = await createAgent('gateway-401-stream', primary).stream('Hello');
+
+      expect(await result.text).toBe('Fallback success');
+      expect(primary.getCallCount()).toBe(1);
+    });
+
+    it('generate() falls back after one call when a gateway 401 is not retryable', async () => {
+      const primary = createCountingGatewayErrorModel(401, 'Invalid API key', false);
+      const result = await createAgent('gateway-401-generate', primary).generate('Hello');
+
+      expect(result.text).toBe('Fallback success');
+      expect(primary.getCallCount()).toBe(1);
+    });
+
+    it('stream() still retries a gateway error marked retryable before falling back', async () => {
+      const primary = createCountingGatewayErrorModel(503, 'Service unavailable', true);
+      const result = await createAgent('gateway-503-stream', primary).stream('Hello');
+
+      expect(await result.text).toBe('Fallback success');
+      expect(primary.getCallCount()).toBe(3);
+    });
+
+    it('generate() still retries a gateway error marked retryable before falling back', async () => {
+      const primary = createCountingGatewayErrorModel(503, 'Service unavailable', true);
+      const result = await createAgent('gateway-503-generate', primary).generate('Hello');
+
+      expect(result.text).toBe('Fallback success');
+      expect(primary.getCallCount()).toBe(3);
     });
   });
 });

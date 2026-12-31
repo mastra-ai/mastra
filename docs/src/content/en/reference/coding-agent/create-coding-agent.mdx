@@ -25,7 +25,7 @@ import { createCodingAgent } from '@mastra/core/coding-agent'
 const agent = createCodingAgent({
   id: 'my-coding-agent',
   name: 'My Coding Agent',
-  model: '__GATEWAY_OPENAI_MODEL_BASE__',
+  model: '__ROUTER_OPENAI_MODEL__',
   instructions: 'You are a helpful coding assistant.',
 })
 
@@ -48,76 +48,76 @@ For the behavioral prompt Mastra Code uses, covering repository exploration, edi
 
 <PropertiesTable
   content={[
-  {
-    name: 'model',
-    type: 'MastraLanguageModel | DynamicArgument<MastraLanguageModel>',
-    description: 'The language model the agent uses. Passed straight through to Agent.',
-  },
-  {
-    name: 'instructions',
-    type: 'string | DynamicArgument<string>',
-    description: 'System instructions for the agent. Passed straight through to Agent.',
-  },
-  {
-    name: 'tools',
-    type: 'ToolsInput | DynamicArgument<ToolsInput>',
-    description: 'Tools available to the agent. Passed straight through to Agent.',
-    isOptional: true,
-  },
-  {
-    name: 'workspace',
-    type: 'AnyWorkspace | undefined',
-    description:
-      'The workspace backing the agent. When the key is omitted, a default local workspace is built. When set explicitly to undefined, no default is built. Opt out this way when the workspace is wired elsewhere, for example at the AgentController level.',
-    isOptional: true,
-  },
-  {
-    name: 'basePath',
-    type: 'string',
-    description: 'Base path for the default workspace built when workspace is omitted.',
-    isOptional: true,
-    defaultValue: 'process.cwd()',
-  },
-  {
-    name: 'signals',
-    type: 'SignalProvider[]',
-    description:
-      'Signal providers for the agent. A TaskSignalProvider is added only when memory is configured, and it is merged into the providers you pass rather than replacing them. Without memory, the agent gets exactly the providers you pass, or none.',
-    isOptional: true,
-  },
-  {
-    name: 'errorProcessors',
-    type: 'Processor[]',
-    description:
-      'Error processors for the agent. When omitted, defaults to unknown stream-error retries with specialized ECONNRESET and bad-request policies, plus PrefillErrorHandler, ProviderHistoryCompat, UnsupportedFileHandler, and CyberRefusalHandler.',
-    isOptional: true,
-  },
-  {
-    name: 'outputProcessors',
-    type: 'Processor[]',
-    description: 'Output processors for the agent. When omitted, defaults to CyberRefusalHandler.',
-    isOptional: true,
-  },
-  {
-    name: 'goal',
-    type: 'AgentGoalConfig',
-    description:
-      'Goal configuration. When provided without a prompt, the prompt defaults to DEFAULT_GOAL_JUDGE_PROMPT.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'model',
+      type: 'MastraLanguageModel | DynamicArgument<MastraLanguageModel>',
+      description: 'The language model the agent uses. Passed straight through to Agent.',
+    },
+    {
+      name: 'instructions',
+      type: 'string | DynamicArgument<string>',
+      description: 'System instructions for the agent. Passed straight through to Agent.',
+    },
+    {
+      name: 'tools',
+      type: 'ToolsInput | DynamicArgument<ToolsInput>',
+      description: 'Tools available to the agent. Passed straight through to Agent.',
+      isOptional: true,
+    },
+    {
+      name: 'workspace',
+      type: 'AnyWorkspace | undefined',
+      description:
+        'The workspace backing the agent. When the key is omitted, a default local workspace is built. When set explicitly to undefined, no default is built. Opt out this way when the workspace is wired elsewhere, for example at the AgentController level.',
+      isOptional: true,
+    },
+    {
+      name: 'basePath',
+      type: 'string',
+      description: 'Base path for the default workspace built when workspace is omitted.',
+      isOptional: true,
+      defaultValue: 'process.cwd()',
+    },
+    {
+      name: 'signals',
+      type: 'SignalProvider[]',
+      description:
+        'Signal providers for the agent. A TaskSignalProvider is added only when memory is configured, and it is merged into the providers you pass rather than replacing them. Without memory, the agent gets exactly the providers you pass, or none.',
+      isOptional: true,
+    },
+    {
+      name: 'errorProcessors',
+      type: 'Processor[]',
+      description:
+        'Error processors for the agent. When omitted, defaults to unknown stream-error retries with specialized ECONNRESET and bad-request policies, plus PrefillErrorHandler, ProviderHistoryCompat, UnsupportedFileHandler, and CyberRefusalHandler.',
+      isOptional: true,
+    },
+    {
+      name: 'outputProcessors',
+      type: 'Processor[]',
+      description: 'Output processors for the agent. When omitted, defaults to CyberRefusalHandler.',
+      isOptional: true,
+    },
+    {
+      name: 'goal',
+      type: 'AgentGoalConfig',
+      description:
+        'Goal configuration. When provided without a prompt, the prompt defaults to DEFAULT_GOAL_JUDGE_PROMPT.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ## Returns
 
 <PropertiesTable
   content={[
-  {
-    name: 'agent',
-    type: 'Agent',
-    description: 'A coding agent with the resolved workspace, signals, error processors, and goal applied.',
-  },
-]}
+    {
+      name: 'agent',
+      type: 'Agent',
+      description: 'A coding agent with the resolved workspace, signals, error processors, and goal applied.',
+    },
+  ]}
 />
 
 ## Defaults
@@ -128,7 +128,7 @@ A default is only filled in when you don't provide the corresponding field. `sig
 | - | - |
 | `workspace` | A [`Workspace`](/reference/workspace/workspace-class) backed by `LocalFilesystem` and `LocalSandbox` rooted at the base path. |
 | `signals` | A [`TaskSignalProvider`](/reference/signals/task-signal-provider), added only when `memory` is configured. |
-| `errorProcessors` | Unknown stream-error retries with specialized ECONNRESET and bad-request policies, plus `PrefillErrorHandler`, `ProviderHistoryCompat`, and `CyberRefusalHandler`. |
+| `errorProcessors` | Unknown stream-error retries with specialized ECONNRESET and bad-request policies, plus `PrefillErrorHandler`, `ProviderHistoryCompat`, `UnsupportedFileHandler`, and `CyberRefusalHandler`. |
 | `outputProcessors` | [`CyberRefusalHandler`](/reference/processors/cyber-refusal-handler). |
 | `maxProcessorRetries` | `DEFAULT_MAX_PROCESSOR_RETRIES` (3), so the output-lane cyber-refusal retry has a budget. |
 | `goal.prompt` | `DEFAULT_GOAL_JUDGE_PROMPT` (only when a `goal` is configured). |
@@ -167,7 +167,7 @@ import { createCodingAgent } from '@mastra/core/coding-agent'
 const agent = createCodingAgent({
   id: 'my-coding-agent',
   name: 'My Coding Agent',
-  model: '__GATEWAY_OPENAI_MODEL_BASE__',
+  model: '__ROUTER_OPENAI_MODEL__',
   instructions: 'You are a helpful coding assistant.',
   basePath: '/srv/checkouts/my-app',
 })
@@ -182,7 +182,7 @@ import { LocalFilesystem, LocalSandbox, Workspace } from '@mastra/core/workspace
 const agent = createCodingAgent({
   id: 'my-coding-agent',
   name: 'My Coding Agent',
-  model: '__GATEWAY_OPENAI_MODEL_BASE__',
+  model: '__ROUTER_OPENAI_MODEL__',
   instructions: 'You are a helpful coding assistant.',
   workspace: new Workspace({
     filesystem: new LocalFilesystem({ basePath: '/srv/checkouts/my-app' }),
@@ -199,7 +199,7 @@ import { createCodingAgent } from '@mastra/core/coding-agent'
 const agent = createCodingAgent({
   id: 'my-coding-agent',
   name: 'My Coding Agent',
-  model: '__GATEWAY_OPENAI_MODEL_BASE__',
+  model: '__ROUTER_OPENAI_MODEL__',
   instructions: 'You are a helpful coding assistant.',
   workspace: undefined, // opt out of the default workspace
 })
@@ -216,7 +216,7 @@ import { Memory } from '@mastra/memory'
 const agent = createCodingAgent({
   id: 'my-coding-agent',
   name: 'My Coding Agent',
-  model: '__GATEWAY_OPENAI_MODEL_BASE__',
+  model: '__ROUTER_OPENAI_MODEL__',
   instructions: 'Plan multi-step work with the task tools, then carry it out.',
   memory: new Memory(),
 })
@@ -234,7 +234,7 @@ import { Memory } from '@mastra/memory'
 const agent = createCodingAgent({
   id: 'my-coding-agent',
   name: 'My Coding Agent',
-  model: '__GATEWAY_OPENAI_MODEL_BASE__',
+  model: '__ROUTER_OPENAI_MODEL__',
   instructions: 'You are a helpful coding assistant.',
   memory: new Memory(),
   signals: [
@@ -272,11 +272,11 @@ import { Memory } from '@mastra/memory'
 const agent = createCodingAgent({
   id: 'my-coding-agent',
   name: 'My Coding Agent',
-  model: '__GATEWAY_OPENAI_MODEL_BASE__',
+  model: '__ROUTER_OPENAI_MODEL__',
   instructions: 'You are a helpful coding assistant.',
   memory: new Memory(),
   goal: {
-    judge: '__GATEWAY_OPENAI_MODEL_LUNA__',
+    judge: '__ROUTER_OPENAI_MODEL_LUNA__',
     maxRuns: 50,
   },
 })

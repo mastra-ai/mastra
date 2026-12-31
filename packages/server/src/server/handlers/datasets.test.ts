@@ -9,7 +9,7 @@ import { Mastra } from '@mastra/core/mastra';
 import { MockMemory } from '@mastra/core/memory';
 import { SpanType } from '@mastra/core/observability';
 import { MASTRA_AUTH_TOKEN_KEY, RequestContext } from '@mastra/core/request-context';
-import { InMemoryStore } from '@mastra/core/storage';
+import { InMemoryStore, MastraCompositeStore } from '@mastra/core/storage';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { MASTRA_AUTH_MODE_KEY, MASTRA_USER_KEY, MASTRA_USER_PERMISSIONS_KEY } from '../constants';
 import { HTTPException } from '../http-exception';
@@ -19,6 +19,7 @@ import {
   listExperimentResultsQuerySchema,
   listExperimentsQuerySchema,
   listItemsQuerySchema,
+  submitExperimentResultResponseSchema,
   triggerExperimentBodySchema,
 } from '../schemas/datasets';
 import { invokeRoute } from '../server-adapter';
@@ -1157,6 +1158,48 @@ describe('Datasets Handlers', () => {
       expect(listed.results[0].targetType).toBeNull();
       expect(listed.results[0].output).toEqual({ a: 'ok' });
       expect(experimentResultResponseSchema.safeParse(listed.results[0]).success).toBe(true);
+    });
+
+    it('tells the runner which scores were not saved when the storage cannot store scores', async () => {
+      // A custom runner uploads a result with scores to a server whose storage has no scores
+      // domain. The result row must still be saved and the response must name the lost scores.
+      const noScores = new Mastra({
+        logger: false,
+        storage: new MastraCompositeStore({
+          id: 'no-scores',
+          default: new InMemoryStore(),
+          domains: { scores: false },
+        }),
+      });
+      const dataset = await noScores.datasets.create({ name: 'runner uploads' });
+      const item = await dataset.addItem({ input: 'q1' });
+      const { experimentId } = await dataset.createExperiment({});
+
+      const response = await invokeRoute(SUBMIT_EXPERIMENT_RESULT_ROUTE, {
+        mastra: noScores,
+        requestContext: new RequestContext(),
+        pathParams: { datasetId: dataset.id, experimentId },
+        body: {
+          itemId: item.id,
+          output: 'answer',
+          completedAt: new Date().toISOString(),
+          scores: [
+            { scorerId: 'accuracy', score: 1 },
+            { scorerId: 'tone', score: 0.5 },
+          ],
+        },
+      });
+
+      expect(response.status).toBe(200);
+      const body = JSON.parse(JSON.stringify(response.body));
+      expect(body).toMatchObject({ itemId: item.id, output: 'answer', targetType: null });
+      expect(body.scoreFailures).toEqual([
+        { scorerId: 'accuracy', error: 'Scores storage domain is not available' },
+        { scorerId: 'tone', error: 'Scores storage domain is not available' },
+      ]);
+      expect(submitExperimentResultResponseSchema.safeParse(body).success).toBe(true);
+      const { results } = await dataset.listExperimentResults({ experimentId });
+      expect(results.map(r => r.output)).toEqual(['answer']);
     });
 
     it('accepts agent output, including legacy empty errors, in the response schema', () => {
@@ -2519,6 +2562,54 @@ describe('Datasets Handlers', () => {
       expect(error).toBeInstanceOf(HTTPException);
       expect((error as HTTPException).status).toBe(400);
       expect((error as HTTPException).cause).toEqual({ field: 'externalId' });
+    });
+  });
+
+  describe('UPDATE_ITEM_ROUTE', () => {
+    async function setupItemUpdate() {
+      const dataset = await mastra.datasets.create({ name: 'Review' });
+      const item = await dataset.addItem({ input: '2 + 2?' });
+      const update = (body: Record<string, unknown>) =>
+        invokeRoute(UPDATE_ITEM_ROUTE, {
+          mastra,
+          requestContext: new RequestContext(),
+          pathParams: { datasetId: dataset.id, itemId: item.id },
+          body,
+        });
+      return { dataset, item, update };
+    }
+
+    it('returns 409 when a reviewer saves an answer for an outdated question', async () => {
+      const { dataset, item, update } = await setupItemUpdate();
+      await dataset.updateItem({ itemId: item.id, input: '3 + 3?' });
+
+      const response = await update({ groundTruth: '4', expectedItemVersion: item.datasetVersion });
+      expect(response.status).toBe(409);
+      expect((await dataset.getItem({ itemId: item.id }))?.groundTruth).toBeUndefined();
+      expect((await dataset.listVersions()).versions).toHaveLength(2);
+    });
+
+    it('returns 501 on older Core and still accepts an explicit unchecked save', async () => {
+      const { dataset, item, update } = await setupItemUpdate();
+      coreFeatures.delete('dataset-item-version-check');
+      try {
+        expect((await update({ groundTruth: '4', expectedItemVersion: item.datasetVersion })).status).toBe(501);
+        expect((await dataset.getItem({ itemId: item.id }))?.groundTruth).toBeUndefined();
+        expect((await update({ groundTruth: '4' })).status).toBe(200);
+        expect((await dataset.getItem({ itemId: item.id }))?.groundTruth).toBe('4');
+        expect((await dataset.listVersions()).versions).toHaveLength(2);
+      } finally {
+        coreFeatures.add('dataset-item-version-check');
+      }
+    });
+
+    it('rejects invalid item versions and still accepts updates without a version', async () => {
+      const { dataset, item, update } = await setupItemUpdate();
+
+      expect((await update({ groundTruth: '4', expectedItemVersion: 1.5 })).status).toBe(400);
+      expect((await update({ groundTruth: '4' })).status).toBe(200);
+      expect((await dataset.getItem({ itemId: item.id }))?.groundTruth).toBe('4');
+      expect((await dataset.listVersions()).versions).toHaveLength(2);
     });
   });
 

@@ -35,7 +35,7 @@ Install the Mastra memory module along with a [storage adapter](/docs/storage#su
 npm install @mastra/memory@latest @mastra/libsql@latest
 ```
 
-Create an agent with a [`Memory`](/reference/memory/memory-class) instance. Set `OPENAI_API_KEY` to run this example or choose a model from another [configured provider](/models/environment-variables).
+Create an agent with a [`Memory`](/reference/memory/memory-class) instance. Set `MASTRA_GATEWAY_API_KEY` when the model ID starts with `mastra/` ([Mastra Gateway](/docs/mastra-platform/gateway/overview)), or the provider's key, such as `OPENAI_API_KEY` for an `openai/` model. See [model providers](/models/environment-variables) for each provider's environment variable.
 
 ```typescript title="src/mastra/agents/test-agent.ts"
 import { Memory } from '@mastra/memory'
@@ -45,7 +45,7 @@ export const agent = new Agent({
   id: 'test-agent',
   name: 'Test Agent',
   instructions: 'Help the user and remember details they share.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   memory: new Memory({
     options: {
       lastMessages: 10,
@@ -149,7 +149,7 @@ export const agent = new Agent({
   id: 'test-agent',
   name: 'Test Agent',
   instructions: 'Help the user and remember details they share.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   memory: new Memory({
     options: {
       messageHistory: { maxTokens: 8_000, atMaxRemoveTokens: 2_000 },
@@ -207,7 +207,7 @@ export const supportAgent = new Agent({
   id: 'support-agent',
   name: 'Support agent',
   instructions: 'Answer customer support questions.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   memory: new Memory({
     options: {
       generateTitle: true,
@@ -232,7 +232,7 @@ export const supportAgent = new Agent({
   id: 'support-agent',
   name: 'Support agent',
   instructions: 'Answer customer support questions.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   memory: new Memory({
     options: {
       generateTitle: {
@@ -271,11 +271,11 @@ export const supportAgent = new Agent({
   id: 'support-agent',
   name: 'Support agent',
   instructions: 'Answer customer support questions.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   memory: new Memory({
     options: {
       generateTitle: {
-        model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+        model: '__ROUTER_OPENAI_MODEL_LUNA__',
         instructions: 'Generate a one-word title.',
       },
     },

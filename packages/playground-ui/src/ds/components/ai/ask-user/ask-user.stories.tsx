@@ -15,16 +15,26 @@ const meta: Meta<typeof AskUser> = {
       </div>
     ),
   ],
-  parameters: { layout: 'fullscreen' },
+  parameters: {
+    layout: 'fullscreen',
+    docs: {
+      description: {
+        component:
+          'A question the agent asks during a run, shared by Studio and Factory. It takes free text, one choice or several, and always leaves room for an answer of your own. Once answered, it shows an Answered badge, and what was sent when it is given the `result`.',
+      },
+    },
+  },
 };
 
 export default meta;
 type Story = StoryObj<typeof AskUser>;
 
+/** A question without options takes free text. */
 export const FreeText: Story = {
   args: { payload: { question: 'What should the agent prioritize?' } },
 };
 
+/** Picking an option sends it at once. */
 export const SingleSelect: Story = {
   args: {
     payload: {
@@ -38,6 +48,7 @@ export const SingleSelect: Story = {
   },
 };
 
+/** The agent can recommend one of its options. */
 export const RecommendedOption: Story = {
   args: {
     payload: {
@@ -51,6 +62,7 @@ export const RecommendedOption: Story = {
   },
 };
 
+/** Several options, sent together. */
 export const MultiSelect: Story = {
   args: {
     payload: {
@@ -61,6 +73,7 @@ export const MultiSelect: Story = {
   },
 };
 
+/** An answer typed under Other, sent with Enter. */
 export const SingleSelectCustomAnswer: Story = {
   ...SingleSelect,
   play: async ({ canvasElement, args }) => {
@@ -79,6 +92,7 @@ export const SingleSelectCustomAnswer: Story = {
   },
 };
 
+/** Options sent together with a typed answer. A blank one doesn't count. */
 export const MultiSelectCustomAnswer: Story = {
   ...MultiSelect,
   play: async ({ canvasElement, args }) => {
@@ -122,16 +136,19 @@ function ComposedQuestionStory({ payload, isSubmitting, onSubmit }: AskUserProps
   );
 }
 
+/** The same question built from the parts, for a chat that lays it out itself. Each part is under AI/Ask User/Parts. */
 export const ComposedSingleSelect: Story = {
   ...SingleSelectCustomAnswer,
   render: args => <ComposedQuestionStory {...args} />,
 };
 
+/** Several options, built from the parts. */
 export const ComposedMultiSelect: Story = {
   ...MultiSelectCustomAnswer,
   render: args => <ComposedQuestionStory {...args} />,
 };
 
+/** The answer is on its way, so nothing can be changed. */
 export const Submitting: Story = {
   args: {
     payload: { question: 'Choose a deployment target', options: [{ label: 'Staging' }, { label: 'Production' }] },
@@ -146,6 +163,7 @@ export const Answered: Story = {
   },
 };
 
+/** The answer couldn't be sent. */
 export const Error: Story = {
   args: {
     payload: { question: 'Choose a deployment target' },

@@ -10,7 +10,7 @@ export function ChatCommandsProvider({ children, initialDraft = '' }: { children
   const [composerDraft, setComposerDraft] = useState(initialDraft);
   const [composerPreview, setPreview] = useState<ComposerPreview>();
   const composerInputRef = useRef<HTMLTextAreaElement>(null);
-  // Measured before the preview lands: a composer that grew to fit it would move what the pointer is on.
+  // Keep the draft's height as a minimum so a shorter preview leaves the composer open.
   const showComposerPreview = (text: string) => {
     const height = composerInputRef.current?.getBoundingClientRect().height;
     setPreview(height === undefined ? undefined : { text, height });

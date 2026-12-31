@@ -1,10 +1,10 @@
 import { createKnowledgeUlid } from './base';
-import { isJsonValue, parseKnowledgeSequenceTime } from './json';
+import { isJsonValue, parseKnowledgeSequenceTime, withoutUndefinedProperties } from './json';
 import { knowledgePositionBetween } from './pages';
 import type { KnowledgePageBodyLink, KnowledgeProvenance, KnowledgeReadScope } from './pages';
 import {
   checkKnowledgeProperties,
-  checkKnowledgeSchemaName,
+  checkKnowledgeSchemaRef,
   KNOWLEDGE_SEQUENCE_ITEM_TYPE,
   KnowledgeSchemaRequiredError,
   KnowledgeSequenceItemInvalidError,
@@ -34,6 +34,13 @@ export const MAX_KNOWLEDGE_SEQUENCE_ITEM_LINKS = 10;
 export const MAX_KNOWLEDGE_SEQUENCE_ITEM_STAMPS = 8;
 /** At most this many characters in an item's one-line title (and a link's title). */
 export const MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE = 300;
+/**
+ * Whether a title (an item's or a link's) is within {@link MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE}, counted in UTF-16 code
+ * units: an astral character such as an emoji counts as two.
+ */
+export function knowledgeSequenceTitleFits(title: string): boolean {
+  return title.length <= MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE;
+}
 /** At most this many bytes of an item's properties, serialized as JSON. */
 export const MAX_KNOWLEDGE_SEQUENCE_ITEM_PROPERTIES_BYTES = 16 * 1024;
 const MAX_KNOWLEDGE_SEQUENCE_PROPERTIES_DEPTH = 2500;
@@ -74,7 +81,7 @@ export interface MarkKnowledgeSequenceInput {
   /** Default `timeline`. Fixed once marked. */
   orderBy?: KnowledgeSequenceOrderBy;
   /**
-   * A property schema name (`KNOWLEDGE_SCHEMA_NAME`). Storage checks the name, not that config
+   * A property schema name, or `<importer id>/<name>` (`KNOWLEDGE_SCHEMA_REF`). Storage checks the name, not that config
    * declares it. Left out means none.
    */
   itemSchema?: string | null;
@@ -161,7 +168,8 @@ export interface UpsertKnowledgeSequenceItemInput {
    * The `[[ref]]`s in `body` as core resolved them, rows as {@link KnowledgePageBodyLink} (one per ref
    * key, refs at most `MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH` long). Not the item's own `links`. Written in
    * the item's transaction when the upsert creates or updates the item; an unchanged, ignored or refused
-   * item writes none. Left out, the item's rows stay as they are; `[]` clears them.
+   * item writes none. Left out, the item's rows stay as they are; `[]` clears them. Rewriting a stored
+   * item's rows bumps its link revision, as {@link KnowledgeSequencesStorage.replaceItemLinks} does.
    */
   bodyLinks?: KnowledgePageBodyLink[];
   /** A JSON object of at most {@link MAX_KNOWLEDGE_SEQUENCE_ITEM_PROPERTIES_BYTES} bytes. */
@@ -281,6 +289,10 @@ export interface SearchKnowledgeSequenceItemsInput {
    * title, body, link titles or string property values ({@link knowledgeSequenceItemSearchText}).
    */
   query: string;
+  /** Require every named top-level property to equal its JSON scalar, without coercion. */
+  properties?: Record<string, string | number | boolean | null>;
+  /** Last hit's item id from the same search. No results if that hit no longer matches or is unreadable. */
+  cursor?: string;
   /** Only items of live sequence pages readable under this scope. */
   read: KnowledgeReadScope;
   /** Only these sequences. */
@@ -296,6 +308,23 @@ export interface SearchKnowledgeSequenceItemsInput {
   /** See {@link knowledgeSequenceTypeFilter}. */
   types?: string[];
   untyped?: boolean;
+}
+
+/** Validate the same bounded, scalar-only predicate before any adapter ranks items. */
+export function checkKnowledgeSearchProperties(properties: SearchKnowledgeSequenceItemsInput['properties']): void {
+  if (properties === undefined) return;
+  if (
+    !properties ||
+    typeof properties !== 'object' ||
+    Array.isArray(properties) ||
+    isJsonValue(properties) !== true ||
+    Object.values(properties).some(value => value !== null && typeof value === 'object') ||
+    new TextEncoder().encode(JSON.stringify(properties)).length > MAX_KNOWLEDGE_SEQUENCE_ITEM_PROPERTIES_BYTES
+  ) {
+    throw new RangeError(
+      `properties must be a JSON object of scalar values up to ${MAX_KNOWLEDGE_SEQUENCE_ITEM_PROPERTIES_BYTES} bytes.`,
+    );
+  }
 }
 
 export type KnowledgeSequencePurgeResult = { purgedIds: string[]; done: boolean };
@@ -459,7 +488,7 @@ export class KnowledgeSequencePurgeRefusedError extends Error {
 export abstract class KnowledgeSequencesStorage {
   /**
    * Makes a live page a sequence, writing a page item for each live child page: on a `timeline`
-   * sequence at the child's `createdAt`, on a `position` one at the child's position (a child whose
+   * sequence at the child's `occurredAt` (else its `createdAt`), on a `position` one at the child's position (a child whose
    * key is missing or held by an earlier sibling gets a new key, written to the page too). Refuses with
    * {@link KnowledgeSequenceTooManyChildrenError} above {@link MAX_KNOWLEDGE_SEQUENCE_MARK_CHILDREN}
    * children, `KnowledgeNotFoundError` when it isn't live, and
@@ -582,15 +611,25 @@ export abstract class KnowledgeSequencesStorage {
   /**
    * Replaces the body-link rows of one item (an empty list clears them), as core re-resolves them
    * after pages are created, moved, renamed or deleted. Rows are keyed by (`sequenceId`, `itemId`,
-   * `ref`), as {@link UpsertKnowledgeSequenceItemInput.bodyLinks}. Bumps no version and logs nothing.
-   * When `expectedVersion` is supplied, a missing or changed item leaves its links untouched.
+   * `ref`), as {@link UpsertKnowledgeSequenceItemInput.bodyLinks}. Bumps no version and logs nothing,
+   * but bumps the item's link revision ({@link getItemLinkRevisions}). When `expectedVersion` is
+   * supplied, a missing or changed item leaves its links untouched; when `expectedLinkRevision` is,
+   * so does a link revision that moved on. Returns whether it wrote.
    */
   abstract replaceItemLinks(input: {
     sequenceId: string;
     itemId: string;
     expectedVersion?: number;
+    expectedLinkRevision?: number;
     bodyLinks: KnowledgePageBodyLink[];
-  }): Promise<void>;
+  }): Promise<boolean>;
+  /**
+   * The link revision of each stored item in `itemIds` (missing ones are left out): a counter that
+   * every rewrite of a stored item's body-link rows bumps. Core reads it before it re-resolves an
+   * item's links and passes it back as `expectedLinkRevision`, so a re-resolution that read the store
+   * before a newer one wrote can't overwrite it.
+   */
+  abstract getItemLinkRevisions(input: { sequenceId: string; itemIds: string[] }): Promise<Map<string, number>>;
   /**
    * Items (distinct, unfiltered: core-internal) with a body link whose `ref` is in `refs`
    * (resolved or not), starts with a ref followed by `@`, resolved to a page in `toPageIds`, or that has any
@@ -615,6 +654,25 @@ export abstract class KnowledgeSequencesStorage {
     deletedBefore: Date;
     limit: number;
   }): Promise<KnowledgeSequencePurgeResult>;
+  /**
+   * The property schemas importers saved ({@link saveImporterSchemas}), keyed `<importer id>/<name>`,
+   * as stored: Knowledge checks each before use. Empty before the first save.
+   */
+  abstract listImporterSchemas(): Promise<Record<string, unknown>>;
+  /**
+   * Saves property schemas for `importer`, in one transaction that holds off every other save of its
+   * schemas. `plan` gets the schemas saved for it before, by local name, and returns the ones to
+   * write; throwing from it writes nothing. Saved schemas it leaves out stay as they are.
+   */
+  abstract saveImporterSchemas(input: {
+    importer: string;
+    /** Full names whose definition histories must be read under the same lock as the write. */
+    historyFor?: string[];
+    plan: (
+      stored: Record<string, unknown>,
+      history?: ReadonlyMap<string, KnowledgePropertySchema[]>,
+    ) => Record<string, KnowledgePropertySchema>;
+  }): Promise<void>;
 }
 
 /**
@@ -625,7 +683,7 @@ export function checkKnowledgeSequenceMark(input: Pick<MarkKnowledgeSequenceInpu
   itemSchema: string | null;
 } {
   const itemSchema = input.itemSchema ?? null;
-  if (itemSchema !== null) checkKnowledgeSchemaName(itemSchema);
+  if (itemSchema !== null) checkKnowledgeSchemaRef(itemSchema);
   return { itemSchema };
 }
 
@@ -726,12 +784,13 @@ function canonicalJson(root: unknown): string {
 export function knowledgeSequenceItemContent(
   input: UpsertKnowledgeSequenceItemInput,
 ): Pick<KnowledgeSequenceItemRecord, 'type' | 'title' | 'body' | 'links' | 'properties'> {
+  const properties = withoutUndefinedProperties(input.properties);
   return {
     type: input.type ?? null,
     title: input.title || null,
     body: input.body || null,
     links: (input.links ?? []).map(link => (link.title ? { url: link.url, title: link.title } : { url: link.url })),
-    properties: input.properties && Object.keys(input.properties).length > 0 ? { ...input.properties } : null,
+    properties: properties && Object.keys(properties).length > 0 ? { ...properties } : null,
   };
 }
 
@@ -789,7 +848,8 @@ export function checkKnowledgeSequenceItemInput(
       throw new TypeError(`A sequence item's ${name} must be a valid Date.`);
     }
   }
-  const { title, links, properties, type, stampScopeIds } = input;
+  const { title, links, type, stampScopeIds } = input;
+  const properties = withoutUndefinedProperties(input.properties);
   if (stampScopeIds != null) {
     if (!Array.isArray(stampScopeIds) || stampScopeIds.length === 0) {
       invalid('stampScopeIds', 'must be a non-empty list, or null for none.');
@@ -799,7 +859,7 @@ export function checkKnowledgeSequenceItemInput(
       invalid('stampScopeIds', `are at most ${MAX_KNOWLEDGE_SEQUENCE_ITEM_STAMPS}.`);
     }
   }
-  if (title && (title.length > MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE || /[\r\n]/.test(title))) {
+  if (title && (!knowledgeSequenceTitleFits(title) || /[\r\n]/.test(title))) {
     invalid('title', `must be one line of at most ${MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE} characters.`);
   }
   if (links) {
@@ -814,7 +874,7 @@ export function checkKnowledgeSequenceItemInput(
         protocol = undefined;
       }
       if (protocol !== 'http:' && protocol !== 'https:') invalid('links', 'must be http(s) URLs.');
-      if (link.title && link.title.length > MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE) {
+      if (link.title && !knowledgeSequenceTitleFits(link.title)) {
         invalid('links', `titles are at most ${MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE} characters.`);
       }
     }

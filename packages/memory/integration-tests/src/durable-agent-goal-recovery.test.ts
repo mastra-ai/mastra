@@ -60,7 +60,10 @@ function stepTool() {
   } as any);
 }
 
-describe.each(Object.entries(PROVIDERS))('T21 goal recovery · %s', (provider, model) => {
+// OpenAI retired gpt-5-mini from the API, so these cells were re-recorded on gpt-5.4-mini.
+const T21_MODELS = { ...PROVIDERS, openai: 'openai/gpt-5.4-mini' };
+
+describe.each(Object.entries(T21_MODELS))('T21 goal recovery · %s', (provider, model) => {
   describe.each(ENGINES)('%s engine', engine => {
     useRecordedMock(`${RECORDING_NAME}-${provider}-${engine}`, { transformRequest });
     let recorder: ReturnType<typeof recordProviderRequests>;

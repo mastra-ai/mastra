@@ -5,7 +5,7 @@ import { MastraSandbox } from '@mastra/core/workspace';
 import type { ProviderStatus } from '@mastra/core/workspace';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { CommandsApiProcessManager } from './commands-api-process-manager';
+import { CommandsApiProcessManager, SANDBOX_TIMEOUT_GRACE_MS } from './commands-api-process-manager';
 import type { CommandsApi, CommandsApiHandle, CommandsApiOperation } from './commands-api-process-manager';
 
 /** Shaped like the E2B SDK's CommandExitError. */
@@ -41,13 +41,22 @@ class HostCommands implements CommandsApi {
    * reads events from construction, before `run()` returns.
    */
   outputBeforeStart = false;
+  /** The stream deadline each `run` was given. */
+  readonly runTimeouts: Array<number | undefined> = [];
 
   async run(
     command: string,
-    opts: Listener & { stdin?: boolean; cwd?: string; envs?: Record<string, string>; user?: string },
+    opts: Listener & {
+      stdin?: boolean;
+      cwd?: string;
+      envs?: Record<string, string>;
+      user?: string;
+      timeoutMs?: number;
+    },
   ) {
     this.calls.push('run');
     this.runUsers.push(opts.user);
+    this.runTimeouts.push(opts.timeoutMs);
     // Own process group, so kill() takes down what `sh -c` forked too. Killing
     // only `sh` leaves e.g. dash's forked `sleep` holding the pipes open, and
     // `close` (which `done` waits on) never fires.
@@ -72,6 +81,14 @@ class HostCommands implements CommandsApi {
       child.on('close', (code, signal) => resolve(code ?? (signal ? 137 : 1))),
     );
     this.children.set(child.pid!, { child, cmd: command, listeners, done });
+    // The connection deadline. On a Platform sandbox the process outlives it,
+    // but nothing reads its output any more: its next write kills it.
+    if (opts.timeoutMs) {
+      setTimeout(() => {
+        child.stdout!.destroy();
+        child.stderr!.destroy();
+      }, opts.timeoutMs);
+    }
     if (this.outputBeforeStart) await this.firstOutput(child);
     return this.handle(child.pid!, done, () => ({ stdout, stderr }));
   }
@@ -122,7 +139,20 @@ class HostCommands implements CommandsApi {
     });
   }
 
+  /** Fails every wait the way a dropped connection does: no exit code, the process keeps running. */
+  private dropWaits?: (error: Error) => void;
+  private dropped = this.nextDrop();
+  private nextDrop() {
+    return new Promise<never>((_, reject) => (this.dropWaits = reject));
+  }
+  dropConnection() {
+    this.dropped.catch(() => {});
+    this.dropWaits!(new Error('the connection to the sandbox ended before the stream completed'));
+    this.dropped = this.nextDrop();
+  }
+
   private handle(pid: number, done: Promise<number>, output: () => { stdout: string; stderr: string }) {
+    const dropped = this.dropped;
     let exitCode: number | undefined;
     void done.then(code => (exitCode = code));
     return {
@@ -131,7 +161,7 @@ class HostCommands implements CommandsApi {
         return exitCode;
       },
       async wait() {
-        const code = await done;
+        const code = await Promise.race([done, dropped]);
         if (code !== 0) throw new CommandExitError(code, output().stdout, output().stderr);
         return { exitCode: code };
       },
@@ -172,7 +202,7 @@ class HostProcessManager extends CommandsApiProcessManager {
     readonly commands: HostCommands,
     options: { user?: string } = {},
   ) {
-    super({ defaultTimeout: 5_000, user: options.user });
+    super({ user: options.user });
   }
 
   runCommands<T>(operation: CommandsApiOperation, fn: (commands: CommandsApi) => Promise<T>): Promise<T> {
@@ -231,6 +261,51 @@ describe('CommandsApiProcessManager', () => {
     expect(await processes.spawn('true').then(h => h.wait())).toMatchObject({ success: true, exitCode: 0 });
   });
 
+  it('passes a dropped connection on instead of reporting it as an exit, and still finishes after an attach', async () => {
+    const processes = setup();
+    const handle = await processes.spawn('echo before; sleep 0.3; echo after');
+    await until(() => handle.stdout === 'before\n');
+
+    commands.dropConnection();
+    await expect(handle.wait()).rejects.toThrow('connection to the sandbox ended');
+    expect(handle.exitCode).toBeUndefined();
+
+    // Another manager, as on another instance: this one already holds the handle.
+    const other = new HostProcessManager(commands);
+    new TestSandbox(other);
+    const attached = await other.get(handle.pid);
+    expect(await attached!.wait()).toMatchObject({ success: true, exitCode: 0, stdout: 'after\n' });
+  });
+
+  it('still reports a timeout when the connection drops as the process is stopped', async () => {
+    const processes = setup();
+    const handle = await processes.spawn('sleep 5', { timeout: 100 });
+    // The stream ends before the kill can report an exit.
+    const kill = commands.kill.bind(commands);
+    commands.kill = async pid => {
+      commands.dropConnection();
+      return kill(pid);
+    };
+
+    expect(await handle.wait()).toMatchObject({ success: false, exitCode: 124, timedOut: true });
+  });
+
+  it("doesn't report a timeout when the timeout's kill fails as the connection drops", async () => {
+    const processes = setup();
+    const handle = await processes.spawn('sleep 5', { timeout: 100 });
+    // The stream ends, then the kill reports it stopped nothing.
+    commands.kill = async () => {
+      commands.dropConnection();
+      await new Promise(resolve => setTimeout(resolve, 50));
+      return false;
+    };
+
+    await expect(handle.wait()).rejects.toThrow('connection to the sandbox ended');
+    const [child] = [...commands.children.values()];
+    expect(child!.child.exitCode).toBeNull();
+    expect(child!.child.signalCode).toBeNull();
+  });
+
   it('kills a running process through runCommands, and not one that has exited', async () => {
     const processes = setup();
     const handle = await processes.spawn('sleep 30');
@@ -281,6 +356,52 @@ describe('CommandsApiProcessManager', () => {
 
     await handle.wait();
     expect(commands.runUsers).toEqual([undefined]);
+  });
+
+  // A dev server started with a timeout used to lose its output stream when
+  // the timeout passed, then die silently on its next log line (a Vite preview
+  // went down on a later hot-reload update, and its handle still said running).
+  it('stops a process when its timeout runs out, and reports the exit', async () => {
+    const processes = setup();
+    const started = Date.now();
+    const handle = await processes.spawn('echo started; sleep 1.5; echo late; sleep 30', { timeout: 500 });
+
+    await until(() => handle.stdout === 'started\n');
+    await new Promise(resolve => setTimeout(resolve, 1000 - (Date.now() - started)));
+
+    expect(handle.exitCode).toBe(124);
+    // Said as soon as it's stopped, for a caller that reads output without waiting.
+    expect(handle.stderr).toContain('Process timed out after 500ms');
+    expect(processes.operations).toContain('kill');
+    expect((await processes.list()).find(proc => proc.pid === handle.pid)).toMatchObject({ running: false });
+    expect(await handle.wait()).toMatchObject({
+      success: false,
+      exitCode: 124,
+      timedOut: true,
+      stdout: 'started\n',
+      stderr: expect.stringContaining('Process timed out after 500ms'),
+    });
+  });
+
+  // If the manager is gone (e.g. the host restarted) the sandbox still stops a
+  // process with a timeout, a little after the manager would have.
+  it('gives the sandbox a backstop deadline a little after the timeout', async () => {
+    const processes = setup();
+    await (await processes.spawn('true')).wait();
+    await (await processes.spawn('true', { timeout: 500 })).wait();
+
+    // No timeout, no deadline: the stream stays open as long as the process runs.
+    expect(commands.runTimeouts).toEqual([0, 500 + SANDBOX_TIMEOUT_GRACE_MS]);
+  });
+
+  it('leaves a process alone once it exits before its timeout', async () => {
+    const processes = setup();
+    const handle = await processes.spawn('echo done', { timeout: 300 });
+    expect(await handle.wait()).toMatchObject({ success: true, exitCode: 0 });
+    await new Promise(resolve => setTimeout(resolve, 400));
+
+    expect(processes.operations).not.toContain('kill');
+    expect(handle.exitCode).toBe(0);
   });
 
   it('writes stdin through runCommands, and refuses when stdin was detached', async () => {

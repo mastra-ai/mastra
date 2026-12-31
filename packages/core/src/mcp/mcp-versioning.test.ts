@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { Mastra } from '../mastra/index';
-import { MCPServerBase } from '.';
-import type { MCPServerConfig } from '.';
+import { MCPServerBase } from './index';
+import type { MCPServerConfig } from './index';
 
 // A concrete mock implementation of MCPServerBase for testing
 class MockMCPServer extends MCPServerBase {

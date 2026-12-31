@@ -24,6 +24,12 @@ export interface ToolConfigContext {
   workspace: object;
 }
 
+/** Context passed to a function-form `description` in a workspace tool config. */
+export interface ToolDescriptionContext extends ToolConfigContext {
+  /** The built-in description of the tool variant being registered. */
+  defaultDescription: string;
+}
+
 /**
  * Context available to dynamic tool config functions evaluated at execution time.
  * Includes `args` since the tool is being called with specific arguments.
@@ -128,6 +134,24 @@ export interface WorkspaceToolConfig {
   name?: string;
 
   /**
+   * Description shown to the LLM in place of the built-in one.
+   * When a function, evaluated at tool-listing time with the built-in description
+   * (for the tool variant actually selected), requestContext, and workspace, so it
+   * can trim or extend the default rather than replace it.
+   *
+   * @example
+   * ```typescript
+   * tools: {
+   *   mastra_workspace_execute_command: { description: 'Run a shell command. The sandbox has no network.' },
+   *   mastra_workspace_list_files: {
+   *     description: ({ defaultDescription }) => defaultDescription.split('\n\n')[0],
+   *   },
+   * }
+   * ```
+   */
+  description?: string | ((context: ToolDescriptionContext) => string | Promise<string>);
+
+  /**
    * For write tools only: require reading a file before writing to it.
    * Prevents accidental overwrites when the agent hasn't seen the current content.
    * When a function, evaluated at execution time with requestContext, workspace, and args.
@@ -178,6 +202,10 @@ export interface BackgroundProcessExitMeta extends BackgroundProcessMeta {
 /**
  * Configuration for background process lifecycle callbacks.
  * Used by execute_command when `background: true`.
+ *
+ * `onStdout`, `onStderr` and `onExit` run in the process that spawned the
+ * command. If that process exits or restarts before the command ends, they
+ * never fire, even when the command keeps running in a remote sandbox.
  */
 export interface BackgroundProcessConfig {
   /** Callback for stdout chunks from the background process. */
@@ -291,8 +319,9 @@ export interface ComputerToolConfig extends WorkspaceToolConfig {
   /**
    * For action tools (click/type/scroll/…): attach a fresh screenshot to the
    * tool result after the action completes, so computer-use loops see the
-   * resulting desktop state without an extra screenshot call. Default: true.
-   * Ignored by the screenshot tool itself.
+   * resulting desktop state without an extra screenshot call. Default: true,
+   * except for the accessibility tools (default: false — the tree is the
+   * cheaper read). Ignored by the screenshot tool itself.
    */
   screenshotAfterAction?: boolean;
   /**

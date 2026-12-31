@@ -11,7 +11,7 @@ import { MastraLanguageModelV2Mock } from '../../test-utils/llm-mock';
 import { askUserTool } from '../../tools/builtin/ask-user';
 import { AgentController } from '../agent-controller';
 import { SessionSuspensions } from '../session';
-import { createMockWorkspace } from '../test-utils';
+import { createMockWorkspace, runStepRecorder } from '../test-utils';
 import type { AgentControllerEvent, AgentControllerRequestContext } from '../types';
 
 vi.setConfig({ testTimeout: 30_000 });
@@ -36,10 +36,12 @@ function createUsageStream(usage: { inputTokens: number; outputTokens: number; t
 
 /** A run step: execution records usage on its thread; the subscriber displays it. */
 async function runUsageStep(
-  session: { machinery: { buildSharedRunOptions(): { onStepFinish?(step: { usage?: unknown }): Promise<void> } } },
+  session: Parameters<typeof runStepRecorder>[0],
   usage: { inputTokens: number; outputTokens: number; totalTokens: number },
 ) {
-  await session.machinery.buildSharedRunOptions().onStepFinish!({ usage });
+  await (
+    await runStepRecorder(session)
+  )({ usage });
   await (session as any).processStream({ fullStream: createUsageStream(usage) });
 }
 

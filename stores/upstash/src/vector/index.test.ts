@@ -4,7 +4,7 @@ import dotenv from 'dotenv';
 
 import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest';
 
-import { UpstashVector } from './';
+import { UpstashVector } from './index';
 
 dotenv.config();
 
@@ -468,6 +468,32 @@ describe.skipIf(!process.env.UPSTASH_VECTOR_URL || !process.env.UPSTASH_VECTOR_T
         expect(results).toHaveLength(2);
         results.forEach(result => {
           expect(['Berlin', 'Istanbul']).not.toContain(result.metadata?.name);
+        });
+      });
+
+      it('should match array fields with $in', async () => {
+        const results = await vectorStore.query({
+          indexName: filterIndexName,
+          queryVector: createVector(0),
+          topK: 10,
+          filter: { tags: { $in: ['tech', 'nothing'] } },
+        });
+        expect(results).toHaveLength(2);
+        results.forEach(result => {
+          expect(result.metadata?.tags?.some((tag: string) => ['tech', 'nothing'].includes(tag))).toBe(true);
+        });
+      });
+
+      it('should exclude array fields with $nin', async () => {
+        const results = await vectorStore.query({
+          indexName: filterIndexName,
+          queryVector: createVector(0),
+          topK: 10,
+          filter: { tags: { $nin: ['historic'] } },
+        });
+        expect(results).toHaveLength(2);
+        results.forEach(result => {
+          expect(result.metadata?.tags).not.toContain('historic');
         });
       });
     });

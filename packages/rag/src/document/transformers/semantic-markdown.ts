@@ -56,6 +56,7 @@ export class SemanticMarkdownTransformer extends TextTransformer {
     let currentTitle = '';
     let currentDepth = 0;
     let inCodeBlock = false;
+    let openingFence: string | null = null;
 
     // Bounded quantifiers avoid the polynomial backtracking that
     // `^(#+)\s+(.+)$` can exhibit on attacker-controlled input.
@@ -68,9 +69,39 @@ export class SemanticMarkdownTransformer extends TextTransformer {
       const line = lines[i]!;
       const headerMatch = line.match(headerRegex);
 
-      // Track code blocks to avoid parsing headers inside them
-      if (line.startsWith('```') || line.startsWith('~~~')) {
-        inCodeBlock = !inCodeBlock;
+      // Track code blocks so headers inside them (including nested,
+      // longer-opening, indented or line-leading inline code fences) are not
+      // treated as section boundaries. The opening fence's character and length
+      // must be respected instead of toggling on any fence-like line.
+      //
+      // Fence detection runs on a copy of the line with at most three leading
+      // ASCII spaces and trailing whitespace removed, so a fence indented by up
+      // to three spaces is still recognized while four-or-more-space indentation
+      // keeps its current behavior. The original, unmodified line is still
+      // appended to the section content below.
+      const fenceLine = line.replace(/^ {0,3}/, '').trimEnd();
+
+      if (inCodeBlock && openingFence !== null) {
+        // Close only on the same character repeated at least as many times as
+        // the opening fence (trailing whitespace already removed above). A
+        // shorter run, a different character, or a fence with an info string
+        // does not close the block.
+        const closingFence = new RegExp(`^${openingFence[0]}{${openingFence.length},}$`);
+        if (closingFence.test(fenceLine)) {
+          inCodeBlock = false;
+          openingFence = null;
+        }
+      } else {
+        const fenceMatch = fenceLine.match(/^(`{3,}|~{3,})/);
+        if (fenceMatch) {
+          const fenceRun = fenceMatch[1]!;
+          // A backtick opening fence whose info string contains another
+          // backtick is an inline code span, not a fence.
+          if (fenceRun[0] !== '`' || !fenceLine.slice(fenceRun.length).includes('`')) {
+            inCodeBlock = true;
+            openingFence = fenceRun;
+          }
+        }
       }
 
       if (headerMatch && !inCodeBlock) {

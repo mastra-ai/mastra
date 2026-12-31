@@ -17,6 +17,8 @@ export interface Turn {
 
 export const reply = `The composer now keeps attachments beside the draft and sends them with the message.
 
+#### What changed
+
 - **Keyboard:** Enter sends; Shift + Enter adds a line.
 - **Attachments:** previews stay available in the conversation.
 - **Streaming:** Stop keeps the partial reply, and the next message starts a new turn.

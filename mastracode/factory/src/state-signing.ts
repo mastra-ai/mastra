@@ -31,6 +31,8 @@ export interface StateTenant {
   userId: string;
   /** Factory that initiated the integration flow, when the caller supplied one. */
   factoryProjectId?: string;
+  /** Opaque value the initiating flow round-trips through the third party. */
+  replay?: string;
   /**
    * Per-`state` random value. A signed `state` stays valid for its whole
    * lifetime, so a flow that must not run twice off one `state` (account
@@ -42,7 +44,7 @@ export interface StateTenant {
 /** Signs and verifies OAuth `state` values bound to a tenant and optional Factory. */
 export interface StateSigner {
   /** Build a signed `state` bound to the tenant and optional initiating Factory. */
-  sign(orgId: string, userId: string, context?: { factoryProjectId?: string }): string;
+  sign(orgId: string, userId: string, context?: { factoryProjectId?: string; replay?: string }): string;
   /** Verify a signed `state`; returns the bound tenant, or `null` if invalid. */
   verify(state: string | undefined): StateTenant | null;
   /**
@@ -57,6 +59,7 @@ interface StatePayload {
   orgId: string;
   userId: string;
   factoryProjectId?: string;
+  replay?: string;
   nonce: string;
   issuedAt: number;
 }
@@ -74,11 +77,12 @@ export function createStateSigner(secret?: string): StateSigner {
   const key = stable ? secret : Buffer.from(globalThis.crypto.getRandomValues(new Uint8Array(32))).toString('hex');
   return {
     stable,
-    sign(orgId: string, userId: string, context?: { factoryProjectId?: string }): string {
+    sign(orgId: string, userId: string, context?: { factoryProjectId?: string; replay?: string }): string {
       const payload: StatePayload = {
         orgId,
         userId,
         ...(context?.factoryProjectId ? { factoryProjectId: context.factoryProjectId } : {}),
+        ...(context?.replay ? { replay: context.replay } : {}),
         nonce: Buffer.from(globalThis.crypto.getRandomValues(new Uint8Array(8))).toString('hex'),
         issuedAt: Date.now(),
       };
@@ -109,12 +113,14 @@ export function createStateSigner(secret?: string): StateSigner {
         ) {
           return null;
         }
+        if (parsed.replay !== undefined && typeof parsed.replay !== 'string') return null;
         const age = Date.now() - parsed.issuedAt;
         if (age < 0 || age > STATE_MAX_AGE_MS) return null;
         return {
           orgId: parsed.orgId,
           userId: parsed.userId,
           ...(parsed.factoryProjectId ? { factoryProjectId: parsed.factoryProjectId } : {}),
+          ...(parsed.replay ? { replay: parsed.replay } : {}),
           nonce: parsed.nonce,
         };
       } catch {

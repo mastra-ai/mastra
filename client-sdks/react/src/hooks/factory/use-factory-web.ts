@@ -17,6 +17,7 @@ import type {
   WorkspaceChanges,
   WorkspaceChangesScope,
   WorkspaceFile,
+  WorkspaceTreeListing,
 } from '@mastra/client-js';
 import type { QueryClient, UseQueryOptions, UseQueryResult } from '@tanstack/react-query';
 import { queryOptions, skipToken, useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -110,6 +111,11 @@ export type AvailableModelOption = ModelCatalogEntry;
 
 export interface AvailableModelsTarget extends AvailableModelsFilter {
   enabled?: boolean;
+  /**
+   * The session a draft just became: until its own catalog arrives, it keeps the settings catalog the draft showed.
+   * No other session's catalog ever stands in.
+   */
+  startedFromDraft?: boolean;
 }
 
 export interface SessionModelCatalogTarget
@@ -181,10 +187,19 @@ export function useAvailableModelsQuery(target?: AvailableModelsTarget) {
   const queryKey = session
     ? sessionModelCatalogQueryOptions(web, session).queryKey
     : availableModelsQueryOptions(web, target).queryKey;
-  return useQuery<SettingsModelCatalog | SessionModelCatalog, Error, AvailableModelOption[]>({
+  return useQuery<
+    SettingsModelCatalog | SessionModelCatalog,
+    Error,
+    AvailableModelOption[],
+    ReturnType<typeof factoryWebKeys.availableModels>
+  >({
     queryKey,
     queryFn: ({ signal }) => (session ? sessionModels(web, session, signal) : settingsModels(web, target, signal)),
     enabled: target?.enabled !== false,
+    // A draft that gains its session moves from the settings catalog to the session's, which a host can take
+    // seconds to answer; its picker keeps the draft's models until then. Another session's models never stand in.
+    placeholderData: (previous, previousQuery) =>
+      session && target?.startedFromDraft && !previousQuery?.queryKey[1]?.sessionId ? previous : undefined,
     select: catalog => catalog.models,
   });
 }
@@ -293,6 +308,7 @@ export function useConnectMastraGateway() {
 /** A payment finished in another tab lands in the balance when the user comes back. */
 export function mastraGatewayCreditsQueryOptions(
   web: FactoryWeb,
+  factoryProjectId?: string,
 ): UseQueryOptions<
   MastraGatewayCredits,
   Error,
@@ -300,14 +316,15 @@ export function mastraGatewayCreditsQueryOptions(
   ReturnType<typeof factoryWebKeys.mastraGatewayCredits>
 > {
   return queryOptions({
-    queryKey: factoryWebKeys.mastraGatewayCredits(),
-    queryFn: () => web.providerCredits(MASTRA_GATEWAY_CATALOG_PROVIDER),
+    queryKey: factoryWebKeys.mastraGatewayCredits(factoryProjectId),
+    queryFn: ({ signal }) => web.providerCredits(MASTRA_GATEWAY_CATALOG_PROVIDER, { signal, factoryProjectId }),
     refetchOnWindowFocus: 'always',
   });
 }
 
-export function useMastraGatewayCreditsQuery() {
-  return useQuery(mastraGatewayCreditsQueryOptions(useFactoryWeb()));
+/** A Factory's session passes its project, so the credits are those of the key its runs use. */
+export function useMastraGatewayCreditsQuery(factoryProjectId?: string) {
+  return useQuery(mastraGatewayCreditsQueryOptions(useFactoryWeb(), factoryProjectId));
 }
 
 export interface RemoveProviderKeyArgs {
@@ -618,13 +635,19 @@ export function useWorkspaceTree(
   });
 }
 
-export function useWorkspaceTrees(workspacePath: string, paths: readonly string[]) {
+export function useWorkspaceTrees<TCombined = UseQueryResult<WorkspaceTreeListing>[]>(
+  workspacePath: string,
+  paths: readonly string[],
+  /** Its result is kept between renders while nothing it gives changed. */
+  { combine }: { combine?: (listings: UseQueryResult<WorkspaceTreeListing>[]) => TCombined } = {},
+): TCombined {
   const web = useFactoryWeb();
   return useQueries({
     queries: paths.map(path => ({
       queryKey: factoryWebKeys.workspaceTree(workspacePath, path),
       queryFn: ({ signal }: { signal: AbortSignal }) => web.workspaceTree(workspacePath, path, { signal }),
     })),
+    combine,
   });
 }
 

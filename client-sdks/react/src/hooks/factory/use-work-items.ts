@@ -9,7 +9,6 @@ import type {
   TransitionOutcome,
   UpdateWorkItemInput,
   WorkItem,
-  WorkItemActivityResponse,
   WorkItemFilterOptionsResponse,
   WorkItemRunStateResponse,
   WorkItemSessionRepositoryResponse,
@@ -261,36 +260,6 @@ export function workItemStartersQueryOptions(
   });
 }
 
-const HOUR_MS = 60 * 60 * 1000;
-const DAY_MS = 24 * HOUR_MS;
-
-/** How far back an activity read goes: a week serves the day and week views, a month the month view. */
-export type WorkItemActivityDepth = 'week' | 'month';
-const ACTIVITY_DAYS: Record<WorkItemActivityDepth, number> = { week: 7, month: 30 };
-
-/** When cards were created and completed over the last `depth`, for the activity band. */
-export function workItemActivityQueryOptions(
-  factory: Factory,
-  depth: WorkItemActivityDepth,
-): UseQueryOptions<
-  WorkItemActivityResponse,
-  Error,
-  WorkItemActivityResponse,
-  ReturnType<typeof factoryKeys.workItemActivity>
-> {
-  return queryOptions({
-    queryKey: factoryKeys.workItemActivity(factory.factoryProjectId, depth),
-    // No abort signal: route loaders send this read, and it must not stop when a loading state unmounts.
-    queryFn: () => {
-      // From the hour, so the address repeats and the browser can revalidate it; the band drops what falls before its own start.
-      const since = Math.floor((Date.now() - ACTIVITY_DAYS[depth] * DAY_MS) / HOUR_MS) * HOUR_MS;
-      return factory.activity(since);
-    },
-    // Refreshed with the board, by the feed provider and on return to a hidden tab.
-    refetchOnWindowFocus: true,
-  });
-}
-
 /**
  * The cards holding one session, with the cards related to them: what a session page reads
  * instead of the board.
@@ -314,10 +283,36 @@ export function useSessionWorkItemsQuery(factoryProjectId: string | undefined, s
   return useQuery(sessionWorkItemsQueryOptions(useFactory(factoryProjectId), sessionId));
 }
 
-/** One card by id, for a page that shows it off the board. */
+/** The card `workItemId` in a read that asked for it; null once the card was deleted. */
+export function workItemInSnapshot(board: BoardSnapshot, workItemId: string | undefined): WorkItem | null {
+  return board.workItems.find(card => card.id === workItemId) ?? null;
+}
+
+/**
+ * The card `workItemId` as the latest of this project's card reads holds it: a board view, a
+ * session's cards, a search. Every read under `workItems` holds a board snapshot.
+ */
+function heldCard(client: QueryClient, factoryProjectId: string, workItemId: string): BoardSnapshot | undefined {
+  let latest: { card: WorkItem; at: number } | undefined;
+  for (const { queryKey, state } of client
+    .getQueryCache()
+    .findAll({ queryKey: factoryKeys.workItems(factoryProjectId) })) {
+    if (latest && state.dataUpdatedAt <= latest.at) continue;
+    const card = client.getQueryData<BoardSnapshot>(queryKey)?.workItems.find(({ id }) => id === workItemId);
+    if (card) latest = { card, at: state.dataUpdatedAt };
+  }
+  return latest && { workItems: [latest.card] };
+}
+
+/**
+ * One card by id, for a page that shows it off the board. Given the tab's `queryClient`, a card
+ * another read already holds (the board it was clicked on, a session's cards) shows at once while
+ * it is read again.
+ */
 export function workItemQueryOptions(
   factory: Factory | undefined,
   workItemId: string | undefined,
+  queryClient?: QueryClient,
 ): UseQueryOptions<BoardSnapshot, Error, WorkItem | null, ReturnType<typeof factoryKeys.workItem>> {
   return queryOptions({
     queryKey: factoryKeys.workItem(factory?.factoryProjectId, workItemId),
@@ -329,12 +324,19 @@ export function workItemQueryOptions(
     staleTime: FEED_STALE_TIME,
     // Refreshed with the board, by the feed provider and on return to a hidden tab.
     refetchOnWindowFocus: true,
-    select: (board: BoardSnapshot) => board.workItems.find(card => card.id === workItemId) ?? null,
+    select: (board: BoardSnapshot) => workItemInSnapshot(board, workItemId),
+    initialData:
+      factory && workItemId && queryClient
+        ? () => heldCard(queryClient, factory.factoryProjectId, workItemId)
+        : undefined,
+    // Always stale: a held read's time can't date the card, since local card writes move it and a
+    // feed event can mark it changed without reading it.
+    initialDataUpdatedAt: 0,
   });
 }
 
 export function useWorkItemQuery(factoryProjectId: string | undefined, workItemId: string | undefined) {
-  return useQuery(workItemQueryOptions(useFactory(factoryProjectId), workItemId));
+  return useQuery(workItemQueryOptions(useFactory(factoryProjectId), workItemId, useQueryClient()));
 }
 
 export function useSessionCardsQuery(factoryProjectId: string | undefined) {
@@ -502,7 +504,7 @@ export function useUpdateWorkItemMutation(factoryProjectId: string | undefined) 
     onError: (_err, _vars, context) => {
       for (const [key, snapshot] of context?.previous ?? []) queryClient.setQueryData(key, snapshot);
     },
-    onSuccess: item => {
+    onSuccess: (item, { patch }) => {
       patchCards(queryClient, listKey, cards => cards.map(i => (i.id === item.id ? item : i)));
       // An edit can change whether the card matches a search or filter; only the server knows.
       void queryClient.invalidateQueries({
@@ -510,6 +512,11 @@ export function useUpdateWorkItemMutation(factoryProjectId: string | undefined) 
         predicate: query => !isUnnarrowedBoardView(query.queryKey),
       });
       void queryClient.invalidateQueries({ queryKey: factoryKeys.sessionRowsRoot(factoryProjectId) });
+      // A session the card was just bound to does not list it yet, and its list also holds cards related to it,
+      // which this card alone cannot supply; read the list again so the session's page shows its card.
+      for (const { sessionId } of Object.values(patch.sessions ?? {})) {
+        void queryClient.invalidateQueries({ queryKey: factoryKeys.sessionWorkItems(factoryProjectId, sessionId) });
+      }
     },
   });
 }

@@ -9,7 +9,7 @@ import type { Event } from '../../../events';
 import { Mastra } from '../../../mastra';
 import type { MastraStorage } from '../../../storage';
 import type { WorkflowsStorage } from '../../../storage/domains/workflows/base';
-import { createStep, createWorkflow } from '..';
+import { createStep, createWorkflow } from '../index';
 import { markFrameworkCondition } from '../../framework-condition';
 import { RedeliveryDriver } from './redelivery-driver';
 
