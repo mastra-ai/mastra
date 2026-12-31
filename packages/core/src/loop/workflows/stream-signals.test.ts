@@ -10,9 +10,14 @@ describe.each(['initial', 'pre-run', 'drain-step', 'loop-predicate'] as const)(
     beforeEach(() => agentThreadStreamRuntime.resetForTests());
     afterEach(() => vi.restoreAllMocks());
 
-    it.each(
-      (['reactive', 'system-reminder'] as const).flatMap(type => [false, true].map(excluded => ({ type, excluded }))),
-    )('emits $type without changing model delivery (excluded: $excluded)', async ({ type, excluded }) => {
+    it.each([
+      { type: 'reactive', excluded: false, stored: false },
+      { type: 'reactive', excluded: true, stored: false },
+      { type: 'system-reminder', excluded: false, stored: false },
+      { type: 'system-reminder', excluded: true, stored: false },
+      // Signals of a thread that storage holds are read from there, so they come as a promise.
+      { type: 'reactive', excluded: false, stored: true },
+    ] as const)('emits $type to the model (excluded: $excluded, stored: $stored)', async ({ type, excluded, stored }) => {
       const signal = createSignal({ type, contents: 'producer reminder' });
       const model = new MockLanguageModelV2({
         doStream: async () => ({
@@ -40,11 +45,9 @@ describe.each(['initial', 'pre-run', 'drain-step', 'loop-predicate'] as const)(
               : producer === 'loop-predicate'
                 ? pendingDrains === 2
                 : false;
-        if (!emitted && ready) {
-          emitted = true;
-          return [signal];
-        }
-        return [];
+        const drained = !emitted && ready ? [signal] : [];
+        emitted ||= ready;
+        return stored ? (Promise.resolve(drained) as never) : drained;
       });
       const output = await agent.stream(producer === 'initial' ? [signal.toDBMessage()] : 'hello', {
         maxSteps: 3,

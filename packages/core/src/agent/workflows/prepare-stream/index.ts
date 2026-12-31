@@ -70,7 +70,10 @@ interface CreatePrepareStreamWorkflowOptions<OUTPUT = undefined> {
    * drives continuation from outside the loop.
    */
   skipBgTaskWait?: boolean;
-  drainPendingSignals?: (runId: string, scope?: 'pending' | 'pre-run') => CreatedAgentSignal[];
+  drainPendingSignals?: (
+    runId: string,
+    scope?: 'pending' | 'pre-run',
+  ) => CreatedAgentSignal[] | Promise<CreatedAgentSignal[]>;
   subscribePendingSignals?: (runId: string, listener: PendingSignalListener) => () => void;
 }
 

@@ -10,6 +10,7 @@ import type { MessageList } from '../../../agent/message-list';
 import { isDownloadAssetsError } from '../../../agent/message-list/prompt/download-assets';
 import { startRunStep } from '../../../agent/run-lease-fence';
 import { createSignal } from '../../../agent/signals';
+import type { CreatedAgentSignal } from '../../../agent/signals';
 import { TripWire } from '../../../agent/trip-wire';
 import { isSupportedLanguageModel, supportedLanguageModelSpecifications } from '../../../agent/utils';
 import { ErrorCategory, ErrorDomain, MastraError } from '../../../error';
@@ -1761,10 +1762,16 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
       // Pre-run signals join the first request, as before. After the first request, signals
       // queued since the loop's last drain join this one: they arrived before this step
       // subscribed, so they could not interrupt it, and this is the request they would restart.
-      const queuedSignals = [
-        ...((inputData.output?.steps?.length ?? 0) === 0 ? (drainPendingSignals?.(runId, 'pre-run') ?? []) : []),
-        ...(currentIteration > 1 ? (drainPendingSignals?.(runId, 'pending') ?? []) : []),
-      ];
+      const signalScopes: ('pending' | 'pre-run')[] = [];
+      if ((inputData.output?.steps?.length ?? 0) === 0) signalScopes.push('pre-run');
+      if (currentIteration > 1) signalScopes.push('pending');
+
+      const queuedSignals: CreatedAgentSignal[] = [];
+      for (const scope of signalScopes) {
+        const drained = drainPendingSignals?.(runId, scope) ?? [];
+        // Only a promise is awaited: signals taken from memory must reach the message list before anything else runs.
+        queuedSignals.push(...(Array.isArray(drained) ? drained : await drained));
+      }
       if (queuedSignals.length) currentMessageId = rotateLoopResponseMessageId();
       for (const signal of queuedSignals) safeEnqueue(controller, messageList.addSignal(signal).toDataPart());
       // Subscribed before the drain above, so nothing queued in between is missed.
