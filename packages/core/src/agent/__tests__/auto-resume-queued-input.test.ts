@@ -33,6 +33,8 @@ const SENDERS = [
   'a forward from another process',
 ] as const;
 type Sender = (typeof SENDERS)[number];
+/** Another process only sees the run and its thread through the lease here: the storage of these tests isn't shared. */
+const itFrom = (sender: Sender) => (sender.startsWith('another process') ? itOnLease : it);
 type ThreadRun = 'parked with auto-resume' | 'parked without auto-resume' | 'parked on an approval' | 'in flight';
 
 describeForAllEngines('auto-resume: a message queued on a thread whose run is parked', engine => {
@@ -229,7 +231,7 @@ describeForAllEngines('auto-resume: a message queued on a thread whose run is pa
       // a queued row in storage) as input for a parked auto-resume run, and every place queued input lands checks the
       // parked run. Before, engines that keep signals in the process held it on the parked run and the evented ones
       // ran it. (#30190, #32093)
-      itOnLease(
+      itFrom(sender)(
         `answers the suspended tool with a message queued from ${sender} ${when} (#30190, #32093)`,
         async () => {
           const thread = await createThread('parked with auto-resume');
@@ -261,7 +263,7 @@ describeForAllEngines('auto-resume: a message queued on a thread whose run is pa
     }
 
     // Technical: a run in flight is the case #32093 is about; the release only looks at parked runs. (#32093)
-    itOnLease(
+    itFrom(sender)(
       `keeps a message queued from ${sender} waiting until the run in flight finishes (#32093)`,
       async () => {
         const thread = await createThread('in flight');
@@ -292,7 +294,7 @@ describeForAllEngines('auto-resume: a message queued on a thread whose run is pa
     for (const when of ['while the tool runs', 'after the run parked'] as const) {
       // Technical: without auto-resume the parked run waits for an explicit resume, so queued input stays behind it
       // (an AgentController prompt waits for its answer). (#30190, #32093)
-      itOnLease(
+      itFrom(sender)(
         `keeps a message queued from ${sender} ${when} waiting when the run parked without auto-resume (#30190, #32093)`,
         async () => {
           const thread = await createThread('parked without auto-resume');
@@ -321,7 +323,7 @@ describeForAllEngines('auto-resume: a message queued on a thread whose run is pa
 
     // Technical: consent arrives through the approval APIs, so with auto-resume on an approval still holds queued
     // input. (#30190, #32093)
-    itOnLease(
+    itFrom(sender)(
       `keeps a message queued from ${sender} waiting behind a pending tool approval, with auto-resume on (#30190, #32093)`,
       async () => {
         const thread = await createThread('parked on an approval');

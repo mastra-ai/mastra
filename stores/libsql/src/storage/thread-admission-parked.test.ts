@@ -19,8 +19,8 @@ import { LibSQLStore } from './index';
 /**
  * A session's durable agent on a LibSQL file is admitted to its thread by the store. While its turn is parked on a
  * question or an approval, the store keeps naming that run as the thread's run, and a message to the session is
- * delivered to it and taken once the question is answered, also after another agent answered past the question. An
- * approval still runs after the agent's own turn took the thread over from it. Another agent's parked approval keeps
+ * delivered to it and taken once the question is answered. After another agent answered past the question, a message
+ * starts a turn of its own. An approval still runs after the agent's own turn took the thread over from it. Another agent's parked approval keeps
  * the thread.
  */
 
@@ -223,22 +223,23 @@ describe.each(['durable', 'evented'] as const)('a parked turn on a LibSQL file (
     await vi.waitFor(() => expect(refunds).toEqual([5]));
   });
 
-  it('the session shows another agent answering past its question, then a message is delivered to the parked turn, which takes it once answered', async () => {
+  it('the session shows another agent answering past its question, then a message starts a turn of its own, and the question can still be answered', async () => {
     const { session, parkOnQuestion, ends, prompts, runOnThread } = await setup(engine);
     await parkOnQuestion();
 
     expect(await runOnThread('checker', 'Is the order shipped?')).toBe('answered');
     await vi.waitFor(() => expect(ends()).toEqual(['suspended', 'complete']));
 
+    // The other agent took the thread over from the parked turn, as an agent of the same kind does.
     const sent = session.sendSignal({ content: 'Are you there?' } as any, { requireDelivery: true });
-    expect((await sent.accepted).action).toBe('deliver');
-    await new Promise(resolve => setTimeout(resolve, 300));
-    expect(ends()).toEqual(['suspended', 'complete']);
-    expect(prompts).toHaveLength(1);
+    expect((await sent.accepted).action).toBe('wake');
+    await vi.waitFor(() => expect(ends()).toEqual(['suspended', 'complete', 'complete']));
+    expect(prompts).toHaveLength(2);
+    expect(prompts[1]).toContain('Are you there?');
 
     await session.respondToToolSuspension({ resumeData: 'yes' });
-    await vi.waitFor(() => expect(prompts.some(prompt => prompt.includes('Are you there?'))).toBe(true));
-    expect(prompts[1]).toContain('confirmed: yes');
+    await vi.waitFor(() => expect(prompts.some(prompt => prompt.includes('confirmed: yes'))).toBe(true));
+    expect(prompts).toHaveLength(3);
   });
 
   it('a message while the question is the last thing on the thread waits for its answer', async () => {
