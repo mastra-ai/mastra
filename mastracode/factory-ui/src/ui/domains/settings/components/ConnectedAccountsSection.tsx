@@ -50,10 +50,12 @@ export function ConnectedAccountsSection() {
   }
 
   if (accountsQuery.error) {
+    // Only an earlier load says which platform this Factory runs on.
+    const loadedPlatform = accountsQuery.data?.platform;
     return (
       <RetryRow
-        label="Slack"
-        provider="slack"
+        label={loadedPlatform ? CHAT_PLATFORM_DISPLAY[loadedPlatform].name : 'Chat'}
+        provider={loadedPlatform}
         errorMsg={
           accountsQuery.error instanceof Error ? accountsQuery.error.message : 'Failed to load connected accounts'
         }
