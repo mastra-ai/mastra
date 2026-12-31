@@ -55,7 +55,7 @@ async function setup({
   storage?: InMemoryStore;
   scope?: 'thread' | 'resource';
   /** Configure the OM processor on the agent explicitly, as discovered from `memory.getInputProcessors()`. */
-  configureOM?: boolean;
+  configureOM?: boolean | 'manual';
 }) {
   const prompts: PromptMessage[][] = [];
   const memory = new Memory({
@@ -89,9 +89,12 @@ async function setup({
   }
   await setHints({ currentTask: 'Ship the report', suggestedResponse: 'Ask about the deadline' });
 
-  const omProcessor = configureOM
-    ? (await memory.getInputProcessors()).find(p => p.id === 'observational-memory')!
-    : undefined;
+  const omProcessor =
+    configureOM === 'manual'
+      ? new ObservationalMemoryProcessor(engine, memory)
+      : configureOM
+        ? (await memory.getInputProcessors()).find(p => p.id === 'observational-memory')!
+        : undefined;
   const agent = new Agent({
     id: 'state-agent',
     name: 'state-agent',
@@ -158,6 +161,19 @@ describe('observationalMemory.stateSignals', () => {
     const signal = conversation(prompt).find(m => m.includes('Ship the report'));
     expect(signal).toMatch(/^<observational-memory>/);
     expect(signal).toContain('<suggested-response>\nAsk about the deadline\n</suggested-response>');
+  });
+
+  it('keeps one unchanged snapshot in place with a manually constructed processor', async () => {
+    const { run, memory } = await setup({ stateSignals: true, configureOM: 'manual' });
+    const positions: number[] = [];
+    for (let i = 0; i < 5; i++) {
+      const messages = conversation(await run(`turn ${i}`));
+      expect(messages.filter(m => m.includes('Ship the report'))).toHaveLength(1);
+      positions.push(messages.findIndex(m => m.includes('Ship the report')));
+    }
+    expect(new Set(positions).size).toBe(1);
+    const { messages } = await memory.recall({ threadId, resourceId, perPage: false });
+    expect(messages.filter(isObservationalMemoryStateSnapshot)).toHaveLength(1);
   });
 
   it("adds a state processor for a configured OM processor's own engine", async () => {
