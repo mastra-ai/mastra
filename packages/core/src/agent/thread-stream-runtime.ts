@@ -1117,6 +1117,10 @@ export interface ThreadRelease {
   /** Resolves once storage has the thread back, or once the run parked. */
   released: Promise<void>;
   readonly isReleased: boolean;
+  /** Called before a server that shuts down stops the run: once it ended, storage refuses what it still writes. */
+  prepareShutdown(): void;
+  /** The same for a run that did not end in time. The next run can have the thread at once. */
+  abandon(): Promise<void>;
 }
 
 /** The durable execution claim producing a run, when the run is fenced. */
@@ -2080,6 +2084,7 @@ export class AgentThreadStreamRuntime {
       const leaseOwner = state.leaseOwners.get(runId) ?? record.leaseOwner ?? this.#threadLeaseOwner(resolved, runId);
       // From here the run's own end neither publishes nor gives up its lease: shutdown does both below.
       state.shutdownStreams.set(streamId, 'ending');
+      record.threadRelease?.prepareShutdown();
       abortController?.abort();
       // Ask the lease backend rather than the record: a durable run this Mastra just abandoned counts as having lost
       // its execution, yet still holds its thread here until released. The read runs while the run winds down and
@@ -2110,6 +2115,8 @@ export class AgentThreadStreamRuntime {
           : true,
       ]);
       state.shutdownStreams.set(streamId, 'ended');
+      // Before the end is published: waiting servers ask for the thread then.
+      await record.threadRelease?.abandon();
       const event: AgentThreadStreamRuntimeEvent = this.#isParkedRun(state, runId)
         ? { type: 'run-suspended', runId, streamId }
         : hasDurableExecution(record.agent)

@@ -583,6 +583,51 @@ describe('a plain reply that waits for an approval', () => {
     await chat.waitUntilAsked('B: the blue one');
   }, 30_000);
 
+  it('that is a question instead is answered by a message queued on its own server', async () => {
+    const chat = new Conversation();
+    const pay = createTool({
+      id: 'pay',
+      description: 'pay',
+      inputSchema: z.object({}),
+      execute: async (_input, context: any) => context.agent.suspend({ question: 'Which card?' }),
+    });
+    const a = chat.server('A', { tools: { pay }, defaultOptions: { autoResumeSuspendedTools: true } });
+    await askToPay(a);
+
+    await a.queueMessage('the blue one', target).accepted;
+
+    await chat.waitUntilAsked('A: the blue one');
+  }, 30_000);
+
+  it.each(['the next reply takes the thread', 'it is approved'] as const)(
+    'does not get a message again that it read before it stopped, when %s',
+    async then => {
+      const chat = new Conversation();
+      const [a, b] = [chat.server('A'), chat.server('B')];
+      const finishFirst = chat.hold('first');
+      const first = await a.stream('first', { memory });
+      const reading = readAll(first);
+      await chat.waitUntilAsked('A: first');
+      await b.sendMessage('pay for it', target).accepted;
+      finishFirst();
+      await reading;
+      expect(chat.calls).toEqual(['A: first', 'A: pay for it']);
+
+      if (then === 'it is approved') {
+        const approval = { runId: first.runId, toolCallId: 'call-pay for it', memory };
+        expect(await readAll(await b.approveToolCall(approval))).toBe('reply to pay for it');
+      } else {
+        expect(await readAll(await b.stream('next', { memory }))).toBe('reply to next');
+      }
+
+      expect(chat.calls).toHaveLength(3);
+      expect(chat.prompts[2]!.split('"text":"pay for it"')).toHaveLength(2);
+      const store = (await chat.storage.getStore('memory'))!;
+      expect(await store.listPendingSignals({ threadId: memory.thread })).toEqual([]);
+    },
+    30_000,
+  );
+
   // Unlike a durable agent's reply, which any agent may pass.
   it('keeps another agent of the same server waiting', async () => {
     const chat = new Conversation();
@@ -706,6 +751,68 @@ describe('a queued message on the thread of a plain agent', () => {
   }, 30_000);
 });
 
+describe('a server that shuts down', () => {
+  it('gives the thread of a running reply to a waiting server at once, and its tool can write nothing late', async () => {
+    const chat = new Conversation();
+    let finishTool!: () => void;
+    const toolWorks = new Promise<void>(resolve => (finishTool = resolve));
+    const store = (await chat.storage.getStore('memory'))!;
+    let lateWrite: { error?: unknown } | undefined;
+    // Ignores its abort signal.
+    const pay = createTool({
+      id: 'pay',
+      description: 'pay',
+      inputSchema: z.object({}),
+      execute: async () => {
+        await toolWorks;
+        const content = { format: 2 as const, parts: [{ type: 'text' as const, text: 'written late' }] };
+        const { thread: threadId, resource: resourceId } = memory;
+        const message = {
+          id: 'late',
+          role: 'assistant' as const,
+          createdAt: new Date(),
+          threadId,
+          resourceId,
+          content,
+        };
+        const error = await store.saveMessages({ messages: [message] }).then(
+          () => undefined,
+          e => e,
+        );
+        lateWrite = { error };
+        return {};
+      },
+    });
+    const [a, b] = [chat.server('A', { tools: { pay } }), chat.server('B')];
+    const reply = await a.stream('pay', { memory });
+    void readAll(reply).catch(() => {});
+    await chat.waitUntilAsked('A: pay');
+    await expect.poll(() => chat.holder(), SOON).toBe(reply.runId);
+    const next = b.stream('next', { memory }).then(readAll);
+
+    await instances[0]!.shutdown();
+
+    expect(await next).toBe('reply to next');
+    finishTool();
+    await expect.poll(() => lateWrite, SOON).toBeDefined();
+    expect(String(lateWrite!.error)).toContain('is no longer the run');
+  }, 40_000);
+
+  it('leaves a parked reply parked, with what waits behind it', async () => {
+    const chat = new Conversation();
+    const [a, b] = [chat.server('A'), chat.server('B')];
+    const parked = await askToPay(a);
+    await a.queueMessage('later', target).accepted;
+
+    await instances[0]!.shutdown();
+
+    expect(await chat.holder()).toBe(parked.runId);
+    expect(await readAll(await b.approveToolCall(parked))).toBe('reply to pay');
+    await chat.waitUntilAsked('B: later');
+    expect(chat.calls).toEqual(['A: pay', 'B: pay', 'B: later']);
+  }, 30_000);
+});
+
 describe('a stop of a plain reply', () => {
   const stopOn = (agent: Agent<any, any, any>, options = {}) =>
     agent.__abortThreadStreamAcrossProcesses({ ...target, ...options });
@@ -771,16 +878,20 @@ describe('a stop of a plain reply', () => {
     await expect(restarted.approveToolCall(parked)).rejects.toThrow(/run|snapshot/);
   }, 30_000);
 
-  it('by run id cancels an approval whose server is gone', async () => {
-    const chat = new Conversation();
-    const [a, b] = [chat.server('A'), chat.server('B')];
-    const { runId } = await askToPay(a);
-    await instances[0]!.shutdown();
+  it.each(['its own server', 'another server, after its own is gone'] as const)(
+    'that waits for an approval frees its thread when it names the run, from %s',
+    async from => {
+      const chat = new Conversation();
+      const [a, b] = [chat.server('A'), chat.server('B')];
+      const { runId } = await askToPay(a);
+      if (from.endsWith('gone')) await instances[0]!.shutdown();
 
-    expect(await b.__abortRunAcknowledged(runId)).toBe(true);
+      expect(await (from.endsWith('gone') ? b : a).__abortRunAcknowledged(runId)).toBe(true);
 
-    expect(await chat.holder()).toBeNull();
-  }, 30_000);
+      await expect.poll(() => chat.holder(), SOON).toBeNull();
+    },
+    30_000,
+  );
 
   it('frees the thread when the save that starts after it hangs', async () => {
     const chat = new Conversation();

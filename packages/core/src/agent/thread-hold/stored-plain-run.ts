@@ -15,6 +15,7 @@ export class StoredPlainRun {
   #consumedIds: string[] = [];
   #claimLost = new AbortController();
   #isReleased = false;
+  #isShuttingDown = false;
   /** Why the run did not get its thread. The workflow step that asks for the thread loses the type of an error. */
   enterError: unknown;
 
@@ -59,6 +60,8 @@ export class StoredPlainRun {
       get isReleased() {
         return isReleased();
       },
+      prepareShutdown: () => (this.#isShuttingDown = true),
+      abandon: () => this.fence.abandon(),
     };
   }
 
@@ -116,7 +119,10 @@ export class StoredPlainRun {
   /** A stop before or during `save` gives the thread back at once, in case the save hangs. */
   async whileSavingReply<T>(save: () => Promise<T>): Promise<T> {
     const { abortSignal } = this.run;
-    const onStop = () => void this.release('ended');
+    const onStop = () => {
+      // A shutdown waits for the save, but not for long.
+      if (!this.#isShuttingDown) void this.release('ended');
+    };
     if (abortSignal?.aborted) onStop();
     abortSignal?.addEventListener('abort', onStop, { once: true });
     try {
@@ -131,10 +137,19 @@ export class StoredPlainRun {
    * another run takes over. Only the first call counts.
    */
   async release(outcome: 'ended' | 'parked'): Promise<void> {
-    await this.fence.settle(async () => {
-      if (outcome === 'ended') await this.#leaveThread();
-    });
+    if (this.#isShuttingDown) await this.#leaveForShutdown(outcome);
+    else {
+      await this.fence.settle(async () => {
+        if (outcome === 'ended') await this.#leaveThread();
+      });
+    }
     this.#isReleased = true;
+  }
+
+  /** After a normal end, storage takes late writes, such as a tool's that ignores its abort. */
+  async #leaveForShutdown(outcome: 'ended' | 'parked'): Promise<void> {
+    if (outcome === 'ended') await this.fence.run(() => this.#leaveThread());
+    await this.fence.abandon();
   }
 
   /**
