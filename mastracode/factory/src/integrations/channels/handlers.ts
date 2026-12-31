@@ -192,6 +192,9 @@ export function createChannelHandlers<P extends ThreadProject>(
 
   return {
     onSubscribedMessage: async (thread, message, defaultHandler, ctx) => {
+      // Discord answers in the channel itself when it can't open a thread, and the rest of that
+      // channel isn't talking to the agent. A Slack thread never has its channel's id.
+      if (!message.isMention && !thread.isDM && thread.id === thread.channelId) return;
       // Lets humans talk in a subscribed thread without the bot replying. Core sends a click on
       // an error card's Continue button as this exact mention, and that click must always run.
       const continueClick = message.isMention && message.text === CONTINUE_RUN_MESSAGE;

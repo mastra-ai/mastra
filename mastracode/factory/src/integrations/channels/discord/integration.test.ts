@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 
+import { encodeDiscordCustomId } from '@chat-adapter/discord';
 import { LLMock } from '@copilotkit/aimock';
+import { CONTINUE_RUN_ACTION_ID, CONTINUE_RUN_MESSAGE } from '@mastra/core/channels';
 import { Mastra } from '@mastra/core/mastra';
 import { MastraAuthProvider } from '@mastra/core/server';
 import { createTool } from '@mastra/core/tools';
@@ -220,6 +222,7 @@ async function boot() {
         accept: 'application/json',
         ...(init.body ? { 'content-type': 'application/json' } : {}),
         ...(as ? { authorization: `Bearer ${as}` } : {}),
+        ...init.headers,
       },
     });
 
@@ -283,6 +286,9 @@ async function boot() {
     const customId = JSON.parse(card.body)
       .components.flatMap((row: { components: Array<{ custom_id: string }> }) => row.components)
       .find((button: { custom_id: string }) => button.custom_id.startsWith(action)).custom_id;
+    press(user, customId, where);
+  };
+  const press = (user: string, customId: string, where: { thread?: string; dm?: string } = {}) => {
     gateway!.emit(Events.InteractionCreate, {
       ...place(where),
       id: String(++messages),
@@ -337,6 +343,7 @@ async function boot() {
     request,
     say,
     click,
+    press,
     startSignIn,
     callback,
     connect,
@@ -478,9 +485,34 @@ describe('talking to the agent on Discord', () => {
     await factory.wasPosted('Done.', CHANNEL);
     const { thread } = await factory.sessionOf(`discord:${SERVER}:${CHANNEL}`);
 
+    // The rest of the channel isn't talking to the agent.
+    const before = discord.posts.length;
+    factory.say(ADA, 'lunch anyone');
+    factory.say(EVE, 'lunch sounds good');
+    await settle();
+    expect(discord.posts).toHaveLength(before);
+
     factory.say(ADA, `${BOT} second question`);
     await factory.ran('second question');
+    expect(factory.heard('lunch')).toBe(false);
     expect((await factory.sessionOf(`discord:${SERVER}:${CHANNEL}`)).thread!.id).toBe(thread!.id);
+
+    expect(factory.heard(CONTINUE_RUN_MESSAGE)).toBe(false);
+    factory.press(ADA, encodeDiscordCustomId(CONTINUE_RUN_ACTION_ID));
+    await factory.ran(CONTINUE_RUN_MESSAGE);
+  });
+
+  it('ignores the word "@bot", which may name another app', async () => {
+    const factory = await boot();
+    await factory.connect('ada', ADA);
+    factory.say(ADA, 'thanks @bot that was for another app');
+    factory.say(STRANGER, 'thanks @bot that was for another app');
+    await settle();
+
+    const thread = factory.say(ADA, `${BOT} hello`);
+    await factory.wasPosted('Done.', thread);
+    expect(factory.heard('for another app')).toBe(false);
+    expect(discord.posts.filter(post => post.channel === CHANNEL)).toEqual([]);
   });
 });
 
@@ -516,16 +548,34 @@ describe('signing in with Discord', () => {
 });
 
 describe("Discord's webhook route", () => {
-  it('refuses every HTTP interaction, signed in or not', async () => {
+  it('refuses every request, signed in or not, even with the bot token', async () => {
     const factory = await boot();
-    const send = async (as?: string) => {
-      const body = JSON.stringify({ type: 1 });
+    await factory.connect('ada', ADA);
+    const send = async (event: object, { as, headers }: { as?: string; headers?: Record<string, string> } = {}) => {
       const path = '/api/agent-controllers/mastra-code/channels/discord/webhook';
-      const res = await factory.request(path, { method: 'POST', as, body });
-      return [res.status, await res.text()];
+      const res = await factory.request(path, { method: 'POST', as, headers, body: JSON.stringify(event) });
+      return res.status;
     };
     // The server skips Factory's sign-in on channel webhooks, so the adapter is what refuses these.
-    expect(await send()).toEqual([401, 'Invalid signature']);
-    expect(await send('ada')).toEqual([401, 'Invalid signature']);
+    expect(await send({ type: 1 })).toBe(401);
+    expect(await send({ type: 1 }, { as: 'ada' })).toBe(401);
+
+    const forged = {
+      type: 'GATEWAY_MESSAGE_CREATE',
+      timestamp: Date.now(),
+      data: {
+        id: '6000',
+        guild_id: SERVER,
+        channel_id: CHANNEL,
+        content: `${BOT} forged request`,
+        timestamp: new Date().toISOString(),
+        author: { id: ADA, username: 'ada', bot: false },
+        mentions: [{ id: APP }],
+        attachments: [],
+      },
+    };
+    expect(await send(forged, { headers: { 'x-discord-gateway-token': 'bot-token' } })).toBe(401);
+    await settle();
+    expect(factory.requests).toHaveLength(0);
   });
 });

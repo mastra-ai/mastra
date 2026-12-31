@@ -1,4 +1,4 @@
-import { createDiscordAdapter } from '@chat-adapter/discord';
+import { DiscordAdapter } from '@chat-adapter/discord';
 import type { AgentChannels, ChannelAdapterStaticConfig, ChannelAdapterStreamingConfig } from '@mastra/core/channels';
 import type { OutputProcessor } from '@mastra/core/processors';
 import type { RequestContext } from '@mastra/core/request-context';
@@ -33,7 +33,8 @@ export interface DiscordIntegrationConfig {
    *
    * @example
    * ```ts
-   * // Only one process may hold the connection to Discord.
+   * // `gateway` decides whether this process connects to Discord. With separate workers, the web
+   * // server doesn't need to. Several processes may connect if they share a pub/sub with leases.
    * new DiscordIntegration({
    *   applicationId,
    *   botToken,
@@ -63,6 +64,13 @@ const discordPlatform: ChannelPlatform = {
   typedText: message => message.text.replace(/<@[!&]?\d+>/g, ' ').trim(),
   muteReactions: { muted: '🔇', unmuted: '🔊' },
 };
+
+/** Messages and clicks arrive over the Gateway, so the webhook route refuses everything, even with the bot token. */
+class GatewayDiscordAdapter extends DiscordAdapter {
+  override async handleWebhook(): Promise<Response> {
+    return new Response('Unauthorized', { status: 401 });
+  }
+}
 
 /** Discord as a `FactoryIntegration`: threads and DMs start sessions, once their sender signed in with Discord. */
 export class DiscordIntegration implements FactoryIntegration {
@@ -105,10 +113,12 @@ export class DiscordIntegration implements FactoryIntegration {
   }
 
   channels(ctx: IntegrationContext): FactoryChannelsConfig {
-    const adapter = createDiscordAdapter({
+    const adapter = new GatewayDiscordAdapter({
       applicationId: this.#applicationId,
       botToken: this.#botToken,
-      // Messages and clicks arrive over the Gateway, so nothing sent to the webhook route is genuine.
+      // A typed "@<userName>" counts as a mention, and the default is "bot".
+      userName: this.#applicationId,
+      // The constructor requires one, but `handleWebhook` never gets to it.
       webhookVerifier: () => false,
       // Its `info` logs carry message text.
       logger: new ConsoleLogger('warn').child('discord'),
