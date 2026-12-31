@@ -3,6 +3,7 @@ import type { TracingOptions } from '@mastra/core/observability';
 import { MASTRA_AUTH_TOKEN_KEY, withoutLiveRequestKeys } from '@mastra/core/request-context';
 import type { RequestContext } from '@mastra/core/request-context';
 import type { RunFence } from '@mastra/core/storage';
+import type { WorkflowRunState } from '@mastra/core/workflows';
 
 /**
  * Lease on an InngestAgent resume claim until its event starts. A claim whose event never started
@@ -121,6 +122,8 @@ export function buildDurableResumeEventData(
       resumePath?: any;
       /** Resume label (the tool call id for agent runs) that picks one parked step. */
       label?: string;
+      /** Labels stored on the suspended run, so steps that stay suspended keep theirs. */
+      resumeLabels?: WorkflowRunState['resumeLabels'];
       /** The InngestAgent resume claim the resumed segment holds until it ends. */
       claim?: RunFence;
     };

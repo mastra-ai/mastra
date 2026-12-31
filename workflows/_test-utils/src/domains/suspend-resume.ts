@@ -497,6 +497,38 @@ export function createSuspendResumeWorkflows(ctx: WorkflowCreatorContext) {
     };
   }
 
+  // Test: should deliver each approval to its own step when several labelled steps are waiting
+  for (const shape of ['parallel', 'branch', 'nested'] as const) {
+    const approvals = ['a', 'b', 'c'].map(id =>
+      createStep({
+        id,
+        execute: async ({ suspend, resumeData }) =>
+          resumeData ? { approvedBy: resumeData.approvedBy } : suspend({}, { resumeLabel: `approve-${id}` }),
+        inputSchema: z.object({}),
+        outputSchema: z.object({ approvedBy: z.string() }),
+        suspendSchema: z.object({}),
+        resumeSchema: z.object({ approvedBy: z.string() }),
+      }),
+    );
+    const createApprovals = (id: string) => {
+      const workflow = createWorkflow({ id, inputSchema: z.object({}), outputSchema: z.any() });
+      return shape === 'branch'
+        ? workflow.branch(approvals.map(step => [async () => true, step]) as any).commit()
+        : workflow.parallel(approvals).commit();
+    };
+
+    const id = `labelled-approvals-${shape}`;
+    workflows[id] = {
+      workflow:
+        shape === 'nested'
+          ? createWorkflow({ id, inputSchema: z.object({}), outputSchema: z.any() })
+              .then(createApprovals('labelled-approvals-child'))
+              .commit()
+          : createApprovals(id),
+      mocks: {},
+    };
+  }
+
   // Test: should handle suspend and resume using resumeLabel
   {
     let resumeCallCount = 0;
@@ -3283,6 +3315,43 @@ export function createSuspendResumeTests(ctx: WorkflowTestContext, registry?: Wo
         });
       },
     );
+
+    // Resuming one of several waiting steps used to clear the labels of the others, so the next
+    // approval was lost or reached the wrong step (#29781).
+    describe.skipIf(!ctx.resume)('several labelled steps waiting at once', () => {
+      const approvals = [
+        { id: 'a', approvedBy: 'alice', stillWaiting: ['approve-b', 'approve-c'] },
+        { id: 'c', approvedBy: 'carol', stillWaiting: ['approve-b'] },
+        { id: 'b', approvedBy: 'bob', stillWaiting: [] },
+      ];
+      const approved = { a: { approvedBy: 'alice' }, b: { approvedBy: 'bob' }, c: { approvedBy: 'carol' } };
+
+      const storedLabels = async (workflowName: string, runId: string) => {
+        const store = await ctx.getStorage?.()?.getStore('workflows');
+        const snapshot = await store?.loadWorkflowSnapshot({ workflowName, runId });
+        return Object.keys(snapshot!.resumeLabels).sort();
+      };
+
+      it.each([
+        { shape: 'parallel', target: (id: string) => ({ label: `approve-${id}` }) },
+        { shape: 'branch', target: (id: string) => ({ label: `approve-${id}` }) },
+        { shape: 'nested', target: (id: string) => ({ step: ['labelled-approvals-child', id] }) },
+      ])('should deliver each approval to its own step ($shape)', async ({ shape, target }) => {
+        const { workflow } = registry![`labelled-approvals-${shape}`]!;
+        const runId = `labelled-approvals-${shape}-${Date.now()}-${Math.random().toString(36).substring(7)}`;
+
+        let result = await execute(workflow, {}, { runId });
+        expect(result.status).toBe('suspended');
+        expect(await storedLabels(workflow.id, runId)).toEqual(['approve-a', 'approve-b', 'approve-c']);
+
+        for (const { id, approvedBy, stillWaiting } of approvals) {
+          result = await ctx.resume!(workflow, { runId, ...target(id), resumeData: { approvedBy } });
+          expect(await storedLabels(workflow.id, runId)).toEqual(stillWaiting);
+        }
+
+        expect(result).toMatchObject({ status: 'success', result: approved });
+      });
+    });
 
     it.skipIf(ctx.skipTests.resumeWithState || !ctx.resume)(
       'should preserve state across suspend and resume cycles',

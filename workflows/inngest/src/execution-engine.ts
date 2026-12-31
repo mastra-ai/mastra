@@ -717,6 +717,7 @@ export class InngestExecutionEngine extends DefaultExecutionEngine {
                     // Resumes only the labelled foreach iteration, as core `Run.resume` does (#27925).
                     label: resume.label,
                     forEachIndex: resume.label ? snapshot?.resumeLabels?.[resume.label]?.foreachIndex : undefined,
+                    resumeLabels: snapshot?.resumeLabels,
                   },
                 }),
             outputOptions: { includeState: true, includeResumeLabels: true },
