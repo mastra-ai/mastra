@@ -6682,8 +6682,9 @@ export class AgentThreadStreamRuntime {
     );
   }
 
-  /** A claim that can't be read may still be live. */
+  /** A claim that can't be read may still be live. After a shutdown, storage is closed and no answer would come. */
   async #mayStillExecute(run: Pick<EndedThreadRun, 'agent' | 'runId'>): Promise<boolean> {
+    if (this.#runHostShuttingDown(run)) return false;
     const claim = await this.readRunClaimInTime(run);
     return claim === 'live' || claim === 'unknown';
   }
@@ -6789,7 +6790,7 @@ export class AgentThreadStreamRuntime {
   }
 
   /** Whether the Mastra instance `run`'s agent belongs to has started shutting down. */
-  #runHostShuttingDown(run: EndedThreadRun): boolean {
+  #runHostShuttingDown(run: Pick<EndedThreadRun, 'agent'>): boolean {
     return run.agent.getMastraInstance?.()?.__shuttingDown === true;
   }
 

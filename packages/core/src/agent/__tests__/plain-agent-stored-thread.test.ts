@@ -866,6 +866,23 @@ describe('a server that shuts down', () => {
     expect(String(lateWrite!.error)).toContain('is no longer the run');
   }, 40_000);
 
+  it('does not ask storage about its ended replies any more, since that is closed', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true });
+    try {
+      const chat = new Conversation();
+      await readAll(await chat.server('A').stream('hello', { memory }));
+      await instances[0]!.shutdown();
+      const workflows = (await chat.storage.getStore('workflows'))!;
+      const read = vi.spyOn(workflows, 'getRunOwnership').mockRejectedValue(new Error('closed'));
+
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      expect(read).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  }, 30_000);
+
   it('leaves a parked reply parked, with what waits behind it', async () => {
     const chat = new Conversation();
     const [a, b] = [chat.server('A'), chat.server('B')];
