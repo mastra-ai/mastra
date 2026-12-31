@@ -529,8 +529,8 @@ jobs:
       - name: Commit the version changes
         if: env.PUSH == 'true'
         run: |
-          git config user.name 'dane-ai-mastra[bot]'
-          git config user.email 'dane-ai-mastra[bot]@users.noreply.github.com'
+          git config user.name 'oss-ci-mastra-bot[bot]'
+          git config user.email '375808395+oss-ci-mastra-bot[bot]@users.noreply.github.com'
           git commit -m 'chore: version - exit prerelease mode' --no-verify
 
       - name: Push version changes
@@ -1000,8 +1000,8 @@ jobs:
             { echo "::error::Unexpected .changeset/pre.json"; exit 1; }
           cp "$state" .changeset/pre.json
           git add .changeset/pre.json
-          git config user.name 'dane-ai-mastra[bot]'
-          git config user.email 'dane-ai-mastra[bot]@users.noreply.github.com'
+          git config user.name 'oss-ci-mastra-bot[bot]'
+          git config user.email '375808395+oss-ci-mastra-bot[bot]@users.noreply.github.com'
           git commit -m 'chore: version - enter prerelease mode' --no-verify
           echo "PUSH=true" >> "$GITHUB_ENV"
 
