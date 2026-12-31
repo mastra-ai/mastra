@@ -14,6 +14,8 @@ export interface WorkspacePanelPage {
   subject: (lead: ReactNode | undefined) => ReactNode;
   /** The body of the panel's first card. */
   overview: () => ReactNode;
+  /** Who works in the thread, e.g. "Code agent". */
+  agentName?: string;
   /** The cards under it. `workspace` draws the thread's branch and changes, where the host shows workspaces. */
   panels?: (workspace: WorkspaceSlot | undefined) => ReactNode;
 }
@@ -27,6 +29,9 @@ export interface WorkspacePanelApi {
   canDock: boolean;
   docked: boolean;
   hasDocked: boolean;
+  /** The docked card's size; undefined until its content first sets one. */
+  cardSize?: WorkspacePanelSize;
+  setCardSize: (size: WorkspacePanelSize) => void;
   /** Whether the overview may read changes without waking an idle sandbox nobody asked for. */
   readsChanges: boolean;
   page?: WorkspacePanelPage;
@@ -37,6 +42,7 @@ export interface WorkspacePanelApi {
 export type WorkspaceViewerRenderer = (props: {
   panel: WorkspacePanelApi;
   visible: boolean;
+  /** Keeps its identity between renders. */
   onSizeChange: (size: WorkspacePanelSize) => void;
 }) => ReactNode;
 

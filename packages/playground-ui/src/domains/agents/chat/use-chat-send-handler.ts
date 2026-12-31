@@ -198,6 +198,8 @@ export const useChatSendHandler = ({
       void queryClient.refetchQueries({ queryKey: observationalMemoryQueryKey(agentId, currentThreadId) });
       void queryClient.refetchQueries({ queryKey: memoryThreadMessagesQueryKey(currentThreadId) });
       void queryClient.refetchQueries({ queryKey: memoryStatusQueryKey(agentId, currentThreadId) });
+      // The chat's own history was loaded before this reply.
+      void queryClient.refetchQueries({ queryKey: ['memory', 'messages', currentThreadId, agentId] });
       // Also poke the timeline panel directly. The panel resolves its own thread id
       // from the route, so it stays correct even for brand-new threads where
       // `deps.threadId` is still undefined at send time and the keyed refetch above

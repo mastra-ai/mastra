@@ -223,7 +223,7 @@ export class QdrantFilterTranslator extends BaseFilterTranslator<QdrantVectorFil
 
       if (hasLogical && hasField) {
         return {
-          must: entries.map(([key, value]) => this.translateNode({ [key]: value } as QdrantVectorFilter, true)),
+          must: entries.map(([key, value]) => this.translateNode({ [key]: value }, true)),
         };
       }
     }

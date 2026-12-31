@@ -1,7 +1,7 @@
 import type { Plugin } from '@opencode/plugin';
 import { describe, expect, it } from 'vitest';
 import { parseOptions } from '../../config.js';
-import { MIN_MESSAGE_TOKENS } from '../../rpc.js';
+import { MIN_MESSAGE_TOKENS } from '../../constants.js';
 import { configure, createProject } from '../project.js';
 import type { Project } from '../project.js';
 import { createSettingsStore, effectiveThresholds } from '../settings.js';

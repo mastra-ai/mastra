@@ -812,6 +812,14 @@ export interface WorkflowOptions<TStorageVersion extends 1 | 2 = 1> {
   autoStorageVersion?: boolean;
 
   /**
+   * Id of the durable agent, set when its user asked for version 2 and `autoStorageVersion` isn't
+   * just the engine's default. A fallback to version 1 is then logged.
+   *
+   * @internal
+   */
+  storageV2RequestedBy?: string;
+
+  /**
    * Called before a workflow run starts executing, and awaited.
    * This callback is invoked server-side without requiring client-side .watch().
    *

@@ -126,7 +126,7 @@ export function SandboxEnvList({
           <SettingsEmptyRow>No variables yet.</SettingsEmptyRow>
         </SettingsContainer>
       ) : (
-        <Table variant="inset" aria-label="Environment variables">
+        <Table aria-label="Environment variables">
           <Table.Header>
             <Table.Row>
               <Table.Head>Name</Table.Head>

@@ -11,3 +11,4 @@ export * from './panel-stack';
 export * from './phases-panel';
 export * from './frame';
 export * from './empty-thread-state';
+export * from './workspace-viewer';

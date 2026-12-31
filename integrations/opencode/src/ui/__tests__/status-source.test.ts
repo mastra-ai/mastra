@@ -1,14 +1,11 @@
 import type { RpcEventPayload } from '@opencode/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { z } from 'zod';
 import { status } from '../../__tests__/__fixtures__/status.js';
-import { activitySchema, sessionActivitySchema, statusSchema } from '../../rpc.js';
+import { activitySchema, sessionActivitySchema, statusAnswerSchema, statusSchema } from '../../rpc.js';
 import type { MastraOm, RpcActivity, RpcSessionActivity, RpcStatus } from '../../rpc.js';
 import type { MastraOmClient } from '../rpc-client.js';
 import { createStatusSource, subscribeEvents } from '../status-source.js';
 import type { RawHandlers, SessionView, StatusHooks, StatusPort } from '../status-source.js';
-
-const statusAnswer = z.strictObject({ status: statusSchema, activity: z.array(activitySchema) });
 
 // The server part's `status.get` and its two events in memory. Like the host's shared stream,
 // `drop` ends every subscription; only those made afterwards hear events again.
@@ -31,7 +28,7 @@ function fakeServer() {
       fetches.push({ sessionID, directory });
       const failed = failure;
       // Built when the call is made, as the server would.
-      const answer = statusAnswer.parse(structuredClone(stored(sessionID)));
+      const answer = statusAnswerSchema.parse(structuredClone(stored(sessionID)));
       return new Promise((resolve, reject) => {
         const settle = () => (failed === undefined ? resolve(answer) : reject(failed));
         if (holding) held.push(settle);

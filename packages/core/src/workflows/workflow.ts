@@ -2118,6 +2118,7 @@ export class Workflow<
   protected executionGraph: ExecutionGraph;
   #options: Omit<WorkflowOptions<TStorageVersion>, 'shouldPersistSnapshot' | 'validateInputs'> &
     Required<Pick<WorkflowOptions<TStorageVersion>, 'shouldPersistSnapshot' | 'validateInputs'>>;
+  #warnedStorageV1Fallback = false;
   public retryConfig: {
     attempts?: number;
     delay?: number;
@@ -2311,6 +2312,7 @@ export class Workflow<
       pruneSnapshot: options.pruneSnapshot,
       storageVersion: options.storageVersion,
       autoStorageVersion: options.autoStorageVersion,
+      storageV2RequestedBy: options.storageV2RequestedBy,
       tracingPolicy: options.tracingPolicy,
       onStart: options.onStart,
       onFinish: options.onFinish,
@@ -3494,7 +3496,7 @@ export class Workflow<
     // A v2 run can't be stored where the store has no journal, so only a stored v1 run may continue.
     // With autoStorageVersion, a new run takes v2 only where it can be stored as v2, on an engine
     // that can write one.
-    const { storageVersion: optionVersion, autoStorageVersion } = this.#options;
+    const { storageVersion: optionVersion, autoStorageVersion, storageV2RequestedBy } = this.#options;
     const workflowsStore = await (this.executionEngine.mastra ?? this.#mastra)?.getStorage()?.getStore('workflows');
     const journal = !!workflowsStore?.supportsRunJournal();
     let unsupportedV2 = false;
@@ -3502,6 +3504,14 @@ export class Workflow<
     if (!nestedRun && (optionVersion === 2 || (optionVersion === undefined && autoStorageVersion))) {
       if (optionVersion === 2) unsupportedV2 = !!workflowsStore && !journal;
       else autoVersion = journal && (this.engineType === 'default' || this.engineType === 'evented') ? 2 : 1;
+    }
+    if (autoVersion === 1 && storageV2RequestedBy && workflowsStore && !journal && !this.#warnedStorageV1Fallback) {
+      this.#warnedStorageV1Fallback = true;
+      const storageName = (this.executionEngine.mastra ?? this.#mastra)?.getStorage()?.name ?? 'the configured';
+      this.logger.warn(
+        `DurableAgent '${storageV2RequestedBy}' sets storageVersion: 2, which ${storageName} storage ` +
+          `doesn't support yet; storing new runs as version 1.`,
+      );
     }
     const throwUnsupportedV2 = (): never => {
       throw new MastraError({

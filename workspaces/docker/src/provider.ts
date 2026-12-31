@@ -228,5 +228,5 @@ export const dockerSandboxProvider: SandboxProvider<DockerProviderConfig> = {
       },
     },
   },
-  createSandbox: (config: DockerProviderConfig) => new DockerSandbox(config as DockerSandboxOptions),
+  createSandbox: (config: DockerProviderConfig) => new DockerSandbox(config),
 };

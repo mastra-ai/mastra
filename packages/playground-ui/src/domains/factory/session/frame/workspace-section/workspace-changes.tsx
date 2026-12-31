@@ -1,7 +1,7 @@
 import type { WorkspaceChange } from '@mastra/client-js';
 import { useState } from 'react';
 import { CHANGE_TILES_LIMIT, additionShare, conflictCount, overviewOrder, splitPath } from './changes-overview';
-import type { WorkspaceChangesSummary } from './changes-overview';
+import type { OpenableChanges } from './changes-overview';
 import { DiffStat } from '@/ds/components/DiffStat';
 import { Skeleton } from '@/ds/components/Skeleton';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/ds/components/Tooltip';
@@ -100,12 +100,12 @@ function ChangeTiles({ files }: { files: readonly WorkspaceChange[] }) {
 }
 
 /** What a branch changed, at the end of its row. */
-export function ChangesGlance({ changes }: { changes: WorkspaceChangesSummary }) {
+export function ChangesGlance({ changes }: { changes: OpenableChanges }) {
   if (changes.state === 'loading') return <Skeleton aria-hidden className="h-2.75 w-13 shrink-0" />;
   if (changes.state === 'read' && changes.stats.files.length > 0) {
     return <ChangeTiles files={overviewOrder(changes.stats.files)} />;
   }
-  const label = { unread: 'Show changes', failed: 'Changes unavailable', read: 'No changes' }[changes.state];
+  const label = { unread: 'Show changes', 'files-only': 'Show files', read: 'No changes' }[changes.state];
   // With repositories left unread, "No changes" would claim more than is known; the notes below say what is.
   if (changes.state === 'read' && changes.stats.repositories?.unreadable) return null;
   return (
@@ -116,7 +116,7 @@ export function ChangesGlance({ changes }: { changes: WorkspaceChangesSummary })
 }
 
 /** What needs attention in the changes: conflicts, and the repositories they span. Nothing for most branches. */
-export function ChangesNotes({ changes }: { changes: WorkspaceChangesSummary }) {
+export function ChangesNotes({ changes }: { changes: OpenableChanges }) {
   if (changes.state !== 'read') return null;
   const { files, repositories } = changes.stats;
   const conflicts = conflictCount(files);

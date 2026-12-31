@@ -9,14 +9,14 @@ import {
 import type { WorkspacePanelPage, WorkspaceViewerRenderer } from '@mastra/playground-ui/domains/factory';
 import type { ReactNode } from 'react';
 
-import { WorkspaceViewerPanel } from '../components/WorkspaceViewerPanel';
+import { SessionWorkspace } from '../components/SessionWorkspace';
 
 function FactoryWorkspaceViewer({ panel, visible, onSizeChange }: Parameters<WorkspaceViewerRenderer>[0]) {
   const { factoryProjectId } = useSessionHost();
   const sessionId = useRouteSessionId();
   if (!panel.workspacePath) return null;
   return (
-    <WorkspaceViewerPanel
+    <SessionWorkspace
       key={workspacePanelKey(panel)}
       workspacePath={panel.workspacePath}
       onSizeChange={onSizeChange}

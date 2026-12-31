@@ -6,7 +6,7 @@ import type { WorkspaceChange, WorkspaceChanges } from '@internal/factory-contra
 import { server } from '../../../../../../e2e/ui/msw-server';
 import { TEST_BASE_URL, renderWithProviders } from '../../../../../../e2e/ui/render';
 import type { WorkspacePanelPage } from '../../context/WorkspacePanelContext';
-import { WorkspaceViewerPanel } from '../WorkspaceViewerPanel';
+import { OpenSessionWorkspace } from './OpenSessionWorkspace';
 import userEvent from '@testing-library/user-event';
 
 const WORKSPACE = '/workspace/overview-changes';
@@ -41,7 +41,7 @@ describe('workspace overview of the branch’s changes', () => {
       modified('CHANGELOG.md', 3, 1),
     ]);
 
-    renderWithProviders(<WorkspaceViewerPanel workspacePath={WORKSPACE} />);
+    renderWithProviders(<OpenSessionWorkspace workspacePath={WORKSPACE} />);
 
     const changes = await screen.findByRole('button', { name: 'Changes, 3 files, 1 conflict' });
     expect(changes).toHaveAccessibleDescription(/99 additions and 1 deletion$/);
@@ -53,7 +53,7 @@ describe('workspace overview of the branch’s changes', () => {
   it('counts the files of a large change it draws no tile for', async () => {
     serveChanges(Array.from({ length: 150 }, (_, index) => modified(`src/file-${index}.ts`, index, 1)));
 
-    renderWithProviders(<WorkspaceViewerPanel workspacePath={WORKSPACE} />);
+    renderWithProviders(<OpenSessionWorkspace workspacePath={WORKSPACE} />);
 
     const changes = await screen.findByRole('button', { name: 'Changes, 150 files' });
     expect(changes.querySelectorAll('[data-path]')).toHaveLength(4);
@@ -64,7 +64,7 @@ describe('workspace overview of the branch’s changes', () => {
     serveChanges([modified('README.md', 1, 0), modified('src/retry.ts', 7, 2)]);
     const user = userEvent.setup();
 
-    renderWithProviders(<WorkspaceViewerPanel workspacePath={WORKSPACE} />);
+    renderWithProviders(<OpenSessionWorkspace workspacePath={WORKSPACE} />);
 
     const changes = await screen.findByRole('button', { name: 'Changes, 2 files' });
     const tile = changes.querySelector('[data-path="src/retry.ts"]');
@@ -80,23 +80,22 @@ describe('workspace overview of the branch’s changes', () => {
   it('says so when the branch changed nothing', async () => {
     serveChanges([]);
 
-    renderWithProviders(<WorkspaceViewerPanel workspacePath={WORKSPACE} />);
+    renderWithProviders(<OpenSessionWorkspace workspacePath={WORKSPACE} />);
 
     expect(await screen.findByRole('button', { name: 'Changes, 0 files' })).toHaveTextContent('No changes');
   });
 
-  it('calls a checkout git could not read unavailable, without blaming the sandbox', async () => {
+  it('offers only the files of a checkout git could not read, without blaming the sandbox', async () => {
     server.use(
       http.get(`${TEST_BASE_URL}/web/workspace/changes`, () =>
         HttpResponse.json({ workspacePath: WORKSPACE, available: false, reason: 'unreadable', changes: [] }),
       ),
     );
 
-    renderWithProviders(<WorkspaceViewerPanel workspacePath={WORKSPACE} />);
+    renderWithProviders(<OpenSessionWorkspace workspacePath={WORKSPACE} />);
 
-    expect(await screen.findByRole('button', { name: 'Changes, unavailable' })).toHaveTextContent(
-      'Changes unavailable',
-    );
+    expect(await screen.findByRole('button', { name: 'Show files' })).toBeEnabled();
+    expect(screen.queryByText('Changes unavailable')).not.toBeInTheDocument();
     expect(screen.queryByText(/sandbox/i)).not.toBeInTheDocument();
   });
 });
@@ -123,7 +122,7 @@ describe('workspace overview of the card’s own pull request', () => {
     serveChanges([modified('README.md', 1, 0)]);
     server.use(http.get(SESSION_URL, answer));
 
-    renderWithProviders(<WorkspaceViewerPanel workspacePath={WORKSPACE} sessionId={SESSION_ID} page={page} />);
+    renderWithProviders(<OpenSessionWorkspace workspacePath={WORKSPACE} sessionId={SESSION_ID} page={page} />);
 
     expect(await branchRow()).toBeInTheDocument();
     expect(screen.getByRole('link', { name: '#30895' })).toHaveAttribute(

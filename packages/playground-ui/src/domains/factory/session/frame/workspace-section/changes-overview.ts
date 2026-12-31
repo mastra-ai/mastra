@@ -1,4 +1,6 @@
 import type { WorkspaceChange } from '@mastra/client-js';
+import type { ReactNode } from 'react';
+
 import { pluralize } from '@/lib/string';
 
 /** The changes card draws a tile per file up to this many, then counts the rest. */
@@ -42,11 +44,15 @@ interface WorkspaceChangeStats {
   repositories?: WorkspaceRepositoryCounts;
 }
 
-export type WorkspaceChangesSummary =
+/** Changes that open a workspace, even one whose files are all it can show. */
+export type OpenableChanges =
   | { state: 'unread' }
   | { state: 'loading' }
-  | { state: 'failed' }
+  | { state: 'files-only' }
   | { state: 'read'; stats: WorkspaceChangeStats };
+
+/** `unreachable`: neither changes nor files can be read, so the card says why instead of opening. */
+export type WorkspaceChangesSummary = OpenableChanges | { state: 'unreachable'; notice: ReactNode };
 
 function filesLabel({ files, repositories }: WorkspaceChangeStats): string {
   const label = pluralize(files.length, 'file');
@@ -63,9 +69,9 @@ function conflictsLabel({ files }: WorkspaceChangeStats): string | undefined {
   return conflicts > 0 ? pluralize(conflicts, 'conflict') : undefined;
 }
 
-export function changesName(changes: WorkspaceChangesSummary): string {
+export function changesName(changes: OpenableChanges): string {
   if (changes.state === 'loading') return 'Changes, loading';
-  if (changes.state === 'failed') return 'Changes, unavailable';
+  if (changes.state === 'files-only') return 'Show files';
   if (changes.state === 'unread') return 'Show changes';
   return ['Changes', filesLabel(changes.stats), conflictsLabel(changes.stats), unreadableLabel(changes.stats)]
     .filter(Boolean)

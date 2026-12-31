@@ -31,7 +31,7 @@ export async function promptForVersionBumps(preSelectedPackages: PreSelectedPack
         });
       },
       major: ({ results }): Promise<string[]> => {
-        const packages = (results.packages ?? []) as string[];
+        const packages = results.packages ?? [];
         return p.multiselect({
           message: `Which packages should have a ${color.red('major')} bump?`,
           options: packages.map((value: string) => ({ value })),
@@ -41,7 +41,7 @@ export async function promptForVersionBumps(preSelectedPackages: PreSelectedPack
         }) as Promise<string[]>;
       },
       minor: ({ results }): Promise<string[]> => {
-        const packages = (results.packages ?? []) as string[];
+        const packages = results.packages ?? [];
         const possiblePackages = getAvailablePackagesForBump(packages, results.major as string[] | undefined);
 
         if (possiblePackages.length === 0) {
@@ -57,7 +57,7 @@ export async function promptForVersionBumps(preSelectedPackages: PreSelectedPack
         }) as Promise<string[]>;
       },
       patch: async ({ results }): Promise<string[]> => {
-        const packages = (results.packages ?? []) as string[];
+        const packages = results.packages ?? [];
         const possiblePackages = getAvailablePackagesForBump(
           packages,
           results.major as string[] | undefined,

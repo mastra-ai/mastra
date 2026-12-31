@@ -75,6 +75,7 @@ export async function createVersionFromSnapshotUpdate<
   parentIdField,
   snapshotFields,
   providedConfig,
+  resolveConfig,
   changeMessage = 'Auto-saved after edit',
   maxRetries = 3,
 }: {
@@ -83,6 +84,8 @@ export async function createVersionFromSnapshotUpdate<
   parentIdField: string;
   snapshotFields: readonly (keyof TSnapshot & string)[];
   providedConfig: Partial<TSnapshot>;
+  /** Completes `providedConfig` from the latest version. Runs again on a retry, so it never works from a stale one. */
+  resolveConfig?: (providedConfig: Partial<TSnapshot>, latestConfig: Partial<TSnapshot>) => Partial<TSnapshot>;
   changeMessage?: string;
   maxRetries?: number;
 }): Promise<{ versionCreated: false } | { versionCreated: true; version: TVersion; changedFields: string[] }> {
@@ -96,13 +99,14 @@ export async function createVersionFromSnapshotUpdate<
       }
 
       const previousConfig = extractSnapshotConfig<TSnapshot>(latestVersion, snapshotFields);
-      const changedFields = getChangedSnapshotFields(previousConfig, providedConfig, snapshotFields);
+      const config = resolveConfig?.(providedConfig, previousConfig) ?? providedConfig;
+      const changedFields = getChangedSnapshotFields(previousConfig, config, snapshotFields);
       if (changedFields.length === 0) {
         return { versionCreated: false };
       }
 
       const nextConfig: Record<string, unknown> = { ...previousConfig };
-      for (const [field, value] of Object.entries(providedConfig)) {
+      for (const [field, value] of Object.entries(config)) {
         nextConfig[field] = value === null ? undefined : value;
       }
 
