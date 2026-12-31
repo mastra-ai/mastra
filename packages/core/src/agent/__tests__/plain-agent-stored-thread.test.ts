@@ -79,6 +79,27 @@ describe('replies of plain agents on several servers', () => {
     expect(await chat.holder()).toBeNull();
   }, 30_000);
 
+  // #27999: Redis still named the ended reply as the holder of the thread, so the message went to it and was lost.
+  it('have a message that another server sends as they end answered once, also when the bus releases leases late', async () => {
+    const chat = new Conversation();
+    const [a, b] = [chat.server('A'), chat.server('B')];
+    const [bus, otherBus] = chat.buses as [EventEmitterPubSub, EventEmitterPubSub];
+    for (const method of ['acquireLease', 'getLeaseOwner', 'renewLease', 'transferLease'] as const) {
+      vi.spyOn(otherBus, method).mockImplementation((...args: any[]) => (bus[method] as any)(...args));
+    }
+    const release = bus.releaseLease.bind(bus);
+    vi.spyOn(bus, 'releaseLease').mockImplementation(async (...args) => {
+      await new Promise(resolve => setTimeout(resolve, 250));
+      return release(...args);
+    });
+
+    await readAll(await a.stream('first', { memory }));
+    await b.sendMessage('late', target).accepted;
+
+    await expect.poll(() => chat.savedTexts(), SOON).toContain('reply to late');
+    expect(chat.calls).toEqual(['A: first', 'B: late']);
+  }, 20_000);
+
   it('take stored messages only when some wait, since that is a write before each model call', async () => {
     const chat = new Conversation();
     const claim = vi.spyOn((await chat.storage.getStore('memory'))!, 'claimPendingSignals');
