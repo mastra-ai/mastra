@@ -15377,6 +15377,17 @@ createWorkflowTestSuite({
   resumeWorkflow: async (workflow, options: ResumeWorkflowOptions): Promise<WorkflowResult> => {
     const inngestWorkflow = workflow as unknown as InngestWorkflow<any, any, any, any, any, any, any>;
 
+    // The run is stored as suspended before its last write, which clears `activePaths`. A resume
+    // sent in between is overwritten by that write, so wait for it.
+    const store = await sharedStorage.getStore('workflows');
+    await vi.waitFor(
+      async () => {
+        const snapshot = await store!.loadWorkflowSnapshot({ workflowName: workflow.id, runId: options.runId });
+        expect(snapshot?.activePaths).toEqual([]);
+      },
+      { timeout: 5000 },
+    );
+
     // Create the run with the existing runId to resume
     const run = await inngestWorkflow.createRun({ runId: options.runId });
     const result = await run.resume({

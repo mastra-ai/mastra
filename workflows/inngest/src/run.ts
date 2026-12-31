@@ -628,6 +628,7 @@ export class InngestRun<
             steps,
             resumePayload: resumeDataToUse,
             resumePath: steps?.[0] ? (snapshot?.suspendedPaths?.[steps?.[0]] as any) : undefined,
+            resumeLabels: snapshot?.resumeLabels,
           },
           requestContext: mergedRequestContext,
           actor: params.actor,
