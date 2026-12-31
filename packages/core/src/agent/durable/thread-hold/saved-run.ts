@@ -1,3 +1,4 @@
+import { AGENTIC_LOOP_WORKFLOW_ID } from '../../../loop/loop-builder';
 import type { WorkflowsStorage } from '../../../storage';
 import { TERMINAL_WORKFLOW_RUN_STATUSES } from '../../../workflows/constants';
 import type { WorkflowRunState } from '../../../workflows/types';
@@ -22,14 +23,25 @@ export async function loadThreadHolder(workflowsStore: WorkflowsStorage, runId: 
   if (savedStatus === 'suspended') return { runId, generation, status: 'parked' };
 
   const snapshot = await loadLoopSnapshot(workflowsStore, runId);
-  const status = stoppedStatus(snapshot);
+  const status = await loadStoppedStatus(workflowsStore, runId, snapshot);
   if (status !== 'crashed') return { runId, generation, status };
 
   return { runId, generation, status, agentId: savedRunInput(snapshot)!.agentId };
 }
 
-export function stoppedStatus(snapshot: WorkflowRunState | null): Exclude<ThreadHolder['status'], 'live'> {
-  if (!snapshot) return 'abandoned-before-checkpoint';
+/** `snapshot` is the durable loop's. A run without one can be a plain agent's, which only saves that it is parked. */
+export async function loadStoppedStatus(
+  workflowsStore: WorkflowsStorage,
+  runId: string,
+  snapshot: WorkflowRunState | null,
+): Promise<Exclude<ThreadHolder['status'], 'live'>> {
+  if (snapshot) return stoppedStatus(snapshot);
+
+  const plainStatus = await workflowsStore.loadWorkflowRunStatus({ workflowName: AGENTIC_LOOP_WORKFLOW_ID, runId });
+  return plainStatus === 'suspended' ? 'parked' : 'abandoned-before-checkpoint';
+}
+
+function stoppedStatus(snapshot: WorkflowRunState): Exclude<ThreadHolder['status'], 'live'> {
   if (snapshot.status === 'suspended') return 'parked';
   if (TERMINAL_WORKFLOW_RUN_STATUSES.has(snapshot.status)) return 'ended';
 

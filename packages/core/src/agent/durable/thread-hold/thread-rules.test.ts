@@ -5,6 +5,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EventEmitterPubSub } from '../../../events/event-emitter';
+import { AGENTIC_LOOP_WORKFLOW_ID } from '../../../loop/loop-builder';
 import { Mastra } from '../../../mastra';
 import { MockMemory } from '../../../memory/mock';
 import { InMemoryStore } from '../../../storage';
@@ -277,6 +278,17 @@ class ThreadScenario {
   ): Promise<Holder> {
     const holder = await this.startHolder(options);
     await this.#saveSnapshot(holder, status, holder.signalIds.slice(0, consumed));
+    await this.stopRun(holder.run);
+
+    return holder;
+  }
+
+  /** As `startStoppedHolder`, for a run of a plain agent. Its snapshot has another name and no input. */
+  async startStoppedPlainHolder(status: WorkflowRunState['status'], options: { signals?: number } = {}) {
+    const holder = await this.startHolder(options);
+    const { runId } = holder.run;
+    const snapshot = { runId, status, value: {}, context: {}, timestamp: Date.now() } as unknown as WorkflowRunState;
+    await this.workflows.persistWorkflowSnapshot({ workflowName: AGENTIC_LOOP_WORKFLOW_ID, runId, snapshot });
     await this.stopRun(holder.run);
 
     return holder;
@@ -602,20 +614,37 @@ describe('a run that wants its thread', () => {
   });
 
   // A queued message is no answer to an approval, but it is what a run parked until the next message waits for.
-  it('a run started for a stored message takes over a parked run only when that one waits for a message', async () => {
-    const scenario = await ThreadScenario.create();
-    const parked = await scenario.startStoppedHolder('suspended', { signals: 1 });
-    const run = await scenario.startRun();
-    const storedInput: StoredStartInput = { signal: { id: parked.signalIds[0]! } };
+  it.each(['startStoppedHolder', 'startStoppedPlainHolder'] as const)(
+    'a run started for a stored message takes over a parked run only when that one waits for a message (%s)',
+    async startParked => {
+      const scenario = await ThreadScenario.create();
+      const parked = await scenario[startParked]('suspended', { signals: 1 });
+      const run = await scenario.startRun();
+      const storedInput: StoredStartInput = { signal: { id: parked.signalIds[0]! } };
 
-    await expect(scenario.takeThread(run, { storedInput })).rejects.toBeInstanceOf(AgentThreadLeaseConflictError);
-    expect(storedInput).toMatchObject({ deferred: true });
-    expect(storedInput.gone).toBeUndefined();
-    expect(await scenario.holderRunId()).toBe(parked.run.runId);
+      await expect(scenario.takeThread(run, { storedInput })).rejects.toBeInstanceOf(AgentThreadLeaseConflictError);
+      expect(storedInput).toMatchObject({ deferred: true });
+      expect(storedInput.gone).toBeUndefined();
+      expect(await scenario.holderRunId()).toBe(parked.run.runId);
 
-    await scenario.takeThread(run, { storedInput, waitsForNextMessage: async () => true });
-    expect(await scenario.holderRunId()).toBe(run.runId);
-  });
+      await scenario.takeThread(run, { storedInput, waitsForNextMessage: async () => true });
+      expect(await scenario.holderRunId()).toBe(run.runId);
+    },
+  );
+
+  // An approval changes the snapshot of a plain run before the tool runs. When its server dies then, nobody answers it.
+  it.each(['pending', 'running'] as const)(
+    'a run started for a stored message takes the thread from a plain run whose approval died while %s',
+    async status => {
+      const scenario = await ThreadScenario.create();
+      const dead = await scenario.startStoppedPlainHolder(status, { signals: 1 });
+      const run = await scenario.startRun();
+
+      await scenario.takeThread(run, { storedInput: { signal: { id: dead.signalIds[0]! } } });
+
+      expect(await scenario.holderRunId()).toBe(run.runId);
+    },
+  );
 
   // The holder waits for its tool, and the tool would wait for the holder.
   it("a run started by a tool of the holder is refused at once instead of waiting for the holder's end", async () => {
