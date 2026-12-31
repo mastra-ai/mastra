@@ -19,6 +19,8 @@
 // - a job's `if:` tests `github.ref ==` a literal, but its first step does not
 //   compare the ref exactly. Expressions ignore case, so `refs/heads/MAIN`
 //   passes `github.ref == 'refs/heads/main'`.
+// - a job uses ./.github/actions/vault-github without its own
+//   `id-token: write`, or a composite action wraps it.
 // Input names are compared in lowercase, as the runner matches them.
 //
 // `--inventory` prints what each credential pair is asked for across the whole
@@ -90,6 +92,22 @@ const isBlank = value => value === undefined || value === null || String(value).
 const exceptionKey = (file, jobId) => `${path.basename(file)}:${jobId}`;
 
 const usesAppAuth = step => String(step?.uses ?? '').replace(/\/+$/, '') === APP_AUTH;
+
+const VAULT_GITHUB = './.github/actions/vault-github';
+const usesVaultGitHub = step => String(step?.uses ?? '').replace(/\/+$/, '') === VAULT_GITHUB;
+
+// The permission must be on the job itself, not the whole workflow.
+function checkVaultGitHub(file, jobId, job) {
+  if (!(job?.steps ?? []).some(usesVaultGitHub)) return [];
+  const permissions = job?.permissions;
+  if (permissions && typeof permissions === 'object' && String(permissions['id-token']).toLowerCase() === 'write') {
+    return [];
+  }
+  return [
+    `${file}: job "${jobId}" uses ${VAULT_GITHUB} but does not grant \`id-token: write\` in its own \`permissions:\`. ` +
+      'Add it to that job only.',
+  ];
+}
 
 // The runner matches `with:` names regardless of case, and app-auth forwards
 // them in lowercase, so `Permission-Administration:` still requests
@@ -400,6 +418,7 @@ export function checkWorkflow(file, text, exceptions = SCOPE_EXCEPTIONS, prCodeE
       if (result.used) used.push(key);
     }
     problems.push(...checkRefGuard(file, jobId, job));
+    problems.push(...checkVaultGitHub(file, jobId, job));
     for (const [index, step] of (job?.steps ?? []).entries()) {
       if (!usesAppAuth(step)) continue;
       const key = exceptionKey(file, jobId);
@@ -442,6 +461,12 @@ export function checkAction(file, text) {
       problems.push(
         `${where(step, index)}: composite actions cannot use ${APP_AUTH}, because the scope check reads it per workflow job. ` +
           'Mint the token in the workflow and pass it in.',
+      );
+    }
+    if (usesVaultGitHub(step)) {
+      problems.push(
+        `${where(step, index)}: composite actions cannot use ${VAULT_GITHUB}, because the scope check reads its ` +
+          '`id-token: write` grant per workflow job. Use it in the workflow.',
       );
     }
   }
