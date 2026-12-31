@@ -92,7 +92,11 @@ export async function trimToNewestWindow(
   for (let index = kept.length - 1; index >= 0; index--) {
     if (options.keepUncounted?.(kept[index]!)) continue;
     tokens += await options.tokenCounter.countMessageAsync(kept[index]!);
-    if (tokens >= options.windowTokens) return kept.slice(index);
+    if (tokens >= options.windowTokens) {
+      // Retained snapshots from the cut prefix stay, in order, without adding to the raw budget.
+      const retained = kept.slice(0, index).filter(message => options.keepUncounted?.(message));
+      return [...retained, ...kept.slice(index)];
+    }
   }
   return kept;
 }
