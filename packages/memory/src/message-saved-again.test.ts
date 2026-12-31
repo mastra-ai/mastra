@@ -45,6 +45,32 @@ async function setup(save: (store: MemoryStorage, messages: MastraDBMessage[]) =
   return { memory, threadId, saveAt, upsert };
 }
 
+it.each([{ queued: false }, { queued: true }])(
+  'gives a signal the date it is saved with, not the date it was sent (queued: $queued)',
+  async ({ queued }) => {
+    const storage = new InMemoryStore();
+    const store = (await storage.getStore('memory'))!;
+    const memory = new Memory({ storage });
+    const { id: threadId } = await memory.createThread({ resourceId: 'user' });
+    const signal: MastraDBMessage = {
+      id: 'signal',
+      threadId,
+      resourceId: 'user',
+      role: 'user',
+      createdAt: FIRST,
+      content: { format: 2, parts: [{ type: 'text', text: 'hi' }] },
+    };
+    // A queued signal stays queued while the thread has a signal run.
+    await store.setSignalRun({ threadId, runId: 'run' });
+    await store.enqueuePendingSignal({ message: signal, queued });
+
+    await memory.saveMessages({ messages: [{ ...signal, createdAt: LATER }] });
+
+    const { messages } = await memory.recall({ threadId, resourceId: 'user' });
+    expect(messages.map(({ id, createdAt }) => [id, createdAt])).toEqual([['signal', LATER]]);
+  },
+);
+
 it.each([
   // Postgres, LibSQL
   [
