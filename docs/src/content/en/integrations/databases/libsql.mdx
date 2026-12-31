@@ -135,6 +135,25 @@ npx tsx --env-file=.env src/verify-storage.ts
 
 The script prints `Storage works`. If it throws, check the `url` and, for a remote database, `TURSO_AUTH_TOKEN`.
 
+## Durable agents and workflows
+
+[Durable agents](/docs/harness/durable-agents) and [evented workflows](/docs/server/pubsub#evented-workflows-and-agents) can run on several processes that share one database:
+
+- A thread has [one active run](/docs/signals/running-across-processes#start-a-run-on-a-busy-thread) at a time. After a crash, another process can take the thread over.
+- A [signal](/docs/server/pubsub#signals-sent-to-a-running-evented-agent) sent to a running evented agent is stored in the database and reaches the run on any process.
+
+The processes also need a [shared PubSub backend and server cache](/docs/signals/running-across-processes#configuration).
+
+### Connection types
+
+- **Several machines**: Use a remote database, such as Turso or a libSQL server.
+- **Several processes on one machine**: A database file (`file:`) works too, but not on a network filesystem.
+- **One process**: Use an in-memory database (`:memory:`), an embedded replica (`syncUrl`), or a local database passed as `client` only here.
+
+### Storage version 2
+
+By default, evented agents save only what changed at each step. To store a workflow's runs the same way, set the experimental [`storageVersion`](/reference/workflows/workflow) option to `2`.
+
 ## Constructor parameters
 
 <PropertiesTable
@@ -176,7 +195,7 @@ The storage implementation creates the core storage tables automatically, includ
 
 ### Pending signals
 
-The memory domain keeps the [pending signals](/docs/server/pubsub#signals-sent-to-a-running-evented-agent) of evented agents as rows of `mastra_messages` under the reserved thread ID `mastra-queue:pending:<threadId>`, and under `mastra-queue:taken:<threadId>` once a run takes them, without a resource ID. When the run saves its messages, the row moves to its thread and becomes a normal message. Message reads by thread or resource, `updateMessages`, `deleteMessages`, and thread cloning never act on a queued signal, and deleting a thread deletes its queued signals with its messages. Thread IDs that start with `mastra-queue:` are reserved: saving such a thread, cloning to it, or saving or listing its messages fails. Processes share pending signals when the store opens a file or a remote database. An in-memory database (`:memory:`), an embedded replica (`syncUrl`), and a local `client` you pass in keep them to one process. A `file:` URL is shared only by processes on the same machine.
+The memory domain keeps the [pending signals](/docs/server/pubsub#signals-sent-to-a-running-evented-agent) of evented agents as rows of `mastra_messages` under the reserved thread ID `mastra-queue:pending:<threadId>`, and under `mastra-queue:taken:<threadId>` once a run takes them, without a resource ID. When the run saves its messages, the row moves to its thread and becomes a normal message. Message reads by thread or resource, `updateMessages`, `deleteMessages`, and thread cloning never act on a queued signal, and deleting a thread deletes its queued signals with its messages. Thread IDs that start with `mastra-queue:` are reserved: saving such a thread, cloning to it, or saving or listing its messages fails. The [connection type](#connection-types) decides which processes share them.
 
 `init()` adds one nullable column for pending signals, `signalRunId` on `mastra_threads`. Existing messages and threads are unchanged. A store created with `disableInit: true` reads and saves messages before its migration, because those methods don't use the new column, but it needs `init()` or your own migration run against the database before it sends or claims pending signals.
 

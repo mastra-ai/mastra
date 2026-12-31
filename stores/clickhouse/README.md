@@ -2,7 +2,7 @@
 
 ClickHouse storage for Mastra traces, logs, metrics, scores, and feedback.
 
-> **Deprecated:** Storing memory and workflows in ClickHouse. Use `@mastra/pg` or `@mastra/libsql` for them. The [integration guide](https://mastra.ai/integrations/databases/clickhouse) lists the limits.
+> **Deprecated:** Storing memory and workflows in ClickHouse. Use [another storage](https://mastra.ai/reference/storage/compatibility) for them instead.
 
 ## Installation
 

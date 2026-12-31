@@ -27,9 +27,7 @@ import type { LanceDomainConfig } from '../../db';
 import { getTableSchema, processResultWithTypeConversion } from '../../db/utils';
 
 /**
- * @deprecated Use the memory domain of `@mastra/pg` or `@mastra/libsql` instead. This class still works, but it
- * can't hold a thread for one run at a time or reject writes from a server that lost a run. Durable agents need
- * both to run on several servers.
+ * @deprecated Use another storage for memory instead. See https://mastra.ai/reference/storage/compatibility
  */
 export class StoreMemoryLance extends MemoryStorage {
   override readonly supportsPartialThreadUpdate = true;
