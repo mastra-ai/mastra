@@ -202,6 +202,20 @@ describe('a plain reply in memory that waits for an approval', () => {
     expect(parked.runId).not.toBe(next.runId);
   }, 30_000);
 
+  it('keeps the thread it took from another parked reply when its own approval fails to start', async () => {
+    const instructions = vi.fn(async () => 'Answer.');
+    const { agent } = oneServer({ instructions });
+    const older = await askToPay(agent, 'pay A');
+    const newer = await askToPay(agent, 'pay B');
+    instructions.mockRejectedValueOnce(new Error('could not start'));
+
+    await expect(agent.approveToolCall(newer)).rejects.toThrow('could not start');
+
+    expect(agent.getActiveThreadRunId(target)).toBe(newer.runId);
+    expect(await readAll(await agent.approveToolCall(newer))).toBe('reply to pay B');
+    expect(await readAll(await agent.approveToolCall(older))).toBe('reply to pay A');
+  }, 30_000);
+
   it('has its thread again when the next reply could not start', async () => {
     const fails: InputProcessor = {
       id: 'fails',

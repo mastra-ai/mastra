@@ -8089,7 +8089,10 @@ export class AgentThreadStreamRuntime {
       activeRunId !== output.runId &&
       state.threadKeysByRunId.get(activeRunId) === key &&
       this.#isParkedRun(state, activeRunId);
-    const takesLeaseFrom = isParkedHere ? activeRunId : this.#runThatGaveThreadTo(state, output.runId)?.runId;
+    const gaveThread = this.#runThatGaveThreadTo(state, output.runId);
+    const takesLeaseFrom = isParkedHere ? activeRunId : gaveThread?.runId;
+    // Only a run that doesn't start gives the thread back.
+    if (gaveThread) gaveThread.gaveThreadTo = undefined;
     const replaced = state.threadRunsById.get(output.runId);
     if (registrationOptions?.discardIfUnregistered && replaced?.lifecycle === 'suspended') {
       record.replacedParkedRecord = replaced;
@@ -10040,19 +10043,12 @@ export class AgentThreadStreamRuntime {
           }
           const endsAtPark = options.untilSuspended || activeRecord.agent.id === agent.id || canTakeOverParked;
           if (endsAtPark && !this.#isActivelyRunning(state, activeRecord)) {
-            const picked = options.runId && !options.untilSuspended ? pickHold() : undefined;
-            const hold = picked instanceof Promise ? await picked : picked;
-            // Without the thread's row, only this keeps two runs that waited from starting together (#31494).
-            if (options.runId && hold && !hold.usesLease && !hold.signalsStore) {
-              const isStillParked =
-                state.activeThreadRunIds.get(key) === activeRunId && !this.#isActivelyRunning(state, activeRecord);
-              if (!isStillParked) continue;
-
-              activeRecord.gaveThreadTo = options.runId;
-              state.activeThreadRunIds.set(key, options.runId);
-              state.activeThreadStreamIds.delete(key);
-              state.threadKeysByRunId.set(options.runId, key);
-              return 'reserved';
+            const mayTakeThread = options.runId && !options.untilSuspended && !activeRecord.hold.usesLease;
+            const hold = mayTakeThread ? await pickHold() : undefined;
+            const isInMemory = hold && !hold.usesLease && !hold.signalsStore;
+            if (options.runId && isInMemory) {
+              if (this.#reserveFromParkedRun(state, key, activeRecord, options.runId)) return 'reserved';
+              continue;
             }
 
             // A suspended/suspending record waits on human input (resume/approval), so waiting
@@ -10106,6 +10102,27 @@ export class AgentThreadStreamRuntime {
       control.references--;
       this.#releaseUnusedThreadControlSubscription(state, key);
     }
+  }
+
+  /**
+   * Reserves a thread held in memory for `runId`. Without the thread's row, only this keeps two runs that waited from
+   * starting together (#31494). Returns `false` when `parked` works again or another run was faster.
+   */
+  #reserveFromParkedRun(
+    state: AgentThreadRuntimeState,
+    key: string,
+    parked: AgentThreadRunRecord<any>,
+    runId: string,
+  ): boolean {
+    const isStillParked =
+      state.activeThreadRunIds.get(key) === parked.runId && !this.#isActivelyRunning(state, parked);
+    if (!isStillParked) return false;
+
+    parked.gaveThreadTo = runId;
+    state.activeThreadRunIds.set(key, runId);
+    state.activeThreadStreamIds.delete(key);
+    state.threadKeysByRunId.set(runId, key);
+    return true;
   }
 
   /** For a run that ended here, while storage may not know yet. A call from inside the run can't wait for that. */
