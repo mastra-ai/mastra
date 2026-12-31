@@ -37,6 +37,7 @@ import {
 import type { RunHookEvent, RunHookUsage } from '../../run-hooks';
 import type { SaveQueueManager } from '../../save-queue';
 import { undoSavedResponseMessages } from '../../save-queue/undo-saved-response-messages';
+import type { StoredPlainRun } from '../../thread-hold/stored-plain-run';
 import { agentThreadStreamRuntime } from '../../thread-stream-runtime';
 import { getModelOutputForTripwire } from '../../trip-wire';
 import type { AgentMethodType } from '../../types';
@@ -68,6 +69,7 @@ interface MapResultsStepOptions<OUTPUT = undefined> {
   methodType: AgentMethodType;
   saveQueueManager?: SaveQueueManager;
   authorizeMemory: (permission: MastraFGAPermissionInput, threadId: string) => Promise<void>;
+  storedRun?: StoredPlainRun;
   runScope: PrepareStreamRunScope<OUTPUT>;
   /** The usage a resumed run had counted before it suspended, from its saved stream state. */
   resumedUsage?: RunHookUsage;
@@ -89,6 +91,7 @@ export function createMapResultsStep<OUTPUT = undefined>({
   methodType,
   saveQueueManager,
   authorizeMemory,
+  storedRun,
   runScope,
   resumedUsage,
 }: MapResultsStepOptions<OUTPUT>): Step<
@@ -718,7 +721,10 @@ export function createMapResultsStep<OUTPUT = undefined>({
         abortSignal: options.abortSignal,
         stepOwner: options.stepOwner,
         whileSavingReply: <T>(save: () => Promise<T>) =>
-          agentThreadStreamRuntime.whileSavingReply(options.stepOwner as AbortSignal | undefined, save),
+          agentThreadStreamRuntime.whileSavingReply(options.stepOwner as AbortSignal | undefined, () =>
+            storedRun ? storedRun.whileSavingReply(save) : save(),
+          ),
+        ...(storedRun && { releaseThread: (outcome: 'ended' | 'parked') => storedRun.release(outcome) }),
       },
       activeTools: options.activeTools,
       structuredOutput: options.structuredOutput,

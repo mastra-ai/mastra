@@ -17,6 +17,7 @@ import { DurableStepIds } from '../../agent/durable/constants';
 import { agentThreadStreamRuntime } from '../../agent/thread-stream-runtime';
 import { InMemoryServerCache } from '../../cache';
 import { EventEmitterPubSub } from '../../events';
+import { AGENTIC_LOOP_WORKFLOW_ID } from '../../loop/loop-builder';
 import { Mastra } from '../../mastra';
 import { MockMemory } from '../../memory/mock';
 import { RequestContext } from '../../request-context';
@@ -662,19 +663,17 @@ describe.each(['plain', 'native evented'] as const)('Auto-approve persistence (%
         await vi.waitFor(async () => expect(await memory.getThreadById({ threadId: id })).toBeTruthy(), {
           timeout: 10_000,
         });
-        if (engine === 'native evented') {
-          // The rebuilt host below is on another bus, so its message waits for a run still executing on this one.
-          // Parked on the tool's approval, the run leaves the next turn to the message.
-          const workflows = (await env.storage.getStore('workflows'))!;
-          await vi.waitFor(
-            async () =>
-              expect(
-                (await workflows.loadWorkflowSnapshot({ workflowName: DurableStepIds.AGENTIC_LOOP, runId: run.runId! }))
-                  ?.status,
-              ).toBe('suspended'),
-            { timeout: 10_000 },
-          );
-        }
+        // The rebuilt host below is on another bus, so its message waits for a run still executing on this one.
+        // Parked on the tool's approval, the run leaves the next turn to the message.
+        const workflowName = engine === 'plain' ? AGENTIC_LOOP_WORKFLOW_ID : DurableStepIds.AGENTIC_LOOP;
+        const workflows = (await env.storage.getStore('workflows'))!;
+        await vi.waitFor(
+          async () =>
+            expect((await workflows.loadWorkflowSnapshot({ workflowName, runId: run.runId! }))?.status).toBe(
+              'suspended',
+            ),
+          { timeout: 10_000 },
+        );
       }
 
       const stored = await memory.getThreadById({ threadId });

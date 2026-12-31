@@ -1,0 +1,638 @@
+/**
+ * Plain agents on a thread that storage holds: one reply at a time, in order, on one server or several. The servers of
+ * a test share one storage and one event bus, as replicas on Postgres and Redis do.
+ */
+import { EventEmitter } from 'node:events';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod/v4';
+import { EventEmitterPubSub } from '../../events/event-emitter';
+import { Mastra } from '../../mastra';
+import { MockMemory } from '../../memory/mock';
+import type { InputProcessor } from '../../processors';
+import { InMemoryStore } from '../../storage/mock';
+import { MastraLanguageModelV2Mock, simulateReadableStream } from '../../test-utils/llm-mock';
+import { createTool } from '../../tools';
+import { Agent } from '../agent';
+import type { AgentConfig } from '../types';
+
+const memory = { thread: 'shared-thread', resource: 'team' };
+const target = { threadId: memory.thread, resourceId: memory.resource };
+/** Shorter than the 15 s after which a waiting turn looks at the thread without having heard of anything. */
+const SOON = { timeout: 8_000 };
+
+const instances: Mastra[] = [];
+afterEach(async () => {
+  vi.restoreAllMocks();
+  for (const mastra of instances.splice(0)) await mastra.shutdown().catch(() => {});
+});
+
+/** Stays in this process, but says it reaches others, as Redis does. */
+class ReplicaBus extends EventEmitterPubSub {
+  override get deliversAcrossProcesses() {
+    return true;
+  }
+}
+
+/** Storage that looks shared between servers. A real in-memory store never is. */
+function sharedStorage() {
+  const storage = new InMemoryStore();
+  Object.defineProperty(storage.stores.memory, '__inMemoryDb', { value: undefined });
+  Object.defineProperty(storage.stores.memory, 'pendingSignalsSharedAcrossProcesses', { value: true });
+  Object.defineProperty(storage.stores.workflows, '__inMemoryDb', { value: undefined });
+  return storage;
+}
+
+/** One conversation. Every server started for it runs the same agent. */
+class Conversation {
+  /** Each model call, as "<server>: <what the user asked last>". */
+  readonly calls: string[] = [];
+  readonly prompts: string[] = [];
+  readonly buses: ReplicaBus[] = [];
+  readonly #events = new EventEmitter();
+  readonly #gates = new Map<string, Promise<void>>();
+
+  readonly storage = sharedStorage();
+
+  /** Keeps the model busy with the message `asked` until the returned function is called. */
+  hold(asked: string) {
+    let release!: () => void;
+    this.#gates.set(asked, new Promise<void>(resolve => (release = resolve)));
+    return release;
+  }
+
+  /**
+   * The model answers "reply to X" to a message "X", calls the tool `pay` first when X starts with "pay", and fails
+   * when X is "fail".
+   */
+  server(label: string, config: Partial<AgentConfig<any, any, any>> = {}) {
+    const usage = { inputTokens: 1, outputTokens: 1, totalTokens: 2 };
+    /** What `generate()` calls. */
+    const doGenerate = async (options: Parameters<typeof doStream>[0]) => {
+      const content: unknown[] = [];
+      let finishReason = 'stop';
+      for await (const chunk of (await doStream(options)).stream as AsyncIterable<any>) {
+        if (chunk.type === 'text-delta') content.push({ type: 'text', text: chunk.delta });
+        if (chunk.type === 'tool-call') content.push(chunk);
+        if (chunk.type === 'finish') finishReason = chunk.finishReason;
+      }
+      return { content, finishReason, usage, warnings: [], rawCall: { rawPrompt: null, rawSettings: {} } };
+    };
+    const doStream = async ({ prompt }: { prompt: { role: string; content: unknown }[] }) => {
+      const users = prompt.filter(message => message.role === 'user');
+      const asked = JSON.stringify(users.at(-1)?.content).match(/"text":"([^"]*)"/)![1]!;
+      const pays = asked.startsWith('pay') && prompt.at(-1)?.role !== 'tool';
+      this.calls.push(`${label}: ${asked}`);
+      this.prompts.push(JSON.stringify(prompt));
+      if (asked === 'fail') throw new Error('model down');
+      const toolCall = { type: 'tool-call', toolCallId: `call-${asked}`, toolName: 'pay', input: '{}' };
+      const text = [
+        { type: 'text-start', id: 't' },
+        { type: 'text-delta', id: 't', delta: `reply to ${asked}` },
+        { type: 'text-end', id: 't' },
+      ];
+      const gate = this.#gates.get(asked);
+      const chunks = [
+        { type: 'stream-start', warnings: [] },
+        ...(pays ? [toolCall] : text),
+        { type: 'finish', finishReason: pays ? 'tool-calls' : 'stop', usage },
+      ];
+      const stream = simulateReadableStream({ chunks }).pipeThrough(
+        new TransformStream({
+          async transform(chunk: { type: string }, controller) {
+            if (chunk.type === 'finish') await gate;
+            controller.enqueue(chunk);
+          },
+        }),
+      );
+      return { rawCall: { rawPrompt: null, rawSettings: {} }, warnings: [], stream };
+    };
+    const pay = createTool({
+      id: 'pay',
+      description: 'pay',
+      inputSchema: z.object({}),
+      requireApproval: true,
+      execute: async () => ({ paid: true }),
+    });
+    const agent = new Agent({
+      id: 'support',
+      name: 'support',
+      instructions: 'Answer.',
+      model: new MastraLanguageModelV2Mock({ doStream, doGenerate } as never),
+      tools: { pay },
+      memory: new MockMemory({ storage: this.storage, options: { lastMessages: 20 } }),
+      ...config,
+    });
+    const pubsub = new ReplicaBus(this.#events);
+    this.buses.push(pubsub);
+    const mastra = new Mastra({ logger: false, agents: { support: agent }, storage: this.storage, pubsub });
+    instances.push(mastra);
+    return mastra.getAgent('support');
+  }
+
+  async holder() {
+    return (await this.storage.getStore('memory'))!.getSignalRun({ threadId: memory.thread });
+  }
+
+  async isClaimed(runId: string) {
+    return (await (await this.storage.getStore('workflows'))!.getRunOwnership({ runId }))?.live === true;
+  }
+
+  async savedTexts() {
+    const { messages } = await (await this.storage.getStore('memory'))!.listMessages({ threadId: memory.thread });
+    return messages.map(message => message.content.parts.map(part => (part.type === 'text' ? part.text : '')).join(''));
+  }
+
+  async waitUntilAsked(call: string) {
+    await expect.poll(() => this.calls, SOON).toContain(call);
+  }
+}
+
+type Reply = Awaited<ReturnType<Agent['stream']>>;
+
+async function readAll(reply: Reply) {
+  let text = '';
+  for await (const chunk of reply.fullStream) if (chunk.type === 'text-delta') text += chunk.payload.text;
+  return text;
+}
+
+/** Sends a message whose reply stops at the approval of `pay`. */
+async function askToPay(agent: Agent<any, any, any>, message = 'pay') {
+  const reply = await agent.stream(message, { memory });
+  await readAll(reply);
+  return { runId: reply.runId, toolCallId: `call-${message}`, memory };
+}
+
+describe('replies of plain agents on several servers', () => {
+  it('come one after the other, each with the reply before it in its prompt, and never take the thread lease', async () => {
+    const chat = new Conversation();
+    const [a, b] = [chat.server('A'), chat.server('B')];
+    const leases = chat.buses.flatMap(bus => [vi.spyOn(bus, 'acquireLease'), vi.spyOn(bus, 'transferLease')]);
+    const finishFirst = chat.hold('first');
+
+    const first = readAll(await a.stream('first', { memory }));
+    const second = b.stream('second', { memory }).then(readAll);
+    const third = b.generate('third', { memory });
+    await chat.waitUntilAsked('A: first');
+    finishFirst();
+
+    expect(await Promise.all([first, second])).toEqual(['reply to first', 'reply to second']);
+    expect((await third).text).toBe('reply to third');
+    expect(chat.calls).toEqual(['A: first', 'B: second', 'B: third']);
+    expect(chat.prompts[1]).toContain('reply to first');
+    expect(chat.prompts[2]).toContain('reply to second');
+    const threadKey = `${memory.resource}\u0000${memory.thread}`;
+    expect(leases.flatMap(lease => lease.mock.calls).filter(([key]) => key === threadKey)).toEqual([]);
+  }, 30_000);
+
+  // A serverless platform stops the process as soon as the response ended. A thread that is still taken then makes the
+  // next message wait 15 s.
+  it('have given the thread back when their caller sees the end, and their claim when it stops at an approval', async () => {
+    const chat = new Conversation();
+    const a = chat.server('A');
+    const seen: unknown[] = [];
+    chat.hold('stopped');
+
+    for (const message of ['hello', 'stopped', 'pay']) {
+      const stop = new AbortController();
+      const reply = await a.stream(message, { memory, abortSignal: stop.signal });
+      if (message === 'stopped') void chat.waitUntilAsked('A: stopped').then(() => stop.abort());
+      const reader = reply.fullStream.getReader();
+      let last = '';
+      for (let part = await reader.read(); !part.done; part = await reader.read()) last = part.value.type;
+      const holdsThread = (await chat.holder()) === reply.runId;
+      seen.push({ last, holdsThread, isClaimed: await chat.isClaimed(reply.runId) });
+    }
+
+    expect(seen).toEqual([
+      { last: 'finish', holdsThread: false, isClaimed: false },
+      { last: 'finish', holdsThread: false, isClaimed: false },
+      { last: 'tool-call-approval', holdsThread: true, isClaimed: false },
+    ]);
+  });
+
+  it('read a message that another server sends them, once, and save it before their next words', async () => {
+    const chat = new Conversation();
+    const [a, b] = [chat.server('A'), chat.server('B')];
+    const finishFirst = chat.hold('first');
+
+    const first = readAll(await a.stream('first', { memory }));
+    await chat.waitUntilAsked('A: first');
+    expect(await b.sendMessage('and this', target).accepted).toMatchObject({ action: 'deliver' });
+    finishFirst();
+    await first;
+
+    expect(chat.calls).toEqual(['A: first', 'A: and this']);
+    expect(await chat.savedTexts()).toEqual(['first', 'reply to first', 'and this', 'reply to and this']);
+    expect(await chat.holder()).toBeNull();
+  }, 30_000);
+
+  it('are visible on another server while they are written, also from a read-only call', async () => {
+    const chat = new Conversation();
+    const [a, b] = [chat.server('A'), chat.server('B')];
+    await readAll(await a.stream('hello', { memory }));
+    const subscription = await b.subscribeToThread(target);
+    let live = '';
+    void (async () => {
+      for await (const chunk of subscription.stream) if (chunk.type === 'text-delta') live += chunk.payload.text;
+    })();
+    const finish = chat.hold('peek');
+
+    const reply = await a.stream('peek', { memory: { ...memory, options: { readOnly: true } } });
+    const reading = readAll(reply);
+    // The call is still running.
+    await expect.poll(() => live, SOON).toContain('reply to peek');
+    expect(await chat.holder()).toBeNull();
+    finish();
+    await reading;
+    subscription.unsubscribe();
+  }, 30_000);
+
+  it('start with the working memory that the reply before them saved on the thread', async () => {
+    const chat = new Conversation();
+    const store = (await chat.storage.getStore('memory'))!;
+    const seen: unknown[] = [];
+    const readsThread: InputProcessor = {
+      id: 'reads-thread',
+      processInput: async ({ messages, requestContext }) => {
+        seen.push((requestContext?.get('MastraMemory') as any).thread.metadata?.workingMemory);
+        return messages;
+      },
+    };
+    const [a, b] = [chat.server('A'), chat.server('B', { inputProcessors: [readsThread] })];
+    const finishFirst = chat.hold('first');
+    const first = readAll(await a.stream('first', { memory }));
+    await chat.waitUntilAsked('A: first');
+
+    const second = b.stream('second', { memory }).then(readAll);
+    await new Promise(resolve => setTimeout(resolve, 200));
+    await store.updateThread({ id: memory.thread, title: '', metadata: { workingMemory: 'likes tea' } });
+    finishFirst();
+    await Promise.all([first, second]);
+
+    expect(seen).toEqual(['likes tea']);
+  }, 30_000);
+
+  it('stop when their claim is lost, because another server may answer on the thread then', async () => {
+    const chat = new Conversation();
+    const a = chat.server('A');
+    chat.hold('first');
+    const reply = await a.stream('first', { memory });
+    await chat.waitUntilAsked('A: first');
+
+    const { runId } = reply;
+    const other = { runId, ownerId: 'other' };
+    const workflows = (await chat.storage.getStore('workflows'))!;
+    const claim = await workflows.claimRunOwnership({ ...other, leaseMs: 60_000, force: true });
+    const store = (await chat.storage.getStore('memory'))!;
+    await store.raiseRunFence({ ...other, generation: claim.record!.generation });
+
+    // Found out by the next renewal, after 5 s.
+    await expect(readAll(reply)).rejects.toThrow(`Rejected saveMessages for run ${runId}`);
+    expect(await chat.savedTexts()).not.toContain('reply to first');
+  }, 30_000);
+});
+
+// Suggestions and summaries are often made this way. The running reply may wait for the call, so the call can't wait for
+// the thread.
+describe('a reply that a callback of the running reply starts', () => {
+  it.each([
+    ['onFinish', 'first', 'awaits'],
+    ['onFinish', 'first', 'does not await'],
+    ['onError', 'fail', 'awaits'],
+    ['onError', 'fail', 'does not await'],
+  ] as const)(
+    'is answered when it comes from %s of "%s", which %s it',
+    async (callback, message, mode) => {
+      const chat = new Conversation();
+      const a = chat.server('A');
+      let followUp: Promise<string> | undefined;
+      const start = () => {
+        followUp ??= a.stream('follow-up', { memory }).then(readAll);
+        return mode === 'awaits' ? followUp.then(() => {}) : undefined;
+      };
+
+      const reply = await a.stream(message, { memory, modelSettings: { maxRetries: 0 }, [callback]: start });
+      await readAll(reply).catch(() => {});
+
+      await expect.poll(() => followUp, SOON).toBeDefined();
+      expect(await followUp).toBe('reply to follow-up');
+      await expect.poll(() => chat.holder(), SOON).toBeNull();
+    },
+    30_000,
+  );
+
+  it('goes first, while a message that comes from elsewhere at that moment waits for the callback', async () => {
+    const chat = new Conversation();
+    const a = chat.server('A');
+    let finishCallback!: () => void;
+    const callback = new Promise<void>(resolve => (finishCallback = resolve));
+    let isInCallback = false;
+    const onFinish = () => {
+      isInCallback = true;
+      return callback;
+    };
+    const first = readAll(await a.stream('first', { memory, onFinish }));
+    await expect.poll(() => isInCallback, SOON).toBe(true);
+
+    const finishSecond = chat.hold('second');
+    const second = a.stream('second', { memory });
+    await new Promise(resolve => setTimeout(resolve, 200));
+    expect(chat.calls).toEqual(['A: first']);
+    finishCallback();
+
+    expect(await first).toBe('reply to first');
+    const reply = await second;
+    expect(await chat.holder()).toBe(reply.runId);
+    finishSecond();
+    expect(await readAll(reply)).toBe('reply to second');
+  }, 30_000);
+});
+
+describe('a plain reply that waits for an approval', () => {
+  // #31494: both later replies started at once, and approving one of them failed.
+  it('lets the next replies run one at a time, and every approval still works', async () => {
+    const chat = new Conversation();
+    // Both later replies stop waiting at the same moment, and prepare for a while before they start.
+    const instructions = async () => {
+      await new Promise(resolve => setTimeout(resolve, 30));
+      return 'Answer.';
+    };
+    const agent = chat.server('A', { instructions });
+    const finishA = chat.hold('pay A');
+    const finishLater = [chat.hold('pay B'), chat.hold('pay C')];
+
+    const a = askToPay(agent, 'pay A');
+    await chat.waitUntilAsked('A: pay A');
+    const [b, c] = [askToPay(agent, 'pay B'), askToPay(agent, 'pay C')];
+    await new Promise(resolve => setTimeout(resolve, 200));
+    finishA();
+    await expect.poll(() => chat.calls.length, SOON).toBe(2);
+    await new Promise(resolve => setTimeout(resolve, 200));
+    expect(chat.calls).toHaveLength(2);
+    for (const finish of finishLater) finish();
+    const parked = await Promise.all([a, b, c]);
+
+    for (const { runId, toolCallId } of parked.reverse()) {
+      const text = await readAll(await agent.approveToolCall({ runId, toolCallId, memory }));
+      expect(text).toBe(`reply to ${toolCallId.slice('call-'.length)}`);
+    }
+    expect(await chat.holder()).toBeNull();
+    const workflows = (await chat.storage.getStore('workflows'))!;
+    expect((await workflows.listWorkflowRuns()).runs).toEqual([]);
+  }, 30_000);
+
+  it('gives its thread at once to a turn that waits on another server', async () => {
+    const chat = new Conversation();
+    const [a, b] = [chat.server('A'), chat.server('B')];
+    const park = chat.hold('pay');
+    const paying = askToPay(a);
+    await chat.waitUntilAsked('A: pay');
+
+    const next = b.stream('next', { memory });
+    await new Promise(resolve => setTimeout(resolve, 200));
+    park();
+    await paying;
+
+    await chat.waitUntilAsked('B: next');
+    expect(await readAll(await next)).toBe('reply to next');
+  }, 30_000);
+
+  it.each(['approveToolCall', 'approveToolCallGenerate'] as const)(
+    'continues on another server with %s, and a message queued behind it is answered after it',
+    async approve => {
+      const chat = new Conversation();
+      const [a, b] = [chat.server('A'), chat.server('B')];
+      const parked = await askToPay(a);
+      await b.queueMessage('later', target).accepted;
+      expect(chat.calls).toEqual(['A: pay']);
+
+      if (approve === 'approveToolCall') await readAll(await b.approveToolCall(parked));
+      else expect((await b.approveToolCallGenerate(parked)).text).toBe('reply to pay');
+      expect(chat.calls.slice(0, 2)).toEqual(['A: pay', 'B: pay']);
+      if (approve === 'approveToolCallGenerate') {
+        // As before: nothing announces the end of such a run, so the next message starts the queued one.
+        expect(await chat.holder()).toBeNull();
+        await b.queueMessage('last', target).accepted;
+      }
+
+      await expect.poll(() => chat.calls[2], SOON).toMatch(/later$/);
+    },
+    30_000,
+  );
+
+  it.each(['approveToolCall', 'approveToolCallGenerate'] as const)(
+    'gives its thread at once to a turn that waits on another server while %s runs',
+    async approve => {
+      const chat = new Conversation();
+      const [a, b] = [chat.server('A'), chat.server('B')];
+      const parked = await askToPay(a);
+      const finish = chat.hold('pay');
+      const approved = approve === 'approveToolCall' ? a[approve](parked).then(readAll) : a[approve](parked);
+      await expect.poll(() => chat.calls, SOON).toEqual(['A: pay', 'A: pay']);
+
+      const next = b.stream('next', { memory });
+      await new Promise(resolve => setTimeout(resolve, 200));
+      expect(chat.calls).toHaveLength(2);
+      finish();
+      await approved;
+
+      await chat.waitUntilAsked('B: next');
+      await readAll(await next);
+    },
+    30_000,
+  );
+
+  it('refuses a second approval at once with the error callers know, while the first one runs', async () => {
+    const chat = new Conversation();
+    const [a, b] = [chat.server('A'), chat.server('B')];
+    const parked = await askToPay(a);
+    const finish = chat.hold('pay');
+
+    const [first, second] = [a.approveToolCall(parked), b.approveToolCall(parked)];
+    const refused = await Promise.any(
+      [first, second].map(approval =>
+        approval.then(
+          () => Promise.reject(),
+          e => e,
+        ),
+      ),
+    );
+
+    expect(refused).toMatchObject({ id: 'AGENT_RESUME_ALREADY_CLAIMED' });
+    finish();
+    const [approved] = (await Promise.allSettled([first, second])).filter(result => result.status === 'fulfilled');
+    expect(await readAll(approved!.value)).toBe('reply to pay');
+  }, 30_000);
+
+  it('stays approvable when a resume fails to start, and what waits behind it does not pass it', async () => {
+    const chat = new Conversation();
+    let fails = false;
+    const instructions = () => {
+      if (fails) throw new Error('prompt service down');
+      return 'Answer.';
+    };
+    const a = chat.server('A', { instructions });
+    const parked = await askToPay(a);
+    await a.queueMessage('later', target).accepted;
+
+    fails = true;
+    await expect(a.approveToolCall(parked)).rejects.toThrow('prompt service down');
+    expect(await chat.holder()).toBe(parked.runId);
+    expect(await chat.isClaimed(parked.runId)).toBe(false);
+    fails = false;
+
+    expect(await readAll(await a.approveToolCall(parked))).toBe('reply to pay');
+    await expect.poll(() => chat.calls, SOON).toEqual(['A: pay', 'A: pay', 'A: later']);
+  }, 30_000);
+
+  it('that is a question instead is answered by the next message, also after its server restarted', async () => {
+    const chat = new Conversation();
+    const pay = createTool({
+      id: 'pay',
+      description: 'pay',
+      inputSchema: z.object({}),
+      execute: async (_input, context: any) => context.agent.suspend({ question: 'Which card?' }),
+    });
+    const config = { tools: { pay }, defaultOptions: { autoResumeSuspendedTools: true } };
+    await askToPay(chat.server('A', config));
+    await instances[0]!.shutdown();
+
+    const restarted = chat.server('B', config);
+    expect(await restarted.sendMessage('the blue one', target).accepted).toMatchObject({ action: 'wake' });
+
+    await chat.waitUntilAsked('B: the blue one');
+  }, 30_000);
+
+  // Unlike a durable agent's reply, which any agent may pass.
+  it('keeps another agent of the same server waiting', async () => {
+    const chat = new Conversation();
+    const support = chat.server('A');
+    const billing = new Agent({
+      id: 'billing',
+      name: 'billing',
+      instructions: 'Answer.',
+      model: support.__getOverridableFields().model as never,
+      memory: new MockMemory({ storage: chat.storage }),
+    });
+    instances.at(-1)!.addAgent(billing, 'billing');
+    const parked = await askToPay(support);
+
+    const other = billing.stream('bill', { memory }).then(readAll);
+    await new Promise(resolve => setTimeout(resolve, 500));
+    expect(chat.calls).toEqual(['A: pay']);
+
+    await readAll(await support.approveToolCall(parked));
+    await other;
+    expect(chat.calls).toEqual(['A: pay', 'A: pay', 'A: bill']);
+  }, 30_000);
+});
+
+describe('a queued message on the thread of a plain agent', () => {
+  it('that an input processor blocks is tried once', async () => {
+    const chat = new Conversation();
+    let tries = 0;
+    const blocks: InputProcessor = {
+      id: 'blocks',
+      processInput: async ({ messages, abort }) => {
+        if (JSON.stringify(messages).includes('forbidden')) {
+          tries++;
+          abort('blocked');
+        }
+        return messages;
+      },
+    };
+    const a = chat.server('A', { inputProcessors: [blocks] });
+    const finishFirst = chat.hold('first');
+    const first = readAll(await a.stream('first', { memory }));
+    await a.queueMessage('forbidden', target).accepted;
+    await a.queueMessage('fine', target).accepted;
+    finishFirst();
+    await first;
+
+    await chat.waitUntilAsked('A: fine');
+    await expect.poll(() => chat.holder(), SOON).toBeNull();
+    expect(tries).toBe(1);
+    expect(chat.calls).toEqual(['A: first', 'A: fine']);
+  }, 30_000);
+
+  it('that an input processor redacts never reaches the model as it was sent', async () => {
+    const chat = new Conversation();
+    const redacts: InputProcessor = {
+      id: 'redacts',
+      processInput: async ({ messages }) => JSON.parse(JSON.stringify(messages).replaceAll('4111', 'XXXX')),
+    };
+    const a = chat.server('A', { inputProcessors: [redacts] });
+    // The end-of-run check starts a turn with a message that was sent to a reply but came too late for it.
+    const store = (await chat.storage.getStore('memory'))!;
+    const close = store.closeSignalRun.bind(store);
+    vi.spyOn(store, 'closeSignalRun').mockImplementationOnce(async args => {
+      await a.sendMessage('card 4111', target).accepted;
+      return close(args);
+    });
+    await readAll(await a.stream('first', { memory }));
+
+    await chat.waitUntilAsked('A: card XXXX');
+    await expect.poll(() => chat.holder(), SOON).toBeNull();
+    expect(chat.prompts.join()).not.toContain('4111');
+  }, 30_000);
+
+  it('gets its turn when the reply before it could not start', async () => {
+    const chat = new Conversation();
+    const failsOnce: InputProcessor = {
+      id: 'fails',
+      processInput: async ({ messages }) => {
+        if (JSON.stringify(messages).includes('broken')) throw new Error('could not start');
+        return messages;
+      },
+    };
+    const [a, b] = [chat.server('A', { inputProcessors: [failsOnce] }), chat.server('B')];
+    const waitingFor = chat.hold('first');
+    const first = readAll(await b.stream('first', { memory }));
+    const broken = a.stream('broken', { memory });
+    await b.queueMessage('queued', target).accepted;
+    waitingFor();
+    await first;
+
+    await expect(broken).rejects.toThrow('Input processor error');
+    await expect.poll(() => chat.calls, SOON).toEqual(['B: first', 'B: queued']);
+  }, 30_000);
+
+  // A webhook that got no answer in time sends its message again, and a load balancer picks another server.
+  it('sent again to another server while its first copy waits is answered once, and both senders are told so', async () => {
+    const chat = new Conversation();
+    const [a, b] = [chat.server('A'), chat.server('B')];
+    const message = { id: 'webhook-1', type: 'user' as const, contents: 'hook' };
+    const finishFirst = chat.hold('first');
+    await readAll(await a.stream('hello', { memory }));
+    // Server A starts a reply right after server B saw a free thread, so the turn B starts has to wait.
+    const store = (await chat.storage.getStore('memory'))!;
+    const getSignalRun = store.getSignalRun.bind(store);
+    vi.spyOn(store, 'getSignalRun').mockImplementationOnce(async args => {
+      const holder = await getSignalRun(args);
+      void readAll(await a.stream('first', { memory }));
+      return holder;
+    });
+
+    const firstCopy = b.sendSignal(message, target).accepted;
+    await chat.waitUntilAsked('A: first');
+    await new Promise(resolve => setTimeout(resolve, 200));
+    const secondCopy = await a.sendSignal(message, target).accepted;
+    finishFirst();
+
+    expect(secondCopy).toMatchObject({ action: 'deliver' });
+    expect(await firstCopy).toEqual(secondCopy);
+    await expect.poll(() => chat.holder(), SOON).toBeNull();
+    expect(chat.calls).toEqual(['A: hello', 'A: first', 'A: hook']);
+  }, 30_000);
+});
+
+// Inngest runs a plain agent itself and keeps its threads through the lease, so nothing on them may use storage.
+it('an agent that another package runs keeps the thread lease', async () => {
+  const chat = new Conversation();
+  const agent = chat.server('A');
+  expect(await agent.__findThreadStore()).toBeDefined();
+
+  agent.__setThreadRuntimeAgent({ id: 'support' } as never);
+
+  expect(await agent.__findThreadStore()).toBeUndefined();
+});

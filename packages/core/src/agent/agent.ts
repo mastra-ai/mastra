@@ -394,6 +394,7 @@ import {
 } from './suspended-run-snapshot';
 import { CallMemory } from './thread-hold/call-memory';
 import { LeaseThreadHold } from './thread-hold/lease-thread-hold';
+import { StoredPlainRun } from './thread-hold/stored-plain-run';
 import type { PickedThreadHold, ThreadEntry, ThreadHold, ThreadHoldOptions } from './thread-hold/thread-hold';
 import type { ActiveThreadRun, AgentThreadRunRegistration } from './thread-stream-runtime';
 import { agentThreadStreamRuntime, AgentThreadLeaseConflictError } from './thread-stream-runtime';
@@ -608,6 +609,21 @@ function createLocalRequestReader(runId: string, entry: RunRegistryEntry, mastra
 
 type DurableAgentResumeOptions<OUTPUT = undefined> = DurableAgentStreamOptions<OUTPUT> & {
   toolCallId?: string;
+};
+
+interface PlainRunThread {
+  runId: string;
+  threadId: string | undefined;
+  resourceId: string | undefined;
+  requestContext: RequestContext;
+  /** Set when it was resolved already. */
+  memory?: MastraMemory;
+}
+
+/** What a plain run's start and its execution share. `stored` is set once the run is claimed. */
+type PlainRunInternals = {
+  _threadStreamPubSub?: PubSub;
+  _plainRun?: { stored?: StoredPlainRun; isInsideThreadRun?: boolean };
 };
 
 export type MastraLLM = MastraLLMV1 | MastraLLMVNext;
@@ -2316,7 +2332,11 @@ export class Agent<
 
   /** @internal The memory store that can hold this agent's threads. `undefined` when its runs take the lease. */
   __findThreadStore(callMemory = new CallMemory(this, undefined)): AdmissionAnswer {
-    if (!this.#mastra || !this.#engine().durable) return undefined;
+    if (!this.#mastra) return undefined;
+
+    // Another package runs this agent, such as Inngest. Its runs take the lease, so everything on their threads does.
+    const runsElsewhere = this.#getThreadRuntimeAgent() !== this;
+    if (runsElsewhere) return undefined;
 
     return this.#threadStores.find({
       mastra: this.#mastra,
@@ -9288,16 +9308,24 @@ export class Agent<
     resumeData: unknown;
     recoverClaimedAt?: number;
     method: string;
+    /** Stays parked when the claim fails. */
+    storedRun: StoredPlainRun | undefined;
   }): Promise<AgentLoopResumeClaim> {
+    const { storedRun, ...resume } = args;
     const engine = this.#plainEngine();
-    const workflowsStore = await engine.workflowsStore(this.#mastra);
-    // The run may have been aborted while the snapshot was loading or validating; recheck with no await before claiming.
-    engine.assertNotAborted(this.getPubSub(), { agentName: this.name, runId: args.runId });
-    return engine.claimSuspendedRun(workflowsStore, {
-      ...args,
-      agentName: this.name,
-      logger: this.logger,
-    });
+    try {
+      const workflowsStore = await engine.workflowsStore(this.#mastra);
+      // The run may have been aborted while the snapshot was loading or validating; recheck with no await before claiming.
+      engine.assertNotAborted(this.getPubSub(), { agentName: this.name, runId: args.runId });
+      return await engine.claimSuspendedRun(workflowsStore, {
+        ...resume,
+        agentName: this.name,
+        logger: this.logger,
+      });
+    } catch (error) {
+      await storedRun?.releaseUnregistered('parked');
+      throw error;
+    }
   }
 
   /**
@@ -9478,8 +9506,9 @@ export class Agent<
     methodType,
     resumeContext,
     _threadStreamPubSub,
+    _plainRun,
     ...options
-  }: InnerAgentExecutionOptions<OUTPUT> & { _threadStreamPubSub?: PubSub }) {
+  }: InnerAgentExecutionOptions<OUTPUT> & PlainRunInternals) {
     const threadStreamPubSub = _threadStreamPubSub ?? this.getPubSub();
     const existingSnapshot = resumeContext?.snapshot;
     const snapshotMemoryInfo = getSnapshotMemoryInfo(existingSnapshot);
@@ -9535,9 +9564,10 @@ export class Agent<
           methodType,
           resumeContext,
           _threadStreamPubSub,
+          _plainRun,
           ...options,
           requestContext,
-        } as unknown as InnerAgentExecutionOptions<OUTPUT> & { _threadStreamPubSub?: PubSub });
+        } as unknown as InnerAgentExecutionOptions<OUTPUT> & PlainRunInternals);
         return delegated as never;
       }
     }
@@ -9719,6 +9749,14 @@ export class Agent<
     });
 
     const memory = await this.getMemory({ requestContext });
+    if (_plainRun && !isResume) {
+      _plainRun.stored = await this.#claimStoredRun(
+        { runId, threadId: threadFromArgs?.id, resourceId, requestContext, memory },
+        { messages: options.messages, abortSignal: options.abortSignal, needsThread: !_plainRun.isInsideThreadRun },
+      );
+    }
+    const storedRun = _plainRun?.stored;
+
     // Reuse early workspace (resolved earlier for browser context) to avoid
     // duplicate factory resolution which could create different instances
     const workspace = earlyWorkspace;
@@ -9813,14 +9851,17 @@ export class Agent<
       abortSignal: options.abortSignal,
     });
 
+    // The loop runs under the publisher's signal so a stop request from another reader can reach it. The run's step
+    // bookkeeping stays on the signal the runtime prepared, or a lease retake would read the run as idle.
+    const publisherSignal = streamPublisher ? streamPublisher.abortSignal : options.abortSignal;
+    const loopSignal = storedRun ? storedRun.abortSignalWith(publisherSignal) : publisherSignal;
+
     // Create the workflow with all necessary context
     const executionWorkflow = createPrepareStreamWorkflow<OUTPUT>({
       capabilities: capabilities as AgentCapabilities,
-      // The loop runs under the publisher's signal so a stop request from another reader can reach it. The run's step
-      // bookkeeping stays on the signal the runtime prepared, or a lease retake would read the run as idle.
       options: {
         ...options,
-        ...(streamPublisher ? { abortSignal: streamPublisher.abortSignal } : {}),
+        ...(loopSignal ? { abortSignal: loopSignal } : {}),
         stepOwner: options.abortSignal,
         methodType,
       } as any,
@@ -9868,9 +9909,12 @@ export class Agent<
           }),
       skipBgTaskWait: options._skipBgTaskWait,
       drainPendingSignals: (runId, scope) =>
-        agentThreadStreamRuntime.drainPendingSignals(runId, threadStreamPubSub, scope),
+        storedRun
+          ? storedRun.takeSignals(scope)
+          : agentThreadStreamRuntime.drainPendingSignals(runId, threadStreamPubSub, scope),
       subscribePendingSignals: (runId, listener) =>
         agentThreadStreamRuntime.subscribePendingSignals(runId, listener, threadStreamPubSub),
+      storedRun,
     });
 
     // Register Mastra (if any) on the workflow for storage/observability access.
@@ -9884,7 +9928,9 @@ export class Agent<
     const observabilityContext = createObservabilityContext({ currentSpan: agentSpan });
     try {
       const run = await executionWorkflow.createRun();
-      const result = await run.start({ requestContext, actor: options.actor, ...observabilityContext });
+      const start = () => run.start({ requestContext, actor: options.actor, ...observabilityContext });
+      // Inside the fence, storage refuses what the run still writes once another run has its thread.
+      const result = await (storedRun ? storedRun.fence.run(start) : start());
       // The loop never started, so its publisher would otherwise stay open.
       if (result.status === 'failed') void streamPublisher?.fail(result.error);
       // A step failure surfaces as a resolved 'failed' result, not a rejection.
@@ -10544,7 +10590,7 @@ export class Agent<
         entityId: this.id,
       }),
     );
-    await agentThreadStreamRuntime.waitForCrossAgentThreadRun(
+    const waited = await agentThreadStreamRuntime.waitForCrossAgentThreadRun(
       this as Agent<any, any, any, any>,
       { ...loopOptions, runId: mergedOptions.runId } as AgentExecutionOptions<OUTPUT>,
       threadStreamPubSub,
@@ -10556,6 +10602,12 @@ export class Agent<
       () => this.#deleteAbortedSuspendedRun(mergedOptions.runId!),
     );
 
+    const plainRun: NonNullable<PlainRunInternals['_plainRun']> = {
+      // The run on the thread may wait for this one, so this one must not wait for the thread.
+      isInsideThreadRun:
+        waited === undefined && agentThreadStreamRuntime.isInsideThreadRun(loopOptions, threadStreamPubSub),
+    };
+    let isRegistered = false;
     const executeOptions = {
       ...preparedOptions,
       actor,
@@ -10573,7 +10625,8 @@ export class Agent<
       // Use agent's maxProcessorRetries as default, allow options to override
       maxProcessorRetries: mergedOptions.maxProcessorRetries ?? this.#maxProcessorRetries,
       _threadStreamPubSub: threadStreamPubSub,
-    } as unknown as InnerAgentExecutionOptions<OUTPUT> & { _threadStreamPubSub?: PubSub };
+      _plainRun: plainRun,
+    } as unknown as InnerAgentExecutionOptions<OUTPUT> & PlainRunInternals;
 
     try {
       const result = await this.#prepareAndStartPlainWorkflow(executeOptions);
@@ -10607,11 +10660,14 @@ export class Agent<
         });
       }
 
+      // From here the thread runtime gives the thread back when the run ends.
+      isRegistered = true;
       await agentThreadStreamRuntime.registerRun(
         this as Agent<any, any, any, any>,
         result.result,
         preparedOptions as AgentExecutionOptions<OUTPUT>,
         threadStreamPubSub,
+        plainRun.stored?.registration,
       );
 
       if (methodType === 'generate') {
@@ -10621,13 +10677,20 @@ export class Agent<
       }
       return result.result;
     } catch (error) {
+      const { stored } = plainRun;
+      if (stored && !isRegistered) await stored.abandonStart();
+
       // Release the thread reservation taken by waitForCrossAgentThreadRun so
       // a failed setup does not block subsequent runs on this thread.
+      const streamOptions = preparedOptions as AgentExecutionOptions<any>;
+      const failedRun = { agent: this, streamOptions, ...stored?.registration };
+      // A thread already held under this run id belongs to whoever started the run, who also starts what joined it.
+      const startsWhatJoined = stored !== undefined && waited === 'reserved';
       agentThreadStreamRuntime.releaseThreadRunReservation(mergedOptions.runId, threadStreamPubSub, {
-        failedRun: { agent: this, streamOptions: preparedOptions },
+        ...(startsWhatJoined ? { unstartedRun: failedRun } : { failedRun }),
         expectedAbortSignal: preparedOptions.abortSignal,
       });
-      throw error;
+      throw stored?.enterError ?? error;
     }
   }
 
@@ -12881,6 +12944,20 @@ export class Agent<
       runId,
       method,
     });
+    const storedRun = await this.#enterParkedRun(
+      {
+        runId,
+        threadId: resolvedScopes.threadId ?? snapshotMemoryInfo?.threadId,
+        resourceId: resolvedScopes.resourceId ?? snapshotMemoryInfo?.resourceId,
+        requestContext: mergedStreamOptions.requestContext ?? new RequestContext(),
+      },
+      {
+        method,
+        toolCallId,
+        abortSignal: mergedStreamOptions.abortSignal,
+        memoryConfig: mergedStreamOptions.memory?.options,
+      },
+    );
     const resumeClaim = await this.#claimSuspendedAgenticLoopRun({
       snapshot: resumeSnapshot,
       runId,
@@ -12888,8 +12965,10 @@ export class Agent<
       resumeData: resumeWith,
       recoverClaimedAt: intent?.claimedAt,
       method,
+      storedRun,
     });
 
+    let isRegistered = false;
     let preparedOptions: AgentExecutionOptions<OUTPUT> | undefined;
     const threadStreamPubSub = this.getPubSub();
     try {
@@ -12919,12 +12998,15 @@ export class Agent<
 
       // A parked run whose thread lease lapsed must hold it again before it runs: a successor that now holds the
       // thread refuses this resume instead of running beside it, and the run stays parked.
-      await agentThreadStreamRuntime.reacquireParkedRunLease(runId, threadStreamPubSub);
-      await agentThreadStreamRuntime.waitForCrossAgentThreadRun(
-        this as Agent<any, any, any, any>,
-        loopStreamOptions as unknown as AgentExecutionOptions<OUTPUT>,
-        threadStreamPubSub,
-      );
+      // Without a lease, the run waited for its thread above.
+      if (!storedRun) {
+        await agentThreadStreamRuntime.reacquireParkedRunLease(runId, threadStreamPubSub);
+        await agentThreadStreamRuntime.waitForCrossAgentThreadRun(
+          this as Agent<any, any, any, any>,
+          loopStreamOptions as unknown as AgentExecutionOptions<OUTPUT>,
+          threadStreamPubSub,
+        );
+      }
       preparedOptions = agentThreadStreamRuntime.prepareRunOptions(
         { ...loopStreamOptions, actor } as unknown as AgentExecutionOptions<OUTPUT>,
         threadStreamPubSub,
@@ -12952,7 +13034,8 @@ export class Agent<
         // Use agent's maxProcessorRetries as default, allow options to override
         maxProcessorRetries: mergedStreamOptions.maxProcessorRetries ?? this.#maxProcessorRetries,
         _threadStreamPubSub: threadStreamPubSub,
-      } as unknown as InnerAgentExecutionOptions<OUTPUT> & { _threadStreamPubSub?: PubSub });
+        _plainRun: { stored: storedRun },
+      } as unknown as InnerAgentExecutionOptions<OUTPUT> & PlainRunInternals);
 
       if (result.status !== 'success') {
         if (result.status === 'failed') {
@@ -12974,6 +13057,7 @@ export class Agent<
         });
       }
 
+      isRegistered = true;
       await agentThreadStreamRuntime.registerRun(
         this as Agent<any, any, any, any>,
         result.result as unknown as MastraModelOutput<OUTPUT>,
@@ -12984,11 +13068,13 @@ export class Agent<
           autoResumeSuspendedTools: runAutoResume,
         } as AgentExecutionOptions<OUTPUT>,
         threadStreamPubSub,
+        storedRun?.registration,
       );
 
       return result.result as unknown as MastraModelOutput<OUTPUT>;
     } catch (error) {
       await resumeClaim.release();
+      if (!isRegistered) await storedRun?.releaseUnregistered('parked');
       // Release the thread reservation taken by waitForCrossAgentThreadRun so
       // a failed resume does not block subsequent runs on this thread.
       if (preparedOptions) {
@@ -13152,14 +13238,31 @@ export class Agent<
       runId,
       method: 'resumeGenerate',
     });
+    const snapshotMemoryInfo = getSnapshotMemoryInfo(existingSnapshot);
+    const storedRun = await this.#enterParkedRun(
+      {
+        runId,
+        threadId: resolvedScopes.threadId ?? snapshotMemoryInfo?.threadId,
+        resourceId: resolvedScopes.resourceId ?? snapshotMemoryInfo?.resourceId,
+        requestContext: mergedOptions.requestContext ?? new RequestContext(),
+      },
+      {
+        method: 'resumeGenerate',
+        toolCallId: options?.toolCallId,
+        abortSignal: mergedOptions.abortSignal,
+        memoryConfig: mergedOptions.memory?.options,
+      },
+    );
     const resumeClaim = await this.#claimSuspendedAgenticLoopRun({
       snapshot: resumeSnapshot,
       runId,
       toolCallId: options?.toolCallId,
       resumeData,
       method: 'resumeGenerate',
+      storedRun,
     });
 
+    let hasStarted = false;
     let fullOutput: Awaited<ReturnType<MastraModelOutput<OUTPUT>['getFullOutput']>>;
     try {
       const llm = await this.getLLM({
@@ -13192,7 +13295,7 @@ export class Agent<
 
       // A parked run whose thread lease lapsed must hold it again before it runs: a successor that now holds the
       // thread refuses this resume instead of running beside it, and the run stays parked.
-      await agentThreadStreamRuntime.reacquireParkedRunLease(runId, this.getPubSub());
+      if (!storedRun) await agentThreadStreamRuntime.reacquireParkedRunLease(runId, this.getPubSub());
       const result = await this.#prepareAndStartPlainWorkflow({
         ...loopOptions,
         actor,
@@ -13212,7 +13315,8 @@ export class Agent<
         methodType: 'generate',
         // Use agent's maxProcessorRetries as default, allow options to override
         maxProcessorRetries: mergedOptions.maxProcessorRetries ?? this.#maxProcessorRetries,
-      } as unknown as InnerAgentExecutionOptions<OUTPUT> & { _threadStreamPubSub?: PubSub });
+        _plainRun: { stored: storedRun },
+      } as unknown as InnerAgentExecutionOptions<OUTPUT> & PlainRunInternals);
 
       if (result.status !== 'success') {
         if (result.status === 'failed') {
@@ -13243,13 +13347,18 @@ export class Agent<
         });
       }
 
+      hasStarted = true;
       fullOutput = (await result.result.getFullOutput()) as Awaited<
         ReturnType<MastraModelOutput<OUTPUT>['getFullOutput']>
       >;
     } catch (error) {
       await resumeClaim.release();
+      await storedRun?.releaseUnregistered(hasStarted ? 'ended' : 'parked');
       throw error;
     }
+
+    // This run is not registered, so nothing else gives its thread back or tells the turns that wait for it.
+    await storedRun?.releaseUnregistered(fullOutput.finishReason === 'suspended' ? 'parked' : 'ended');
 
     if (fullOutput.error) throw fullOutput.error;
     return fullOutput;
@@ -15648,6 +15757,93 @@ export class Agent<
       logger: this.logger,
       ...options,
     };
+  }
+
+  /** Claims a new plain run when storage can hold its thread. Otherwise the run takes the thread lease. */
+  async #claimStoredRun(
+    { runId, requestContext, memory, ...thread }: PlainRunThread,
+    start: { messages: MessageListInput; abortSignal?: AbortSignal; needsThread: boolean },
+  ): Promise<StoredPlainRun | undefined> {
+    const { messages, abortSignal, needsThread } = start;
+    const hold = await this.#findStoredHold({ requestContext, memory, ...thread });
+    if (!hold) return undefined;
+
+    const fence = await this.#plainEngine().claimRun(runId, this.logger);
+    return this.#createStoredRun(hold, fence, {
+      abortSignal,
+      storedInput: agentThreadStreamRuntime.storedStartInput(runId, this.getPubSub()),
+      wakeSignal: isCreatedAgentSignal(messages) ? messages : undefined,
+      needsThread,
+    });
+  }
+
+  /**
+   * Claims a parked plain run and takes its thread, when storage can hold it. Called before the approval is used up: a
+   * resume that can't have both leaves the run parked.
+   */
+  async #enterParkedRun(
+    { runId, ...thread }: PlainRunThread,
+    resume: { method: string; toolCallId?: string; abortSignal?: AbortSignal; memoryConfig?: MemoryConfigInternal },
+  ): Promise<StoredPlainRun | undefined> {
+    const { method, toolCallId, abortSignal, memoryConfig } = resume;
+    const memory = await this.getMemory({ requestContext: thread.requestContext });
+    const hold = await this.#findStoredHold({ ...thread, memory });
+    if (!hold) return undefined;
+
+    const fence = await this.#plainEngine().claimParkedRun(this.logger, {
+      agentName: this.name,
+      method,
+      runId,
+      toolCallId,
+    });
+    const storedRun = await this.#createStoredRun(hold, fence, { abortSignal });
+    if (withMemoryReadOnlyDefault(memoryConfig, memory)?.readOnly) return storedRun;
+
+    try {
+      await storedRun.enter('resume');
+      return storedRun;
+    } catch (error) {
+      await storedRun.releaseUnregistered('parked');
+      throw error;
+    }
+  }
+
+  async #findStoredHold({
+    threadId,
+    resourceId,
+    requestContext,
+    memory,
+  }: Omit<PlainRunThread, 'runId'>): Promise<ThreadHold | undefined> {
+    if (!threadId || !resourceId) return undefined;
+
+    try {
+      const hold = await this.#threadHold({ threadId, resourceId }, new CallMemory(this, requestContext, memory));
+      return hold.signalsStore ? hold : undefined;
+    } catch {
+      // Storage can't be asked, so the run goes on with the lease, as a message that wakes the agent does.
+      return undefined;
+    }
+  }
+
+  async #createStoredRun(
+    hold: ThreadHold,
+    fence: ExecutionFence,
+    {
+      needsThread = true,
+      ...options
+    }: Pick<EnteringRun, 'abortSignal' | 'storedInput' | 'wakeSignal'> & {
+      needsThread?: boolean;
+    },
+  ): Promise<StoredPlainRun> {
+    const storedRun = new StoredPlainRun(hold, this.#enteringRun(fence, options), this.getPubSub(), needsThread);
+    try {
+      await fence.coverMemory(hold.signalsStore?.store);
+    } catch (error) {
+      await storedRun.release('parked');
+      throw error;
+    }
+
+    return storedRun;
   }
 
   /** Recovers a crashed run that holds a thread. Resolves `false` when it can't be recovered on this server. */

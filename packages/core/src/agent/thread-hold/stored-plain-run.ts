@@ -1,0 +1,151 @@
+import type { PubSub } from '../../events/pubsub';
+import type { ExecutionFence } from '../durable/execution-fence';
+import { claimStoredSignals, CONSUMED_SIGNAL_IDS_KEY } from '../durable/stored-signal-drain';
+import type { EnteringRun, ThreadTurnMode } from '../durable/thread-hold/thread-turn';
+import type { CreatedAgentSignal } from '../signals';
+import type { ThreadSignalsStore } from '../stored-signals';
+import { agentThreadStreamRuntime } from '../thread-stream-runtime';
+import type { ThreadEntry, ThreadHold } from './thread-hold';
+
+/** One run of a plain agent on a thread that storage holds: its run claim, its thread and the stored messages it read. */
+export class StoredPlainRun {
+  #entry?: ThreadEntry;
+  #signalsStore?: ThreadSignalsStore;
+  #consumedIds: string[] = [];
+  #claimLost = new AbortController();
+  /** Why the run did not get its thread. The workflow step that asks for the thread loses the type of an error. */
+  enterError: unknown;
+
+  constructor(
+    private readonly hold: ThreadHold,
+    private readonly run: EnteringRun,
+    private readonly pubsub: PubSub | undefined,
+    /** `false` for a run that the run on the thread started itself. */
+    readonly needsThread: boolean,
+  ) {
+    this.fence.onLost(error => this.#claimLost.abort(error));
+  }
+
+  /** `signal`, which now also stops the run when it loses its claim: another run may have its thread then. */
+  abortSignalWith(signal: AbortSignal | undefined): AbortSignal {
+    return signal ? AbortSignal.any([signal, this.#claimLost.signal]) : this.#claimLost.signal;
+  }
+
+  get fence(): ExecutionFence {
+    return this.run.executionFence;
+  }
+
+  /** Set once the run has its thread. A read-only run never takes it, nor one with `needsThread: false`. */
+  get signalsStore(): ThreadSignalsStore | undefined {
+    return this.#signalsStore;
+  }
+
+  get registration() {
+    return {
+      hold: this.hold,
+      signalsStore: this.#signalsStore,
+      generation: this.fence.generation,
+      threadRelease: { release: () => this.release('ended'), released: this.fence.whenSettled },
+    };
+  }
+
+  /** Resolves once the run has its thread, with whether another run had it first. */
+  async enter(mode: ThreadTurnMode): Promise<boolean> {
+    try {
+      this.#entry = await this.hold.entryFor(this.run, mode);
+      const hadToWait = (await this.#entry?.enter()) ?? false;
+      this.#signalsStore = this.hold.signalsStore;
+      return hadToWait;
+    } catch (error) {
+      this.enterError = error;
+      throw error;
+    }
+  }
+
+  /** The run already has these messages, so reading the stored ones must not return them. */
+  addInput(messageIds: string[]): void {
+    this.#consumedIds.push(...messageIds);
+  }
+
+  /** The messages sent to this run since it last asked. */
+  async takeSignals(scope?: 'pending' | 'pre-run'): Promise<CreatedAgentSignal[]> {
+    const { runId, runFence } = this.fence;
+    const queue = this.#signalsStore;
+    // Messages sent before the run was registered are still in memory, or on their way to storage.
+    const queuedHere = agentThreadStreamRuntime.drainPendingSignals(runId, this.pubsub, scope);
+    // A stopped run leaves them for the next one.
+    const isStopped = this.run.abortSignal?.aborted || agentThreadStreamRuntime.isRunAborted(runId, this.pubsub);
+    if (!queue || isStopped) return queuedHere;
+
+    try {
+      await agentThreadStreamRuntime.storedSignalWritesSettled(queue, this.pubsub);
+      const consumed = this.#consumedIds;
+      const { signals, state } = await claimStoredSignals({
+        queue,
+        runId,
+        consumed,
+        logger: this.run.logger,
+        fence: runFence,
+      });
+      this.#consumedIds = state[CONSUMED_SIGNAL_IDS_KEY];
+      return [...queuedHere, ...signals];
+    } catch (error) {
+      // They stay stored, so the next read gets them.
+      this.run.logger?.warn?.('Could not read the stored messages of a run', { runId, error });
+      return queuedHere;
+    }
+  }
+
+  /** A stop during `save` gives the thread back at once, in case the save hangs. */
+  async whileSavingReply<T>(save: () => Promise<T>): Promise<T> {
+    const { abortSignal } = this.run;
+    const onStop = () => void this.release('ended');
+    abortSignal?.addEventListener('abort', onStop, { once: true });
+    try {
+      return await save();
+    } finally {
+      abortSignal?.removeEventListener('abort', onStop);
+    }
+  }
+
+  /**
+   * Gives up the run claim, and with `ended` also the thread. A parked run keeps its thread until it is resumed or
+   * another run takes over. Only the first call counts.
+   */
+  async release(outcome: 'ended' | 'parked'): Promise<void> {
+    await this.fence.settle(async () => {
+      if (outcome === 'ended') await this.#leaveThread();
+    });
+  }
+
+  async #leaveThread(): Promise<void> {
+    if (!this.#signalsStore) return;
+
+    const { store, threadId } = this.#signalsStore;
+    const { runId, runFence } = this.fence;
+    try {
+      await store.closeSignalRun({ threadId, runId, consumedIds: this.#consumedIds, fence: runFence });
+    } catch (error) {
+      // The next run finds the thread with an ended run and takes it over.
+      this.run.logger?.warn?.('Could not give back the thread of an ended run', { runId, error });
+    }
+  }
+
+  /** For a run that failed before it was registered. A stored message it started with waits again. */
+  async abandonStart(): Promise<void> {
+    await this.fence.settle(async () => {
+      await this.#entry?.leave().catch(error => {
+        this.run.logger?.warn?.('Could not give back the thread of a run that failed to start', { error });
+      });
+    });
+  }
+
+  /** For a resume that is not registered: it failed and leaves the run parked, or it came from `resumeGenerate()`. */
+  async releaseUnregistered(outcome: 'ended' | 'parked'): Promise<void> {
+    await this.release(outcome);
+    await this.#entry?.wakeWaitingTurns().catch(error => {
+      // They look at the thread every 15 s anyway.
+      this.run.logger?.warn?.('Could not tell other servers that a thread is free', { error });
+    });
+  }
+}

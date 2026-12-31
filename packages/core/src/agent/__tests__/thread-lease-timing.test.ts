@@ -1,10 +1,12 @@
 /**
- * Plain agents ask for the thread lease without waiting for anything new first. One extra `await` on the way would let
- * another send slip in between, so the exact number of microtasks is checked. The numbers were measured on `main`.
+ * Plain agents whose storage can't hold a thread ask for the thread lease without waiting for anything new first. One
+ * extra `await` on the way would let another send slip in between, so the exact number of microtasks is checked. The
+ * numbers were measured when every plain agent took the lease. The first call also asks storage what it can do.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { Mastra } from '../../mastra';
 import { MockMemory } from '../../memory/mock';
+import { InMemoryStore } from '../../storage';
 import { Agent } from '../agent';
 import { AgentThreadStreamRuntime } from '../thread-stream-runtime';
 import {
@@ -42,7 +44,9 @@ describe('the thread lease of a plain agent', () => {
   let runtime: AgentThreadStreamRuntime;
   let pubsub: ControlledLeasePubSub;
 
-  beforeEach(() => {
+  beforeEach(async () => {
+    const storage = new InMemoryStore();
+    vi.spyOn(storage.stores.workflows!, 'supportsRunFencing').mockReturnValue(false);
     agent = new Agent({
       id: 'plain',
       name: 'Plain',
@@ -50,7 +54,8 @@ describe('the thread lease of a plain agent', () => {
       model: createTextStreamModel('hi'),
       memory: new MockMemory(),
     });
-    new Mastra({ agents: { plain: agent }, logger: false });
+    new Mastra({ agents: { plain: agent }, logger: false, storage });
+    expect(await agent.__findThreadStore()).toBeUndefined();
     vi.spyOn(agent, 'stream').mockRejectedValue(new Error('no run needed here'));
 
     runtime = new AgentThreadStreamRuntime();
