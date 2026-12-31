@@ -27,8 +27,13 @@ export function finishChunkOf<OUTPUT = undefined>(runId: string, data: AgentFini
 }
 
 /** The `abort` chunk a reader yields before the `finish` of an aborted run. */
-export function abortChunkOf<OUTPUT = undefined>(runId: string): ChunkType<OUTPUT> {
-  return { type: 'abort', runId, from: ChunkFrom.AGENT, payload: {} } as ChunkType<OUTPUT>;
+export function abortChunkOf<OUTPUT = undefined>(runId: string, reason?: string): ChunkType<OUTPUT> {
+  return {
+    type: 'abort',
+    runId,
+    from: ChunkFrom.AGENT,
+    payload: reason === undefined ? {} : { reason },
+  } as ChunkType<OUTPUT>;
 }
 
 /**
@@ -74,7 +79,9 @@ export function threadPartsOfEvent(event: { type: string; runId: string; data: u
     case AgentStreamEventTypes.FINISH: {
       const data = event.data as AgentFinishEventData;
       const finish = finishChunkOf(event.runId, data);
-      return data.stepResult?.reason === 'abort' ? [abortChunkOf(event.runId), finish] : [finish];
+      return data.stepResult?.reason === 'abort'
+        ? [abortChunkOf(event.runId, data.stepResult.abortReason), finish]
+        : [finish];
     }
     case AgentStreamEventTypes.ERROR: {
       const data = event.data as AgentErrorEventData;

@@ -277,6 +277,7 @@ const durableLLMOutputSchema = z.object({
     warnings: z.array(z.any()),
     isContinued: z.boolean(),
     signalPreempted: z.boolean().optional(),
+    abortReason: z.string().optional(),
     totalUsage: z.any().optional(),
     tripwire: z.any().optional(),
     messageId: z.string().optional(),
@@ -1151,6 +1152,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
 
         for (let attempt = 0; attempt <= maxRetries; attempt++) {
           let modelRequestRejected = false;
+          let processorAbortReason: string | undefined;
           lastAttemptUsage = undefined;
           ownership?.throwIfLost();
           request = {};
@@ -1656,6 +1658,10 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                 // Return a bail output with reason: 'tripwire' so the dowhile loop
                 // stops gracefully and emits a proper finish event.
                 if (error instanceof TripWire) {
+                  if (runAbortSignal?.aborted) {
+                    processorAbortReason = error.message;
+                    throw error;
+                  }
                   const tripwire = {
                     reason: error.message,
                     retry: error.options?.retry,
@@ -1836,6 +1842,10 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
               } catch (error) {
                 ownership?.throwIfLost();
                 if (error instanceof TripWire) {
+                  if (runAbortSignal?.aborted) {
+                    processorAbortReason = error.message;
+                    throw error;
+                  }
                   endTripwireSpans(error);
                   logger?.warn?.('Streaming request processor tripwire triggered', {
                     reason: error.message,
@@ -4112,7 +4122,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             // TripWire errors from processLLMRequest / processLLMResponse are
             // guardrail/cache processor decisions, not model failures. They
             // must not be retried or fall back to the next model.
-            if (error instanceof TripWire) {
+            if (error instanceof TripWire && processorAbortReason === undefined) {
               throw error;
             }
 
@@ -4155,6 +4165,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                 toolCalls: [],
                 stepResult: {
                   reason: 'abort' as any,
+                  ...(processorAbortReason !== undefined ? { abortReason: processorAbortReason } : {}),
                   warnings: [],
                   isContinued: false,
                 },

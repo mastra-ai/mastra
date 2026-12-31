@@ -447,6 +447,8 @@ export interface DurableLLMStepOutput {
     warnings: LanguageModelV2CallWarning[];
     isContinued: boolean;
     signalPreempted?: boolean;
+    /** Message from a processor that stopped because the caller cancelled the run. */
+    abortReason?: string;
     logprobs?: LanguageModelV1LogProbs;
     totalUsage?: LanguageModelUsage;
     headers?: Record<string, string>;

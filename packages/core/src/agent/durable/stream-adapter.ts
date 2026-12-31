@@ -942,7 +942,8 @@ export function createDurableAgentStream<OUTPUT = undefined>(
             messageList.add(data.messages.nonUser, 'response');
           }
 
-          if (finishReason === 'abort') safeEnqueue(controller, abortChunkOf<OUTPUT>(runId));
+          if (finishReason === 'abort')
+            safeEnqueue(controller, abortChunkOf<OUTPUT>(runId, data.stepResult.abortReason));
           safeEnqueue(controller, { ...finishChunkOf<OUTPUT>(runId, data), ...logIndex } as ChunkType<OUTPUT>);
           safeClose(controller);
           markTerminated();
