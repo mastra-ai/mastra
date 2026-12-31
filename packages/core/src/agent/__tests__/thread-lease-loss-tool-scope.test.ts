@@ -6,6 +6,9 @@ import { createTool } from '../../tools';
 import { Agent } from '../agent';
 import { agentThreadStreamRuntime } from '../thread-stream-runtime';
 import { ControlledLeasePubSub } from './signals-test-utils';
+import { useThreadLease } from './on-thread-lease';
+
+useThreadLease();
 
 vi.hoisted(() => {
   process.env.MASTRA_AGENT_THREAD_LEASE_TTL_MS = '300';

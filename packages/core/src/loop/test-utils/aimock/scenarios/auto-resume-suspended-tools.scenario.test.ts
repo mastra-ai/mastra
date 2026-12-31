@@ -17,6 +17,7 @@ import {
   useLoopScenarioAimock,
   describeForAllEngines,
 } from '../aimock-scenario';
+import { itOnLease } from '../../../../agent/__tests__/on-thread-lease';
 
 /**
  * Automatic tool resumption with `autoResumeSuspendedTools`.
@@ -1817,11 +1818,13 @@ describeForAllEngines(
       expectWorkflowResumedOnce(seen);
     });
 
-    it('resumes a suspended workflow tool when the reply is sent from another runtime on the thread (#30190)', async () => {
-      const { seen, firstMessage, sendFollowUp, expectReplyHandledOnce } = await createStudioThread({
-        suspendsIn: 'workflow',
-        replyFrom: 'other-runtime',
-      });
+    itOnLease(
+      'resumes a suspended workflow tool when the reply is sent from another runtime on the thread (#30190)',
+      async () => {
+        const { seen, firstMessage, sendFollowUp, expectReplyHandledOnce } = await createStudioThread({
+          suspendsIn: 'workflow',
+          replyFrom: 'other-runtime',
+        });
 
       const first = await firstMessage();
       expect(first.chunks!.some(c => c.type === 'tool-call-suspended')).toBe(true);

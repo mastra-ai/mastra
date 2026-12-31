@@ -17,6 +17,7 @@ import {
   waitForCondition,
   withTimeout,
 } from './signals-test-utils';
+import { itOnLease } from './on-thread-lease';
 
 describe('Agent signals: cross-runtime routing', () => {
   beforeEach(() => {
@@ -292,7 +293,7 @@ describe('Agent signals: cross-runtime routing', () => {
     }
   });
 
-  it('routes active-run signals across runtime instances through PubSub', async () => {
+  itOnLease('routes active-run signals across runtime instances through PubSub', async () => {
     const pubsub = new EventEmitterPubSub();
     const ownerRuntime = new AgentThreadStreamRuntime();
     const senderRuntime = new AgentThreadStreamRuntime();
@@ -386,7 +387,7 @@ describe('Agent signals: cross-runtime routing', () => {
     senderSubscription.unsubscribe();
   });
 
-  it('wakes a new run instead of delivering to a stale remote active run id', async () => {
+  itOnLease('wakes a new run instead of delivering to a stale remote active run id', async () => {
     const pubsub = new EventEmitterPubSub();
     const ownerRuntime = new AgentThreadStreamRuntime();
     const senderRuntime = new AgentThreadStreamRuntime();

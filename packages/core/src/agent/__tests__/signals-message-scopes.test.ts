@@ -16,6 +16,7 @@ import {
   readNextRunWithParts,
   waitForCondition,
 } from './signals-test-utils';
+import { itOnLease } from './on-thread-lease';
 
 const agentNamed = (id: string) =>
   new Agent({ id, name: id, instructions: 'Test', model: createTextStreamModel('response') });
@@ -122,7 +123,7 @@ describe('Agent signals: per-message scopes', () => {
     subscription.unsubscribe();
   });
 
-  it('never delivers a signal naming scopes into a run another process owns', async () => {
+  itOnLease('never delivers a signal naming scopes into a run another process owns', async () => {
     const pubsub = new EventEmitterPubSub();
     const ownerRuntime = new AgentThreadStreamRuntime();
     const senderRuntime = new AgentThreadStreamRuntime();
@@ -170,7 +171,7 @@ describe('Agent signals: per-message scopes', () => {
     senderSubscription.unsubscribe();
   });
 
-  it("keeps another agent's run on the thread thread-blocked, whatever the scopes", async () => {
+  itOnLease("keeps another agent's run on the thread thread-blocked, whatever the scopes", async () => {
     const pubsub = new EventEmitterPubSub();
     const ownerRuntime = new AgentThreadStreamRuntime();
     const senderRuntime = new AgentThreadStreamRuntime();
@@ -198,7 +199,7 @@ describe('Agent signals: per-message scopes', () => {
     senderSubscription.unsubscribe();
   });
 
-  it('waits for the lease winner instead of forwarding a scoped idle wake to it', async () => {
+  itOnLease('waits for the lease winner instead of forwarding a scoped idle wake to it', async () => {
     const pubsub = new ControlledLeasePubSub();
     const runtime = new AgentThreadStreamRuntime();
     const agent = agentNamed('lost-lease-agent');
@@ -228,7 +229,7 @@ describe('Agent signals: per-message scopes', () => {
     expect(pubsub.publishedData.filter(event => event?.type === 'signal-enqueued')).toHaveLength(1);
   });
 
-  it('keeps a scoped signal out of a reserved run that loses its lease to another process', async () => {
+  itOnLease('keeps a scoped signal out of a reserved run that loses its lease to another process', async () => {
     const pubsub = new ControlledLeasePubSub();
     const runtime = new AgentThreadStreamRuntime();
     const agent = agentNamed('reserved-agent');
@@ -260,7 +261,7 @@ describe('Agent signals: per-message scopes', () => {
     await expect(joined.accepted).resolves.toEqual({ action: 'deliver', runId: 'winner-run' });
   });
 
-  it('refuses a signal queued on a scoped reservation once another process wins the lease', async () => {
+  itOnLease('refuses a signal queued on a scoped reservation once another process wins the lease', async () => {
     const pubsub = new ControlledLeasePubSub();
     const runtime = new AgentThreadStreamRuntime();
     const agent = agentNamed('reserved-scoped-agent');

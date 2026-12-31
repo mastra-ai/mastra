@@ -9,6 +9,7 @@ import { MockMemory } from '../../memory';
 import { MockStore } from '../../storage';
 import { Agent } from '../agent';
 import { AgentThreadStreamRuntime, agentThreadStreamRuntime } from '../thread-stream-runtime';
+import { itOnLease } from './on-thread-lease';
 
 function createParkedModel() {
   let started!: () => void;
@@ -188,7 +189,7 @@ describe('Agent.abortRunStream without a thread', () => {
     }
   });
 
-  it('aborts a thread-less run through a cross-agent control topic', async () => {
+  itOnLease('aborts a thread-less run through a cross-agent control topic', async () => {
     const pubsub = new EventEmitterPubSub();
     const { model, startedPromise, observedAbort } = createParkedModel();
     const agent = new Agent({

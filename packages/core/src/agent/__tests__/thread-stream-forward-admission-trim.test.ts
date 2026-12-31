@@ -11,6 +11,7 @@ import { Agent } from '../agent';
 import { AgentThreadStreamRuntime } from '../thread-stream-runtime';
 import { createBlockingFirstTextStreamModel, waitForCondition } from './signals-test-utils';
 import { LeasePubSub } from './thread-stream-test-utils';
+import { itOnLease } from './on-thread-lease';
 
 /**
  * Models Redis Streams readers: publish doesn't wait for them, each reads its entries in order, and a reader that
@@ -185,6 +186,7 @@ describe('forwarded user message admission', () => {
     vi.useRealTimers();
   });
 
-  it('runs a forwarded message once when the owner trims its run before the forwarder reads the admission', () =>
-    forwardWhileLagging());
+  itOnLease('runs a forwarded message once when the owner trims its run before the forwarder reads the admission', () =>
+    forwardWhileLagging(),
+  );
 });

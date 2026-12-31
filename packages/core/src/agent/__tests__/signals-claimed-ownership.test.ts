@@ -28,6 +28,7 @@ import {
   waitForCondition,
   withTimeout,
 } from './signals-test-utils';
+import { itOnLease } from './on-thread-lease';
 
 describe('Agent signals: claimed thread ownership', () => {
   beforeEach(() => {
@@ -966,7 +967,7 @@ describe('Agent signals: claimed thread ownership', () => {
     }
   });
 
-  it.each(['a running run', 'a reserved run'] as const)(
+  itOnLease.each(['a running run', 'a reserved run'] as const)(
     'gives remote input that joins %s its ifActive attributes, and input that wakes the owner its ifIdle ones',
     async joinKind => {
       const pubsub = new ControlledLeasePubSub();
@@ -1076,60 +1077,62 @@ describe('Agent signals: claimed thread ownership', () => {
     },
   );
 
-  it('hands remote claimed-owner input to an owner run that has reserved the thread but not started', async () => {
-    const pubsub = new ControlledLeasePubSub();
-    const ownerRuntime = agentThreadStreamRuntime;
-    const senderRuntime = new AgentThreadStreamRuntime();
-    const prompts: string[] = [];
-    const model = new MockLanguageModelV2({
-      doStream: async ({ prompt }) => {
-        prompts.push(JSON.stringify(prompt));
-        return {
-          rawCall: { rawPrompt: null, rawSettings: {} },
-          warnings: [],
-          stream: convertArrayToReadableStream([
-            { type: 'stream-start', warnings: [] },
-            { type: 'text-start', id: 'text-1' },
-            { type: 'text-delta', id: 'text-1', delta: `answer ${prompts.length}. ` },
-            { type: 'text-end', id: 'text-1' },
-            { type: 'finish', finishReason: 'stop', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } },
-          ]),
-        };
-      },
-    });
-    const ownerAgent = new Agent({
-      id: 'reserved-claimed-owner',
-      name: 'Reserved Claimed Owner',
-      instructions: 'Test',
-      model,
-      pubsub,
-    });
-    const senderAgent = new Agent({
-      id: 'reserved-claimed-sender',
-      name: 'Reserved Claimed Sender',
-      instructions: 'Test',
-      model: createTextStreamModel('sender response'),
-      pubsub,
-    });
-    const target = { resourceId: 'reserved-claimed-user', threadId: 'reserved-claimed-thread' };
-    const subscription = await ownerRuntime.subscribeToThread(ownerAgent, target, pubsub);
-    const firstRun = readNextRunWithParts(subscription.stream[Symbol.asyncIterator]());
-    const claim = await ownerRuntime.claimThreadOwnership(ownerAgent, target, pubsub);
-    let releaseLease!: () => void;
-    pubsub.acquireLeaseWait = new Promise<void>(resolve => {
-      releaseLease = resolve;
-    });
-    let leaseRequested = false;
-    pubsub.onAcquireLease = () => {
-      leaseRequested = true;
-    };
-    const sendRemote = (contents: string) =>
-      senderRuntime.sendSignal(
-        senderAgent,
-        { type: 'user-message', contents },
-        { ...target, ifIdle: { behavior: 'wake', requireClaimedOwner: true } },
+  itOnLease(
+    'hands remote claimed-owner input to an owner run that has reserved the thread but not started',
+    async () => {
+      const pubsub = new ControlledLeasePubSub();
+      const ownerRuntime = agentThreadStreamRuntime;
+      const senderRuntime = new AgentThreadStreamRuntime();
+      const prompts: string[] = [];
+      const model = new MockLanguageModelV2({
+        doStream: async ({ prompt }) => {
+          prompts.push(JSON.stringify(prompt));
+          return {
+            rawCall: { rawPrompt: null, rawSettings: {} },
+            warnings: [],
+            stream: convertArrayToReadableStream([
+              { type: 'stream-start', warnings: [] },
+              { type: 'text-start', id: 'text-1' },
+              { type: 'text-delta', id: 'text-1', delta: `answer ${prompts.length}. ` },
+              { type: 'text-end', id: 'text-1' },
+              { type: 'finish', finishReason: 'stop', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } },
+            ]),
+          };
+        },
+      });
+      const ownerAgent = new Agent({
+        id: 'reserved-claimed-owner',
+        name: 'Reserved Claimed Owner',
+        instructions: 'Test',
+        model,
         pubsub,
-      );
+      });
+      const senderAgent = new Agent({
+        id: 'reserved-claimed-sender',
+        name: 'Reserved Claimed Sender',
+        instructions: 'Test',
+        model: createTextStreamModel('sender response'),
+        pubsub,
+      });
+      const target = { resourceId: 'reserved-claimed-user', threadId: 'reserved-claimed-thread' };
+      const subscription = await ownerRuntime.subscribeToThread(ownerAgent, target, pubsub);
+      const firstRun = readNextRunWithParts(subscription.stream[Symbol.asyncIterator]());
+      const claim = await ownerRuntime.claimThreadOwnership(ownerAgent, target, pubsub);
+      let releaseLease!: () => void;
+      pubsub.acquireLeaseWait = new Promise<void>(resolve => {
+        releaseLease = resolve;
+      });
+      let leaseRequested = false;
+      pubsub.onAcquireLease = () => {
+        leaseRequested = true;
+      };
+      const sendRemote = (contents: string) =>
+        senderRuntime.sendSignal(
+          senderAgent,
+          { type: 'user-message', contents },
+          { ...target, ifIdle: { behavior: 'wake', requireClaimedOwner: true } },
+          pubsub,
+        );
 
     try {
       const first = sendRemote('first input');
@@ -1159,7 +1162,7 @@ describe('Agent signals: claimed thread ownership', () => {
     }
   });
 
-  it('ends remote claimed-owner input cancelled while it waits on a reserved owner run', async () => {
+  itOnLease('ends remote claimed-owner input cancelled while it waits on a reserved owner run', async () => {
     const pubsub = new ControlledLeasePubSub();
     const senderRuntime = new AgentThreadStreamRuntime();
     const prompts: string[] = [];
@@ -1355,7 +1358,7 @@ describe('Agent signals: claimed thread ownership', () => {
     },
   );
 
-  it.each(['remote', 'local'] as const)(
+  itOnLease.each(['remote', 'local'] as const)(
     'runs %s input that joined a queued wake reservation when that wake is cancelled',
     async kind => {
       const pubsub = new ControlledLeasePubSub();
@@ -1480,7 +1483,7 @@ describe('Agent signals: claimed thread ownership', () => {
     },
   );
 
-  it.each([
+  itOnLease.each([
     ['a running run', 'slow'],
     ['a running run', 'rejecting'],
     ['a reserved run', 'slow'],
@@ -1564,7 +1567,7 @@ describe('Agent signals: claimed thread ownership', () => {
     },
   );
 
-  it("keeps remote claimed-owner input out of another agent's reserved run", async () => {
+  itOnLease("keeps remote claimed-owner input out of another agent's reserved run", async () => {
     const pubsub = new ControlledLeasePubSub();
     const senderRuntime = new AgentThreadStreamRuntime();
     const target = { resourceId: 'other-agent-reserved-user', threadId: 'other-agent-reserved-thread' };
@@ -2433,7 +2436,7 @@ describe('Agent signals: claimed thread ownership', () => {
     }
   });
 
-  it('lets a retry of a queued wake route when the drain cannot hand over the lease', async () => {
+  itOnLease('lets a retry of a queued wake route when the drain cannot hand over the lease', async () => {
     const pubsub = new ControlledLeasePubSub();
     const ownerRuntime = new AgentThreadStreamRuntime();
     const senderRuntime = new AgentThreadStreamRuntime();
@@ -2509,7 +2512,7 @@ describe('Agent signals: claimed thread ownership', () => {
     }
   });
 
-  it('keeps the cancellation of a draining wake when the drain cannot hand over the lease', async () => {
+  itOnLease('keeps the cancellation of a draining wake when the drain cannot hand over the lease', async () => {
     const pubsub = new ControlledLeasePubSub();
     const ownerRuntime = new AgentThreadStreamRuntime();
     const senderRuntime = new AgentThreadStreamRuntime();
@@ -2685,7 +2688,7 @@ describe('Agent signals: claimed thread ownership', () => {
     }
   });
 
-  it('rejects claimed input waiting on a reserved run when the claim is released', async () => {
+  itOnLease('rejects claimed input waiting on a reserved run when the claim is released', async () => {
     const scope = { resourceId: 'claim-control-user', threadId: 'claim-control-thread' };
     const key = `${scope.resourceId}\u0000${scope.threadId}`;
     const topic = `agent.thread-stream.${encodeURIComponent(key)}`;
@@ -2865,7 +2868,7 @@ describe('Agent signals: claimed thread ownership', () => {
     }
   });
 
-  it('acknowledges a queued remote wake before a later lease handoff failure', async () => {
+  itOnLease('acknowledges a queued remote wake before a later lease handoff failure', async () => {
     const pubsub = new ControlledLeasePubSub();
     const ownerRuntime = new AgentThreadStreamRuntime();
     const senderRuntime = new AgentThreadStreamRuntime();
@@ -2939,7 +2942,7 @@ describe('Agent signals: claimed thread ownership', () => {
     subscription.unsubscribe();
   });
 
-  it('does not forward a signal pinned to one run into the run that won the wake lease (#33465)', async () => {
+  itOnLease('does not forward a signal pinned to one run into the run that won the wake lease (#33465)', async () => {
     const pubsub = new ControlledLeasePubSub();
     const runtime = new AgentThreadStreamRuntime();
     const agent = new Agent({
@@ -2970,7 +2973,7 @@ describe('Agent signals: claimed thread ownership', () => {
     await expect(unpinned.accepted).resolves.toMatchObject({ action: 'deliver', runId: 'competing-run' });
   });
 
-  it('still forwards an unpinned signal that joined a pinned wake which lost the lease (#33465)', async () => {
+  itOnLease('still forwards an unpinned signal that joined a pinned wake which lost the lease (#33465)', async () => {
     const pubsub = new ControlledLeasePubSub();
     const runtime = new AgentThreadStreamRuntime();
     const agent = new Agent({
@@ -3010,27 +3013,29 @@ describe('Agent signals: claimed thread ownership', () => {
     await expect(joined.accepted).resolves.toMatchObject({ action: 'deliver', runId: 'competing-run' });
   });
 
-  it('discards a joined signal pinned to the reserved run when another run wins the lease (#33465)', async () => {
-    const pubsub = new ControlledLeasePubSub();
-    const runtime = new AgentThreadStreamRuntime();
-    const agent = new Agent({
-      id: 'pinned-joiner-loser',
-      name: 'Pinned Joiner Loser',
-      instructions: 'Test',
-      model: createTextStreamModel('sender response'),
-      pubsub,
-    });
-    let releaseAcquire!: () => void;
-    let markAcquireStarted!: () => void;
-    const acquireStarted = new Promise<void>(resolve => {
-      markAcquireStarted = resolve;
-    });
-    pubsub.acquireLeaseWait = new Promise<void>(resolve => {
-      releaseAcquire = resolve;
-    });
-    pubsub.onAcquireLease = markAcquireStarted;
-    pubsub.denyLeaseAcquisition = true;
-    const target = { resourceId: 'pinned-joiner-user', threadId: 'pinned-joiner-thread' };
+  itOnLease(
+    'discards a joined signal pinned to the reserved run when another run wins the lease (#33465)',
+    async () => {
+      const pubsub = new ControlledLeasePubSub();
+      const runtime = new AgentThreadStreamRuntime();
+      const agent = new Agent({
+        id: 'pinned-joiner-loser',
+        name: 'Pinned Joiner Loser',
+        instructions: 'Test',
+        model: createTextStreamModel('sender response'),
+        pubsub,
+      });
+      let releaseAcquire!: () => void;
+      let markAcquireStarted!: () => void;
+      const acquireStarted = new Promise<void>(resolve => {
+        markAcquireStarted = resolve;
+      });
+      pubsub.acquireLeaseWait = new Promise<void>(resolve => {
+        releaseAcquire = resolve;
+      });
+      pubsub.onAcquireLease = markAcquireStarted;
+      pubsub.denyLeaseAcquisition = true;
+      const target = { resourceId: 'pinned-joiner-user', threadId: 'pinned-joiner-thread' };
 
     const wake = runtime.sendSignal(
       agent,
@@ -3053,7 +3058,7 @@ describe('Agent signals: claimed thread ownership', () => {
     expect(JSON.stringify(pubsub.publishedData)).not.toContain('only for the reserved run');
   });
 
-  it('keeps a joined signal pinned to the run a legacy retake owner names (#33465)', async () => {
+  itOnLease('keeps a joined signal pinned to the run a legacy retake owner names (#33465)', async () => {
     const pubsub = new ControlledLeasePubSub();
     const runtime = new AgentThreadStreamRuntime();
     const agent = new Agent({
@@ -3098,20 +3103,22 @@ describe('Agent signals: claimed thread ownership', () => {
     await expect(pinnedJoiner.accepted).resolves.not.toEqual({ action: 'discard' });
   });
 
-  it('forwards a pin holding the legacy marker to the lease owner token, not the bare pin (#33465)', async () => {
-    const pubsub = new ControlledLeasePubSub();
-    const runtime = new AgentThreadStreamRuntime();
-    const agent = new Agent({
-      id: 'pinned-marker-owner',
-      name: 'Pinned Marker Owner',
-      instructions: 'Test',
-      model: createTextStreamModel('sender response'),
-      pubsub,
-    });
-    const pinnedRun = 'ctl\u0000retake\u0000literal';
-    const owner = `${pinnedRun}\u0000retake\u0000token`;
-    pubsub.denyLeaseAcquisition = true;
-    pubsub.acquireLease = async () => ({ acquired: false, owner });
+  itOnLease(
+    'forwards a pin holding the legacy marker to the lease owner token, not the bare pin (#33465)',
+    async () => {
+      const pubsub = new ControlledLeasePubSub();
+      const runtime = new AgentThreadStreamRuntime();
+      const agent = new Agent({
+        id: 'pinned-marker-owner',
+        name: 'Pinned Marker Owner',
+        instructions: 'Test',
+        model: createTextStreamModel('sender response'),
+        pubsub,
+      });
+      const pinnedRun = 'ctl\u0000retake\u0000literal';
+      const owner = `${pinnedRun}\u0000retake\u0000token`;
+      pubsub.denyLeaseAcquisition = true;
+      pubsub.acquireLease = async () => ({ acquired: false, owner });
 
     const pinned = runtime.sendSignal(
       agent,
@@ -3133,19 +3140,21 @@ describe('Agent signals: claimed thread ownership', () => {
     expect(forwarded.every(d => d.runId !== pinnedRun)).toBe(true);
   });
 
-  it('addresses a legacy-matched pinned signal to the pinned run, not the literal lease owner (#33465)', async () => {
-    const pubsub = new ControlledLeasePubSub();
-    const runtime = new AgentThreadStreamRuntime();
-    const agent = new Agent({
-      id: 'pinned-literal-owner',
-      name: 'Pinned Literal Owner',
-      instructions: 'Test',
-      model: createTextStreamModel('sender response'),
-      pubsub,
-    });
-    const literalOwner = 'winning-run\u0000retake\u0000suffix';
-    pubsub.denyLeaseAcquisition = true;
-    pubsub.acquireLease = async () => ({ acquired: false, owner: literalOwner });
+  itOnLease(
+    'addresses a legacy-matched pinned signal to the pinned run, not the literal lease owner (#33465)',
+    async () => {
+      const pubsub = new ControlledLeasePubSub();
+      const runtime = new AgentThreadStreamRuntime();
+      const agent = new Agent({
+        id: 'pinned-literal-owner',
+        name: 'Pinned Literal Owner',
+        instructions: 'Test',
+        model: createTextStreamModel('sender response'),
+        pubsub,
+      });
+      const literalOwner = 'winning-run\u0000retake\u0000suffix';
+      pubsub.denyLeaseAcquisition = true;
+      pubsub.acquireLease = async () => ({ acquired: false, owner: literalOwner });
 
     const pinned = runtime.sendSignal(
       agent,
@@ -3274,7 +3283,7 @@ describe('Agent signals: claimed thread ownership', () => {
     claim.unsubscribe();
   });
 
-  it('discards a forwarded concurrent input from the losing claimed reservation', async () => {
+  itOnLease('discards a forwarded concurrent input from the losing claimed reservation', async () => {
     const pubsub = new ControlledLeasePubSub();
     const runtime = agentThreadStreamRuntime;
     const target = { resourceId: 'claim-replay-user', threadId: 'claim-replay-thread' };
@@ -3350,7 +3359,7 @@ describe('Agent signals: claimed thread ownership', () => {
     }
   });
 
-  it('discards the concurrent input when the claimed attempt settles blocked', async () => {
+  itOnLease('discards the concurrent input when the claimed attempt settles blocked', async () => {
     const pubsub = new ControlledLeasePubSub();
     const runtime = agentThreadStreamRuntime;
     const target = { resourceId: 'claim-blocked-user', threadId: 'claim-blocked-thread' };
@@ -3420,102 +3429,110 @@ describe('Agent signals: claimed thread ownership', () => {
     }
   });
 
-  it('keeps a later claimed attempt queuing its own concurrent input after a losing attempt cleaned up', async () => {
-    const pubsub = new ControlledLeasePubSub();
-    const runtime = agentThreadStreamRuntime;
-    const target = { resourceId: 'claim-retain-user', threadId: 'claim-retain-thread' };
-    const key = `${target.resourceId}\u0000${target.threadId}`;
-    const agent = new Agent({
-      id: 'claim-retain-agent',
-      name: 'Claim Retain Agent',
-      instructions: 'Test',
-      model: createTextStreamModel('ok'),
-      pubsub,
-    });
-    let releaseAcquire!: () => void;
-    const firstClaim = await runtime.claimThreadOwnership(agent, target, pubsub);
-    pubsub.acquireLeaseWait = new Promise<void>(resolve => (releaseAcquire = resolve));
-    const firstAcquireStarted = new Promise<void>(resolve => {
-      pubsub.onAcquireLease = resolve;
-    });
-    try {
-      const first = runtime.sendSignal(
-        agent,
-        { type: 'user-message', contents: 'losing wake' },
-        { ...target, ifIdle: { behavior: 'wake' } },
+  itOnLease(
+    'keeps a later claimed attempt queuing its own concurrent input after a losing attempt cleaned up',
+    async () => {
+      const pubsub = new ControlledLeasePubSub();
+      const runtime = agentThreadStreamRuntime;
+      const target = { resourceId: 'claim-retain-user', threadId: 'claim-retain-thread' };
+      const key = `${target.resourceId}\u0000${target.threadId}`;
+      const agent = new Agent({
+        id: 'claim-retain-agent',
+        name: 'Claim Retain Agent',
+        instructions: 'Test',
+        model: createTextStreamModel('ok'),
         pubsub,
-      );
-      await firstAcquireStarted;
-      const second = runtime.sendSignal(agent, { type: 'user-message', contents: 'lost marker' }, target, pubsub);
-      firstClaim.unsubscribe();
-      releaseAcquire();
-      await expect(second.accepted).resolves.toMatchObject({ action: 'blocked' });
-      await first.accepted.catch(() => {});
-
-      // A fresh claimed attempt must still be able to queue concurrent input
-      // behind its own reservation and forward it exactly once.
-      const secondClaim = await runtime.claimThreadOwnership(agent, target, pubsub);
+      });
+      let releaseAcquire!: () => void;
+      const firstClaim = await runtime.claimThreadOwnership(agent, target, pubsub);
       pubsub.acquireLeaseWait = new Promise<void>(resolve => (releaseAcquire = resolve));
-      const secondAcquireStarted = new Promise<void>(resolve => {
+      const firstAcquireStarted = new Promise<void>(resolve => {
         pubsub.onAcquireLease = resolve;
       });
       try {
-        const third = runtime.sendSignal(
+        const first = runtime.sendSignal(
           agent,
-          { type: 'user-message', contents: 'later wake' },
+          { type: 'user-message', contents: 'losing wake' },
           { ...target, ifIdle: { behavior: 'wake' } },
           pubsub,
         );
-        await secondAcquireStarted;
-        const fourth = runtime.sendSignal(agent, { type: 'user-message', contents: 'retained marker' }, target, pubsub);
-
-        pubsub.owners.set(key, 'second-successor');
+        await firstAcquireStarted;
+        const second = runtime.sendSignal(agent, { type: 'user-message', contents: 'lost marker' }, target, pubsub);
+        firstClaim.unsubscribe();
         releaseAcquire();
+        await expect(second.accepted).resolves.toMatchObject({ action: 'blocked' });
+        await first.accepted.catch(() => {});
 
-        await expect(fourth.accepted).resolves.toMatchObject({
-          action: 'deliver',
-          runId: 'second-successor',
+        // A fresh claimed attempt must still be able to queue concurrent input
+        // behind its own reservation and forward it exactly once.
+        const secondClaim = await runtime.claimThreadOwnership(agent, target, pubsub);
+        pubsub.acquireLeaseWait = new Promise<void>(resolve => (releaseAcquire = resolve));
+        const secondAcquireStarted = new Promise<void>(resolve => {
+          pubsub.onAcquireLease = resolve;
         });
-        await third.accepted.catch(() => {});
-        expect(
-          pubsub.publishedData.filter(
-            data =>
-              data?.type === 'signal-enqueued' &&
-              data.signal?.id === fourth.signal.id &&
-              data.runId === 'second-successor',
-          ),
-        ).toHaveLength(1);
+        try {
+          const third = runtime.sendSignal(
+            agent,
+            { type: 'user-message', contents: 'later wake' },
+            { ...target, ifIdle: { behavior: 'wake' } },
+            pubsub,
+          );
+          await secondAcquireStarted;
+          const fourth = runtime.sendSignal(
+            agent,
+            { type: 'user-message', contents: 'retained marker' },
+            target,
+            pubsub,
+          );
 
-        await pubsub.releaseLease(key, 'second-successor');
-        expect(await pubsub.acquireLease(key, 'recovery-run-2')).toEqual({
-          acquired: true,
-          owner: 'recovery-run-2',
-        });
-        let finishRecovery!: () => void;
-        const finished = new Promise<void>(resolve => (finishRecovery = resolve));
-        await runtime.registerRun(
-          agent,
-          {
-            runId: 'recovery-run-2',
-            status: 'running',
-            fullStream: (async function* () {})(),
-            _waitUntilFinished: () => finished,
-          } as any,
-          { runId: 'recovery-run-2', memory: { resource: target.resourceId, thread: target.threadId } } as any,
-          pubsub,
-        );
-        expect(runtime.drainPendingSignals('recovery-run-2', pubsub, 'pre-run')).toEqual([]);
-        finishRecovery();
+          pubsub.owners.set(key, 'second-successor');
+          releaseAcquire();
+
+          await expect(fourth.accepted).resolves.toMatchObject({
+            action: 'deliver',
+            runId: 'second-successor',
+          });
+          await third.accepted.catch(() => {});
+          expect(
+            pubsub.publishedData.filter(
+              data =>
+                data?.type === 'signal-enqueued' &&
+                data.signal?.id === fourth.signal.id &&
+                data.runId === 'second-successor',
+            ),
+          ).toHaveLength(1);
+
+          await pubsub.releaseLease(key, 'second-successor');
+          expect(await pubsub.acquireLease(key, 'recovery-run-2')).toEqual({
+            acquired: true,
+            owner: 'recovery-run-2',
+          });
+          let finishRecovery!: () => void;
+          const finished = new Promise<void>(resolve => (finishRecovery = resolve));
+          await runtime.registerRun(
+            agent,
+            {
+              runId: 'recovery-run-2',
+              status: 'running',
+              fullStream: (async function* () {})(),
+              _waitUntilFinished: () => finished,
+            } as any,
+            { runId: 'recovery-run-2', memory: { resource: target.resourceId, thread: target.threadId } } as any,
+            pubsub,
+          );
+          expect(runtime.drainPendingSignals('recovery-run-2', pubsub, 'pre-run')).toEqual([]);
+          finishRecovery();
+        } finally {
+          secondClaim.unsubscribe();
+        }
       } finally {
-        secondClaim.unsubscribe();
+        releaseAcquire();
+        runtime.resetForTests();
       }
-    } finally {
-      releaseAcquire();
-      runtime.resetForTests();
-    }
-  });
+    },
+  );
 
-  it.each(['remote-newer', 'error-newer', 'error-own'] as const)(
+  itOnLease.each(['remote-newer', 'error-newer', 'error-own'] as const)(
     'overlapping reservations keep only the newer input when the losing attempt settles %s',
     async mode => {
       const pubsub = new ControlledLeasePubSub();

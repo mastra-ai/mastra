@@ -1,7 +1,7 @@
 /**
- * Plain agents whose storage can't hold a thread ask for the thread lease without waiting for anything new first. One
- * extra `await` on the way would let another send slip in between, so the exact number of microtasks is checked. The
- * numbers were measured when every plain agent took the lease. The first call also asks storage what it can do.
+ * Agents on the thread lease ask for it without waiting for anything new first. One extra `await` on the way would let
+ * another send slip in between, so the exact number of microtasks is checked. The first call also asks storage what it
+ * can do.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { Mastra } from '../../mastra';
@@ -15,6 +15,9 @@ import {
   createTextStreamModel,
   waitForCondition,
 } from './signals-test-utils';
+import { useThreadLease } from './on-thread-lease';
+
+useThreadLease();
 
 const thread = { resourceId: 'timing-resource', threadId: 'timing-thread' };
 
@@ -39,7 +42,7 @@ function microtasksUntilLeaseIsAsked(pubsub: ControlledLeasePubSub): Promise<num
   });
 }
 
-describe('the thread lease of a plain agent', () => {
+describe('the thread lease', () => {
   let agent: Agent;
   let runtime: AgentThreadStreamRuntime;
   let pubsub: ControlledLeasePubSub;

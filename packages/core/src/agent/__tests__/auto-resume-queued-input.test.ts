@@ -23,6 +23,7 @@ import { createTool } from '../../tools';
 import { createSignal } from '../signals';
 import { AgentThreadStreamRuntime } from '../thread-stream-runtime';
 import { agentThreadStreamTopic } from '../thread-stream-topic';
+import { itOnLease } from './on-thread-lease';
 
 const QUEUED = 'My favourite colour is blue';
 const SENDERS = [
@@ -228,14 +229,16 @@ describeForAllEngines('auto-resume: a message queued on a thread whose run is pa
       // a queued row in storage) as input for a parked auto-resume run, and every place queued input lands checks the
       // parked run. Before, engines that keep signals in the process held it on the parked run and the evented ones
       // ran it. (#30190, #32093)
-      it(`answers the suspended tool with a message queued from ${sender} ${when} (#30190, #32093)`, async () => {
-        const thread = await createThread('parked with auto-resume');
-        if (when === 'while the tool runs') await thread.queue(sender);
-        thread.releaseTool();
-        await thread.firstStreamEnded;
-        expect(thread.chunkTypes).toContain('tool-call-suspended');
-        await thread.waitForParked();
-        if (when === 'after the run parked') await thread.queue(sender);
+      itOnLease(
+        `answers the suspended tool with a message queued from ${sender} ${when} (#30190, #32093)`,
+        async () => {
+          const thread = await createThread('parked with auto-resume');
+          if (when === 'while the tool runs') await thread.queue(sender);
+          thread.releaseTool();
+          await thread.firstStreamEnded;
+          expect(thread.chunkTypes).toContain('tool-call-suspended');
+          await thread.waitForParked();
+          if (when === 'after the run parked') await thread.queue(sender);
 
         await vi.waitFor(
           async () =>
@@ -256,12 +259,14 @@ describeForAllEngines('auto-resume: a message queued on a thread whose run is pa
     }
 
     // Technical: a run in flight is the case #32093 is about; the release only looks at parked runs. (#32093)
-    it(`keeps a message queued from ${sender} waiting until the run in flight finishes (#32093)`, async () => {
-      const thread = await createThread('in flight');
-      await thread.queue(sender);
-      await settle();
-      expect(thread.requestsWithQueued()).toHaveLength(0);
-      expect(thread.view.activeRunId()).toBe(thread.runId);
+    itOnLease(
+      `keeps a message queued from ${sender} waiting until the run in flight finishes (#32093)`,
+      async () => {
+        const thread = await createThread('in flight');
+        await thread.queue(sender);
+        await settle();
+        expect(thread.requestsWithQueued()).toHaveLength(0);
+        expect(thread.view.activeRunId()).toBe(thread.runId);
 
       thread.releaseTool();
       await vi.waitFor(() => expect(thread.requestsWithQueued().length).toBeGreaterThan(0), { timeout: 10_000 });
@@ -283,17 +288,19 @@ describeForAllEngines('auto-resume: a message queued on a thread whose run is pa
     for (const when of ['while the tool runs', 'after the run parked'] as const) {
       // Technical: without auto-resume the parked run waits for an explicit resume, so queued input stays behind it
       // (an AgentController prompt waits for its answer). (#30190, #32093)
-      it(`keeps a message queued from ${sender} ${when} waiting when the run parked without auto-resume (#30190, #32093)`, async () => {
-        const thread = await createThread('parked without auto-resume');
-        if (when === 'while the tool runs') await thread.queue(sender);
-        thread.releaseTool();
-        await thread.firstStreamEnded;
-        expect(thread.chunkTypes).toContain('tool-call-suspended');
-        await thread.waitForParked();
-        if (when === 'after the run parked') await thread.queue(sender);
-        await settle();
-        expect(thread.requestsWithQueued()).toHaveLength(0);
-        expect(thread.view.activeRunId()).toBe(thread.runId);
+      itOnLease(
+        `keeps a message queued from ${sender} ${when} waiting when the run parked without auto-resume (#30190, #32093)`,
+        async () => {
+          const thread = await createThread('parked without auto-resume');
+          if (when === 'while the tool runs') await thread.queue(sender);
+          thread.releaseTool();
+          await thread.firstStreamEnded;
+          expect(thread.chunkTypes).toContain('tool-call-suspended');
+          await thread.waitForParked();
+          if (when === 'after the run parked') await thread.queue(sender);
+          await settle();
+          expect(thread.requestsWithQueued()).toHaveLength(0);
+          expect(thread.view.activeRunId()).toBe(thread.runId);
 
         // The explicit resume ends the run, and then the queued message runs once.
         const resumed = await thread.shared.agent.resumeStream(
@@ -308,14 +315,16 @@ describeForAllEngines('auto-resume: a message queued on a thread whose run is pa
 
     // Technical: consent arrives through the approval APIs, so with auto-resume on an approval still holds queued
     // input. (#30190, #32093)
-    it(`keeps a message queued from ${sender} waiting behind a pending tool approval, with auto-resume on (#30190, #32093)`, async () => {
-      const thread = await createThread('parked on an approval');
-      expect(thread.chunkTypes).toContain('tool-call-approval');
-      await thread.waitForParked();
-      await thread.queue(sender);
-      await settle();
-      expect(thread.requestsWithQueued()).toHaveLength(0);
-      expect(thread.view.activeRunId()).toBe(thread.runId);
+    itOnLease(
+      `keeps a message queued from ${sender} waiting behind a pending tool approval, with auto-resume on (#30190, #32093)`,
+      async () => {
+        const thread = await createThread('parked on an approval');
+        expect(thread.chunkTypes).toContain('tool-call-approval');
+        await thread.waitForParked();
+        await thread.queue(sender);
+        await settle();
+        expect(thread.requestsWithQueued()).toHaveLength(0);
+        expect(thread.view.activeRunId()).toBe(thread.runId);
 
       // The approval ends the run, and then the queued message runs once.
       thread.releaseTool();

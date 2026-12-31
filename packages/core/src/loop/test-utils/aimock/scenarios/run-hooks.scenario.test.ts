@@ -22,6 +22,7 @@ import {
   useLoopScenarioAimock,
 } from '../aimock-scenario';
 import { SCENARIO_MODEL_ID } from '../types';
+import { itOnLease } from '../../../../agent/__tests__/on-thread-lease';
 
 /**
  * An app bills tokens and shows run status from `runHooks` set on the Agent and on Mastra. Unlike
@@ -993,40 +994,44 @@ describeForAllEngines('Run hooks on the Agent and on Mastra', engine => {
     expect(runs.map((run: { runId: string }) => run.runId)).not.toContain(output.runId);
   }, 30_000);
 
-  it("leave a parked run that another process's subscription aborted unreported while its stored run can still resume", async () => {
-    const log: Logged[] = [];
-    const llm = getMock();
-    toolThenAnswer(llm);
-    const { agent, mastra } = await createSharedAgent(llm, {
-      engine,
-      tools: { lookup: lookupTool() },
-      runHooks: recordingHooks('agent', log),
-    });
-    const thread = { threadId: `abort-parked-remote-subscription-${engine}`, resourceId: 'user-1' };
-    // A second runtime on the same pubsub follows the thread as another server process does.
-    const subscription = await new AgentThreadStreamRuntime().subscribeToThread(agent, thread, mastra.pubsub);
-
-    try {
-      const output = await agent.stream('What is the status of alpha?', {
-        requireToolApproval: true,
-        maxSteps: 5,
-        memory: { thread: thread.threadId, resource: thread.resourceId },
-        requestContext: new RequestContext([['tenant', 'acme']]),
-        closeOnSuspend: true,
+  itOnLease(
+    "leave a parked run that another process's subscription aborted unreported while its stored run can still resume",
+    async () => {
+      const log: Logged[] = [];
+      const llm = getMock();
+      toolThenAnswer(llm);
+      const { agent, mastra } = await createSharedAgent(llm, {
+        engine,
+        tools: { lookup: lookupTool() },
+        runHooks: recordingHooks('agent', log),
       });
-      for await (const _chunk of output.fullStream);
-      await vi.waitFor(() => expect(sequence(log)).toContain('agent:onSuspend'));
+      const thread = { threadId: `abort-parked-remote-subscription-${engine}`, resourceId: 'user-1' };
+      // A second runtime on the same pubsub follows the thread as another server process does.
+      const subscription = await new AgentThreadStreamRuntime().subscribeToThread(agent, thread, mastra.pubsub);
 
-      await vi.waitFor(() => expect(subscription.activeRunId()).toBe(output.runId));
-      expect(subscription.abort()).toBe(true);
+      try {
+        const output = await agent.stream('What is the status of alpha?', {
+          requireToolApproval: true,
+          maxSteps: 5,
+          memory: { thread: thread.threadId, resource: thread.resourceId },
+          requestContext: new RequestContext([['tenant', 'acme']]),
+          closeOnSuspend: true,
+        });
+        for await (const _chunk of output.fullStream);
+        await vi.waitFor(() => expect(sequence(log)).toContain('agent:onSuspend'));
 
-      // The process holding the run only releases it; nothing ends it in storage.
-      await expectStillSuspended(agent, output.runId, thread);
-      expect(sequence(log)).toEqual(['agent:onSuspend']);
-    } finally {
-      subscription.unsubscribe();
-    }
-  }, 30_000);
+        await vi.waitFor(() => expect(subscription.activeRunId()).toBe(output.runId));
+        expect(subscription.abort()).toBe(true);
+
+        // The process holding the run only releases it; nothing ends it in storage.
+        await expectStillSuspended(agent, output.runId, thread);
+        expect(sequence(log)).toEqual(['agent:onSuspend']);
+      } finally {
+        subscription.unsubscribe();
+      }
+    },
+    30_000,
+  );
 
   // The process that aborts the parked run reads it from storage: model one that never held the run.
   (isDurableEngineVariant(engine) ? it : it.skip)(

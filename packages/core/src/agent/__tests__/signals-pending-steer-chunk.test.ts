@@ -12,6 +12,7 @@ import {
   waitForActiveRun,
   waitForCondition,
 } from './signals-test-utils';
+import { itOnLease } from './on-thread-lease';
 
 function collect(subscription: { stream: AsyncIterable<unknown> }) {
   const parts: unknown[] = [];
@@ -243,7 +244,7 @@ describe('Agent signals: steer shown to subscribers on accept', () => {
     subscription.unsubscribe();
   });
 
-  it.each(['steer', 'queue'] as const)(
+  itOnLease.each(['steer', 'queue'] as const)(
     'removes a %s on both subscribers when cancellation is handled by another runtime',
     async kind => {
       const pubsub = new ControlledLeasePubSub();
@@ -292,7 +293,7 @@ describe('Agent signals: steer shown to subscribers on accept', () => {
     },
   );
 
-  it.each([false, true])(
+  itOnLease.each([false, true])(
     'clears pending UI on remote abort only when clearPendingSignals=%s',
     async clearPendingSignals => {
       const pubsub = new ControlledLeasePubSub();

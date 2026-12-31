@@ -15,6 +15,7 @@ import { Agent } from '../agent';
 import { AgentThreadStreamRuntime } from '../thread-stream-runtime';
 import { MockLanguageModelV2 } from './mock-model';
 import { LeasePubSub } from './thread-stream-test-utils';
+import { itOnLease } from './on-thread-lease';
 
 const thread = { threadId: 'cache-replay-thread', resourceId: 'cache-replay-user' };
 const usage = { inputTokens: 1, outputTokens: 1, totalTokens: 2 };
@@ -97,7 +98,7 @@ function setup() {
 }
 
 describe('subscribeToThread withInitialHistory on CachingPubSub (#33167)', () => {
-  it('shows a reconnecting client the text a remote run streamed before it subscribed, once', async () => {
+  itOnLease('shows a reconnecting client the text a remote run streamed before it subscribed, once', async () => {
     const { release, subscribe, startRun } = setup();
     const live = await subscribe(false);
     const { drained: producerDone } = await startRun();
@@ -141,7 +142,7 @@ describe('subscribeToThread withInitialHistory on CachingPubSub (#33167)', () =>
     expect(reconnect.parts.filter(part => part.type === 'text-delta')).toEqual([]);
   });
 
-  it('keeps a subscription without history live-only', async () => {
+  itOnLease('keeps a subscription without history live-only', async () => {
     const { release, subscribe, startRun } = setup();
     const control = await subscribe(false);
     const { drained: producerDone } = await startRun();

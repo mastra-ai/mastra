@@ -112,6 +112,8 @@ class LeaselessReplicaPubSub extends ReplicaPubSub {
 }
 
 describeForAllEngines('thread runs at shutdown', (engine: EngineVariant) => {
+  // This storage can't hold threads. Plain agents keep them in memory then.
+  const takesLease = isDurableEngineVariant(engine);
   let llm: LLMock;
 
   beforeAll(async () => {
@@ -231,7 +233,7 @@ describeForAllEngines('thread runs at shutdown', (engine: EngineVariant) => {
 
     const output = await startStream(running.agent, 'keep running', threadId, {});
     await vi.waitFor(() => expect(counter.ticks).toBeGreaterThanOrEqual(2), { timeout: 5_000 });
-    expect(shared.owner(key)).toBeDefined();
+    expect(shared.owner(key) !== undefined).toBe(takesLease);
 
     await running.mastra.shutdown({ drainTimeout: 200 });
     // The thread is free as soon as shutdown returns, not one lease TTL later.
@@ -454,7 +456,7 @@ describeForAllEngines('thread runs at shutdown', (engine: EngineVariant) => {
         { timeout: 5_000 },
       );
       const owner = shared.owner(key);
-      expect(owner).toBeDefined();
+      expect(owner !== undefined).toBe(takesLease);
 
       const shutdownStarted = Date.now();
       await running.mastra.shutdown({ drainTimeout: 200 });
@@ -505,7 +507,7 @@ describeForAllEngines('thread runs at shutdown', (engine: EngineVariant) => {
 
     await startStream(running.agent, 'wind down', threadId, {});
     await vi.waitFor(() => expect(winding.started).toBe(true), { timeout: 5_000 });
-    expect(shared.owner(key)).toBeDefined();
+    expect(shared.owner(key) !== undefined).toBe(takesLease);
 
     await running.mastra.shutdown({ drainTimeout: 0 });
     // The thread is handed over only once the aborted tool has stopped, not while it winds down.
@@ -545,7 +547,7 @@ describeForAllEngines('thread runs at shutdown', (engine: EngineVariant) => {
     await startStream(running.agent, 'ignore abort', threadId, {});
     await vi.waitFor(() => expect(stubborn.started).toBe(true), { timeout: 5_000 });
     const owner = shared.owner(key);
-    expect(owner).toBeDefined();
+    expect(owner !== undefined).toBe(takesLease);
 
     await running.mastra.shutdown({ drainTimeout: 200 });
     // The tool is still executing, so the thread isn't handed over: its lease lapses at the TTL instead.
@@ -576,7 +578,7 @@ describeForAllEngines('thread runs at shutdown', (engine: EngineVariant) => {
 
     await startStream(running.agent, 'needs approval', threadId, { requireToolApproval: true });
     await vi.waitFor(() => expect(follower.types).toContain('tool-call-approval'), { timeout: 5_000 });
-    expect(shared.owner(key)).toBeDefined();
+    expect(shared.owner(key) !== undefined).toBe(takesLease);
 
     await running.mastra.shutdown({ drainTimeout: 200 });
     expect(shared.owner(key)).toBeUndefined();

@@ -20,6 +20,9 @@ import { createTool } from '../tools';
 import { AgentController } from './agent-controller';
 import { createMockWorkspace } from './test-utils';
 import type { AgentControllerEvent } from './types';
+import { useThreadLease } from '../agent/__tests__/on-thread-lease';
+
+useThreadLease();
 
 vi.setConfig({ testTimeout: 30_000 });
 

@@ -31,6 +31,7 @@ import type { MastraModelOutput } from '../../stream/base/output';
 import { Agent } from '../agent';
 import { AgentThreadStreamRuntime, agentThreadStreamRuntime } from '../thread-stream-runtime';
 import { createTextStreamModel, readNextRunWithParts, withTimeout } from './signals-test-utils';
+import { itOnLease } from './on-thread-lease';
 
 const { SUSPENDED_RUN_TTL_MS, LEASE_RENEW_INTERVAL_MS } = vi.hoisted(() => {
   const ttlMs = 60_000;
@@ -464,7 +465,7 @@ describe('suspended run in-memory TTL', () => {
       run.settle('success');
     });
 
-    it('reports a finished background task once the swept lease clears, instead of dropping it', async () => {
+    itOnLease('reports a finished background task once the swept lease clears, instead of dropping it', async () => {
       // The finish report is the one sender that can't ask again: nothing retries it later.
       // While the swept run still holds the lease, both the wake and the queued fallback come
       // back blocked; the report has to wait for the lease to clear and then wake the thread.
