@@ -142,7 +142,6 @@ function assertFenceIsForRun(fence: RunFence | undefined, runId: string, operati
 
 /** A statement and its values, built before it is sent. */
 type SqlStatement = { query: string; values: unknown[] };
-type SavedMessageRow = { id: string; createdAt: Date; createdAtZ: Date | null };
 
 /**
  * The OM schema is imported statically above: the peer dependency range
@@ -2116,7 +2115,7 @@ export class MemoryPG extends MemoryStorage {
       // Sorted because a save can move rows out of a thread it does not lock: unsorted, it could
       // deadlock with a deleteThread of that thread or another save of the same rows.
       const messagesToSave = sortInMessageLockOrder(dedupeMessagesForSave(messages), message => message.id);
-      const saved = await this.#db.client.tx(async t => {
+      await this.#db.client.tx(async t => {
         // A missing thread, including one deleted by a concurrent writer, has no row to lock.
         const [locked] = await runFencedFlight(
           t,
@@ -2129,25 +2128,16 @@ export class MemoryPG extends MemoryStorage {
           if (!locked.has(threadIdToCheck)) throw threadNotFound(threadIdToCheck);
         }
         if (sendsFlightsTogether(t) && messagesToSave.length <= MAX_MESSAGES_PER_INSERT) {
-          const upsert = this.#messageUpsert(tableName, messagesToSave);
-          const touch = this.#threadTouch(threadIds);
-          const [rows] = await runFlight(
-            t,
-            () =>
-              [t.manyOrNone<SavedMessageRow>(upsert.query, upsert.values), t.none(touch.query, touch.values)] as const,
-            { commit: true },
-          );
-          return rows;
+          const writes = [this.#messageUpsert(tableName, messagesToSave), this.#threadTouch(threadIds)];
+          await runFlight(t, () => this.#sendStatements(t, writes), { commit: true });
+        } else {
+          // Building ahead pays off only for one batch travelling together; several would all be held at
+          // once. So each batch is built when sent, and the threads' updatedAt taken after the upserts.
+          await this.#saveMessagesInTurn(t, tableName, messagesToSave, threadIds);
         }
-        // Building ahead pays off only for one batch travelling together; several would all be held at
-        // once. So each batch is built when sent, and the threads' updatedAt taken after the upserts.
-        return this.#saveMessagesInTurn(t, tableName, messagesToSave, threadIds);
       }, READ_COMMITTED_READ_ONLY_UNTIL_BEGIN);
 
-      // A message saved again keeps its stored createdAt, so that is the one to return.
-      const storedDates = new Map(saved.map(row => [row.id, row.createdAtZ || row.createdAt]));
-      const messagesWithParsedContent = messages.map(given => {
-        const message = { ...given, createdAt: storedDates.get(given.id) ?? given.createdAt };
+      const messagesWithParsedContent = messages.map(message => {
         if (typeof message.content === 'string') {
           try {
             return { ...message, content: JSON.parse(message.content) };
@@ -2184,18 +2174,16 @@ export class MemoryPG extends MemoryStorage {
     tableName: string,
     messagesToSave: MastraDBMessage[],
     threadIds: Set<string>,
-  ): Promise<SavedMessageRow[]> {
-    const saved: SavedMessageRow[] = [];
+  ): Promise<void> {
     for (let offset = 0; offset < messagesToSave.length; offset += MAX_MESSAGES_PER_INSERT) {
       const { query, values } = this.#messageUpsert(
         tableName,
         messagesToSave.slice(offset, offset + MAX_MESSAGES_PER_INSERT),
       );
-      for (const row of await t.manyOrNone<SavedMessageRow>(query, values)) saved.push(row);
+      await t.none(query, values);
     }
     const { query, values } = this.#threadTouch(threadIds);
     await t.none(query, values);
-    return saved;
   }
 
   /** The upsert of one batch of messages. */
@@ -2236,8 +2224,7 @@ export class MemoryPG extends MemoryStorage {
               type = EXCLUDED.type,
               "resourceId" = EXCLUDED."resourceId",
               "createdAt" = CASE WHEN ${ownQueueThread} THEN EXCLUDED."createdAt" ELSE m."createdAt" END,
-              "createdAtZ" = CASE WHEN ${ownQueueThread} THEN EXCLUDED."createdAtZ" ELSE m."createdAtZ" END
-             RETURNING id, "createdAt", "createdAtZ"`,
+              "createdAtZ" = CASE WHEN ${ownQueueThread} THEN EXCLUDED."createdAtZ" ELSE m."createdAtZ" END`,
       values,
     };
   }
@@ -2254,6 +2241,11 @@ export class MemoryPG extends MemoryStorage {
               WHERE id = ANY($3::text[])`,
       values: [now, now, [...threadIds]],
     };
+  }
+
+  /** Issues `statements` on `t` in order and returns their promises, one per statement, for a commit flight. */
+  #sendStatements(t: Queryable, statements: SqlStatement[]): Promise<null>[] {
+    return statements.map(({ query, values }) => t.none(query, values));
   }
 
   async updateMessages({
@@ -3179,13 +3171,18 @@ export class MemoryPG extends MemoryStorage {
     let existingResource = await this.#getResourceById(q, resourceId);
 
     if (!existingResource) {
-      // Another process can create the resource after the read, so it is created empty, then updated.
-      const now = new Date().toISOString();
-      await q.none(
-        `INSERT INTO ${tableName} (id, metadata, "createdAt", "createdAtZ", "updatedAt", "updatedAtZ")
-         VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (id) DO NOTHING`,
-        [resourceId, toPgJson({}), now, now, now, now],
+      const now = new Date();
+      const nowStr = now.toISOString();
+      const newMetadata = toPgJson(metadata || {})!;
+      const created = await q.oneOrNone(
+        `INSERT INTO ${tableName} (id, "workingMemory", metadata, "createdAt", "createdAtZ", "updatedAt", "updatedAtZ")
+         VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (id) DO NOTHING RETURNING id`,
+        [resourceId, workingMemory ?? null, newMetadata, nowStr, nowStr, nowStr, nowStr],
       );
+      if (created) {
+        return { id: resourceId, workingMemory, metadata: JSON.parse(newMetadata), createdAt: now, updatedAt: now };
+      }
+      // Another process created the resource after the read above.
       existingResource = (await this.#getResourceById(q, resourceId))!;
     }
 

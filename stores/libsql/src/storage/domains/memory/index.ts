@@ -1024,7 +1024,7 @@ export class MemoryLibSQL extends MemoryStorage {
                     type=excluded.type,
                     "resourceId"=excluded."resourceId",
                     "createdAt"=CASE WHEN thread_id IN (?, ?, ?) THEN excluded."createdAt" ELSE "createdAt" END
-                  RETURNING createdAt`,
+                `,
           args: [
             message.id,
             message.threadId!,
@@ -1054,29 +1054,22 @@ export class MemoryLibSQL extends MemoryStorage {
       const threadUpdateStatement = batchStatements[batchStatements.length - 1];
 
       // Every statement is an upsert or a timestamp bump, so a retry can rerun them all.
-      const saved = await this.#fencedWrite(
-        'saveMessages',
-        this.#runFenceCheck(fence, 'saveMessages'),
-        async writer => {
-          const stored: MastraDBMessage[] = [];
-          // Process message statements in batches
-          for (let i = 0; i < messageStatements.length; i += BATCH_SIZE) {
-            const batch = messageStatements.slice(i, i + BATCH_SIZE);
-            const results = await writer.batch(batch);
-            results.forEach(({ rows }, j) => {
-              stored.push({ ...messages[i + j]!, createdAt: new Date(rows[0]!.createdAt as string) });
-            });
+      await this.#fencedWrite('saveMessages', this.#runFenceCheck(fence, 'saveMessages'), async writer => {
+        // Process message statements in batches
+        for (let i = 0; i < messageStatements.length; i += BATCH_SIZE) {
+          const batch = messageStatements.slice(i, i + BATCH_SIZE);
+          if (batch.length > 0) {
+            await writer.batch(batch);
           }
+        }
 
-          // Execute thread update separately
-          if (threadUpdateStatement) {
-            await writer.execute(threadUpdateStatement);
-          }
-          return stored;
-        },
-      );
+        // Execute thread update separately
+        if (threadUpdateStatement) {
+          await writer.execute(threadUpdateStatement);
+        }
+      });
 
-      const list = new MessageList().add(saved as any, 'memory');
+      const list = new MessageList().add(messages as any, 'memory');
       return { messages: list.get.all.db() };
     } catch (error) {
       if (isRunFenceConflictError(error)) throw error;

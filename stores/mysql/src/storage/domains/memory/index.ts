@@ -2635,15 +2635,28 @@ export class MemoryMySQL extends MemoryStorage {
       let existing = await this.getResourceById({ resourceId });
 
       if (!existing) {
-        // Another process can create the resource after the read, so it is created empty, then updated.
-        const now = transformToSqlValue(new Date());
-        await this.#fenced(fence, 'updateResource', q =>
-          q.execute(
-            `INSERT INTO ${formatTableName(TABLE_RESOURCES)} (id, workingMemory, metadata, createdAt, updatedAt) VALUES (?, '', '{}', ?, ?) ON DUPLICATE KEY UPDATE id = id`,
-            [resourceId, now, now],
-          ),
-        );
-        existing = (await this.getResourceById({ resourceId }))!;
+        const now = new Date();
+        const created = { workingMemory: workingMemory ?? '', metadata: metadata ?? {} };
+        const values = [
+          resourceId,
+          created.workingMemory,
+          JSON.stringify(created.metadata),
+          transformToSqlValue(now),
+          transformToSqlValue(now),
+        ];
+        try {
+          await this.#fenced(fence, 'updateResource', q =>
+            q.execute(
+              `INSERT INTO ${formatTableName(TABLE_RESOURCES)} (id, workingMemory, metadata, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?)`,
+              values,
+            ),
+          );
+          return { id: resourceId, ...created, createdAt: now, updatedAt: now };
+        } catch (error) {
+          if ((error as { code?: string }).code !== 'ER_DUP_ENTRY') throw error;
+          // Another process created the resource after the read above.
+          existing = (await this.getResourceById({ resourceId }))!;
+        }
       }
 
       const mergedMetadata =

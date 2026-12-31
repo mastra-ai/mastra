@@ -567,7 +567,7 @@ export class InMemoryMemory extends MemoryStorage {
       this.db.messages.set(message.id, toStorageMessage(message));
     }
 
-    const list = new MessageList().add(saved, 'memory');
+    const list = new MessageList().add(messages, 'memory');
     return { messages: list.get.all.db() };
   }
 

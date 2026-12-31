@@ -36,10 +36,6 @@ class RecordingTxClient implements TxClient {
       this.queries.push({ query, values });
       return (values[0] as string[]).filter(id => this.threads.has(id)).map(id => ({ id })) as T[];
     }
-    if (query.startsWith('INSERT INTO')) {
-      this.queries.push({ query, values });
-      return [];
-    }
     return this.sourceMessages as T[];
   }
 
