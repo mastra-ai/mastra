@@ -107,7 +107,7 @@ import {
   withRunFence,
 } from '../../db/run-fencing';
 import type { RunFenceCheck, SqliteWriter } from '../../db/run-fencing';
-import { buildSelectColumns } from '../../db/utils';
+import { buildSelectColumns, safeStringify } from '../../db/utils';
 import { withClientWriteLock } from '../../db/write-lock';
 import { runPrune, resolveTargets } from '../../retention';
 
@@ -1352,11 +1352,11 @@ export class MemoryLibSQL extends MemoryStorage {
             row
               ? {
                   sql: `UPDATE "${TABLE_RESOURCES}" SET "workingMemory" = ?, metadata = jsonb(?), "updatedAt" = ? WHERE id = ?`,
-                  args: [text, JSON.stringify(resource.metadata), now.toISOString(), resourceId],
+                  args: [text, safeStringify(resource.metadata), now.toISOString(), resourceId],
                 }
               : {
                   sql: `INSERT INTO "${TABLE_RESOURCES}" (id, "workingMemory", metadata, "createdAt", "updatedAt") VALUES (?, ?, jsonb(?), ?, ?)`,
-                  args: [resourceId, text, JSON.stringify(resource.metadata), now.toISOString(), now.toISOString()],
+                  args: [resourceId, text, safeStringify(resource.metadata), now.toISOString(), now.toISOString()],
                 },
           );
           return resource;
