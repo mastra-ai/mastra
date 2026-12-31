@@ -292,11 +292,13 @@ describe('Slack tool approval cards', () => {
       { type: 'context', elements: [{ text: 'send_email: to: ada@example.com' }] },
     ]);
 
-    await dm('please refund order 42', '300.1');
+    await dm(`please refund order ${LONG_ORDER}`, '300.1');
     await vi.waitFor(() => expect(approvalPost()).toBeDefined(), { timeout: 5000 });
-    const value = JSON.stringify({ toolName: 'refund', argsSummary: '42' });
+    // Too long for a Discord button, which core shortens. The saved card reads the arguments from Slack's.
+    const argsSummary = `${LONG_ORDER.slice(0, 35)}…`;
+    const value = JSON.stringify({ toolName: 'refund', argsSummary });
     expect(approvalPost()).toEqual([
-      { type: 'section', text: { type: 'mrkdwn', text: ':money_with_wings: *refund* wants to run: 42' } },
+      { type: 'section', text: { type: 'mrkdwn', text: `:money_with_wings: *refund* wants to run: ${argsSummary}` } },
       {
         type: 'actions',
         elements: [
@@ -316,25 +318,7 @@ describe('Slack tool approval cards', () => {
           },
         ],
       },
-      { type: 'context', elements: [{ type: 'plain_text', text: 'refund: 42', emoji: false }] },
-    ]);
-  });
-
-  // Core shortens the buttons for Discord's limit. Slack's stay whole: the saved card reads the arguments from them.
-  it('keeps the arguments on the buttons and the saved card when they are long', async () => {
-    const argsSummary = `${LONG_ORDER.slice(0, 35)}…`;
-    const dm = await slackApp();
-    await dm('make approval cards lead with the money emoji', '100.1');
-    await vi.waitFor(() => expect(posted()).toHaveLength(1), { timeout: 5000 });
-
-    await dm(`please refund order ${LONG_ORDER}`, '300.1');
-    await vi.waitFor(() => expect(approvalPost()).toBeDefined(), { timeout: 5000 });
-
-    const value = JSON.stringify({ toolName: 'refund', argsSummary });
-    expect(approvalPost()).toMatchObject([
-      { type: 'section', text: { text: `:money_with_wings: *refund* wants to run: ${argsSummary}` } },
-      { type: 'actions', elements: [{ value }, { value }] },
-      { type: 'context', elements: [{ text: `refund: ${argsSummary}` }] },
+      { type: 'context', elements: [{ type: 'plain_text', text: `refund: ${argsSummary}`, emoji: false }] },
     ]);
   });
 

@@ -2,6 +2,7 @@ import type { Adapter, Thread } from 'chat';
 
 import type { IMastraLogger } from '../logger/logger';
 import type { AgentChunkType } from '../stream/types';
+import { fitApprovalButtons } from './formatting';
 import type { PendingApprovalRecord, RunningToolCards } from './stream-helpers';
 import {
   ToolTracker,
@@ -105,13 +106,13 @@ export async function runStaticDriver({
       // an approval event falls back to the built-in card with Approve/Deny
       // buttons; other events remain opt-out via `undefined`.
       if (result == null) {
-        return toEveryone(event.kind === 'approval' ? renderBuiltInToolEvent(event, 'cards', platform) : null);
+        return toEveryone(event.kind === 'approval' ? renderBuiltInToolEvent(event, 'cards') : null);
       }
       if (result.kind === 'post') {
         // Skip blank posts so a fn that intentionally returns "" doesn't
         // post an empty message into the chat.
         const fallbackApproval = () =>
-          toEveryone(event.kind === 'approval' ? renderBuiltInToolEvent(event, 'cards', platform) : null);
+          toEveryone(event.kind === 'approval' ? renderBuiltInToolEvent(event, 'cards') : null);
         if (result.message == null) return fallbackApproval();
         if (typeof result.message === 'string' && result.message.trim().length === 0) return fallbackApproval();
         if (
@@ -125,16 +126,14 @@ export async function runStaticDriver({
       }
       if (result.kind === 'stream') {
         const message = chunkToFallbackMessage(result.chunk);
-        return toEveryone(
-          message ?? (event.kind === 'approval' ? renderBuiltInToolEvent(event, 'cards', platform) : null),
-        );
+        return toEveryone(message ?? (event.kind === 'approval' ? renderBuiltInToolEvent(event, 'cards') : null));
       }
       return null;
     }
     if (toolDisplay === 'hidden') {
-      return toEveryone(event.kind === 'approval' ? renderBuiltInToolEvent(event, 'cards', platform) : null);
+      return toEveryone(event.kind === 'approval' ? renderBuiltInToolEvent(event, 'cards') : null);
     }
-    return toEveryone(renderBuiltInToolEvent(event, toolDisplay, platform));
+    return toEveryone(renderBuiltInToolEvent(event, toolDisplay));
   };
 
   const tracker = new ToolTracker();
@@ -185,7 +184,7 @@ export async function runStaticDriver({
       adapter,
       chatThread,
       messageId: target,
-      message: content,
+      message: fitApprovalButtons(content, platform),
       privateTo: to,
       privateIds,
       privateOnly,

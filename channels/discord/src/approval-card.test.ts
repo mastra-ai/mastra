@@ -6,6 +6,7 @@ import type { AddressInfo } from 'node:net';
 import { createDiscordAdapter } from '@chat-adapter/discord';
 import { Agent } from '@mastra/core/agent';
 import { formatToolApproval } from '@mastra/core/channels';
+import type { ToolDisplayFn } from '@mastra/core/channels';
 import { Mastra } from '@mastra/core/mastra';
 import { MockMemory } from '@mastra/core/memory';
 import { InMemoryStore } from '@mastra/core/storage';
@@ -16,7 +17,6 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 const COMMAND = 'pnpm test --filter foo';
 /** As long as the ids Anthropic models give their tool calls. */
 const TOOL_CALL_ID = 'toolu_01AbCdEfGhIjKlMnOpQrStUv';
-const LONG_NAME = 'github_create_pull_request_review_comment_reply';
 const THREAD = { thread: 'linked-thread', resource: 'user-1' };
 
 type Message = {
@@ -97,7 +97,14 @@ function model() {
 }
 
 /** A process that runs the agent. Pass the same storage to start another one. */
-async function startProcess(storage: InMemoryStore, execute: () => Promise<unknown>, streaming = false) {
+async function startProcess(
+  storage: InMemoryStore,
+  {
+    execute,
+    streaming,
+    toolDisplay,
+  }: { execute: () => Promise<unknown>; streaming: boolean; toolDisplay?: ToolDisplayFn },
+) {
   const agent = new Agent({
     id: 'coder',
     name: 'coder',
@@ -118,6 +125,7 @@ async function startProcess(storage: InMemoryStore, execute: () => Promise<unkno
           adapter: createDiscordAdapter({ apiUrl, applicationId: '1', botToken: 'token', publicKey }),
           gateway: false,
           streaming,
+          toolDisplay,
         },
       },
     },
@@ -182,45 +190,52 @@ const buttonsOf = (message: Message) => (message.components ?? []).flatMap(row =
 const approvalCard = () => [...messages].find(([, message]) => buttonsOf(message).length > 0);
 
 describe('an approval card for a long command', () => {
-  for (const streaming of [false, true])
-    for (const clickedOn of ['the process that posted it', 'another process'])
-      for (const label of ['Approve', 'Deny'])
-        it(`posts, and ${label} works on ${clickedOn} (streaming: ${streaming})`, async () => {
-          const execute = vi.fn(async () => 'tests passed');
-          const storage = await linkedThread();
-          const first = await startProcess(storage, execute, streaming);
-          await (await first.agent.stream('Run the tests', { memory: THREAD })).consumeStream();
+  /** Runs the agent until its card is posted. */
+  async function postCard(options: Parameters<typeof startProcess>[1]) {
+    const storage = await linkedThread();
+    const poster = await startProcess(storage, options);
+    await (await poster.agent.stream('Run the tests', { memory: THREAD })).consumeStream();
 
-          await vi.waitFor(() => expect(approvalCard()).toBeDefined());
-          const [messageId, card] = approvalCard()!;
-          expect(textOf(card)).toContain(COMMAND);
+    await vi.waitFor(() => expect(approvalCard()).toBeDefined());
+    const [messageId, card] = approvalCard()!;
+    expect(textOf(card)).toContain(COMMAND);
+    const button = (label: string) => buttonsOf(card).find(b => b.label === label)!.custom_id;
+    return { storage, poster, messageId, button };
+  }
+  const untilAnswered = () =>
+    vi.waitFor(() => expect([...messages.values()].map(textOf).join('\n')).toContain('All done.'), { timeout: 5_000 });
 
-          const process = clickedOn === 'another process' ? await startProcess(storage, execute, streaming) : first;
-          await process.click(messageId, buttonsOf(card).find(button => button.label === label)!.custom_id);
+  it('can be approved when a custom toolDisplay builds it', async () => {
+    const execute = vi.fn(async () => 'tests passed');
+    const { poster, messageId, button } = await postCard({
+      execute,
+      streaming: false,
+      toolDisplay: event =>
+        event.kind === 'approval'
+          ? {
+              kind: 'post',
+              message: formatToolApproval(event.displayName, event.argsSummary, event.toolCallId, true),
+            }
+          : undefined,
+    });
 
-          await vi.waitFor(() => expect([...messages.values()].map(textOf).join('\n')).toContain('All done.'), {
-            timeout: 5_000,
-          });
-          expect(execute).toHaveBeenCalledTimes(label === 'Approve' ? 1 : 0);
-          expect(textOf(messages.get(messageId)!)).toContain('execute_command');
-        });
+    await poster.click(messageId, button('Approve'));
+    await untilAnswered();
 
-  it.each([
-    ['a name that fits without the arguments', 'execute_command', undefined, { toolName: 'execute_command' }],
-    ['a long name', LONG_NAME, undefined, { toolName: LONG_NAME.slice(0, 41) }],
-    // A late click on either of these could approve the sub-agent's next call without the name's
-    // start or the key (#34411).
-    ['a long sub-agent name', `agent-${LONG_NAME}`, undefined, { toolName: `agent-${LONG_NAME}`.slice(0, 41) }],
-    ["a sub-agent's tool", LONG_NAME, 'toolu_sub', { toolName: LONG_NAME.slice(0, 24), call: expect.any(String) }],
-  ])('sends Discord what fits on the buttons for %s', async (_case, toolName, delegatedToolCallId, expected) => {
-    // Loads the Chat SDK, which builds the card.
-    await startProcess(await linkedThread(), async () => {});
-    const adapter = createDiscordAdapter({ apiUrl, applicationId: '1', botToken: 'token', publicKey });
-    const card = formatToolApproval(toolName, COMMAND, TOOL_CALL_ID, true, delegatedToolCallId, 'discord');
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(textOf(messages.get(messageId)!)).toContain('Approved by Ada');
+  });
 
-    await adapter.postMessage('discord:10:20', card);
+  it('can be denied on another process, and still shows the command', async () => {
+    const execute = vi.fn(async () => 'tests passed');
+    const { storage, messageId, button } = await postCard({ execute, streaming: true });
+    const other = await startProcess(storage, { execute, streaming: true });
 
-    const values = buttonsOf(approvalCard()![1]).map(button => JSON.parse(button.custom_id.split('\n')[1]!));
-    expect(values).toEqual([expected, expected]);
+    await other.click(messageId, button('Deny'));
+    await untilAnswered();
+
+    expect(execute).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(textOf(messages.get(messageId)!)).toContain('Denied by Ada'));
+    expect(textOf(messages.get(messageId)!)).toContain(COMMAND);
   });
 });

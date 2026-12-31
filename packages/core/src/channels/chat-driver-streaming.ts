@@ -3,7 +3,7 @@ import type { Adapter, StreamChunk, Thread } from 'chat';
 import type { IMastraLogger } from '../logger/logger';
 import type { AgentChunkType } from '../stream/types';
 import { chatModule } from './chat-lazy';
-import { formatTaskTitle, formatToolApproval } from './formatting';
+import { fitApprovalButtons, formatTaskTitle, formatToolApproval } from './formatting';
 import { asOmChunk, formatTokens, renderOmTaskUpdate } from './om';
 import type { PendingApprovalRecord, RunningToolCards } from './stream-helpers';
 import {
@@ -908,7 +908,6 @@ export async function runStreamingDriver({
         enr.toolCallId,
         true,
         delegatedToolCallId,
-        platform,
       );
       let privateTo: string | undefined;
       if (toolDisplayFn) {
@@ -927,6 +926,7 @@ export async function runStreamingDriver({
           privateTo = privateRecipient(result, chatThread, requesterId);
         }
       }
+      approvalMessage = fitApprovalButtons(approvalMessage, platform);
       // Prefer editing the running tool-card posted by `tool-call` (cards
       // mode stashes it in `toolMessageIds`) so the approval buttons replace
       // the running card in-place. Fall back to a re-posted approval message

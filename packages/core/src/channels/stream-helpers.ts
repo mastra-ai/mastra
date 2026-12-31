@@ -484,11 +484,7 @@ export async function postToolMessage(
  * always rendered as cards regardless of mode so the Approve/Deny buttons
  * render — plain-text approval falls back to a "reply approve/deny" hint.
  */
-export function renderBuiltInToolEvent(
-  event: ToolDisplayEvent,
-  mode: 'cards' | 'text',
-  platform?: string,
-): PostableMessage {
+export function renderBuiltInToolEvent(event: ToolDisplayEvent, mode: 'cards' | 'text'): PostableMessage {
   const useCards = mode === 'cards';
   if (event.kind === 'running') {
     return formatToolRunning(event.displayName, event.argsSummary, useCards);
@@ -509,14 +505,7 @@ export function renderBuiltInToolEvent(
   // Approval: always cards (need Approve/Deny buttons). `useCards: false`
   // falls back to a plain "reply approve/deny" hint.
   const delegatedToolCallId = event.kind === 'approval' ? event.delegatedToolCallId : undefined;
-  return formatToolApproval(
-    event.displayName,
-    event.argsSummary,
-    event.toolCallId,
-    true,
-    delegatedToolCallId,
-    platform,
-  );
+  return formatToolApproval(event.displayName, event.argsSummary, event.toolCallId, true, delegatedToolCallId);
 }
 
 /**

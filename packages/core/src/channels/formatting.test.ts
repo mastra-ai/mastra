@@ -15,6 +15,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 
 import { getChatModule } from './chat-lazy';
 import {
+  fitApprovalButtons,
   formatArgsSummary,
   formatResult,
   formatTaskTitle,
@@ -313,6 +314,39 @@ describe('postedApprovalTool', () => {
 
   it.each([undefined, '', 'not json', '{"toolName":1}', 'null'])('ignores a value it did not write: %s', value => {
     expect(postedApprovalTool(value)).toBeUndefined();
+  });
+});
+
+describe('fitApprovalButtons', () => {
+  beforeAll(() => getChatModule());
+
+  const LONG_NAME = 'github_create_pull_request_review_comment_reply';
+  const buttonsOf = (card: unknown) => JSON.parse(JSON.stringify(card)).children.at(-1).children;
+
+  // Both keep what stops a late click from approving the sub-agent's next call (#34411).
+  it.each([
+    ["a sub-agent's name", `agent-${LONG_NAME}`, undefined, /^agent-github/, undefined],
+    ["the key of a sub-agent's call", LONG_NAME, 'toolu_sub', /^github/, 'f7825e6'],
+  ])('keeps the start of %s on a Discord button', (_case, toolName, delegatedToolCallId, name, call) => {
+    const card = formatToolApproval(toolName, 'a'.repeat(36), `toolu_${'1'.repeat(24)}`, true, delegatedToolCallId);
+
+    for (const { id, value } of buttonsOf(fitApprovalButtons(card, 'discord'))) {
+      expect(`${id}\n${value}`).toHaveLength(100);
+      expect(postedApprovalTool(value)).toEqual({ toolName: expect.stringMatching(name), ...(call && { call }) });
+    }
+  });
+
+  it('leaves a button that would lose the start of the name', () => {
+    const card = formatToolApproval(`agent-${LONG_NAME}`, '', '1'.repeat(66), true);
+    const [approve] = buttonsOf(fitApprovalButtons(card, 'discord'));
+    expect(approve).toEqual(buttonsOf(card)[0]);
+  });
+
+  it("leaves a user's own button", () => {
+    const value = JSON.stringify({ toolName: LONG_NAME, argsSummary: 'a'.repeat(36), ticket: 'T-1' });
+    const button = { type: 'button' as const, id: 'tool_approve:call-1', label: 'Approve', value };
+    const card = { type: 'card' as const, children: [{ type: 'actions' as const, children: [button] }] };
+    expect(fitApprovalButtons(card, 'discord')).toEqual(card);
   });
 });
 

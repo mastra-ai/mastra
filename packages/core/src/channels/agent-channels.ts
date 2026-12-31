@@ -205,9 +205,12 @@ const isPostedCall = (
   return !waiting.toolName || stripToolPrefix(waiting.toolName) === posted.toolName;
 };
 
-/** Whether the sub-agent may have asked for another approval since this card: it's from one, or asks to run one. */
-const mayBeSuperseded = (posted: PostedApprovalTool | undefined): boolean =>
-  !!posted && (!!posted.call || posted.toolName.startsWith('agent-'));
+/**
+ * Whether a click has to read the thread's history: the sub-agent may have asked for another approval
+ * since this card (it's from one, or asks to run one), or the button had no room for the arguments.
+ */
+const readsHistory = (posted: PostedApprovalTool | undefined): boolean =>
+  !!posted && (!!posted.call || posted.toolName.startsWith('agent-') || posted.argsSummary === undefined);
 
 /** What the Memory fallback found for an approval click. */
 type ApprovalLookupResult =
@@ -1059,7 +1062,7 @@ export class AgentChannels {
               const requesterOnly = adapterConfig?.toolApprovers === 'requester';
               const needsHistory =
                 (requesterOnly && (!requesterId || !chatThread.isDM)) || (this.dispatchNeedsRunId && !runId);
-              if (mayBeSuperseded(posted) || stashIsOtherCall || needsHistory) {
+              if (readsHistory(posted) || stashIsOtherCall || needsHistory) {
                 const { result: lookup } = await this.lookupPersistedApproval({
                   mastra,
                   card,
@@ -3100,7 +3103,7 @@ export class AgentChannels {
       const result = await promise;
       // A sub-agent may move on to its next approval, so one found waiting, or not found, is read again.
       // One that looks answered may still go to core, and a failed attempt there can be retried.
-      const superseding = mayBeSuperseded(args.posted);
+      const superseding = readsHistory(args.posted);
       if (!superseding || result.status === 'superseded') {
         const short = superseding || result.status === 'missing';
         this.setApprovalLookup(key, {
