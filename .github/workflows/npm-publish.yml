@@ -779,6 +779,16 @@ jobs:
           done < <(git for-each-ref --format='%(refname:strip=2)' refs/tags)
           echo "Imported $count tags"
 
+      # The release branch may be gone by now, so get the history from the commit itself.
+      - name: Fetch the release history
+        if: needs.stable.outputs.has-tags == 'true'
+        run: |
+          for attempt in 1 2 3; do
+            if git -c core.hooksPath=/dev/null fetch --no-tags --unshallow origin "$(git rev-parse HEAD)" refs/heads/main; then break; fi
+            if [[ $attempt == 3 ]]; then exit 1; fi
+            sleep $((attempt * 15))
+          done
+
       - name: Push tags
         if: needs.stable.outputs.has-tags == 'true'
         env:
@@ -799,7 +809,7 @@ jobs:
             refs=()
             for tag in "${tags[@]:i:10}"; do refs+=("refs/tags/$tag:refs/tags/$tag"); done
             for attempt in 1 2 3; do
-              if git -c core.hooksPath=/dev/null fetch --no-tags --depth=1 origin "$GITHUB_REF" &&
+              if git -c core.hooksPath=/dev/null fetch --no-tags origin refs/heads/main &&
                 git -c core.hooksPath=/dev/null push origin "${refs[@]}"; then break; fi
               if [[ $attempt == 3 ]]; then exit 1; fi
               sleep $((attempt * 15))
