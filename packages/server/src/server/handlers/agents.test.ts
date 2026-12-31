@@ -6082,8 +6082,7 @@ describe('Agent Routes Authorization', () => {
           resourceId: 'user-a',
           threadId: 'abort-thread-owned-by-context',
         });
-        const abortThreadStream = vi.fn(() => true);
-        (mockAgent as any).abortThreadStream = abortThreadStream;
+        const abort = vi.spyOn(mockAgent, '__abortThreadStreamAcrossProcesses').mockResolvedValue(true);
 
         await expect(
           ABORT_AGENT_THREAD_ROUTE.handler({
@@ -6097,7 +6096,7 @@ describe('Agent Routes Authorization', () => {
           } as any),
         ).resolves.toEqual({ aborted: true });
 
-        expect(abortThreadStream).toHaveBeenCalledWith({
+        expect(abort).toHaveBeenCalledWith({
           resourceId: 'user-a',
           threadId: 'abort-thread-owned-by-context',
           ...(clearPendingSignals === undefined ? {} : { clearPendingSignals }),
@@ -6259,7 +6258,7 @@ describe('Agent Routes Authorization', () => {
       const cancel = vi
         .spyOn(mockAgent, 'cancelQueuedMessages')
         .mockResolvedValue({ cancelledSignalIds: ['private-input'] });
-      const abort = vi.spyOn(mockAgent, 'abortThreadStream').mockReturnValue(true);
+      const abort = vi.spyOn(mockAgent, '__abortThreadStreamAcrossProcesses').mockResolvedValue(true);
       const params = {
         mastra,
         agentId: 'test-agent',
@@ -6293,7 +6292,7 @@ describe('Agent Routes Authorization', () => {
     it('rejects enhanced cancellation without core support while preserving ordinary abort', async () => {
       vi.spyOn(mockAgent, '__supportsThreadSignalCancellation', 'get').mockReturnValue(false);
       const cancel = vi.spyOn(mockAgent, 'cancelQueuedMessages');
-      const abort = vi.spyOn(mockAgent, 'abortThreadStream').mockReturnValue(true);
+      const abort = vi.spyOn(mockAgent, '__abortThreadStreamAcrossProcesses').mockResolvedValue(true);
       const params = {
         mastra,
         agentId: 'test-agent',
