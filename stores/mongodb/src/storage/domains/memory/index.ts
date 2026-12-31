@@ -1322,18 +1322,27 @@ export class MemoryStorageMongoDB extends MemoryStorage {
       const collection = await this.getCollection(TABLE_RESOURCES);
 
       if (!existingResource) {
-        // Create new resource if it doesn't exist
-        const newResource: StorageResourceType = {
-          id: resourceId,
-          workingMemory: workingMemory || '',
-          metadata: metadata || {},
-          createdAt: new Date(),
-          updatedAt: new Date(),
-        };
-        await withRunFence(this.#connector, check, session =>
-          collection.updateOne({ id: resourceId }, { $set: { ...newResource } }, { upsert: true, session }),
+        // Another process can create the resource after the read, so only the given fields replace stored ones.
+        const now = new Date();
+        const row = await withRunFence(this.#connector, check, session =>
+          collection.findOneAndUpdate(
+            { id: resourceId },
+            {
+              $set: {
+                updatedAt: now,
+                ...(workingMemory !== undefined && { workingMemory }),
+                ...(metadata && { metadata }),
+              },
+              $setOnInsert: {
+                createdAt: now,
+                ...(workingMemory === undefined && { workingMemory: '' }),
+                ...(!metadata && { metadata: {} }),
+              },
+            },
+            { upsert: true, returnDocument: 'after', session },
+          ),
         );
-        return newResource;
+        return toResource(row);
       }
 
       const updatedResource = {
@@ -1772,6 +1781,7 @@ export class MemoryStorageMongoDB extends MemoryStorage {
     fence?: RunFence;
   }): Promise<StorageThreadType | null> {
     const check = this.#runFenceCheck(fence, 'updateThreadMetadata');
+    const callbackError: { error?: unknown } = {};
     try {
       const collection = await this.getCollection(TABLE_THREADS);
       for (let attempt = 0; attempt < MAX_METADATA_CAS_ATTEMPTS; attempt++) {
@@ -1787,7 +1797,13 @@ export class MemoryStorageMongoDB extends MemoryStorage {
               ? safelyParseJSON(row.metadata)
               : BSON.deserialize(BSON.serialize({ metadata: row.metadata })).metadata,
         };
-        const metadata = update(thread);
+        let metadata: Record<string, unknown> | undefined;
+        try {
+          metadata = update(thread);
+        } catch (error) {
+          callbackError.error = error;
+          throw error;
+        }
         if (!metadata) return thread;
 
         const merged = { ...thread.metadata, ...metadata };
@@ -1804,7 +1820,7 @@ export class MemoryStorageMongoDB extends MemoryStorage {
       }
       throw new Error(`Thread ${id} metadata kept changing after ${MAX_METADATA_CAS_ATTEMPTS} attempts`);
     } catch (error) {
-      if (error instanceof MastraError || isRunFenceConflictError(error)) throw error;
+      if (error === callbackError.error || error instanceof MastraError || isRunFenceConflictError(error)) throw error;
       throw new MastraError(
         {
           id: createStorageErrorId('MONGODB', 'UPDATE_THREAD_METADATA', 'FAILED'),

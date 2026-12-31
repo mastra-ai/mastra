@@ -1227,12 +1227,19 @@ export class MemoryMySQL extends MemoryStorage {
     update: (thread: StorageThreadType) => Record<string, unknown> | undefined;
     fence?: RunFence;
   }): Promise<StorageThreadType | null> {
+    const callbackError: { error?: unknown } = {};
     try {
       return await inTransaction(this.pool, async q => {
         await this.#assertFence(q, fence, 'updateThreadMetadata');
         const thread = await this.#readThread(q, id, resourceId, true);
         if (!thread) return null;
-        const metadata = update(thread);
+        let metadata: Record<string, unknown> | undefined;
+        try {
+          metadata = update(thread);
+        } catch (error) {
+          callbackError.error = error;
+          throw error;
+        }
         if (!metadata) return thread;
 
         const merged = { ...(thread.metadata ?? {}), ...metadata };
@@ -1246,7 +1253,7 @@ export class MemoryMySQL extends MemoryStorage {
         return { ...thread, metadata: merged, updatedAt };
       });
     } catch (error) {
-      if (error instanceof MastraError || isRunFenceConflictError(error)) throw error;
+      if (error === callbackError.error || error instanceof MastraError || isRunFenceConflictError(error)) throw error;
       throw new MastraError(
         {
           id: createStorageErrorId('MYSQL', 'UPDATE_THREAD_METADATA', 'FAILED'),
@@ -2625,19 +2632,18 @@ export class MemoryMySQL extends MemoryStorage {
     fence?: RunFence;
   }): Promise<StorageResourceType> {
     try {
-      const existing = await this.getResourceById({ resourceId });
+      let existing = await this.getResourceById({ resourceId });
 
       if (!existing) {
-        // Create new resource if not exists
-        const newResource: StorageResourceType = {
-          id: resourceId,
-          workingMemory: workingMemory ?? '',
-          metadata: metadata ?? {},
-          createdAt: new Date(),
-          updatedAt: new Date(),
-        };
-        await this.#fenced(fence, 'updateResource', q => this.#insertResource(q, newResource));
-        return newResource;
+        // Another process can create the resource after the read, so it is created empty, then updated.
+        const now = transformToSqlValue(new Date());
+        await this.#fenced(fence, 'updateResource', q =>
+          q.execute(
+            `INSERT INTO ${formatTableName(TABLE_RESOURCES)} (id, workingMemory, metadata, createdAt, updatedAt) VALUES (?, '', '{}', ?, ?) ON DUPLICATE KEY UPDATE id = id`,
+            [resourceId, now, now],
+          ),
+        );
+        existing = (await this.getResourceById({ resourceId }))!;
       }
 
       const mergedMetadata =

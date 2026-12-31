@@ -142,6 +142,7 @@ function assertFenceIsForRun(fence: RunFence | undefined, runId: string, operati
 
 /** A statement and its values, built before it is sent. */
 type SqlStatement = { query: string; values: unknown[] };
+type SavedMessageRow = { id: string; createdAt: Date; createdAtZ: Date | null };
 
 /**
  * The OM schema is imported statically above: the peer dependency range
@@ -834,9 +835,11 @@ export class MemoryPG extends MemoryStorage {
           return normalized;
         }
 
+        const updatedAt = new Date();
+        const updatedAtStr = toUtcISOString(updatedAt);
         await t.none(
-          `UPDATE ${threadsTable} SET "resourceId" = $1, "updatedAt" = NOW(), "updatedAtZ" = NOW() WHERE id = $2`,
-          [resourceId, threadId],
+          `UPDATE ${threadsTable} SET "resourceId" = $1, "updatedAt" = $3, "updatedAtZ" = $4 WHERE id = $2`,
+          [resourceId, threadId, updatedAtStr, updatedAtStr],
         );
         // In lock order: a save can be moving these rows to another thread without holding this one.
         // The outer thread_id test lets the join use the thread index instead of scanning the table.
@@ -848,7 +851,7 @@ export class MemoryPG extends MemoryStorage {
           [resourceId, threadId],
         );
 
-        return { ...normalized, resourceId, updatedAt: new Date() };
+        return { ...normalized, resourceId, updatedAt };
       }, READ_COMMITTED);
     } catch (error) {
       throw new MastraError(
@@ -1169,6 +1172,7 @@ export class MemoryPG extends MemoryStorage {
   }): Promise<StorageThreadType | null> {
     const fence = resolveRunFence(this, explicitFence);
     const threadsTable = getTableName({ indexName: TABLE_THREADS, schemaName: getSchemaName(this.#schema) });
+    const callbackError: { error?: unknown } = {};
     try {
       return await this.#db.client.tx(async t => {
         const [thread] = await runFencedFlight(
@@ -1180,7 +1184,13 @@ export class MemoryPG extends MemoryStorage {
         );
         if (!thread) return null;
 
-        const metadata = update(thread);
+        let metadata: Record<string, unknown> | undefined;
+        try {
+          metadata = update(thread);
+        } catch (error) {
+          callbackError.error = error;
+          throw error;
+        }
         if (!metadata) return thread;
 
         const merged = { id, metadata: mergeMetadata(thread.metadata, metadata) };
@@ -1190,7 +1200,7 @@ export class MemoryPG extends MemoryStorage {
         return row ? this.#toThread(row) : null;
       }, READ_ONLY_UNTIL_BEGIN);
     } catch (error) {
-      if (error instanceof MastraError || isRunFenceConflictError(error)) throw error;
+      if (error === callbackError.error || error instanceof MastraError || isRunFenceConflictError(error)) throw error;
       throw new MastraError(
         {
           id: createStorageErrorId('PG', 'UPDATE_THREAD_METADATA', 'FAILED'),
@@ -2106,7 +2116,7 @@ export class MemoryPG extends MemoryStorage {
       // Sorted because a save can move rows out of a thread it does not lock: unsorted, it could
       // deadlock with a deleteThread of that thread or another save of the same rows.
       const messagesToSave = sortInMessageLockOrder(dedupeMessagesForSave(messages), message => message.id);
-      await this.#db.client.tx(async t => {
+      const saved = await this.#db.client.tx(async t => {
         // A missing thread, including one deleted by a concurrent writer, has no row to lock.
         const [locked] = await runFencedFlight(
           t,
@@ -2119,16 +2129,25 @@ export class MemoryPG extends MemoryStorage {
           if (!locked.has(threadIdToCheck)) throw threadNotFound(threadIdToCheck);
         }
         if (sendsFlightsTogether(t) && messagesToSave.length <= MAX_MESSAGES_PER_INSERT) {
-          const writes = [this.#messageUpsert(tableName, messagesToSave), this.#threadTouch(threadIds)];
-          await runFlight(t, () => this.#sendStatements(t, writes), { commit: true });
-        } else {
-          // Building ahead pays off only for one batch travelling together; several would all be held at
-          // once. So each batch is built when sent, and the threads' updatedAt taken after the upserts.
-          await this.#saveMessagesInTurn(t, tableName, messagesToSave, threadIds);
+          const upsert = this.#messageUpsert(tableName, messagesToSave);
+          const touch = this.#threadTouch(threadIds);
+          const [rows] = await runFlight(
+            t,
+            () =>
+              [t.manyOrNone<SavedMessageRow>(upsert.query, upsert.values), t.none(touch.query, touch.values)] as const,
+            { commit: true },
+          );
+          return rows;
         }
+        // Building ahead pays off only for one batch travelling together; several would all be held at
+        // once. So each batch is built when sent, and the threads' updatedAt taken after the upserts.
+        return this.#saveMessagesInTurn(t, tableName, messagesToSave, threadIds);
       }, READ_COMMITTED_READ_ONLY_UNTIL_BEGIN);
 
-      const messagesWithParsedContent = messages.map(message => {
+      // A message saved again keeps its stored createdAt, so that is the one to return.
+      const storedDates = new Map(saved.map(row => [row.id, row.createdAtZ || row.createdAt]));
+      const messagesWithParsedContent = messages.map(given => {
+        const message = { ...given, createdAt: storedDates.get(given.id) ?? given.createdAt };
         if (typeof message.content === 'string') {
           try {
             return { ...message, content: JSON.parse(message.content) };
@@ -2165,16 +2184,18 @@ export class MemoryPG extends MemoryStorage {
     tableName: string,
     messagesToSave: MastraDBMessage[],
     threadIds: Set<string>,
-  ): Promise<void> {
+  ): Promise<SavedMessageRow[]> {
+    const saved: SavedMessageRow[] = [];
     for (let offset = 0; offset < messagesToSave.length; offset += MAX_MESSAGES_PER_INSERT) {
       const { query, values } = this.#messageUpsert(
         tableName,
         messagesToSave.slice(offset, offset + MAX_MESSAGES_PER_INSERT),
       );
-      await t.none(query, values);
+      for (const row of await t.manyOrNone<SavedMessageRow>(query, values)) saved.push(row);
     }
     const { query, values } = this.#threadTouch(threadIds);
     await t.none(query, values);
+    return saved;
   }
 
   /** The upsert of one batch of messages. */
@@ -2215,7 +2236,8 @@ export class MemoryPG extends MemoryStorage {
               type = EXCLUDED.type,
               "resourceId" = EXCLUDED."resourceId",
               "createdAt" = CASE WHEN ${ownQueueThread} THEN EXCLUDED."createdAt" ELSE m."createdAt" END,
-              "createdAtZ" = CASE WHEN ${ownQueueThread} THEN EXCLUDED."createdAtZ" ELSE m."createdAtZ" END`,
+              "createdAtZ" = CASE WHEN ${ownQueueThread} THEN EXCLUDED."createdAtZ" ELSE m."createdAtZ" END
+             RETURNING id, "createdAt", "createdAtZ"`,
       values,
     };
   }
@@ -2232,11 +2254,6 @@ export class MemoryPG extends MemoryStorage {
               WHERE id = ANY($3::text[])`,
       values: [now, now, [...threadIds]],
     };
-  }
-
-  /** Issues `statements` on `t` in order and returns their promises, one per statement, for a commit flight. */
-  #sendStatements(t: Queryable, statements: SqlStatement[]): Promise<null>[] {
-    return statements.map(({ query, values }) => t.none(query, values));
   }
 
   async updateMessages({
@@ -3158,17 +3175,18 @@ export class MemoryPG extends MemoryStorage {
       metadata,
     }: { resourceId: string; workingMemory?: string; metadata?: Record<string, unknown> },
   ): Promise<StorageResourceType> {
-    const existingResource = await this.#getResourceById(q, resourceId);
+    const tableName = getTableName({ indexName: TABLE_RESOURCES, schemaName: getSchemaName(this.#schema) });
+    let existingResource = await this.#getResourceById(q, resourceId);
 
     if (!existingResource) {
-      const newResource: StorageResourceType = {
-        id: resourceId,
-        workingMemory,
-        metadata: metadata || {},
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      };
-      return this.#insertResource(q, newResource);
+      // Another process can create the resource after the read, so it is created empty, then updated.
+      const now = new Date().toISOString();
+      await q.none(
+        `INSERT INTO ${tableName} (id, metadata, "createdAt", "createdAtZ", "updatedAt", "updatedAtZ")
+         VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (id) DO NOTHING`,
+        [resourceId, toPgJson({}), now, now, now, now],
+      );
+      existingResource = (await this.#getResourceById(q, resourceId))!;
     }
 
     const updatedResource = {
@@ -3180,8 +3198,6 @@ export class MemoryPG extends MemoryStorage {
       },
       updatedAt: new Date(),
     };
-
-    const tableName = getTableName({ indexName: TABLE_RESOURCES, schemaName: getSchemaName(this.#schema) });
 
     const updates: string[] = [];
     const values: any[] = [];
