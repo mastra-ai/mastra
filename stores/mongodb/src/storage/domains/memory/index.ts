@@ -1318,31 +1318,27 @@ export class MemoryStorageMongoDB extends MemoryStorage {
   }): Promise<StorageResourceType> {
     try {
       const check = this.#runFenceCheck(fence, 'updateResource');
-      const existingResource = await this.getResourceById({ resourceId });
+      let existingResource = await this.getResourceById({ resourceId });
       const collection = await this.getCollection(TABLE_RESOURCES);
 
       if (!existingResource) {
-        // Another process can create the resource after the read, so only the given fields replace stored ones.
         const now = new Date();
-        const row = await withRunFence(this.#connector, check, session =>
+        const created = {
+          workingMemory: workingMemory || '',
+          metadata: metadata || {},
+          createdAt: now,
+          updatedAt: now,
+        };
+        const stored = await withRunFence(this.#connector, check, session =>
           collection.findOneAndUpdate(
             { id: resourceId },
-            {
-              $set: {
-                updatedAt: now,
-                ...(workingMemory !== undefined && { workingMemory }),
-                ...(metadata && { metadata }),
-              },
-              $setOnInsert: {
-                createdAt: now,
-                ...(workingMemory === undefined && { workingMemory: '' }),
-                ...(!metadata && { metadata: {} }),
-              },
-            },
-            { upsert: true, returnDocument: 'after', session },
+            { $setOnInsert: created },
+            { upsert: true, returnDocument: 'before', session },
           ),
         );
-        return toResource(row);
+        if (!stored) return { id: resourceId, ...created };
+        // Another process created the resource after the read above.
+        existingResource = toResource(stored);
       }
 
       const updatedResource = {

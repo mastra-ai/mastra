@@ -134,7 +134,7 @@ export class SqlBuilder {
    * @param columns Columns to insert
    * @param values Values to insert
    * @param conflictColumns Columns to check for conflict (usually PK or UNIQUE)
-   * @param updateMap Object mapping columns to update to their new value (e.g. { name: 'excluded.name' })
+   * @param updateMap Object mapping columns to update to their new value (e.g. { name: 'excluded.name' }). When empty, a stored row is left as it is
    * @param guard Condition the statement writes under: when it is false, neither the insert nor the conflict update happens
    */
   insert(
@@ -173,7 +173,8 @@ export class SqlBuilder {
           return `${parsedCol} = ${expr}`;
         })
         .join(', ');
-      this.sql += ` ON CONFLICT(${parsedConflictColumns.join(', ')}) DO UPDATE SET ${updateClause}`;
+      const action = updateClause ? `UPDATE SET ${updateClause}` : 'NOTHING';
+      this.sql += ` ON CONFLICT(${parsedConflictColumns.join(', ')}) DO ${action}`;
     }
 
     return this;
