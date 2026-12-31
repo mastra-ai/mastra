@@ -2,7 +2,8 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { discoverPackages, findPackagesMissingDocs } from './check-package-readmes.mjs';
-import { describe, expect, test } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
+import { parse } from 'yaml';
 import routing from './ci-routing.cjs';
 
 const { discoverWorkspacePackages, qualityAssuranceInputs, selectWorkspacePackages, validateWorkspacePackages } =
@@ -246,6 +247,101 @@ describe('major version workflow routing', () => {
     expect(majorVersionWorkflow).toContain(
       "((github.event.comment.body == '!allow-major' || github.event.changes.body.from == '!allow-major') && github.event.issue.number) || github.run_id",
     );
+  });
+});
+
+describe('major version approval', () => {
+  const { jobs } = parse(majorVersionWorkflow);
+  const script = (job: string, step: string) =>
+    jobs[job].steps
+      .find(({ name }: { name: string }) => name === step)
+      .with.script.replace('${{ steps.check_major.outputs.head_sha }}', 'abc');
+  const run = (source: string, args: Record<string, unknown>) =>
+    new (Object.getPrototypeOf(async () => {}).constructor)(...Object.keys(args), source)(...Object.values(args));
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  });
+
+  async function verify(status: number) {
+    const createForIssueComment = vi.fn();
+    const fetch = vi.fn(async () => ({ status }));
+    vi.stubGlobal('fetch', fetch);
+    vi.stubEnv('GH_HOST', 'vault.test');
+    vi.stubEnv('VAULT_TOKEN', 'session');
+    const done = run(script('verify-approval', 'Record the approval if the commenter is an org member'), {
+      context: {
+        repo: { owner: 'mastra-ai', repo: 'mastra' },
+        payload: { comment: { id: 7, user: { login: 'someone' } } },
+      },
+      github: { rest: { reactions: { createForIssueComment } } },
+      console: { log: () => {} },
+    });
+    return { done, createForIssueComment, fetch };
+  }
+
+  async function check(reactionUser: { type: string; login: string } | null, verifyResult = 'skipped') {
+    const listComments = Symbol('comments');
+    const setFailed = vi.fn();
+    vi.stubEnv('VERIFY_RESULT', verifyResult);
+    await run(script('check-major-bump', 'Check if major version bump is allowed'), {
+      context: {
+        repo: { owner: 'mastra-ai', repo: 'mastra' },
+        eventName: 'pull_request',
+        payload: { pull_request: { number: 1 } },
+      },
+      github: {
+        rest: { issues: { listComments }, reactions: { listForIssueComment: Symbol('reactions') } },
+        paginate: async (route: symbol) =>
+          route === listComments
+            ? [{ id: 7, body: '!allow-major', user: { login: 'someone' } }]
+            : reactionUser
+              ? [{ user: reactionUser }]
+              : [],
+      },
+      core: { setFailed },
+      console: { log: () => {} },
+    });
+    return setFailed;
+  }
+
+  test('records an approval only for a verified org member', async () => {
+    const member = await verify(204);
+    await member.done;
+    expect(member.createForIssueComment).toHaveBeenCalledWith(
+      expect.objectContaining({ comment_id: 7, content: 'rocket' }),
+    );
+    expect(member.fetch).toHaveBeenCalledWith(
+      'https://vault.test/api/v3/orgs/mastra-ai/members/someone',
+      expect.objectContaining({ redirect: 'manual' }),
+    );
+
+    const outsider = await verify(404);
+    await outsider.done;
+    expect(outsider.createForIssueComment).not.toHaveBeenCalled();
+  });
+
+  test.each([302, 403, 500])('fails without approving when membership answers %i', async status => {
+    const { done, createForIssueComment } = await verify(status);
+    await expect(done).rejects.toThrow(`HTTP ${status}`);
+    expect(createForIssueComment).not.toHaveBeenCalled();
+  });
+
+  test("accepts only the workflow's own reaction", async () => {
+    expect(await check({ type: 'Bot', login: 'github-actions[bot]' })).not.toHaveBeenCalled();
+    expect(await check({ type: 'User', login: 'someone' })).toHaveBeenCalledWith(
+      expect.stringContaining('requires approval'),
+    );
+    expect(await check(null)).toHaveBeenCalledWith(expect.stringContaining('requires approval'));
+    expect(await check(null, 'failure')).toHaveBeenCalledWith(expect.stringContaining('Could not check'));
+  });
+
+  test('gives no credential to pull request runs', () => {
+    expect(jobs['verify-approval'].if).toContain("github.event_name == 'issue_comment'");
+    expect(jobs['verify-approval'].if).not.toContain("pull_request'");
+    expect(jobs['check-major-bump'].permissions).toBeUndefined();
+    expect(JSON.stringify(jobs['check-major-bump'])).not.toMatch(/vault-github|secrets\./);
   });
 });
 
