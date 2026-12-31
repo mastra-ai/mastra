@@ -14,7 +14,10 @@ const CORE_SHUTDOWN_TIMEOUT_MS = 6500;
 // within milliseconds. Only a signal after this window is a request to force-quit.
 const DUPLICATE_SIGNAL_WINDOW_MS = 250;
 
-/** Returns `server.drainTimeout` or its default, and throws if the value can't be used. */
+/**
+ * Returns `server.drainTimeout` or its default, and throws if the value can't be used.
+ * @internal
+ */
 export function getDrainTimeout(mastra: Mastra): number {
   const server = mastra.getServer();
   const drainTimeoutMs = server?.drainTimeout ?? DEFAULT_DRAIN_TIMEOUT_MS;
@@ -25,7 +28,10 @@ export function getDrainTimeout(mastra: Mastra): number {
   return drainTimeoutMs;
 }
 
-/** Waits up to `ms` for `work` and returns whether it finished in time. */
+/**
+ * Waits up to `ms` for `work` and returns whether it finished in time.
+ * @internal
+ */
 export async function finishesWithin(work: Promise<unknown>, ms: number): Promise<boolean> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<false>(resolve => {
@@ -40,11 +46,10 @@ export async function finishesWithin(work: Promise<unknown>, ms: number): Promis
 
 async function shutdownMastra(mastra: Mastra, drainTimeoutMs: number): Promise<void> {
   // Older @mastra/core versions have no shutdown(), or ignore its options.
-  const { shutdown } = mastra as { shutdown?: Mastra['shutdown'] };
-  if (typeof shutdown !== 'function') return;
+  if (typeof mastra.shutdown !== 'function') return;
 
-  const timeoutMs = drainTimeoutMs + CORE_SHUTDOWN_TIMEOUT_MS;
-  const work = shutdown.call(mastra, { drainTimeout: drainTimeoutMs, drain: mastra.getServer()?.drain });
+  const timeoutMs = Math.min(drainTimeoutMs + CORE_SHUTDOWN_TIMEOUT_MS, MAX_TIMER_MS);
+  const work = mastra.shutdown({ drainTimeout: drainTimeoutMs, drain: mastra.getServer()?.drain });
   if (!(await finishesWithin(work, timeoutMs))) {
     mastra.getLogger().warn('Mastra shutdown timed out; forcing exit', { timeoutMs });
   }
@@ -55,6 +60,7 @@ async function shutdownMastra(mastra: Mastra, drainTimeoutMs: number): Promise<v
  * Does nothing when `server.handleShutdownSignals` is `false`.
  *
  * `beforeShutdown` runs before `mastra.shutdown()`, which runs even if it fails.
+ * @internal
  */
 export function handleShutdownSignals(
   mastra: Mastra,

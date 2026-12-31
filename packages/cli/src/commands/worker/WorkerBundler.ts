@@ -50,7 +50,6 @@ export function getWorkerEntry(): string {
       beforeShutdown: () => {
         // The health server stays open until the process exits, so probes get a 503 while runs drain.
         status = 'stopping';
-        console.log('[mastra] Shutting down workers...');
       },
     });
 
@@ -71,11 +70,12 @@ export function getWorkerEntry(): string {
         console.log('[mastra] Workers started');
       }
     } catch (error) {
-      // A shutdown during startup closes storage and pubsub under startWorkers(), so its error is expected.
       if (status === 'starting') {
         healthServer.close();
         throw error;
       }
+      // Throwing here would end the process before mastra.shutdown() finishes.
+      mastra.getLogger().error('Workers failed to start', { error });
     }
     `;
 }

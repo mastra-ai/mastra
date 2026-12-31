@@ -22,7 +22,7 @@ const mastraSource = `
 
   export const mastra = {
     getServer: () => settings,
-    getLogger: () => ({ info() {}, warn: log, error: log }),
+    getLogger: () => ({ info() {}, warn: log, error: (message, { error }) => log(message + ': ' + error.message) }),
     async startWorkers() {
       log('starting');
       if (slowStart) await new Promise((_, reject) => (failStart = reject));
@@ -121,7 +121,7 @@ describe('worker process on SIGTERM', () => {
     expect(output).toContain('shutdown finished');
   });
 
-  it('shuts down cleanly while the workers are still starting', async () => {
+  it('finishes shutting down when startup fails meanwhile, and logs why it failed', async () => {
     const { worker, exit } = startWorker({}, { SLOW_START: 'true' });
     await waitForOutput('starting');
 
@@ -129,7 +129,7 @@ describe('worker process on SIGTERM', () => {
 
     await expect(exit).resolves.toEqual([0, null]);
     expect(output).toContain('shutdown finished');
-    expect(output).not.toContain('storage closed');
+    expect(output).toContain('Workers failed to start: storage closed');
     expect(output).not.toContain('[mastra] Workers started');
   });
 
@@ -142,7 +142,8 @@ describe('worker process on SIGTERM', () => {
     worker.stdin!.write('finish run');
 
     await expect(exit).resolves.toEqual([0, null]);
+    // A second call would come from the worker's own handler.
+    expect(output.match(/^shutdown \{/gm)).toHaveLength(1);
     expect(output).toContain('shutdown finished');
-    expect(output).not.toContain('[mastra] Shutting down workers');
   });
 });

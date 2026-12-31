@@ -10,7 +10,18 @@ const slowStep = createStep({
   execute: async () => {
     console.log('shutdown-drain-workflow:started');
     await new Promise(resolve => setTimeout(resolve, 1000));
-    // The E2E test watches the server's stdout for this marker to prove the
+    return { done: true };
+  },
+});
+
+// A separate step, because stopping the workers alone already waits for the step in flight.
+// Only `mastra.shutdown()` keeps them running until the whole run has finished.
+const finishStep = createStep({
+  id: 'finish-step',
+  inputSchema: z.object({ done: z.boolean() }),
+  outputSchema: z.object({ done: z.boolean() }),
+  execute: async () => {
+    // The E2E tests watch the process's stdout for this marker to prove the
     // in-flight evented run finished before the process exited on SIGTERM.
     console.log(SHUTDOWN_DRAIN_WORKFLOW_MARKER);
     return { done: true };
@@ -23,4 +34,5 @@ export const shutdownDrainWorkflow = createWorkflow({
   outputSchema: z.object({ done: z.boolean() }),
 })
   .then(slowStep)
+  .then(finishStep)
   .commit();

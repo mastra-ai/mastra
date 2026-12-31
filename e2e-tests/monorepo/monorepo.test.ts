@@ -1540,6 +1540,7 @@ export const mastra = new Mastra({
           await vi.waitFor(async () => expect((await health()).status).toBe(200), { timeout: 60_000, interval: 250 });
           worker.stdin!.write('run\n');
           await vi.waitFor(() => expect(output).toContain('shutdown-drain-workflow:started'), { timeout: 10_000 });
+          expect(output).not.toContain('shutdown-drain-workflow:finished');
 
           worker.kill('SIGTERM');
           await vi.waitFor(async () => expect((await health()).status).toBe(503));
