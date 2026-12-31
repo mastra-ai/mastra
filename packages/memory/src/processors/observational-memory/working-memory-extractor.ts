@@ -167,14 +167,7 @@ function extractorConfig(details?: Details): ExtractorConfig<WorkingMemoryDocume
         }
         document = await validateAgainstConfiguredSchema(configuredSchema, current);
         // Validation drops nulls in optional fields, so `{"name": null}` can become `{}`.
-        if (
-          document === null ||
-          (isEmptyPlainObject(document) &&
-            (!details?.current ||
-              config.workingMemory?.scope === 'thread' ||
-              !isRecord(current) ||
-              !Object.values(current).includes(null)))
-        ) {
+        if (document === null || isEmptyPlainObject(document)) {
           return undefined;
         }
       }
