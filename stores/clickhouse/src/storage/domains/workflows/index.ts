@@ -100,7 +100,7 @@ export class WorkflowsStorageClickhouse extends WorkflowsStorage {
       const persisting = currentSnapshot
         ? {
             ...currentSnapshot,
-            resourceId,
+            resourceId: resourceId ?? currentSnapshot.resourceId,
             snapshot: JSON.stringify(snapshot),
             updatedAt: (updatedAt ?? now).toISOString(),
           }
