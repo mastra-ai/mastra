@@ -60,7 +60,7 @@ describe.each(['plain', 'durable'])('%s recall cursor errors', engine => {
               {
                 type: 'finish',
                 finishReason: first ? 'tool-calls' : 'stop',
-                usage: { inputTokens: 1, outputTokens: 1 },
+                usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
               },
             ]),
           };

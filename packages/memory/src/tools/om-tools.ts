@@ -172,7 +172,7 @@ function parseUnambiguousRange(range: string): { startId: string; endId: string 
 async function resolveCursorMessage(
   memory: RecallMemory,
   cursor: string,
-  access?: { resourceId?: string; threadScope?: string; enforceThreadScope?: boolean },
+  access?: { resourceId?: string; threadScope?: string; enforceThreadScope?: boolean; searchEnabled?: boolean },
 ): Promise<MastraDBMessage | { hint: string }> {
   const normalized = cursor.trim();
 
@@ -202,18 +202,16 @@ async function resolveCursorMessage(
     }
   }
 
-  if (!message) {
-    throw new Error(`Could not resolve cursor message: ${cursor}`);
-  }
-
-  // Verify the cursor message belongs to the current resource
-  if (access?.resourceId && message.resourceId !== access.resourceId) {
-    throw new Error(`Could not resolve cursor message: ${cursor}`);
-  }
-
-  // In strict thread scope, verify the cursor belongs to the current thread
-  if (access?.enforceThreadScope && access.threadScope && message.threadId !== access.threadScope) {
-    throw new Error(`Could not resolve cursor message: ${cursor}`);
+  // Do not reveal whether an inaccessible message exists.
+  if (
+    !message ||
+    (access?.resourceId && message.resourceId !== access.resourceId) ||
+    (access?.enforceThreadScope && access.threadScope && message.threadId !== access.threadScope)
+  ) {
+    const groups = access?.searchEnabled ? ' Use mode="observations" for groups.' : '';
+    throw new Error(
+      `Could not resolve cursor message: ${cursor}. Copy a message ID from recall output or a group's range. A group ID is not a message ID.${groups} Omit cursor to read from the start.`,
+    );
   }
 
   return message;
@@ -1203,6 +1201,7 @@ export async function recallPart({
   partIndex,
   charOffset,
   threadScope,
+  searchEnabled,
   retrievalScope = 'thread',
   maxTokens = DEFAULT_MAX_RESULT_TOKENS,
 }: {
@@ -1213,6 +1212,7 @@ export async function recallPart({
   partIndex: number;
   charOffset?: number;
   threadScope?: string;
+  searchEnabled?: boolean;
   retrievalScope?: 'thread' | 'resource';
   maxTokens?: number;
 }): Promise<{
@@ -1237,6 +1237,7 @@ export async function recallPart({
   const resolved = await resolveCursorMessage(memory, cursor, {
     resourceId,
     threadScope,
+    searchEnabled,
     enforceThreadScope: retrievalScope !== 'resource',
   });
 
@@ -1324,6 +1325,7 @@ export async function recallAttachmentView({
   cursor,
   partIndex,
   threadScope,
+  searchEnabled,
   retrievalScope = 'thread',
 }: {
   memory: RecallMemory;
@@ -1332,6 +1334,7 @@ export async function recallAttachmentView({
   cursor: string;
   partIndex: number;
   threadScope?: string;
+  searchEnabled?: boolean;
   retrievalScope?: 'thread' | 'resource';
 }): Promise<RecallAttachmentContent | { messages: string }> {
   if (!memory || typeof memory.getMemoryStore !== 'function') {
@@ -1345,6 +1348,7 @@ export async function recallAttachmentView({
   const resolved = await resolveCursorMessage(memory, cursor, {
     resourceId,
     threadScope,
+    searchEnabled,
     enforceThreadScope: retrievalScope !== 'resource',
   });
 
@@ -1406,6 +1410,7 @@ export async function recallMessages({
   partType,
   toolName,
   threadScope,
+  searchEnabled,
   retrievalScope = 'thread',
   maxTokens = DEFAULT_MAX_RESULT_TOKENS,
 }: {
@@ -1419,6 +1424,7 @@ export async function recallMessages({
   partType?: 'text' | 'tool-call' | 'tool-result' | 'reasoning' | 'image' | 'file';
   toolName?: string;
   threadScope?: string;
+  searchEnabled?: boolean;
   retrievalScope?: 'thread' | 'resource';
   maxTokens?: number;
 }): Promise<RecallResult> {
@@ -1443,6 +1449,7 @@ export async function recallMessages({
   const resolved = await resolveCursorMessage(memory, cursor, {
     resourceId,
     threadScope,
+    searchEnabled,
     enforceThreadScope: retrievalScope === 'thread',
   });
 
@@ -2075,7 +2082,7 @@ export const recallTool = (
           throw new Error('Current thread is required when browsing by cursor');
         }
 
-        const resolved = await resolveCursorMessage(memory, cursor!, { resourceId });
+        const resolved = await resolveCursorMessage(memory, cursor!, { resourceId, searchEnabled });
         if ('hint' in resolved) {
           return {
             messages: resolved.hint,
@@ -2136,6 +2143,7 @@ export const recallTool = (
             cursor,
             partIndex,
             threadScope,
+            searchEnabled,
             retrievalScope,
           });
         }
@@ -2148,6 +2156,7 @@ export const recallTool = (
           partIndex,
           charOffset,
           threadScope,
+          searchEnabled,
           retrievalScope,
         });
       }
@@ -2163,6 +2172,7 @@ export const recallTool = (
         partType,
         toolName,
         threadScope,
+        searchEnabled,
         retrievalScope,
       });
     },
