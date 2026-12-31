@@ -41,6 +41,8 @@ This table covers signal delivery and [thread leases](#thread-ownership-and-leas
 
 [`GoogleCloudPubSub`](/reference/pubsub/google-cloud-pubsub) delivers events across processes but doesn't implement leases. Use it with [threads in shared storage](#threads-in-shared-storage), which don't need a lease.
 
+<span id="durable-agents-on-shared-storage" />
+
 ## Threads in shared storage
 
 An agent records in its memory storage which run has a thread. A new run waits for the current one, on any server, and reads its messages before it answers.
@@ -48,11 +50,11 @@ An agent records in its memory storage which run has a thread. A new run waits f
 On several servers, use one of these storages:
 
 - [PostgreSQL](/integrations/databases/postgresql)
-- [libSQL](/integrations/databases/libsql)
+- [libSQL](/integrations/databases/libsql), except as an embedded replica (`syncUrl`)
 - [MongoDB](/integrations/databases/mongodb), on a replica set or sharded cluster
 - [MySQL](/integrations/databases/mysql)
 - [MSSQL](/integrations/databases/mssql)
-- [Cloudflare D1](/integrations/databases/cloudflare-d1)
+- [Cloudflare D1](/integrations/databases/cloudflare-d1), through a Workers binding
 - [Durable Objects](/integrations/databases/cloudflare-durable-objects)
 
 With any other storage, only [durable agents](/docs/harness/durable-agents) can share a thread between servers, through a [lease](#thread-ownership-and-leases). For other agents, each server only knows its own runs, also with Redis Streams or another shared PubSub backend. More than one server can then answer on the same thread at once. Send all requests for a thread to one server, or switch to a storage from the list.

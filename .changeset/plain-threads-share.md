@@ -2,11 +2,17 @@
 '@mastra/core': minor
 ---
 
-**Agents on several servers now need a storage that holds threads**
+**Agents that aren't durable now need a storage that holds threads when you run several servers**
 
-Your database now keeps track of which reply has a thread, for every agent registered on `Mastra`. Before, only durable agents worked that way, and the others used a lease in PubSub, which could mix replies up or lose a message.
+Your database now keeps track of which reply has a thread, as it already does for durable agents. Before, these agents used a lease in PubSub, which could mix replies up or lose a message. Durable and Inngest agents work as before.
 
-If you run more than one server, use PostgreSQL, libSQL, MongoDB, MySQL, MSSQL, Cloudflare D1 or Durable Objects. With any other storage, each server only knows its own replies, also when you use Redis. Servers can then answer in the same thread at the same time, and you can only follow or stop a reply on the server that runs it. With a single server, any storage is fine.
+Use one of these, for both `Memory` and the `storage` on `Mastra`:
+
+- PostgreSQL, libSQL, MySQL, MSSQL or Durable Objects
+- MongoDB on a replica set or sharded cluster
+- Cloudflare D1 through a Workers binding
+
+With anything else, each server only knows its own replies, also when you use Redis. Servers can then answer in the same thread at the same time, and you can only follow or stop a reply on the server that runs it. With a single server, any storage is fine.
 
 ```ts
 export const mastra = new Mastra({
@@ -31,5 +37,6 @@ When you upgrade, stop the old servers before the new ones take traffic. An old 
 
 - `sendMessage()` waits behind an open approval, also after a restart. Before, a restarted server answered it right away.
 - After a crash, the next message in that thread can wait up to 15 seconds, also with a single server.
+- When a server can't reach the database for about 15 seconds, its running replies end with an error.
 
 See [running across processes](https://mastra.ai/docs/signals/running-across-processes#threads-in-shared-storage).
