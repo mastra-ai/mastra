@@ -172,8 +172,8 @@ jobs:
           PR: ${{ steps.pr.outputs.number }}
         run: |
           COMMIT=$(grep -o '"commit":"[0-9a-f]*"' "${GENERATED_FILE}" | head -n 1 | cut -d'"' -f4)
-          git config user.name 'dane-ai-mastra[bot]'
-          git config user.email 'dane-ai-mastra[bot]@users.noreply.github.com'
+          git config user.name 'oss-ci-mastra-bot[bot]'
+          git config user.email '375808395+oss-ci-mastra-bot[bot]@users.noreply.github.com'
           git switch -c "${BRANCH}"
           git commit -m "chore: sync official Mastra skills from mastra-ai/skills@${COMMIT}"
           git -c core.hooksPath=/dev/null -c credential.helper= \
