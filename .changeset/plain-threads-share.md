@@ -1,0 +1,35 @@
+---
+'@mastra/core': minor
+---
+
+**Agents on several servers now need a storage that holds threads**
+
+Your database now keeps track of which reply has a thread, for every agent registered on `Mastra`. Before, only durable agents worked that way, and the others used a lease in PubSub, which could mix replies up or lose a message.
+
+If you run more than one server, use PostgreSQL, libSQL, MongoDB, MySQL, MSSQL, Cloudflare D1 or Durable Objects. With any other storage, each server only knows its own replies, also when you use Redis. Servers can then answer in the same thread at the same time, and you can only follow or stop a reply on the server that runs it. With a single server, any storage is fine.
+
+```ts
+export const mastra = new Mastra({
+  agents: { support },
+  // Shared by all servers
+  storage: new PostgresStore({ id: 'mastra-storage', connectionString: process.env.DATABASE_URL! }),
+  pubsub: new RedisStreamsPubSub({ url: process.env.REDIS_URL! }),
+});
+```
+
+When you upgrade, stop the old servers before the new ones take traffic. An old and a new server don't see each other's replies.
+
+**Fixed**
+
+- Queued messages now each get their own reply, with the request context of the person who sent them. ([#31255](https://github.com/mastra-ai/mastra/issues/31255))
+- Messages sent to different servers are answered in the order they came in, one at a time. ([#33039](https://github.com/mastra-ai/mastra/issues/33039))
+- Replies that waited for the same approval no longer start together, and you can still answer every approval afterwards. ([#31494](https://github.com/mastra-ai/mastra/issues/31494))
+- A message sent just as a reply ends is no longer lost. ([#27999](https://github.com/mastra-ai/mastra/issues/27999))
+- You can approve a tool call, stop a reply, or send it a message from any server. Stopping a reply that waits for an approval also works when its server is gone.
+
+**What else changes**
+
+- `sendMessage()` waits behind an open approval, also after a restart. Before, a restarted server answered it right away.
+- After a crash, the next message in that thread can wait up to 15 seconds, also with a single server.
+
+See [running across processes](https://mastra.ai/docs/signals/running-across-processes#threads-in-shared-storage).

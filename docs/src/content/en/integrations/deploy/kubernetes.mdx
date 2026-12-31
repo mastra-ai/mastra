@@ -57,12 +57,12 @@ import { PostgresStore } from '@mastra/pg'
 import Redis from 'ioredis'
 
 export const mastra = new Mastra({
-  // Carries events between pods, and provides
-  // per-thread leases so one pod owns a conversation at a time.
+  // Carries events between pods.
   pubsub: new RedisStreamsPubSub({
     url: process.env.REDIS_URL!,
   }),
-  // Persists run state so any pod can resume a run.
+  // Persists run state so any pod can resume a run, and
+  // records which run has a conversation, so one pod answers at a time.
   storage: new PostgresStore({
     id: 'mastra-storage',
     connectionString: process.env.DATABASE_URL!,
