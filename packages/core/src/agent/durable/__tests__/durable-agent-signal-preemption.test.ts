@@ -1598,3 +1598,55 @@ describe.each(['durable', 'evented', 'evented-split', 'evented-json'] as const)(
     15_000,
   );
 });
+
+describe.each(['durable', 'evented', 'evented-json'] as const)('%s cancellation during preemption', engine => {
+  it.each(['processInputStep', 'processLLMRequest'])('keeps the %s abort reason despite queued input', async hook => {
+    const started = barrier();
+    const held = barrier();
+    const stop = async ({ abort }: { abort: (reason: string) => never }) => {
+      started.release();
+      await held.promise;
+      return abort('observer stopped');
+    };
+    const { agent, customPubsub } = createOwner(engine, {
+      id: crypto.randomUUID(),
+      name: 'agent',
+      instructions: 'Help.',
+      memory: new MockMemory(),
+      model: new MockLanguageModelV2({ doStream: async () => ({ stream: convertArrayToReadableStream(answer()) }) }),
+      inputProcessors: [
+        hook === 'processInputStep'
+          ? { id: 'guard', processInputStep: stop }
+          : { id: 'guard', processLLMRequest: stop },
+      ],
+    });
+    const scope = { threadId: crypto.randomUUID(), resourceId: crypto.randomUUID() };
+    const controller = new AbortController();
+    const onAbort = vi.fn();
+    const stream = await agent.stream('initial', {
+      memory: { thread: scope.threadId, resource: scope.resourceId },
+      abortSignal: controller.signal,
+      onAbort,
+    });
+    const consumption = collect(stream.fullStream);
+    try {
+      await within(started.promise);
+      const admission = await agent.sendSignal({ type: 'user', contents: 'queued' }, scope);
+      await expect(admission.accepted).resolves.toMatchObject({ action: 'deliver', runId: stream.runId });
+      controller.abort();
+      held.release();
+      const chunks = await within(consumption);
+      expect(chunks?.slice(-2)).toMatchObject([
+        { type: 'abort', payload: { reason: 'observer stopped' } },
+        { type: 'finish', payload: { stepResult: { reason: 'abort' } } },
+      ]);
+      expect(onAbort).toHaveBeenCalledTimes(1);
+    } finally {
+      controller.abort();
+      held.release();
+      await settle(consumption);
+      stream.cleanup();
+      await customPubsub?.close();
+    }
+  });
+});
