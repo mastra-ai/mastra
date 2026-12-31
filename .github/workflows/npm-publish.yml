@@ -808,7 +808,8 @@ jobs:
             refs=()
             for tag in "${tags[@]:i:10}"; do refs+=("refs/tags/$tag:refs/tags/$tag"); done
             for attempt in 1 2 3; do
-              if git -c core.hooksPath=/dev/null push origin "${refs[@]}"; then break; fi
+              if git -c core.hooksPath=/dev/null fetch --no-tags --depth=1 origin "$GITHUB_REF" &&
+                git -c core.hooksPath=/dev/null push origin "${refs[@]}"; then break; fi
               if [[ $attempt == 3 ]]; then exit 1; fi
               sleep $((attempt * 15))
             done
