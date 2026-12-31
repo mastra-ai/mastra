@@ -4775,17 +4775,24 @@ export class AgentThreadStreamRuntime {
     return this.#publishAndWait(pubsub, key, event).then(
       () => true,
       error => {
-        agent
-          ?.__getLogger?.()
-          ?.warn?.('Could not publish the end of a run to its thread; followers will not see it end', {
-            thread: describeThreadKey(key),
-            runId: event.runId,
-            event: event.type,
-            error,
-          });
+        this.#logTerminalPublishFailure(key, event, agent, error);
         return false;
       },
     );
+  }
+
+  #logTerminalPublishFailure(
+    key: string,
+    event: AgentThreadStreamRuntimeEvent & { runId: string },
+    agent: Pick<Agent<any, any, any, any>, '__getLogger'> | undefined,
+    error: unknown,
+  ) {
+    agent?.__getLogger?.()?.warn?.('Could not publish the end of a run to its thread; followers will not see it end', {
+      thread: describeThreadKey(key),
+      runId: event.runId,
+      event: event.type,
+      error,
+    });
   }
 
   async #publishAndWait(pubsub: PubSub | undefined, key: string, event: AgentThreadStreamRuntimeEvent) {
@@ -8229,16 +8236,17 @@ export class AgentThreadStreamRuntime {
             .catch(() => {});
         }
       }
-      if (registrationPublished) await discardPublishedRegistration().catch(() => {});
+      if (registrationPublished) await discardPublishedRegistration();
       this.#releaseUnusedThreadControlSubscription(state, key);
     };
 
     const discardPublishedRegistration = async () => {
-      await this.#publishAndWait(pubsub, key, {
-        type: 'run-discarded',
-        runId: record.runId,
-        streamId: record.streamId,
-      });
+      await this.#publishTerminal(
+        pubsub,
+        key,
+        { type: 'run-discarded', runId: record.runId, streamId: record.streamId },
+        record.agent,
+      );
     };
 
     state.threadRunsById.set(output.runId, record);
@@ -8277,7 +8285,7 @@ export class AgentThreadStreamRuntime {
         // A durable backend may accept/deliver the registration and still fail
         // its acknowledgement. `rollback` compensates every confirmed publish;
         // an ambiguous acknowledgement also gets an idempotent discard here.
-        if (!registrationPublished) await discardPublishedRegistration().catch(() => {});
+        if (!registrationPublished) await discardPublishedRegistration();
       }
       throw error;
     }
@@ -8425,11 +8433,13 @@ export class AgentThreadStreamRuntime {
     if (state.shutdownStreams.has(record.streamId)) return;
     // The step that parked a produced run told followers already; this process keeps only its own bookkeeping.
     if (!record.produced) {
-      await this.#publishAndWait(pubsub, key, {
-        type: 'run-suspended',
-        runId: record.runId,
-        streamId: record.streamId,
-      });
+      const event = { type: 'run-suspended' as const, runId: record.runId, streamId: record.streamId };
+      try {
+        await this.#publishAndWait(pubsub, key, event);
+      } catch (error) {
+        this.#logTerminalPublishFailure(key, event, record.agent, error);
+        throw error;
+      }
     }
     // A message queued while the run was still working starts the next turn now.
     void this.#startQueuedTurnAfterParkedRun(this.#getState(pubsub), pubsub, key, record).catch(error =>

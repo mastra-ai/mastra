@@ -134,6 +134,49 @@ describe('a thread run whose end cannot be published (#32977)', () => {
     expect(endWarnings(warn, options.runId)[0]![1]).toMatchObject({ event: 'run-aborted', runId: options.runId });
   });
 
+  // Strict registration is what durable recovery uses to re-attach a run to its thread. When it fails after
+  // `run-registered` may have gone out, it rolls back and ends the stream with `run-discarded`.
+  it('logs a recovered run that could not register whose run-discarded the pubsub refused', async () => {
+    const { agent, warn } = setup(['run-registered', 'run-discarded']);
+    const runtime = new AgentThreadStreamRuntime();
+    const runId = 'unregistered-run';
+
+    const registering = runtime.registerRun(
+      agent,
+      {
+        runId,
+        status: 'running',
+        fullStream: new ReadableStream(),
+        _waitUntilFinished: () => new Promise<void>(() => {}),
+      } as any,
+      { memory: { thread: 'unregistered-thread', resource: RESOURCE } } as any,
+      agent.getPubSub(),
+      { strict: true },
+    )!;
+
+    await expect(registering).rejects.toThrow('READONLY');
+    await vi.waitFor(() => expect(endWarnings(warn, runId)).toHaveLength(1));
+    expect(endWarnings(warn, runId)[0]![1]).toMatchObject({ event: 'run-discarded', runId });
+  });
+
+  it('logs a parked run whose run-suspended the pubsub refused', async () => {
+    llm.on(
+      { userMessage: 'refund my order now', sequenceIndex: 0 },
+      { toolCalls: [{ id: 'call_2', name: 'refund', arguments: {} }] },
+    );
+    const { agent, warn } = setup(['run-suspended']);
+
+    const output = await agent.stream('refund my order now', {
+      memory: { thread: 'suspended-thread', resource: RESOURCE },
+    });
+    for await (const chunk of output.fullStream) {
+      if (chunk.type === 'tool-call-approval') break;
+    }
+
+    await vi.waitFor(() => expect(endWarnings(warn, output.runId)).toHaveLength(1));
+    expect(endWarnings(warn, output.runId)[0]![1]).toMatchObject({ event: 'run-suspended', runId: output.runId });
+  });
+
   it('does not log a run whose end was published', async () => {
     llm.on({ userMessage: 'hello again' }, { content: 'hi again' });
     const { agent, warn } = setup([]);
