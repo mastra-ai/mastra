@@ -65,8 +65,7 @@ export async function saveThread(
   { thread, fence }: { thread: StorageThreadType; fence?: RunFence },
 ): Promise<StorageThreadType> {
   try {
-    // The row lock keeps other saves and moves out until this commits. A missing row can't be locked:
-    // when another save inserts it first, the insert fails and the retry finds that row.
+    // A missing row can't be locked: if another save inserts it first, this insert fails and is retried.
     return await claimTransaction(ctx.db, async client => {
       await assertMemoryFence(ctx, client, fence, 'saveThread');
       const stored = await lockThread(ctx, client, thread.id);
@@ -105,8 +104,7 @@ export async function saveThread(
 }
 
 /**
- * Inserts a new thread. An existing row fails the insert (ORA-00001) instead of being updated:
- * `cloneThread` (memory/index.ts) reports it as DESTINATION_EXISTS, and `saveThread` tries again.
+ * Inserts a new thread. Fails with ORA-00001 when the id is stored, so that a clone can't replace it.
  */
 export async function insertThreadRow(
   ctx: Pick<MemoryContext, 'schemaName'>,

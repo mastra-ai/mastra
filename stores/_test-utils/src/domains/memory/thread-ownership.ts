@@ -10,8 +10,8 @@ const CREATED_AT = new Date('2026-01-01T00:00:00.000Z');
 
 /**
  * That a thread moves in one transaction. `refuseOwner` makes the database refuse that owner in the
- * later of the move's two writes, the thread row or the message rows. `moveDuring`, for a store that
- * locks the thread row, moves that row in a transaction of its own that commits after `during`.
+ * second of the move's two writes. `moveDuring`, for a store that locks the thread row, moves the row
+ * in a transaction that commits after `during`.
  */
 export function createThreadMoveTest({
   storage,
@@ -33,7 +33,7 @@ export function createThreadMoveTest({
     const thread = await memory.getThreadById({ threadId: id });
     const owners = async () => (await memory.listMessages({ threadId: id })).messages.map(m => m.resourceId);
 
-    // More often than a pool has connections, so a failed move that keeps its connection shows too.
+    // More often than a pool has connections, to catch a failed move that keeps its connection.
     for (let i = 0; i < 25; i++) {
       await expect(memory.updateThreadResourceId({ threadId: id, resourceId: 'refused-owner' })).rejects.toThrow();
     }
@@ -53,7 +53,7 @@ export function createThreadMoveTest({
 
     let move: Promise<StorageThreadType>;
     await moveDuring!(id, 'other-owner', async () => {
-      // Without the lock this reads the old owner, finds nothing to do and returns well within the wait.
+      // Without the lock this reads the old owner and has nothing to do.
       move = memory.updateThreadResourceId({ threadId: id, resourceId: 'owner' });
       await Promise.race([move, new Promise(resolve => setTimeout(resolve, 500))]);
     });

@@ -2115,8 +2115,7 @@ export class Memory extends MastraMemory {
           typeof thread.metadata?.workingMemory === 'string' && thread.resourceId
             ? await memoryStore.getResourceById({ resourceId: thread.resourceId })
             : null;
-        // Outside the try: a refused save wrote nothing, so there is nothing to undo. Another process
-        // can have stored this thread since it was read above, and the cleanup would delete that one.
+        // Outside the try: after a refused save, the cleanup would delete another process's thread.
         const savedThread = await memoryStore.saveThread({ thread: persistedThread });
         try {
           if (typeof thread.metadata?.workingMemory === 'string' && thread.resourceId) {

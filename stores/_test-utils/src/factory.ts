@@ -69,9 +69,8 @@ export type TestCapabilities = {
    */
   skillsMetadataFilter?: boolean;
   /**
-   * Whether `saveThread` on a stored thread refuses another owner and keeps `createdAt` (defaults to
-   * true). A store that inherits core's `updateThreadResourceId` can't, since it moves a thread
-   * through `saveThread`.
+   * Whether `saveThread` refuses another owner and keeps `createdAt` (defaults to true). Not possible
+   * with core's `updateThreadResourceId`, which moves a thread through `saveThread`.
    */
   threadOwnerCheck?: boolean;
   /** Whether `updateThreadResourceId` moves a thread and its messages as one write (defaults to true). */
@@ -82,21 +81,17 @@ export type TestCapabilities = {
   savedMessagesKeepCreatedAt?: boolean;
   /**
    * Whether `saveMessages` returns the stored `createdAt` of a message saved again (defaults to
-   * false: it returns the given one). Published versions of `@mastra/memory` reject a save whose
-   * returned date differs from the given one, so a store should not start to return the stored one.
+   * false). Don't turn it on for more stores: older versions of `@mastra/memory` reject such a save.
    */
   saveMessagesReturnsStoredDate?: boolean;
-  /**
-   * Whether `updateResource` with one field leaves the other alone when another write changes it at
-   * the same time (defaults to true).
-   */
+  /** Whether concurrent `updateResource` calls keep each other's fields (defaults to true). */
   atomicResourceUpdates?: boolean;
   /**
-   * Set to false when the test database can't store pending signals. Without it, a suite that gets a
-   * peer fails when the store doesn't support them, so that they are not skipped by mistake.
+   * Set to false when the test database can't store pending signals. Otherwise a suite with a peer
+   * fails, so that they are not skipped by mistake.
    */
   pendingSignals?: boolean;
-  /** The same for `mergeResourceWorkingMemory`: false when the store has no atomic merge. */
+  /** The same for an atomic `mergeResourceWorkingMemory`. */
   workingMemoryMerge?: boolean;
 };
 

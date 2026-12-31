@@ -332,7 +332,7 @@ export class MemoryStorageDO extends MemoryStorage {
     return resource;
   }
 
-  /** `overwritten` are the columns written when the resource already exists. Returns whether a row was written. */
+  /** `overwritten` columns replace those of a stored resource. Returns whether a row was written. */
   async #insertResource(
     resource: StorageResourceType,
     check: RunFenceCheck | undefined,

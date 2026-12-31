@@ -1328,8 +1328,7 @@ export class MemoryLibSQL extends MemoryStorage {
     fence?: RunFence;
   }): Promise<StorageResourceType> {
     const check = this.#runFenceCheck(fence, 'updateResource');
-    // Read, merge and write in one write transaction, as `updateThread` does, so neither the
-    // metadata nor a resource another process creates at the same time is overwritten.
+    // One write transaction, so that nothing another process stores in between is overwritten.
     return this.#db.executeWriteOperationWithRetry(
       () =>
         inWriteTransaction(this.#client, async tx => {
@@ -1619,8 +1618,7 @@ export class MemoryLibSQL extends MemoryStorage {
   async saveThread({ thread, fence }: { thread: StorageThreadType; fence?: RunFence }): Promise<StorageThreadType> {
     assertNotQueueThreadId(thread.id, 'saveThread');
     try {
-      // The thread's signal run is not part of the thread, so saving the thread keeps it. A thread
-      // of another resource is refused, so its messages can't end up with another owner than it has.
+      // The thread's signal run is not part of the thread, so saving the thread keeps it.
       const stored = await this.#db.insertPreserving({
         tableName: TABLE_THREADS,
         record: {

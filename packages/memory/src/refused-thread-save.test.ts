@@ -3,8 +3,7 @@ import { InMemoryStore } from '@mastra/core/storage';
 import { expect, it, vi } from 'vitest';
 import { Memory } from './index';
 
-// Two processes save one new thread id for different resources. The storage refuses the second one,
-// which read the thread before the first one stored it.
+// The second process read the thread before the first one stored it.
 it('leaves the thread of another resource alone when the storage refuses the save', async () => {
   const storage = new InMemoryStore();
   const memory = new Memory({ storage });

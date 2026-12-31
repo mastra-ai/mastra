@@ -1,6 +1,6 @@
 /**
- * Every shared case of the evented engine on a store whose workflow step guards decide which
- * delivery of an event wins. A storage package calls this once; add a new group of cases here.
+ * Every shared case of the evented engine on a store with workflow step guards. A storage package
+ * calls this once; add a new group of cases here.
  */
 import { beforeAll, describe, expect } from 'vitest';
 import type { MastraStorage } from '../../../storage';
@@ -20,7 +20,7 @@ export interface EventedCasesDatabase {
 
 /**
  * `useDatabase` creates an empty database, or a namespace in one, called `name`. It runs while the
- * tests are collected, so it can register the `afterAll` that closes its stores and removes it.
+ * tests are collected, so it can register an `afterAll`.
  */
 export function describeEventedStoreCases(
   useDatabase: (name: string) => EventedCasesDatabase | Promise<EventedCasesDatabase>,
