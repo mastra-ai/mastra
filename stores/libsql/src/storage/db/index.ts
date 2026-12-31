@@ -321,17 +321,18 @@ export class LibSQLDB {
    * `insert` for a table keyed by `id`, except that an existing row keeps its values in the
    * `preserve` columns. `INSERT OR REPLACE` deletes the old row first, which resets them.
    * Every other column is written as `insert` writes it, so columns missing from `record`
-   * get their default.
+   * get their default. Returns the stored `preserve` columns, or undefined when nothing was
+   * written because the existing row has another value in the `match` column.
    */
   public insertPreserving(args: {
     tableName: TABLE_NAMES;
     record: Record<string, any>;
     preserve: string[];
+    match: string;
     check?: RunFenceCheck;
-  }): Promise<void> {
+  }): Promise<Record<string, unknown> | undefined> {
     return this.executeWriteOperationWithRetry(async () => {
       const filteredRecord = await this.filterRecordToKnownColumns(args.tableName, args.record);
-      if (Object.keys(filteredRecord).length === 0) return;
       const knownColumns = await this.getTableColumns(args.tableName);
       const columns = knownColumns.size > 0 ? [...knownColumns] : Object.keys(filteredRecord);
       // Names come from the table's catalog, which can hold columns a user added under any name, so
@@ -346,10 +347,14 @@ export class LibSQLDB {
       if (!statement.sql.startsWith('INSERT OR REPLACE')) {
         throw new Error(`Unexpected insert statement generated for table ${args.tableName}`);
       }
-      statement.sql = `${statement.sql.replace('INSERT OR REPLACE', 'INSERT')} ON CONFLICT(id) DO ${
-        updates.length > 0 ? `UPDATE SET ${updates.join(', ')}` : 'NOTHING'
-      }`;
-      await withRunFence(this.client, args.check, writer => writer.execute(statement));
+      // Not quoted: Turso would name the returned columns with their quotes.
+      const preserved = args.preserve.filter(column => columns.includes(column));
+      // `match` is always among the updated columns, so the update is never empty.
+      statement.sql = `${statement.sql.replace('INSERT OR REPLACE', 'INSERT')} ON CONFLICT(id) DO UPDATE SET ${updates.join(
+        ', ',
+      )} WHERE "${args.match}" = excluded."${args.match}" RETURNING ${['id', ...preserved].join(', ')}`;
+      const { rows } = await withRunFence(this.client, args.check, writer => writer.execute(statement));
+      return rows[0];
     }, `insert into table ${args.tableName}`);
   }
 
