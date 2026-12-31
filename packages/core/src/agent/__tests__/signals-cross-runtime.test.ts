@@ -510,7 +510,7 @@ describe('Agent signals: cross-runtime routing', () => {
     expect(totalStreamCalls).toBe(1);
   });
 
-  it.runIf(process.platform !== 'win32')(
+  itOnLease.runIf(process.platform !== 'win32')(
     'queues a signal on the real UnixSocketPubSub execution-lease owner',
     async () => {
       const tempDir = await mkdtemp(join(tmpdir(), 'mastra-agent-execution-lease-'));
@@ -591,7 +591,7 @@ describe('Agent signals: cross-runtime routing', () => {
     },
   );
 
-  it.runIf(process.platform !== 'win32')(
+  itOnLease.runIf(process.platform !== 'win32')(
     'broadcasts subscribed thread stream parts across UnixSocketPubSub runtime instances',
     async () => {
       const tempDir = await mkdtemp(join(tmpdir(), 'mastra-agent-signals-'));

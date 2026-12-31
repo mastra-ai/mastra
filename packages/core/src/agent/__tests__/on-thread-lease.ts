@@ -41,4 +41,8 @@ export const itOnLease = Object.assign((...args: any[]) => (it as any)(...onLeas
     (...cases: any[]) =>
     (...args: any[]) =>
       (it.for as any)(...cases)(...onLease(args)),
-}) as unknown as Pick<typeof it, 'each' | 'for'> & typeof it;
+  runIf:
+    (condition: unknown) =>
+    (...args: any[]) =>
+      (it.runIf as any)(condition)(...onLease(args)),
+}) as unknown as Pick<typeof it, 'each' | 'for' | 'runIf'> & typeof it;
