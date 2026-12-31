@@ -4118,7 +4118,10 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             return output;
           } catch (error) {
             ownership?.throwIfLost();
-            if (interruption.signal.aborted) return finishInterruptedRequest(error, modelEntry.config.modelId);
+            // Queued input can interrupt an attempt, but cannot supersede a caller cancellation.
+            if (interruption.signal.aborted && processorAbortReason === undefined) {
+              return finishInterruptedRequest(error, modelEntry.config.modelId);
+            }
             // TripWire errors from processLLMRequest / processLLMResponse are
             // guardrail/cache processor decisions, not model failures. They
             // must not be retried or fall back to the next model.
