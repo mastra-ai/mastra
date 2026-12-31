@@ -1,4 +1,4 @@
-import { describe, expect, it, beforeEach } from 'vitest';
+import { describe, expect, it, beforeEach, vi } from 'vitest';
 import type { MastraDBMessage, StorageThreadType } from '../../../memory/types';
 import { InMemoryDB } from '../inmemory-db';
 import { InMemoryMemory } from './inmemory';
@@ -65,6 +65,16 @@ describe('MemoryStorage.updateThreadResourceId', () => {
     for (const message of messages) {
       expect(message.resourceId).toBe('resource-b');
     }
+  });
+
+  it('returns the thread it saved when the store still reads the old one', async () => {
+    const old = makeThread('thread-a', 'resource-a');
+    vi.spyOn(store, 'getThreadById').mockResolvedValue(old);
+
+    const updated = await store.updateThreadResourceId({ threadId: 'thread-a', resourceId: 'resource-b' });
+
+    expect(updated.resourceId).toBe('resource-b');
+    expect(updated.updatedAt.getTime()).toBeGreaterThan(old.updatedAt.getTime());
   });
 
   it('is a no-op when the thread already belongs to the target resource', async () => {
