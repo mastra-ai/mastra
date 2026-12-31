@@ -10613,6 +10613,7 @@ export class Agent<
       { ...loopOptions, runId: mergedOptions.runId, actor } as AgentExecutionOptions<OUTPUT>,
       threadStreamPubSub,
       () => this.#deleteAbortedSuspendedRun(mergedOptions.runId!),
+      this,
     );
 
     const plainRun: NonNullable<PlainRunInternals['_plainRun']> = {
@@ -13108,6 +13109,7 @@ export class Agent<
         { ...loopStreamOptions, actor } as unknown as AgentExecutionOptions<OUTPUT>,
         threadStreamPubSub,
         () => this.#deleteAbortedSuspendedRun(runId),
+        this,
       );
 
       const result = await this.#prepareAndStartPlainWorkflow({

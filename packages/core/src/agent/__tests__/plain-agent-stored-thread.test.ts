@@ -721,6 +721,26 @@ describe('a stop of a plain reply', () => {
     30_000,
   );
 
+  it('starts what waited behind an approval when the end of the stopped reply cannot be published', async () => {
+    const chat = new Conversation();
+    const [a, b] = [chat.server('A'), chat.server('B')];
+    await askToPay(a);
+    await a.queueMessage('later', target).accepted;
+    await instances[0]!.shutdown();
+    const bus = chat.buses[1]!;
+    const publish = bus.publish.bind(bus);
+    vi.spyOn(bus, 'publish').mockImplementation(async (topic, event, ...rest) => {
+      if ((event as any).data?.type === 'run-aborted') throw new Error('READONLY');
+      return publish(topic, event, ...rest);
+    });
+    const warn = vi.spyOn(b.__getLogger(), 'warn');
+
+    expect(await stopOn(b)).toBe(true);
+
+    await chat.waitUntilAsked('B: later');
+    expect(warn.mock.calls.map(([message]) => message)).toContainEqual(expect.stringContaining('publish the end'));
+  }, 30_000);
+
   it('with a cleared queue also drops what waited behind an approval whose server is gone', async () => {
     const chat = new Conversation();
     const [a, b] = [chat.server('A'), chat.server('B')];
