@@ -1791,7 +1791,7 @@ export const recallTool = (
         cursor: {
           type: 'string',
           description: isResourceScope
-            ? 'Messages: cursor alone must belong to the current thread. Omit cursor and threadId to use it (noted atop results).'
+            ? 'Messages: a message ID from a group range. Without threadId it must belong to the current thread. Omit both to browse the current thread (noted atop results).'
             : 'Messages: a current thread message ID. Omit to browse without a cursor.',
         },
         anchor: {

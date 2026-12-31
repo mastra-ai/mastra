@@ -107,6 +107,7 @@ describe.each(variants)('recall in %s scope (vector: %s)', (scope, vector, instr
           ]
         : []),
     ];
+    if (vector) expect(instructions).toMatch(/browse raw messages in this thread before concluding/i);
     for (const rule of rules) expect(instructions, rule).toContain(rule);
   });
 
@@ -136,7 +137,7 @@ describe.each(variants)('recall in %s scope (vector: %s)', (scope, vector, instr
         description: expect.stringMatching(/messages.*default/i),
       },
       anchor: { enum: ['start', 'end'], description: expect.stringMatching(/start.*default.*oldest.*end.*newest/i) },
-      cursor: { description: expect.stringContaining('current thread') },
+      cursor: { description: expect.stringMatching(/(?=.*message ID)(?=.*current thread)/) },
       page: { minimum: -50, maximum: 50, description: expect.stringMatching(/0.*1.*zero-based/i) },
       limit: { minimum: 1, maximum: 20, description: expect.stringMatching(/messages.*20/i) },
       detail: {
