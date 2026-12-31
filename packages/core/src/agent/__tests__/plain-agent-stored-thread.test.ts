@@ -9,6 +9,7 @@ import { EventEmitterPubSub } from '../../events/event-emitter';
 import { Mastra } from '../../mastra';
 import { MockMemory } from '../../memory/mock';
 import type { InputProcessor } from '../../processors';
+import { RequestContext } from '../../request-context';
 import { InMemoryStore } from '../../storage/mock';
 import { MastraLanguageModelV2Mock, simulateReadableStream } from '../../test-utils/llm-mock';
 import { createTool } from '../../tools';
@@ -800,6 +801,49 @@ describe('a stop of a plain reply', () => {
 
     await expect.poll(() => isSaving, SOON).toBe(true);
     expect(await readAll(await b.stream('second', { memory }))).toBe('reply to second');
+  }, 30_000);
+});
+
+// Mastra Code picks the memory for each request.
+describe('a plain agent whose memory is a function', () => {
+  it('holds its thread in storage, and a message that joins its start is stored when its sender is told so', async () => {
+    const chat = new Conversation();
+    const store = (await chat.storage.getStore('memory'))!;
+    const byRequest = new MockMemory({ storage: chat.storage, options: { lastMessages: 20 } });
+    const config = {
+      memory: ({ requestContext }: any) => {
+        if (requestContext.get('tenant') !== 'acme') throw new Error('Unknown tenant');
+        return byRequest;
+      },
+    };
+    const [a, b] = [chat.server('A', config), chat.server('B', config)];
+    const requestContext = () => new RequestContext([['tenant', 'acme']]);
+    const send = (agent: Agent<any, any, any>, message: string) =>
+      agent.sendMessage(message, {
+        ...target,
+        ifIdle: { streamOptions: { requestContext: requestContext(), memory } },
+      }).accepted;
+    const enqueue = store.enqueuePendingSignal.bind(store);
+    const stored: string[] = [];
+    vi.spyOn(store, 'enqueuePendingSignal').mockImplementation(async args => {
+      await new Promise(resolve => setTimeout(resolve, 100));
+      const result = await enqueue(args);
+      stored.push(JSON.stringify(args.message));
+      return result;
+    });
+    const finishFirst = chat.hold('first');
+
+    const starting = send(a, 'first');
+    await send(a, 'joins');
+    expect(stored).toEqual([expect.stringContaining('joins')]);
+    await starting;
+    const holder = await chat.holder();
+    expect(holder).not.toBeNull();
+    const next = b.stream('next', { memory, requestContext: requestContext() }).then(readAll);
+    finishFirst();
+
+    expect(await next).toBe('reply to next');
+    expect(chat.prompts.at(-1)).toContain('joins');
   }, 30_000);
 });
 
